@@ -1,112 +1,74 @@
-"""Configuration primitives for Interactive Brokers connectivity."""
+"""Configuration dataclasses for the :mod:`ib_async` integration."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import Iterable, Sequence
+import os
+from dataclasses import dataclass
 
 
 @dataclass(slots=True)
-class GatewayEndpoint:
-    """A single IB Gateway or TWS endpoint."""
+class IBGatewaySettings:
+    """Connection configuration for the IB Gateway or Trader Workstation."""
 
-    host: str
-    port: int
-    priority: int = 1
+    host: str = "127.0.0.1"
+    port: int = 4001
+    client_id: int = 1
+    connect_timeout: float = 15.0
+    read_only: bool = False
+    account: str | None = None
+    market_data_depth_rows: int = 10
+    market_data_queue_size: int = 64
 
+    def validate(self) -> None:
+        """Validate settings to guard against invalid configuration."""
 
-@dataclass(slots=True)
-class GatewaySettings:
-    """Settings controlling gateway discovery and socket behaviour."""
+        if not self.host:
+            raise ValueError("IB gateway host must be provided")
+        if self.port <= 0:
+            raise ValueError("IB gateway port must be positive")
+        if self.client_id < 0:
+            raise ValueError("IB client id must be non-negative")
+        if self.connect_timeout <= 0:
+            raise ValueError("Connection timeout must be positive")
+        if self.market_data_depth_rows <= 0:
+            raise ValueError("Market depth rows must be positive")
+        if self.market_data_queue_size <= 0:
+            raise ValueError("Market data queue size must be positive")
 
-    hosts: Sequence[GatewayEndpoint]
-    client_id_base: int = 1
-    connect_timeout: float = 10.0
-    read_timeout: float = 30.0
+    @classmethod
+    def from_env(cls, prefix: str = "IB_") -> "IBGatewaySettings":
+        """Construct settings from environment variables."""
 
-    def sorted_hosts(self) -> list[GatewayEndpoint]:
-        """Return the configured hosts ordered by priority and declaration order."""
+        mapping = {
+            "host": str,
+            "port": int,
+            "client_id": int,
+            "connect_timeout": float,
+            "read_only": _parse_bool,
+            "account": str,
+            "market_data_depth_rows": int,
+            "market_data_queue_size": int,
+        }
 
-        enumerated = enumerate(self.hosts)
-        return [endpoint for _, endpoint in sorted(enumerated, key=lambda item: (item[1].priority, item[0]))]
+        kwargs: dict[str, object] = {}
+        for field, caster in mapping.items():
+            env_key = f"{prefix}{field.upper()}"
+            value = os.getenv(env_key)
+            if value is None or value == "":
+                continue
+            kwargs[field] = caster(value)
 
-
-@dataclass(slots=True)
-class IBAccountSettings:
-    """Account credentials and metadata required for authentication."""
-
-    username: str
-    password: str
-    region: str = "US"
-
-
-@dataclass(slots=True)
-class IBReconnectPolicy:
-    """Retry and backoff policy for connection recovery."""
-
-    enabled: bool = True
-    max_attempts: int = 12
-    backoff_initial: float = 5.0
-    backoff_max: float = 300.0
-
-
-@dataclass(slots=True)
-class TradingSession:
-    """A trading session definition for scheduling aware behaviours."""
-
-    days: Sequence[str]
-    start: str
-    end: str
-
-
-@dataclass(slots=True)
-class MaintenanceWindow:
-    start: str
-    end: str
+        settings = cls(**kwargs)  # type: ignore[arg-type]
+        settings.validate()
+        return settings
 
 
-@dataclass(slots=True)
-class IBSchedulingSettings:
-    """Trading hours and maintenance window definitions."""
-
-    trading_sessions: Sequence[TradingSession] = field(default_factory=tuple)
-    maintenance_window: MaintenanceWindow | None = None
-
-
-@dataclass(slots=True)
-class IBThrottlingSettings:
-    """Limits for outbound requests and subscriptions."""
-
-    max_requests_per_second: int = 40
-    max_subscriptions: int = 100
-
-
-@dataclass(slots=True)
-class IBLoggingSettings:
-    level: str = "INFO"
-    log_dir: str = "logs/ib_connection"
-
-
-@dataclass(slots=True)
-class IBMetricsSettings:
-    enable_prometheus: bool = True
-    scrape_port: int = 9315
-
-
-@dataclass(slots=True)
-class IBSettings:
-    """Top-level configuration aggregate for the connection service."""
-
-    environment: str
-    gateway: GatewaySettings
-    account: IBAccountSettings
-    reconnect: IBReconnectPolicy = field(default_factory=IBReconnectPolicy)
-    scheduling: IBSchedulingSettings = field(default_factory=IBSchedulingSettings)
-    throttling: IBThrottlingSettings = field(default_factory=IBThrottlingSettings)
-    logging: IBLoggingSettings = field(default_factory=IBLoggingSettings)
-    metrics: IBMetricsSettings = field(default_factory=IBMetricsSettings)
-
-    def iter_hosts(self) -> Iterable[GatewayEndpoint]:
-        """Yield hosts ordered by priority."""
-
-        yield from self.gateway.sorted_hosts()
+def _parse_bool(value: str) -> bool:
+    truthy = {"1", "true", "yes", "on", "y", "t"}
+    falsy = {"0", "false", "no", "off", "n", "f"}
+    lowered = value.strip().lower()
+    if lowered in truthy:
+        return True
+    if lowered in falsy:
+        return False
+    raise ValueError(f"Unable to parse boolean value from '{value}'")

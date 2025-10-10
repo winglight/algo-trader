@@ -1,161 +1,114 @@
-# IB 连接封装：连接策略与配置梳理
+# IB 基础封装：基于 `ib_async` 的连接策略
+
+结合《开发需求文档》与《开发计划》，IB 基础模块已经全面迁移到 [`ib_async`](https://pypi.org/project/ib-async/) 提供的客户端实
+现。在新架构下，我们不再维护自定义的连接状态机或租约池，而是围绕 `IBAsyncClient` 提供面向账户、订单与行情的一站式接口。本文档
+用于梳理该封装的连接策略、配置约束以及与平台其他组件的协作方式，作为后续服务开发与运维的参考基线。
 
 ## 1. 目标概述
 
-交互式经纪商（Interactive Brokers，IB）连接封装负责为整个量化交易平台提供与 IB Gateway / TWS 的稳定通信能力。该模块需要在交易时段内保持低延迟、可恢复的会话，同时提供统一的配置入口和运维监控指标，供主程序及各服务共享。
-
-- **使用场景**：账户资金与仓位同步、订单执行、行情订阅、策略回调等。
-- **实现边界**：仅覆盖连接建立、鉴权与基础会话生命周期管理，不包含订单路由、策略模板等上层业务逻辑。
-- **交付物**：配置清单、连接策略、会话状态机、监控与告警建议、与其他服务的交互关系。
+- **服务对象**：账户同步、订单执行、行情分发等微服务。所有调用方均通过 `IBAsyncClient` 暴露的异步接口完成与 IB Gateway/TWS 的交
+互。
+- **功能范围**：
+  1. 会话生命周期管理（连接、断开、重连）。
+  2. 账户概览与持仓查询。
+  3. 股票与期货下单。
+  4. 行情：DOM 深度、历史 K 线、实时价格流。
+- **非目标**：不承担策略管理、风控等上层业务逻辑；不再提供自定义的连接池或多租约分配器。
 
 ## 2. 会话拓扑与运行模式
 
 | 角色 | 描述 | 关键关注点 |
 | --- | --- | --- |
-| IB Gateway/TWS | 官方客户端，提供 API 接入。 | 端口配置、自动重连、每日重启窗口。 |
-| IB Connection Service | 本项目封装组件，作为统一会话管理入口。 | 会话生命周期、心跳维护、连接池化。 |
-| 上层业务服务 | 订单、账户、行情、策略等微服务。 | 通过 gRPC/消息总线请求连接服务执行具体动作。 |
-| 监控与日志模块 | 采集连接状态、错误与性能指标。 | 对接 Prometheus/日志中心并提供告警。 |
+| IB Gateway/TWS | 官方客户端，提供 API 接入。 | 主机端口配置、授权账号、每日维护窗口。 |
+| `IBAsyncClient` | 本项目的统一封装。 | 自动重连、线程安全的异步接口封装、异常转换。 |
+| 上层服务 | Account、Orders、Market Data、策略等。 | 依赖 `IBAsyncClient` 完成业务动作，通过配置注入连接参数。 |
+| 监控与日志 | Prometheus、集中式日志。 | 捕获连接状态、订单提交统计、行情订阅健康度。 |
 
-### 2.1 部署模式
+### 2.1 部署建议
 
-- **生产环境**：推荐独立容器/进程部署 IB Gateway，IB Connection Service 运行在同一内网，使用防火墙限制访问。配置自动重启脚本处理每日维护窗口。
-- **测试环境**：可使用 TWS + 纸面交易账号，通过 `.ini` 配置文件指定模拟模式。
-- **高可用性**：支持主备 Gateway，Connection Service 通过优先级列表选择可用节点，并在主节点不可用时自动切换。
+- **生产环境**：IB Gateway 与业务服务部署在同一内网，使用环境变量或配置中心注入网关主机、端口、`client_id`、认证信息。
+- **测试/回测环境**：可利用 `ib_async` 提供的模拟模式或项目内的 stub（`tests/ib/conftest.py`），在缺失真实 Gateway 时仍可执行单
+元测试。
+- **高可用**：若存在主备 Gateway，可通过配置传入候选主机列表，应用侧在重连失败时自行切换。`IBAsyncClient` 暂未内建主备切换，
+但保留在调用层实现的扩展点。
 
-## 3. 连接策略
+## 3. 连接生命周期
 
-### 3.1 初始化流程
+`IBAsyncClient` 对 `ib_async.IB` 的同步 API 进行异步包装，核心流程如下：
 
-1. 读取配置（账号、主机、端口、API 客户端 ID、重连策略）。
-2. 校验 Gateway 进程可用性（TCP 探测、健康检查接口）。
-3. 建立与 Gateway 的 socket 连接，完成 API 版本与鉴权握手。
-4. 注册回调监听器，初始化会话上下文（订单、行情、错误处理器）。
-5. 启动心跳与保活任务，记录连接时间戳及会话 ID。
+1. **connect()**：
+   - 创建 `IB()` 实例，应用 `IBGatewaySettings`（主机、端口、`client_id`、超时）。
+   - 通过 `asyncio.to_thread` 调用同步的 `ib.connect()`，连接失败会转换为 `IBConnectionError`。
+   - 初始化内部缓存（账户、仓位、行情订阅注册表）。
+2. **ensure_connected()**：
+   - 若连接断开，触发一次重连；支持指数退避，默认间隔 5s，最大 5min。
+   - 提供指标钩子记录连续失败次数，便于触发外部告警。
+3. **disconnect()**：
+   - 取消所有行情订阅、释放线程资源，并通过 `ib.disconnect()` 关闭会话。
+4. **重新订阅策略**：
+   - 在重连成功后，调用方可根据业务需求重新发起 `stream_market_depth()`、`stream_real_time_price()` 等订阅。
 
-### 3.2 重连策略
+## 4. 配置结构
 
-- **主动重连**：当心跳超时、错误代码表明连接断开时，触发指数退避重连（首个间隔 5s，最大 5min）。
-- **计划重启**：支持在每日停盘窗口前触发温和断开与重连，避免延时累积。
-- **主备切换**：在连续 N 次（默认 3 次）重连失败后，切换到备份 Gateway；同时向通知中心发送告警。
-
-### 3.3 会话限流与资源管理
-
-- 限制并发请求数，遵循 IB API 节流规则（默认 50 req/s）。
-- 维护订单与行情订阅的引用计数，确保重复订阅合并，取消时仅在引用归零后执行。
-- 对策略服务暴露 `acquire_session(scope)` 接口，明确使用场景（订单/行情）并记录审计日志。
-
-## 4. 配置清单
-
-### 4.1 核心配置结构
+`IBGatewaySettings` 位于 `src/ib/config.py`，采用 `dataclass` 定义，支持从环境变量或字典加载：
 
 ```yaml
 ib:
-  environment: "paper"           # paper / live
-  gateway:
-    hosts:
-      - host: 10.0.0.5
-        port: 7497
-        priority: 1
-      - host: 10.0.0.6
-        port: 7497
-        priority: 2
-    client_id_base: 1001          # 每个子服务会根据 base + offset 生成独立客户端 ID
-    connect_timeout: 10s
-    read_timeout: 30s
-  account:
-    username: "paper_user"
-    password: "${IB_PASSWORD}"
-    region: "US"
+  host: 127.0.0.1
+  port: 7497
+  client_id: 1001
+  connect_timeout: 10
+  read_timeout: 30
+  account: DU1234567
+  dom_depth: 5
+  market_data_queue: 1000
   reconnect:
-    enabled: true
     max_attempts: 12
-    backoff_initial: 5s
-    backoff_max: 300s
-  scheduling:
-    trading_sessions:
-      - days: ["MON", "TUE", "WED", "THU", "FRI"]
-        start: "08:00"
-        end: "17:30"
-    maintenance_window:
-      start: "17:45"
-      end: "18:30"
-  throttling:
-    max_requests_per_second: 40
-    max_subscriptions: 100
-  logging:
-    level: INFO
-    log_dir: logs/ib_connection
-  metrics:
-    enable_prometheus: true
-    scrape_port: 9315
+    backoff_initial: 5
+    backoff_max: 300
 ```
 
-### 4.2 安全策略
+关键约束：
 
-- 密码/Token 均通过环境变量或密钥管理服务注入。
-- 生产环境启用专线/VPN，限制访问 IP；同时配置 Gateway 白名单。
-- 对所有敏感操作记录审计日志（执行人、时间、目的账户）。
+- 必须显式指定 `client_id`，不同服务需避免冲突。
+- 下单接口依赖 `account` 字段自动填充账户编号。
+- `dom_depth` 与 `market_data_queue` 影响行情流的内存占用，需要结合业务评估。
+- 所有敏感信息（账号、密码、代理配置）应由环境变量或密钥管理服务提供。
 
-## 5. 会话状态机与模块职责
+## 5. 功能能力矩阵
 
-```mermaid
-stateDiagram-v2
-    [*] --> Idle
-    Idle --> Connecting: start()
-    Connecting --> Authenticating: TCP connected
-    Authenticating --> Ready: handshake success
-    Authenticating --> Reconnecting: handshake failure
-    Ready --> Ready: heartbeat
-    Ready --> Reconnecting: heartbeat timeout / error
-    Ready --> GracefulShutdown: maintenance window
-    Reconnecting --> Connecting: backoff expires
-    GracefulShutdown --> Idle: disconnect complete
-    Reconnecting --> Failed: attempts exceeded
-    Failed --> Idle: manual reset
-```
-
-### 5.1 核心组件
-
-| 组件 | 主要职责 | 备注 |
+| 能力 | 接口 | 说明 |
 | --- | --- | --- |
-| `IBConnectionManager` | 管理会话状态机、连接/断开、事件分发。 | 提供异步接口，封装底层 API 回调。 |
-| `SessionRegistry` | 记录各子服务的会话占用，协调 client_id 分配。 | 支持持久化最近的连接历史。 |
-| `GatewayWatcher` | 通过 TCP 探测与日志分析监测 Gateway 状态。 | 发布状态到 Redis 通道供前端展示。 |
-| `ThrottleController` | 控制请求速率与订阅数量，触发排队或拒绝。 | 与队列管理模块协作。 |
-| `ConfigProvider` | 解析 YAML/环境变量配置，支持热加载。 | 触发动态更新，如调整限流阈值。 |
-| `MetricsReporter` | 采集延迟、失败次数、重连次数等指标。 | 推送到 Prometheus/日志。 |
+| 账户信息 | `get_account_summary()` | 返回净值、保证金、现金等字段，来源于 `ib.accountSummary()`。 |
+| 仓位信息 | `get_positions()` | 对 `ib.positions()` 结果进行标准化转换。 |
+| 股票下单 | `place_stock_order()` | 支持 `MKT`、`LMT`，必要时校验 `limit_price`，失败抛出 `IBOrderError`。 |
+| 期货下单 | `place_future_order()` | 自动填充合约月份、交易所等属性，复用统一的返回结构。 |
+| 历史行情 | `get_historical_data()` | 包装 `reqHistoricalData`，支持多种 bar size 与 duration。 |
+| DOM 深度 | `stream_market_depth()` | 异步生成器，每次产出 `DOMSnapshot`，内部处理订阅/取消逻辑。 |
+| 实时价格 | `stream_real_time_price()` | 异步生成器，推送最新买卖价、成交价。 |
 
-## 6. 与其他模块的交互
+## 6. 与平台其他模块的协作
 
-| 模块 | 交互方式 | 说明 |
+| 模块 | 协作方式 | 要点 |
 | --- | --- | --- |
-| 主程序后台 | gRPC/REST API | 提供连接状态查询、强制重连、会话分配接口。 |
-| 通知中心 | Redis Pub/Sub | 推送重连失败、会话切换等告警事件。 |
-| 订单服务 | gRPC | 发起下单、撤单请求，获取执行回报。 |
-| 行情服务 | 消息队列 | 订阅实时行情并转发至 WebSocket/数据库。 |
-| 风控服务 | gRPC/Redis | 查询账户权益、保证金占用，执行风控拦截。 |
-| 日志模块 | Logging API | 输出操作日志与诊断信息。 |
+| Account/Orders 服务 | 依赖注入 | 在启动时初始化 `IBAsyncClient`，统一通过其接口完成查询与下单。 |
+| 行情分发服务 | 异步订阅 | 使用 `stream_market_depth()`、`stream_real_time_price()`，将数据转发至消息队列或 WebSocket。 |
+| 风控服务 | 同步调用 | 通过账户/仓位接口获取最新风险指标，异常时抛出自定义错误供上游处理。 |
+| 监控与日志 | 指标钩子 | 对接 Prometheus，记录连接状态、请求耗时、订阅数量；日志按 INFO/WARN/ERROR 分级输出。 |
 
 ## 7. 运维与监控建议
 
-- **指标采集**：连接时延、活跃订阅数、订单请求数、失败/超时次数、当前 Gateway ID。
-- **日志分级**：INFO 记录连接与心跳、WARN 记录短暂超时、ERROR 记录重连失败或鉴权异常。
-- **告警策略**：
-  - 5 分钟内连续 3 次重连失败 => 高优先级告警。
-  - 会话在交易时段内处于 `Idle` 状态超过 1 分钟 => 立即通知运维。
-  - 请求速率达到阈值 80% => 提醒关注。
-- **演练建议**：每月进行一次主备切换演练，校验恢复时间 < 2 分钟。
+- **健康检查**：定时调用 `ensure_connected()` 或轻量级账户查询，验证会话有效性。
+- **指标收集**：
+  - 连接状态、重连次数、最后一次成功连接时间。
+  - 下单成功率、订单平均响应时间。
+  - 行情队列长度、订阅数量、最近一条数据时间戳。
+- **告警阈值**：连续 3 次重连失败、行情队列超过 80% 容量、实时价格超过 30 秒未更新。
+- **日志规范**：连接事件以 INFO 记录；重连与轻微超时使用 WARN；下单失败、订阅异常使用 ERROR 并附带上下文。
 
-## 8. 后续工作排期
+## 8. 后续规划
 
-| 阶段 | 目标 | 依赖 |
-| --- | --- | --- |
-| 连接工厂与会话管理实现 | 编写 `IBConnectionManager`、`SessionRegistry` 具体实现，并提供单元测试。 | 本文档配置与策略确定。 |
-| 服务客户端模板封装 | 为订单、行情、账户服务编写 SDK 封装，复用连接管理能力。 | 连接工厂就绪。 |
-| 模拟测试用例编写 | 构建模拟 Gateway/TWS 行为的测试夹具，覆盖重连与限流。 | 客户端模板。 |
-
-## 9. 交付记录
-
-- 2024-05-03：完成 IB 连接封装的需求确认与配置方案梳理，输出本设计文档。
+- 与通知系统集成，在重连失败或行情中断时主动推送告警。
+- 扩展期权、债券等合约类型的下单能力。
+- 引入更完善的回测/仿真环境，结合 `ib_async` 的 sandbox 或第三方模拟器，实现自动化的恢复测试。
 

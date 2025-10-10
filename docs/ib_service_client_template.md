@@ -1,95 +1,90 @@
-# IB 连接封装：服务客户端模板封装
+# IB 基础封装：服务侧使用指引
 
-本轮迭代在既有的连接管理与会话注册表基础上，为上层微服务提供了可复用的客户端模板。通过该模板，订单、行情、风控等模块能够在不关心底层连接细节的情况下获取稳定的 IB API 会话，并在任务执行完成后自动释放资源。
+随着 `ib_async` 封装完成，服务无需再关注复杂的连接状态机或租约管理。本文给出微服务在账户、订单、行情等场景下复用 `IBAsyncClient` 的方法，并说明与其他基础设施（日志、队列、Redis）集成时的注意事项。
 
-## 1. 设计目标
+## 1. 设计目标回顾
 
-- **连接即用**：自动启动并等待 `IBConnectionManager` 达到 READY 状态，不需要重复编写连接轮询代码。
-- **租约封装**：统一通过 `SessionRegistry` 申请/归还 `client_id`，避免重复占用或泄漏。
-- **上下文友好**：提供 `async with` 语法糖和 `execute(handler)` 辅助方法，包装会话生命周期，降低出错概率。
-- **元数据透传**：支持在租约上附加服务/策略等上下文信息，用于审计和监控。
+- **快速接入**：提供统一的 `IBAsyncClient`，内部负责连接、重连与异常包装。
+- **业务友好**：订单与行情 API 通过数据类描述，减少与底层 IB 对象的耦合。
+- **易于测试**：所有同步调用均通过注入式 `call_runner` 包装，可在测试中替换为本地执行或 Fake IB 客户端。
 
-## 2. 代码结构
-
-```
-src/ib/
-├── service.py            # 新增：服务客户端模板与会话上下文定义
-└── manager.py            # 扩展：暴露 registry 属性并支持 wait_until_ready()
-```
-
-核心类型说明：
-
-| 类型 | 职责 | 说明 |
-| --- | --- | --- |
-| `IBServiceClient` | 组合连接管理器与租约，提供 `acquire()`、`execute()` 等高阶接口。 | 初始化时指定 `owner`、默认 `scope` 与元数据。 |
-| `IBServiceSession` | `dataclass` 包装体，包含激活的 `IBClient` 与 `SessionLease`。 | 在 handler 内部访问 `client_id`、元数据等信息。 |
-
-`IBConnectionManager` 新增的 `wait_until_ready()` 方法可供模板阻塞等待 READY 状态，若状态进入 FAILED/STOPPED，会抛出 `GatewayUnavailableError` 以便上层处理。
-
-## 3. 使用方式
+## 2. 推荐依赖注入方式
 
 ```python
-from ib import (
-    GatewayEndpoint,
-    IBReconnectPolicy,
-    IBServiceClient,
-    IBSettings,
-    SessionRegistry,
-)
-from ib.factory import IBConnectionFactory
+from src.ib import IBAsyncClient, IBGatewaySettings
 
-settings = ...  # 复用既有配置加载逻辑
-factory = IBConnectionFactory(settings=settings, client_factory=create_native_ib_client)
-manager = factory.create_manager()
-service_client = IBServiceClient(
-    manager,
-    owner="orders",
-    default_scope="execution",
-    default_metadata={"service": "orders"},
-)
+settings = IBGatewaySettings.from_env()
+ib_client = IBAsyncClient(settings)
 
-async def place_order(order_request):
-    async def handler(session):
-        client = session.client
-        lease = session.lease
-        # 通过 client 发送订单，lease.client_id 供审计使用
-        await client.placeOrder(order_request)
-        return lease.client_id
+async def startup():
+    await ib_client.connect()
 
-    return await service_client.execute(handler, metadata={"strategy": order_request.strategy_id})
+async def shutdown():
+    await ib_client.disconnect()
 ```
 
-`execute()` 会确保：
+- 在 FastAPI/Lifespan、队列 worker 或调度器启动时调用 `startup()`，确保连接建立。
+- 如果服务具备自定义事件循环（如策略引擎），可通过 `IBAsyncClient(call_runner=...)` 注入自定义执行器，将 `ib_async` 调用委托给线程池或序列化器。
 
-1. 启动连接管理器并等待 READY；
-2. 申请会话租约（scope 默认为初始化时的 `default_scope`，可在调用时覆盖）；
-3. 将 `IBServiceSession` 传入 handler；
-4. handler 完成（无论成功或抛出异常）后自动归还租约。
+## 3. 常用业务片段
 
-若需要更细粒度控制，也可以使用 `async with service_client.acquire()`：
+### 3.1 账户与仓位查询
 
 ```python
-async with service_client.acquire(scope="market-data", metadata={"symbol": "AAPL"}) as session:
-    client = session.client
-    await client.reqMktData(session.lease.client_id, contract, "", False, False, [])
+summary = await ib_client.get_account_summary()
+positions = await ib_client.get_positions()
 ```
 
-## 4. 测试覆盖
+返回类型分别为 `AccountSummaryItem` 与 `PositionItem`，可直接序列化后写入 Redis 或 MariaDB。
 
-新增 `tests/ib/test_service_client.py`，验证：
+### 3.2 下单
 
-- 上下文获取后租约自动释放；
-- `execute()` 正确透传 handler 返回值并合并默认/临时元数据；
-- Gateway 一直不可用时会抛出 `GatewayUnavailableError`。
+```python
+from src.ib import StockOrderRequest
 
-同时将原有连接管理测试中使用的假客户端/配置提取至 `tests/ib/helpers.py`，供多处测试复用。
+order = StockOrderRequest(
+    symbol="AAPL",
+    side="BUY",
+    quantity=50,
+    order_type="LMT",
+    limit_price=190.5,
+    account="DU123456",
+)
+result = await ib_client.place_stock_order(order)
+```
 
-## 5. 后续工作
+- 若缺少限价或参数非法，会抛出 `IBOrderError`。
+- 返回的 `OrderResult` 包含 `order_id`、`status`、成交信息及关键信息的字典快照，可用于后续追踪。
 
-- 结合真实 IB API 适配器实现具体的订单/行情服务客户端，并在 handler 中补充节流控制。
-- 在监控层面记录 `IBServiceClient` 的租约申请频次与失败原因，为容量规划提供数据。
-- 在后续“模拟测试用例编写”阶段，引入更加逼真的 Gateway 模拟器以验证多租约并发与异常场景。
+### 3.3 行情
 
-## 6. 交付记录
+```python
+from src.ib.orders import StockOrderRequest
 
-- 2024-05-05：完成服务客户端模板封装，实现连接等待、租约上下文与测试覆盖，并更新设计文档。
+stock_contract, _ = StockOrderRequest(symbol="AAPL", side="BUY", quantity=1, order_type="MKT").build()
+async for tick in ib_client.stream_real_time_price(stock_contract):
+    process_tick(tick)
+```
+
+- DOM 行情使用 `stream_market_depth(contract, depth=10)`。
+- 历史数据使用 `get_historical_data(contract, duration="30 D", bar_size="1 hour")`。
+
+确保在退出时取消订阅：使用 `async for` 结合 `break` 或 `return`，触发最终的 `finally` 块自动调用 `cancelMktData`/`cancelMktDepth`。
+
+## 4. 测试策略
+
+- 通过依赖注入将 `ib_factory` 设置为 `FakeIB`，可模拟订单、行情、账户返回值。
+- `tests/ib/conftest.py` 会在缺失 `ib_async` 时注入最小化 stub，配合 `call_runner=instant_runner` 即可在本地 CI 环境运行。
+- 推荐在服务层编写薄包装，依赖 `IBAsyncClient` 并将结果写入内部 DTO，方便打桩。
+
+## 5. 与其他模块的协作
+
+- **日志**：捕获 `IBConnectionError`/`IBOrderError`/`IBMarketDataError`，结合统一的日志配置进行分类记录。
+- **队列/任务**：`stream_real_time_price` 与 `stream_market_depth` 返回的异步迭代器可在后台任务中消费，再通过 Redis Pub/Sub 或内存队列转发。
+- **监控**：可将连接状态、订阅数量等指标推送至监控模块，为重连与容量预警提供依据。
+
+## 6. 后续拓展
+
+- 在 Account/Orders 服务中整合风险校验与仓位同步。
+- 实现多合约批量行情订阅与节流策略。
+- 与策略服务协作，提供统一的下单与行情回调接口。

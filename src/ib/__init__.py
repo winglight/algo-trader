@@ -1,48 +1,26 @@
-"""Interactive Brokers connection management package."""
+"""High-level wrapper around :mod:`ib_async` for Interactive Brokers services."""
 
-from .config import (
-    GatewayEndpoint,
-    GatewaySettings,
-    IBAccountSettings,
-    IBLoggingSettings,
-    IBMetricsSettings,
-    IBReconnectPolicy,
-    IBSchedulingSettings,
-    IBSettings,
-    IBThrottlingSettings,
-    TradingSession,
-)
-from .errors import (
-    IBConnectionError,
-    GatewayUnavailableError,
-    SessionAcquisitionError,
-)
-from .manager import IBConnectionManager
-from .registry import ConnectionEvent, SessionLease, SessionRegistry
-from .factory import IBConnectionFactory
-from .states import ConnectionState
-from .service import IBServiceClient, IBServiceSession
+from .client import AccountSummaryItem, IBAsyncClient, PositionItem
+from .config import IBGatewaySettings
+from .exceptions import IBConnectionError, IBMarketDataError, IBOrderError
+from .market_data import DOMLevel, DOMSnapshot, HistoricalBar, RealTimePrice
+from .orders import FutureOrderRequest, OrderResult, OrderSide, OrderType, StockOrderRequest
 
 __all__ = [
-    "GatewayEndpoint",
-    "GatewaySettings",
-    "IBAccountSettings",
-    "IBLoggingSettings",
-    "IBMetricsSettings",
-    "IBReconnectPolicy",
-    "IBSchedulingSettings",
-    "IBSettings",
-    "IBThrottlingSettings",
-    "TradingSession",
+    "IBAsyncClient",
+    "IBGatewaySettings",
     "IBConnectionError",
-    "GatewayUnavailableError",
-    "SessionAcquisitionError",
-    "IBConnectionManager",
-    "ConnectionEvent",
-    "SessionLease",
-    "SessionRegistry",
-    "IBConnectionFactory",
-    "ConnectionState",
-    "IBServiceClient",
-    "IBServiceSession",
+    "IBMarketDataError",
+    "IBOrderError",
+    "AccountSummaryItem",
+    "PositionItem",
+    "DOMLevel",
+    "DOMSnapshot",
+    "HistoricalBar",
+    "RealTimePrice",
+    "FutureOrderRequest",
+    "OrderResult",
+    "OrderSide",
+    "OrderType",
+    "StockOrderRequest",
 ]
