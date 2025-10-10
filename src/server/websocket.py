@@ -8,6 +8,7 @@ import logging
 import time
 from collections import defaultdict
 from datetime import datetime, timezone
+from importlib.util import find_spec
 from typing import Any, Iterable, Mapping, MutableMapping
 
 from fastapi import status
@@ -292,4 +293,7 @@ def _decode_payload(data: Any) -> Any:
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # pragma: no cover - used only for type checking
-    from redis_client.manager import RedisClientManager
+    if find_spec("redis_client") is not None:
+        from redis_client.manager import RedisClientManager
+    else:  # pragma: no cover - fallback when executed as part of the src package
+        from src.redis_client.manager import RedisClientManager
