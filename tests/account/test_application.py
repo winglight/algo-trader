@@ -1,0 +1,347 @@
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+pytest.importorskip("fastapi")
+
+from fastapi.testclient import TestClient
+
+from src.account import AccountServiceResources, AccountServiceSettings, create_app
+from src.account.service import AccountDataService, AccountDataUnavailable
+from src.app_logging.config import LoggingConfig
+from src.ib.client import AccountSummaryItem, PositionItem
+from src.queue_manager.queue import QueueEmpty, TaskQueue
+from src.queue_manager.settings import QueueSettings
+
+
+class DummyRedisClient:
+    def __init__(self) -> None:
+        self.messages: list[tuple[str, str]] = []
+
+    async def ping(self) -> None:  # pragma: no cover - simple awaitable
+        return None
+
+    async def publish(self, channel: str, payload: str) -> int:
+        self.messages.append((channel, payload))
+        return 1
+
+
+class DummyRedisManager:
+    def __init__(self) -> None:
+        self.initialised = False
+        self.closed = False
+        self.client = DummyRedisClient()
+
+    async def init_pool(self) -> DummyRedisClient:
+        self.initialised = True
+        await self.client.ping()
+        return self.client
+
+    async def get_client(self) -> DummyRedisClient:
+        self.initialised = True
+        return self.client
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+class DummyEngine:
+    def __init__(self) -> None:
+        self.disposed = False
+
+    async def dispose(self) -> None:
+        self.disposed = True
+
+
+class DummyIBClient:
+    def __init__(
+        self,
+        summary_items: list[AccountSummaryItem],
+        position_items: list[PositionItem],
+    ) -> None:
+        self.summary_items = summary_items
+        self.position_items = position_items
+        self.summary_calls = 0
+        self.positions_calls = 0
+        self.disconnected = False
+
+    async def get_account_summary(self) -> list[AccountSummaryItem]:
+        self.summary_calls += 1
+        return list(self.summary_items)
+
+    async def get_positions(self) -> list[PositionItem]:
+        self.positions_calls += 1
+        return list(self.position_items)
+
+    async def disconnect(self) -> None:
+        self.disconnected = True
+
+
+@pytest.mark.anyio
+async def test_create_app_initialises_dependencies(tmp_path) -> None:
+    log_dir = tmp_path / "logs"
+    logging_config = LoggingConfig(
+        module_name="account-service-test",
+        log_dir=log_dir,
+        stream=True,
+    )
+
+    redis_manager = DummyRedisManager()
+
+    created_engines: list[DummyEngine] = []
+
+    def database_factory() -> DummyEngine:
+        engine = DummyEngine()
+        created_engines.append(engine)
+        return engine
+
+    queue = TaskQueue(QueueSettings(name="account-subscription"))
+
+    resources = AccountServiceResources(
+        logging_config=logging_config,
+        redis_manager=redis_manager,
+        database_factory=database_factory,  # type: ignore[assignment]
+        queues={queue.name: queue},
+    )
+
+    settings = AccountServiceSettings(cors_enabled=False)
+    app = create_app(settings=settings, resources=resources)
+
+    assert app.state.settings is settings
+    assert app.state.resources is resources
+
+    with TestClient(app) as client:
+        assert redis_manager.initialised is True
+        assert created_engines, "database factory should be invoked during startup"
+
+        response = client.get("/health")
+        assert response.status_code == 200
+        assert response.json() == {"status": "ok"}
+
+        ready = client.get("/ready")
+        assert ready.status_code == 200
+        payload = ready.json()
+        assert payload["status"] == "ready"
+        assert payload["dependencies"]["redis"] is True
+        assert payload["dependencies"]["database"] is True
+        queues_status = payload["dependencies"]["queues"]
+        assert queue.name in queues_status
+        assert queues_status[queue.name]["size"] == 0
+
+    assert redis_manager.closed is True
+    assert created_engines[0].disposed is True
+
+
+def _build_summary(account: str, value: str = "100000") -> list[AccountSummaryItem]:
+    return [
+        AccountSummaryItem(account=account, tag="NetLiquidation", value=value, currency="USD"),
+        AccountSummaryItem(account=account, tag="AvailableFunds", value="50000", currency="USD"),
+    ]
+
+
+def _build_positions(account: str) -> list[PositionItem]:
+    return [
+        PositionItem(
+            account=account,
+            contract_id=1,
+            symbol="ES",
+            sec_type="FUT",
+            exchange="GLOBEX",
+            currency="USD",
+            position=2.0,
+            avg_cost=4200.5,
+        ),
+        PositionItem(
+            account=account,
+            contract_id=2,
+            symbol="AAPL",
+            sec_type="STK",
+            exchange="NASDAQ",
+            currency="USD",
+            position=10.0,
+            avg_cost=180.0,
+        ),
+    ]
+
+
+@pytest.mark.anyio
+async def test_account_endpoint_uses_cache(tmp_path) -> None:
+    redis_manager = DummyRedisManager()
+    account_id = "DU111111"
+    ib_client = DummyIBClient(_build_summary(account_id), _build_positions(account_id))
+
+    resources = AccountServiceResources(
+        redis_manager=redis_manager,
+        ib_client_factory=lambda: ib_client,  # type: ignore[arg-type]
+    )
+    settings = AccountServiceSettings(
+        cors_enabled=False,
+        publish_on_startup=False,
+    )
+
+    app = create_app(settings=settings, resources=resources)
+
+    with TestClient(app) as client:
+        response = client.get("/account")
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["account"] == account_id
+        assert payload["fields"]["NetLiquidation"]["value"] == "100000"
+        assert payload["metrics"]["NetLiquidation"] == pytest.approx(100000.0)
+        assert ib_client.summary_calls == 1
+        assert ib_client.positions_calls == 1
+
+        cached = client.get("/account")
+        assert cached.status_code == 200
+        assert ib_client.summary_calls == 1
+
+        ib_client.summary_items = _build_summary(account_id, value="120000")
+        refreshed = client.get("/account", params={"refresh": "true"})
+        assert refreshed.status_code == 200
+        assert ib_client.summary_calls == 2
+        assert refreshed.json()["metrics"]["NetLiquidation"] == pytest.approx(120000.0)
+
+
+@pytest.mark.anyio
+async def test_positions_endpoint_returns_positions() -> None:
+    redis_manager = DummyRedisManager()
+    account_id = "DU222222"
+    ib_client = DummyIBClient(_build_summary(account_id), _build_positions(account_id))
+
+    resources = AccountServiceResources(
+        redis_manager=redis_manager,
+        ib_client_factory=lambda: ib_client,  # type: ignore[arg-type]
+    )
+    settings = AccountServiceSettings(
+        cors_enabled=False,
+        publish_on_startup=False,
+    )
+
+    app = create_app(settings=settings, resources=resources)
+
+    with TestClient(app) as client:
+        response = client.get("/positions")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["account"] == account_id
+        assert data["count"] == 2
+        assert len(data["positions"]) == 2
+        assert ib_client.summary_calls == 1
+        assert ib_client.positions_calls == 1
+
+
+@pytest.mark.anyio
+async def test_account_subscription_publishes_to_redis() -> None:
+    redis_manager = DummyRedisManager()
+    account_id = "DU333333"
+    ib_client = DummyIBClient(_build_summary(account_id), _build_positions(account_id))
+    settings = AccountServiceSettings(
+        publish_on_startup=False,
+        subscription_poll_interval=0.05,
+        redis_channel_prefix="test:",
+    )
+    queue = TaskQueue(QueueSettings(name="account-subscription"))
+    service = AccountDataService(
+        settings,
+        ib_client_factory=lambda: ib_client,  # type: ignore[arg-type]
+        redis_manager=redis_manager,
+        command_queue=queue,
+    )
+
+    await service.startup()
+    subscribe = await service.subscribe()
+    assert subscribe["status"] == "subscribed"
+    assert service.is_publishing is True
+    await asyncio.sleep(0.12)
+    await service.unsubscribe()
+    assert service.is_publishing is False
+    await service.shutdown()
+
+    assert ib_client.summary_calls >= 1
+    assert ib_client.disconnected is True
+    assert queue.inflight() == 0
+
+    channels = [channel for channel, _ in redis_manager.client.messages]
+    assert f"test:{settings.redis_account_channel}" in channels
+    assert f"test:{settings.redis_positions_channel}" in channels
+
+
+@pytest.mark.anyio
+async def test_subscribe_endpoint_handles_missing_ib_factory() -> None:
+    resources = AccountServiceResources()
+    settings = AccountServiceSettings(
+        cors_enabled=False,
+        publish_on_startup=False,
+    )
+    app = create_app(settings=settings, resources=resources)
+
+    with TestClient(app) as client:
+        response = client.post("/account/subscribe")
+        assert response.status_code == 503
+
+
+@pytest.mark.anyio
+async def test_account_service_requires_ib_client() -> None:
+    settings = AccountServiceSettings(publish_on_startup=False)
+    service = AccountDataService(settings, ib_client_factory=None, redis_manager=None)
+
+    with pytest.raises(AccountDataUnavailable):
+        await service.get_account_snapshot()
+
+
+@pytest.mark.anyio
+async def test_subscribe_and_unsubscribe_endpoints_drive_scheduler() -> None:
+    redis_manager = DummyRedisManager()
+    account_id = "DU444444"
+    ib_client = DummyIBClient(_build_summary(account_id), _build_positions(account_id))
+
+    queue = TaskQueue(QueueSettings(name="account-subscription"))
+    resources = AccountServiceResources(
+        redis_manager=redis_manager,
+        ib_client_factory=lambda: ib_client,  # type: ignore[arg-type]
+        queues={queue.name: queue},
+    )
+    settings = AccountServiceSettings(
+        cors_enabled=False,
+        publish_on_startup=False,
+        subscription_queue_name=queue.name,
+        subscription_poll_interval=0.05,
+        redis_channel_prefix="test:",
+    )
+
+    app = create_app(settings=settings, resources=resources)
+
+    with TestClient(app) as client:
+        response = client.post("/account/subscribe")
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["status"] == "subscribed"
+        assert payload["subscriptions"] == 1
+
+        await asyncio.sleep(0.12)
+
+        unsubscribe = client.post("/account/unsubscribe")
+        assert unsubscribe.status_code == 200
+        unsub_payload = unsubscribe.json()
+        assert unsub_payload["status"] == "unsubscribed"
+        assert unsub_payload["subscriptions"] == 0
+
+    actions: list[str] = []
+    while True:
+        try:
+            message = await queue.dequeue(timeout=0.05)
+        except QueueEmpty:
+            break
+        else:
+            actions.append(str(message.payload.get("action")))
+            await queue.ack(message.id)
+
+    assert "publish" in actions, "scheduler should enqueue publish tasks"
+    assert "subscribe" in actions
+    assert "unsubscribe" in actions
+
+    channels = [channel for channel, _ in redis_manager.client.messages]
+    assert f"test:{settings.redis_account_channel}" in channels
+    assert f"test:{settings.redis_positions_channel}" in channels
