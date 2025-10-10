@@ -9,7 +9,7 @@ from typing import Sequence
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp
 
-from app_logging.context import ContextRequestIdManager
+from ..app_logging.context import ContextRequestIdManager
 from .security import (
     AuthenticatedUser,
     InvalidTokenError,
