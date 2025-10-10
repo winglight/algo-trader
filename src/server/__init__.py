@@ -1,5 +1,8 @@
 """FastAPI application factory and configuration exports."""
 
+# Ensure anyio compatibility shims are initialised before public imports.
+from . import anyio_compat as _anyio_compat  # noqa: F401
+
 from .application import create_app
 from .config import AppSettings, ManagedServiceConfig, ServiceDocConfig, load_app_settings
 from .resources import AppResources
