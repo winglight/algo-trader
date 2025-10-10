@@ -9,8 +9,8 @@ services:
     env_file:
       - .env.example
     environment:
-      REDIS_HOST: redis
-      MARIADB_HOST: mariadb
+      REDIS_URL: redis://redis:6379/0
+      MARIADB_URL: mariadb://app_user:change_me@mariadb:3306/algo_trader
     volumes:
       - ./logs:/app/logs
       - ./data:/app/data
