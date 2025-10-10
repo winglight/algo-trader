@@ -26,6 +26,7 @@ if TYPE_CHECKING:  # pragma: no cover - used for type hints only
     from .notifications import NotificationManager
     from .services import ServiceController, ServiceHealthChecker, ServiceRegistry
     from .market_data import BackfillManager, MarketDataCatalog
+    from .account import AccountServiceClient
 
 try:  # pragma: no cover - optional dependency
     if find_spec("database") is not None:
@@ -54,3 +55,4 @@ class AppResources:
     service_controller: "ServiceController | None" = None
     market_data_catalog: "MarketDataCatalog | None" = None
     backfill_manager: "BackfillManager | None" = None
+    account_client: "AccountServiceClient | None" = None

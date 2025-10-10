@@ -19,6 +19,7 @@ if find_spec("redis_client") is not None:
 else:  # pragma: no cover - fallback when executed as part of the src package
     from src.redis_client.manager import RedisDependencyError
 
+from .account import AccountServiceClient
 from .config import AppSettings
 from .anyio_compat import register_asyncio_loop
 from .middleware import AuthMiddleware, RequestIdMiddleware
@@ -61,6 +62,7 @@ def create_app(
         database_engine = None
         redis_forward_task = None
         redis_forward_stop: asyncio.Event | None = None
+        account_client = app.state.account_client
         if resources.database_factory is not None:
             database_engine = resources.database_factory()
             app.state.database_engine = database_engine
@@ -86,6 +88,8 @@ def create_app(
                 dispose = getattr(database_engine, "dispose", None)
                 if callable(dispose):
                     await dispose()
+            if account_client is not None:
+                await account_client.aclose()
             for queue in app.state.queues.values():
                 await queue.requeue_inflight()
             if redis_forward_stop is not None:
@@ -142,6 +146,14 @@ def create_app(
         catalog=catalog,
     )
     app.state.backfill_manager = backfill_manager
+
+    account_client = resources.account_client
+    if account_client is None and settings.account_service_url:
+        account_client = AccountServiceClient(
+            settings.account_service_url,
+            timeout=settings.account_request_timeout,
+        )
+    app.state.account_client = account_client
 
     app.add_middleware(RequestIdMiddleware)
     app.add_middleware(
