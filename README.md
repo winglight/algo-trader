@@ -1,1 +1,72 @@
-# algo-trader
+# Algo Trader
+
+## 项目简介
+Algo Trader 是一个围绕 Interactive Brokers 网关构建的自动化量化交易平台后端雏形。当前仓库聚焦于后端基础能力的搭建：使用 FastAPI 作为网关框架，整合日志、Redis 消息总线、内存队列、数据库访问层以及策略运行时配置等模块，为后续拆分服务与前端可视化奠定基础。
+
+## 当前功能模块
+- **FastAPI 主程序**：`src/server` 提供 `create_app()` 工厂、生命周期管理、认证中间件、WebSocket 集线器及健康检查、文档聚合等路由，能够在启动阶段统一初始化日志、Redis、数据库与内部队列资源。
+- **配置管理**：通过 `AppSettings` 支持从环境变量加载应用元信息、CORS、JWT、托管子服务与 WebSocket 通道配置，便于在 `.env` 或部署环境中集中控制行为。
+- **统一日志**：`src/app_logging` 实现结构化 JSON 日志、按天滚动、`request_id` 上下文绑定与控制台输出开关，可在任意服务中一致化记录关键事件。
+- **Redis 客户端封装**：提供 `RedisSettings`、`RedisClientManager` 与 `PubSubChannel`，涵盖连接初始化、健康检查、JSON 序列化及发布/订阅封装，方便与消息总线集成。
+- **内存任务队列**：`src/queue_manager` 包含可见性超时、指数退避重试与异步 Worker 封装，支持后续订单、风控等子服务调度任务。
+- **数据库访问层**：`src/database` 提供基于异步引擎的会话工厂、仓储基类、初始化/迁移工具，当前默认以 SQLite 适配单元测试，未来可切换到 MariaDB。
+- **Parquet I/O**：`src/parquet_io` 封装 PyArrow Schema 校验、分区写入与区间读取，支持将历史行情落盘至 `data/` 目录。
+- **策略运行时配置**：`src/strategy` 定义策略时间窗与周末跳过逻辑，可序列化导出/更新，为策略服务提供统一的调度规则。
+
+## 目录速览
+```
+├── src/              # 后端源码（服务网关、日志、Redis、队列、数据库、策略等）
+├── tests/            # Pytest 用例，覆盖核心模块行为
+├── demo/             # 示例数据库脚本、策略样例等开发素材
+├── docs/             # 各模块设计文档与需求规范
+├── data/             # 默认数据存储路径（Parquet、数据库文件等）
+└── logs/             # 默认日志输出目录
+```
+
+## 环境要求
+- Python 3.10+
+- 可选：Redis（用于实际运行消息总线）、MariaDB（生产环境持久化），开发阶段默认可使用内建内存实现或 SQLite。
+- 若使用 Parquet 读写功能需额外安装 `pyarrow`。
+
+## 快速开始
+1. 克隆仓库并切换目录：
+   ```bash
+   git clone <repo-url>
+   cd algo-trader
+   ```
+2. （推荐）创建虚拟环境：
+   ```bash
+   python -m venv .venv
+   source .venv/bin/activate  # Windows 使用 .venv\Scripts\activate
+   ```
+3. 安装依赖：
+   ```bash
+   pip install -r requirements.txt
+   ```
+4. 初始化配置：复制 `.env.example` 为 `.env`，按需修改管理员账号、JWT 密钥、Redis/MariaDB 等连接参数。
+5.（可选）准备本地数据：可以直接使用 `demo/db.sql` 在 SQLite/MariaDB 中初始化基础表结构，并按需创建 `data/` 与 `logs/` 目录存放持久化文件。
+
+### 启动 FastAPI 服务
+开发模式下可使用 Uvicorn 启动主程序：
+```bash
+uvicorn src.server.application:create_app --factory --reload --host 0.0.0.0 --port 8000
+```
+应用启动后可访问：http://localhost:8000/docs 查看交互式接口文档，或使用 `/health/live`、`/health/ready` 检查运行状态。
+
+### 使用 Docker Compose（一键启动 Redis/MariaDB）
+仓库提供 `docker-compose.yml` 和基础 `Dockerfile`，用于在本地快速启动后端与依赖：
+```bash
+docker compose up -d --build
+```
+Compose 会自动构建后端镜像，并拉起 Redis、MariaDB 等服务（默认挂载 `data/`、`logs/` 目录）。停止服务可执行 `docker compose down`。
+
+### 运行测试（可选）
+安装测试依赖后执行：
+```bash
+pip install pytest pytest-asyncio
+pytest
+```
+测试覆盖日志、数据库、Redis、队列、策略以及 FastAPI 路由等关键模块，有助于验证环境是否配置正确。
+
+## 后续规划
+下一阶段将补充账户、订单、风控等微服务，以及前端界面与实时可视化能力，逐步构建完整的自动化交易闭环。
