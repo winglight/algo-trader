@@ -4,7 +4,17 @@ from __future__ import annotations
 
 from fastapi import FastAPI
 
-from . import auth, data, docs, health, notifications, services, system, websocket
+from . import (
+    account,
+    auth,
+    data,
+    docs,
+    health,
+    notifications,
+    services,
+    system,
+    websocket,
+)
 
 __all__ = ["include_routes"]
 
@@ -20,3 +30,4 @@ def include_routes(app: FastAPI) -> None:
     app.include_router(notifications.router)
     app.include_router(services.router)
     app.include_router(websocket.router)
+    app.include_router(account.router)
