@@ -8,8 +8,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from ..app_logging.setup import setup_logging
-from ..redis_client.manager import RedisDependencyError
+from app_logging.setup import setup_logging
+from redis_client.manager import RedisDependencyError
 
 from .config import AppSettings
 from .anyio_compat import register_asyncio_loop
