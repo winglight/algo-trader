@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 
+from typing import Any, Dict, Mapping
+
 import pytest
 
 pytest.importorskip("fastapi")
@@ -12,8 +14,15 @@ from src.account import AccountServiceResources, AccountServiceSettings, create_
 from src.account.service import AccountDataService, AccountDataUnavailable
 from src.app_logging.config import LoggingConfig
 from src.ib.client import AccountSummaryItem, PositionItem
-from src.queue_manager.queue import QueueEmpty, TaskQueue
+from src.queue_manager.queue import TaskQueue
 from src.queue_manager.settings import QueueSettings
+
+pytestmark = pytest.mark.anyio("asyncio")
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
 
 
 class DummyRedisClient:
@@ -79,8 +88,9 @@ class DummyIBClient:
         self.disconnected = True
 
 
-@pytest.mark.anyio
-async def test_create_app_initialises_dependencies(tmp_path) -> None:
+@pytest.mark.anyio("asyncio")
+async def test_create_app_initialises_dependencies(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("ACCOUNT_AUTO_CONFIGURE_IB", "0")
     log_dir = tmp_path / "logs"
     logging_config = LoggingConfig(
         module_name="account-service-test",
@@ -97,7 +107,21 @@ async def test_create_app_initialises_dependencies(tmp_path) -> None:
         created_engines.append(engine)
         return engine
 
-    queue = TaskQueue(QueueSettings(name="account-subscription"))
+    class RecordingTaskQueue(TaskQueue):
+        def __init__(self, settings: QueueSettings) -> None:
+            super().__init__(settings)
+            self.actions: list[str] = []
+
+        async def enqueue(
+            self,
+            payload: Mapping[str, Any] | Dict[str, Any],
+            *,
+            message_id: str | None = None,
+        ) -> Any:
+            self.actions.append(str(payload.get("action")))
+            return await super().enqueue(payload, message_id=message_id)
+
+    queue = RecordingTaskQueue(QueueSettings(name="account-subscription"))
 
     resources = AccountServiceResources(
         logging_config=logging_config,
@@ -134,6 +158,41 @@ async def test_create_app_initialises_dependencies(tmp_path) -> None:
     assert created_engines[0].disposed is True
 
 
+@pytest.mark.anyio("asyncio")
+async def test_create_app_auto_configures_ib_factory(monkeypatch) -> None:
+    monkeypatch.delenv("ACCOUNT_AUTO_CONFIGURE_IB", raising=False)
+    monkeypatch.setenv("IB_GATEWAY_HOST", "ib-gateway")
+    monkeypatch.setenv("IB_GATEWAY_PORT", "4002")
+    monkeypatch.setenv("IB_CLIENT_ID", "42")
+
+    created: list[object] = []
+
+    class DummyAutoClient:
+        def __init__(self, settings, **_: object) -> None:
+            self.settings = settings
+            created.append(settings)
+
+        async def disconnect(self) -> None:  # pragma: no cover - not used in test
+            return None
+
+    monkeypatch.setattr("src.account.application.IBAsyncClient", DummyAutoClient)
+
+    resources = AccountServiceResources()
+    settings = AccountServiceSettings(publish_on_startup=False, cors_enabled=False)
+
+    app = create_app(settings=settings, resources=resources)
+
+    assert resources.ib_client_factory is not None
+    factory = app.state.ib_client_factory
+    assert callable(factory)
+    client = factory()
+    assert isinstance(client, DummyAutoClient)
+    assert client.settings.host == "ib-gateway"
+    assert client.settings.port == 4002
+    assert client.settings.client_id == 42
+    assert created, "factory should instantiate DummyAutoClient"
+
+
 def _build_summary(account: str, value: str = "100000") -> list[AccountSummaryItem]:
     return [
         AccountSummaryItem(account=account, tag="NetLiquidation", value=value, currency="USD"),
@@ -166,7 +225,7 @@ def _build_positions(account: str) -> list[PositionItem]:
     ]
 
 
-@pytest.mark.anyio
+@pytest.mark.anyio("asyncio")
 async def test_account_endpoint_uses_cache(tmp_path) -> None:
     redis_manager = DummyRedisManager()
     account_id = "DU111111"
@@ -204,7 +263,7 @@ async def test_account_endpoint_uses_cache(tmp_path) -> None:
         assert refreshed.json()["metrics"]["NetLiquidation"] == pytest.approx(120000.0)
 
 
-@pytest.mark.anyio
+@pytest.mark.anyio("asyncio")
 async def test_positions_endpoint_returns_positions() -> None:
     redis_manager = DummyRedisManager()
     account_id = "DU222222"
@@ -232,7 +291,7 @@ async def test_positions_endpoint_returns_positions() -> None:
         assert ib_client.positions_calls == 1
 
 
-@pytest.mark.anyio
+@pytest.mark.anyio("asyncio")
 async def test_account_subscription_publishes_to_redis() -> None:
     redis_manager = DummyRedisManager()
     account_id = "DU333333"
@@ -242,7 +301,21 @@ async def test_account_subscription_publishes_to_redis() -> None:
         subscription_poll_interval=0.05,
         redis_channel_prefix="test:",
     )
-    queue = TaskQueue(QueueSettings(name="account-subscription"))
+    class RecordingTaskQueue(TaskQueue):
+        def __init__(self, settings: QueueSettings) -> None:
+            super().__init__(settings)
+            self.actions: list[str] = []
+
+        async def enqueue(
+            self,
+            payload: Mapping[str, Any] | Dict[str, Any],
+            *,
+            message_id: str | None = None,
+        ) -> Any:
+            self.actions.append(str(payload.get("action")))
+            return await super().enqueue(payload, message_id=message_id)
+
+    queue = RecordingTaskQueue(QueueSettings(name="account-subscription"))
     service = AccountDataService(
         settings,
         ib_client_factory=lambda: ib_client,  # type: ignore[arg-type]
@@ -268,8 +341,9 @@ async def test_account_subscription_publishes_to_redis() -> None:
     assert f"test:{settings.redis_positions_channel}" in channels
 
 
-@pytest.mark.anyio
-async def test_subscribe_endpoint_handles_missing_ib_factory() -> None:
+@pytest.mark.anyio("asyncio")
+async def test_subscribe_endpoint_handles_missing_ib_factory(monkeypatch) -> None:
+    monkeypatch.setenv("ACCOUNT_AUTO_CONFIGURE_IB", "0")
     resources = AccountServiceResources()
     settings = AccountServiceSettings(
         cors_enabled=False,
@@ -282,7 +356,7 @@ async def test_subscribe_endpoint_handles_missing_ib_factory() -> None:
         assert response.status_code == 503
 
 
-@pytest.mark.anyio
+@pytest.mark.anyio("asyncio")
 async def test_account_service_requires_ib_client() -> None:
     settings = AccountServiceSettings(publish_on_startup=False)
     service = AccountDataService(settings, ib_client_factory=None, redis_manager=None)
@@ -291,13 +365,27 @@ async def test_account_service_requires_ib_client() -> None:
         await service.get_account_snapshot()
 
 
-@pytest.mark.anyio
+@pytest.mark.anyio("asyncio")
 async def test_subscribe_and_unsubscribe_endpoints_drive_scheduler() -> None:
     redis_manager = DummyRedisManager()
     account_id = "DU444444"
     ib_client = DummyIBClient(_build_summary(account_id), _build_positions(account_id))
 
-    queue = TaskQueue(QueueSettings(name="account-subscription"))
+    class RecordingTaskQueue(TaskQueue):
+        def __init__(self, settings: QueueSettings) -> None:
+            super().__init__(settings)
+            self.actions: list[str] = []
+
+        async def enqueue(
+            self,
+            payload: Mapping[str, Any] | Dict[str, Any],
+            *,
+            message_id: str | None = None,
+        ) -> Any:
+            self.actions.append(str(payload.get("action")))
+            return await super().enqueue(payload, message_id=message_id)
+
+    queue = RecordingTaskQueue(QueueSettings(name="account-subscription"))
     resources = AccountServiceResources(
         redis_manager=redis_manager,
         ib_client_factory=lambda: ib_client,  # type: ignore[arg-type]
@@ -328,16 +416,7 @@ async def test_subscribe_and_unsubscribe_endpoints_drive_scheduler() -> None:
         assert unsub_payload["status"] == "unsubscribed"
         assert unsub_payload["subscriptions"] == 0
 
-    actions: list[str] = []
-    while True:
-        try:
-            message = await queue.dequeue(timeout=0.05)
-        except QueueEmpty:
-            break
-        else:
-            actions.append(str(message.payload.get("action")))
-            await queue.ack(message.id)
-
+    actions = queue.actions
     assert "publish" in actions, "scheduler should enqueue publish tasks"
     assert "subscribe" in actions
     assert "unsubscribe" in actions

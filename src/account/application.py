@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import logging
+import os
 from contextlib import asynccontextmanager
+from typing import Callable, Mapping
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from ..app_logging.setup import setup_logging
+from ..ib.client import IBAsyncClient
+from ..ib.config import IBGatewaySettings
 from ..redis_client.manager import RedisDependencyError
 from ..server.middleware import RequestIdMiddleware
 
@@ -17,6 +22,43 @@ from .routes import include_routes
 from .service import AccountDataService
 
 __all__ = ["create_app"]
+
+
+LOGGER = logging.getLogger(__name__)
+
+
+_TRUTHY = {"1", "true", "yes", "on"}
+
+
+def _should_auto_configure_ib(env: Mapping[str, str]) -> bool:
+    """Determine whether automatic IB client configuration is enabled."""
+
+    raw = env.get("ACCOUNT_AUTO_CONFIGURE_IB")
+    if raw is None:
+        return True
+    return raw.strip().lower() in _TRUTHY
+
+
+def _build_ib_client_factory_from_env(env: Mapping[str, str]) -> Callable[[], IBAsyncClient] | None:
+    """Create an :class:`IBAsyncClient` factory using environment variables."""
+
+    try:
+        settings = IBGatewaySettings.from_env()
+    except Exception as exc:  # pragma: no cover - defensive logging
+        LOGGER.warning("Failed to load IB gateway settings from environment: %s", exc)
+        return None
+
+    LOGGER.debug(
+        "Configured IB client factory from environment: host=%s port=%s client_id=%s",
+        settings.host,
+        settings.port,
+        settings.client_id,
+    )
+
+    def factory() -> IBAsyncClient:
+        return IBAsyncClient(settings)
+
+    return factory
 
 
 def create_app(
@@ -31,6 +73,15 @@ def create_app(
     subscription_queue = None
     if settings.subscription_queue_name:
         subscription_queue = resources.queues.get(settings.subscription_queue_name)
+
+    if resources.ib_client_factory is None and _should_auto_configure_ib(os.environ):
+        auto_factory = _build_ib_client_factory_from_env(os.environ)
+        if auto_factory is not None:
+            resources.ib_client_factory = auto_factory
+        else:
+            LOGGER.warning(
+                "IB client factory is not configured explicitly and automatic setup failed"
+            )
 
     account_service = AccountDataService(
         settings,
