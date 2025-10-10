@@ -1,0 +1,28 @@
+import { configureStore } from '@reduxjs/toolkit';
+import accountReducer from './slices/accountSlice';
+import authReducer from './slices/authSlice';
+import marketReducer from './slices/marketSlice';
+import notificationsReducer from './slices/notificationsSlice';
+import ordersReducer from './slices/ordersSlice';
+import realtimeReducer from './slices/realtimeSlice';
+import riskReducer from './slices/riskSlice';
+import strategiesReducer from './slices/strategiesSlice';
+import uiReducer from './slices/uiSlice';
+
+export const store = configureStore({
+  reducer: {
+    ui: uiReducer,
+    auth: authReducer,
+    account: accountReducer,
+    orders: ordersReducer,
+    risk: riskReducer,
+    strategies: strategiesReducer,
+    notifications: notificationsReducer,
+    market: marketReducer,
+    realtime: realtimeReducer
+  }
+});
+
+export type RootState = ReturnType<typeof store.getState>;
+export type AppDispatch = typeof store.dispatch;
+export type AppStore = typeof store;

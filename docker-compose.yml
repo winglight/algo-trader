@@ -20,6 +20,19 @@ services:
       mariadb:
         condition: service_healthy
 
+  frontend:
+    build:
+      context: ./frontend
+    container_name: algo-trader-frontend
+    ports:
+      - "5173:80"
+    environment:
+      VITE_API_BASE_URL: http://backend:8000
+      VITE_WS_URL: ws://backend:8000/ws
+    depends_on:
+      backend:
+        condition: service_started
+
   redis:
     image: redis:7-alpine
     container_name: algo-trader-redis
