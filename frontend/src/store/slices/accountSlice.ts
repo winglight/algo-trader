@@ -21,6 +21,12 @@ const accountSlice = createSlice({
   name: 'account',
   initialState,
   reducers: {
+    setAccountSummary(state, action: PayloadAction<AccountSummary>) {
+      state.summary = action.payload;
+    },
+    setPositions(state, action: PayloadAction<PositionItem[]>) {
+      state.positions = action.payload;
+    },
     updateAccountSummary(state, action: PayloadAction<Partial<AccountSummary>>) {
       if (!state.summary) {
         return;
@@ -54,6 +60,7 @@ const accountSlice = createSlice({
   }
 });
 
-export const { updateAccountSummary, upsertPosition } = accountSlice.actions;
+export const { setAccountSummary, setPositions, updateAccountSummary, upsertPosition } =
+  accountSlice.actions;
 
 export default accountSlice.reducer;

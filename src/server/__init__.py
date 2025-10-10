@@ -4,7 +4,13 @@
 from . import anyio_compat as _anyio_compat  # noqa: F401
 
 from .application import create_app
-from .config import AppSettings, ManagedServiceConfig, ServiceDocConfig, load_app_settings
+from .config import (
+    AppSettings,
+    ManagedServiceConfig,
+    ServiceDocConfig,
+    WebSocketChannelMapping,
+    load_app_settings,
+)
 from .resources import AppResources
 from .services import (
     RestartError,
@@ -24,6 +30,7 @@ __all__ = [
     "AppSettings",
     "ManagedServiceConfig",
     "ServiceDocConfig",
+    "WebSocketChannelMapping",
     "load_app_settings",
     "AppResources",
     "ServiceRegistry",

@@ -11,7 +11,7 @@ import LoadingIndicator from '@components/layout/LoadingIndicator';
 import RouteError from '@components/layout/RouteError';
 import { useEffect } from 'react';
 import { useStore } from 'react-redux';
-import { MockRealtimeClient } from '@services/mockRealtime';
+import { AccountRealtimeClient } from '@services/accountRealtime';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import type { RootState } from '@store/index';
 import { initializeDashboard } from '@store/thunks/initializeDashboard';
@@ -38,6 +38,7 @@ function DashboardPage() {
   const accountStatus = useAppSelector((state) => state.account.status);
   const marketStatus = useAppSelector((state) => state.market.status);
   const accountError = useAppSelector((state) => state.account.error);
+  const token = useAppSelector((state) => state.auth.token);
 
   useEffect(() => {
     if (accountStatus === 'idle') {
@@ -46,15 +47,18 @@ function DashboardPage() {
   }, [accountStatus, dispatch]);
 
   useEffect(() => {
-    if (accountStatus !== 'succeeded' || marketStatus !== 'succeeded') {
+    if (accountStatus !== 'succeeded' || marketStatus !== 'succeeded' || !token) {
       return;
     }
-    const realtime = new MockRealtimeClient(dispatch, store.getState);
-    realtime.connect();
+    const realtime = new AccountRealtimeClient({
+      dispatch,
+      tokenProvider: () => store.getState().auth.token
+    });
+    void realtime.connect();
     return () => {
-      realtime.disconnect();
+      void realtime.disconnect();
     };
-  }, [accountStatus, marketStatus, dispatch, store]);
+  }, [accountStatus, marketStatus, dispatch, store, token]);
 
   if (accountStatus === 'loading' || marketStatus === 'loading' || !accountSummary || !depth) {
     return <LoadingIndicator message="正在加载仪表盘数据..." />;
