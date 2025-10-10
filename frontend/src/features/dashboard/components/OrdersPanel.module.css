@@ -1,0 +1,67 @@
+.tableWrapper {
+  overflow-x: auto;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.table th,
+.table td {
+  padding: 8px 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.table th {
+  text-align: left;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.65);
+}
+
+.status {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+
+.statusWorking {
+  background-color: rgba(76, 217, 100, 0.12);
+  color: #4cd964;
+}
+
+.statusFilled {
+  background-color: rgba(100, 181, 246, 0.16);
+  color: #64b5f6;
+}
+
+.statusCancelled,
+.statusRejected {
+  background-color: rgba(255, 77, 79, 0.14);
+  color: #ff7875;
+}
+
+.statusPending {
+  background-color: rgba(255, 214, 102, 0.18);
+  color: #ffd666;
+}
+
+.actions {
+  display: flex;
+  gap: 6px;
+}
+
+.actionButton {
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: rgba(255, 255, 255, 0.8);
+  border-radius: 6px;
+  font-size: 11px;
+  padding: 2px 8px;
+  cursor: pointer;
+}
