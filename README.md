@@ -12,6 +12,7 @@ Algo Trader 是一个围绕 Interactive Brokers 网关构建的自动化量化�
 - **数据库访问层**：`src/database` 提供基于异步引擎的会话工厂、仓储基类、初始化/迁移工具，当前默认以 SQLite 适配单元测试，未来可切换到 MariaDB。
 - **Parquet I/O**：`src/parquet_io` 封装 PyArrow Schema 校验、分区写入与区间读取，支持将历史行情落盘至 `data/` 目录。
 - **策略运行时配置**：`src/strategy` 定义策略时间窗与周末跳过逻辑，可序列化导出/更新，为策略服务提供统一的调度规则。
+- **IB 连接封装**：`src/ib` 提供 Gateway 配置数据类、会话租约注册表、带重连/主备切换的异步连接管理器以及 `IBServiceClient` 模板，帮助订单、行情等服务便捷地获取并释放稳定的 IB API 会话，并通过模拟工作负载测试验证多租约并发与主备故障切换能力。
 
 ## 目录速览
 ```
@@ -19,6 +20,7 @@ Algo Trader 是一个围绕 Interactive Brokers 网关构建的自动化量化�
 ├── tests/            # Pytest 用例，覆盖核心模块行为
 ├── demo/             # 示例数据库脚本、策略样例等开发素材
 ├── docs/             # 各模块设计文档与需求规范
+├── frontend/         # React + Vite 主程序前端项目
 ├── data/             # 默认数据存储路径（Parquet、数据库文件等）
 └── logs/             # 默认日志输出目录
 ```
@@ -67,6 +69,25 @@ pip install pytest pytest-asyncio
 pytest
 ```
 测试覆盖日志、数据库、Redis、队列、策略以及 FastAPI 路由等关键模块，有助于验证环境是否配置正确。
+
+## 前端开发
+前端采用 React + TypeScript + Vite 实现，代码位于 `frontend/` 目录，已完成基础框架与路由骨架：
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+也可以使用仓库根目录的自动化脚本（会在缺少依赖时自动执行 `npm install` 并绑定 `0.0.0.0`）：
+
+```bash
+./scripts/frontend.sh dev
+```
+
+开发服务器默认运行在 http://localhost:5173 ，后续将在此基础上接入主程序提供的 REST 与 WebSocket 接口，实现实时行情、订单、风险等模块的可视化。
+
+生产部署可通过内置的多阶段 `frontend/Dockerfile` 构建镜像，或使用 `docker compose up -d frontend backend` 同时启动后端与前端容器。
 
 ## 后续规划
 下一阶段将补充账户、订单、风控等微服务，以及前端界面与实时可视化能力，逐步构建完整的自动化交易闭环。
