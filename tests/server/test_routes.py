@@ -1,0 +1,384 @@
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from typing import Any, Iterator, Tuple
+
+import pytest
+
+pytest.importorskip("fastapi")
+pytest.importorskip("anyio")
+
+import anyio
+from fastapi.testclient import TestClient
+
+from server import (
+    AppResources,
+    AppSettings,
+    ServiceDefinition,
+    ServiceDocConfig,
+    ServiceRegistry,
+    ServiceStatus,
+    create_app,
+)
+from server.services import RestartResult
+from queue_manager.queue import TaskQueue
+from queue_manager.settings import QueueSettings
+
+
+@pytest.fixture()
+def app() -> TestClient:
+    settings = AppSettings()
+    application = create_app(settings=settings, resources=AppResources())
+    with TestClient(application) as client:
+        yield client
+
+
+@pytest.fixture()
+def data_app(tmp_path) -> Iterator[Tuple[TestClient, TaskQueue]]:
+    market_root = tmp_path / "market_data"
+    (market_root / "bars" / "AAPL").mkdir(parents=True)
+    (market_root / "bars" / "AAPL" / "AAPL_20240101_20240102.parquet").write_text("data")
+    (market_root / "bars" / "AAPL" / "AAPL_20240201.parquet").write_text("data")
+    (market_root / "quotes" / "MSFT").mkdir(parents=True)
+    (market_root / "quotes" / "MSFT" / "MSFT_2024-03-01.parquet").write_text("data")
+
+    queue = TaskQueue(QueueSettings(name="backfill"))
+    settings = AppSettings(
+        market_data_path=str(market_root),
+        backfill_queue_name="backfill",
+    )
+    resources = AppResources(
+        queues={"backfill": queue},
+    )
+    application = create_app(settings=settings, resources=resources)
+    with TestClient(application) as client:
+        yield client, queue
+
+
+def _login_token(client: TestClient) -> str:
+    response = client.post(
+        "/auth/login",
+        json={"username": "admin", "password": "admin"},
+    )
+    assert response.status_code == 200
+    return response.json()["access_token"]
+
+
+def test_login_and_me_endpoint(app: TestClient) -> None:
+    token = _login_token(app)
+
+    unauthorized = app.get("/auth/me")
+    assert unauthorized.status_code == 401
+
+    me_response = app.get(
+        "/auth/me",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert me_response.status_code == 200
+    payload = me_response.json()
+    assert payload["username"] == "admin"
+    assert payload["roles"] == []
+
+
+def test_request_id_middleware_sets_header(app: TestClient) -> None:
+    request_id = "test-request-id"
+    response = app.get("/system/info", headers={"X-Request-ID": request_id})
+    assert response.status_code == 200
+    assert response.headers["X-Request-ID"] == request_id
+    assert response.json()["request_id"] == request_id
+
+
+def test_docs_aggregation(monkeypatch: pytest.MonkeyPatch) -> None:
+    payload = {"openapi": "3.1.0", "info": {"title": "Orders API"}}
+
+    class DummyResponse:
+        def __init__(self, data: dict[str, Any]) -> None:
+            self._data = data
+
+        def read(self) -> bytes:
+            return json.dumps(self._data).encode("utf-8")
+
+        def __enter__(self) -> "DummyResponse":
+            return self
+
+        def __exit__(self, exc_type, exc, tb) -> bool:
+            return False
+
+    def fake_urlopen(url: str, timeout: float) -> DummyResponse:
+        assert url == "http://orders/openapi.json"
+        return DummyResponse(payload)
+
+    monkeypatch.setattr("server.documentation.urllib.request.urlopen", fake_urlopen)
+
+    settings = AppSettings(
+        service_docs=(
+            ServiceDocConfig(name="orders", openapi_url="http://orders/openapi.json"),
+        ),
+        docs_request_timeout=0.1,
+    )
+    application = create_app(settings=settings, resources=AppResources())
+    with TestClient(application) as client:
+        summary_response = client.get("/system/services")
+        assert summary_response.status_code == 200
+        summary_payload = summary_response.json()
+        assert summary_payload == {
+            "services": [
+                {
+                    "name": "orders",
+                    "url": "http://orders/openapi.json",
+                    "status": "online",
+                    "error": None,
+                }
+            ]
+        }
+
+        docs_response = client.get("/system/docs/aggregate")
+        assert docs_response.status_code == 200
+        docs_payload = docs_response.json()
+        assert docs_payload["services"][0]["openapi"]["info"]["title"] == "Orders API"
+
+
+def test_websocket_subscription_and_broadcast(app: TestClient) -> None:
+    token = _login_token(app)
+
+    hub = app.app.state.websocket_hub
+
+    with app.websocket_connect(f"/ws/events?token={token}") as websocket:
+        welcome = websocket.receive_json()
+        assert welcome["type"] == "welcome"
+        assert welcome["username"] == "admin"
+
+        websocket.send_json({"action": "subscribe", "topics": ["orders"]})
+        ack = websocket.receive_json()
+        assert ack == {"type": "ack", "action": "subscribe", "topics": ["orders"]}
+
+        anyio.from_thread.run(hub.broadcast, "orders", {"price": 100})
+        event = websocket.receive_json()
+        assert event["type"] == "event"
+        assert event["event"] == "orders"
+        assert event["payload"] == {"price": 100}
+
+        websocket.send_json({"action": "ping"})
+        pong = websocket.receive_json()
+        assert pong["type"] == "pong"
+
+
+def test_notification_crud_and_listing(app: TestClient) -> None:
+    token = _login_token(app)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    initial = app.get("/notifications", headers=headers)
+    assert initial.status_code == 200
+    assert initial.json() == {"items": [], "total": 0, "unread": 0}
+
+    created = app.post(
+        "/notifications",
+        json={"message": "Order filled", "level": "success", "category": "orders"},
+        headers=headers,
+    )
+    assert created.status_code == 201
+    payload = created.json()
+    notification_id = payload["id"]
+    assert payload["message"] == "Order filled"
+    assert payload["read"] is False
+
+    listing = app.get("/notifications", headers=headers)
+    assert listing.status_code == 200
+    data = listing.json()
+    assert data["total"] == 1
+    assert data["unread"] == 1
+    assert data["items"][0]["id"] == notification_id
+
+    ack = app.post(f"/notifications/{notification_id}/ack", headers=headers)
+    assert ack.status_code == 200
+    assert ack.json()["read"] is True
+
+    ack_many = app.post(
+        "/notifications/ack",
+        json={"ids": [notification_id]},
+        headers=headers,
+    )
+    assert ack_many.status_code == 200
+    assert ack_many.json() == {"updated": 0}
+
+    ack_all = app.post("/notifications/ack-all", headers=headers)
+    assert ack_all.status_code == 200
+    assert ack_all.json() == {"updated": 0}
+
+    delete = app.delete(f"/notifications/{notification_id}", headers=headers)
+    assert delete.status_code == 204
+
+    final_listing = app.get("/notifications", headers=headers)
+    assert final_listing.status_code == 200
+    assert final_listing.json() == {"items": [], "total": 0, "unread": 0}
+
+
+def test_notifications_broadcast_over_websocket(app: TestClient) -> None:
+    token = _login_token(app)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    with app.websocket_connect(f"/ws/events?token={token}") as websocket:
+        welcome = websocket.receive_json()
+        assert welcome["type"] == "welcome"
+
+        websocket.send_json({"action": "subscribe", "topics": ["notifications"]})
+        ack = websocket.receive_json()
+        assert ack == {"type": "ack", "action": "subscribe", "topics": ["notifications"]}
+
+        create = app.post(
+            "/notifications",
+            json={"message": "Risk alert", "level": "warning"},
+            headers=headers,
+        )
+        assert create.status_code == 201
+
+        event = websocket.receive_json()
+        assert event["type"] == "event"
+        assert event["event"] == "notifications"
+        assert event["payload"]["message"] == "Risk alert"
+
+
+def test_service_monitoring_and_restart_flow() -> None:
+    registry = ServiceRegistry(
+        [
+            ServiceDefinition(
+                name="orders",
+                health_url=None,
+                restart_command=("echo", "restart orders"),
+                log_path="/var/log/orders.log",
+                metadata={"team": "trade"},
+            )
+        ]
+    )
+
+    status = ServiceStatus(
+        service=registry.get("orders"),
+        status="unknown",
+        healthy=False,
+        last_checked=datetime.now(timezone.utc),
+        latency_ms=None,
+        error="Health endpoint not configured",
+        status_code=None,
+    )
+
+    class DummyChecker:
+        async def check_all(self) -> list[ServiceStatus]:
+            return [status]
+
+    class DummyController:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        async def restart_service(self, name: str) -> RestartResult:
+            self.calls.append(name)
+            return RestartResult(
+                service=registry.get(name),
+                command=("echo", "restart orders"),
+                return_code=0,
+                stdout="restarted",
+                stderr="",
+                duration_ms=5.0,
+            )
+
+        async def restart_all(self) -> list[RestartResult]:
+            return [await self.restart_service("orders")]
+
+    controller = DummyController()
+
+    resources = AppResources(
+        service_registry=registry,
+        service_health_checker=DummyChecker(),
+        service_controller=controller,
+    )
+
+    settings = AppSettings(managed_services=tuple())
+    application = create_app(settings=settings, resources=resources)
+    with TestClient(application) as client:
+        token = _login_token(client)
+        headers = {"Authorization": f"Bearer {token}"}
+
+        listing = client.get("/services", headers=headers)
+        assert listing.status_code == 200
+        payload = listing.json()
+        assert payload["services"][0]["name"] == "orders"
+        assert payload["services"][0]["status"] == "unknown"
+        assert payload["services"][0]["metadata"] == {"team": "trade"}
+
+        restart = client.post("/services/orders/restart", headers=headers)
+        assert restart.status_code == 202
+        restart_payload = restart.json()
+        assert restart_payload["service"] == "orders"
+        assert restart_payload["status"] == "completed"
+        assert controller.calls == ["orders"]
+
+        restart_all = client.post("/services/restart-all", headers=headers)
+        assert restart_all.status_code == 200
+        restart_all_payload = restart_all.json()
+        assert restart_all_payload["results"][0]["service"] == "orders"
+
+
+def test_market_data_catalog_listing(data_app: Tuple[TestClient, TaskQueue]) -> None:
+    client, _ = data_app
+    token = _login_token(client)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    response = client.get("/data/market/ranges", headers=headers)
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["total"] == 3
+    assert payload["last_refreshed"] is not None
+    symbols = {item["symbol"] for item in payload["items"]}
+    assert symbols == {"AAPL", "MSFT"}
+
+    filtered = client.get(
+        "/data/market/ranges",
+        params={"data_type": "bars", "symbol": "AAPL"},
+        headers=headers,
+    )
+    assert filtered.status_code == 200
+    filtered_payload = filtered.json()
+    assert filtered_payload["total"] == 2
+    assert all(item["symbol"] == "AAPL" for item in filtered_payload["items"])
+
+    refresh = client.post("/data/market/catalog/refresh", headers=headers)
+    assert refresh.status_code == 200
+    assert refresh.json()["total"] == 3
+
+
+def test_backfill_job_lifecycle(data_app: Tuple[TestClient, TaskQueue]) -> None:
+    client, queue = data_app
+    token = _login_token(client)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    payload = {
+        "symbol": "AAPL",
+        "data_type": "bars",
+        "start": "2024-01-01T00:00:00+00:00",
+        "end": "2024-01-02T00:00:00+00:00",
+        "metadata": {"source": "test"},
+    }
+
+    create = client.post("/data/market/backfill", json=payload, headers=headers)
+    assert create.status_code == 202
+    job = create.json()
+    assert job["status"] == "pending"
+    assert queue.size() == 1
+
+    listing = client.get("/data/market/backfill", headers=headers)
+    assert listing.status_code == 200
+    listing_payload = listing.json()
+    assert listing_payload["total"] == 1
+    assert listing_payload["items"][0]["id"] == job["id"]
+
+    run = client.post(f"/data/market/backfill/{job['id']}/run", headers=headers)
+    assert run.status_code == 200
+    run_payload = run.json()
+    assert run_payload["status"] == "completed"
+    assert run_payload["attempts"] == 1
+
+    detail = client.get(f"/data/market/backfill/{job['id']}", headers=headers)
+    assert detail.status_code == 200
+    detail_payload = detail.json()
+    assert detail_payload["status"] == "completed"
+    assert detail_payload["metadata"]["source"] == "test"

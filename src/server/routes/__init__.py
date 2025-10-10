@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import FastAPI
 
-from . import health
+from . import auth, data, docs, health, notifications, services, system, websocket
 
 __all__ = ["include_routes"]
 
@@ -13,3 +13,10 @@ def include_routes(app: FastAPI) -> None:
     """Attach all routers to the application instance."""
 
     app.include_router(health.router)
+    app.include_router(system.router)
+    app.include_router(auth.router)
+    app.include_router(docs.router)
+    app.include_router(data.router)
+    app.include_router(notifications.router)
+    app.include_router(services.router)
+    app.include_router(websocket.router)

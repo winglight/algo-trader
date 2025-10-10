@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*.so
+*.log
+.git
+.gitignore
+.env
+.env.*
+logs/
+data/
+tests/
+docker-compose.yml

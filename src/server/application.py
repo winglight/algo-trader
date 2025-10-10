@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -11,7 +12,12 @@ from app_logging.setup import setup_logging
 from redis_client.manager import RedisDependencyError
 
 from .config import AppSettings
+from .middleware import AuthMiddleware, RequestIdMiddleware
+from .notifications import NotificationManager
+from .market_data import BackfillManager, MarketDataCatalog
 from .resources import AppResources
+from .services import ServiceController, ServiceHealthChecker, ServiceRegistry
+from .websocket import WebSocketHub, forward_redis_events
 from .routes import include_routes
 
 
@@ -43,9 +49,23 @@ def create_app(
         app.state.queues = dict(resources.queues)
 
         database_engine = None
+        redis_forward_task = None
+        redis_forward_stop: asyncio.Event | None = None
         if resources.database_factory is not None:
             database_engine = resources.database_factory()
             app.state.database_engine = database_engine
+
+        if resources.redis_manager is not None and settings.websocket_channels:
+            redis_forward_stop = asyncio.Event()
+            redis_forward_task = asyncio.create_task(
+                forward_redis_events(
+                    resources.redis_manager,
+                    app.state.websocket_hub,
+                    settings.websocket_channels,
+                    stop_event=redis_forward_stop,
+                    channel_prefix=settings.websocket_channel_prefix,
+                )
+            )
 
         try:
             yield
@@ -58,6 +78,10 @@ def create_app(
                     await dispose()
             for queue in app.state.queues.values():
                 await queue.requeue_inflight()
+            if redis_forward_stop is not None:
+                redis_forward_stop.set()
+            if redis_forward_task is not None:
+                await redis_forward_task
 
     app = FastAPI(
         title=settings.app_name,
@@ -71,6 +95,50 @@ def create_app(
 
     app.state.settings = settings
     app.state.resources = resources
+
+    hub = resources.websocket_hub or WebSocketHub()
+    app.state.websocket_hub = hub
+
+    notifications = resources.notification_manager or NotificationManager()
+    app.state.notifications = notifications
+
+    service_registry = resources.service_registry or ServiceRegistry()
+    if settings.managed_services:
+        service_registry.register_from_config(settings.managed_services)
+    app.state.service_registry = service_registry
+
+    service_health_checker = resources.service_health_checker or ServiceHealthChecker(
+        service_registry,
+        timeout=settings.service_health_timeout,
+    )
+    app.state.service_health_checker = service_health_checker
+
+    service_controller = resources.service_controller or ServiceController(
+        service_registry,
+        restart_timeout=settings.service_restart_timeout,
+    )
+    app.state.service_controller = service_controller
+
+    catalog = resources.market_data_catalog or MarketDataCatalog(
+        settings.market_data_path
+    )
+    app.state.market_data_catalog = catalog
+
+    backfill_queue = None
+    if settings.backfill_queue_name:
+        backfill_queue = resources.queues.get(settings.backfill_queue_name)
+    backfill_manager = resources.backfill_manager or BackfillManager(
+        backfill_queue,
+        catalog=catalog,
+    )
+    app.state.backfill_manager = backfill_manager
+
+    app.add_middleware(RequestIdMiddleware)
+    app.add_middleware(
+        AuthMiddleware,
+        secret=settings.jwt_secret,
+        exempt_paths=("/auth/login",),
+    )
 
     if settings.cors_enabled:
         app.add_middleware(
