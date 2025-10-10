@@ -1,0 +1,76 @@
+"""High-level Redis publish/subscribe helpers."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any, AsyncIterator, Callable, Mapping
+
+from .manager import RedisClientManager
+from .serialization import deserialize_message, serialize_message
+
+LOGGER = logging.getLogger(__name__)
+
+
+class PubSubChannel:
+    """Redis publish/subscribe utilities built on top of ``redis.asyncio``."""
+
+    def __init__(
+        self,
+        manager: RedisClientManager,
+        *,
+        encoder: Callable[[Mapping[str, Any]], str] = serialize_message,
+        decoder: Callable[[Any], Any] = deserialize_message,
+    ) -> None:
+        self._manager = manager
+        self._encoder = encoder
+        self._decoder = decoder
+
+    async def publish(self, channel: str, message: Mapping[str, Any]) -> int:
+        """Publish a message to the given channel."""
+
+        client = await self._manager.get_client()
+        payload = self._encoder(message)
+        LOGGER.debug("Publishing to channel %s payload: %s", channel, payload)
+        return await client.publish(channel, payload)
+
+    async def subscribe(self, channel: str):
+        """Subscribe to a channel and return the Redis PubSub object."""
+
+        client = await self._manager.get_client()
+        pubsub = client.pubsub()
+        await pubsub.subscribe(channel)
+        LOGGER.debug("Subscribed to channel %s", channel)
+        return pubsub
+
+    async def listen(self, channel: str) -> AsyncIterator[Any]:
+        """Yield decoded messages received from the channel."""
+
+        pubsub = await self.subscribe(channel)
+
+        async def _generator() -> AsyncIterator[Any]:
+            try:
+                async for message in pubsub.listen():
+                    if message.get("type") != "message":
+                        continue
+                    data = self._decoder(message.get("data"))
+                    LOGGER.debug("Received message on %s: %s", channel, data)
+                    yield data
+            finally:
+                await self._safe_unsubscribe(pubsub, channel)
+        return _generator()
+
+    async def _safe_unsubscribe(self, pubsub: Any, channel: str) -> None:
+        try:
+            await pubsub.unsubscribe(channel)
+        except Exception:  # pragma: no cover - defensive cleanup
+            LOGGER.exception("Failed to unsubscribe from channel %s", channel)
+        try:
+            close = getattr(pubsub, "close", None)
+            if close is None:
+                return
+            result = close()
+            if asyncio.iscoroutine(result):
+                await result
+        except Exception:  # pragma: no cover - defensive cleanup
+            LOGGER.exception("Failed to close pubsub for channel %s", channel)
