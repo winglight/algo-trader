@@ -1,0 +1,425 @@
+"""Client abstraction built on top of :mod:`ib_async`."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, AsyncIterator, Awaitable, Callable, TypeVar
+
+from ib_async import IB
+
+from .config import IBGatewaySettings
+from .exceptions import IBConnectionError, IBMarketDataError, IBOrderError
+from .market_data import DOMLevel, DOMSnapshot, HistoricalBar, RealTimePrice
+from .orders import FutureOrderRequest, OrderResult, StockOrderRequest
+
+T = TypeVar("T")
+CallRunner = Callable[[Callable[[IB], T], IB], Awaitable[T]]
+
+
+@dataclass(slots=True)
+class AccountSummaryItem:
+    """Account summary entry returned by IB."""
+
+    account: str
+    tag: str
+    value: str
+    currency: str | None
+
+
+@dataclass(slots=True)
+class PositionItem:
+    """Open position representation."""
+
+    account: str
+    contract_id: int | None
+    symbol: str | None
+    sec_type: str | None
+    exchange: str | None
+    currency: str | None
+    position: float
+    avg_cost: float
+
+
+class IBAsyncClient:
+    """High level convenience wrapper around :class:`ib_async.IB`."""
+
+    def __init__(
+        self,
+        settings: IBGatewaySettings,
+        *,
+        ib_factory: Callable[[], IB] | None = None,
+        call_runner: CallRunner | None = None,
+    ) -> None:
+        self._settings = settings
+        self._ib_factory = ib_factory or IB
+        self._call_runner = call_runner
+        self._ib: IB | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._connect_lock = asyncio.Lock()
+        self._connected = asyncio.Event()
+
+    @property
+    def is_connected(self) -> bool:
+        return self._connected.is_set()
+
+    async def connect(self) -> None:
+        """Connect to the configured IB gateway."""
+
+        async with self._connect_lock:
+            if self._connected.is_set():
+                return
+
+            self._settings.validate()
+            ib = self._ib_factory()
+            try:
+                await ib.connectAsync(
+                    self._settings.host,
+                    self._settings.port,
+                    clientId=self._settings.client_id,
+                    timeout=self._settings.connect_timeout,
+                    readonly=self._settings.read_only,
+                )
+            except Exception as exc:  # pragma: no cover - network failure
+                raise IBConnectionError("Unable to connect to IB gateway") from exc
+
+            self._ib = ib
+            self._loop = asyncio.get_running_loop()
+            self._connected.set()
+
+    async def disconnect(self) -> None:
+        """Disconnect from the gateway."""
+
+        async with self._connect_lock:
+            if not self._connected.is_set():
+                return
+
+            ib = self._ib
+            self._ib = None
+            self._connected.clear()
+
+        if ib is not None:
+            await asyncio.to_thread(ib.disconnect)
+
+    async def reconnect(self) -> None:
+        await self.disconnect()
+        await self.connect()
+
+    async def ensure_connected(self) -> IB:
+        if not self._connected.is_set():
+            await self.connect()
+        assert self._ib is not None
+        return self._ib
+
+    async def get_account_summary(self, account: str | None = None) -> list[AccountSummaryItem]:
+        """Fetch account summary information."""
+
+        def fetch(ib: IB) -> list[AccountSummaryItem]:
+            accounts = ib.managedAccounts()
+            target = account or (accounts[0] if accounts else None)
+            if not target:
+                return []
+            summary = ib.accountSummary(target)
+            items: list[AccountSummaryItem] = []
+            for entry in summary:
+                items.append(
+                    AccountSummaryItem(
+                        account=getattr(entry, "account", target),
+                        tag=getattr(entry, "tag", ""),
+                        value=str(getattr(entry, "value", "")),
+                        currency=getattr(entry, "currency", None),
+                    )
+                )
+            return items
+
+        return await self._run_with_ib(fetch)
+
+    async def get_positions(self) -> list[PositionItem]:
+        """Retrieve open positions for the connected account."""
+
+        def fetch(ib: IB) -> list[PositionItem]:
+            positions = ib.positions()
+            result: list[PositionItem] = []
+            for pos in positions:
+                contract = getattr(pos, "contract", None)
+                result.append(
+                    PositionItem(
+                        account=getattr(pos, "account", ""),
+                        contract_id=_safe_get(contract, "conId"),
+                        symbol=_safe_get(contract, "symbol"),
+                        sec_type=_safe_get(contract, "secType"),
+                        exchange=_safe_get(contract, "exchange"),
+                        currency=_safe_get(contract, "currency"),
+                        position=float(getattr(pos, "position", 0.0) or 0.0),
+                        avg_cost=float(getattr(pos, "avgCost", 0.0) or 0.0),
+                    )
+                )
+            return result
+
+        return await self._run_with_ib(fetch)
+
+    async def place_stock_order(self, request: StockOrderRequest) -> OrderResult:
+        """Submit an order for a stock contract."""
+
+        try:
+            contract, order = request.build()
+        except ValueError as exc:
+            raise IBOrderError(str(exc)) from exc
+        return await self._submit_order(contract, order)
+
+    async def place_future_order(self, request: FutureOrderRequest) -> OrderResult:
+        """Submit an order for a futures contract."""
+
+        try:
+            contract, order = request.build()
+        except ValueError as exc:
+            raise IBOrderError(str(exc)) from exc
+        return await self._submit_order(contract, order)
+
+    async def get_historical_data(
+        self,
+        contract: Any,
+        *,
+        end_datetime: str = "",
+        duration: str = "1 D",
+        bar_size: str = "1 min",
+        what_to_show: str = "TRADES",
+        use_rth: bool = True,
+    ) -> list[HistoricalBar]:
+        """Request historical bar data."""
+
+        def fetch(ib: IB) -> list[HistoricalBar]:
+            bars = ib.reqHistoricalData(
+                contract,
+                endDateTime=end_datetime,
+                durationStr=duration,
+                barSizeSetting=bar_size,
+                whatToShow=what_to_show,
+                useRTH=use_rth,
+            )
+            result: list[HistoricalBar] = []
+            for bar in bars:
+                result.append(
+                    HistoricalBar(
+                        time=_parse_ib_datetime(getattr(bar, "date", datetime.now(timezone.utc))),
+                        open=float(getattr(bar, "open", 0.0) or 0.0),
+                        high=float(getattr(bar, "high", 0.0) or 0.0),
+                        low=float(getattr(bar, "low", 0.0) or 0.0),
+                        close=float(getattr(bar, "close", 0.0) or 0.0),
+                        volume=float(getattr(bar, "volume", 0.0) or 0.0),
+                        wap=_optional_float(getattr(bar, "wap", None)),
+                        count=_optional_int(getattr(bar, "barCount", None)),
+                    )
+                )
+            return result
+
+        return await self._run_with_ib(fetch)
+
+    async def stream_market_depth(
+        self,
+        contract: Any,
+        *,
+        depth: int | None = None,
+    ) -> AsyncIterator[DOMSnapshot]:
+        """Yield depth-of-market snapshots as they arrive."""
+
+        queue: asyncio.Queue[DOMSnapshot] = asyncio.Queue(self._settings.market_data_queue_size)
+        ib = await self.ensure_connected()
+        loop = self._loop or asyncio.get_running_loop()
+        depth_rows = depth or self._settings.market_data_depth_rows
+
+        try:
+            ticker = await self._run_with_ib(lambda client: client.reqMktDepth(contract, numRows=depth_rows))
+        except Exception as exc:  # pragma: no cover - network failure
+            raise IBMarketDataError("Failed to subscribe to market depth") from exc
+
+        def handle(_ticker: Any) -> None:
+            snapshot = _build_dom_snapshot(ticker)
+            loop.call_soon_threadsafe(_queue_offer, queue, snapshot)
+
+        ticker.updateEvent += handle  # type: ignore[attr-defined]
+
+        try:
+            while True:
+                yield await queue.get()
+        finally:
+            ticker.updateEvent -= handle  # type: ignore[attr-defined]
+            await self._run_with_ib(lambda client: client.cancelMktDepth(contract))
+
+    async def stream_real_time_price(
+        self,
+        contract: Any,
+        *,
+        snapshot: bool = False,
+    ) -> AsyncIterator[RealTimePrice]:
+        """Yield real-time price ticks."""
+
+        queue: asyncio.Queue[RealTimePrice] = asyncio.Queue(self._settings.market_data_queue_size)
+        await self.ensure_connected()
+        loop = self._loop or asyncio.get_running_loop()
+
+        try:
+            ticker = await self._run_with_ib(
+                lambda client: client.reqMktData(contract, "", snapshot, False)
+            )
+        except Exception as exc:  # pragma: no cover - network failure
+            raise IBMarketDataError("Failed to subscribe to real-time prices") from exc
+
+        def handle(_ticker: Any) -> None:
+            tick = _build_realtime_price(ticker)
+            loop.call_soon_threadsafe(_queue_offer, queue, tick)
+
+        ticker.updateEvent += handle  # type: ignore[attr-defined]
+
+        try:
+            while True:
+                yield await queue.get()
+        finally:
+            ticker.updateEvent -= handle  # type: ignore[attr-defined]
+            await self._run_with_ib(lambda client: client.cancelMktData(contract))
+
+    async def _submit_order(self, contract: Any, order: Any) -> OrderResult:
+        try:
+            return await self._run_with_ib(lambda ib: self._place_order(ib, contract, order))
+        except ValueError as exc:
+            raise IBOrderError(str(exc)) from exc
+        except Exception as exc:  # pragma: no cover - runtime failure
+            raise IBOrderError("Failed to submit order") from exc
+
+    @staticmethod
+    def _place_order(ib: IB, contract: Any, order: Any) -> OrderResult:
+        trade = ib.placeOrder(contract, order)
+        status = getattr(trade, "orderStatus", None)
+        order_obj = getattr(trade, "order", order)
+        return OrderResult(
+            order_id=int(getattr(order_obj, "orderId", 0) or 0),
+            status=getattr(status, "status", ""),
+            filled=float(getattr(status, "filled", 0.0) or 0.0) if status else 0.0,
+            remaining=float(getattr(status, "remaining", 0.0) or 0.0) if status else 0.0,
+            avg_fill_price=_optional_float(getattr(status, "avgFillPrice", None)) if status else None,
+            contract=_contract_to_dict(getattr(trade, "contract", contract)),
+        )
+
+    async def _run_with_ib(self, func: Callable[[IB], T]) -> T:
+        ib = await self.ensure_connected()
+        if self._call_runner is not None:
+            return await self._call_runner(func, ib)
+        return await asyncio.to_thread(func, ib)
+
+
+def _safe_get(obj: Any, attr: str) -> Any:
+    return getattr(obj, attr, None) if obj is not None else None
+
+
+def _optional_float(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _optional_int(value: Any) -> int | None:
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _parse_ib_datetime(value: Any) -> datetime:
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if isinstance(value, (int, float)):
+        return datetime.fromtimestamp(float(value), tz=timezone.utc)
+
+    text = str(value)
+    for fmt in ("%Y%m%d %H:%M:%S", "%Y%m%d", "%Y-%m-%d %H:%M:%S"):
+        try:
+            dt = datetime.strptime(text, fmt)
+            return dt.replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    return datetime.now(timezone.utc)
+
+
+def _contract_to_dict(contract: Any) -> dict[str, Any]:
+    if contract is None:
+        return {}
+    fields = [
+        "conId",
+        "symbol",
+        "secType",
+        "currency",
+        "exchange",
+        "primaryExchange",
+        "localSymbol",
+        "tradingClass",
+        "lastTradeDateOrContractMonth",
+    ]
+    result: dict[str, Any] = {}
+    for field in fields:
+        value = getattr(contract, field, None)
+        if value not in (None, ""):
+            result[field] = value
+    return result
+
+
+def _queue_offer(queue: "asyncio.Queue[T]", item: T) -> None:
+    try:
+        queue.put_nowait(item)
+    except asyncio.QueueFull:
+        try:
+            queue.get_nowait()
+        except asyncio.QueueEmpty:
+            pass
+        try:
+            queue.put_nowait(item)
+        except asyncio.QueueFull:  # pragma: no cover - defensive
+            pass
+
+
+def _build_dom_snapshot(ticker: Any) -> DOMSnapshot:
+    bids = tuple(
+        DOMLevel(
+            price=float(getattr(level, "price", 0.0) or 0.0),
+            size=float(getattr(level, "size", 0.0) or 0.0),
+            market_maker=getattr(level, "marketMaker", None),
+            position=int(getattr(level, "position", 0) or 0),
+        )
+        for level in getattr(ticker, "domBids", [])
+    )
+    asks = tuple(
+        DOMLevel(
+            price=float(getattr(level, "price", 0.0) or 0.0),
+            size=float(getattr(level, "size", 0.0) or 0.0),
+            market_maker=getattr(level, "marketMaker", None),
+            position=int(getattr(level, "position", 0) or 0),
+        )
+        for level in getattr(ticker, "domAsks", [])
+    )
+    return DOMSnapshot(bids=bids, asks=asks, timestamp=datetime.now(timezone.utc))
+
+
+def _build_realtime_price(ticker: Any) -> RealTimePrice:
+    contract = getattr(ticker, "contract", None)
+    symbol = getattr(contract, "symbol", None) if contract else None
+    return RealTimePrice(
+        symbol=symbol or "",
+        bid=_optional_float(getattr(ticker, "bid", None)),
+        ask=_optional_float(getattr(ticker, "ask", None)),
+        last=_optional_float(getattr(ticker, "last", None)),
+        last_size=_optional_float(getattr(ticker, "lastSize", None)),
+        close=_optional_float(getattr(ticker, "close", None)),
+        timestamp=datetime.now(timezone.utc),
+    )
+
+
+__all__ = [
+    "IBAsyncClient",
+    "AccountSummaryItem",
+    "PositionItem",
+]

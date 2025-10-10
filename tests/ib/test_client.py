@@ -1,0 +1,310 @@
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from src.ib import (
+    IBAsyncClient,
+    IBGatewaySettings,
+    IBOrderError,
+    FutureOrderRequest,
+    StockOrderRequest,
+)
+from src.ib.client import AccountSummaryItem, PositionItem
+from src.ib.market_data import DOMLevel
+
+
+class DummyEvent:
+    def __init__(self, ticker):
+        self._ticker = ticker
+        self._handlers: list = []
+
+    def __iadd__(self, handler):
+        self._handlers.append(handler)
+        return self
+
+    def __isub__(self, handler):
+        self._handlers.remove(handler)
+        return self
+
+    def emit(self):
+        for handler in list(self._handlers):
+            handler(self._ticker)
+
+
+class DummyTicker:
+    def __init__(self, contract=None):
+        self.contract = contract
+        self.updateEvent = DummyEvent(self)
+        self.domBids: list = []
+        self.domAsks: list = []
+        self.bid = None
+        self.ask = None
+        self.last = None
+        self.lastSize = None
+        self.close = None
+
+    def push_dom(self, bids, asks):
+        self.domBids = bids
+        self.domAsks = asks
+        self.updateEvent.emit()
+
+    def push_price(self, **kwargs):
+        for key, value in kwargs.items():
+            setattr(self, key, value)
+        self.updateEvent.emit()
+
+
+class FakeIB:
+    def __init__(self):
+        self.connect_calls: list[tuple] = []
+        self.disconnect_called = False
+        self.account_values: list = []
+        self.positions_data: list = []
+        self.historical_data: list = []
+        self.orders: list = []
+        self.depth_requests: list = []
+        self.market_data_requests: list = []
+        self.cancel_depth: list = []
+        self.cancel_market_data: list = []
+        self.last_depth_ticker: DummyTicker | None = None
+        self.last_market_ticker: DummyTicker | None = None
+        self.depth_event = asyncio.Event()
+        self.market_event = asyncio.Event()
+        self.next_order_id = 9001
+        self.account_id = "DU123"
+
+    async def connectAsync(self, host, port, clientId, timeout, readonly):
+        self.connect_calls.append((host, port, clientId, timeout, readonly))
+
+    def disconnect(self):
+        self.disconnect_called = True
+
+    def managedAccounts(self):
+        return [self.account_id]
+
+    def accountSummary(self, account):
+        return self.account_values
+
+    def positions(self):
+        return self.positions_data
+
+    def reqHistoricalData(self, contract, **kwargs):
+        return list(self.historical_data)
+
+    def reqMktDepth(self, contract, numRows):
+        ticker = DummyTicker(contract)
+        self.depth_requests.append((contract, numRows))
+        self.last_depth_ticker = ticker
+        self.depth_event.set()
+        return ticker
+
+    def cancelMktDepth(self, contract):
+        self.cancel_depth.append(contract)
+
+    def reqMktData(self, contract, genericTickList, snapshot, regulatorySnapshot):
+        ticker = DummyTicker(contract)
+        self.market_data_requests.append((contract, genericTickList, snapshot, regulatorySnapshot))
+        self.last_market_ticker = ticker
+        self.market_event.set()
+        return ticker
+
+    def cancelMktData(self, contract):
+        self.cancel_market_data.append(contract)
+
+    def placeOrder(self, contract, order):
+        order.orderId = self.next_order_id
+        self.next_order_id += 1
+        status = SimpleNamespace(
+            status="Submitted",
+            filled=0.0,
+            remaining=float(getattr(order, "totalQuantity", 0.0) or 0.0),
+            avgFillPrice=0.0,
+        )
+        trade = SimpleNamespace(contract=contract, order=order, orderStatus=status)
+        self.orders.append(trade)
+        return trade
+
+
+async def instant_runner(func, ib):
+    return func(ib)
+
+
+def test_connect_and_disconnect():
+    async def main():
+        settings = IBGatewaySettings(host="ib", port=4002, client_id=7)
+        fake_ib = FakeIB()
+        client = IBAsyncClient(settings, ib_factory=lambda: fake_ib)
+
+        await client.connect()
+        assert fake_ib.connect_calls == [("ib", 4002, 7, settings.connect_timeout, settings.read_only)]
+        await client.disconnect()
+        assert fake_ib.disconnect_called
+
+    asyncio.run(main())
+
+
+def test_account_summary_and_positions():
+    async def main():
+        settings = IBGatewaySettings()
+        fake_ib = FakeIB()
+        fake_ib.account_values = [
+            SimpleNamespace(account="DU123", tag="TotalCashValue", value="1000", currency="USD")
+        ]
+        fake_ib.positions_data = [
+            SimpleNamespace(
+                account="DU123",
+                contract=SimpleNamespace(
+                    conId=1,
+                    symbol="AAPL",
+                    secType="STK",
+                    exchange="SMART",
+                    currency="USD",
+                ),
+                position=10,
+                avgCost=150.5,
+            )
+        ]
+
+        client = IBAsyncClient(settings, ib_factory=lambda: fake_ib, call_runner=instant_runner)
+        await client.connect()
+
+        summary = await client.get_account_summary()
+        assert summary == [AccountSummaryItem(account="DU123", tag="TotalCashValue", value="1000", currency="USD")]
+
+        positions = await client.get_positions()
+        assert positions == [
+            PositionItem(
+                account="DU123",
+                contract_id=1,
+                symbol="AAPL",
+                sec_type="STK",
+                exchange="SMART",
+                currency="USD",
+                position=10.0,
+                avg_cost=150.5,
+            )
+        ]
+
+    asyncio.run(main())
+
+
+def test_place_orders_and_errors():
+    async def main():
+        settings = IBGatewaySettings()
+        fake_ib = FakeIB()
+        client = IBAsyncClient(settings, ib_factory=lambda: fake_ib, call_runner=instant_runner)
+        await client.connect()
+
+        stock_request = StockOrderRequest(
+            symbol="AAPL",
+            side="BUY",
+            quantity=5,
+            order_type="MKT",
+        )
+        stock_result = await client.place_stock_order(stock_request)
+        assert stock_result.status == "Submitted"
+        assert stock_result.order_id == 9001
+
+        future_request = FutureOrderRequest(
+            symbol="ES",
+            side="SELL",
+            quantity=2,
+            order_type="LMT",
+            limit_price=4300.5,
+            last_trade_date="202406",
+        )
+        future_result = await client.place_future_order(future_request)
+        assert future_result.order_id == 9002
+
+        bad_request = FutureOrderRequest(
+            symbol="ES",
+            side="BUY",
+            quantity=1,
+            order_type="LMT",
+        )
+        with pytest.raises(IBOrderError):
+            await client.place_future_order(bad_request)
+
+    asyncio.run(main())
+
+
+def test_historical_data_conversion():
+    async def main():
+        settings = IBGatewaySettings()
+        fake_ib = FakeIB()
+        fake_ib.historical_data = [
+            SimpleNamespace(
+                date="20240101 10:00:00",
+                open=1.0,
+                high=2.0,
+                low=0.5,
+                close=1.5,
+                volume=100,
+                wap=1.2,
+                barCount=10,
+            )
+        ]
+
+        client = IBAsyncClient(settings, ib_factory=lambda: fake_ib, call_runner=instant_runner)
+        await client.connect()
+
+        bars = await client.get_historical_data(SimpleNamespace(symbol="AAPL"))
+        assert len(bars) == 1
+        bar = bars[0]
+        assert bar.open == 1.0
+        assert bar.volume == 100.0
+
+    asyncio.run(main())
+
+
+def test_stream_real_time_price():
+    async def main():
+        settings = IBGatewaySettings(market_data_queue_size=2)
+        fake_ib = FakeIB()
+        client = IBAsyncClient(settings, ib_factory=lambda: fake_ib, call_runner=instant_runner)
+        await client.connect()
+
+        stream = client.stream_real_time_price(SimpleNamespace(symbol="AAPL"))
+        agen = stream.__aiter__()
+        task = asyncio.create_task(agen.__anext__())
+
+        await fake_ib.market_event.wait()
+        fake_ib.market_event.clear()
+        ticker = fake_ib.last_market_ticker
+        assert ticker is not None
+        ticker.push_price(bid=101.0, ask=101.5, last=101.2, lastSize=3, close=100.5)
+
+        tick = await asyncio.wait_for(task, 0.2)
+        assert tick.bid == 101.0
+        await agen.aclose()
+        assert fake_ib.cancel_market_data
+
+    asyncio.run(main())
+
+
+def test_stream_market_depth():
+    async def main():
+        settings = IBGatewaySettings(market_data_queue_size=2)
+        fake_ib = FakeIB()
+        client = IBAsyncClient(settings, ib_factory=lambda: fake_ib, call_runner=instant_runner)
+        await client.connect()
+
+        stream = client.stream_market_depth(SimpleNamespace(symbol="AAPL"), depth=5)
+        agen = stream.__aiter__()
+        task = asyncio.create_task(agen.__anext__())
+
+        await fake_ib.depth_event.wait()
+        fake_ib.depth_event.clear()
+        ticker = fake_ib.last_depth_ticker
+        assert ticker is not None
+        bids = [SimpleNamespace(price=100.0, size=1.0, marketMaker="MM1", position=0)]
+        asks = [SimpleNamespace(price=101.0, size=2.0, marketMaker="MM2", position=0)]
+        ticker.push_dom(bids, asks)
+
+        snapshot = await asyncio.wait_for(task, 0.2)
+        assert snapshot.bids[0] == DOMLevel(price=100.0, size=1.0, market_maker="MM1", position=0)
+        await agen.aclose()
+        assert fake_ib.cancel_depth
+
+    asyncio.run(main())
