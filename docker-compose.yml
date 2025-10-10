@@ -1,0 +1,53 @@
+version: "3.9"
+
+services:
+  backend:
+    build: .
+    container_name: algo-trader-backend
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env.example
+    environment:
+      REDIS_HOST: redis
+      MARIADB_HOST: mariadb
+    volumes:
+      - ./logs:/app/logs
+      - ./data:/app/data
+    depends_on:
+      redis:
+        condition: service_started
+      mariadb:
+        condition: service_healthy
+
+  redis:
+    image: redis:7-alpine
+    container_name: algo-trader-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+
+  mariadb:
+    image: mariadb:11.3
+    container_name: algo-trader-mariadb
+    environment:
+      MARIADB_ROOT_PASSWORD: root_password
+      MARIADB_DATABASE: algo_trader
+      MARIADB_USER: app_user
+      MARIADB_PASSWORD: change_me
+    ports:
+      - "3306:3306"
+    volumes:
+      - mariadb_data:/var/lib/mysql
+      - ./demo/db.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  redis_data:
+  mariadb_data:
