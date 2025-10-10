@@ -1,0 +1,117 @@
+"""Configuration primitives for the Account service."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from typing import Tuple
+
+__all__ = ["AccountServiceSettings", "load_account_settings"]
+
+
+@dataclass(slots=True, frozen=True)
+class AccountServiceSettings:
+    """Runtime configuration for the Account microservice."""
+
+    app_name: str = "Account Service"
+    version: str = "0.1.0"
+    debug: bool = False
+    docs_url: str | None = "/docs"
+    redoc_url: str | None = "/redoc"
+    openapi_url: str = "/openapi.json"
+    cors_enabled: bool = False
+    cors_allow_origins: Tuple[str, ...] = field(default_factory=lambda: ("*",))
+    cors_allow_methods: Tuple[str, ...] = field(default_factory=lambda: ("*",))
+    cors_allow_headers: Tuple[str, ...] = field(default_factory=lambda: ("*",))
+    redis_account_channel: str = "account.snapshots"
+    redis_positions_channel: str = "account.positions"
+    redis_channel_prefix: str = ""
+    publish_on_startup: bool = True
+    subscription_poll_interval: float = 5.0
+    request_id_header: str = "X-Request-ID"
+    subscription_queue_name: str | None = None
+
+
+def _split_env_list(value: str | None) -> tuple[str, ...]:
+    if not value:
+        return tuple()
+    return tuple(item.strip() for item in value.split(",") if item.strip())
+
+
+def _coerce_bool(value: str | None, *, default: bool) -> bool:
+    if value is None:
+        return default
+    return value.lower() in {"1", "true", "yes", "on"}
+
+
+def load_account_settings(env: dict[str, str] | None = None) -> AccountServiceSettings:
+    """Load :class:`AccountServiceSettings` from environment variables."""
+
+    env = env or os.environ
+    defaults = AccountServiceSettings()
+
+    app_name = env.get("ACCOUNT_APP_NAME", defaults.app_name)
+    version = env.get("ACCOUNT_APP_VERSION", defaults.version)
+    debug = _coerce_bool(env.get("ACCOUNT_APP_DEBUG"), default=defaults.debug)
+
+    docs_url = env.get("ACCOUNT_DOCS_URL", defaults.docs_url or "") or None
+    redoc_url = env.get("ACCOUNT_REDOC_URL", defaults.redoc_url or "") or None
+    openapi_url = env.get("ACCOUNT_OPENAPI_URL", defaults.openapi_url)
+
+    cors_enabled = _coerce_bool(
+        env.get("ACCOUNT_CORS_ENABLED"), default=defaults.cors_enabled
+    )
+    cors_allow_origins = _split_env_list(env.get("ACCOUNT_CORS_ALLOW_ORIGINS")) or (
+        "*",
+    )
+    cors_allow_methods = _split_env_list(env.get("ACCOUNT_CORS_ALLOW_METHODS")) or (
+        "*",
+    )
+    cors_allow_headers = _split_env_list(env.get("ACCOUNT_CORS_ALLOW_HEADERS")) or (
+        "*",
+    )
+
+    redis_account_channel = env.get(
+        "ACCOUNT_REDIS_ACCOUNT_CHANNEL", defaults.redis_account_channel
+    )
+    redis_positions_channel = env.get(
+        "ACCOUNT_REDIS_POSITIONS_CHANNEL", defaults.redis_positions_channel
+    )
+    redis_channel_prefix = env.get(
+        "ACCOUNT_REDIS_CHANNEL_PREFIX", defaults.redis_channel_prefix
+    )
+    publish_on_startup = _coerce_bool(
+        env.get("ACCOUNT_PUBLISH_ON_STARTUP"), default=defaults.publish_on_startup
+    )
+    subscription_poll_interval = float(
+        env.get(
+            "ACCOUNT_SUBSCRIPTION_POLL_INTERVAL",
+            str(defaults.subscription_poll_interval),
+        )
+    )
+    request_id_header = env.get(
+        "ACCOUNT_REQUEST_ID_HEADER", defaults.request_id_header
+    )
+    subscription_queue_name = env.get(
+        "ACCOUNT_SUBSCRIPTION_QUEUE", defaults.subscription_queue_name or ""
+    ) or None
+
+    return AccountServiceSettings(
+        app_name=app_name,
+        version=version,
+        debug=debug,
+        docs_url=docs_url,
+        redoc_url=redoc_url,
+        openapi_url=openapi_url,
+        cors_enabled=cors_enabled,
+        cors_allow_origins=cors_allow_origins,
+        cors_allow_methods=cors_allow_methods,
+        cors_allow_headers=cors_allow_headers,
+        redis_account_channel=redis_account_channel,
+        redis_positions_channel=redis_positions_channel,
+        redis_channel_prefix=redis_channel_prefix,
+        publish_on_startup=publish_on_startup,
+        subscription_poll_interval=subscription_poll_interval,
+        request_id_header=request_id_header,
+        subscription_queue_name=subscription_queue_name,
+    )

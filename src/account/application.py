@@ -1,0 +1,114 @@
+"""FastAPI application factory for the Account service."""
+
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from ..app_logging.setup import setup_logging
+from ..redis_client.manager import RedisDependencyError
+from ..server.middleware import RequestIdMiddleware
+
+from .config import AccountServiceSettings
+from .resources import AccountServiceResources
+from .routes import include_routes
+from .service import AccountDataService
+
+__all__ = ["create_app"]
+
+
+def create_app(
+    settings: AccountServiceSettings | None = None,
+    resources: AccountServiceResources | None = None,
+) -> FastAPI:
+    """Create and configure the Account FastAPI application."""
+
+    settings = settings or AccountServiceSettings()
+    resources = resources or AccountServiceResources()
+
+    subscription_queue = None
+    if settings.subscription_queue_name:
+        subscription_queue = resources.queues.get(settings.subscription_queue_name)
+
+    account_service = AccountDataService(
+        settings,
+        ib_client_factory=resources.ib_client_factory,
+        redis_manager=resources.redis_manager,
+        command_queue=subscription_queue,
+    )
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        logger = None
+        if resources.logging_config is not None:
+            logger = setup_logging(resources.logging_config)
+            app.state.logger = logger
+
+        redis_client = None
+        if resources.redis_manager is not None:
+            try:
+                redis_client = await resources.redis_manager.init_pool()
+            except RedisDependencyError as exc:  # pragma: no cover - optional dependency
+                raise RuntimeError(
+                    "Redis support is required but the dependency is not available."
+                ) from exc
+            app.state.redis_client = redis_client
+
+        app.state.queues = dict(resources.queues)
+
+        database_engine = None
+        if resources.database_factory is not None:
+            database_engine = resources.database_factory()
+            app.state.database_engine = database_engine
+
+        app.state.account_service = account_service
+
+        await account_service.startup()
+
+        try:
+            yield
+        finally:
+            await account_service.shutdown()
+            if resources.redis_manager is not None:
+                await resources.redis_manager.close()
+            if database_engine is not None:
+                dispose = getattr(database_engine, "dispose", None)
+                if callable(dispose):
+                    await dispose()
+            for queue in app.state.queues.values():
+                await queue.requeue_inflight()
+
+    app = FastAPI(
+        title=settings.app_name,
+        version=settings.version,
+        debug=settings.debug,
+        docs_url=settings.docs_url,
+        redoc_url=settings.redoc_url,
+        openapi_url=settings.openapi_url,
+        lifespan=lifespan,
+    )
+
+    app.state.settings = settings
+    app.state.resources = resources
+    app.state.redis_manager = resources.redis_manager
+    app.state.database_factory = resources.database_factory
+    app.state.ib_client_factory = resources.ib_client_factory
+
+    app.state.account_service = account_service
+
+    app.add_middleware(RequestIdMiddleware, header_name=settings.request_id_header)
+
+    if settings.cors_enabled:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(settings.cors_allow_origins),
+            allow_methods=list(settings.cors_allow_methods),
+            allow_headers=list(settings.cors_allow_headers),
+            allow_credentials=True,
+        )
+
+    include_routes(app)
+
+    return app
