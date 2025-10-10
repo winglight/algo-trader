@@ -1,0 +1,49 @@
+"""Configuration primitives for Redis connectivity."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Mapping, MutableMapping
+
+
+@dataclass(slots=True)
+class RedisSettings:
+    """Typed settings for Redis connections.
+
+    Attributes:
+        host: Redis server hostname.
+        port: Redis server port.
+        db: Logical database index.
+        password: Optional password for authentication.
+        use_ssl: Whether to establish the connection over SSL/TLS.
+        decode_responses: Whether Redis should decode responses to strings.
+        socket_timeout: Optional socket timeout for Redis commands.
+        health_check_interval: Interval in seconds for connection health checks.
+        extra_options: Extra keyword arguments forwarded to the Redis client.
+    """
+
+    host: str = "localhost"
+    port: int = 6379
+    db: int = 0
+    password: str | None = None
+    use_ssl: bool = False
+    decode_responses: bool = False
+    socket_timeout: float | None = 5.0
+    health_check_interval: float = 30.0
+    extra_options: MutableMapping[str, Any] = field(default_factory=dict)
+
+    def client_kwargs(self) -> Mapping[str, Any]:
+        """Return keyword arguments compatible with ``redis.asyncio.Redis``."""
+
+        options: dict[str, Any] = {
+            "host": self.host,
+            "port": self.port,
+            "db": self.db,
+            "password": self.password,
+            "ssl": self.use_ssl,
+            "decode_responses": self.decode_responses,
+            "socket_timeout": self.socket_timeout,
+            "health_check_interval": self.health_check_interval,
+        }
+        options.update(self.extra_options)
+        return options

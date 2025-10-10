@@ -1,0 +1,97 @@
+from __future__ import annotations
+
+import pytest
+
+pytest.importorskip("fastapi")
+
+from fastapi.testclient import TestClient
+
+from server import AppResources, AppSettings, create_app, load_app_settings
+
+
+class DummyRedisManager:
+    def __init__(self) -> None:
+        self.initialized = False
+        self.closed = False
+
+    async def init_pool(self) -> str:
+        self.initialized = True
+        return "redis"
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+class DummyEngine:
+    def __init__(self) -> None:
+        self.disposed = False
+
+    async def dispose(self) -> None:
+        self.disposed = True
+
+
+class DummyQueue:
+    def __init__(self) -> None:
+        self.requeue_called = False
+
+    async def requeue_inflight(self) -> None:
+        self.requeue_called = True
+
+
+def test_load_app_settings_from_env() -> None:
+    env = {
+        "APP_NAME": "Custom Backend",
+        "APP_VERSION": "9.9.9",
+        "APP_DEBUG": "true",
+        "APP_DOCS_URL": "/documentation",
+        "APP_REDOC_URL": "",
+        "APP_OPENAPI_URL": "/spec.json",
+        "APP_CORS_ENABLED": "false",
+        "APP_CORS_ALLOW_ORIGINS": "https://a.com,https://b.com",
+        "APP_CORS_ALLOW_METHODS": "GET,POST",
+        "APP_CORS_ALLOW_HEADERS": "Authorization,Content-Type",
+    }
+
+    settings = load_app_settings(env)
+
+    assert settings.app_name == "Custom Backend"
+    assert settings.version == "9.9.9"
+    assert settings.debug is True
+    assert settings.docs_url == "/documentation"
+    assert settings.redoc_url is None
+    assert settings.openapi_url == "/spec.json"
+    assert settings.cors_enabled is False
+    assert settings.cors_allow_origins == ("https://a.com", "https://b.com")
+    assert settings.cors_allow_methods == ("GET", "POST")
+    assert settings.cors_allow_headers == ("Authorization", "Content-Type")
+
+
+def test_create_app_initializes_resources() -> None:
+    redis_manager = DummyRedisManager()
+    engine = DummyEngine()
+    queue = DummyQueue()
+    resources = AppResources(
+        redis_manager=redis_manager,
+        database_factory=lambda: engine,
+        queues={"default": queue},
+    )
+    settings = AppSettings(app_name="Test Backend", version="1.2.3")
+
+    app = create_app(settings=settings, resources=resources)
+
+    assert app.title == "Test Backend"
+    assert app.version == "1.2.3"
+
+    with TestClient(app) as client:
+        live_response = client.get("/health/live")
+        ready_response = client.get("/health/ready")
+
+    assert live_response.status_code == 200
+    assert ready_response.status_code == 200
+    assert redis_manager.initialized is True
+    assert redis_manager.closed is True
+    assert engine.disposed is True
+    assert queue.requeue_called is True
+
+    payload = ready_response.json()
+    assert payload == {"redis": True, "database": True, "queues": True}
