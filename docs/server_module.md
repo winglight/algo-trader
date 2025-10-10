@@ -42,3 +42,14 @@
 - 如果后续引入依赖注入容器或任务调度器，可在 `AppResources` 中新增字段，并在 `lifespan` 中统一处理初始化/销毁逻辑。
 - WebSocket、后台任务、事件发布等高级能力同样建议通过 `AppResources` 注入，便于测试替换与多实例部署时的复用。
 
+## 6. 容器化与运行
+
+主程序提供了官方的容器化方案，便于在本地或 CI 环境中一键启动所有依赖：
+
+1. 在项目根目录执行 `docker compose up -d --build`，Docker 会使用根目录的 `Dockerfile` 构建后端镜像，并启动 `backend`、`redis`、`mariadb` 三个服务。
+2. 默认使用 `.env.example` 中的配置，可根据部署需求复制为 `.env` 并更新账号、密钥等敏感信息，再在 `docker-compose.yml` 中引用。
+3. 日志与数据目录通过绑定挂载映射至宿主机的 `logs/` 与 `data/`，方便调试与持久化。MariaDB 会自动执行 `demo/db.sql` 初始化脚本以填充示例数据。
+4. 启动成功后可通过 `http://localhost:8000/docs` 访问 FastAPI 文档，或使用 `/health/live`、`/health/ready` 进行容器探测。
+
+通过 Compose 集成，可以在开发阶段快速联调 Redis、数据库与后端核心路由，也为后续扩展其他服务提供一致的部署模板。
+
