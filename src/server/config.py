@@ -57,6 +57,8 @@ class AppSettings:
     service_restart_timeout: float = 30.0
     market_data_path: str = "data/market_data"
     backfill_queue_name: str | None = None
+    account_service_url: str | None = None
+    account_request_timeout: float = 5.0
 
 
 def _split_env_list(value: str | None) -> tuple[str, ...]:
@@ -139,6 +141,10 @@ def load_app_settings(env: dict[str, str] | None = None) -> AppSettings:
     service_restart_timeout = float(
         env.get("SERVICE_RESTART_TIMEOUT", str(defaults.service_restart_timeout))
     )
+    account_service_url = env.get("ACCOUNT_SERVICE_URL", defaults.account_service_url or "") or None
+    account_request_timeout = float(
+        env.get("ACCOUNT_SERVICE_TIMEOUT", str(defaults.account_request_timeout))
+    )
 
     return AppSettings(
         app_name=app_name,
@@ -167,4 +173,6 @@ def load_app_settings(env: dict[str, str] | None = None) -> AppSettings:
             env.get("BACKFILL_QUEUE_NAME")
             or defaults.backfill_queue_name
         ),
+        account_service_url=account_service_url,
+        account_request_timeout=account_request_timeout,
     )
