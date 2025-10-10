@@ -2,6 +2,8 @@ import { DashboardData } from './types';
 
 export const dashboardMockData: DashboardData = {
   account: {
+    accountId: 'SIM-ACCOUNT',
+    currency: 'USD',
     balance: 1250000,
     equity: 1284500,
     available: 840000,

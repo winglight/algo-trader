@@ -69,6 +69,11 @@ def create_app(
 
         if resources.redis_manager is not None and settings.websocket_channels:
             redis_forward_stop = asyncio.Event()
+            channel_mappings = {
+                mapping.source: mapping.target
+                for mapping in settings.websocket_channel_mappings
+                if mapping.source and mapping.target
+            }
             redis_forward_task = asyncio.create_task(
                 forward_redis_events(
                     resources.redis_manager,
@@ -76,6 +81,7 @@ def create_app(
                     settings.websocket_channels,
                     stop_event=redis_forward_stop,
                     channel_prefix=settings.websocket_channel_prefix,
+                    channel_mappings=channel_mappings or None,
                 )
             )
 
