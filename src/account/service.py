@@ -284,13 +284,21 @@ class AccountDataService:
         return self._publisher_task is not None and not self._publisher_task.done()
 
     async def startup(self) -> None:
-        if self._settings.publish_on_startup:
-            try:
-                account, positions = await self.refresh()
-            except AccountServiceError:
-                LOGGER.exception("Initial account refresh failed during startup")
-            else:
-                await self._publish(account, positions)
+        if not self._settings.publish_on_startup:
+            return
+
+        if self._ib_factory is None:
+            LOGGER.warning(
+                "Skipping initial account refresh because IB client factory is not configured"
+            )
+            return
+
+        try:
+            account, positions = await self.refresh()
+        except AccountServiceError:
+            LOGGER.exception("Initial account refresh failed during startup")
+        else:
+            await self._publish(account, positions)
 
     async def shutdown(self) -> None:
         await self._stop_publisher()
