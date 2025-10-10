@@ -48,6 +48,20 @@ Algo Trader 是一个围绕 Interactive Brokers 网关构建的自动化量化�
 4. 初始化配置：复制 `.env.example` 为 `.env`，按需修改管理员账号、JWT 密钥、Redis/MariaDB 等连接参数。
 5.（可选）准备本地数据：可以直接使用 `demo/db.sql` 在 SQLite/MariaDB 中初始化基础表结构，并按需创建 `data/` 与 `logs/` 目录存放持久化文件。
 
+### Account 服务配置
+
+Account 服务会在启动时根据环境变量自动创建 IB 客户端工厂。若未显式注入 `AccountServiceResources.ib_client_factory`，应用会读取
+`ACCOUNT_AUTO_CONFIGURE_IB`（默认为开启）并使用 `IB_` 前缀的变量构造 `IBAsyncClient`。推荐步骤如下：
+
+1. 生成基础环境文件：
+   ```bash
+   python scripts/generate_account_env.py
+   ```
+   脚本会在 `config/account_service.env` 写入一份可编辑的模板，涵盖 `ACCOUNT_*`、`IB_*` 与 `REDIS_URL` 等字段，可按部署环境修改后
+   导入到进程环境（或合并到主 `.env`）。
+2. 确认 `IB_GATEWAY_HOST`、`IB_GATEWAY_PORT`、`IB_CLIENT_ID` 等值与实际 IB Gateway/TWS 一致；如需禁用自动注入，可将
+   `ACCOUNT_AUTO_CONFIGURE_IB` 设置为 `0` 并通过自定义 `AccountServiceResources` 注入工厂。
+
 ### 启动 FastAPI 服务
 开发模式下可使用 Uvicorn 启动主程序：
 ```bash
