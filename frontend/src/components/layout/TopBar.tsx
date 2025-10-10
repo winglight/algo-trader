@@ -6,6 +6,7 @@ function TopBar() {
   const { status, lastHeartbeat } = useAppSelector((state) => state.realtime);
   const unreadCount = useAppSelector((state) => state.notifications.unreadIds.length);
   const { user } = useAppSelector((state) => state.auth);
+  const roleLabel = user?.roles?.length ? user.roles.join(', ') : '未分配角色';
 
   const isConnected = status === 'connected';
   const statusText =
@@ -57,8 +58,8 @@ function TopBar() {
           </button>
         </div>
         <div className={styles.userBadge}>
-          <span className={styles.userName}>{user?.name ?? '访客用户'}</span>
-          <span className={styles.userRole}>{user?.role ?? '未登录'}</span>
+          <span className={styles.userName}>{user?.username ?? '访客用户'}</span>
+          <span className={styles.userRole}>{user ? roleLabel : '未登录'}</span>
         </div>
       </div>
     </header>

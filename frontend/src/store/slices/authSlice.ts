@@ -1,5 +1,5 @@
 import { createSlice, PayloadAction } from '@reduxjs/toolkit';
-import type { SessionUser } from '@services/mockApi';
+import type { SessionUser } from '@services/authApi';
 import { initializeDashboard } from '@store/thunks/initializeDashboard';
 
 type AuthStatus = 'idle' | 'loading' | 'authenticated' | 'unauthenticated';
