@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
 
 from ..notifications import NotificationManager
@@ -101,8 +101,9 @@ async def acknowledge_all(request: Request) -> dict[str, Any]:
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Delete a notification",
 )
-async def delete_notification(request: Request, notification_id: str) -> None:
+async def delete_notification(request: Request, notification_id: str) -> Response:
     manager = _get_manager(request)
     removed = await manager.remove(notification_id)
     if not removed:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
