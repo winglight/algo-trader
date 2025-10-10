@@ -1,4 +1,6 @@
 export interface AccountSummary {
+  accountId: string;
+  currency?: string | null;
   balance: number;
   equity: number;
   available: number;
