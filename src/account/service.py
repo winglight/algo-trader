@@ -470,6 +470,11 @@ class AccountDataService:
             client = self._ib_factory()
             if client is None:
                 raise AccountDataUnavailable("IB client factory returned None")
+            LOGGER.debug(
+                "Created IBAsyncClient using factory: settings_host=%s settings_port=%s",
+                getattr(getattr(client, "_settings", None), "host", None),
+                getattr(getattr(client, "_settings", None), "port", None),
+            )
             self._ib_client = client
         return self._ib_client
 
