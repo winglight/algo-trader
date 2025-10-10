@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterable
 from uuid import uuid4
 
-from ..queue_manager.queue import TaskQueue
+from queue_manager.queue import TaskQueue
 
 _SENTINEL = object()
 

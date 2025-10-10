@@ -292,4 +292,4 @@ def _decode_payload(data: Any) -> Any:
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # pragma: no cover - used only for type checking
-    from ..redis_client.manager import RedisClientManager
+    from redis_client.manager import RedisClientManager
