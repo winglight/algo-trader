@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
+from importlib.util import find_spec
 from typing import Sequence
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp
 
-from app_logging.context import ContextRequestIdManager
+if find_spec("app_logging") is not None:
+    from app_logging.context import ContextRequestIdManager
+else:  # pragma: no cover - fallback when executed as part of the src package
+    from src.app_logging.context import ContextRequestIdManager
 from .security import (
     AuthenticatedUser,
     InvalidTokenError,
