@@ -141,6 +141,51 @@ def test_docs_aggregation(monkeypatch: pytest.MonkeyPatch) -> None:
         assert docs_payload["services"][0]["openapi"]["info"]["title"] == "Orders API"
 
 
+def test_account_service_docs_auto_registration(monkeypatch: pytest.MonkeyPatch) -> None:
+    payload = {"openapi": "3.1.0", "info": {"title": "Account API"}}
+
+    class DummyResponse:
+        def __init__(self, data: dict[str, Any]) -> None:
+            self._data = data
+
+        def read(self) -> bytes:
+            return json.dumps(self._data).encode("utf-8")
+
+        def __enter__(self) -> "DummyResponse":
+            return self
+
+        def __exit__(self, exc_type, exc, tb) -> bool:
+            return False
+
+    def fake_urlopen(url: str, timeout: float) -> DummyResponse:
+        assert url == "http://account-service/openapi.json"
+        return DummyResponse(payload)
+
+    monkeypatch.setattr("server.documentation.urllib.request.urlopen", fake_urlopen)
+
+    settings = AppSettings(account_service_url="http://account-service")
+    application = create_app(settings=settings, resources=AppResources())
+    with TestClient(application) as client:
+        docs_response = client.get("/system/docs/aggregate")
+        assert docs_response.status_code == 200
+        docs_payload = docs_response.json()
+        accounts = [item for item in docs_payload["services"] if item["name"] == "account"]
+        assert accounts, "account service docs should be present"
+        assert accounts[0]["openapi"]["info"]["title"] == "Account API"
+
+
+def test_account_settings_websocket_defaults() -> None:
+    settings = AppSettings(account_service_url="http://account-service/api")
+    assert "account.snapshots" in settings.websocket_channels
+    assert "account.positions" in settings.websocket_channels
+
+    mappings = {
+        mapping.source: mapping.target for mapping in settings.websocket_channel_mappings
+    }
+    assert mappings["account.snapshots"] == "account.snapshot"
+    assert mappings["account.positions"] == "positions.update"
+
+
 def test_websocket_subscription_and_broadcast(app: TestClient) -> None:
     token = _login_token(app)
 

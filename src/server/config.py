@@ -12,6 +12,7 @@ __all__ = [
     "AppSettings",
     "ManagedServiceConfig",
     "ServiceDocConfig",
+    "WebSocketChannelMapping",
     "load_app_settings",
 ]
 
@@ -22,6 +23,14 @@ class ServiceDocConfig:
 
     name: str
     openapi_url: str
+
+
+@dataclass(slots=True, frozen=True)
+class WebSocketChannelMapping:
+    """Maps a Redis channel name to a WebSocket event type."""
+
+    source: str
+    target: str
 
 
 @dataclass(slots=True, frozen=True)
@@ -52,6 +61,9 @@ class AppSettings:
     service_docs: Tuple[ServiceDocConfig, ...] = field(default_factory=tuple)
     websocket_channels: Tuple[str, ...] = field(default_factory=tuple)
     websocket_channel_prefix: str = ""
+    websocket_channel_mappings: Tuple[WebSocketChannelMapping, ...] = field(
+        default_factory=tuple
+    )
     managed_services: Tuple[ManagedServiceConfig, ...] = field(default_factory=tuple)
     service_health_timeout: float = 2.0
     service_restart_timeout: float = 30.0
@@ -59,6 +71,39 @@ class AppSettings:
     backfill_queue_name: str | None = None
     account_service_url: str | None = None
     account_request_timeout: float = 5.0
+
+    def __post_init__(self) -> None:
+        """Augment configuration with sensible defaults based on provided URLs."""
+
+        docs: list[ServiceDocConfig] = list(self.service_docs)
+        websocket_channels = {channel for channel in self.websocket_channels if channel}
+        channel_mappings = {
+            mapping.source: mapping.target
+            for mapping in self.websocket_channel_mappings
+            if mapping.source and mapping.target
+        }
+
+        if self.account_service_url:
+            base_url = self.account_service_url.rstrip("/")
+            if base_url:
+                openapi_url = f"{base_url}/openapi.json"
+                if not any(doc.name == "account" for doc in docs):
+                    docs.append(ServiceDocConfig(name="account", openapi_url=openapi_url))
+            websocket_channels.add("account.snapshots")
+            websocket_channels.add("account.positions")
+            channel_mappings.setdefault("account.snapshots", "account.snapshot")
+            channel_mappings.setdefault("account.positions", "positions.update")
+
+        object.__setattr__(self, "service_docs", tuple(docs))
+        object.__setattr__(self, "websocket_channels", tuple(sorted(websocket_channels)))
+        object.__setattr__(
+            self,
+            "websocket_channel_mappings",
+            tuple(
+                WebSocketChannelMapping(source=source, target=target)
+                for source, target in sorted(channel_mappings.items())
+            ),
+        )
 
 
 def _split_env_list(value: str | None) -> tuple[str, ...]:
@@ -91,6 +136,29 @@ def _parse_service_docs(value: str | None) -> tuple[ServiceDocConfig, ...]:
             continue
         services.append(ServiceDocConfig(name=name, openapi_url=url))
     return tuple(services)
+
+
+def _parse_channel_mappings(value: str | None) -> tuple[WebSocketChannelMapping, ...]:
+    if not value:
+        return tuple()
+
+    mappings: list[WebSocketChannelMapping] = []
+    for raw_entry in value.replace(",", ";").split(";"):
+        entry = raw_entry.strip()
+        if not entry:
+            continue
+        if "=" in entry:
+            source, target = entry.split("=", 1)
+        elif ":" in entry:
+            source, target = entry.split(":", 1)
+        else:
+            continue
+        source = source.strip()
+        target = target.strip()
+        if not source or not target:
+            continue
+        mappings.append(WebSocketChannelMapping(source=source, target=target))
+    return tuple(mappings)
 
 
 def load_app_settings(env: dict[str, str] | None = None) -> AppSettings:
@@ -133,6 +201,7 @@ def load_app_settings(env: dict[str, str] | None = None) -> AppSettings:
     websocket_channel_prefix = env.get(
         "APP_WS_CHANNEL_PREFIX", defaults.websocket_channel_prefix
     )
+    websocket_channel_mappings = _parse_channel_mappings(env.get("APP_WS_CHANNEL_MAP"))
 
     managed_services = parse_managed_services(env.get("APP_MANAGED_SERVICES"))
     service_health_timeout = float(
@@ -165,6 +234,7 @@ def load_app_settings(env: dict[str, str] | None = None) -> AppSettings:
         service_docs=service_docs,
         websocket_channels=websocket_channels,
         websocket_channel_prefix=websocket_channel_prefix,
+        websocket_channel_mappings=websocket_channel_mappings,
         managed_services=managed_services,
         service_health_timeout=service_health_timeout,
         service_restart_timeout=service_restart_timeout,

@@ -53,11 +53,11 @@ Algo Trader 是一个围绕 Interactive Brokers 网关构建的自动化量化�
 Account 服务会在启动时根据环境变量自动创建 IB 客户端工厂。若未显式注入 `AccountServiceResources.ib_client_factory`，应用会读取
 `ACCOUNT_AUTO_CONFIGURE_IB`（默认为开启）并使用 `IB_` 前缀的变量构造 `IBAsyncClient`。推荐步骤如下：
 
-1. 生成基础环境文件：
+1. 仓库已随附 `config/account_service.env.example` 作为默认模板，可直接复制为 `.env.account` 后按需修改；如需重新生成或覆盖配置，可执行：
    ```bash
    python scripts/generate_account_env.py
    ```
-   脚本会在 `config/account_service.env` 写入一份可编辑的模板，涵盖 `ACCOUNT_*`、`IB_*` 与 `REDIS_URL` 等字段，可按部署环境修改后
+   脚本会在 `config/account_service.env`（或通过 `--output` 指定的路径）写入一份可编辑的模板，涵盖 `ACCOUNT_*`、`IB_*` 与 `REDIS_URL` 等字段，可按部署环境修改后
    导入到进程环境（或合并到主 `.env`）。
 2. 确认 `IB_GATEWAY_HOST`、`IB_GATEWAY_PORT`、`IB_CLIENT_ID` 等值与实际 IB Gateway/TWS 一致；如需禁用自动注入，可将
    `ACCOUNT_AUTO_CONFIGURE_IB` 设置为 `0` 并通过自定义 `AccountServiceResources` 注入工厂。
