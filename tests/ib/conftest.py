@@ -39,14 +39,13 @@ except ModuleNotFoundError:  # pragma: no cover - fallback for test environment
     class Future:
         def __init__(
             self,
-            symbol: str,
-            lastTradeDateOrContractMonth: str,
-            exchange: str,
-            currency: str,
-            *,
+            symbol: str = "",
+            lastTradeDateOrContractMonth: str = "",
+            exchange: str = "",
             localSymbol: str = "",
             multiplier: str = "",
-            tradingClass: str = "",
+            currency: str = "",
+            **kwargs,
         ) -> None:
             self.symbol = symbol
             self.lastTradeDateOrContractMonth = lastTradeDateOrContractMonth
@@ -54,7 +53,7 @@ except ModuleNotFoundError:  # pragma: no cover - fallback for test environment
             self.currency = currency
             self.localSymbol = localSymbol
             self.multiplier = multiplier
-            self.tradingClass = tradingClass
+            self.tradingClass = kwargs.get("tradingClass", "")
             self.secType = "FUT"
             self.conId = 0
 
