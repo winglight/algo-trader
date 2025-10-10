@@ -222,6 +222,7 @@ async def forward_redis_events(
     stop_event: asyncio.Event | None = None,
     channel_prefix: str = "",
     listen_timeout: float = 1.0,
+    channel_mappings: Mapping[str, str] | None = None,
 ) -> None:
     """Listen to Redis Pub/Sub channels and forward events to WebSocket clients."""
 
@@ -260,6 +261,8 @@ async def forward_redis_events(
             channel_raw = message.get("channel")
             data_raw = message.get("data")
             event_type = _decode_channel(channel_raw)
+            if channel_mappings and event_type in channel_mappings:
+                event_type = channel_mappings[event_type]
             if channel_prefix and event_type.startswith(channel_prefix):
                 event_type = event_type[len(channel_prefix) :]
 
