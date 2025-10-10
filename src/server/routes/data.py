@@ -1,0 +1,150 @@
+"""Market data catalog and backfill routes."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from pydantic import BaseModel, Field
+
+from ..market_data import BackfillJobNotFound, BackfillManager, MarketDataCatalog
+from ..security import AuthenticatedUser, get_current_user
+
+router = APIRouter(prefix="/data/market", tags=["market-data"])
+
+
+class BackfillRequest(BaseModel):
+    symbol: str = Field(..., min_length=1, description="Symbol identifier")
+    data_type: str = Field(..., min_length=1, description="Type of market data")
+    start: datetime = Field(..., description="Inclusive start timestamp")
+    end: datetime = Field(..., description="Inclusive end timestamp")
+    metadata: dict[str, Any] | None = Field(
+        None, description="Optional backfill configuration metadata"
+    )
+
+
+def _get_catalog(request: Request) -> MarketDataCatalog:
+    catalog = getattr(request.app.state, "market_data_catalog", None)
+    if catalog is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Market data catalog not configured",
+        )
+    return catalog
+
+
+def _get_manager(request: Request) -> BackfillManager:
+    manager = getattr(request.app.state, "backfill_manager", None)
+    if manager is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Backfill manager not configured",
+        )
+    return manager
+
+
+@router.get("/ranges", summary="List available market data ranges")
+async def list_ranges(
+    request: Request,
+    data_type: str | None = Query(None, description="Filter by data type"),
+    symbol: str | None = Query(None, description="Filter by symbol"),
+    refresh: bool = Query(False, description="Force a catalog refresh"),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    catalog = _get_catalog(request)
+    entries = await catalog.list_entries(
+        data_type=data_type,
+        symbol=symbol,
+        refresh=refresh,
+    )
+    return {
+        "items": [entry.to_dict() for entry in entries],
+        "total": len(entries),
+        "last_refreshed": catalog.last_refreshed.isoformat()
+        if catalog.last_refreshed
+        else None,
+    }
+
+
+@router.post("/catalog/refresh", summary="Refresh the market data catalog")
+async def refresh_catalog(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    catalog = _get_catalog(request)
+    await catalog.refresh_catalog()
+    entries = await catalog.list_entries()
+    return {
+        "items": [entry.to_dict() for entry in entries],
+        "total": len(entries),
+        "last_refreshed": catalog.last_refreshed.isoformat()
+        if catalog.last_refreshed
+        else None,
+    }
+
+
+@router.post(
+    "/backfill",
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Enqueue a market data backfill job",
+)
+async def enqueue_backfill(
+    request: Request,
+    payload: BackfillRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    manager = _get_manager(request)
+    job = await manager.enqueue_backfill(
+        payload.symbol,
+        payload.data_type,
+        payload.start,
+        payload.end,
+        metadata=payload.metadata,
+    )
+    return job.to_dict()
+
+
+@router.get("/backfill", summary="List market data backfill jobs")
+async def list_backfill_jobs(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    manager = _get_manager(request)
+    jobs = await manager.list_jobs()
+    return {"items": [job.to_dict() for job in jobs], "total": len(jobs)}
+
+
+@router.get("/backfill/{job_id}", summary="Get details for a backfill job")
+async def get_backfill_job(
+    job_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    manager = _get_manager(request)
+    try:
+        job = await manager.get_job(job_id)
+    except BackfillJobNotFound as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Backfill job not found",
+        ) from exc
+    return job.to_dict()
+
+
+@router.post("/backfill/{job_id}/run", summary="Execute a backfill job immediately")
+async def run_backfill_job(
+    job_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    manager = _get_manager(request)
+    try:
+        job = await manager.run_backfill_job(job_id)
+    except BackfillJobNotFound as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Backfill job not found",
+        ) from exc
+    return job.to_dict()
+

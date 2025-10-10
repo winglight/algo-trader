@@ -1,0 +1,405 @@
+"""Market data catalog indexing and backfill management utilities."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Iterable
+from uuid import uuid4
+
+from queue_manager.queue import TaskQueue
+
+_SENTINEL = object()
+
+__all__ = [
+    "BackfillJob",
+    "BackfillJobNotFound",
+    "BackfillManager",
+    "CatalogEntry",
+    "MarketDataCatalog",
+]
+
+
+@dataclass(slots=True)
+class CatalogEntry:
+    """Represents a single file contributing to a market data range."""
+
+    symbol: str
+    data_type: str
+    start: datetime | None
+    end: datetime | None
+    path: Path
+    size_bytes: int
+    updated_at: datetime
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the catalog entry for API responses."""
+
+        return {
+            "symbol": self.symbol,
+            "data_type": self.data_type,
+            "start": self.start.isoformat() if self.start else None,
+            "end": self.end.isoformat() if self.end else None,
+            "path": str(self.path),
+            "size_bytes": self.size_bytes,
+            "updated_at": self.updated_at.isoformat(),
+        }
+
+
+class MarketDataCatalog:
+    """Index available market data files grouped by symbol and data type."""
+
+    def __init__(self, base_path: str | Path = Path("data/market_data")) -> None:
+        self._base_path = Path(base_path)
+        self._index: dict[str, dict[str, list[CatalogEntry]]] = {}
+        self._lock = asyncio.Lock()
+        self._loaded = False
+        self._last_refreshed: datetime | None = None
+
+    @property
+    def base_path(self) -> Path:
+        return self._base_path
+
+    @property
+    def last_refreshed(self) -> datetime | None:
+        return self._last_refreshed
+
+    async def refresh_catalog(self) -> None:
+        """Rebuild the catalog by scanning the market data directory."""
+
+        index, refreshed_at = await asyncio.to_thread(self._scan_filesystem)
+        async with self._lock:
+            self._index = index
+            self._loaded = True
+            self._last_refreshed = refreshed_at
+
+    async def list_entries(
+        self,
+        *,
+        data_type: str | None = None,
+        symbol: str | None = None,
+        refresh: bool = False,
+    ) -> list[CatalogEntry]:
+        """Return catalog entries filtered by the optional criteria."""
+
+        if refresh or not self._loaded:
+            await self.refresh_catalog()
+
+        async with self._lock:
+            index = self._index
+            entries: list[CatalogEntry] = []
+
+            if data_type is not None:
+                symbol_map = index.get(data_type, {})
+                if symbol is not None:
+                    entries.extend(symbol_map.get(symbol, []))
+                else:
+                    for values in symbol_map.values():
+                        entries.extend(values)
+            else:
+                for symbol_map in index.values():
+                    if symbol is not None:
+                        entries.extend(symbol_map.get(symbol, []))
+                    else:
+                        for values in symbol_map.values():
+                            entries.extend(values)
+
+        return list(entries)
+
+    async def get_symbol_ranges(
+        self, symbol: str, data_type: str, *, refresh: bool = False
+    ) -> list[CatalogEntry]:
+        """Return all catalog entries for a given symbol and data type."""
+
+        return await self.list_entries(
+            data_type=data_type,
+            symbol=symbol,
+            refresh=refresh,
+        )
+
+    def _scan_filesystem(self) -> tuple[dict[str, dict[str, list[CatalogEntry]]], datetime]:
+        """Traverse the market data directory and build an index."""
+
+        refreshed_at = datetime.now(timezone.utc)
+        index: dict[str, dict[str, list[CatalogEntry]]] = {}
+        base_path = self._base_path
+        if not base_path.exists():
+            return index, refreshed_at
+
+        for data_type_dir in base_path.iterdir():
+            if not data_type_dir.is_dir():
+                continue
+            data_type = data_type_dir.name
+
+            for symbol_dir in data_type_dir.iterdir():
+                if not symbol_dir.is_dir():
+                    continue
+                symbol = symbol_dir.name
+                entries: list[CatalogEntry] = []
+
+                for file_path in symbol_dir.glob("**/*"):
+                    if not file_path.is_file():
+                        continue
+                    start, end = _parse_time_range(file_path.stem)
+                    stat = file_path.stat()
+                    entries.append(
+                        CatalogEntry(
+                            symbol=symbol,
+                            data_type=data_type,
+                            start=start,
+                            end=end,
+                            path=file_path,
+                            size_bytes=stat.st_size,
+                            updated_at=datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc),
+                        )
+                    )
+
+                if entries:
+                    entries.sort(key=_catalog_sort_key)
+                    index.setdefault(data_type, {})[symbol] = entries
+
+        return index, refreshed_at
+
+
+def _catalog_sort_key(entry: CatalogEntry) -> tuple[datetime, datetime]:
+    start = entry.start or datetime.min.replace(tzinfo=timezone.utc)
+    return start, entry.updated_at
+
+
+def _parse_time_range(stem: str) -> tuple[datetime | None, datetime | None]:
+    """Attempt to parse start/end timestamps from a filename stem."""
+
+    timestamps: list[datetime] = []
+    for token in _tokenize(stem):
+        parsed = _parse_timestamp(token)
+        if parsed is not None:
+            timestamps.append(parsed)
+        if len(timestamps) == 2:
+            break
+
+    if not timestamps:
+        return None, None
+    if len(timestamps) == 1:
+        return timestamps[0], timestamps[0]
+    return timestamps[0], timestamps[1]
+
+
+def _tokenize(value: str) -> Iterable[str]:
+    token = []
+    for char in value:
+        if char.isalnum() or char in {":", "-"}:
+            token.append(char)
+        else:
+            if token:
+                yield "".join(token)
+                token.clear()
+    if token:
+        yield "".join(token)
+
+
+def _parse_timestamp(token: str) -> datetime | None:
+    token = token.strip()
+    if not token:
+        return None
+
+    candidates = [
+        "%Y%m%d%H%M%S",
+        "%Y%m%d%H%M",
+        "%Y%m%d",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%d_%H-%M-%S",
+        "%Y-%m-%d",
+    ]
+
+    for fmt in candidates:
+        try:
+            parsed = datetime.strptime(token, fmt)
+        except ValueError:
+            continue
+        return parsed.replace(tzinfo=timezone.utc)
+
+    try:
+        parsed = datetime.fromisoformat(token)
+    except ValueError:
+        return None
+
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+@dataclass(slots=True)
+class BackfillJob:
+    """Represents a market data backfill task."""
+
+    id: str
+    symbol: str
+    data_type: str
+    start: datetime
+    end: datetime
+    status: str = "pending"
+    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    updated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    attempts: int = 0
+    error: str | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+    logs: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the job for API responses."""
+
+        return {
+            "id": self.id,
+            "symbol": self.symbol,
+            "data_type": self.data_type,
+            "start": self.start.isoformat(),
+            "end": self.end.isoformat(),
+            "status": self.status,
+            "attempts": self.attempts,
+            "created_at": self.created_at.isoformat(),
+            "updated_at": self.updated_at.isoformat(),
+            "error": self.error,
+            "metadata": dict(self.metadata),
+            "logs": list(self.logs),
+        }
+
+
+class BackfillJobNotFound(KeyError):
+    """Raised when a job lookup fails."""
+
+
+class BackfillManager:
+    """Coordinate market data backfill job scheduling and execution."""
+
+    def __init__(
+        self,
+        queue: TaskQueue | None = None,
+        *,
+        catalog: MarketDataCatalog | None = None,
+    ) -> None:
+        self._queue: TaskQueue | None = queue
+        self._catalog: MarketDataCatalog | None = catalog
+        self._jobs: dict[str, BackfillJob] = {}
+        self._lock = asyncio.Lock()
+
+    async def enqueue_backfill(
+        self,
+        symbol: str,
+        data_type: str,
+        start: datetime,
+        end: datetime,
+        *,
+        metadata: dict[str, Any] | None = None,
+    ) -> BackfillJob:
+        """Create a new job and place it onto the queue if configured."""
+
+        start_utc = _ensure_utc(start)
+        end_utc = _ensure_utc(end)
+        if end_utc < start_utc:
+            raise ValueError("end must be greater than or equal to start")
+
+        job = BackfillJob(
+            id=uuid4().hex,
+            symbol=symbol,
+            data_type=data_type,
+            start=start_utc,
+            end=end_utc,
+            metadata=dict(metadata or {}),
+        )
+
+        async with self._lock:
+            self._jobs[job.id] = job
+
+        if self._queue is not None:
+            payload = {
+                "job_id": job.id,
+                "symbol": job.symbol,
+                "data_type": job.data_type,
+                "start": job.start.isoformat(),
+                "end": job.end.isoformat(),
+                "metadata": job.metadata,
+            }
+            await self._queue.enqueue(payload, message_id=job.id)
+
+        return job
+
+    async def list_jobs(self) -> list[BackfillJob]:
+        """Return all tracked jobs sorted from newest to oldest."""
+
+        async with self._lock:
+            jobs = list(self._jobs.values())
+        jobs.sort(key=lambda job: job.created_at, reverse=True)
+        return jobs
+
+    async def get_job(self, job_id: str) -> BackfillJob:
+        """Return the job with ``job_id`` or raise :class:`BackfillJobNotFound`."""
+
+        async with self._lock:
+            job = self._jobs.get(job_id)
+        if job is None:
+            raise BackfillJobNotFound(job_id)
+        return job
+
+    async def run_backfill_job(
+        self,
+        job_id: str,
+        *,
+        runner: Callable[[BackfillJob], Awaitable[dict[str, Any] | None]] | None = None,
+    ) -> BackfillJob:
+        """Execute a job using ``runner`` and update its status."""
+
+        job = await self.get_job(job_id)
+        await self._update_job(job, status="running", attempts=job.attempts + 1, error=None)
+
+        try:
+            result = None
+            if runner is not None:
+                result = await runner(job)
+        except Exception as exc:
+            await self._update_job(job, status="failed", error=str(exc))
+            raise
+
+        await self._update_job(job, status="completed", error=None, metadata=result)
+
+        if self._catalog is not None:
+            await self._catalog.refresh_catalog()
+
+        return job
+
+    async def append_log(self, job_id: str, message: str) -> BackfillJob:
+        """Append a log message to ``job_id``."""
+
+        job = await self.get_job(job_id)
+        async with self._lock:
+            job.logs.append(message)
+            job.updated_at = datetime.now(timezone.utc)
+        return job
+
+    async def _update_job(
+        self,
+        job: BackfillJob,
+        *,
+        status: str | None = None,
+        attempts: int | None = None,
+        error: str | None | object = _SENTINEL,
+        metadata: dict[str, Any] | None = None,
+    ) -> None:
+        async with self._lock:
+            if status is not None:
+                job.status = status
+            if attempts is not None:
+                job.attempts = attempts
+            if error is not _SENTINEL:
+                job.error = error  # type: ignore[assignment]
+            if metadata:
+                job.metadata.update(metadata)
+            job.updated_at = datetime.now(timezone.utc)
+
+
+def _ensure_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
