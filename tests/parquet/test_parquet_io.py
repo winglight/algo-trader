@@ -1,0 +1,67 @@
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+pa = pytest.importorskip("pyarrow")
+
+from parquet_io import ParquetReader, ParquetWriter, ensure_schema
+
+
+@pytest.fixture()
+def price_schema() -> pa.Schema:
+    return ensure_schema(
+        {
+            "symbol": str,
+            "timestamp": "datetime64[us]",
+            "price": float,
+            "volume": int,
+        }
+    )
+
+
+def _sample_records(symbol: str, start: datetime) -> list[dict]:
+    return [
+        {
+            "symbol": symbol,
+            "timestamp": start + timedelta(minutes=index),
+            "price": 100 + index * 0.5,
+            "volume": 10 + index,
+        }
+        for index in range(3)
+    ]
+
+
+def test_writer_creates_partition_directories(tmp_path: Path, price_schema: pa.Schema) -> None:
+    writer = ParquetWriter(tmp_path / "prices", price_schema, partition_columns=["symbol"])
+    batch_path = writer.write_batch(_sample_records("AAPL", datetime(2024, 4, 18, 9, 30)), {"symbol": "AAPL"})
+    writer.close()
+
+    assert batch_path.exists()
+    assert batch_path.parent.name == "symbol=AAPL"
+
+
+def test_reader_filters_by_time_range(tmp_path: Path, price_schema: pa.Schema) -> None:
+    dataset_root = tmp_path / "prices"
+    writer = ParquetWriter(dataset_root, price_schema, partition_columns=["symbol"])
+    start = datetime(2024, 4, 18, 9, 30)
+    writer.write_batch(_sample_records("AAPL", start), {"symbol": "AAPL"})
+    writer.write_batch(_sample_records("AAPL", start + timedelta(days=1)), {"symbol": "AAPL"})
+    writer.write_batch(_sample_records("TSLA", start), {"symbol": "TSLA"})
+    writer.close()
+
+    reader = ParquetReader(dataset_root, price_schema)
+    lower_bound = start + timedelta(minutes=1)
+    upper_bound = start + timedelta(minutes=1, seconds=1)
+    rows = reader.read_range("AAPL", start=lower_bound, end=upper_bound)
+
+    assert len(rows) == 1
+    assert rows[0]["symbol"] == "AAPL"
+    assert rows[0]["timestamp"] == lower_bound
+
+
+def test_reader_returns_empty_for_missing_dataset(tmp_path: Path, price_schema: pa.Schema) -> None:
+    reader = ParquetReader(tmp_path / "missing", price_schema)
+    assert reader.read_range("AAPL") == []

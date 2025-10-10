@@ -1,0 +1,52 @@
+from __future__ import annotations
+
+import json
+from logging import handlers
+from pathlib import Path
+
+import pytest
+
+from src.app_logging import (
+    LoggingConfig,
+    bind_request_id,
+    reset_request_id,
+    setup_logging,
+)
+
+
+@pytest.fixture()
+def temp_log_dir(tmp_path: Path) -> Path:
+    return tmp_path / "logs"
+
+
+def test_setup_logging_creates_file_and_handler(temp_log_dir: Path) -> None:
+    config = LoggingConfig(module_name="test", log_dir=temp_log_dir, stream=False)
+    logger = setup_logging(config)
+
+    expected_file = config.resolve_log_path()
+    assert expected_file.exists(), "log file should be created"
+
+    assert any(
+        isinstance(handler, handlers.TimedRotatingFileHandler)
+        for handler in logger.handlers
+    )
+
+
+def test_request_id_is_included_in_log_records(temp_log_dir: Path) -> None:
+    config = LoggingConfig(module_name="request", log_dir=temp_log_dir, stream=False)
+    logger = setup_logging(config)
+
+    with bind_request_id("RID-123"):
+        logger.info("hello")
+
+    reset_request_id()
+    logger.info("world")
+
+    log_file = config.resolve_log_path()
+    lines = log_file.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+
+    first_entry = json.loads(lines[0])
+    assert first_entry["request_id"] == "RID-123"
+    second_entry = json.loads(lines[1])
+    assert second_entry["request_id"] == "-"

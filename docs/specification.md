@@ -1,0 +1,93 @@
+# 项目开发规范与基线说明
+
+本文档汇总《开发需求文档》《开发计划》中的约定以及补充指令，作为后续迭代的统一参考基线。
+
+## 1. 总体目标与技术栈
+- 平台需与 Interactive Brokers (IB) 网关集成，覆盖行情获取、策略执行、订单处理、风控与通知的闭环自动化交易能力。
+- 后端整体基于 FastAPI 架构，采用微服务拆分：主程序网关、Account、Orders、Market Data、Strategy、Risk 等服务通过 REST API 与消息总线协同。
+- 前端采用 React.js 构建单页应用，侧重实时可视化（K 线、行情深度、账户与订单面板等）以及策略/风控配置交互。
+- 微服务间使用 Redis 发布/订阅作为实时消息总线，同时配合 MariaDB 持久化结构化数据，必要时补充本地 Parquet/数据缓存。
+
+## 2. 目录与代码组织
+- 后端源代码统一位于 `src/` 目录，禁止再使用 `algo_trader` 作为包名或目录前缀。
+- 前端代码统一位于 `frontend/` 目录，保持与后端完全分离的构建流程。
+- 项目根目录需预置 `logs/` 与 `data/` 目录（或在部署脚本中自动创建），所有服务共享相同结构以存放日志与业务数据。
+- 日志模块位于 `src/app_logging`，作为各服务复用的统一日志入口。
+
+## 3. 配置与环境变量
+- 所有敏感配置与部署参数通过 `.env` 文件注入；版本库内仅提交 `.env.example` 作为示例，开发者需基于示例复制生成实际的 `.env`。
+- 基础示例变量见根目录 `.env.example`，涵盖：
+  - 应用环境：`APP_ENV`、`APP_NAME`、`APP_VERSION`、`APP_DEBUG`、`APP_DOCS_URL`、`APP_REDOC_URL`、`APP_OPENAPI_URL`、`APP_CORS_ENABLED`、`APP_CORS_ALLOW_ORIGINS`、`APP_CORS_ALLOW_METHODS`、`APP_CORS_ALLOW_HEADERS`、`LOG_LEVEL`、`LOG_DIR`、`DATA_DIR`。
+  - 认证凭据：`ADMIN_USERNAME`、`ADMIN_PASSWORD`、`JWT_SECRET`、`TOKEN_EXPIRE_MINUTES`。
+  - IB 网关连接：`IB_GATEWAY_HOST`、`IB_GATEWAY_PORT`、`IB_CLIENT_ID`。
+  - Redis 参数：`REDIS_HOST`、`REDIS_PORT`、`REDIS_DB`、`REDIS_USE_SSL`。
+  - MariaDB 访问：`MARIADB_USER`、`MARIADB_PASSWORD`、`MARIADB_HOST`、`MARIADB_PORT`、`MARIADB_DB`、`MARIADB_POOL_SIZE`、`MARIADB_MAX_OVERFLOW`、`MARIADB_POOL_RECYCLE`、`MARIADB_RETRY_ATTEMPTS`、`MARIADB_RETRY_BASE_DELAY`。
+  - 功能开关：`ENABLE_NOTIFICATIONS`、`ENABLE_WEBSOCKET_PUSH`。
+  - 队列管理：`QUEUE_VISIBILITY_TIMEOUT`（秒）、`QUEUE_MAX_ATTEMPTS`、`QUEUE_BASE_DELAY`、`QUEUE_BACKOFF_MULTIPLIER`、`QUEUE_MAX_DELAY`，用于统一调整任务重试与可见性超时策略。
+- 后续新增服务需同步在规范中登记新的环境变量含义与默认值建议。
+
+## 4. 日志与监控约定
+- 所有服务初始化时使用 `src/app_logging` 中的 `LoggingConfig` 与 `setup_logging`；日志默认写入 `logs/{module_name}`，支持按天滚动与 JSON 格式。
+- 通过 `bind_request_id`/`reset_request_id` 维护 `request_id` 上下文，以便跨协程追踪调用链。
+- 日志系统必须保留模块、级别、时间戳、消息、`request_id` 等核心字段，并支持按模块/级别筛选以及统计分析。
+- Redis 连接由 `src/redis_client` 模块统一管理：
+  - 使用 `RedisSettings` 描述连接参数，统一暴露 `client_kwargs()` 便于注入额外配置；
+  - 通过 `RedisClientManager` 懒加载并缓存异步客户端，初始化时执行 `PING` 健康检查，`close()` 负责释放；
+  - 发布订阅流程建议使用 `PubSubChannel`，其 `publish()` 自动 JSON 序列化消息，`listen()` 提供解码后的异步迭代器并封装清理逻辑；
+  - `serialize_message`/`deserialize_message` 负责消息格式统一，确保消息在日志与网络中一致。
+- MariaDB 数据访问采用 `src/database` 模块：
+  - `DatabaseSettings`/`RetryPolicy` 统一描述 DSN、连接池与退避策略，可通过 `engine_options()` 生成引擎参数；
+  - 使用 `create_async_engine()` 与 `create_session_factory()` 创建轻量级 `AsyncEngine` 与会话工厂，当前实现基于 `sqlite3` 便于测试，后续可替换为 MariaDB 驱动；
+  - 业务模型继承 `BaseModel`，共享 `id`、`created_at`、`updated_at` 字段与通用序列化方法；
+  - `BaseRepository` 提供 `execute`、`fetch_all`、`fetch_one` 方法并支持重试机制；
+- 初始化工具 `initialize_database(DatabaseBootstrapConfig)` 负责按顺序执行 `demo/db.sql`、写入缺省配置、应用迁移并准备 `data/db_backups` 目录；
+  - `MigrationConfig`/`MigrationManager`/`generate_migration()` 规范迁移脚本目录结构并提供自动执行与脚本生成能力。
+- FastAPI 主程序位于 `src/server`，通过 `create_app()` 构建应用并在生命周期内统一初始化/回收资源：
+  - `AppSettings` 通过环境变量加载基础信息（名称、版本、调试模式、OpenAPI 地址、CORS 白名单等）。
+  - `AppResources` 注入跨模块复用的依赖，例如 `LoggingConfig`、`RedisClientManager`、数据库工厂、内部队列等；应用启动时完成 `init_pool()`、数据库工厂初始化，并在停止时自动回收。
+  - `routes.health` 提供 `/health/live` 与 `/health/ready` 两个探针端点，前者仅返回运行状态，后者聚合 Redis、数据库与队列初始化情况，便于容器编排的就绪检查。
+  - 默认开启 CORS 中间件，允许通过环境变量定制允许的源、方法与请求头。
+- 队列管理模块位于 `src/queue_manager`，为后续 Orders/Risk/Strategy 等服务提供任务调度基础：
+  - `QueueSettings`/`RetryPolicy` 统一配置队列容量、可见性超时与指数退避重试策略。
+  - `TaskQueue` 支持 `enqueue`、`dequeue`、`ack`、`nack`、`requeue_expired` 与 `requeue_inflight`，并维护死信列表便于监控。
+  - `QueueWorker` 封装异步消费循环，可配置并发度与轮询间隔，处理成功自动确认，异常时按照策略退避重试并写日志。
+
+## 5. 微服务职责与交互
+- **主程序**：统一对前端暴露 API、聚合下游服务数据、承担 WebSocket 推送、配置管理与文档汇总。
+- **Account 服务**：负责账户资产、持仓查询与订阅，按需将账户更新发布到消息总线。
+- **Orders 服务**：处理下单、撤单、订单持久化，记录订单来源、成交信息与盈亏，并将结果事件推送到消息总线。
+- **Market Data 服务**：管理行情订阅、推送 DOM 深度/逐笔/实时价格至 Redis 通道，并提供历史 K 线查询接口。
+- **Strategy 服务**：运行策略实例，订阅所需行情流、调用风控校验并触发订单执行，维护策略运行状态与接口。策略运行配置需支持：
+  - 每日可配置一个或多个生效时间段（`TimeWindow`），默认提供全天 (`00:00:00-23:59:59`) 的时间窗口。
+  - `skip_weekends` 默认开启，周末（星期六、星期日）自动视为非交易日；如需周末运行可显式关闭。
+  - 运行时可序列化导出时间窗口列表，便于前端展示与远程配置同步。
+- **Risk 服务**：执行仓位限制与止损/止盈策略（包含固定阈值与动态追踪），并将风险事件通知主程序。
+- 需要时可扩展其他服务（如通知中心、任务队列），但必须遵循 Redis 消息总线与统一日志规范。
+
+## 6. 数据与存储策略
+- MariaDB 存储订单、风险规则、策略配置、日志等结构化数据，初始化可基于 `demo/db.sql` 补全 schema，并通过 `initialize_database()` 在部署脚本中完成建表、缺省配置播种与迁移应用。
+- 高频行情与任务状态依赖 Redis 缓存与内部队列，在服务重启或网络抖动后需支持快速恢复。
+- 历史或批量行情可落盘至 Parquet 文件，统一存放在 `data/` 下的分区目录，并提供读写工具类：
+  - `parquet_io.ensure_schema()` 负责校验/生成 PyArrow Schema，允许使用基础类型和常用别名。
+  - `ParquetWriter` 根据 `partition_columns` 生成 Hive 风格目录结构并写入批量数据。
+  - `ParquetReader.read_range(symbol, start, end)` 支持按标的及时间窗口加载数据集，自动识别分区目录。
+  - 模块依赖 `pyarrow`，未安装时需在部署环境中额外安装。
+
+## 7. 前端交互规范
+- 前端页面布局采用左右双侧边栏 + 中部主内容区域：
+  - 左侧：账户概览、持仓信息、订单列表。
+  - 右侧：风险规则列表、策略列表及相关操作。
+  - 中部：TradingView（或等价）K 线组件，支持标的切换、技术指标及可选 DOM 深度视图。
+- 需要支持通知弹窗、日志查看弹窗等交互，保证风险事件、策略消息可及时提醒。
+- 所有实时数据经由 WebSocket 推送，前端需处理断线重连与节流。
+
+## 8. 认证与安全
+- 使用 JWT 机制完成认证，主程序提供登录接口并签发 Token。
+- 管理账户凭据存储在 `.env`，至少包含一个管理员账号，必要时可补充访客只读账号。
+- 敏感操作（如下单、修改配置）必须在服务端校验 JWT，内部服务通信保持在受控网络，不直接暴露。
+
+## 9. 文档与计划维护
+- 完成任一开发里程碑后必须更新《开发计划》首部的进度表，记录状态变更与关键备注。
+- 相关模块的详细说明（如日志模块）需在 `docs/` 下维护专题文档，并在本规范中保留引用。
+- 如规范有新增或调整，需同步更新本文件并在提交说明中强调。
+
