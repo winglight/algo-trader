@@ -6,7 +6,22 @@ import os
 from dataclasses import dataclass, field
 from typing import Tuple
 
-__all__ = ["AppSettings", "load_app_settings"]
+from .services import ManagedServiceConfig, parse_managed_services
+
+__all__ = [
+    "AppSettings",
+    "ManagedServiceConfig",
+    "ServiceDocConfig",
+    "load_app_settings",
+]
+
+
+@dataclass(slots=True, frozen=True)
+class ServiceDocConfig:
+    """Configuration describing a downstream service OpenAPI endpoint."""
+
+    name: str
+    openapi_url: str
 
 
 @dataclass(slots=True, frozen=True)
@@ -29,12 +44,51 @@ class AppSettings:
     cors_allow_headers: Tuple[str, ...] = field(
         default_factory=lambda: ("*",),
     )
+    admin_username: str = "admin"
+    admin_password: str = "admin"
+    jwt_secret: str = "change-me"
+    token_expire_minutes: int = 60
+    docs_request_timeout: float = 5.0
+    service_docs: Tuple[ServiceDocConfig, ...] = field(default_factory=tuple)
+    websocket_channels: Tuple[str, ...] = field(default_factory=tuple)
+    websocket_channel_prefix: str = ""
+    managed_services: Tuple[ManagedServiceConfig, ...] = field(default_factory=tuple)
+    service_health_timeout: float = 2.0
+    service_restart_timeout: float = 30.0
+    market_data_path: str = "data/market_data"
+    backfill_queue_name: str | None = None
 
 
 def _split_env_list(value: str | None) -> tuple[str, ...]:
     if not value:
         return tuple()
     return tuple(item.strip() for item in value.split(",") if item.strip())
+
+
+def _parse_service_docs(value: str | None) -> tuple[ServiceDocConfig, ...]:
+    if not value:
+        return tuple()
+
+    services: list[ServiceDocConfig] = []
+    # Support either semicolon or comma separated lists, to make env var authoring flexible.
+    for raw_entry in value.replace(",", ";").split(";"):
+        entry = raw_entry.strip()
+        if not entry:
+            continue
+        if "=" in entry:
+            name, url = entry.split("=", 1)
+        elif ":" in entry:
+            # Allow legacy ``name:url`` syntax; URLs always contain ``://`` so we split only once.
+            name, url = entry.split(":", 1)
+        else:
+            # Skip malformed entries silently to avoid breaking startup when a single item is bad.
+            continue
+        name = name.strip()
+        url = url.strip()
+        if not name or not url:
+            continue
+        services.append(ServiceDocConfig(name=name, openapi_url=url))
+    return tuple(services)
 
 
 def load_app_settings(env: dict[str, str] | None = None) -> AppSettings:
@@ -56,6 +110,29 @@ def load_app_settings(env: dict[str, str] | None = None) -> AppSettings:
     cors_methods = _split_env_list(env.get("APP_CORS_ALLOW_METHODS")) or ("*",)
     cors_headers = _split_env_list(env.get("APP_CORS_ALLOW_HEADERS")) or ("*",)
 
+    admin_username = env.get("ADMIN_USERNAME", AppSettings.admin_username)
+    admin_password = env.get("ADMIN_PASSWORD", AppSettings.admin_password)
+    jwt_secret = env.get("JWT_SECRET", AppSettings.jwt_secret)
+    token_expire_minutes = int(
+        env.get("TOKEN_EXPIRE_MINUTES", str(AppSettings.token_expire_minutes))
+    )
+    docs_request_timeout = float(
+        env.get("DOCS_REQUEST_TIMEOUT", str(AppSettings.docs_request_timeout))
+    )
+    service_docs = _parse_service_docs(env.get("APP_SERVICE_OPENAPI_ENDPOINTS"))
+    websocket_channels = _split_env_list(env.get("APP_WS_CHANNELS"))
+    websocket_channel_prefix = env.get(
+        "APP_WS_CHANNEL_PREFIX", AppSettings.websocket_channel_prefix
+    )
+
+    managed_services = parse_managed_services(env.get("APP_MANAGED_SERVICES"))
+    service_health_timeout = float(
+        env.get("SERVICE_HEALTH_TIMEOUT", str(AppSettings.service_health_timeout))
+    )
+    service_restart_timeout = float(
+        env.get("SERVICE_RESTART_TIMEOUT", str(AppSettings.service_restart_timeout))
+    )
+
     return AppSettings(
         app_name=app_name,
         version=version,
@@ -67,4 +144,20 @@ def load_app_settings(env: dict[str, str] | None = None) -> AppSettings:
         cors_allow_origins=cors_origins,
         cors_allow_methods=cors_methods,
         cors_allow_headers=cors_headers,
+        admin_username=admin_username,
+        admin_password=admin_password,
+        jwt_secret=jwt_secret,
+        token_expire_minutes=token_expire_minutes,
+        docs_request_timeout=docs_request_timeout,
+        service_docs=service_docs,
+        websocket_channels=websocket_channels,
+        websocket_channel_prefix=websocket_channel_prefix,
+        managed_services=managed_services,
+        service_health_timeout=service_health_timeout,
+        service_restart_timeout=service_restart_timeout,
+        market_data_path=env.get("MARKET_DATA_PATH", AppSettings.market_data_path),
+        backfill_queue_name=(
+            env.get("BACKFILL_QUEUE_NAME")
+            or AppSettings.backfill_queue_name
+        ),
     )
