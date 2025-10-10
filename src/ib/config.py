@@ -54,6 +54,9 @@ class IBGatewaySettings:
         for field, caster in mapping.items():
             env_key = f"{prefix}{field.upper()}"
             value = os.getenv(env_key)
+            if not value:
+                gateway_key = f"{prefix}GATEWAY_{field.upper()}"
+                value = os.getenv(gateway_key)
             if value is None or value == "":
                 continue
             kwargs[field] = caster(value)
