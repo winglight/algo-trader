@@ -12,6 +12,7 @@ from app_logging.setup import setup_logging
 from redis_client.manager import RedisDependencyError
 
 from .config import AppSettings
+from .anyio_compat import register_asyncio_loop
 from .middleware import AuthMiddleware, RequestIdMiddleware
 from .notifications import NotificationManager
 from .market_data import BackfillManager, MarketDataCatalog
@@ -35,6 +36,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        register_asyncio_loop(asyncio.get_running_loop())
         logger = None
         if resources.logging_config is not None:
             logger = setup_logging(resources.logging_config)

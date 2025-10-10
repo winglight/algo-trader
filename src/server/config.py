@@ -95,42 +95,49 @@ def load_app_settings(env: dict[str, str] | None = None) -> AppSettings:
     """Load :class:`AppSettings` from environment variables."""
 
     env = env or os.environ
-    app_name = env.get("APP_NAME", AppSettings.app_name)
-    version = env.get("APP_VERSION", AppSettings.version)
-    debug = env.get("APP_DEBUG", str(AppSettings.debug)).lower() in {"1", "true", "yes"}
 
-    docs_url = env.get("APP_DOCS_URL", AppSettings.docs_url or "") or None
-    redoc_url = env.get("APP_REDOC_URL", AppSettings.redoc_url or "") or None
-    openapi_url = env.get("APP_OPENAPI_URL", AppSettings.openapi_url)
+    defaults = AppSettings()
 
-    cors_enabled = env.get("APP_CORS_ENABLED", "true").lower() in {"1", "true", "yes"}
+    app_name = env.get("APP_NAME", defaults.app_name)
+    version = env.get("APP_VERSION", defaults.version)
+    debug = env.get("APP_DEBUG", str(defaults.debug)).lower() in {"1", "true", "yes"}
+
+    docs_url = env.get("APP_DOCS_URL", defaults.docs_url or "") or None
+    redoc_url = env.get("APP_REDOC_URL", defaults.redoc_url or "") or None
+    openapi_url = env.get("APP_OPENAPI_URL", defaults.openapi_url)
+
+    cors_enabled = env.get("APP_CORS_ENABLED", str(defaults.cors_enabled)).lower() in {
+        "1",
+        "true",
+        "yes",
+    }
     cors_origins = _split_env_list(env.get("APP_CORS_ALLOW_ORIGINS")) or (
         "*",
     )
     cors_methods = _split_env_list(env.get("APP_CORS_ALLOW_METHODS")) or ("*",)
     cors_headers = _split_env_list(env.get("APP_CORS_ALLOW_HEADERS")) or ("*",)
 
-    admin_username = env.get("ADMIN_USERNAME", AppSettings.admin_username)
-    admin_password = env.get("ADMIN_PASSWORD", AppSettings.admin_password)
-    jwt_secret = env.get("JWT_SECRET", AppSettings.jwt_secret)
+    admin_username = env.get("ADMIN_USERNAME", defaults.admin_username)
+    admin_password = env.get("ADMIN_PASSWORD", defaults.admin_password)
+    jwt_secret = env.get("JWT_SECRET", defaults.jwt_secret)
     token_expire_minutes = int(
-        env.get("TOKEN_EXPIRE_MINUTES", str(AppSettings.token_expire_minutes))
+        env.get("TOKEN_EXPIRE_MINUTES", str(defaults.token_expire_minutes))
     )
     docs_request_timeout = float(
-        env.get("DOCS_REQUEST_TIMEOUT", str(AppSettings.docs_request_timeout))
+        env.get("DOCS_REQUEST_TIMEOUT", str(defaults.docs_request_timeout))
     )
     service_docs = _parse_service_docs(env.get("APP_SERVICE_OPENAPI_ENDPOINTS"))
     websocket_channels = _split_env_list(env.get("APP_WS_CHANNELS"))
     websocket_channel_prefix = env.get(
-        "APP_WS_CHANNEL_PREFIX", AppSettings.websocket_channel_prefix
+        "APP_WS_CHANNEL_PREFIX", defaults.websocket_channel_prefix
     )
 
     managed_services = parse_managed_services(env.get("APP_MANAGED_SERVICES"))
     service_health_timeout = float(
-        env.get("SERVICE_HEALTH_TIMEOUT", str(AppSettings.service_health_timeout))
+        env.get("SERVICE_HEALTH_TIMEOUT", str(defaults.service_health_timeout))
     )
     service_restart_timeout = float(
-        env.get("SERVICE_RESTART_TIMEOUT", str(AppSettings.service_restart_timeout))
+        env.get("SERVICE_RESTART_TIMEOUT", str(defaults.service_restart_timeout))
     )
 
     return AppSettings(
@@ -155,9 +162,9 @@ def load_app_settings(env: dict[str, str] | None = None) -> AppSettings:
         managed_services=managed_services,
         service_health_timeout=service_health_timeout,
         service_restart_timeout=service_restart_timeout,
-        market_data_path=env.get("MARKET_DATA_PATH", AppSettings.market_data_path),
+        market_data_path=env.get("MARKET_DATA_PATH", defaults.market_data_path),
         backfill_queue_name=(
             env.get("BACKFILL_QUEUE_NAME")
-            or AppSettings.backfill_queue_name
+            or defaults.backfill_queue_name
         ),
     )
