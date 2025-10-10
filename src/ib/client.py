@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Awaitable, Callable, TypeVar
@@ -42,6 +43,9 @@ class PositionItem:
     avg_cost: float
 
 
+LOGGER = logging.getLogger(__name__)
+
+
 class IBAsyncClient:
     """High level convenience wrapper around :class:`ib_async.IB`."""
 
@@ -72,6 +76,15 @@ class IBAsyncClient:
                 return
 
             self._settings.validate()
+            LOGGER.debug(
+                "Attempting IB gateway connection: host=%s port=%s client_id=%s timeout=%s read_only=%s account=%s",
+                self._settings.host,
+                self._settings.port,
+                self._settings.client_id,
+                self._settings.connect_timeout,
+                self._settings.read_only,
+                self._settings.account,
+            )
             ib = self._ib_factory()
             try:
                 await ib.connectAsync(
@@ -82,11 +95,23 @@ class IBAsyncClient:
                     readonly=self._settings.read_only,
                 )
             except Exception as exc:  # pragma: no cover - network failure
+                LOGGER.exception(
+                    "IB gateway connection failed: host=%s port=%s client_id=%s",
+                    self._settings.host,
+                    self._settings.port,
+                    self._settings.client_id,
+                )
                 raise IBConnectionError("Unable to connect to IB gateway") from exc
 
             self._ib = ib
             self._loop = asyncio.get_running_loop()
             self._connected.set()
+            LOGGER.debug(
+                "Connected to IB gateway: host=%s port=%s client_id=%s",
+                self._settings.host,
+                self._settings.port,
+                self._settings.client_id,
+            )
 
     async def disconnect(self) -> None:
         """Disconnect from the gateway."""
@@ -101,13 +126,31 @@ class IBAsyncClient:
 
         if ib is not None:
             await asyncio.to_thread(ib.disconnect)
+            LOGGER.debug(
+                "Disconnected from IB gateway: host=%s port=%s client_id=%s",
+                self._settings.host,
+                self._settings.port,
+                self._settings.client_id,
+            )
 
     async def reconnect(self) -> None:
+        LOGGER.debug(
+            "Reconnecting to IB gateway: host=%s port=%s client_id=%s",
+            self._settings.host,
+            self._settings.port,
+            self._settings.client_id,
+        )
         await self.disconnect()
         await self.connect()
 
     async def ensure_connected(self) -> IB:
         if not self._connected.is_set():
+            LOGGER.debug(
+                "IB gateway client is not connected; establishing connection: host=%s port=%s client_id=%s",
+                self._settings.host,
+                self._settings.port,
+                self._settings.client_id,
+            )
             await self.connect()
         assert self._ib is not None
         return self._ib

@@ -49,10 +49,16 @@ def _build_ib_client_factory_from_env(env: Mapping[str, str]) -> Callable[[], IB
         return None
 
     LOGGER.debug(
-        "Configured IB client factory from environment: host=%s port=%s client_id=%s",
+        (
+            "Configured IB client factory from environment: "
+            "host=%s port=%s client_id=%s timeout=%s read_only=%s account=%s"
+        ),
         settings.host,
         settings.port,
         settings.client_id,
+        settings.connect_timeout,
+        settings.read_only,
+        settings.account,
     )
 
     def factory() -> IBAsyncClient:
