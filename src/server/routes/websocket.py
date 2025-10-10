@@ -67,4 +67,3 @@ async def websocket_events(websocket: WebSocket) -> None:
         pass
     finally:
         await hub.unregister_client(client_id)
-*** End of File
