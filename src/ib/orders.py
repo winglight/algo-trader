@@ -62,12 +62,12 @@ class FutureOrderRequest:
         """Create the :class:`Future` contract and :class:`Order`."""
 
         contract = Future(
-            self.symbol,
-            self.last_trade_date,
-            self.exchange,
-            self.currency,
+            symbol=self.symbol,
+            lastTradeDateOrContractMonth=self.last_trade_date,
+            exchange=self.exchange,
             localSymbol=self.local_symbol or "",
             multiplier=self.multiplier or "",
+            currency=self.currency,
             tradingClass=self.trading_class or "",
         )
         order = _build_order(

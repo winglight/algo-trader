@@ -86,10 +86,19 @@ class FakeIB:
     def accountSummary(self, account):
         return self.account_values
 
+    async def accountSummaryAsync(self, account):
+        return self.account_values
+
     def positions(self):
         return self.positions_data
 
+    async def reqPositionsAsync(self):
+        return self.positions_data
+
     def reqHistoricalData(self, contract, **kwargs):
+        return list(self.historical_data)
+
+    async def reqHistoricalDataAsync(self, contract, **kwargs):
         return list(self.historical_data)
 
     def reqMktDepth(self, contract, numRows):
