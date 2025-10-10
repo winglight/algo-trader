@@ -5,11 +5,15 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterable
 from uuid import uuid4
 
-from queue_manager.queue import TaskQueue
+if find_spec("queue_manager") is not None:
+    from queue_manager.queue import TaskQueue
+else:  # pragma: no cover - fallback when executed as part of the src package
+    from src.queue_manager.queue import TaskQueue
 
 _SENTINEL = object()
 

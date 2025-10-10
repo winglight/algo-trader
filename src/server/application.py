@@ -4,12 +4,20 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from importlib.util import find_spec
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app_logging.setup import setup_logging
-from redis_client.manager import RedisDependencyError
+if find_spec("app_logging") is not None:
+    from app_logging.setup import setup_logging
+else:  # pragma: no cover - fallback when executed as part of the src package
+    from src.app_logging.setup import setup_logging
+
+if find_spec("redis_client") is not None:
+    from redis_client.manager import RedisDependencyError
+else:  # pragma: no cover - fallback when executed as part of the src package
+    from src.redis_client.manager import RedisDependencyError
 
 from .config import AppSettings
 from .anyio_compat import register_asyncio_loop
