@@ -1,0 +1,68 @@
+import clsx from 'clsx';
+import { useAppSelector } from '@store/hooks';
+import styles from './TopBar.module.css';
+
+function TopBar() {
+  const { status, lastHeartbeat } = useAppSelector((state) => state.realtime);
+  const unreadCount = useAppSelector((state) => state.notifications.unreadIds.length);
+  const { user } = useAppSelector((state) => state.auth);
+
+  const isConnected = status === 'connected';
+  const statusText =
+    status === 'connected' ? 'WebSocket 在线' : status === 'connecting' ? 'WebSocket 连接中' : 'WebSocket 离线';
+  const heartbeatLabel = lastHeartbeat
+    ? new Date(lastHeartbeat).toLocaleTimeString()
+    : status === 'connecting'
+      ? '正在握手'
+      : '等待连接';
+
+  return (
+    <header className={styles.topBar}>
+      <div className={styles.branding}>
+        <span className={styles.logo}>AT</span>
+        <div>
+          <div className={styles.title}>Algo Trader 控制台</div>
+          <div className={styles.subtitle}>主程序前端框架</div>
+        </div>
+      </div>
+      <div className={styles.rightSection}>
+        <div className={styles.statusGroup}>
+          <span className={styles.statusPill}>
+            <span
+              className={clsx(styles.statusDot, {
+                [styles.statusDotDanger]: !isConnected
+              })}
+            />
+            {statusText}
+          </span>
+          <span className={styles.statusPill}>
+            <span
+              className={clsx(styles.statusDot, {
+                [styles.statusDotDanger]: !isConnected
+              })}
+            />
+            上次心跳：{heartbeatLabel}
+          </span>
+        </div>
+        <div className={styles.actions}>
+          <button type="button" className={styles.actionButton}>
+            通知
+            {unreadCount > 0 ? <span className={styles.badge}>{unreadCount}</span> : null}
+          </button>
+          <button type="button" className={styles.actionButton}>
+            日志
+          </button>
+          <button type="button" className={styles.actionButton}>
+            快捷指令
+          </button>
+        </div>
+        <div className={styles.userBadge}>
+          <span className={styles.userName}>{user?.name ?? '访客用户'}</span>
+          <span className={styles.userRole}>{user?.role ?? '未登录'}</span>
+        </div>
+      </div>
+    </header>
+  );
+}
+
+export default TopBar;

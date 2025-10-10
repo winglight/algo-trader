@@ -1,0 +1,108 @@
+import AccountSummaryCard from '@features/dashboard/components/AccountSummaryCard';
+import ChartArea from '@features/dashboard/components/ChartArea';
+import DepthPanel from '@features/dashboard/components/DepthPanel';
+import NotificationFeed from '@features/dashboard/components/NotificationFeed';
+import OrdersPanel from '@features/dashboard/components/OrdersPanel';
+import PositionsPanel from '@features/dashboard/components/PositionsPanel';
+import RiskRulesPanel from '@features/dashboard/components/RiskRulesPanel';
+import StrategiesPanel from '@features/dashboard/components/StrategiesPanel';
+import SymbolToolbar from '@features/dashboard/components/SymbolToolbar';
+import LoadingIndicator from '@components/layout/LoadingIndicator';
+import RouteError from '@components/layout/RouteError';
+import { useEffect } from 'react';
+import { useStore } from 'react-redux';
+import { MockRealtimeClient } from '@services/mockRealtime';
+import { useAppDispatch, useAppSelector } from '@store/hooks';
+import type { RootState } from '@store/index';
+import { initializeDashboard } from '@store/thunks/initializeDashboard';
+import { markAllNotificationsRead } from '@store/slices/notificationsSlice';
+import { setSelectedSymbol, setSelectedTimeframe } from '@store/slices/marketSlice';
+import PageHeader from './components/PageHeader';
+import styles from './PageLayout.module.css';
+
+function DashboardPage() {
+  const dispatch = useAppDispatch();
+  const store = useStore<RootState>();
+
+  const accountSummary = useAppSelector((state) => state.account.summary);
+  const positions = useAppSelector((state) => state.account.positions);
+  const orders = useAppSelector((state) => state.orders.items);
+  const riskRules = useAppSelector((state) => state.risk.rules);
+  const strategies = useAppSelector((state) => state.strategies.items);
+  const notifications = useAppSelector((state) => state.notifications.items);
+  const depth = useAppSelector((state) => state.market.depth);
+  const symbols = useAppSelector((state) => state.market.symbols);
+  const selectedSymbol = useAppSelector((state) => state.market.selectedSymbol);
+  const timeframes = useAppSelector((state) => state.market.timeframes);
+  const selectedTimeframe = useAppSelector((state) => state.market.selectedTimeframe);
+  const accountStatus = useAppSelector((state) => state.account.status);
+  const marketStatus = useAppSelector((state) => state.market.status);
+  const accountError = useAppSelector((state) => state.account.error);
+
+  useEffect(() => {
+    if (accountStatus === 'idle') {
+      void dispatch(initializeDashboard());
+    }
+  }, [accountStatus, dispatch]);
+
+  useEffect(() => {
+    if (accountStatus !== 'succeeded' || marketStatus !== 'succeeded') {
+      return;
+    }
+    const realtime = new MockRealtimeClient(dispatch, store.getState);
+    realtime.connect();
+    return () => {
+      realtime.disconnect();
+    };
+  }, [accountStatus, marketStatus, dispatch, store]);
+
+  if (accountStatus === 'loading' || marketStatus === 'loading' || !accountSummary || !depth) {
+    return <LoadingIndicator message="正在加载仪表盘数据..." />;
+  }
+
+  if (accountStatus === 'failed' || marketStatus === 'failed') {
+    return <RouteError status={500} message={accountError ?? '仪表盘数据加载失败'} />;
+  }
+
+  return (
+    <div className={styles.page}>
+      <PageHeader
+        title="实时监控仪表盘"
+        description="集中展示账户、订单、策略与风险状态，支持行情订阅与告警处理。"
+        actions={[
+          { label: '刷新数据', variant: 'primary' },
+          { label: '订阅管理', variant: 'outline' }
+        ]}
+      />
+      <SymbolToolbar
+        symbols={symbols}
+        selectedSymbol={selectedSymbol ?? symbols[0]?.symbol ?? ''}
+        timeframes={timeframes}
+        selectedTimeframe={selectedTimeframe ?? timeframes[0]?.value ?? ''}
+        onSymbolChange={(symbol) => dispatch(setSelectedSymbol(symbol))}
+        onTimeframeChange={(value) => dispatch(setSelectedTimeframe(value))}
+      />
+      <div className={styles.dashboardGrid}>
+        <div className={styles.column}>
+          <AccountSummaryCard account={accountSummary} />
+          <PositionsPanel positions={positions} />
+          <OrdersPanel orders={orders} />
+        </div>
+        <div className={styles.column}>
+          <ChartArea symbol={selectedSymbol ?? ''} timeframe={selectedTimeframe ?? ''} />
+          <DepthPanel depth={depth} />
+        </div>
+        <div className={styles.column}>
+          <RiskRulesPanel rules={riskRules} />
+          <StrategiesPanel strategies={strategies} />
+          <NotificationFeed
+            notifications={notifications}
+            onMarkAllRead={() => dispatch(markAllNotificationsRead())}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default DashboardPage;
