@@ -4,6 +4,7 @@ import json
 from datetime import datetime, timezone
 from typing import Any, Iterator, Tuple
 
+import httpx
 import pytest
 
 pytest.importorskip("fastapi")
@@ -21,6 +22,7 @@ from server import (
     ServiceStatus,
     create_app,
 )
+from server.account import AccountServiceClient
 from server.services import RestartResult
 from queue_manager.queue import TaskQueue
 from queue_manager.settings import QueueSettings
@@ -382,3 +384,126 @@ def test_backfill_job_lifecycle(data_app: Tuple[TestClient, TaskQueue]) -> None:
     detail_payload = detail.json()
     assert detail_payload["status"] == "completed"
     assert detail_payload["metadata"]["source"] == "test"
+
+
+def test_account_proxy_routes() -> None:
+    summary_payload = {
+        "account": "DU123",
+        "currency": "USD",
+        "updated_at": "2024-05-01T00:00:00+00:00",
+        "fields": {
+            "NetLiquidation": {"value": "100000", "currency": "USD"},
+        },
+        "metrics": {"NetLiquidation": 100000.0},
+    }
+    positions_payload = {
+        "account": "DU123",
+        "currency": "USD",
+        "updated_at": "2024-05-01T00:00:00+00:00",
+        "positions": [
+            {
+                "account": "DU123",
+                "contract_id": 123,
+                "symbol": "ES",
+                "sec_type": "FUT",
+                "exchange": "CME",
+                "currency": "USD",
+                "position": 2.0,
+                "avg_cost": 4200.5,
+            }
+        ],
+        "count": 1,
+    }
+    captured: list[dict[str, Any]] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(
+            {
+                "method": request.method,
+                "path": request.url.path,
+                "params": dict(request.url.params),
+            }
+        )
+        if request.url.path == "/account":
+            return httpx.Response(200, json=summary_payload)
+        if request.url.path == "/positions":
+            return httpx.Response(200, json=positions_payload)
+        if request.url.path == "/account/subscribe":
+            return httpx.Response(200, json={"status": "subscribed", "subscriptions": 1})
+        if request.url.path == "/account/unsubscribe":
+            return httpx.Response(200, json={"status": "unsubscribed", "subscriptions": 0})
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    resources = AppResources(
+        account_client=AccountServiceClient("http://account", transport=transport)
+    )
+    settings = AppSettings(account_service_url=None)
+    application = create_app(settings=settings, resources=resources)
+    with TestClient(application) as client:
+        token = _login_token(client)
+        headers = {"Authorization": f"Bearer {token}"}
+
+        summary_response = client.get("/api/account/summary", headers=headers)
+        assert summary_response.status_code == 200
+        assert summary_response.json()["account"] == "DU123"
+        assert captured[0]["path"] == "/account"
+        assert captured[0]["params"] == {}
+
+        positions_response = client.get(
+            "/api/account/positions",
+            params={"refresh": "true"},
+            headers=headers,
+        )
+        assert positions_response.status_code == 200
+        assert positions_response.json()["count"] == 1
+        assert captured[1]["path"] == "/positions"
+        assert captured[1]["params"] == {"refresh": "true"}
+
+        subscribe_response = client.post("/api/account/subscribe", headers=headers)
+        assert subscribe_response.status_code == 200
+        assert subscribe_response.json()["status"] == "subscribed"
+        assert captured[2]["path"] == "/account/subscribe"
+
+        unsubscribe_response = client.post("/api/account/unsubscribe", headers=headers)
+        assert unsubscribe_response.status_code == 200
+        assert unsubscribe_response.json()["status"] == "unsubscribed"
+        assert captured[3]["path"] == "/account/unsubscribe"
+
+
+def test_account_proxy_error_response() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, json={"detail": "Account unavailable"})
+
+    transport = httpx.MockTransport(handler)
+    resources = AppResources(
+        account_client=AccountServiceClient("http://account", transport=transport)
+    )
+    settings = AppSettings(account_service_url=None)
+    application = create_app(settings=settings, resources=resources)
+    with TestClient(application) as client:
+        token = _login_token(client)
+        headers = {"Authorization": f"Bearer {token}"}
+
+        response = client.get("/api/account/summary", headers=headers)
+        assert response.status_code == 503
+        assert response.json()["detail"] == "Account unavailable"
+
+
+def test_account_proxy_unavailable() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("boom", request=request)
+
+    transport = httpx.MockTransport(handler)
+    resources = AppResources(
+        account_client=AccountServiceClient("http://account", transport=transport)
+    )
+    settings = AppSettings(account_service_url=None)
+    application = create_app(settings=settings, resources=resources)
+    with TestClient(application) as client:
+        token = _login_token(client)
+        headers = {"Authorization": f"Bearer {token}"}
+
+        response = client.get("/api/account/summary", headers=headers)
+        assert response.status_code == 503
+        assert response.json()["detail"] == "Account service request failed"
