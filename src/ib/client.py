@@ -158,12 +158,12 @@ class IBAsyncClient:
     async def get_account_summary(self, account: str | None = None) -> list[AccountSummaryItem]:
         """Fetch account summary information."""
 
-        def fetch(ib: IB) -> list[AccountSummaryItem]:
+        async def fetch(ib: IB) -> list[AccountSummaryItem]:
             accounts = ib.managedAccounts()
             target = account or (accounts[0] if accounts else None)
             if not target:
                 return []
-            summary = ib.accountSummary(target)
+            summary = await ib.accountSummaryAsync(target)
             items: list[AccountSummaryItem] = []
             for entry in summary:
                 items.append(
@@ -176,13 +176,13 @@ class IBAsyncClient:
                 )
             return items
 
-        return await self._run_with_ib(fetch)
+        return await self._run_with_ib_async(fetch)
 
     async def get_positions(self) -> list[PositionItem]:
         """Retrieve open positions for the connected account."""
 
-        def fetch(ib: IB) -> list[PositionItem]:
-            positions = ib.positions()
+        async def fetch(ib: IB) -> list[PositionItem]:
+            positions = await ib.reqPositionsAsync()
             result: list[PositionItem] = []
             for pos in positions:
                 contract = getattr(pos, "contract", None)
@@ -200,7 +200,7 @@ class IBAsyncClient:
                 )
             return result
 
-        return await self._run_with_ib(fetch)
+        return await self._run_with_ib_async(fetch)
 
     async def place_stock_order(self, request: StockOrderRequest) -> OrderResult:
         """Submit an order for a stock contract."""
@@ -232,8 +232,8 @@ class IBAsyncClient:
     ) -> list[HistoricalBar]:
         """Request historical bar data."""
 
-        def fetch(ib: IB) -> list[HistoricalBar]:
-            bars = ib.reqHistoricalData(
+        async def fetch(ib: IB) -> list[HistoricalBar]:
+            bars = await ib.reqHistoricalDataAsync(
                 contract,
                 endDateTime=end_datetime,
                 durationStr=duration,
@@ -257,7 +257,7 @@ class IBAsyncClient:
                 )
             return result
 
-        return await self._run_with_ib(fetch)
+        return await self._run_with_ib_async(fetch)
 
     async def stream_market_depth(
         self,
@@ -348,7 +348,14 @@ class IBAsyncClient:
         ib = await self.ensure_connected()
         if self._call_runner is not None:
             return await self._call_runner(func, ib)
-        return await asyncio.to_thread(func, ib)
+        # Run directly in the current async context instead of using thread pool
+        # since ib_async methods need to run in an event loop
+        return func(ib)
+
+    async def _run_with_ib_async(self, func: Callable[[IB], Awaitable[T]]) -> T:
+        ib = await self.ensure_connected()
+        # For async functions, we can call them directly since we're already in an async context
+        return await func(ib)
 
 
 def _safe_get(obj: Any, attr: str) -> Any:
