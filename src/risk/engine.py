@@ -96,6 +96,19 @@ class RiskEngine:
         self._rules[rule.rule_id] = rule
         self._state.setdefault(rule.rule_id, _RuleState())
 
+    def replace_rules(self, rules: Sequence[RiskRule]) -> None:
+        """Replace the managed rule set with ``rules`` and reset state."""
+
+        new_rules: dict[str, RiskRule] = {}
+        new_state: dict[str, _RuleState] = {}
+        for rule in rules:
+            new_rules[rule.rule_id] = rule
+            state = self._state.get(rule.rule_id, _RuleState())
+            state.reset()
+            new_state[rule.rule_id] = state
+        self._rules = new_rules
+        self._state = new_state
+
     def remove_rule(self, rule_id: str) -> None:
         self._rules.pop(rule_id, None)
         self._state.pop(rule_id, None)

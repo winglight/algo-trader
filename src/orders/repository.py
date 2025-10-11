@@ -21,8 +21,9 @@ class OrderRepository(BaseRepository):
             columns.append("status")
             values.append(order.status.value)
         sql = f"INSERT INTO orders ({', '.join(columns)}) VALUES ({', '.join(['?'] * len(columns))})"
-        await self.execute(sql, values)
-        row = await self.fetch_one("SELECT * FROM orders WHERE id = last_insert_rowid()")
+        async with self.session_factory() as session:
+            await session.execute(sql, values)
+            row = await self._fetch_inserted_row(session)
         if row is None:
             raise RuntimeError("Failed to fetch created order")
         return OrderRecord.from_row(row)
@@ -168,6 +169,34 @@ class OrderRepository(BaseRepository):
         else:
             dt = value.astimezone(timezone.utc).replace(tzinfo=None)
         return dt.strftime("%Y-%m-%d %H:%M:%S")
+
+    async def _fetch_inserted_row(self, session) -> Mapping[str, Any] | None:
+        """Retrieve the most recently inserted order using the provided session."""
+
+        # Try SQLite first (``last_insert_rowid``) and fall back to MariaDB's
+        # ``LAST_INSERT_ID`` when running in production.
+        for sql in ("SELECT last_insert_rowid() AS inserted_id", "SELECT LAST_INSERT_ID() AS inserted_id"):
+            try:
+                result = await session.execute(sql)
+            except Exception:  # pragma: no cover - backend specific
+                continue
+            row = result.fetchone()
+            if row is None:
+                continue
+            inserted_id = row["inserted_id"] if isinstance(row, Mapping) else row[0]
+            if inserted_id in (None, 0):
+                continue
+            result = await session.execute(
+                "SELECT * FROM orders WHERE id = ?",
+                (int(inserted_id),),
+            )
+            record = result.fetchone()
+            if record is not None:
+                return record
+
+        # Fallback for unexpected backends: fetch the latest record.
+        result = await session.execute("SELECT * FROM orders ORDER BY id DESC LIMIT 1")
+        return result.fetchone()
 
 
 __all__ = ["OrderRepository"]

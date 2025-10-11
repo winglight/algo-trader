@@ -114,3 +114,27 @@ CREATE TABLE IF NOT EXISTS `config` (
     PRIMARY KEY (`id`),
     UNIQUE KEY `ux_config_key` (`config_key`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `optimizer_jobs` (
+    `job_id` VARCHAR(191) NOT NULL,
+    `strategy_id` VARCHAR(191) NOT NULL,
+    `objective` VARCHAR(128) NOT NULL,
+    `status` VARCHAR(32) NOT NULL DEFAULT 'pending',
+    `progress` DOUBLE NOT NULL DEFAULT 0,
+    `metadata` JSON NULL,
+    `parameter_space` JSON NULL,
+    `result_payload` JSON NULL,
+    `error` TEXT NULL,
+    `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (`job_id`),
+    KEY `ix_optimizer_jobs_strategy` (`strategy_id`),
+    KEY `ix_optimizer_jobs_status` (`status`),
+    KEY `ix_optimizer_jobs_created` (`created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `schema_migrations` (
+    `version` VARCHAR(255) NOT NULL,
+    `applied_at` DATETIME NOT NULL,
+    PRIMARY KEY (`version`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
