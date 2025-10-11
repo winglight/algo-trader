@@ -35,12 +35,12 @@ ROOT_ENV_FALLBACK_PATHS: tuple[Path, ...] = (
 )
 
 ACCOUNT_ENV_PRIMARY_PATHS: tuple[Path, ...] = (
-    _cwd_config_dir() / ".env.account",
-    _CONFIG_DIR / ".env.account",
+    _cwd_config_dir() / "account_service.env",
+    _CONFIG_DIR / "account_service.env",
 )
 ACCOUNT_ENV_FALLBACK_PATHS: tuple[Path, ...] = (
-    _cwd_config_dir() / ".env.account.example",
-    _CONFIG_DIR / ".env.account.example",
+    _cwd_config_dir() / "account_service.env.example",
+    _CONFIG_DIR / "account_service.env.example",
 )
 
 

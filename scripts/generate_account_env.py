@@ -115,7 +115,7 @@ def main() -> None:
         "--output",
         type=Path,
         default=ACCOUNT_ENV_PRIMARY_PATHS[0],
-        help="Path to the environment file to generate (default: config/.env.account)",
+        help="Path to the environment file to generate (default: config/account_service.env)",
     )
     parser.add_argument(
         "--overwrite",
