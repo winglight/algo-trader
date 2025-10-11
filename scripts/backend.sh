@@ -258,7 +258,6 @@ run_service() {
   local key="$1"
   local mode="$2"
   shift 2
-  local -a extra_args=("$@")
 
   local module
   module="$(get_service_module "$key" 2>/dev/null || true)"
@@ -303,8 +302,8 @@ run_service() {
     --host "$host"
     --port "$port"
   )
-  if [ ${#extra_args[@]} -gt 0 ]; then
-    uvicorn_cmd+=("${extra_args[@]}")
+  if [ "$#" -gt 0 ]; then
+    uvicorn_cmd+=("$@")
   fi
 
   if [ "$mode" = "background" ]; then
@@ -326,9 +325,12 @@ run_service() {
 }
 
 start_services_in_background() {
-  local -a extra_args=("$@")
   for key in "${SERVICE_ORDER[@]}"; do
-    run_service "$key" background "${extra_args[@]}"
+    if [ "$#" -gt 0 ]; then
+      run_service "$key" background "$@"
+    else
+      run_service "$key" background
+    fi
   done
 }
 
