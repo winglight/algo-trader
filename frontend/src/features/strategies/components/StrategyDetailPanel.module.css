@@ -1,0 +1,225 @@
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xl);
+}
+
+.notice {
+  padding: 10px 14px;
+  background: rgba(250, 204, 21, 0.12);
+  border: 1px solid rgba(234, 179, 8, 0.32);
+  border-radius: var(--radius-md);
+  color: #facc15;
+  font-size: 0.85rem;
+  margin-bottom: var(--spacing-lg);
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-md);
+}
+
+.sectionHeader {
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.sectionHeaderRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.infoGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: var(--spacing-lg);
+}
+
+.infoLabel {
+  font-size: 0.75rem;
+  color: var(--color-text-tertiary);
+  margin-bottom: 4px;
+}
+
+.infoValue {
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.description {
+  font-size: 0.9rem;
+  line-height: 1.6;
+  color: var(--color-text-secondary);
+  background: rgba(15, 23, 42, 0.6);
+  border-radius: var(--radius-md);
+  padding: 12px 16px;
+}
+
+.scheduleList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.scheduleItem {
+  display: inline-flex;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(37, 99, 235, 0.12);
+  color: #bfdbfe;
+  font-size: 0.85rem;
+}
+
+.scheduleSeparator {
+  opacity: 0.6;
+}
+
+.scheduleMeta {
+  font-size: 0.8rem;
+  color: var(--color-text-tertiary);
+}
+
+.parameterGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: var(--spacing-lg);
+}
+
+.parameterItem {
+  padding: 12px 16px;
+  border-radius: var(--radius-md);
+  background: rgba(30, 41, 59, 0.65);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.parameterName {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.parameterValue {
+  font-size: 0.95rem;
+  margin-top: 6px;
+  color: var(--color-text-secondary);
+}
+
+.parameterDescription {
+  font-size: 0.75rem;
+  margin-top: 6px;
+  color: var(--color-text-tertiary);
+}
+
+.metricGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: var(--spacing-lg);
+}
+
+.metricItem {
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: rgba(15, 23, 42, 0.6);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.metricKey {
+  font-size: 0.8rem;
+  color: var(--color-text-tertiary);
+  margin-bottom: 6px;
+}
+
+.metricValue {
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.tableWrapper {
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  background: rgba(15, 23, 42, 0.55);
+}
+
+.table th,
+.table td {
+  padding: 10px 12px;
+  text-align: left;
+  font-size: 0.85rem;
+  color: var(--color-text-secondary);
+}
+
+.table th {
+  background: rgba(30, 41, 59, 0.8);
+  font-weight: 600;
+}
+
+.table tbody tr:nth-child(even) {
+  background: rgba(30, 41, 59, 0.4);
+}
+
+.valuePositive {
+  color: #4ade80;
+}
+
+.valueNegative {
+  color: #f87171;
+}
+
+.statusBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+.statusRunning {
+  background: rgba(74, 222, 128, 0.18);
+  color: #4ade80;
+}
+
+.statusStopped {
+  background: rgba(148, 163, 184, 0.18);
+  color: rgba(226, 232, 240, 0.86);
+}
+
+.statusError {
+  background: rgba(248, 113, 113, 0.18);
+  color: #f87171;
+}
+
+.statusStarting {
+  background: rgba(251, 191, 36, 0.2);
+  color: #facc15;
+}
+
+.empty {
+  padding: 32px 16px;
+  text-align: center;
+  color: var(--color-text-tertiary);
+  background: rgba(15, 23, 42, 0.45);
+  border-radius: var(--radius-md);
+}
+
+.muted {
+  font-size: 0.75rem;
+  color: var(--color-text-tertiary);
+}
