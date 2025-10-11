@@ -25,6 +25,7 @@
   - 功能开关：`ENABLE_NOTIFICATIONS`、`ENABLE_WEBSOCKET_PUSH`。
   - 队列管理：`QUEUE_VISIBILITY_TIMEOUT`（秒）、`QUEUE_MAX_ATTEMPTS`、`QUEUE_BASE_DELAY`、`QUEUE_BACKOFF_MULTIPLIER`、`QUEUE_MAX_DELAY`，用于统一调整任务重试与可见性超时策略。
 - 后续新增服务需同步在规范中登记新的环境变量含义与默认值建议。
+- Orders 服务提供 `scripts/generate_orders_env.py` 脚本与 `config/orders_service.env.example` 模板，涵盖 `ORDERS_*`、`REDIS_URL`、`ORDERS_DATABASE_DSN` 及 `IB_*` 等变量，部署前应基于模板复制并调整。
 
 ## 4. 日志与监控约定
 - 所有服务初始化时使用 `src/app_logging` 中的 `LoggingConfig` 与 `setup_logging`；日志默认写入 `logs/{module_name}`，支持按天滚动与 JSON 格式。
