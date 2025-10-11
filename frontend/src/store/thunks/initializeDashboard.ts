@@ -12,6 +12,7 @@ import {
 import { setAccountSummary, setPositions } from '@store/slices/accountSlice';
 import { setToken } from '@store/slices/authSlice';
 import type { RootState } from '@store/index';
+import { loadMarketSnapshot } from '@services/marketApi';
 
 export interface DashboardInitializationPayload {
   snapshot: DashboardData;
@@ -44,6 +45,22 @@ export const initializeDashboard = createAsyncThunk<DashboardInitializationPaylo
     const snapshot: DashboardData = JSON.parse(JSON.stringify(dashboardMockData));
     snapshot.account = mapAccountSummary(summaryPayload);
     snapshot.positions = mapAccountPositions(positionsPayload);
+
+    const symbol = snapshot.selectedSymbol ?? snapshot.symbols[0]?.symbol;
+    const timeframe = snapshot.selectedTimeframe ?? snapshot.timeframes[0]?.value ?? '5m';
+    if (symbol) {
+      try {
+        const marketSnapshot = await loadMarketSnapshot(token, {
+          symbol,
+          timeframe
+        });
+        snapshot.marketKline = marketSnapshot.kline ?? snapshot.marketKline;
+        snapshot.marketAvailability = marketSnapshot.availability ?? snapshot.marketAvailability;
+        snapshot.marketTicker = marketSnapshot.ticker ?? snapshot.marketTicker;
+      } catch (error) {
+        console.warn('加载行情数据失败，将使用占位数据：', error);
+      }
+    }
 
     thunkAPI.dispatch(setAccountSummary(snapshot.account));
     thunkAPI.dispatch(setPositions(snapshot.positions));
