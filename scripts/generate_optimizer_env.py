@@ -41,7 +41,7 @@ def _default_content() -> str:
             # Optimizer service environment configuration
             # Generated from scripts/generate_optimizer_env.py
             #
-            # Copy this file to `.env.optimizer`（或类似路径）并根据部署环境调整。
+            # Copy this file to `.env.optimizer`（或类似路径）并根据部署环境调整变量。
             # 服务会读取这些变量构建 FastAPI、队列调度与进度推送设置，
             # 并保留 IB 连接参数便于需要时访问 IB 网关。
             # 参阅 docs/ib_service_client_template.md 与 docs/ib_connection_manager.md
@@ -118,8 +118,8 @@ def main() -> None:
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path("config/optimizer_service.env"),
-        help="Path to the environment file to generate (default: config/optimizer_service.env)",
+        default=Path("config/optimizer.env"),
+        help="Path to the environment file to generate (default: config/optimizer.env)",
     )
     parser.add_argument(
         "--overwrite",

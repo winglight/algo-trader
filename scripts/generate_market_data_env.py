@@ -43,7 +43,7 @@ def _default_content() -> str:
             # Market Data service environment configuration
             # Generated from scripts/generate_market_data_env.py
             #
-            # Copy this file to `.env.market_data` (或类似路径) 并根据部署环境调整变量。
+            # Copy this file to `.env.market_data`（或类似路径）并根据部署环境调整变量。
             # 服务会读取这些变量构建 FastAPI 应用、行情订阅参数与 IB 客户端。
             # 参阅 docs/ib_service_client_template.md 与 docs/ib_connection_manager.md
             # 获取 IB 连接的详细说明。
@@ -112,8 +112,8 @@ def main() -> None:
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path("config/market_data_service.env"),
-        help="Path to the environment file to generate (default: config/market_data_service.env)",
+        default=Path("config/market_data.env"),
+        help="Path to the environment file to generate (default: config/market_data.env)",
     )
     parser.add_argument(
         "--overwrite",

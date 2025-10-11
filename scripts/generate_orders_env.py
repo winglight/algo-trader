@@ -27,7 +27,7 @@ def _default_content() -> str:
             # Orders service environment configuration
             # Generated from scripts/generate_orders_env.py
             #
-            # Copy this file to `.env.orders` (或类似路径) 并根据部署环境调整变量。
+            # Copy this file to `.env.orders`（或类似路径）并根据部署环境调整变量。
             # 服务在启动时会读取这些变量。详见 docs/ib_service_client_template.md
             # 与 docs/ib_connection_manager.md 获取更多配置说明。
 
@@ -99,8 +99,8 @@ def main() -> None:
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path("config/orders_service.env"),
-        help="Path to the environment file to generate (default: config/orders_service.env)",
+        default=Path("config/orders.env"),
+        help="Path to the environment file to generate (default: config/orders.env)",
     )
     parser.add_argument(
         "--overwrite",

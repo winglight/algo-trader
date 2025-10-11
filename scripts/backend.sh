@@ -98,10 +98,10 @@ get_service_default_env() {
   case "$1" in
     api) echo "${project_root}/.env" ;;
     account) echo "${project_root}/config/.env.account" ;;
-    orders) echo "${project_root}/config/orders_service.env" ;;
-    market_data) echo "${project_root}/config/market_data_service.env" ;;
-    risk) echo "${project_root}/config/risk_service.env" ;;
-    optimizer) echo "${project_root}/config/optimizer_service.env" ;;
+    orders) echo "${project_root}/config/orders.env" ;;
+    market_data) echo "${project_root}/config/market_data.env" ;;
+    risk) echo "${project_root}/config/risk.env" ;;
+    optimizer) echo "${project_root}/config/optimizer.env" ;;
     *) return 1 ;;
   esac
 }
@@ -110,10 +110,10 @@ get_service_fallback_env() {
   case "$1" in
     api) echo "${project_root}/.env.example" ;;
     account) echo "${project_root}/config/.env.account.example" ;;
-    orders) echo "${project_root}/config/orders_service.env.example" ;;
-    market_data) echo "${project_root}/config/market_data_service.env.example" ;;
-    risk) echo "${project_root}/config/risk_service.env.example" ;;
-    optimizer) echo "${project_root}/config/optimizer_service.env.example" ;;
+    orders) echo "${project_root}/config/orders.env.example" ;;
+    market_data) echo "${project_root}/config/market_data.env.example" ;;
+    risk) echo "${project_root}/config/risk.env.example" ;;
+    optimizer) echo "${project_root}/config/optimizer.env.example" ;;
     *) return 1 ;;
   esac
 }

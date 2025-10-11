@@ -3,10 +3,10 @@
 ## 1. 背景
 - Risk 服务在运行时需要两类配置：FastAPI 元数据/推送通道参数以及风险引擎的告警等级、追踪止损等调优选项。
 - 与 Account / Orders / Market Data 服务一致，仓库提供自动化脚本生成 `.env.risk` 模板，避免手动维护 Redis、IB 连接等公共配置。
-- 模板默认与 `config/risk_service.env.example` 保持同步，可在生成后按部署环境修改。
+- 模板默认与 `config/risk.env.example` 保持同步，可在生成后按部署环境修改。
 
 ## 2. 生成脚本
-- 执行 `python scripts/generate_risk_env.py`，默认写入 `config/risk_service.env`。
+- 执行 `python scripts/generate_risk_env.py`，默认写入 `config/risk.env`。
 - 常用参数：
   - `--output PATH`：指定输出路径（如 `--output ./deploy/.env.risk`）。
   - `--overwrite`：若目标文件已存在需显式添加以覆盖，避免误删人工调整的内容。

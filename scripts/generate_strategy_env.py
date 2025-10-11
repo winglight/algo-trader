@@ -45,7 +45,7 @@ def _default_content() -> str:
             # Strategy service environment configuration
             # Generated from scripts/generate_strategy_env.py
             #
-            # Copy this file to `.env.strategy`（或类似路径）后根据部署环境调整。
+            # Copy this file to `.env.strategy`（或类似路径）后根据部署环境调整变量。
             # 服务会读取这些变量构建 FastAPI、Redis 推送与指标调度设置，
             # 并保留 IB 连接参数以便需要时复用。
             # 参阅 docs/ib_service_client_template.md 与 docs/ib_connection_manager.md
@@ -113,8 +113,8 @@ def main() -> None:
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path("config/strategy_service.env"),
-        help="Path to the environment file to generate (default: config/strategy_service.env)",
+        default=Path("config/strategy.env"),
+        help="Path to the environment file to generate (default: config/strategy.env)",
     )
     parser.add_argument(
         "--overwrite",

@@ -3,10 +3,10 @@
 ## 1. 背景
 - Market Data 服务在运行时需要一组环境变量来驱动 FastAPI 元数据、行情订阅默认值以及 IB 网关连接参数。
 - 为与 Account / Orders 等服务保持一致，仓库提供自动化脚本生成 `.env.market_data` 模板，避免重复手动维护 Redis、IB 连接配置。
-- 模板与 `config/market_data_service.env.example` 内容同步，可通过脚本快速更新并在部署前按需修改。
+- 模板与 `config/market_data.env.example` 内容同步，可通过脚本快速更新并在部署前按需修改。
 
 ## 2. 生成脚本
-- 执行 `python scripts/generate_market_data_env.py`，默认写入 `config/market_data_service.env`。
+- 执行 `python scripts/generate_market_data_env.py`，默认写入 `config/market_data.env`。
 - 常用参数：
   - `--output PATH`：指定输出路径（例如 `--output ./deploy/.env.market_data`）。
   - `--overwrite`：若目标文件存在需显式带上该参数才会覆盖，防止误覆盖手动调优后的配置。

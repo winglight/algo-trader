@@ -48,7 +48,7 @@ def _default_content() -> str:
             # Risk service environment configuration
             # Generated from scripts/generate_risk_env.py
             #
-            # Copy this file to `.env.risk` (或类似路径) 并根据部署环境调整变量。
+            # Copy this file to `.env.risk`（或类似路径）并根据部署环境调整变量。
             # 服务会读取这些变量构建 FastAPI、风险引擎参数及可选的 IB 客户端。
             # 参阅 docs/ib_service_client_template.md 与 docs/ib_connection_manager.md
             # 获取 IB 连接的详细说明。
@@ -119,8 +119,8 @@ def main() -> None:
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path("config/risk_service.env"),
-        help="Path to the environment file to generate (default: config/risk_service.env)",
+        default=Path("config/risk.env"),
+        help="Path to the environment file to generate (default: config/risk.env)",
     )
     parser.add_argument(
         "--overwrite",

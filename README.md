@@ -64,23 +64,31 @@ Account 服务会在启动时根据环境变量自动创建 IB 客户端工厂�
 
 ### Orders 服务配置
 
-Orders 服务与账户服务类似，会在启动时依据环境变量构建 Redis 发布通道、默认交易参数以及 IB 客户端。仓库新增 `config/orders_service.env.example` 模板，可通过以下命令重新生成：
+Orders 服务与账户服务类似，会在启动时依据环境变量构建 Redis 发布通道、默认交易参数以及 IB 客户端。仓库新增 `config/orders.env.example` 模板，可通过以下命令重新生成：
 
 ```bash
 python scripts/generate_orders_env.py
 ```
 
-脚本默认写入 `config/orders_service.env`（可通过 `--output` 调整路径），模板涵盖 `ORDERS_*`、`IB_*` 与 `ORDERS_DATABASE_DSN`、`REDIS_URL` 等字段。部署时请根据实际的 IB 网关客户端 ID、Redis/MariaDB 地址与事件通道前缀进行修改；若需要禁用自动注入，可将 `ORDERS_AUTO_CONFIGURE_IB` 设为 `0` 并在应用工厂中显式注入 `OrdersServiceResources.ib_client_factory`。
+脚本默认写入 `config/orders.env`（可通过 `--output` 调整路径），模板涵盖 `ORDERS_*`、`IB_*` 与 `ORDERS_DATABASE_DSN`、`REDIS_URL` 等字段。部署时请根据实际的 IB 网关客户端 ID、Redis/MariaDB 地址与事件通道前缀进行修改；若需要禁用自动注入，可将 `ORDERS_AUTO_CONFIGURE_IB` 设为 `0` 并在应用工厂中显式注入 `OrdersServiceResources.ib_client_factory`。
 
 ### Market Data 服务配置
 
-Market Data 服务需要共享主程序的 Redis/文件目录以及 IB 行情连接参数。仓库提供 `config/market_data_service.env.example` 模板，并支持通过脚本重新生成：
+Market Data 服务需要共享主程序的 Redis/文件目录以及 IB 行情连接参数。仓库提供 `config/market_data.env.example` 模板，并支持通过脚本重新生成：
 
 ```bash
 python scripts/generate_market_data_env.py
 ```
 
-脚本默认写入 `config/market_data_service.env`（可通过 `--output` 自定义路径），会读取当前环境中的 `REDIS_URL`、`MARKET_DATA_PATH` 与 `IB_*` 变量生成一份可编辑模板。部署时可根据目标环境补充频道前缀、节流参数或独立的 IB 客户端 ID，随后将 `.env.market_data` 注入服务进程即可。
+脚本默认写入 `config/market_data.env`（可通过 `--output` 自定义路径），会读取当前环境中的 `REDIS_URL`、`MARKET_DATA_PATH` 与 `IB_*` 变量生成一份可编辑模板。部署时可根据目标环境补充频道前缀、节流参数或独立的 IB 客户端 ID，随后将 `.env.market_data` 注入服务进程即可。
+
+### 同步服务专用配置
+
+所有与 IB Gateway、MariaDB 与 Redis 相关的连接信息统一保存在项目根目录的 `.env`（若未提供则回退到 `.env.example`）。执行 `python scripts/sync_service_envs.py` 可自动将 `config/<service>.env.example` 模板复制为 `.env.<service>`，并将上述共享配置注入到各服务文件中，确保所有服务使用一致的连接参数。支持通过 `--overwrite` 覆盖已有文件，或在命令末尾附加服务名称仅同步部分服务：
+
+```bash
+python scripts/sync_service_envs.py orders market_data
+```
 
 ### 启动 FastAPI 服务
 开发模式下可使用 Uvicorn 启动主程序：

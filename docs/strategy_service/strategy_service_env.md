@@ -3,10 +3,10 @@
 ## 1. 背景
 - Strategy 服务在运行时需要一组环境变量来驱动 FastAPI 元数据、Redis 推送频道以及策略指标调度参数。
 - 为与 Account / Orders / Market Data / Risk 服务保持一致，仓库提供自动化脚本生成 `.env.strategy` 模板，避免重复维护 Redis、IB 连接配置。
-- 模板与 `config/strategy_service.env.example` 内容保持同步，可通过脚本快速生成后根据部署环境调整。
+- 模板与 `config/strategy.env.example` 内容保持同步，可通过脚本快速生成后根据部署环境调整。
 
 ## 2. 生成脚本
-- 执行 `python scripts/generate_strategy_env.py`，默认写入 `config/strategy_service.env`。
+- 执行 `python scripts/generate_strategy_env.py`，默认写入 `config/strategy.env`。
 - 常用参数：
   - `--output PATH`：指定输出路径（例如 `--output ./deploy/.env.strategy`）。
   - `--overwrite`：目标文件已存在时需显式添加该参数才会覆盖，避免误删人工调优后的配置。

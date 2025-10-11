@@ -3,10 +3,10 @@
 ## 1. 背景
 - Optimizer 服务需要一组 `OPTIMIZER_*` 环境变量来配置 FastAPI 元数据、任务队列调度与进度推送频道。
 - 为保持与 Account / Orders / Market Data / Risk / Strategy 服务一致的运维体验，仓库提供自动化脚本生成 `.env.optimizer` 模板，减少手工同步 Redis、队列与 IB 连接配置的成本。
-- 脚本输出与 `config/optimizer_service.env.example` 保持同步，可在生成后按部署目标调整具体数值。
+- 脚本输出与 `config/optimizer.env.example` 保持同步，可在生成后按部署目标调整具体数值。
 
 ## 2. 生成脚本
-- 执行 `python scripts/generate_optimizer_env.py`，默认写入 `config/optimizer_service.env`。
+- 执行 `python scripts/generate_optimizer_env.py`，默认写入 `config/optimizer.env`。
 - 常用参数：
   - `--output PATH`：指定输出路径（例如 `--output ./deploy/.env.optimizer`）。
   - `--overwrite`：目标文件已存在时需显式添加该参数才会覆盖，避免误删调优后的配置。
