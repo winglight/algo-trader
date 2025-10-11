@@ -1,0 +1,484 @@
+"""Risk evaluation engine orchestrating rule checks."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Iterable, Sequence
+
+from ..orders.models import OrderSide
+from .config import RiskEngineSettings
+from .models import (
+    LossLimit,
+    PositionLimit,
+    RiskAction,
+    RiskActionType,
+    RiskEvent,
+    RiskRule,
+    RiskEventLevel,
+)
+
+__all__ = [
+    "OrderEvaluationContext",
+    "PositionRiskContext",
+    "RiskDecision",
+    "RiskEngine",
+]
+
+
+@dataclass(slots=True)
+class OrderEvaluationContext:
+    """Context required to evaluate an order request."""
+
+    symbol: str
+    side: OrderSide
+    quantity: float
+    current_position: float = 0.0
+    account_equity: float | None = None
+
+
+@dataclass(slots=True)
+class PositionRiskContext:
+    """Snapshot used for position level checks."""
+
+    symbol: str
+    quantity: float
+    avg_cost: float
+    market_price: float | None = None
+    unrealized_pnl: float | None = None
+    realized_pnl: float | None = None
+    account_equity: float | None = None
+
+
+@dataclass(slots=True)
+class RiskDecision:
+    """Result of evaluating an order request."""
+
+    permitted: bool
+    reason: str | None = None
+    events: Sequence[RiskEvent] = ()
+
+
+@dataclass(slots=True)
+class _RuleState:
+    """Mutable runtime state tracked per rule."""
+
+    peak_price: float | None = None
+    trough_price: float | None = None
+    last_position_sign: int = 0
+    cooldown_until: datetime | None = None
+
+    def reset(self) -> None:
+        self.peak_price = None
+        self.trough_price = None
+        self.last_position_sign = 0
+        self.cooldown_until = None
+
+
+class RiskEngine:
+    """Evaluate orders and positions against configured risk rules."""
+
+    def __init__(self, settings: RiskEngineSettings | None = None) -> None:
+        self.settings = settings or RiskEngineSettings()
+        self._rules: dict[str, RiskRule] = {}
+        self._state: dict[str, _RuleState] = {}
+
+    def list_rules(self) -> Sequence[RiskRule]:
+        return tuple(self._rules.values())
+
+    def get_rule(self, rule_id: str) -> RiskRule | None:
+        """Return a rule by its identifier if present."""
+
+        return self._rules.get(rule_id)
+
+    def upsert_rule(self, rule: RiskRule) -> None:
+        self._rules[rule.rule_id] = rule
+        self._state.setdefault(rule.rule_id, _RuleState())
+
+    def remove_rule(self, rule_id: str) -> None:
+        self._rules.pop(rule_id, None)
+        self._state.pop(rule_id, None)
+
+    def evaluate_order(self, context: OrderEvaluationContext) -> RiskDecision:
+        events: list[RiskEvent] = []
+        for rule in self._iter_rules(context.symbol):
+            event = self._check_order_rule(rule, context)
+            if event:
+                events.append(event)
+        if events:
+            reason = "; ".join(event.message for event in events)
+            return RiskDecision(permitted=False, reason=reason, events=tuple(events))
+        return RiskDecision(permitted=True)
+
+    def evaluate_position(self, context: PositionRiskContext) -> Sequence[RiskEvent]:
+        events: list[RiskEvent] = []
+        for rule in self._iter_rules(context.symbol):
+            events.extend(self._check_position_rule(rule, context))
+        return tuple(events)
+
+    def _iter_rules(self, symbol: str) -> Iterable[RiskRule]:
+        for rule in self._rules.values():
+            if rule.enabled and rule.matches(symbol):
+                yield rule
+
+    def _check_order_rule(
+        self, rule: RiskRule, context: OrderEvaluationContext
+    ) -> RiskEvent | None:
+        if rule.position_limit is None:
+            return None
+        limit = rule.position_limit
+        projected = self._project_position(context)
+        max_net = limit.max_net
+        if max_net is not None and abs(projected) > max_net + 1e-9:
+            return self._build_order_event(
+                rule,
+                context,
+                f"Projected position {projected:.2f} exceeds net limit {max_net:.2f}",
+            )
+        if context.side is OrderSide.BUY:
+            if limit.max_long is not None and projected > limit.max_long + 1e-9:
+                return self._build_order_event(
+                    rule,
+                    context,
+                    f"Projected long position {projected:.2f} exceeds max long {limit.max_long:.2f}",
+                )
+        else:
+            if limit.max_short is not None and projected < -abs(limit.max_short) - 1e-9:
+                return self._build_order_event(
+                    rule,
+                    context,
+                    f"Projected short position {projected:.2f} breaches max short {-abs(limit.max_short):.2f}",
+                )
+        return None
+
+    def _build_order_event(
+        self,
+        rule: RiskRule,
+        context: OrderEvaluationContext,
+        message: str,
+    ) -> RiskEvent:
+        now = datetime.now(timezone.utc)
+        action = RiskAction(
+            action=RiskActionType.BLOCK_ORDER,
+            symbol=context.symbol,
+            side=context.side,
+            quantity=context.quantity,
+            description="Block order to maintain position limits",
+        )
+        metrics = {
+            "current_position": context.current_position,
+            "requested_quantity": context.quantity,
+            "projected_position": self._project_position(context),
+        }
+        return RiskEvent(
+            rule_id=rule.rule_id,
+            symbol=context.symbol,
+            message=message,
+            level=self.settings.violation_event_level,
+            created_at=now,
+            metrics=metrics,
+            actions=(action,),
+        )
+
+    def _check_position_rule(
+        self, rule: RiskRule, context: PositionRiskContext
+    ) -> Sequence[RiskEvent]:
+        state = self._state.setdefault(rule.rule_id, _RuleState())
+        now = datetime.now(timezone.utc)
+        quantity = context.quantity
+        events: list[RiskEvent] = []
+
+        if math.isclose(quantity, 0.0, abs_tol=1e-9):
+            state.reset()
+            return ()
+
+        sign = 1 if quantity > 0 else -1
+        if sign != state.last_position_sign:
+            state.reset()
+            state.last_position_sign = sign
+
+        if rule.position_limit is not None:
+            events.extend(
+                self._check_position_limits(rule, context, rule.position_limit, now)
+            )
+        if rule.loss_limit is not None:
+            event = self._check_loss_limit(rule, context, rule.loss_limit, now)
+            if event:
+                events.append(event)
+        if rule.stop_loss_offset is not None or rule.take_profit_offset is not None:
+            event = self._check_static_exits(rule, context, now)
+            if event:
+                events.append(event)
+        if rule.trailing_stop is not None:
+            trailing_events = self._check_trailing_stop(rule, context, state, now)
+            events.extend(trailing_events)
+        return tuple(events)
+
+    def _check_position_limits(
+        self,
+        rule: RiskRule,
+        context: PositionRiskContext,
+        limit: PositionLimit,
+        now: datetime,
+    ) -> Sequence[RiskEvent]:
+        events: list[RiskEvent] = []
+        quantity = context.quantity
+        abs_quantity = abs(quantity)
+        if limit.max_net is not None and abs_quantity > limit.max_net + 1e-9:
+            events.append(
+                self._build_reduce_event(
+                    rule,
+                    context,
+                    now,
+                    message=(
+                        f"Position {quantity:.2f} breaches net limit {limit.max_net:.2f}"
+                    ),
+                    reduce_to=math.copysign(limit.max_net, quantity),
+                )
+            )
+        if quantity > 0 and limit.max_long is not None and quantity > limit.max_long + 1e-9:
+            events.append(
+                self._build_reduce_event(
+                    rule,
+                    context,
+                    now,
+                    message=(
+                        f"Long position {quantity:.2f} exceeds limit {limit.max_long:.2f}"
+                    ),
+                    reduce_to=limit.max_long,
+                )
+            )
+        if quantity < 0 and limit.max_short is not None and abs_quantity > abs(limit.max_short) + 1e-9:
+            events.append(
+                self._build_reduce_event(
+                    rule,
+                    context,
+                    now,
+                    message=(
+                        f"Short position {quantity:.2f} exceeds limit {-abs(limit.max_short):.2f}"
+                    ),
+                    reduce_to=-abs(limit.max_short),
+                )
+            )
+        return events
+
+    def _check_loss_limit(
+        self,
+        rule: RiskRule,
+        context: PositionRiskContext,
+        limit: LossLimit,
+        now: datetime,
+    ) -> RiskEvent | None:
+        unrealized = self._unrealized_pnl(context)
+        if unrealized is None:
+            return None
+        loss = -unrealized if unrealized < 0 else 0.0
+        if limit.max_unrealized is not None and loss >= limit.max_unrealized - 1e-9:
+            return self._build_close_event(
+                rule,
+                context,
+                now,
+                f"Unrealized loss {loss:.2f} breaches limit {limit.max_unrealized:.2f}",
+            )
+        if limit.max_unrealized_pct is not None:
+            notional = abs(context.avg_cost * context.quantity)
+            if notional > 1e-9:
+                loss_pct = loss / notional
+                if loss_pct >= limit.max_unrealized_pct - 1e-9:
+                    pct = loss_pct * 100
+                    limit_pct = limit.max_unrealized_pct * 100
+                    return self._build_close_event(
+                        rule,
+                        context,
+                        now,
+                        f"Loss {pct:.2f}% breaches limit {limit_pct:.2f}%",
+                    )
+        return None
+
+    def _check_static_exits(
+        self,
+        rule: RiskRule,
+        context: PositionRiskContext,
+        now: datetime,
+    ) -> RiskEvent | None:
+        price = context.market_price
+        if price is None:
+            return None
+        offset_loss = rule.stop_loss_offset
+        offset_profit = rule.take_profit_offset
+        quantity = context.quantity
+        if quantity > 0:
+            if offset_loss is not None and price <= context.avg_cost - offset_loss - 1e-9:
+                return self._build_close_event(
+                    rule,
+                    context,
+                    now,
+                    f"Price {price:.2f} fell {offset_loss:.2f} below avg cost",
+                )
+            if offset_profit is not None and price >= context.avg_cost + offset_profit - 1e-9:
+                return self._build_close_event(
+                    rule,
+                    context,
+                    now,
+                    f"Price {price:.2f} gained {offset_profit:.2f} above avg cost",
+                    level=self.settings.warning_event_level,
+                )
+        else:
+            if offset_loss is not None and price >= context.avg_cost + offset_loss + 1e-9:
+                return self._build_close_event(
+                    rule,
+                    context,
+                    now,
+                    f"Price {price:.2f} rose {offset_loss:.2f} beyond avg cost",
+                )
+            if offset_profit is not None and price <= context.avg_cost - offset_profit + 1e-9:
+                return self._build_close_event(
+                    rule,
+                    context,
+                    now,
+                    f"Price {price:.2f} retreated {offset_profit:.2f} past avg cost",
+                    level=self.settings.warning_event_level,
+                )
+        return None
+
+    def _check_trailing_stop(
+        self,
+        rule: RiskRule,
+        context: PositionRiskContext,
+        state: _RuleState,
+        now: datetime,
+    ) -> Sequence[RiskEvent]:
+        price = context.market_price
+        trailing = rule.trailing_stop
+        if price is None or trailing is None:
+            return ()
+        if state.cooldown_until and now < state.cooldown_until:
+            return ()
+        quantity = context.quantity
+        events: list[RiskEvent] = []
+        if quantity > 0:
+            if state.peak_price is None or price > state.peak_price:
+                state.peak_price = price
+            threshold = 0.0
+            if trailing.price_distance:
+                threshold = max(threshold, trailing.price_distance)
+            if trailing.percent:
+                threshold = max(threshold, state.peak_price * trailing.percent)
+            if threshold > 0 and state.peak_price - price >= threshold - 1e-9:
+                events.append(
+                    self._build_close_event(
+                        rule,
+                        context,
+                        now,
+                        f"Price {price:.2f} retraced {state.peak_price - price:.2f} from peak",
+                    )
+                )
+        else:
+            if state.trough_price is None or price < state.trough_price:
+                state.trough_price = price
+            threshold = 0.0
+            if trailing.price_distance:
+                threshold = max(threshold, trailing.price_distance)
+            if trailing.percent and state.trough_price is not None:
+                threshold = max(threshold, abs(state.trough_price) * trailing.percent)
+            if (
+                threshold > 0
+                and state.trough_price is not None
+                and price - state.trough_price >= threshold - 1e-9
+            ):
+                events.append(
+                    self._build_close_event(
+                        rule,
+                        context,
+                        now,
+                        f"Price {price:.2f} rebounded {price - state.trough_price:.2f} from trough",
+                    )
+                )
+        if events and self.settings.trailing_cooldown_seconds > 0:
+            state.cooldown_until = now + timedelta(seconds=self.settings.trailing_cooldown_seconds)
+        return tuple(events)
+
+    @staticmethod
+    def _project_position(context: OrderEvaluationContext) -> float:
+        if context.side is OrderSide.BUY:
+            return context.current_position + context.quantity
+        return context.current_position - context.quantity
+
+    @staticmethod
+    def _unrealized_pnl(context: PositionRiskContext) -> float | None:
+        if context.unrealized_pnl is not None:
+            return context.unrealized_pnl
+        price = context.market_price
+        if price is None:
+            return None
+        return (price - context.avg_cost) * context.quantity
+
+    def _build_reduce_event(
+        self,
+        rule: RiskRule,
+        context: PositionRiskContext,
+        now: datetime,
+        *,
+        message: str,
+        reduce_to: float,
+    ) -> RiskEvent:
+        quantity = context.quantity
+        desired = reduce_to
+        excess = quantity - desired
+        side = OrderSide.SELL if quantity > 0 else OrderSide.BUY
+        action_quantity = abs(excess) * self.settings.default_reduce_fraction
+        action = RiskAction(
+            action=RiskActionType.REDUCE_POSITION,
+            symbol=context.symbol,
+            side=side,
+            quantity=action_quantity,
+            description="Reduce position to comply with limit",
+        )
+        metrics = {
+            "position": quantity,
+            "target_position": desired,
+            "excess": excess,
+        }
+        return RiskEvent(
+            rule_id=rule.rule_id,
+            symbol=context.symbol,
+            message=message,
+            level=self.settings.warning_event_level,
+            created_at=now,
+            metrics=metrics,
+            actions=(action,),
+        )
+
+    def _build_close_event(
+        self,
+        rule: RiskRule,
+        context: PositionRiskContext,
+        now: datetime,
+        message: str,
+        *,
+        level: RiskEventLevel | None = None,
+    ) -> RiskEvent:
+        side = OrderSide.SELL if context.quantity > 0 else OrderSide.BUY
+        action = RiskAction(
+            action=RiskActionType.CLOSE_POSITION,
+            symbol=context.symbol,
+            side=side,
+            quantity=abs(context.quantity),
+            description="Exit position due to risk rule",
+        )
+        metrics = {
+            "position": context.quantity,
+            "avg_cost": context.avg_cost,
+            "market_price": context.market_price,
+            "unrealized_pnl": self._unrealized_pnl(context),
+        }
+        return RiskEvent(
+            rule_id=rule.rule_id,
+            symbol=context.symbol,
+            message=message,
+            level=level or self.settings.violation_event_level,
+            created_at=now,
+            metrics=metrics,
+            actions=(action,),
+        )

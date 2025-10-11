@@ -1,0 +1,242 @@
+"""Risk service orchestration layer built on top of the risk engine."""
+
+from __future__ import annotations
+
+import asyncio
+from collections import Counter, deque
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Iterable, Mapping, MutableMapping, Protocol, Sequence
+
+from ..risk.engine import (
+    OrderEvaluationContext,
+    PositionRiskContext,
+    RiskDecision,
+    RiskEngine,
+)
+from ..risk.models import RiskActionType, RiskEvent, RiskEventLevel, RiskRule
+from .config import RiskServiceSettings
+
+__all__ = ["RiskService", "RiskPerformanceSnapshot", "RulePerformance"]
+
+
+class Publisher(Protocol):  # pragma: no cover - typing protocol
+    async def publish(self, channel: str, message: Mapping[str, object]) -> int:  # noqa: D401
+        """Publish a message to the configured Redis channel."""
+
+
+@dataclass(slots=True)
+class RulePerformance:
+    """Aggregated metrics for a single rule."""
+
+    rule_id: str
+    event_count: int = 0
+    last_event_at: datetime | None = None
+    level_counts: Counter[RiskEventLevel] = field(default_factory=Counter)
+    action_counts: Counter[RiskActionType] = field(default_factory=Counter)
+    metric_totals: MutableMapping[str, float] = field(default_factory=dict)
+
+    def observe(self, event: RiskEvent, *, tracked_metrics: Sequence[str]) -> Mapping[str, float]:
+        self.event_count += 1
+        if self.last_event_at is None or event.created_at > self.last_event_at:
+            self.last_event_at = event.created_at
+        self.level_counts[event.level] += 1
+        for action in event.actions:
+            self.action_counts[action.action] += 1
+        increments: dict[str, float] = {}
+        if event.metrics:
+            for key in tracked_metrics:
+                value = event.metrics.get(key)
+                if isinstance(value, (int, float)):
+                    amount = float(value)
+                    self.metric_totals[key] = self.metric_totals.get(key, 0.0) + amount
+                    increments[key] = increments.get(key, 0.0) + amount
+        return increments
+
+
+@dataclass(slots=True)
+class RiskPerformanceSnapshot:
+    """Summary statistics collected from emitted risk events."""
+
+    total_events: int
+    events_by_level: Mapping[str, int]
+    actions: Mapping[str, int]
+    last_event_at: datetime | None
+    tracked_metrics: Mapping[str, float]
+    rule_metrics: Mapping[str, RulePerformance]
+
+
+class RiskPerformanceTracker:
+    """In-memory accumulator for risk service performance statistics."""
+
+    def __init__(self, *, history_limit: int, tracked_metrics: Sequence[str]):
+        self._history: deque[RiskEvent] = deque(maxlen=history_limit)
+        self._tracked_metrics: tuple[str, ...] = tuple(tracked_metrics)
+        self._rule_metrics: dict[str, RulePerformance] = {}
+        self._events_by_level: Counter[RiskEventLevel] = Counter()
+        self._actions: Counter[RiskActionType] = Counter()
+        self._metric_totals: dict[str, float] = {key: 0.0 for key in self._tracked_metrics}
+        self._last_event_at: datetime | None = None
+        self._total_events = 0
+
+    def observe(self, events: Iterable[RiskEvent]) -> None:
+        for event in events:
+            self._history.append(event)
+            self._total_events += 1
+            self._events_by_level[event.level] += 1
+            if self._last_event_at is None or event.created_at > self._last_event_at:
+                self._last_event_at = event.created_at
+            rule_stats = self._rule_metrics.setdefault(
+                event.rule_id,
+                RulePerformance(
+                    rule_id=event.rule_id,
+                    metric_totals={key: 0.0 for key in self._tracked_metrics},
+                ),
+            )
+            increments = rule_stats.observe(event, tracked_metrics=self._tracked_metrics)
+            for action in event.actions:
+                self._actions[action.action] += 1
+            for key, amount in increments.items():
+                self._metric_totals[key] = self._metric_totals.get(key, 0.0) + amount
+
+    def recent_events(self, limit: int | None = None) -> Sequence[RiskEvent]:
+        events = list(self._history)
+        if limit is not None:
+            events = events[-limit:]
+        return tuple(reversed(events))
+
+    def snapshot(self) -> RiskPerformanceSnapshot:
+        return RiskPerformanceSnapshot(
+            total_events=self._total_events,
+            events_by_level={level.value: count for level, count in self._events_by_level.items()},
+            actions={action.value: count for action, count in self._actions.items()},
+            last_event_at=self._last_event_at,
+            tracked_metrics={key: value for key, value in self._metric_totals.items()},
+            rule_metrics=dict(self._rule_metrics),
+        )
+
+
+class RiskService:
+    """Manage risk rules, evaluations, and event publication."""
+
+    def __init__(
+        self,
+        settings: RiskServiceSettings | None = None,
+        *,
+        engine: RiskEngine | None = None,
+        publisher: Publisher | None = None,
+    ) -> None:
+        self.settings = settings or RiskServiceSettings()
+        self.engine = engine or RiskEngine()
+        self._publisher = publisher
+        self._tracker = RiskPerformanceTracker(
+            history_limit=self.settings.event_history_limit,
+            tracked_metrics=self.settings.performance_metric_keys,
+        )
+        self._lock = asyncio.Lock()
+
+    def set_publisher(self, publisher: Publisher | None) -> None:
+        self._publisher = publisher
+
+    async def startup(self) -> None:  # pragma: no cover - placeholder for parity
+        return None
+
+    async def shutdown(self) -> None:  # pragma: no cover - placeholder for parity
+        return None
+
+    async def list_rules(self) -> Sequence[RiskRule]:
+        async with self._lock:
+            return self.engine.list_rules()
+
+    async def get_rule(self, rule_id: str) -> RiskRule | None:
+        async with self._lock:
+            return self.engine.get_rule(rule_id)
+
+    async def upsert_rule(self, rule: RiskRule) -> RiskRule:
+        async with self._lock:
+            self.engine.upsert_rule(rule)
+            return rule
+
+    async def remove_rule(self, rule_id: str) -> None:
+        async with self._lock:
+            self.engine.remove_rule(rule_id)
+
+    async def evaluate_order(self, context: OrderEvaluationContext) -> RiskDecision:
+        async with self._lock:
+            decision = self.engine.evaluate_order(context)
+            if not decision.permitted and decision.events:
+                await self._handle_events(decision.events)
+            return decision
+
+    async def evaluate_position(self, context: PositionRiskContext) -> Sequence[RiskEvent]:
+        async with self._lock:
+            events = self.engine.evaluate_position(context)
+            if events:
+                await self._handle_events(events)
+            return events
+
+    async def list_recent_events(self, limit: int | None = None) -> Sequence[RiskEvent]:
+        async with self._lock:
+            return self._tracker.recent_events(limit)
+
+    async def performance_snapshot(self) -> RiskPerformanceSnapshot:
+        async with self._lock:
+            return self._tracker.snapshot()
+
+    async def _handle_events(self, events: Sequence[RiskEvent]) -> None:
+        self._tracker.observe(events)
+        if self._publisher is not None:
+            for event in events:
+                await self._publisher.publish(
+                    self.settings.alerts_channel,
+                    self._serialize_event(event),
+                )
+            if self.settings.publish_metrics:
+                snapshot = self._tracker.snapshot()
+                await self._publisher.publish(
+                    self.settings.metrics_channel,
+                    self._serialize_snapshot(snapshot),
+                )
+
+    def _serialize_event(self, event: RiskEvent) -> Mapping[str, object]:
+        return {
+            "rule_id": event.rule_id,
+            "symbol": event.symbol,
+            "message": event.message,
+            "level": event.level.value,
+            "created_at": event.created_at.isoformat(),
+            "metrics": dict(event.metrics or {}),
+            "actions": [
+                {
+                    "action": action.action.value,
+                    "symbol": action.symbol,
+                    "side": action.side.value if action.side else None,
+                    "quantity": action.quantity,
+                    "description": action.description,
+                }
+                for action in event.actions
+            ],
+        }
+
+    def _serialize_snapshot(self, snapshot: RiskPerformanceSnapshot) -> Mapping[str, object]:
+        return {
+            "total_events": snapshot.total_events,
+            "events_by_level": dict(snapshot.events_by_level),
+            "actions": dict(snapshot.actions),
+            "last_event_at": snapshot.last_event_at.isoformat()
+            if snapshot.last_event_at
+            else None,
+            "tracked_metrics": dict(snapshot.tracked_metrics),
+            "rules": {
+                rule_id: {
+                    "events": metrics.event_count,
+                    "last_event_at": metrics.last_event_at.isoformat()
+                    if metrics.last_event_at
+                    else None,
+                    "levels": {level.value: count for level, count in metrics.level_counts.items()},
+                    "actions": {action.value: count for action, count in metrics.action_counts.items()},
+                    "metrics": dict(metrics.metric_totals),
+                }
+                for rule_id, metrics in snapshot.rule_metrics.items()
+            },
+        }

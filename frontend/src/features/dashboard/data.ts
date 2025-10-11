@@ -82,21 +82,40 @@ export const dashboardMockData: DashboardData = {
     {
       id: 'rule-1',
       symbol: 'AAPL',
-      ruleType: 'trailing',
-      stopLoss: 168.0,
-      takeProfit: 180.5,
-      atrMultiplier: 2.5,
+      type: 'trailing',
       enabled: true,
-      updatedAt: '2024-04-29T08:45:00Z'
+      stopLossOffset: -7.2,
+      takeProfitOffset: 8.5,
+      trailingDistance: 2.1,
+      trailingPercent: 0.015,
+      positionLimit: { maxNet: 600, maxLong: 600 },
+      lossLimit: { maxUnrealized: 2500, maxUnrealizedPct: 0.02 },
+      notes: '日内趋势策略跟踪止损',
+      metrics: {
+        events: 4,
+        lastEventAt: '2024-04-29T08:45:00Z',
+        levels: { warning: 3, critical: 1 },
+        actions: { reduce_position: 2, block_order: 1 },
+        metrics: { unrealized_pnl: -420 }
+      }
     },
     {
       id: 'rule-2',
       symbol: 'TSLA',
-      ruleType: 'fixed',
-      stopLoss: 210.0,
-      takeProfit: 175.0,
+      type: 'fixed',
       enabled: false,
-      updatedAt: '2024-04-29T08:20:00Z'
+      stopLossOffset: -12,
+      takeProfitOffset: 15,
+      positionLimit: { maxNet: 400 },
+      lossLimit: { maxUnrealized: 3000 },
+      notes: '夜盘区间策略固定止损',
+      metrics: {
+        events: 2,
+        lastEventAt: '2024-04-29T08:20:00Z',
+        levels: { info: 2 },
+        actions: { alert_only: 2 },
+        metrics: { max_drawdown: -0.012 }
+      }
     }
   ],
   strategies: [

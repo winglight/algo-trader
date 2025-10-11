@@ -1,0 +1,131 @@
+from __future__ import annotations
+
+from collections import Counter
+from typing import Any, Iterator
+
+import pytest
+from fastapi.testclient import TestClient
+
+from src.orders.models import OrderSide
+from src.risk.models import LossLimit, PositionLimit, RiskRule
+from src.risk.engine import OrderEvaluationContext
+from src.risk_service import create_app
+from src.risk_service.config import RiskServiceSettings
+from src.risk_service.resources import RiskServiceResources
+from src.risk_service.service import RiskService
+from tests.risk.conftest import DummyPublisher
+
+
+@pytest.fixture
+async def risk_service(dummy_publisher: DummyPublisher) -> RiskService:
+    service = RiskService(publisher=dummy_publisher)
+    await service.startup()
+    try:
+        yield service
+    finally:
+        await service.shutdown()
+
+
+@pytest.mark.anyio("asyncio")
+async def test_risk_service_rule_crud(risk_service: RiskService) -> None:
+    rule = RiskRule(
+        rule_id="max-position",
+        symbol=None,
+        position_limit=PositionLimit(max_net=10),
+        loss_limit=LossLimit(max_unrealized=1000),
+    )
+
+    await risk_service.upsert_rule(rule)
+    stored = await risk_service.get_rule("max-position")
+    assert stored is not None
+    assert stored.position_limit.max_net == 10
+
+    rules = await risk_service.list_rules()
+    assert any(r.rule_id == "max-position" for r in rules)
+
+    await risk_service.remove_rule("max-position")
+    assert await risk_service.get_rule("max-position") is None
+
+
+@pytest.mark.anyio("asyncio")
+async def test_risk_service_evaluation_records_events(dummy_publisher: DummyPublisher) -> None:
+    service = RiskService(publisher=dummy_publisher)
+    await service.upsert_rule(
+        RiskRule(
+            rule_id="limit",
+            symbol="AAPL",
+            position_limit=PositionLimit(max_net=5),
+        )
+    )
+
+    decision = await service.evaluate_order(
+        OrderEvaluationContext(
+            symbol="AAPL",
+            side=OrderSide.BUY,
+            quantity=10,
+            current_position=0,
+        )
+    )
+    assert not decision.permitted
+    assert len(dummy_publisher.messages) >= 2
+    assert dummy_publisher.messages[0][0] == "risk.alert"
+    assert dummy_publisher.messages[1][0] == "risk.metric"
+
+    snapshot = await service.performance_snapshot()
+    assert snapshot.total_events == 1
+    assert snapshot.events_by_level["critical"] == 1
+
+
+@pytest.fixture
+def risk_client(dummy_publisher: DummyPublisher) -> Iterator[tuple[TestClient, DummyPublisher]]:
+    resources = RiskServiceResources(publisher=dummy_publisher)
+    app = create_app(RiskServiceSettings(), resources)
+    with TestClient(app) as client:
+        yield client, dummy_publisher
+
+
+def test_risk_service_endpoints_flow(risk_client: tuple[TestClient, DummyPublisher]) -> None:
+    client, publisher = risk_client
+
+    rule_payload = {
+        "rule_id": "rule-1",
+        "symbol": "AAPL",
+        "enabled": True,
+        "position_limit": {"max_net": 5},
+    }
+
+    response = client.post("/risk/rules", json=rule_payload)
+    assert response.status_code == 201
+
+    response = client.get("/risk/rules")
+    assert response.status_code == 200
+    items = response.json()["items"]
+    assert items[0]["rule_id"] == "rule-1"
+
+    decision_payload = {
+        "symbol": "AAPL",
+        "side": OrderSide.BUY.value,
+        "quantity": 10,
+        "current_position": 0,
+    }
+
+    response = client.post("/risk/evaluate/order", json=decision_payload)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["permitted"] is False
+    assert body["events"]
+
+    response = client.get("/risk/events")
+    assert response.status_code == 200
+    events = response.json()["items"]
+    assert len(events) == 1
+
+    response = client.get("/risk/metrics")
+    assert response.status_code == 200
+    metrics = response.json()
+    assert metrics["total_events"] == 1
+    assert metrics["actions"]["block_order"] == 1
+    assert metrics["rules"]["rule-1"]["events"] == 1
+
+    assert Counter(channel for channel, _ in publisher.messages)["risk.alert"] == 1
+    assert Counter(channel for channel, _ in publisher.messages)["risk.metric"] == 1

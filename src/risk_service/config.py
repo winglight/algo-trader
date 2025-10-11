@@ -1,0 +1,98 @@
+"""Configuration helpers for the Risk service application."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from typing import Tuple
+
+__all__ = ["RiskServiceSettings", "load_risk_service_settings"]
+
+
+@dataclass(slots=True, frozen=True)
+class RiskServiceSettings:
+    """Runtime configuration for the Risk FastAPI service."""
+
+    app_name: str = "Risk Service"
+    version: str = "0.1.0"
+    debug: bool = False
+    docs_url: str | None = "/docs"
+    redoc_url: str | None = "/redoc"
+    openapi_url: str = "/openapi.json"
+    cors_enabled: bool = False
+    cors_allow_origins: Tuple[str, ...] = field(default_factory=lambda: ("*",))
+    cors_allow_methods: Tuple[str, ...] = field(default_factory=lambda: ("*",))
+    cors_allow_headers: Tuple[str, ...] = field(default_factory=lambda: ("*",))
+    request_id_header: str = "X-Request-ID"
+    alerts_channel: str = "risk.alert"
+    metrics_channel: str = "risk.metric"
+    publish_metrics: bool = True
+    event_history_limit: int = 200
+    performance_metric_keys: Tuple[str, ...] = ("unrealized_pnl", "realized_pnl")
+
+
+def _split_env_list(value: str | None) -> tuple[str, ...]:
+    if not value:
+        return tuple()
+    return tuple(item.strip() for item in value.split(",") if item.strip())
+
+
+def _coerce_bool(value: str | None, *, default: bool) -> bool:
+    if value is None:
+        return default
+    return value.lower() in {"1", "true", "yes", "on"}
+
+
+def load_risk_service_settings(env: dict[str, str] | None = None) -> RiskServiceSettings:
+    """Load :class:`RiskServiceSettings` from environment variables."""
+
+    env = env or os.environ
+    defaults = RiskServiceSettings()
+
+    app_name = env.get("RISK_APP_NAME", defaults.app_name)
+    version = env.get("RISK_APP_VERSION", defaults.version)
+    debug = _coerce_bool(env.get("RISK_APP_DEBUG"), default=defaults.debug)
+
+    docs_url = env.get("RISK_DOCS_URL", defaults.docs_url or "") or None
+    redoc_url = env.get("RISK_REDOC_URL", defaults.redoc_url or "") or None
+    openapi_url = env.get("RISK_OPENAPI_URL", defaults.openapi_url)
+
+    cors_enabled = _coerce_bool(env.get("RISK_CORS_ENABLED"), default=defaults.cors_enabled)
+    cors_allow_origins = (
+        _split_env_list(env.get("RISK_CORS_ALLOW_ORIGINS")) or defaults.cors_allow_origins
+    )
+    cors_allow_methods = (
+        _split_env_list(env.get("RISK_CORS_ALLOW_METHODS")) or defaults.cors_allow_methods
+    )
+    cors_allow_headers = (
+        _split_env_list(env.get("RISK_CORS_ALLOW_HEADERS")) or defaults.cors_allow_headers
+    )
+
+    alerts_channel = env.get("RISK_ALERTS_CHANNEL", defaults.alerts_channel)
+    metrics_channel = env.get("RISK_METRICS_CHANNEL", defaults.metrics_channel)
+    publish_metrics = _coerce_bool(
+        env.get("RISK_PUBLISH_METRICS"), default=defaults.publish_metrics
+    )
+    history_limit = int(env.get("RISK_EVENT_HISTORY_LIMIT", defaults.event_history_limit))
+    performance_metric_keys = tuple(
+        key for key in _split_env_list(env.get("RISK_PERFORMANCE_METRICS")) or defaults.performance_metric_keys
+    )
+
+    return RiskServiceSettings(
+        app_name=app_name,
+        version=version,
+        debug=debug,
+        docs_url=docs_url,
+        redoc_url=redoc_url,
+        openapi_url=openapi_url,
+        cors_enabled=cors_enabled,
+        cors_allow_origins=cors_allow_origins,
+        cors_allow_methods=cors_allow_methods,
+        cors_allow_headers=cors_allow_headers,
+        request_id_header=env.get("RISK_REQUEST_ID_HEADER", defaults.request_id_header),
+        alerts_channel=alerts_channel,
+        metrics_channel=metrics_channel,
+        publish_metrics=publish_metrics,
+        event_history_limit=history_limit,
+        performance_metric_keys=performance_metric_keys or defaults.performance_metric_keys,
+    )
