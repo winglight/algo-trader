@@ -10,6 +10,8 @@ from typing import Callable, Mapping
 from fastapi import FastAPI
 
 from ..app_logging.setup import setup_logging
+from ..database.engine import AsyncEngine, create_async_engine
+from ..database.settings import DatabaseSettings
 from ..ib.client import IBAsyncClient
 from ..ib.config import IBGatewaySettings
 from ..redis_client.manager import RedisDependencyError
@@ -37,6 +39,23 @@ def _should_auto_configure_ib(env: Mapping[str, str]) -> bool:
     return raw.strip().lower() in _TRUTHY
 
 
+def _should_auto_configure_database(env: Mapping[str, str]) -> bool:
+    return "MARIADB_URL" in env
+
+
+def _build_database_factory_from_env(env: Mapping[str, str]) -> Callable[[], AsyncEngine] | None:
+    try:
+        settings = DatabaseSettings.from_env()
+    except Exception as exc:  # pragma: no cover - configuration failure
+        LOGGER.warning("Failed to load database settings from environment: %s", exc)
+        return None
+
+    def factory() -> AsyncEngine:
+        return create_async_engine(settings)
+
+    return factory
+
+
 def _build_ib_client_factory_from_env(env: Mapping[str, str]) -> Callable[[], IBAsyncClient] | None:
     try:
         settings = IBGatewaySettings.from_env()
@@ -56,6 +75,15 @@ def create_app(
 ) -> FastAPI:
     settings = settings or OrdersServiceSettings()
     resources = resources or OrdersServiceResources()
+
+    if resources.database_factory is None and _should_auto_configure_database(os.environ):
+        auto_factory = _build_database_factory_from_env(os.environ)
+        if auto_factory is not None:
+            resources.database_factory = auto_factory
+        else:
+            LOGGER.warning(
+                "Database factory was not provided and automatic configuration failed"
+            )
 
     if resources.ib_client_factory is None and _should_auto_configure_ib(os.environ):
         auto_factory = _build_ib_client_factory_from_env(os.environ)

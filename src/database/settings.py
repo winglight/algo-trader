@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 
 
@@ -33,6 +34,33 @@ class DatabaseSettings:
     echo: bool = False
     retry_policy: RetryPolicy = field(default_factory=RetryPolicy)
 
+    @classmethod
+    def from_env(cls, prefix: str = "MARIADB_") -> "DatabaseSettings":
+        """Construct settings from environment variables."""
+        
+        # Get DSN from MARIADB_URL environment variable
+        dsn = os.getenv("MARIADB_URL")
+        if not dsn:
+            raise ValueError("MARIADB_URL environment variable is required")
+        
+        # Parse other optional settings
+        kwargs: dict[str, object] = {"dsn": dsn}
+        
+        mapping = {
+            "pool_size": int,
+            "max_overflow": int,
+            "pool_recycle": int,
+            "echo": _parse_bool,
+        }
+        
+        for field, caster in mapping.items():
+            env_key = f"{prefix}{field.upper()}"
+            value = os.getenv(env_key)
+            if value is not None and value != "":
+                kwargs[field] = caster(value)
+        
+        return cls(**kwargs)  # type: ignore[arg-type]
+
     def engine_options(self) -> dict[str, object]:
         """Map SQLAlchemy engine keyword arguments derived from settings."""
 
@@ -43,3 +71,15 @@ class DatabaseSettings:
             "pool_recycle": self.pool_recycle,
             "pool_pre_ping": True,
         }
+
+
+def _parse_bool(value: str) -> bool:
+    """Parse boolean value from string."""
+    truthy = {"1", "true", "yes", "on", "y", "t"}
+    falsy = {"0", "false", "no", "off", "n", "f"}
+    lowered = value.strip().lower()
+    if lowered in truthy:
+        return True
+    if lowered in falsy:
+        return False
+    raise ValueError(f"Unable to parse boolean value from '{value}'")

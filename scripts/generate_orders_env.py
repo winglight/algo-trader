@@ -74,8 +74,8 @@ def _default_content() -> str:
             # Redis connection URL
             REDIS_URL={shared_env["REDIS_URL"]}
 
-            # Database connection (SQLite 默认用于本地测试，可替换为 MariaDB DSN)
-            ORDERS_DATABASE_DSN=sqlite:///data/orders.db
+            # MariaDB connection (inherits values from the root `.env`)
+            MARIADB_URL={shared_env["MARIADB_URL"]}
 
             # IB Gateway connection (see docs/ib_connection_manager.md for details)
             IB_GATEWAY_HOST={ib_settings.host}

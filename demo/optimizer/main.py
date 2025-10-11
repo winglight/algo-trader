@@ -22,7 +22,7 @@ from loguru import logger
 from pydantic import BaseModel
 
 from src.config import load_project_env
-from src.optimizer_service import router as optimizer_router
+from src.optimizer_service.routes import include_routes
 from src.optimizer_service.metadata import describe_dom_storage, list_dom_symbols
 
 try:  # redis is optional for some test environments
@@ -490,7 +490,7 @@ def create_app(*, service: OptimizerService | None = None) -> FastAPI:
     if static_dir.exists():
         app.mount("/optimizer-static", StaticFiles(directory=str(static_dir)), name="optimizer_static")
 
-    app.include_router(optimizer_router)
+    include_routes(app)
 
     router = APIRouter(prefix="/api/optimizer", tags=["optimizer-service"])
 
