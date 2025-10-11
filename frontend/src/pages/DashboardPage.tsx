@@ -13,6 +13,7 @@ import { useEffect, useRef } from 'react';
 import { useStore } from 'react-redux';
 import { AccountRealtimeClient } from '@services/accountRealtime';
 import { MarketRealtimeClient } from '@services/marketRealtime';
+import { RiskRealtimeClient } from '@services/riskRealtime';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import type { RootState } from '@store/index';
 import { initializeDashboard } from '@store/thunks/initializeDashboard';
@@ -47,6 +48,7 @@ function DashboardPage() {
   const token = useAppSelector((state) => state.auth.token);
 
   const marketRealtimeRef = useRef<MarketRealtimeClient | null>(null);
+  const riskRealtimeRef = useRef<RiskRealtimeClient | null>(null);
 
   useEffect(() => {
     if (accountStatus === 'idle') {
@@ -89,6 +91,22 @@ function DashboardPage() {
       void client.disconnect();
     };
   }, [dispatch, marketStatus, store, token]);
+
+  useEffect(() => {
+    if (accountStatus !== 'succeeded' || !token) {
+      return;
+    }
+    const client = new RiskRealtimeClient({
+      dispatch,
+      tokenProvider: () => store.getState().auth.token
+    });
+    riskRealtimeRef.current = client;
+    void client.connect();
+    return () => {
+      riskRealtimeRef.current = null;
+      void client.disconnect();
+    };
+  }, [accountStatus, dispatch, store, token]);
 
   useEffect(() => {
     if (!selectedSymbol || !selectedTimeframe || !token) {

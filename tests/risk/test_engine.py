@@ -1,0 +1,128 @@
+from datetime import datetime, timedelta
+
+import pytest
+
+from src.orders.models import OrderSide
+from src.risk import (
+    LossLimit,
+    OrderEvaluationContext,
+    PositionLimit,
+    PositionRiskContext,
+    RiskActionType,
+    RiskDecision,
+    RiskEngine,
+    RiskEngineSettings,
+    RiskEventLevel,
+    RiskRule,
+    TrailingStopConfig,
+)
+
+
+def test_order_blocked_by_position_limit() -> None:
+    engine = RiskEngine()
+    rule = RiskRule(
+        rule_id="position-limit",
+        symbol="ES",
+        position_limit=PositionLimit(max_net=5, max_long=5),
+    )
+    engine.upsert_rule(rule)
+
+    context = OrderEvaluationContext(
+        symbol="ES",
+        side=OrderSide.BUY,
+        quantity=2,
+        current_position=4,
+    )
+    decision = engine.evaluate_order(context)
+    assert isinstance(decision, RiskDecision)
+    assert not decision.permitted
+    assert decision.events
+    event = decision.events[0]
+    assert event.rule_id == "position-limit"
+    assert event.actions[0].action is RiskActionType.BLOCK_ORDER
+    assert "exceeds" in event.message
+
+
+def test_position_loss_limit_triggers_close() -> None:
+    engine = RiskEngine()
+    rule = RiskRule(
+        rule_id="loss-limit",
+        symbol="NQ",
+        loss_limit=LossLimit(max_unrealized=250.0),
+    )
+    engine.upsert_rule(rule)
+
+    context = PositionRiskContext(
+        symbol="NQ",
+        quantity=10,
+        avg_cost=100.0,
+        market_price=75.0,
+    )
+    events = engine.evaluate_position(context)
+    assert events
+    event = events[0]
+    assert event.rule_id == "loss-limit"
+    assert event.level is RiskEventLevel.CRITICAL
+    assert event.actions[0].action is RiskActionType.CLOSE_POSITION
+    assert event.metrics["unrealized_pnl"] == pytest.approx(-250.0)
+
+
+def test_trailing_stop_generates_event_after_retrace() -> None:
+    settings = RiskEngineSettings(trailing_cooldown_seconds=0)
+    engine = RiskEngine(settings=settings)
+    rule = RiskRule(
+        rule_id="trail",
+        symbol="CL",
+        trailing_stop=TrailingStopConfig(price_distance=3.0),
+    )
+    engine.upsert_rule(rule)
+
+    warmup = PositionRiskContext(
+        symbol="CL",
+        quantity=1,
+        avg_cost=100.0,
+        market_price=100.0,
+    )
+    engine.evaluate_position(warmup)
+    higher = PositionRiskContext(
+        symbol="CL",
+        quantity=1,
+        avg_cost=100.0,
+        market_price=105.0,
+    )
+    engine.evaluate_position(higher)
+    retrace = PositionRiskContext(
+        symbol="CL",
+        quantity=1,
+        avg_cost=100.0,
+        market_price=101.5,
+    )
+    events = engine.evaluate_position(retrace)
+    assert events
+    event = events[0]
+    assert event.rule_id == "trail"
+    assert event.actions[0].action is RiskActionType.CLOSE_POSITION
+    assert "retraced" in event.message
+
+
+def test_take_profit_uses_warning_level() -> None:
+    engine = RiskEngine()
+    rule = RiskRule(
+        rule_id="tp",
+        symbol="ES",
+        take_profit_offset=5.0,
+    )
+    engine.upsert_rule(rule)
+
+    context = PositionRiskContext(
+        symbol="ES",
+        quantity=1,
+        avg_cost=100.0,
+        market_price=107.0,
+    )
+    events = engine.evaluate_position(context)
+    assert events
+    event = events[0]
+    assert event.level is RiskEventLevel.WARNING
+    assert "gained" in event.message
+    assert event.actions[0].action is RiskActionType.CLOSE_POSITION

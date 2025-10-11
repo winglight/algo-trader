@@ -1,3 +1,5 @@
+import type { RiskRuleMetrics } from '@features/risk/types';
+
 export interface AccountSummary {
   accountId: string;
   currency?: string | null;
@@ -35,13 +37,24 @@ export interface OrderItem {
 
 export interface RiskRuleItem {
   id: string;
-  symbol: string;
-  ruleType: 'fixed' | 'trailing';
-  stopLoss: number;
-  takeProfit: number;
-  atrMultiplier?: number;
+  symbol: string | null;
+  type: 'fixed' | 'trailing';
   enabled: boolean;
-  updatedAt: string;
+  stopLossOffset?: number | null;
+  takeProfitOffset?: number | null;
+  trailingDistance?: number | null;
+  trailingPercent?: number | null;
+  positionLimit?: {
+    maxNet?: number | null;
+    maxLong?: number | null;
+    maxShort?: number | null;
+  } | null;
+  lossLimit?: {
+    maxUnrealized?: number | null;
+    maxUnrealizedPct?: number | null;
+  } | null;
+  notes?: string | null;
+  metrics?: RiskRuleMetrics | null;
 }
 
 export interface StrategyItem {
