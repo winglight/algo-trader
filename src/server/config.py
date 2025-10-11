@@ -77,6 +77,8 @@ class AppSettings:
     market_data_request_timeout: float = 5.0
     risk_service_url: str | None = None
     risk_request_timeout: float = 5.0
+    strategy_service_url: str | None = None
+    strategy_request_timeout: float = 5.0
 
     def __post_init__(self) -> None:
         """Augment configuration with sensible defaults based on provided URLs."""
@@ -134,6 +136,19 @@ class AppSettings:
         websocket_channels.add("risk.metric")
         channel_mappings.setdefault("risk.alert", "risk.alert")
         channel_mappings.setdefault("risk.metric", "risk.metric")
+
+        if self.strategy_service_url:
+            base_url = self.strategy_service_url.rstrip("/")
+            if base_url:
+                openapi_url = f"{base_url}/openapi.json"
+                if not any(doc.name == "strategy" for doc in docs):
+                    docs.append(
+                        ServiceDocConfig(name="strategy", openapi_url=openapi_url)
+                    )
+        websocket_channels.add("strategy.status")
+        websocket_channels.add("strategy.metric")
+        channel_mappings.setdefault("strategy.status", "strategy.status")
+        channel_mappings.setdefault("strategy.metric", "strategy.metric")
 
         object.__setattr__(self, "service_docs", tuple(docs))
         object.__setattr__(self, "websocket_channels", tuple(sorted(websocket_channels)))
@@ -272,6 +287,12 @@ def load_app_settings(env: dict[str, str] | None = None) -> AppSettings:
     risk_request_timeout = float(
         env.get("RISK_SERVICE_TIMEOUT", str(defaults.risk_request_timeout))
     )
+    strategy_service_url = (
+        env.get("STRATEGY_SERVICE_URL", defaults.strategy_service_url or "") or None
+    )
+    strategy_request_timeout = float(
+        env.get("STRATEGY_SERVICE_TIMEOUT", str(defaults.strategy_request_timeout))
+    )
 
     return AppSettings(
         app_name=app_name,
@@ -309,4 +330,6 @@ def load_app_settings(env: dict[str, str] | None = None) -> AppSettings:
         market_data_request_timeout=market_data_request_timeout,
         risk_service_url=risk_service_url,
         risk_request_timeout=risk_request_timeout,
+        strategy_service_url=strategy_service_url,
+        strategy_request_timeout=strategy_request_timeout,
     )

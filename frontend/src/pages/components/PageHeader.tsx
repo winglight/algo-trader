@@ -3,6 +3,8 @@ import styles from './PageHeader.module.css';
 interface HeaderAction {
   label: string;
   variant: 'primary' | 'outline';
+  onClick?: () => void;
+  disabled?: boolean;
 }
 
 interface PageHeaderProps {
@@ -25,6 +27,8 @@ function PageHeader({ title, description, actions }: PageHeaderProps) {
               key={action.label}
               type="button"
               className={styles[action.variant]}
+              onClick={action.onClick}
+              disabled={action.disabled}
             >
               {action.label}
             </button>

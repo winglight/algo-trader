@@ -1,0 +1,91 @@
+import asyncio
+from datetime import datetime, timedelta
+
+from src.strategy.metrics import (
+    FillEvent,
+    InMemoryMetricsStore,
+    StrategyMetricsScheduler,
+    StrategyPerformanceService,
+)
+
+
+def test_performance_service_summary_and_listing():
+    store = InMemoryMetricsStore()
+    base_time = datetime(2024, 5, 1, 10, 0, 0)
+
+    def clock():
+        return base_time
+
+    service = StrategyPerformanceService(store, clock=clock)
+
+    async def scenario():
+        await service.update_on_fill(
+            "strat",
+            FillEvent(
+                strategy_id="strat",
+                timestamp=base_time - timedelta(minutes=10),
+                quantity=1,
+                price=100,
+                side="BUY",
+                pnl=25.0,
+                order_id="1",
+            ),
+        )
+        await service.update_on_fill(
+            "strat",
+            FillEvent(
+                strategy_id="strat",
+                timestamp=base_time - timedelta(minutes=5),
+                quantity=1,
+                price=95,
+                side="SELL",
+                pnl=-10.0,
+                order_id="2",
+            ),
+        )
+        summary = await service.summarize("strat", "day")
+        orders = await service.list_orders("strat", "day", page=1, page_size=10)
+        return summary, orders
+
+    summary, orders = asyncio.run(scenario())
+    assert summary["trade_count"] == 2
+    assert summary["win_trades"] == 1
+    assert summary["loss_trades"] == 1
+    assert abs(summary["total_pnl"] - 15.0) < 1e-6
+    assert orders["total"] == 2
+    assert len(orders["items"]) == 2
+
+
+def test_metrics_scheduler_refreshes_realtime_metrics():
+    store = InMemoryMetricsStore()
+    base_time = datetime(2024, 5, 1, 9, 0, 0)
+
+    current_time = {"value": base_time}
+
+    def clock():
+        return current_time["value"]
+
+    service = StrategyPerformanceService(store, clock=clock)
+    scheduler = StrategyMetricsScheduler(service, interval_seconds=0.05)
+
+    async def scenario():
+        await service.update_on_fill(
+            "strat",
+            FillEvent(
+                strategy_id="strat",
+                timestamp=base_time,
+                quantity=1,
+                price=101,
+                side="BUY",
+                pnl=5.0,
+            ),
+        )
+        await scheduler.start_realtime_metrics("strat")
+        await asyncio.sleep(0.2)
+        await scheduler.shutdown()
+        return await service.get_realtime_metrics("strat")
+
+    metrics = asyncio.run(scenario())
+    assert metrics is not None
+    assert metrics["trade_count"] == 1
+    assert abs(metrics["total_pnl"] - 5.0) < 1e-6

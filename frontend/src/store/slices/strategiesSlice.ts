@@ -1,31 +1,93 @@
 import { createSlice, PayloadAction } from '@reduxjs/toolkit';
-import type { StrategyItem } from '@features/dashboard/types';
+import type {
+  StrategyFallbackMode,
+  StrategyItem,
+  StrategyMetricsSnapshot,
+  StrategyPerformanceSnapshot
+} from '@features/dashboard/types';
 import { initializeDashboard } from '@store/thunks/initializeDashboard';
+import {
+  loadStrategies,
+  loadStrategyMetrics,
+  loadStrategyPerformance,
+  startStrategy,
+  stopStrategy
+} from '@store/thunks/strategies';
 
-type RequestStatus = 'idle' | 'loading' | 'succeeded' | 'failed';
+export type RequestStatus = 'idle' | 'loading' | 'succeeded' | 'failed';
 
 interface StrategiesState {
   items: StrategyItem[];
   status: RequestStatus;
   error?: string;
+  selectedId: string | null;
+  metrics: Record<string, StrategyMetricsSnapshot | null>;
+  performance: Record<string, StrategyPerformanceSnapshot | null>;
+  operations: Record<string, RequestStatus>;
+  fallbackMode: StrategyFallbackMode;
 }
+
+const createStrategyItem = (
+  partial: Partial<StrategyItem> & { id: string }
+): StrategyItem => ({
+  id: partial.id,
+  name: partial.name ?? partial.id,
+  symbol: partial.symbol ?? '--',
+  status: partial.status ?? 'stopped',
+  mode: partial.mode ?? 'paper',
+  returnRate: partial.returnRate ?? 0,
+  lastSignal: partial.lastSignal ?? null,
+  description: partial.description ?? null,
+  templateId: partial.templateId ?? null,
+  schedule: partial.schedule ?? null,
+  parameters: partial.parameters ?? null,
+  metricsSnapshot: partial.metricsSnapshot ?? null,
+  performanceSnapshot: partial.performanceSnapshot ?? null,
+  lastUpdatedAt: partial.lastUpdatedAt ?? null,
+  enabled: typeof partial.enabled === 'boolean' ? partial.enabled : partial.status !== 'stopped',
+  active: typeof partial.active === 'boolean' ? partial.active : partial.status === 'running'
+});
+
+const mergeStrategyItem = (
+  existing: StrategyItem | undefined,
+  changes: Partial<StrategyItem> & { id: string }
+): StrategyItem => {
+  if (!existing) {
+    return createStrategyItem(changes);
+  }
+  return createStrategyItem({ ...existing, ...changes });
+};
 
 const initialState: StrategiesState = {
   items: [],
-  status: 'idle'
+  status: 'idle',
+  selectedId: null,
+  metrics: {},
+  performance: {},
+  operations: {},
+  fallbackMode: 'websocket'
 };
 
 const strategiesSlice = createSlice({
   name: 'strategies',
   initialState,
   reducers: {
+    setStrategies(state, action: PayloadAction<StrategyItem[]>) {
+      state.items = action.payload.map((item) => createStrategyItem(item));
+      if (state.selectedId && !state.items.some((strategy) => strategy.id === state.selectedId)) {
+        state.selectedId = state.items[0]?.id ?? null;
+      }
+      if (!state.selectedId) {
+        state.selectedId = state.items[0]?.id ?? null;
+      }
+    },
     upsertStrategy(state, action: PayloadAction<StrategyItem>) {
       const index = state.items.findIndex((strategy) => strategy.id === action.payload.id);
       if (index === -1) {
-        state.items.push(action.payload);
+        state.items.push(createStrategyItem(action.payload));
         return;
       }
-      state.items[index] = action.payload;
+      state.items[index] = createStrategyItem({ ...state.items[index], ...action.payload });
     },
     updateStrategyStatus(
       state,
@@ -33,9 +95,60 @@ const strategiesSlice = createSlice({
     ) {
       const index = state.items.findIndex((strategy) => strategy.id === action.payload.id);
       if (index === -1) {
+        state.items.push(createStrategyItem({ id: action.payload.id, ...action.payload.changes }));
         return;
       }
-      state.items[index] = { ...state.items[index], ...action.payload.changes };
+      state.items[index] = mergeStrategyItem(state.items[index], {
+        id: action.payload.id,
+        ...action.payload.changes
+      });
+    },
+    selectStrategy(state, action: PayloadAction<string | null>) {
+      state.selectedId = action.payload;
+    },
+    removeStrategy(state, action: PayloadAction<string>) {
+      state.items = state.items.filter((strategy) => strategy.id !== action.payload);
+      delete state.metrics[action.payload];
+      delete state.performance[action.payload];
+      delete state.operations[action.payload];
+      if (state.selectedId === action.payload) {
+        state.selectedId = state.items[0]?.id ?? null;
+      }
+    },
+    setStrategyMetrics(
+      state,
+      action: PayloadAction<{ id: string; metrics: StrategyMetricsSnapshot | null }>
+    ) {
+      state.metrics[action.payload.id] = action.payload.metrics ?? null;
+      const index = state.items.findIndex((strategy) => strategy.id === action.payload.id);
+      if (index !== -1) {
+        state.items[index] = mergeStrategyItem(state.items[index], {
+          id: action.payload.id,
+          metricsSnapshot: action.payload.metrics ?? null
+        });
+      }
+    },
+    setStrategyPerformance(
+      state,
+      action: PayloadAction<{ id: string; performance: StrategyPerformanceSnapshot | null }>
+    ) {
+      state.performance[action.payload.id] = action.payload.performance ?? null;
+      const index = state.items.findIndex((strategy) => strategy.id === action.payload.id);
+      if (index !== -1) {
+        state.items[index] = mergeStrategyItem(state.items[index], {
+          id: action.payload.id,
+          performanceSnapshot: action.payload.performance ?? null
+        });
+      }
+    },
+    setStrategyFallbackMode(state, action: PayloadAction<StrategyFallbackMode>) {
+      state.fallbackMode = action.payload;
+    },
+    setStrategyOperationStatus(
+      state,
+      action: PayloadAction<{ id: string; status: RequestStatus }>
+    ) {
+      state.operations[action.payload.id] = action.payload.status;
     }
   },
   extraReducers: (builder) => {
@@ -46,15 +159,117 @@ const strategiesSlice = createSlice({
       })
       .addCase(initializeDashboard.fulfilled, (state, action) => {
         state.status = 'succeeded';
-        state.items = action.payload.snapshot.strategies;
+        state.items = action.payload.snapshot.strategies.map((item) => createStrategyItem(item));
+        if (!state.selectedId && state.items.length > 0) {
+          state.selectedId = state.items[0].id;
+        }
       })
       .addCase(initializeDashboard.rejected, (state, action) => {
         state.status = 'failed';
         state.error = action.error.message;
+      })
+      .addCase(loadStrategies.pending, (state) => {
+        state.status = 'loading';
+        state.error = undefined;
+      })
+      .addCase(loadStrategies.fulfilled, (state, action) => {
+        state.status = 'succeeded';
+        state.items = action.payload.map((item) => createStrategyItem(item));
+        if (state.selectedId && !state.items.some((strategy) => strategy.id === state.selectedId)) {
+          state.selectedId = state.items[0]?.id ?? null;
+        }
+        if (!state.selectedId) {
+          state.selectedId = state.items[0]?.id ?? null;
+        }
+      })
+      .addCase(loadStrategies.rejected, (state, action) => {
+        state.status = 'failed';
+        state.error = action.error.message;
+      })
+      .addCase(loadStrategyPerformance.fulfilled, (state, action) => {
+        state.performance[action.payload.id] = action.payload.performance;
+        const index = state.items.findIndex((strategy) => strategy.id === action.payload.id);
+        if (index !== -1) {
+          state.items[index] = mergeStrategyItem(state.items[index], {
+            id: action.payload.id,
+            performanceSnapshot: action.payload.performance,
+            metricsSnapshot: action.payload.metrics ?? state.items[index].metricsSnapshot ?? null
+          });
+        }
+        if (action.payload.metrics) {
+          state.metrics[action.payload.id] = action.payload.metrics;
+        }
+      })
+      .addCase(loadStrategyPerformance.rejected, (state, action) => {
+        state.error = action.error.message;
+      })
+      .addCase(loadStrategyMetrics.fulfilled, (state, action) => {
+        state.metrics[action.payload.id] = action.payload.metrics;
+        const index = state.items.findIndex((strategy) => strategy.id === action.payload.id);
+        if (index !== -1) {
+          state.items[index] = mergeStrategyItem(state.items[index], {
+            id: action.payload.id,
+            metricsSnapshot: action.payload.metrics
+          });
+        }
+      })
+      .addCase(startStrategy.pending, (state, action) => {
+        if (action.meta.arg?.strategyId) {
+          state.operations[action.meta.arg.strategyId] = 'loading';
+        }
+      })
+      .addCase(startStrategy.fulfilled, (state, action) => {
+        const strategy = createStrategyItem(action.payload);
+        const index = state.items.findIndex((item) => item.id === strategy.id);
+        if (index === -1) {
+          state.items.push(strategy);
+        } else {
+          state.items[index] = mergeStrategyItem(state.items[index], strategy);
+        }
+        state.operations[strategy.id] = 'succeeded';
+      })
+      .addCase(startStrategy.rejected, (state, action) => {
+        const strategyId = action.meta.arg?.strategyId;
+        if (strategyId) {
+          state.operations[strategyId] = 'failed';
+          state.error = action.error.message;
+        }
+      })
+      .addCase(stopStrategy.pending, (state, action) => {
+        if (action.meta.arg?.strategyId) {
+          state.operations[action.meta.arg.strategyId] = 'loading';
+        }
+      })
+      .addCase(stopStrategy.fulfilled, (state, action) => {
+        const strategy = createStrategyItem(action.payload);
+        const index = state.items.findIndex((item) => item.id === strategy.id);
+        if (index === -1) {
+          state.items.push(strategy);
+        } else {
+          state.items[index] = mergeStrategyItem(state.items[index], strategy);
+        }
+        state.operations[strategy.id] = 'succeeded';
+      })
+      .addCase(stopStrategy.rejected, (state, action) => {
+        const strategyId = action.meta.arg?.strategyId;
+        if (strategyId) {
+          state.operations[strategyId] = 'failed';
+          state.error = action.error.message;
+        }
       });
   }
 });
 
-export const { upsertStrategy, updateStrategyStatus } = strategiesSlice.actions;
+export const {
+  setStrategies,
+  upsertStrategy,
+  updateStrategyStatus,
+  selectStrategy,
+  removeStrategy,
+  setStrategyMetrics,
+  setStrategyPerformance,
+  setStrategyFallbackMode,
+  setStrategyOperationStatus
+} = strategiesSlice.actions;
 
 export default strategiesSlice.reducer;
