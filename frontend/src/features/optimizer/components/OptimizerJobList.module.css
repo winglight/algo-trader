@@ -1,0 +1,133 @@
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  background-color: rgba(255, 255, 255, 0.02);
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: border-color 0.2s ease, background-color 0.2s ease;
+  text-align: left;
+  color: #f5f6fa;
+}
+
+.item:hover {
+  border-color: rgba(86, 141, 255, 0.45);
+  background-color: rgba(255, 255, 255, 0.05);
+}
+
+.selected {
+  border-color: rgba(86, 141, 255, 0.7);
+  background-color: rgba(86, 141, 255, 0.08);
+}
+
+.rowHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 12px;
+}
+
+.jobId {
+  font-weight: 600;
+  font-size: 14px;
+  word-break: break-all;
+}
+
+.status {
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+.statusPending {
+  background-color: rgba(255, 193, 7, 0.18);
+  color: #ffd54f;
+}
+
+.statusRunning {
+  background-color: rgba(76, 175, 80, 0.18);
+  color: #81c784;
+}
+
+.statusCompleted {
+  background-color: rgba(63, 81, 181, 0.2);
+  color: #9fa8da;
+}
+
+.statusFailed {
+  background-color: rgba(244, 67, 54, 0.2);
+  color: #ef9a9a;
+}
+
+.metaRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.7);
+}
+
+.separator {
+  opacity: 0.6;
+}
+
+.progressRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+}
+
+.progressBar {
+  flex: 1;
+  display: flex;
+}
+
+.progressTrack {
+  position: relative;
+  width: 100%;
+  height: 6px;
+  border-radius: 4px;
+  background-color: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.progressValue {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: linear-gradient(90deg, rgba(86, 141, 255, 0.85), rgba(140, 82, 255, 0.8));
+  border-radius: 4px;
+}
+
+.progressLabel {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.8);
+}
+
+.footerRow {
+  width: 100%;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.6);
+}
+
+.empty {
+  padding: 24px;
+  text-align: center;
+  color: rgba(255, 255, 255, 0.6);
+  font-size: 13px;
+  border-radius: 10px;
+  background-color: rgba(255, 255, 255, 0.04);
+}

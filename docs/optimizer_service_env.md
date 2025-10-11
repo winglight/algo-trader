@@ -1,0 +1,27 @@
+# Optimizer 服务 IB 配置与环境生成说明
+
+## 1. 背景
+- Optimizer 服务需要一组 `OPTIMIZER_*` 环境变量来配置 FastAPI 元数据、任务队列调度与进度推送频道。
+- 为保持与 Account / Orders / Market Data / Risk / Strategy 服务一致的运维体验，仓库提供自动化脚本生成 `.env.optimizer` 模板，减少手工同步 Redis、队列与 IB 连接配置的成本。
+- 脚本输出与 `config/optimizer_service.env.example` 保持同步，可在生成后按部署目标调整具体数值。
+
+## 2. 生成脚本
+- 执行 `python scripts/generate_optimizer_env.py`，默认写入 `config/optimizer_service.env`。
+- 常用参数：
+  - `--output PATH`：指定输出路径（例如 `--output ./deploy/.env.optimizer`）。
+  - `--overwrite`：目标文件已存在时需显式添加该参数才会覆盖，避免误删调优后的配置。
+- 脚本会读取当前环境中的 `REDIS_URL`、`QUEUE_*`、`OPTIMIZER_*` 以及 `IB_*` 变量作为默认值；若未设置则写入示例中的缺省项。
+
+## 3. 模板字段说明
+- **FastAPI 元数据**：`OPTIMIZER_APP_NAME`、`OPTIMIZER_APP_VERSION`、`OPTIMIZER_DOCS_URL` 等控制服务标题、版本与 OpenAPI 地址。
+- **跨域设置**：`OPTIMIZER_CORS_ENABLED` 及 `OPTIMIZER_CORS_ALLOW_*` 控制前端访问策略，默认放开（`*`），如部署在生产环境需替换为受限域名。
+- **任务队列**：`OPTIMIZER_QUEUE_NAME`、`OPTIMIZER_QUEUE_VISIBILITY_TIMEOUT`、`OPTIMIZER_QUEUE_MAX_ATTEMPTS` 等定义优化任务的排队与重试策略，可结合 `QUEUE_*` 全局变量统一调整。
+- **进度推送**：`OPTIMIZER_PROGRESS_CHANNEL`、`OPTIMIZER_RESULT_CHANNEL`、`OPTIMIZER_PUBLISH_PROGRESS`、`OPTIMIZER_PUBLISH_RESULTS` 控制 Redis 推送频道与是否发布进度/结果，需与主程序及前端保持一致。
+- **工作线程**：`OPTIMIZER_WORKER_CONCURRENCY`、`OPTIMIZER_WORKER_POLL_INTERVAL` 决定后台消费并发与轮询间隔，可根据 CPU/任务规模调优。
+- **共享配置**：`REDIS_URL` 提供队列与推送所需的 Redis 入口；脚本同时写入 `IB_*` 字段，便于后续在优化策略中需要直接访问 IB 网关时复用连接信息（详见《IB Connection Manager 指引》《IB 服务客户端模板说明》）。
+
+## 4. 部署建议
+- 多环境部署时，可在执行脚本前通过 `.env` 预设 `OPTIMIZER_PROGRESS_CHANNEL` 等字段，引入如 `prod.optimizer.progress` 的前缀隔离消息通道。
+- 若 Optimizer 服务与主程序共用 Redis，可通过 `REDIS_URL` 确保两侧一致；如需独立 Redis，建议在模板生成后立即修改并纳入部署仓库的保密配置。
+- 调整队列重试策略时，同步考虑 `QUEUE_*` 全局变量与服务专属的 `OPTIMIZER_QUEUE_*` 覆盖关系，避免实际超时与预期不符。
+- 建议将生成的 `.env.optimizer` 纳入部署脚本（如 systemd、Docker Compose、Kubernetes Secret），并与其它服务 `.env` 文件统一维护，防止遗漏 IB/Redis 连接信息。
