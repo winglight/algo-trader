@@ -123,5 +123,27 @@ npm run dev
 
 生产部署可通过内置的多阶段 `frontend/Dockerfile` 构建镜像，或使用 `docker compose up -d frontend backend` 同时启动后端与前端容器。
 
+### 后端服务启动脚本
+
+仓库同样提供 `scripts/backend.sh` 用于统一管理 API 网关及多个微服务。常用方式如下：
+
+```bash
+# 启动所有后端服务，按 Ctrl+C 可统一退出
+./scripts/backend.sh start
+
+# 单独运行 API 网关或指定微服务
+./scripts/backend.sh api --reload
+./scripts/backend.sh market-data
+```
+
+脚本默认会读取仓库根目录 `.env` 以及各服务在 `config/` 目录下的环境文件（若不存在则自动回落到 `.example` 模板），也支持通过环境变量覆盖行为：
+
+- `BACKEND_PYTHON`：指定 Python 解释器（默认 `python`）。
+- `BACKEND_BASE_ENV`：自定义全局 `.env` 路径。
+- `BACKEND_<SERVICE>_HOST` / `BACKEND_<SERVICE>_PORT`：覆盖服务监听地址与端口，例如 `BACKEND_ACCOUNT_PORT=8200`。
+- `BACKEND_<SERVICE>_ENV`：覆盖单个服务的专属配置文件。
+
+如需仅调整传递给 Uvicorn 的参数，可以在命令后追加，例如 `./scripts/backend.sh start --reload` 会为所有服务启用热重载。
+
 ## 后续规划
 下一阶段将补充账户、订单、风控等微服务，以及前端界面与实时可视化能力，逐步构建完整的自动化交易闭环。
