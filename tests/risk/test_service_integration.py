@@ -7,15 +7,21 @@ import pytest
 from src.orders.models import OrderSide
 from src.risk.engine import OrderEvaluationContext, PositionRiskContext
 from src.risk.models import LossLimit, PositionLimit, RiskRule, TrailingStopConfig
+from src.risk.repository import RiskRuleRepository
 from src.risk_service.config import RiskServiceSettings
 from src.risk_service.service import RiskService
 from tests.risk.conftest import DummyPublisher
 
 
 @pytest.mark.anyio("asyncio")
-async def test_service_tracks_account_and_orders_flow(dummy_publisher: DummyPublisher) -> None:
+async def test_service_tracks_account_and_orders_flow(
+    dummy_publisher: DummyPublisher, risk_repository: RiskRuleRepository
+) -> None:
     settings = RiskServiceSettings(publish_metrics=True)
-    service = RiskService(settings=settings, publisher=dummy_publisher)
+    service = RiskService(
+        settings=settings, publisher=dummy_publisher, repository=risk_repository
+    )
+    await service.startup()
 
     rule = RiskRule(
         rule_id="intraday-risk",
@@ -71,9 +77,13 @@ async def test_service_tracks_account_and_orders_flow(dummy_publisher: DummyPubl
 
 
 @pytest.mark.anyio("asyncio")
-async def test_service_recovers_state_after_rule_restart(dummy_publisher: DummyPublisher) -> None:
+async def test_service_recovers_state_after_rule_restart(
+    dummy_publisher: DummyPublisher, risk_repository: RiskRuleRepository
+) -> None:
     settings = RiskServiceSettings(publish_metrics=False)
-    service = RiskService(settings=settings, publisher=dummy_publisher)
+    service = RiskService(
+        settings=settings, publisher=dummy_publisher, repository=risk_repository
+    )
 
     trailing_rule = RiskRule(
         rule_id="trail",
@@ -114,3 +124,36 @@ async def test_service_recovers_state_after_rule_restart(dummy_publisher: DummyP
 
     # Only alerts should be published because metrics are disabled.
     assert all(channel == settings.alerts_channel for channel, _ in dummy_publisher.messages)
+
+
+@pytest.mark.anyio("asyncio")
+async def test_service_startup_loads_persisted_rules(
+    dummy_publisher: DummyPublisher, risk_repository: RiskRuleRepository
+) -> None:
+    initial_service = RiskService(
+        settings=RiskServiceSettings(),
+        publisher=dummy_publisher,
+        repository=risk_repository,
+    )
+    await initial_service.startup()
+    await initial_service.upsert_rule(
+        RiskRule(
+            rule_id="persisted",
+            symbol="ES",
+            position_limit=PositionLimit(max_net=3),
+        )
+    )
+    await initial_service.shutdown()
+
+    # Instantiate a new service instance sharing the same repository.
+    reloaded_service = RiskService(
+        settings=RiskServiceSettings(),
+        publisher=dummy_publisher,
+        repository=risk_repository,
+    )
+    await reloaded_service.startup()
+    restored = await reloaded_service.get_rule("persisted")
+    assert restored is not None
+    assert restored.position_limit is not None
+    assert restored.position_limit.max_net == 3
+    await reloaded_service.shutdown()
