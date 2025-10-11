@@ -23,6 +23,7 @@ from server import (
     create_app,
 )
 from server.account import AccountServiceClient
+from server.orders import OrderServiceClient
 from server.services import RestartResult
 from queue_manager.queue import TaskQueue
 from queue_manager.settings import QueueSettings
@@ -171,7 +172,40 @@ def test_account_service_docs_auto_registration(monkeypatch: pytest.MonkeyPatch)
         docs_payload = docs_response.json()
         accounts = [item for item in docs_payload["services"] if item["name"] == "account"]
         assert accounts, "account service docs should be present"
-        assert accounts[0]["openapi"]["info"]["title"] == "Account API"
+    assert accounts[0]["openapi"]["info"]["title"] == "Account API"
+
+
+def test_orders_service_docs_auto_registration(monkeypatch: pytest.MonkeyPatch) -> None:
+    payload = {"openapi": "3.1.0", "info": {"title": "Orders API"}}
+
+    class DummyResponse:
+        def __init__(self, data: dict[str, Any]) -> None:
+            self._data = data
+
+        def read(self) -> bytes:
+            return json.dumps(self._data).encode("utf-8")
+
+        def __enter__(self) -> "DummyResponse":
+            return self
+
+        def __exit__(self, exc_type, exc, tb) -> bool:
+            return False
+
+    def fake_urlopen(url: str, timeout: float) -> DummyResponse:
+        assert url == "http://orders-service/openapi.json"
+        return DummyResponse(payload)
+
+    monkeypatch.setattr("server.documentation.urllib.request.urlopen", fake_urlopen)
+
+    settings = AppSettings(orders_service_url="http://orders-service")
+    application = create_app(settings=settings, resources=AppResources())
+    with TestClient(application) as client:
+        docs_response = client.get("/system/docs/aggregate")
+        assert docs_response.status_code == 200
+        docs_payload = docs_response.json()
+        orders_docs = [item for item in docs_payload["services"] if item["name"] == "orders"]
+        assert orders_docs, "orders service docs should be present"
+        assert orders_docs[0]["openapi"]["info"]["title"] == "Orders API"
 
 
 def test_account_settings_websocket_defaults() -> None:
@@ -184,6 +218,18 @@ def test_account_settings_websocket_defaults() -> None:
     }
     assert mappings["account.snapshots"] == "account.snapshot"
     assert mappings["account.positions"] == "positions.update"
+
+
+def test_orders_settings_websocket_defaults() -> None:
+    settings = AppSettings(orders_service_url="http://orders-service/api")
+    assert "orders.status" in settings.websocket_channels
+    assert "orders.fill" in settings.websocket_channels
+
+    mappings = {
+        mapping.source: mapping.target for mapping in settings.websocket_channel_mappings
+    }
+    assert mappings["orders.status"] == "orders.status"
+    assert mappings["orders.fill"] == "orders.fill"
 
 
 def test_websocket_subscription_and_broadcast(app: TestClient) -> None:
@@ -550,5 +596,168 @@ def test_account_proxy_unavailable() -> None:
         headers = {"Authorization": f"Bearer {token}"}
 
         response = client.get("/api/account/summary", headers=headers)
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Account service request failed"
+
+
+def test_orders_proxy_routes() -> None:
+    listing_payload = {
+        "items": [
+            {
+                "id": 1,
+                "symbol": "AAPL",
+                "status": "Submitted",
+                "side": "BUY",
+                "quantity": 10,
+                "filled_quantity": 0,
+                "account": "DU123",
+                "order_type": "LMT",
+                "created_at": "2024-05-01T00:00:00+00:00",
+                "updated_at": "2024-05-01T00:00:00+00:00",
+            }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 50,
+        "has_next": False,
+    }
+    order_record = {
+        "id": 1,
+        "symbol": "AAPL",
+        "status": "Submitted",
+        "side": "BUY",
+        "quantity": 10,
+        "filled_quantity": 0,
+        "account": "DU123",
+        "order_type": "LMT",
+        "created_at": "2024-05-01T00:00:00+00:00",
+        "updated_at": "2024-05-01T00:00:00+00:00",
+    }
+    cancel_all_payload = {"cancelled": [1], "failed": []}
+    captured: list[dict[str, Any]] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        item = {
+            "method": request.method,
+            "path": request.url.path,
+            "params": dict(request.url.params),
+            "status_values": request.url.params.get_list("status"),
+        }
+        if request.content:
+            item["json"] = json.loads(request.content.decode())
+        captured.append(item)
+        if request.method == "GET" and request.url.path == "/orders":
+            return httpx.Response(200, json=listing_payload)
+        if request.method == "POST" and request.url.path == "/orders":
+            return httpx.Response(201, json={"order": order_record})
+        if request.method == "DELETE" and request.url.path == "/orders/1":
+            return httpx.Response(200, json={"order": order_record})
+        if request.method == "POST" and request.url.path == "/orders/cancel_all":
+            return httpx.Response(200, json=cancel_all_payload)
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    resources = AppResources(
+        orders_client=OrderServiceClient("http://orders", transport=transport)
+    )
+    settings = AppSettings(orders_service_url=None)
+    application = create_app(settings=settings, resources=resources)
+    with TestClient(application) as client:
+        token = _login_token(client)
+        headers = {"Authorization": f"Bearer {token}"}
+
+        listing = client.get(
+            "/api/orders",
+            params={"symbol": "AAPL", "status": ["Submitted"]},
+            headers=headers,
+        )
+        assert listing.status_code == 200
+        assert listing.json()["total"] == 1
+        assert captured[0]["path"] == "/orders"
+        assert captured[0]["params"]["symbol"] == "AAPL"
+        assert captured[0]["status_values"] == ["Submitted"]
+
+        submitted = client.post(
+            "/api/orders",
+            json={"symbol": "AAPL", "side": "BUY", "quantity": 10, "order_type": "LMT"},
+            headers=headers,
+        )
+        assert submitted.status_code == 201
+        assert submitted.json()["order"]["symbol"] == "AAPL"
+        assert captured[1]["path"] == "/orders"
+
+        alias_submit = client.post(
+            "/api/orders/submit",
+            json={"symbol": "AAPL", "side": "BUY", "quantity": 5, "order_type": "MKT"},
+            headers=headers,
+        )
+        assert alias_submit.status_code == 201
+
+        cancelled = client.delete(
+            "/api/orders/1",
+            params={"reason": "user"},
+            headers=headers,
+        )
+        assert cancelled.status_code == 200
+        assert cancelled.json()["order"]["status"] == "Submitted"
+        assert captured[3]["params"]["reason"] == "user"
+
+        cancel_alias = client.post(
+            "/api/orders/cancel",
+            json={"order_id": 1, "reason": "duplicate"},
+            headers=headers,
+        )
+        assert cancel_alias.status_code == 200
+
+        cancel_all = client.post(
+            "/api/orders/cancel_all",
+            json={"reason": "risk"},
+            headers=headers,
+        )
+        assert cancel_all.status_code == 200
+        assert cancel_all.json()["cancelled"] == [1]
+        assert captured[-1]["path"] == "/orders/cancel_all"
+        assert captured[-1]["json"] == {"reason": "risk"}
+
+        bulk = client.post(
+            "/api/orders/bulk",
+            json={},
+            headers=headers,
+        )
+        assert bulk.status_code == 200
+
+
+def test_orders_proxy_error_response() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(422, json={"detail": "Invalid order"})
+
+    transport = httpx.MockTransport(handler)
+    resources = AppResources(
+        orders_client=OrderServiceClient("http://orders", transport=transport)
+    )
+    settings = AppSettings(orders_service_url=None)
+    application = create_app(settings=settings, resources=resources)
+    with TestClient(application) as client:
+        token = _login_token(client)
+        headers = {"Authorization": f"Bearer {token}"}
+
+        response = client.post(
+            "/api/orders",
+            json={"symbol": "AAPL", "side": "BUY", "quantity": 0, "order_type": "MKT"},
+            headers=headers,
+        )
+        assert response.status_code == 422
+        assert response.json()["detail"] == "Invalid order"
+
+
+def test_orders_proxy_unavailable() -> None:
+    resources = AppResources()
+    settings = AppSettings(orders_service_url=None)
+    application = create_app(settings=settings, resources=resources)
+    with TestClient(application) as client:
+        token = _login_token(client)
+        headers = {"Authorization": f"Bearer {token}"}
+
+        response = client.get("/api/orders", headers=headers)
         assert response.status_code == 503
-        assert response.json()["detail"] == "Account service request failed"
+        assert response.json()["detail"] == "Orders service client is not configured"

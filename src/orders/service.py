@@ -1,0 +1,506 @@
+"""Order submission and execution coordination for the Orders service."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, Callable, Mapping
+from uuid import uuid4
+
+from ..ib.client import IBAsyncClient
+from ..ib.exceptions import IBOrderError
+from ..ib.orders import FutureOrderRequest, OrderResult, StockOrderRequest
+from ..redis_client.pubsub import PubSubChannel
+from .config import OrdersServiceSettings
+from .models import OrderRecord, OrderSide, OrderSource, OrderStatus, OrderType
+from .repository import OrderRepository
+
+LOGGER = logging.getLogger(__name__)
+
+__all__ = [
+    "OrderExecutionError",
+    "OrderNotFoundError",
+    "OrderSubmission",
+    "TradeUpdate",
+    "BulkCancelResult",
+    "OrderExecutionService",
+]
+
+
+class OrderExecutionError(RuntimeError):
+    """Base exception raised when submitting or updating orders fails."""
+
+
+class OrderNotFoundError(OrderExecutionError):
+    """Raised when an update event cannot be matched to a persisted order."""
+
+
+@dataclass(slots=True)
+class OrderSubmission:
+    """Normalized order submission payload accepted by the service."""
+
+    symbol: str
+    side: OrderSide
+    quantity: float
+    order_type: OrderType
+    limit_price: float | None = None
+    stop_price: float | None = None
+    tif: str | None = None
+    exchange: str | None = None
+    currency: str | None = None
+    account: str | None = None
+    sec_type: str = "STK"
+    last_trade_date: str | None = None
+    multiplier: str | None = None
+    local_symbol: str | None = None
+    trading_class: str | None = None
+    command_id: str | None = None
+    client_order_id: str | None = None
+    order_id: str | None = None
+    order_source: OrderSource | None = None
+    strategy: str | None = None
+    strategy_name: str | None = None
+    rule_id: str | None = None
+    parent_order_id: str | None = None
+    notes: str | None = None
+    raw_payload: Mapping[str, Any] | None = None
+    trigger: str | None = None
+    trigger_type: str | None = None
+    trigger_price: float | None = None
+
+
+@dataclass(slots=True)
+class TradeUpdate:
+    """Incoming trade update emitted by the IB gateway."""
+
+    ib_order_id: str | int | None
+    status: str | None = None
+    filled: float | None = None
+    remaining: float | None = None
+    avg_fill_price: float | None = None
+    last_fill_price: float | None = None
+    last_fill_quantity: float | None = None
+    commission: float | None = None
+    realized_pnl: float | None = None
+    unrealized_pnl: float | None = None
+    event_time: datetime | None = None
+    message: Mapping[str, Any] | None = None
+    client_order_id: str | None = None
+    order_id: str | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class BulkCancelResult:
+    """Aggregate outcome from cancelling multiple orders."""
+
+    cancelled: int
+    failed: list[tuple[int, str]]
+
+
+class OrderExecutionService:
+    """Coordinate order submissions, persistence, and event notifications."""
+
+    def __init__(
+        self,
+        repository: OrderRepository,
+        settings: OrdersServiceSettings,
+        *,
+        ib_client_factory: Callable[[], IBAsyncClient] | None = None,
+        publisher: PubSubChannel | None = None,
+    ) -> None:
+        self._repository = repository
+        self._settings = settings
+        self._ib_client_factory = ib_client_factory
+        self._publisher = publisher
+        self._ib_client: IBAsyncClient | None = None
+        self._ib_lock = asyncio.Lock()
+
+    @property
+    def repository(self) -> OrderRepository:
+        """Expose the underlying repository for read-only access."""
+
+        return self._repository
+
+    async def startup(self) -> None:
+        """Prepare the service for handling requests."""
+
+        await self._ensure_ib_client()
+
+    async def shutdown(self) -> None:
+        """Release resources held by the service."""
+
+        client = self._ib_client
+        self._ib_client = None
+        if client is not None:
+            try:
+                await client.disconnect()
+            except Exception:  # pragma: no cover - defensive cleanup
+                LOGGER.exception("Failed to disconnect IB client during shutdown")
+
+    async def submit_order(self, submission: OrderSubmission) -> OrderRecord:
+        """Submit an order to IBKR and persist the initial record."""
+
+        if submission.quantity <= 0:
+            raise OrderExecutionError("quantity must be greater than zero")
+
+        if submission.order_type not in {OrderType.MARKET, OrderType.LIMIT}:
+            raise OrderExecutionError(
+                f"unsupported order type for submission: {submission.order_type.value}"
+            )
+
+        client = await self._ensure_ib_client()
+        tif = submission.tif or self._settings.default_time_in_force
+
+        if submission.sec_type.upper() == "FUT":
+            request = FutureOrderRequest(
+                symbol=submission.symbol,
+                side=submission.side.value,
+                quantity=submission.quantity,
+                order_type=submission.order_type.value,
+                limit_price=submission.limit_price,
+                last_trade_date=submission.last_trade_date or "",
+                exchange=submission.exchange or self._settings.default_future_exchange,
+                currency=submission.currency or self._settings.default_future_currency,
+                multiplier=submission.multiplier,
+                local_symbol=submission.local_symbol,
+                trading_class=submission.trading_class,
+                tif=tif,
+                account=submission.account,
+            )
+            result = await client.place_future_order(request)
+            sec_type = "FUT"
+            exchange = request.exchange
+            currency = request.currency
+        else:
+            request = StockOrderRequest(
+                symbol=submission.symbol,
+                side=submission.side.value,
+                quantity=submission.quantity,
+                order_type=submission.order_type.value,
+                limit_price=submission.limit_price,
+                exchange=submission.exchange or self._settings.default_stock_exchange,
+                currency=submission.currency or self._settings.default_stock_currency,
+                tif=tif,
+                account=submission.account,
+            )
+            result = await client.place_stock_order(request)
+            sec_type = "STK"
+            exchange = request.exchange
+            currency = request.currency
+
+        return await self._persist_submission(submission, result, sec_type, exchange, currency, tif)
+
+    async def cancel_order(self, order_id: int, *, reason: str | None = None) -> OrderRecord:
+        """Cancel a persisted order by its identifier."""
+
+        order = await self._repository.get_by_id(order_id)
+        if order is None or order.is_deleted:
+            raise OrderNotFoundError(f"order {order_id} not found")
+        return await self._cancel_record(order, reason)
+
+    async def cancel_all_orders(self, *, reason: str | None = None) -> BulkCancelResult:
+        """Cancel all active orders and report the outcome."""
+
+        orders = await self._repository.list_open_orders()
+        cancelled = 0
+        failures: list[tuple[int, str]] = []
+        for order in orders:
+            try:
+                await self._cancel_record(order, reason)
+            except OrderExecutionError as exc:
+                if order.id is not None:
+                    failures.append((order.id, str(exc)))
+            except OrderNotFoundError as exc:  # pragma: no cover - defensive guard
+                if order.id is not None:
+                    failures.append((order.id, str(exc)))
+            else:
+                cancelled += 1
+        return BulkCancelResult(cancelled=cancelled, failed=failures)
+
+    async def handle_trade_update(self, update: TradeUpdate) -> OrderRecord | None:
+        """Apply trade updates coming from the IB gateway to persisted orders."""
+
+        order = await self._locate_order(update)
+        if order is None:
+            LOGGER.warning(
+                "Received trade update without matching order: ib_order_id=%s client_order_id=%s",
+                update.ib_order_id,
+                update.client_order_id,
+            )
+            return None
+
+        updates: dict[str, Any] = {}
+        status_changed = False
+        new_status = self._coerce_status(update.status)
+        if new_status is not None and new_status != order.status:
+            updates["status"] = new_status
+            status_changed = True
+
+        event_time = update.event_time or datetime.now(timezone.utc)
+        previous_filled = order.filled_quantity or 0.0
+        new_filled = previous_filled
+        if update.filled is not None:
+            updates["filled_quantity"] = update.filled
+            new_filled = update.filled
+        if update.remaining is not None:
+            updates["remaining_quantity"] = update.remaining
+        if update.avg_fill_price is not None:
+            updates["avg_fill_price"] = update.avg_fill_price
+        if update.last_fill_price is not None:
+            updates["fill_price"] = update.last_fill_price
+            updates.setdefault("executed_at", event_time)
+        elif new_filled > previous_filled:
+            updates.setdefault("executed_at", event_time)
+        if update.last_fill_quantity is not None and update.filled is None:
+            new_filled = previous_filled + update.last_fill_quantity
+            updates["filled_quantity"] = new_filled
+        if update.commission is not None:
+            updates["commission"] = update.commission
+        if update.realized_pnl is not None:
+            updates["realized_pnl"] = update.realized_pnl
+        if update.unrealized_pnl is not None:
+            updates["unrealized_pnl"] = update.unrealized_pnl
+        if update.order_id and update.order_id != order.order_id:
+            updates["order_id"] = update.order_id
+
+        payload = dict(order.raw_payload or {})
+        if update.message:
+            payload["last_event"] = dict(update.message)
+        payload["last_event_time"] = event_time.isoformat()
+        updates["raw_payload"] = payload
+
+        if update.client_order_id and update.client_order_id != order.client_order_id:
+            updates["client_order_id"] = update.client_order_id
+
+        if not updates:
+            return order
+
+        if order.id is None:
+            raise OrderNotFoundError("order is missing a primary key identifier")
+
+        updated = await self._repository.update_fields(order.id, updates)
+        if updated is None:
+            raise OrderNotFoundError("failed to update order record for trade event")
+
+        fill_delta = max((updated.filled_quantity or 0.0) - previous_filled, 0.0)
+        await self._maybe_publish_status(updated, event_time, status_changed, update)
+        if fill_delta > 0:
+            await self._maybe_publish_fill(updated, event_time, fill_delta, update)
+
+        return updated
+
+    async def _persist_submission(
+        self,
+        submission: OrderSubmission,
+        result: OrderResult,
+        sec_type: str,
+        exchange: str,
+        currency: str,
+        tif: str,
+    ) -> OrderRecord:
+        now = datetime.now(timezone.utc)
+        ib_order_id = str(result.order_id) if result.order_id else None
+        status = self._coerce_status(result.status) or OrderStatus.SUBMITTED
+        command_id = submission.command_id or str(uuid4())
+
+        payload = dict(submission.raw_payload or {})
+        payload["ib_contract"] = dict(result.contract)
+        payload["tif"] = tif
+
+        record = OrderRecord(
+            command_id=command_id,
+            order_id=submission.order_id,
+            client_order_id=submission.client_order_id,
+            ib_order_id=ib_order_id,
+            symbol=submission.symbol,
+            action=submission.side.value,
+            side=submission.side,
+            quantity=submission.quantity,
+            order_type=submission.order_type,
+            price=submission.limit_price,
+            limit_price=submission.limit_price,
+            stop_price=submission.stop_price,
+            status=status,
+            order_timestamp=now,
+            filled_quantity=result.filled if result.filled is not None else None,
+            remaining_quantity=result.remaining if result.remaining is not None else None,
+            avg_fill_price=result.avg_fill_price,
+            fill_price=result.avg_fill_price,
+            order_source=submission.order_source,
+            strategy=submission.strategy,
+            strategy_name=submission.strategy_name,
+            rule_id=submission.rule_id,
+            parent_order_id=submission.parent_order_id,
+            exchange=exchange,
+            sec_type=sec_type,
+            notes=submission.notes,
+            commission=None,
+            pnl=None,
+            account=submission.account,
+            trigger=submission.trigger,
+            trigger_type=submission.trigger_type,
+            trigger_price=submission.trigger_price,
+            raw_payload=payload,
+        )
+
+        created = await self._repository.create(record)
+
+        await self._maybe_publish_status(created, now, True, None)
+        if (created.filled_quantity or 0.0) > 0.0:
+            await self._maybe_publish_fill(
+                created,
+                now,
+                created.filled_quantity or 0.0,
+                None,
+            )
+
+        return created
+
+    async def _locate_order(self, update: TradeUpdate) -> OrderRecord | None:
+        record = None
+        if update.ib_order_id is not None:
+            record = await self._repository.get_by_ib_order_id(str(update.ib_order_id))
+        if record is None and update.client_order_id:
+            record = await self._repository.get_by_client_order_id(update.client_order_id)
+        return record
+
+    async def _cancel_record(
+        self, order: OrderRecord, reason: str | None = None
+    ) -> OrderRecord:
+        if order.id is None:
+            raise OrderExecutionError("order is missing a primary key identifier")
+        terminal_statuses = {
+            OrderStatus.FILLED,
+            OrderStatus.CANCELLED,
+            OrderStatus.API_CANCELLED,
+            OrderStatus.REJECTED,
+            OrderStatus.INACTIVE,
+        }
+        if order.status in terminal_statuses:
+            raise OrderExecutionError(
+                f"order {order.id} is already in terminal state: {order.status.value if order.status else 'unknown'}"
+            )
+        identifier = order.ib_order_id or order.order_id or order.client_order_id
+        if identifier is None:
+            raise OrderExecutionError("order is missing external identifiers for cancellation")
+        client = await self._ensure_ib_client()
+        try:
+            await client.cancel_order(identifier)
+        except IBOrderError as exc:
+            raise OrderExecutionError(str(exc)) from exc
+
+        event_time = datetime.now(timezone.utc)
+        payload = dict(order.raw_payload or {})
+        payload["cancelled_at"] = event_time.isoformat()
+        if reason:
+            payload["cancel_reason"] = reason
+
+        updated = await self._repository.update_fields(
+            order.id,
+            {
+                "status": OrderStatus.CANCELLED,
+                "raw_payload": payload,
+            },
+        )
+        if updated is None:
+            raise OrderNotFoundError(f"failed to update order {order.id} after cancellation")
+        await self._maybe_publish_status(updated, event_time, True, None)
+        return updated
+
+    async def _ensure_ib_client(self) -> IBAsyncClient:
+        if self._ib_client is not None:
+            return self._ib_client
+        async with self._ib_lock:
+            if self._ib_client is not None:
+                return self._ib_client
+            if self._ib_client_factory is None:
+                raise OrderExecutionError("IB client factory is not configured")
+            client = self._ib_client_factory()
+            self._ib_client = client
+        return self._ib_client
+
+    def _coerce_status(self, status: str | None) -> OrderStatus | None:
+        if not status:
+            return None
+        try:
+            return OrderStatus(status)
+        except ValueError:
+            try:
+                return OrderStatus(status.capitalize())
+            except ValueError:
+                LOGGER.debug("Unknown order status received: %s", status)
+                return OrderStatus.UNKNOWN
+
+    async def _maybe_publish_status(
+        self,
+        record: OrderRecord,
+        event_time: datetime,
+        status_changed: bool,
+        update: TradeUpdate | None,
+    ) -> None:
+        if not self._publisher or not self._settings.enable_status_events:
+            return
+        payload = self._serialise_record(record, event_time)
+        if update and update.message:
+            payload["event"] = dict(update.message)
+        payload["status_changed"] = status_changed
+        await self._publisher.publish(self._channel(self._settings.redis_status_channel), payload)
+
+    async def _maybe_publish_fill(
+        self,
+        record: OrderRecord,
+        event_time: datetime,
+        fill_delta: float,
+        update: TradeUpdate | None,
+    ) -> None:
+        if not self._publisher or not self._settings.enable_fill_events:
+            return
+        payload = {
+            "id": record.id,
+            "ib_order_id": record.ib_order_id,
+            "symbol": record.symbol,
+            "fill_delta": fill_delta,
+            "filled_quantity": record.filled_quantity,
+            "avg_fill_price": record.avg_fill_price,
+            "fill_price": record.fill_price,
+            "status": record.status.value if record.status else None,
+            "timestamp": event_time.isoformat(),
+        }
+        if update is not None:
+            if update.last_fill_price is not None:
+                payload["last_fill_price"] = update.last_fill_price
+            if update.last_fill_quantity is not None:
+                payload["last_fill_quantity"] = update.last_fill_quantity
+        await self._publisher.publish(self._channel(self._settings.redis_fill_channel), payload)
+
+    def _serialise_record(self, record: OrderRecord, event_time: datetime) -> dict[str, Any]:
+        return {
+            "id": record.id,
+            "command_id": record.command_id,
+            "client_order_id": record.client_order_id,
+            "ib_order_id": record.ib_order_id,
+            "symbol": record.symbol,
+            "side": record.side.value if record.side else None,
+            "order_type": record.order_type.value if record.order_type else None,
+            "status": record.status.value if record.status else None,
+            "quantity": record.quantity,
+            "filled_quantity": record.filled_quantity,
+            "remaining_quantity": record.remaining_quantity,
+            "avg_fill_price": record.avg_fill_price,
+            "exchange": record.exchange,
+            "sec_type": record.sec_type,
+            "order_source": record.order_source.value if record.order_source else None,
+            "strategy": record.strategy,
+            "strategy_name": record.strategy_name,
+            "rule_id": record.rule_id,
+            "parent_order_id": record.parent_order_id,
+            "account": record.account,
+            "timestamp": event_time.isoformat(),
+        }
+
+    def _channel(self, name: str) -> str:
+        if self._settings.redis_channel_prefix:
+            return f"{self._settings.redis_channel_prefix}{name}"
+        return name

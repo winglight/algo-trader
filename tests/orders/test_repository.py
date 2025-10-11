@@ -1,0 +1,248 @@
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+
+from src.database.engine import create_async_engine, create_session_factory
+from src.database.settings import DatabaseSettings
+from src.orders import (
+    OrderQuery,
+    OrderRecord,
+    OrderRepository,
+    OrderSide,
+    OrderSource,
+    OrderStatus,
+    OrderType,
+)
+
+
+async def _setup_repository():
+    settings = DatabaseSettings(dsn="sqlite+memory://")
+    engine = create_async_engine(settings)
+    session_factory = create_session_factory(engine)
+
+    async with engine.begin() as session:
+        await session.execute(
+            """
+            CREATE TABLE orders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                command_id TEXT,
+                order_id TEXT,
+                client_order_id TEXT,
+                ib_order_id TEXT,
+                symbol TEXT NOT NULL,
+                action TEXT,
+                side TEXT,
+                quantity REAL,
+                order_type TEXT,
+                price REAL,
+                limit_price REAL,
+                stop_price REAL,
+                status TEXT NOT NULL,
+                created_at TEXT DEFAULT (datetime('now')),
+                updated_at TEXT DEFAULT (datetime('now')),
+                executed_at TEXT,
+                order_timestamp TEXT,
+                fill_price REAL,
+                filled_quantity REAL,
+                remaining_quantity REAL,
+                avg_fill_price REAL,
+                order_source TEXT,
+                strategy TEXT,
+                strategy_name TEXT,
+                rule_id TEXT,
+                parent_order_id TEXT,
+                exchange TEXT,
+                sec_type TEXT,
+                notes TEXT,
+                commission REAL,
+                pnl REAL,
+                realized_pnl REAL,
+                unrealized_pnl REAL,
+                trigger TEXT,
+                trigger_type TEXT,
+                trigger_status TEXT,
+                trigger_price REAL,
+                account TEXT,
+                source TEXT,
+                raw_payload TEXT,
+                is_deleted INTEGER DEFAULT 0
+            )
+            """
+        )
+
+    repository = OrderRepository(session_factory)
+    return engine, repository
+
+
+def test_create_and_fetch_order():
+    async def scenario():
+        engine, repository = await _setup_repository()
+
+        record = OrderRecord(
+            symbol="AAPL",
+            side=OrderSide.BUY,
+            quantity=10,
+            order_type=OrderType.LIMIT,
+            limit_price=175.5,
+            status=OrderStatus.SUBMITTED,
+            order_source=OrderSource.MANUAL,
+            strategy=None,
+            raw_payload={"notes": "initial order"},
+        )
+
+        created = await repository.create(record)
+        assert created.id is not None
+        assert created.symbol == "AAPL"
+        assert created.side is OrderSide.BUY
+        assert created.limit_price == 175.5
+        assert created.raw_payload == {"notes": "initial order"}
+
+        fetched = await repository.get_by_id(created.id)
+        assert fetched is not None
+        assert fetched.id == created.id
+        assert fetched.status is OrderStatus.SUBMITTED
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_update_and_soft_delete():
+    async def scenario():
+        engine, repository = await _setup_repository()
+
+        record = OrderRecord(
+            symbol="ESM4",
+            side=OrderSide.SELL,
+            quantity=2,
+            order_type=OrderType.MARKET,
+            status=OrderStatus.SUBMITTED,
+            order_source=OrderSource.STRATEGY,
+        )
+
+        created = await repository.create(record)
+        assert created.id is not None
+
+        executed_at = datetime.now(timezone.utc)
+        updated = await repository.update_fields(
+            created.id,
+            {
+                "status": OrderStatus.FILLED,
+                "filled_quantity": 2,
+                "avg_fill_price": 4200.25,
+                "executed_at": executed_at,
+                "commission": 1.25,
+            },
+        )
+        assert updated is not None
+        assert updated.status is OrderStatus.FILLED
+        assert updated.executed_at is not None
+        assert abs(updated.avg_fill_price - 4200.25) < 1e-9
+
+        await repository.mark_deleted([created.id])
+
+        active = await repository.list(OrderQuery(symbol="ESM4"))
+        assert active == []
+
+        archived = await repository.list(OrderQuery(symbol="ESM4", include_deleted=True))
+        assert len(archived) == 1
+        assert archived[0].is_deleted is True
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_list_filters_apply_correctly():
+    async def scenario():
+        engine, repository = await _setup_repository()
+
+        now = datetime.now(timezone.utc)
+        records = [
+            OrderRecord(
+                symbol="AAPL",
+                status=OrderStatus.SUBMITTED,
+                quantity=1,
+                order_source=OrderSource.MANUAL,
+            ),
+            OrderRecord(
+                symbol="AAPL",
+                status=OrderStatus.FILLED,
+                quantity=1,
+                order_source=OrderSource.STRATEGY,
+                strategy="alpha",
+                order_timestamp=now - timedelta(minutes=5),
+            ),
+            OrderRecord(
+                symbol="MSFT",
+                status=OrderStatus.CANCELLED,
+                quantity=3,
+                order_source=OrderSource.RISK,
+                order_timestamp=now - timedelta(days=1),
+            ),
+        ]
+
+        for record in records:
+            await repository.create(record)
+
+        filtered = await repository.list(
+            OrderQuery(
+                symbol="AAPL",
+                statuses=[OrderStatus.FILLED],
+                order_source=OrderSource.STRATEGY,
+                created_from=now - timedelta(minutes=10),
+                created_to=now + timedelta(minutes=1),
+            )
+        )
+        assert len(filtered) == 1
+        assert filtered[0].symbol == "AAPL"
+        assert filtered[0].status is OrderStatus.FILLED
+        assert filtered[0].strategy == "alpha"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_count_and_list_open_orders():
+    async def scenario():
+        engine, repository = await _setup_repository()
+
+        open_order = OrderRecord(
+            symbol="TSLA",
+            status=OrderStatus.SUBMITTED,
+            quantity=5,
+            order_source=OrderSource.MANUAL,
+            ib_order_id="5001",
+        )
+        pending_order = OrderRecord(
+            symbol="TSLA",
+            status=OrderStatus.PENDING_SUBMIT,
+            quantity=3,
+            order_source=OrderSource.STRATEGY,
+            ib_order_id="5002",
+        )
+        closed_order = OrderRecord(
+            symbol="TSLA",
+            status=OrderStatus.FILLED,
+            quantity=5,
+            order_source=OrderSource.MANUAL,
+        )
+
+        for record in (open_order, pending_order, closed_order):
+            await repository.create(record)
+
+        query = OrderQuery(symbol="TSLA")
+        total = await repository.count(query)
+        assert total == 3
+
+        open_orders = await repository.list_open_orders()
+        assert {order.status for order in open_orders} == {
+            OrderStatus.SUBMITTED,
+            OrderStatus.PENDING_SUBMIT,
+        }
+
+        await engine.dispose()
+
+    asyncio.run(scenario())

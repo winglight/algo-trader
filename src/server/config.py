@@ -71,6 +71,8 @@ class AppSettings:
     backfill_queue_name: str | None = None
     account_service_url: str | None = None
     account_request_timeout: float = 5.0
+    orders_service_url: str | None = None
+    orders_request_timeout: float = 5.0
 
     def __post_init__(self) -> None:
         """Augment configuration with sensible defaults based on provided URLs."""
@@ -89,10 +91,21 @@ class AppSettings:
                 openapi_url = f"{base_url}/openapi.json"
                 if not any(doc.name == "account" for doc in docs):
                     docs.append(ServiceDocConfig(name="account", openapi_url=openapi_url))
-            websocket_channels.add("account.snapshots")
-            websocket_channels.add("account.positions")
-            channel_mappings.setdefault("account.snapshots", "account.snapshot")
-            channel_mappings.setdefault("account.positions", "positions.update")
+        websocket_channels.add("account.snapshots")
+        websocket_channels.add("account.positions")
+        channel_mappings.setdefault("account.snapshots", "account.snapshot")
+        channel_mappings.setdefault("account.positions", "positions.update")
+
+        if self.orders_service_url:
+            base_url = self.orders_service_url.rstrip("/")
+            if base_url:
+                openapi_url = f"{base_url}/openapi.json"
+                if not any(doc.name == "orders" for doc in docs):
+                    docs.append(ServiceDocConfig(name="orders", openapi_url=openapi_url))
+        websocket_channels.add("orders.status")
+        websocket_channels.add("orders.fill")
+        channel_mappings.setdefault("orders.status", "orders.status")
+        channel_mappings.setdefault("orders.fill", "orders.fill")
 
         object.__setattr__(self, "service_docs", tuple(docs))
         object.__setattr__(self, "websocket_channels", tuple(sorted(websocket_channels)))
@@ -214,6 +227,10 @@ def load_app_settings(env: dict[str, str] | None = None) -> AppSettings:
     account_request_timeout = float(
         env.get("ACCOUNT_SERVICE_TIMEOUT", str(defaults.account_request_timeout))
     )
+    orders_service_url = env.get("ORDERS_SERVICE_URL", defaults.orders_service_url or "") or None
+    orders_request_timeout = float(
+        env.get("ORDERS_SERVICE_TIMEOUT", str(defaults.orders_request_timeout))
+    )
 
     return AppSettings(
         app_name=app_name,
@@ -245,4 +262,6 @@ def load_app_settings(env: dict[str, str] | None = None) -> AppSettings:
         ),
         account_service_url=account_service_url,
         account_request_timeout=account_request_timeout,
+        orders_service_url=orders_service_url,
+        orders_request_timeout=orders_request_timeout,
     )
