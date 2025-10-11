@@ -17,6 +17,7 @@ from ..redis_client.manager import RedisDependencyError
 from ..server.middleware import RequestIdMiddleware
 
 from .config import AccountServiceSettings
+from .environment import ensure_account_env_loaded
 from .resources import AccountServiceResources
 from .routes import include_routes
 from .service import AccountDataService
@@ -72,6 +73,8 @@ def create_app(
     resources: AccountServiceResources | None = None,
 ) -> FastAPI:
     """Create and configure the Account FastAPI application."""
+
+    ensure_account_env_loaded()
 
     settings = settings or AccountServiceSettings()
     resources = resources or AccountServiceResources()
