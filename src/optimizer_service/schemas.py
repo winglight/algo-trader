@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Mapping, Sequence
+from typing import Any, Literal, Mapping, Sequence
 
 from pydantic import BaseModel, Field, RootModel, field_validator
 
+from .generation import StrategyGenerationRequest, StrategyGenerationResult
 from .models import OptimizerJobRequest, OptimizerJobResult, OptimizerJobSnapshot, OptimizerJobStatus
 
 __all__ = [
+    "StrategyGenerationPayload",
+    "StrategyGenerationResponse",
     "OptimizerJobSubmission",
     "OptimizerJobModel",
     "OptimizerJobListResponse",
@@ -140,3 +143,47 @@ class OptimizerJobResultResponse(BaseModel):
             result=OptimizerJobResultModel.from_domain(snapshot.result),
             error=snapshot.error,
         )
+
+
+class StrategyGenerationPayload(BaseModel):
+    """Request payload for generating a strategy file."""
+
+    template: Literal["dom", "candle"] = Field(..., description="Template identifier to render")
+    class_name: str | None = Field(None, description="Optional class name override")
+    strategy_type: str | None = Field(None, description="Strategy type identifier")
+    file_name: str | None = Field(None, description="Optional Python module file name")
+    description: str | None = Field(None, description="Optional class docstring")
+    symbol: str | None = Field(None, description="Primary trading symbol")
+    overwrite: bool = Field(False, description="Whether to overwrite existing files")
+
+    def to_domain(self) -> StrategyGenerationRequest:
+        return StrategyGenerationRequest(
+            template=self.template,
+            class_name=self.class_name,
+            strategy_type=self.strategy_type,
+            file_name=self.file_name,
+            description=self.description,
+            symbol=self.symbol,
+            overwrite=self.overwrite,
+        )
+
+
+class StrategyGenerationResponse(BaseModel):
+    """Response payload describing a generated strategy module."""
+
+    class_name: str
+    file_path: str
+    module: str
+    template: str
+    strategy_type: str
+
+    @classmethod
+    def from_domain(cls, result: StrategyGenerationResult) -> "StrategyGenerationResponse":
+        return cls(
+            class_name=result.class_name,
+            file_path=str(result.file_path),
+            module=result.module,
+            template=result.template,
+            strategy_type=result.strategy_type,
+        )
+
