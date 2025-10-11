@@ -6,14 +6,27 @@ from fastapi.testclient import TestClient
 from src.strategy.resources import StrategyServiceResources
 from src.strategy.routes import include_routes
 
+class _StubPubSub:
+    async def listen(self, channel: str):
+        async def _generator():
+            try:
+                while True:
+                    await asyncio.sleep(3600)
+                    if False:  # pragma: no cover - generator placeholder
+                        yield {}
+            except asyncio.CancelledError:
+                raise
+        return _generator()
+
 
 def _create_app() -> tuple[TestClient, StrategyServiceResources, FastAPI]:
     resources = StrategyServiceResources()
     resources.initialise()
+    resources.set_market_data_dependencies(pubsub=_StubPubSub())
     app = FastAPI()
     include_routes(app)
 
-    runner = resources.runner_factory(resources.manager)
+    runner = resources.create_runner()
 
     app.state.strategy_manager = resources.manager
     app.state.strategy_registry = resources.registry

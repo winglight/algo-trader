@@ -9,6 +9,7 @@ from typing import Mapping, MutableMapping, Protocol, Sequence, TYPE_CHECKING
 from uuid import uuid4
 
 from ..queue_manager.queue import QueueMessage, TaskQueue
+from ..queue_manager.worker import QueueWorker
 from .config import OptimizerServiceSettings
 from .models import (
     OptimizerJobEntity,
@@ -17,6 +18,12 @@ from .models import (
     OptimizerJobSnapshot,
     OptimizerJobStatus,
     OptimizerTaskDefinition,
+)
+from .generation import (
+    StrategyGenerationError,
+    StrategyGenerationRequest,
+    StrategyGenerationResult,
+    StrategyGenerator,
 )
 from .repository import OptimizerJobRepository
 
@@ -93,12 +100,14 @@ class OptimizerService:
         engine: OptimizerEngine | None = None,
         publisher: Publisher | None = None,
         repository: OptimizerJobRepository | None = None,
+        generator: StrategyGenerator | None = None,
     ) -> None:
         self.settings = settings or OptimizerServiceSettings()
         self._queue = queue or TaskQueue(self.settings.queue_settings)
         self._engine = engine or SimpleOptimizerEngine()
         self._publisher = publisher
         self._repository = repository
+        self._generator = generator or StrategyGenerator.from_settings(self.settings)
         self._jobs: dict[str, OptimizerJobEntity] = {}
         self._lock = asyncio.Lock()
 
@@ -185,6 +194,14 @@ class OptimizerService:
     async def list_jobs(self) -> list[OptimizerJobSnapshot]:
         async with self._lock:
             return [record.snapshot() for record in self._jobs.values()]
+
+
+    async def generate_strategy(
+        self, request: StrategyGenerationRequest
+    ) -> StrategyGenerationResult:
+        if self._generator is None:
+            raise StrategyGenerationError("Strategy generator is not configured")
+        return await asyncio.to_thread(self._generator.generate, request)
 
     async def handle_queue_message(self, message: QueueMessage) -> None:
         """Process a queued optimizer task."""

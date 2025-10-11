@@ -29,6 +29,7 @@ class StrategyServiceResources:
     performance_service: StrategyPerformanceService | None = None
     metrics_scheduler: StrategyMetricsScheduler | None = None
     runner_factory: Callable[[StrategyManager], StrategyRunner] | None = None
+    shared_dependencies: dict[str, Any] = field(default_factory=dict)
 
     def initialise(self) -> None:
         if self.performance_service is None:
@@ -45,6 +46,33 @@ class StrategyServiceResources:
                 self.registry.register(template)
             except StrategyRegistrationError:  # pragma: no cover - already registered
                 continue
+        if self.shared_dependencies:
+            self.manager.set_shared_dependencies(**self.shared_dependencies)
+
+    def create_runner(self) -> StrategyRunner:
+        if self.runner_factory is None:
+            self.initialise()
+            assert self.runner_factory is not None
+        runner = self.runner_factory(self.manager)
+        self.shared_dependencies["event_dispatcher"] = runner.dispatch_market_event
+        self.manager.set_shared_dependencies(**self.shared_dependencies)
+        return runner
+
+    def set_market_data_dependencies(
+        self,
+        *,
+        pubsub: Any | None = None,
+        candle_history_loader: Callable[[str, str, int], Any] | None = None,
+    ) -> None:
+        updates: dict[str, Any] = {}
+        if pubsub is not None:
+            updates["pubsub"] = pubsub
+        if candle_history_loader is not None:
+            updates["candle_history_loader"] = candle_history_loader
+        if not updates:
+            return
+        self.shared_dependencies.update(updates)
+        self.manager.set_shared_dependencies(**self.shared_dependencies)
 
     async def _default_order_handler(
         self, strategy, orders: list[Mapping[str, Any]]
