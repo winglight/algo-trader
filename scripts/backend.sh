@@ -2,6 +2,13 @@
 set -euo pipefail
 IFS=$'\n\t'
 
+if [[ -z "${BASH_VERSINFO:-}" || "${BASH_VERSINFO[0]}" -lt 4 ]]; then
+  echo "[backend] ERROR: scripts/backend.sh requires Bash 4.0 or newer." >&2
+  echo "[backend] Detected Bash version ${BASH_VERSION:-unknown}." >&2
+  echo "[backend] On macOS, install a modern Bash (e.g. via 'brew install bash') and run the script with that interpreter." >&2
+  exit 2
+fi
+
 usage() {
   cat <<'USAGE'
 Usage: scripts/backend.sh <command> [uvicorn-args...]
