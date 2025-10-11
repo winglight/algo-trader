@@ -1,0 +1,69 @@
+"""Shared helpers for environment generation scripts."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Iterable
+
+ROOT_DIR = Path(__file__).resolve().parents[1]
+
+_SHARED_DEFAULTS: dict[str, str] = {
+    "IB_GATEWAY_HOST": "127.0.0.1",
+    "IB_GATEWAY_PORT": "4002",
+    "REDIS_URL": "redis://127.0.0.1:6379/0",
+    "MARIADB_URL": "mariadb://app_user:change_me@127.0.0.1:3306/algo_trader",
+}
+
+
+def _parse_env_file(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if not key:
+            continue
+        if value and value[0] == value[-1] and value[0] in {"\"", "'"}:
+            value = value[1:-1]
+        values[key] = value
+    return values
+
+
+def _load_candidate_envs() -> list[dict[str, str]]:
+    candidates: list[dict[str, str]] = []
+    for name in (".env", ".env.example"):
+        path = ROOT_DIR / name
+        if path.exists():
+            candidates.append(_parse_env_file(path))
+    return candidates
+
+
+def load_shared_env_values(keys: Iterable[str] | None = None) -> dict[str, str]:
+    """Load selected values from the root ``.env`` file or fall back to defaults."""
+
+    keys = tuple(keys) if keys is not None else tuple(_SHARED_DEFAULTS.keys())
+    env_sources = _load_candidate_envs()
+    resolved: dict[str, str] = {}
+
+    for key in keys:
+        value = os.environ.get(key)
+        if value is not None and value != "":
+            resolved[key] = value
+            continue
+
+        for source in env_sources:
+            candidate = source.get(key)
+            if candidate is not None and candidate != "":
+                resolved[key] = candidate
+                break
+        else:
+            resolved[key] = _SHARED_DEFAULTS.get(key, "")
+
+    return resolved
+

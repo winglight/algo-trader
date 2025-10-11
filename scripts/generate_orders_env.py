@@ -13,13 +13,23 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+from _env_shared import load_shared_env_values
 from src.ib.config import IBGatewaySettings
 from src.orders.config import OrdersServiceSettings
 
 
 def _default_content() -> str:
     orders_settings = OrdersServiceSettings()
-    ib_settings = IBGatewaySettings()
+
+    shared_env = load_shared_env_values()
+
+    base_ib = IBGatewaySettings()
+    ib_host = shared_env["IB_GATEWAY_HOST"] or base_ib.host
+    try:
+        ib_port = int(shared_env["IB_GATEWAY_PORT"])
+    except (TypeError, ValueError):
+        ib_port = base_ib.port
+    ib_settings = IBGatewaySettings(host=ib_host, port=ib_port)
 
     return (
         dedent(
@@ -62,7 +72,7 @@ def _default_content() -> str:
             ORDERS_AUTO_CONFIGURE_IB=1
 
             # Redis connection URL
-            REDIS_URL=redis://127.0.0.1:6379/0
+            REDIS_URL={shared_env["REDIS_URL"]}
 
             # Database connection (SQLite 默认用于本地测试，可替换为 MariaDB DSN)
             ORDERS_DATABASE_DSN=sqlite:///data/orders.db
