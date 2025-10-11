@@ -17,6 +17,7 @@ from .models import (
     RiskRule,
     TrailingStopConfig,
 )
+from .repository import RiskRuleRepository
 
 __all__ = [
     "RiskEngineSettings",
@@ -33,4 +34,5 @@ __all__ = [
     "RiskEventLevel",
     "RiskRule",
     "TrailingStopConfig",
+    "RiskRuleRepository",
 ]

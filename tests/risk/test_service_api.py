@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 from collections import Counter
-from typing import Any, Iterator
+from typing import Iterator, Tuple
 
 import pytest
 from fastapi.testclient import TestClient
 
 from src.orders.models import OrderSide
 from src.risk.models import LossLimit, PositionLimit, RiskRule
+from src.risk.repository import RiskRuleRepository
 from src.risk.engine import OrderEvaluationContext
 from src.risk_service import create_app
 from src.risk_service.config import RiskServiceSettings
@@ -17,8 +18,10 @@ from tests.risk.conftest import DummyPublisher
 
 
 @pytest.fixture
-async def risk_service(dummy_publisher: DummyPublisher) -> RiskService:
-    service = RiskService(publisher=dummy_publisher)
+async def risk_service(
+    dummy_publisher: DummyPublisher, risk_repository: RiskRuleRepository
+) -> RiskService:
+    service = RiskService(publisher=dummy_publisher, repository=risk_repository)
     await service.startup()
     try:
         yield service
@@ -48,8 +51,11 @@ async def test_risk_service_rule_crud(risk_service: RiskService) -> None:
 
 
 @pytest.mark.anyio("asyncio")
-async def test_risk_service_evaluation_records_events(dummy_publisher: DummyPublisher) -> None:
-    service = RiskService(publisher=dummy_publisher)
+async def test_risk_service_evaluation_records_events(
+    dummy_publisher: DummyPublisher, risk_repository: RiskRuleRepository
+) -> None:
+    service = RiskService(publisher=dummy_publisher, repository=risk_repository)
+    await service.startup()
     await service.upsert_rule(
         RiskRule(
             rule_id="limit",
@@ -77,8 +83,13 @@ async def test_risk_service_evaluation_records_events(dummy_publisher: DummyPubl
 
 
 @pytest.fixture
-def risk_client(dummy_publisher: DummyPublisher) -> Iterator[tuple[TestClient, DummyPublisher]]:
-    resources = RiskServiceResources(publisher=dummy_publisher)
+def risk_client(
+    dummy_publisher: DummyPublisher, risk_repository_sync: RiskRuleRepository
+) -> Iterator[Tuple[TestClient, DummyPublisher]]:
+    resources = RiskServiceResources(
+        publisher=dummy_publisher,
+        repository=risk_repository_sync,
+    )
     app = create_app(RiskServiceSettings(), resources)
     with TestClient(app) as client:
         yield client, dummy_publisher

@@ -1,0 +1,103 @@
+-- Schema initialization for the algo-trader services.
+--
+-- This script provisions the MariaDB tables required by the
+-- order management, configuration, and optimizer components.
+
+CREATE TABLE IF NOT EXISTS config (
+    config_key VARCHAR(191) NOT NULL PRIMARY KEY,
+    config_value TEXT NULL,
+    description TEXT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version VARCHAR(255) NOT NULL PRIMARY KEY,
+    applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS orders (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    command_id VARCHAR(191) NULL,
+    order_id VARCHAR(191) NULL,
+    client_order_id VARCHAR(191) NULL,
+    ib_order_id VARCHAR(191) NULL,
+    symbol VARCHAR(64) NOT NULL,
+    action VARCHAR(64) NULL,
+    side VARCHAR(16) NULL,
+    quantity DOUBLE NULL,
+    order_type VARCHAR(32) NULL,
+    price DOUBLE NULL,
+    limit_price DOUBLE NULL,
+    stop_price DOUBLE NULL,
+    status VARCHAR(32) NOT NULL DEFAULT 'Submitted',
+    executed_at DATETIME NULL,
+    order_timestamp DATETIME NULL,
+    fill_price DOUBLE NULL,
+    filled_quantity DOUBLE NULL,
+    remaining_quantity DOUBLE NULL,
+    avg_fill_price DOUBLE NULL,
+    order_source VARCHAR(32) NULL,
+    strategy VARCHAR(191) NULL,
+    strategy_name VARCHAR(191) NULL,
+    rule_id VARCHAR(191) NULL,
+    parent_order_id VARCHAR(191) NULL,
+    exchange VARCHAR(64) NULL,
+    sec_type VARCHAR(64) NULL,
+    notes TEXT NULL,
+    commission DOUBLE NULL,
+    pnl DOUBLE NULL,
+    realized_pnl DOUBLE NULL,
+    unrealized_pnl DOUBLE NULL,
+    trigger VARCHAR(191) NULL,
+    trigger_type VARCHAR(64) NULL,
+    trigger_status VARCHAR(64) NULL,
+    trigger_price DOUBLE NULL,
+    account VARCHAR(191) NULL,
+    source VARCHAR(191) NULL,
+    raw_payload JSON NULL,
+    is_deleted TINYINT(1) NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT uq_orders_command_id UNIQUE KEY (command_id),
+    CONSTRAINT uq_orders_client_order_id UNIQUE KEY (client_order_id),
+    CONSTRAINT uq_orders_ib_order_id UNIQUE KEY (ib_order_id)
+);
+
+CREATE INDEX idx_orders_symbol_status ON orders (symbol, status);
+CREATE INDEX idx_orders_strategy ON orders (strategy);
+CREATE INDEX idx_orders_created_at ON orders (created_at);
+
+CREATE TABLE IF NOT EXISTS risk_rules (
+    rule_id VARCHAR(191) NOT NULL PRIMARY KEY,
+    symbol VARCHAR(191) NULL,
+    enabled TINYINT(1) NOT NULL DEFAULT 1,
+    position_limit JSON NULL,
+    loss_limit JSON NULL,
+    stop_loss_offset DOUBLE NULL,
+    take_profit_offset DOUBLE NULL,
+    trailing_stop JSON NULL,
+    notes TEXT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+);
+
+CREATE INDEX idx_risk_rules_symbol ON risk_rules (symbol);
+CREATE INDEX idx_risk_rules_enabled ON risk_rules (enabled);
+
+CREATE TABLE IF NOT EXISTS optimizer_jobs (
+    job_id VARCHAR(191) NOT NULL PRIMARY KEY,
+    strategy_id VARCHAR(191) NOT NULL,
+    objective VARCHAR(128) NOT NULL,
+    status VARCHAR(32) NOT NULL DEFAULT 'pending',
+    progress DOUBLE NOT NULL DEFAULT 0,
+    metadata JSON NULL,
+    parameter_space JSON NULL,
+    result_payload JSON NULL,
+    error TEXT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+);
+
+CREATE INDEX idx_optimizer_jobs_status ON optimizer_jobs (status);
+CREATE INDEX idx_optimizer_jobs_created_at ON optimizer_jobs (created_at);

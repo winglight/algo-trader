@@ -1,8 +1,41 @@
 from __future__ import annotations
 
-from typing import Any
+import asyncio
+from typing import AsyncIterator, Iterator, Tuple
 
 import pytest
+
+from src.database.engine import AsyncEngine, create_async_engine, create_session_factory
+from src.database.settings import DatabaseSettings
+from src.risk.repository import RiskRuleRepository
+
+
+async def _create_risk_repository() -> Tuple[RiskRuleRepository, AsyncEngine]:
+    settings = DatabaseSettings(dsn="sqlite+memory://")
+    engine = create_async_engine(settings)
+    session_factory = create_session_factory(engine)
+
+    async with engine.begin() as session:
+        await session.execute(
+            """
+            CREATE TABLE risk_rules (
+                rule_id TEXT PRIMARY KEY,
+                symbol TEXT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                position_limit TEXT NULL,
+                loss_limit TEXT NULL,
+                stop_loss_offset REAL NULL,
+                take_profit_offset REAL NULL,
+                trailing_stop TEXT NULL,
+                notes TEXT NULL,
+                created_at TEXT DEFAULT (datetime('now')),
+                updated_at TEXT DEFAULT (datetime('now'))
+            )
+            """
+        )
+
+    repository = RiskRuleRepository(session_factory)
+    return repository, engine
 
 
 class DummyPublisher:
@@ -28,3 +61,21 @@ def anyio_backend() -> str:
     """Force asyncio backend for anyio-powered async tests."""
 
     return "asyncio"
+
+
+@pytest.fixture
+async def risk_repository() -> AsyncIterator[RiskRuleRepository]:
+    repository, engine = await _create_risk_repository()
+    try:
+        yield repository
+    finally:
+        await engine.dispose()
+
+
+@pytest.fixture
+def risk_repository_sync() -> Iterator[RiskRuleRepository]:
+    repository, engine = asyncio.run(_create_risk_repository())
+    try:
+        yield repository
+    finally:
+        asyncio.run(engine.dispose())
