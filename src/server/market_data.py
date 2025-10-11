@@ -7,8 +7,11 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Iterable
+from typing import Any, Awaitable, Callable, Iterable, Mapping
 from uuid import uuid4
+
+import httpx
+from pydantic import BaseModel, ConfigDict, Field
 
 if find_spec("queue_manager") is not None:
     from queue_manager.queue import TaskQueue
@@ -23,6 +26,13 @@ __all__ = [
     "BackfillManager",
     "CatalogEntry",
     "MarketDataCatalog",
+    "MarketDataAvailability",
+    "MarketDataKlineResponse",
+    "MarketDataRangeResponse",
+    "MarketDataServiceClient",
+    "MarketDataServiceError",
+    "MarketDataServiceResponseError",
+    "MarketDataServiceUnavailable",
 ]
 
 
@@ -406,4 +416,230 @@ def _ensure_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc)
+
+
+class MarketDataBarPayload(BaseModel):
+    """Representation of a single market data bar returned by the service."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    timestamp: datetime = Field(..., description="Timestamp of the bar in UTC")
+    open: float = Field(..., description="Open price")
+    high: float = Field(..., description="High price")
+    low: float = Field(..., description="Low price")
+    close: float = Field(..., description="Close price")
+    volume: float | None = Field(None, description="Traded volume for the interval")
+
+
+class MarketDataRangeResponse(BaseModel):
+    """Payload returned when querying raw historical bars."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    symbol: str = Field(..., description="Symbol identifier")
+    timeframe: str = Field(..., description="Timeframe of the cached data")
+    count: int = Field(..., ge=0, description="Number of bars returned")
+    items: list[MarketDataBarPayload] = Field(
+        default_factory=list,
+        description="Collection of bar entries from the downstream service",
+    )
+    start: datetime | None = Field(
+        None, description="Inclusive start bound echoed by the downstream service"
+    )
+    end: datetime | None = Field(
+        None, description="Inclusive end bound echoed by the downstream service"
+    )
+
+
+class MarketDataKlineResponse(BaseModel):
+    """Payload returned for aggregated kline queries."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    symbol: str = Field(..., description="Symbol identifier")
+    timeframe: str = Field(..., description="Source timeframe used for aggregation")
+    interval_seconds: int = Field(..., gt=0, description="Aggregation interval")
+    duration_seconds: int = Field(..., gt=0, description="Requested duration")
+    count: int = Field(..., ge=0, description="Number of aggregated buckets")
+    items: list[MarketDataBarPayload] = Field(
+        default_factory=list,
+        description="Collection of aggregated bar entries",
+    )
+    end: datetime | None = Field(
+        None, description="End timestamp echoed by the downstream service"
+    )
+
+
+class MarketDataAvailability(BaseModel):
+    """Availability metadata for cached historical data."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    symbol: str = Field(..., description="Symbol identifier")
+    data_type: str = Field(..., description="Underlying data type (timeframe)")
+    file_count: int = Field(..., ge=0, description="Number of files contributing")
+    total_size: int = Field(..., ge=0, description="Total disk usage in bytes")
+    start: datetime | None = Field(
+        None, description="Earliest timestamp available for the symbol"
+    )
+    end: datetime | None = Field(
+        None, description="Latest timestamp available for the symbol"
+    )
+
+
+class MarketDataServiceError(RuntimeError):
+    """Base exception raised for market data proxy errors."""
+
+
+@dataclass(slots=True)
+class MarketDataServiceResponseError(MarketDataServiceError):
+    """Raised when the downstream service returns an error response."""
+
+    status_code: int
+    detail: str | None = None
+
+    def __str__(self) -> str:  # pragma: no cover - trivial formatting helper
+        message = self.detail or "Market data service returned an error"
+        return f"{message} (status={self.status_code})"
+
+
+class MarketDataServiceUnavailable(MarketDataServiceError):
+    """Raised when the downstream market data service cannot be reached."""
+
+
+class MarketDataServiceClient:
+    """HTTP client wrapper for the downstream Market Data service."""
+
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        timeout: float = 5.0,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._base_url = base_url.rstrip("/")
+        self._timeout = timeout
+        self._transport = transport
+        self._client: httpx.AsyncClient | None = None
+
+    async def aclose(self) -> None:
+        """Close the underlying HTTP client if it was created."""
+
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
+
+    async def fetch_historical(
+        self,
+        *,
+        symbol: str,
+        timeframe: str | None = None,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> MarketDataRangeResponse:
+        params: dict[str, Any] = {"symbol": symbol}
+        if timeframe:
+            params["timeframe"] = timeframe
+        if start:
+            params["start"] = _ensure_utc(start).isoformat()
+        if end:
+            params["end"] = _ensure_utc(end).isoformat()
+
+        payload = await self._request("GET", "/market/historical", params=params)
+        return MarketDataRangeResponse.model_validate(payload)
+
+    async def fetch_kline(
+        self,
+        *,
+        symbol: str,
+        interval_seconds: int,
+        duration_seconds: int,
+        timeframe: str | None = None,
+        end: datetime | None = None,
+    ) -> MarketDataKlineResponse:
+        params: dict[str, Any] = {
+            "symbol": symbol,
+            "interval_seconds": interval_seconds,
+            "duration_seconds": duration_seconds,
+        }
+        if timeframe:
+            params["timeframe"] = timeframe
+        if end:
+            params["end"] = _ensure_utc(end).isoformat()
+
+        payload = await self._request("GET", "/market/kline", params=params)
+        return MarketDataKlineResponse.model_validate(payload)
+
+    async def fetch_availability(
+        self,
+        *,
+        symbol: str,
+        timeframe: str | None = None,
+        refresh: bool = False,
+    ) -> MarketDataAvailability:
+        params: dict[str, Any] = {"symbol": symbol}
+        if timeframe:
+            params["timeframe"] = timeframe
+        if refresh:
+            params["refresh"] = "true"
+
+        payload = await self._request("GET", "/market/availability", params=params)
+        return MarketDataAvailability.model_validate(payload)
+
+    async def _ensure_client(self) -> httpx.AsyncClient:
+        if self._client is None:
+            self._client = httpx.AsyncClient(
+                base_url=self._base_url,
+                timeout=self._timeout,
+                transport=self._transport,
+            )
+        return self._client
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        json: Mapping[str, Any] | None = None,
+    ) -> Any:
+        client = await self._ensure_client()
+        try:
+            response = await client.request(method, path, params=params, json=json)
+        except httpx.RequestError as exc:
+            raise MarketDataServiceUnavailable(
+                "Market data service request failed"
+            ) from exc
+
+        if response.status_code >= 400:
+            detail = self._extract_error_detail(response)
+            raise MarketDataServiceResponseError(response.status_code, detail)
+
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise MarketDataServiceResponseError(
+                response.status_code,
+                "Market data service returned invalid JSON",
+            ) from exc
+
+        if not isinstance(data, Mapping):
+            raise MarketDataServiceResponseError(
+                response.status_code,
+                "Market data service returned an unexpected payload",
+            )
+
+        return data
+
+    @staticmethod
+    def _extract_error_detail(response: httpx.Response) -> str | None:
+        try:
+            payload = response.json()
+        except ValueError:
+            return response.text or None
+        if isinstance(payload, Mapping):
+            detail = payload.get("detail")
+            if isinstance(detail, str):
+                return detail
+        return response.text or None
 

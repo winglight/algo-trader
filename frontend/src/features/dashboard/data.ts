@@ -161,7 +161,11 @@ export const dashboardMockData: DashboardData = {
       { price: 175.4, size: 1100 },
       { price: 175.45, size: 950 },
       { price: 175.5, size: 890 }
-    ]
+    ],
+    midPrice: 175.35,
+    spread: 0.1,
+    symbol: 'AAPL',
+    updatedAt: '2024-04-29T09:30:00Z'
   },
   symbols: [
     { symbol: 'AAPL', description: 'Apple Inc.', exchange: 'NASDAQ' },
@@ -176,5 +180,48 @@ export const dashboardMockData: DashboardData = {
     { value: '1h', label: '1小时' },
     { value: '1d', label: '日线' }
   ],
-  selectedTimeframe: '5m'
+  selectedTimeframe: '5m',
+  marketKline: {
+    symbol: 'AAPL',
+    timeframe: '5m',
+    intervalSeconds: 300,
+    durationSeconds: 3600,
+    end: '2024-04-29T09:25:00Z',
+    bars: [
+      { timestamp: '2024-04-29T08:30:00Z', open: 174.92, high: 175.4, low: 174.8, close: 175.15, volume: 128340 },
+      { timestamp: '2024-04-29T08:35:00Z', open: 175.15, high: 175.5, low: 175.02, close: 175.34, volume: 142180 },
+      { timestamp: '2024-04-29T08:40:00Z', open: 175.34, high: 175.62, low: 175.12, close: 175.48, volume: 118920 },
+      { timestamp: '2024-04-29T08:45:00Z', open: 175.48, high: 175.78, low: 175.32, close: 175.65, volume: 102340 },
+      { timestamp: '2024-04-29T08:50:00Z', open: 175.65, high: 175.82, low: 175.44, close: 175.7, volume: 98760 },
+      { timestamp: '2024-04-29T08:55:00Z', open: 175.7, high: 175.9, low: 175.42, close: 175.62, volume: 113420 },
+      { timestamp: '2024-04-29T09:00:00Z', open: 175.62, high: 175.86, low: 175.35, close: 175.58, volume: 125780 },
+      { timestamp: '2024-04-29T09:05:00Z', open: 175.58, high: 175.72, low: 175.28, close: 175.42, volume: 119870 },
+      { timestamp: '2024-04-29T09:10:00Z', open: 175.42, high: 175.55, low: 175.12, close: 175.18, volume: 121560 },
+      { timestamp: '2024-04-29T09:15:00Z', open: 175.18, high: 175.44, low: 175.02, close: 175.32, volume: 111240 },
+      { timestamp: '2024-04-29T09:20:00Z', open: 175.32, high: 175.52, low: 175.1, close: 175.4, volume: 105330 },
+      { timestamp: '2024-04-29T09:25:00Z', open: 175.4, high: 175.6, low: 175.22, close: 175.4, volume: 98210 }
+    ]
+  },
+  marketAvailability: {
+    symbol: 'AAPL',
+    timeframe: '5m',
+    fileCount: 12,
+    totalSize: 2359296,
+    start: '2024-04-01T00:00:00Z',
+    end: '2024-04-29T09:25:00Z',
+    refreshedAt: '2024-04-29T09:30:00Z'
+  },
+  marketTicker: {
+    symbol: 'AAPL',
+    bid: 175.35,
+    ask: 175.45,
+    last: 175.4,
+    lastSize: 320,
+    close: 173.8,
+    midPrice: 175.4,
+    spread: 0.1,
+    change: 1.6,
+    changePercent: 0.92,
+    updatedAt: '2024-04-29T09:29:50Z'
+  }
 };
