@@ -9,6 +9,18 @@ from src.strategy.metrics import (
     StrategyPerformanceService,
 )
 
+class _StubPubSub:
+    async def listen(self, channel: str):
+        async def _generator():
+            try:
+                while True:
+                    await asyncio.sleep(3600)
+                    if False:  # pragma: no cover - generator placeholder
+                        yield {}
+            except asyncio.CancelledError:
+                raise
+        return _generator()
+
 
 def test_strategy_playback_generates_orders_and_metrics():
     resources = StrategyServiceResources()
@@ -17,10 +29,11 @@ def test_strategy_playback_generates_orders_and_metrics():
         resources.performance_service, interval_seconds=0.05
     )
     resources.initialise()
+    resources.set_market_data_dependencies(pubsub=_StubPubSub())
 
     manager = resources.manager
     registry: StrategyRegistry = resources.registry
-    runner = resources.runner_factory(manager)
+    runner = resources.create_runner()
     performance = resources.performance_service
     scheduler = resources.metrics_scheduler
 

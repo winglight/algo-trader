@@ -1,0 +1,186 @@
+"""Depth-of-market subscription helpers for strategies."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable, Mapping
+
+from src.strategy.base import BaseStrategy
+
+try:  # pragma: no cover - optional typing dependency
+    from src.redis_client.pubsub import PubSubChannel
+except Exception:  # pragma: no cover - fallback when redis client unavailable
+    PubSubChannel = Any  # type: ignore[misc, assignment]
+
+
+_Dispatcher = Callable[[Mapping[str, Any]], Awaitable[None]]
+
+
+def _coerce_float(value: Any) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):  # pragma: no cover - defensive
+        return 0.0
+
+
+@dataclass
+class DOMSubscriptionStrategy(BaseStrategy):
+    """Base strategy that subscribes to Redis DOM snapshots and emits events."""
+
+    symbol: str = ""
+    subscription_id: str | None = None
+    dom_channel: str = "market.dom"
+    redis_channel_prefix: str | None = None
+
+    _pubsub: PubSubChannel | None = field(default=None, init=False, repr=False)
+    _dispatch_event: _Dispatcher | None = field(default=None, init=False, repr=False)
+    _listener_task: asyncio.Task[None] | None = field(
+        default=None, init=False, repr=False
+    )
+    _latest_snapshot: Mapping[str, Any] | None = field(
+        default=None, init=False, repr=False
+    )
+
+    def __post_init__(self) -> None:  # noqa: D401 - defer to parent docstring
+        super().__post_init__()
+        if self.symbol:
+            self.symbol = self.symbol.upper()
+        if not self.subscription_id and self.symbol:
+            self.subscription_id = self.symbol
+
+    # ------------------------------------------------------------------
+    def set_dependencies(
+        self,
+        *,
+        pubsub: PubSubChannel | None = None,
+        event_dispatcher: Callable[[str, Mapping[str, Any]], Awaitable[None]] | None = None,
+        **dependencies: Any,
+    ) -> None:
+        """Inject Redis pubsub and event dispatcher dependencies."""
+
+        super().set_dependencies(**dependencies)
+        if pubsub is not None:
+            self._pubsub = pubsub
+        if event_dispatcher is not None:
+            async def _dispatch(payload: Mapping[str, Any]) -> None:
+                result = event_dispatcher(self.name, payload)
+                if asyncio.iscoroutine(result):
+                    await result
+            self._dispatch_event = _dispatch
+
+    # ------------------------------------------------------------------
+    def start(self) -> bool:
+        if not self.symbol and not self.subscription_id:
+            self.logger.warning("DOM subscription requires a symbol or subscription_id")
+            return False
+        started = super().start()
+        if not started:
+            return False
+        if self._dispatch_event is None or self._pubsub is None:
+            self.logger.warning(
+                "DOMSubscriptionStrategy missing pubsub/event dispatcher dependencies"
+            )
+            super().stop()
+            return False
+        loop = asyncio.get_running_loop()
+        self._listener_task = loop.create_task(
+            self._run_listener(), name=f"{self.name}-dom-listener"
+        )
+        return True
+
+    # ------------------------------------------------------------------
+    def stop(self) -> bool:
+        stopped = super().stop()
+        if stopped:
+            self._cancel_listener()
+        return stopped
+
+    # ------------------------------------------------------------------
+    def _cancel_listener(self) -> None:
+        task = self._listener_task
+        if task is None:
+            return
+        task.cancel()
+        self._listener_task = None
+
+    # ------------------------------------------------------------------
+    async def _run_listener(self) -> None:
+        assert self._pubsub is not None
+        dispatcher = self._dispatch_event
+        if dispatcher is None:
+            return
+        channel = self._resolve_channel(self.dom_channel)
+        try:
+            stream = await self._pubsub.listen(channel)
+            async for message in stream:
+                if not self.active:
+                    break
+                if not isinstance(message, Mapping):
+                    continue
+                if not self._accept_snapshot(message):
+                    continue
+                snapshot = dict(message)
+                self._latest_snapshot = snapshot
+                event = self._build_dom_event(snapshot)
+                try:
+                    await dispatcher(event)
+                except Exception:  # pragma: no cover - downstream errors
+                    self.logger.exception("DOM event dispatch failed")
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # pragma: no cover - runtime listener failure
+            self.logger.exception("DOM listener crashed")
+        finally:
+            self._listener_task = None
+
+    # ------------------------------------------------------------------
+    def _resolve_channel(self, name: str) -> str:
+        prefix = (self.redis_channel_prefix or "").strip()
+        if not prefix:
+            return name
+        return f"{prefix}{name}"
+
+    # ------------------------------------------------------------------
+    def _accept_snapshot(self, snapshot: Mapping[str, Any]) -> bool:
+        target_id = (self.subscription_id or "").strip()
+        if not target_id:
+            return True
+        candidate = str(snapshot.get("subscription_id", "")).strip()
+        if candidate:
+            return candidate == target_id
+        symbol = str(snapshot.get("symbol", "")).strip().upper()
+        return bool(symbol) and symbol == (self.symbol or "").upper()
+
+    # ------------------------------------------------------------------
+    def _build_dom_event(self, snapshot: Mapping[str, Any]) -> Mapping[str, Any]:
+        bids = snapshot.get("bids") or []
+        asks = snapshot.get("asks") or []
+        bid_volume = sum(_coerce_float(level.get("size")) for level in bids)
+        ask_volume = sum(_coerce_float(level.get("size")) for level in asks)
+        event = {
+            "type": "dom",
+            "symbol": snapshot.get("symbol") or self.symbol,
+            "subscription_id": snapshot.get("subscription_id")
+            or self.subscription_id,
+            "timestamp": snapshot.get("timestamp"),
+            "bid_volume": bid_volume,
+            "ask_volume": ask_volume,
+            "mid_price": snapshot.get("mid_price"),
+            "spread": snapshot.get("spread"),
+            "best_bid": snapshot.get("best_bid"),
+            "best_ask": snapshot.get("best_ask"),
+            "depth": snapshot.get("depth"),
+            "total_bid_size": snapshot.get("total_bid_size", bid_volume),
+            "total_ask_size": snapshot.get("total_ask_size", ask_volume),
+            "snapshot": snapshot,
+        }
+        return event
+
+    # ------------------------------------------------------------------
+    def latest_snapshot(self) -> Mapping[str, Any] | None:
+        snapshot = self._latest_snapshot
+        if snapshot is None:
+            return None
+        return dict(snapshot)
+
