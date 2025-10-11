@@ -73,6 +73,8 @@ class AppSettings:
     account_request_timeout: float = 5.0
     orders_service_url: str | None = None
     orders_request_timeout: float = 5.0
+    market_data_service_url: str | None = None
+    market_data_request_timeout: float = 5.0
 
     def __post_init__(self) -> None:
         """Augment configuration with sensible defaults based on provided URLs."""
@@ -106,6 +108,19 @@ class AppSettings:
         websocket_channels.add("orders.fill")
         channel_mappings.setdefault("orders.status", "orders.status")
         channel_mappings.setdefault("orders.fill", "orders.fill")
+
+        if self.market_data_service_url:
+            base_url = self.market_data_service_url.rstrip("/")
+            if base_url:
+                openapi_url = f"{base_url}/openapi.json"
+                if not any(doc.name == "market-data" for doc in docs):
+                    docs.append(
+                        ServiceDocConfig(name="market-data", openapi_url=openapi_url)
+                    )
+        websocket_channels.update({"market.ticker", "market.dom", "market.depth"})
+        channel_mappings.setdefault("market.ticker", "market.ticker")
+        channel_mappings.setdefault("market.dom", "market.dom")
+        channel_mappings.setdefault("market.depth", "market.depth")
 
         object.__setattr__(self, "service_docs", tuple(docs))
         object.__setattr__(self, "websocket_channels", tuple(sorted(websocket_channels)))
@@ -231,6 +246,15 @@ def load_app_settings(env: dict[str, str] | None = None) -> AppSettings:
     orders_request_timeout = float(
         env.get("ORDERS_SERVICE_TIMEOUT", str(defaults.orders_request_timeout))
     )
+    market_data_service_url = (
+        env.get("MARKET_DATA_SERVICE_URL", defaults.market_data_service_url or "") or None
+    )
+    market_data_request_timeout = float(
+        env.get(
+            "MARKET_DATA_SERVICE_TIMEOUT",
+            str(defaults.market_data_request_timeout),
+        )
+    )
 
     return AppSettings(
         app_name=app_name,
@@ -264,4 +288,6 @@ def load_app_settings(env: dict[str, str] | None = None) -> AppSettings:
         account_request_timeout=account_request_timeout,
         orders_service_url=orders_service_url,
         orders_request_timeout=orders_request_timeout,
+        market_data_service_url=market_data_service_url,
+        market_data_request_timeout=market_data_request_timeout,
     )
