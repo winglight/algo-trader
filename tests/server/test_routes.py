@@ -26,6 +26,7 @@ from server.account import AccountServiceClient
 from server.market_data import MarketDataServiceClient
 from server.orders import OrderServiceClient
 from server.risk import RiskServiceClient
+from server.strategy import StrategyServiceClient
 from server.services import RestartResult
 from queue_manager.queue import TaskQueue
 from queue_manager.settings import QueueSettings
@@ -247,6 +248,120 @@ def risk_app() -> Iterator[TestClient]:
         yield test_client
 
 
+@pytest.fixture()
+def strategy_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
+    template_payload = {
+        "identifier": "mean-reversion",
+        "name": "MeanReversionStrategy",
+        "description": "Demo mean reversion template",
+        "parameters": {
+            "lookback": {"type": "int", "default": 5},
+            "threshold": {"type": "float", "default": 0.5},
+        },
+    }
+
+    strategy_payload = {
+        "name": "mean-reversion",
+        "description": "Mean reversion demo",
+        "enabled": True,
+        "active": False,
+        "skip_weekends": True,
+        "windows": [{"start": "09:30:00", "end": "16:00:00"}],
+        "parameters": [
+            {"name": "lookback", "type": "int", "value": 5},
+            {"name": "threshold", "type": "float", "value": 0.5},
+        ],
+    }
+
+    updated_strategy_payload = {
+        **strategy_payload,
+        "skip_weekends": False,
+        "windows": [{"start": "10:00:00", "end": "15:00:00"}],
+    }
+
+    performance_payload = {
+        "summary": {"trade_count": 3, "total_pnl": 120.0},
+        "orders": {
+            "items": [
+                {
+                    "strategy_id": "mean-reversion",
+                    "timestamp": "2024-05-01T10:00:00+00:00",
+                    "quantity": 1,
+                    "price": 100.0,
+                    "side": "BUY",
+                    "pnl": 10.0,
+                }
+            ],
+            "total": 1,
+            "page": 2,
+            "page_size": 10,
+            "has_next": False,
+        },
+        "realtime": {"pnl": 12.5, "drawdown": -3.0},
+    }
+
+    metrics_payload = {"metrics": {"pnl": 12.5, "exposure": 100000.0}}
+
+    captured: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        entry = {
+            "path": request.url.path,
+            "method": request.method,
+            "params": dict(request.url.params),
+        }
+        if request.content:
+            entry["json"] = json.loads(request.content.decode())
+        captured.append(entry)
+
+        if request.url.path == "/strategies/templates" and request.method == "GET":
+            return httpx.Response(200, json={"templates": [template_payload]})
+        if request.url.path == "/strategies" and request.method == "GET":
+            return httpx.Response(200, json={"strategies": [strategy_payload]})
+        if request.url.path == "/strategies" and request.method == "POST":
+            body = entry.get("json", {})
+            assert body["strategy_id"] == "mean-reversion"
+            assert body["schedule"]["skip_weekends"] is True
+            assert body["schedule"]["windows"] == [{"start": "09:30:00", "end": "16:00:00"}]
+            return httpx.Response(201, json={"strategy": strategy_payload})
+        if request.url.path == "/strategies/mean-reversion/start":
+            assert entry["params"].get("ignore_schedule") == "true"
+            return httpx.Response(200, json={"strategy": {**strategy_payload, "active": True}})
+        if request.url.path == "/strategies/mean-reversion/stop":
+            return httpx.Response(200, json={"strategy": strategy_payload})
+        if request.url.path == "/strategies/mean-reversion/parameters":
+            body = entry.get("json", {})
+            assert body["parameters"] == {"threshold": 0.7}
+            return httpx.Response(200, json={"parameters": body["parameters"]})
+        if request.url.path == "/strategies/mean-reversion/schedule":
+            body = entry.get("json", {})
+            assert body["skip_weekends"] is False
+            assert body["windows"] == [{"start": "10:00", "end": "15:00"}]
+            return httpx.Response(200, json={"strategy": updated_strategy_payload})
+        if request.url.path == "/strategies/mean-reversion/performance":
+            params = entry["params"]
+            assert params["period"] == "week"
+            assert params["page"] == "2"
+            assert params["page_size"] == "10"
+            return httpx.Response(200, json=performance_payload)
+        if request.url.path == "/strategies/mean-reversion/metrics":
+            return httpx.Response(200, json=metrics_payload)
+        if request.url.path == "/strategies/mean-reversion" and request.method == "DELETE":
+            return httpx.Response(200, json={"status": "deleted"})
+        raise AssertionError(f"unexpected request path: {request.url.path}")
+
+    transport = httpx.MockTransport(handler)
+    client = StrategyServiceClient(
+        "http://strategy-service",
+        transport=transport,
+    )
+    settings = AppSettings(strategy_service_url="http://strategy-service")
+    resources = AppResources(strategy_client=client)
+    application = create_app(settings=settings, resources=resources)
+    with TestClient(application) as test_client:
+        yield test_client, captured
+
+
 def _login_token(client: TestClient) -> str:
     response = client.post(
         "/auth/login",
@@ -414,6 +529,104 @@ def test_risk_proxy_routes(risk_app: TestClient) -> None:
     payload = metrics_response.json()
     assert payload["total_events"] == 1
     assert payload["rules"]["max-position"]["events"] == 1
+
+
+def test_strategy_proxy_routes(
+    strategy_app: tuple[TestClient, list[dict[str, Any]]]
+) -> None:
+    client, captured = strategy_app
+    token = _login_token(client)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    templates = client.get("/api/strategy/templates", headers=headers)
+    assert templates.status_code == 200
+    assert templates.json()["templates"][0]["identifier"] == "mean-reversion"
+
+    strategies = client.get("/api/strategy", headers=headers)
+    assert strategies.status_code == 200
+    assert strategies.json()["strategies"][0]["name"] == "mean-reversion"
+
+    create_response = client.post(
+        "/api/strategy",
+        json={
+            "strategy_id": "mean-reversion",
+            "strategy_type": "mean-reversion",
+            "title": "Mean Reversion",
+            "description": "Mean reversion demo",
+            "enabled": True,
+            "parameters": {"threshold": 0.5},
+            "schedule": {
+                "skip_weekends": True,
+                "windows": [{"start": "09:30:00", "end": "16:00:00"}],
+            },
+            "auto_start": False,
+            "ignore_schedule": False,
+        },
+        headers=headers,
+    )
+    assert create_response.status_code == 201
+
+    start_response = client.post(
+        "/api/strategy/mean-reversion/start",
+        params={"ignore_schedule": True},
+        headers=headers,
+    )
+    assert start_response.status_code == 200
+    assert start_response.json()["strategy"]["active"] is True
+
+    params_response = client.post(
+        "/api/strategy/mean-reversion/parameters",
+        json={"parameters": {"threshold": 0.7}},
+        headers=headers,
+    )
+    assert params_response.status_code == 200
+    assert params_response.json()["parameters"]["threshold"] == 0.7
+
+    schedule_response = client.post(
+        "/api/strategy/mean-reversion/schedule",
+        json={
+            "skip_weekends": False,
+            "windows": [{"start": "10:00", "end": "15:00"}],
+        },
+        headers=headers,
+    )
+    assert schedule_response.status_code == 200
+    assert schedule_response.json()["strategy"]["skip_weekends"] is False
+
+    performance = client.get(
+        "/api/strategy/mean-reversion/performance",
+        params={"period": "week", "page": 2, "page_size": 10},
+        headers=headers,
+    )
+    assert performance.status_code == 200
+    payload = performance.json()
+    assert payload["summary"]["trade_count"] == 3
+    assert payload["orders"]["page"] == 2
+
+    metrics = client.get(
+        "/api/strategy/mean-reversion/metrics",
+        headers=headers,
+    )
+    assert metrics.status_code == 200
+    assert metrics.json()["metrics"]["pnl"] == 12.5
+
+    stop_response = client.post(
+        "/api/strategy/mean-reversion/stop",
+        headers=headers,
+    )
+    assert stop_response.status_code == 200
+
+    delete_response = client.delete(
+        "/api/strategy/mean-reversion",
+        headers=headers,
+    )
+    assert delete_response.status_code == 200
+    assert delete_response.json()["status"] == "deleted"
+
+    assert len(captured) == 10
+    assert captured[0]["path"] == "/strategies/templates"
+    assert captured[1]["path"] == "/strategies"
+    assert captured[-1]["path"] == "/strategies/mean-reversion"
 
 
 def test_docs_aggregation(monkeypatch: pytest.MonkeyPatch) -> None:

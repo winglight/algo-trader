@@ -1,0 +1,26 @@
+# Strategy 服务 IB 配置与环境生成说明
+
+## 1. 背景
+- Strategy 服务在运行时需要一组环境变量来驱动 FastAPI 元数据、Redis 推送频道以及策略指标调度参数。
+- 为与 Account / Orders / Market Data / Risk 服务保持一致，仓库提供自动化脚本生成 `.env.strategy` 模板，避免重复维护 Redis、IB 连接配置。
+- 模板与 `config/strategy_service.env.example` 内容保持同步，可通过脚本快速生成后根据部署环境调整。
+
+## 2. 生成脚本
+- 执行 `python scripts/generate_strategy_env.py`，默认写入 `config/strategy_service.env`。
+- 常用参数：
+  - `--output PATH`：指定输出路径（例如 `--output ./deploy/.env.strategy`）。
+  - `--overwrite`：目标文件已存在时需显式添加该参数才会覆盖，避免误删人工调优后的配置。
+- 脚本会读取当前环境中的 `REDIS_URL`、`IB_*` 变量以及已有的 `STRATEGY_*` 配置作为默认值；若未设置则写入示例中的默认项。
+
+## 3. 模板字段说明
+- **FastAPI 元数据**：`STRATEGY_APP_NAME`、`STRATEGY_APP_VERSION`、`STRATEGY_DOCS_URL` 等控制服务标题、版本与 OpenAPI 地址。
+- **跨域设置**：`STRATEGY_CORS_ENABLED` 及 `STRATEGY_CORS_ALLOW_*` 控制 Web 管理端访问策略，默认关闭，可根据部署域名开放。
+- **Redis 推送**：`STRATEGY_STATUS_CHANNEL`、`STRATEGY_METRICS_CHANNEL`、`STRATEGY_PUBLISH_STATUS_EVENTS`、`STRATEGY_PUBLISH_METRIC_EVENTS` 指定状态/指标推送频道与是否启用推送，需与主程序和前端约定保持一致。
+- **指标调度**：`STRATEGY_METRICS_REFRESH_INTERVAL` 与 `STRATEGY_PERFORMANCE_PERIODS` 决定实时指标刷新频率与聚合周期列表，可按部署需求调低或扩展。
+- **共享配置**：`REDIS_URL` 指向消息总线；脚本同时写入 `IB_*` 字段，便于在策略需要直接访问 IB 网关时复用连接。详细含义参见《IB Connection Manager 指引》与《IB 服务客户端模板说明》。
+
+## 4. 部署建议
+- 生成模板后，可根据策略运行规模调整推送频道前缀（如 `prod.strategy.status`）以隔离多环境消息。
+- 若 Strategy 服务需与主程序共用 Redis，可在执行脚本前通过 `.env` 预设 `REDIS_URL` 确保输出一致。
+- 建议将最终 `.env.strategy` 纳入部署管道（systemd、Docker Compose、Kubernetes Secret 等），并与主程序共享的 `.env` 一并加载，确保 Redis 与 IB 连接参数一致。
+- 当新增策略指标或自定义统计周期时，同步更新 `STRATEGY_PERFORMANCE_PERIODS`，减少前端/服务端字段不一致的风险。

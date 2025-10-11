@@ -29,7 +29,9 @@
 - Risk 服务依赖以下环境变量：`RISK_APP_NAME`、`RISK_APP_VERSION`、`RISK_APP_DEBUG`、`RISK_DOCS_URL`、`RISK_REDOC_URL`、`RISK_OPENAPI_URL`、`RISK_CORS_ENABLED`、`RISK_CORS_ALLOW_ORIGINS`、`RISK_CORS_ALLOW_METHODS`、`RISK_CORS_ALLOW_HEADERS`、`RISK_REQUEST_ID_HEADER`、`RISK_ALERTS_CHANNEL`、`RISK_METRICS_CHANNEL`、`RISK_PUBLISH_METRICS`、`RISK_EVENT_HISTORY_LIMIT`、`RISK_PERFORMANCE_METRICS`；如需定制风控事件发布或统计维度，可在部署环境中覆盖这些变量。
 - 风险引擎支持通过环境变量调整追踪止损与告警等级：`RISK_TRAILING_COOLDOWN`、`RISK_DEFAULT_REDUCE_FRACTION`、`RISK_VIOLATION_EVENT_LEVEL`、`RISK_WARNING_EVENT_LEVEL`、`RISK_INFO_EVENT_LEVEL`。
 - Risk 服务提供 `scripts/generate_risk_env.py` 脚本与 `config/risk_service.env.example` 模板，统一生成 `.env.risk` 配置；脚本会保留 `IB_*` 字段以便与 Account/Orders/Market Data 服务共享同一组 IB 连接参数。
+- Strategy 服务提供 `scripts/generate_strategy_env.py` 脚本与 `config/strategy_service.env.example` 模板，覆盖 `STRATEGY_APP_NAME`、`STRATEGY_APP_VERSION`、`STRATEGY_DOCS_URL`、`STRATEGY_CORS_ENABLED`、`STRATEGY_CORS_ALLOW_*`、`STRATEGY_REQUEST_ID_HEADER`、`STRATEGY_STATUS_CHANNEL`、`STRATEGY_METRICS_CHANNEL`、`STRATEGY_PUBLISH_STATUS_EVENTS`、`STRATEGY_PUBLISH_METRIC_EVENTS`、`STRATEGY_METRICS_REFRESH_INTERVAL` 与 `STRATEGY_PERFORMANCE_PERIODS` 等字段，并保留 `IB_*` 连接配置供策略服务直接访问 IB 网关（详见《Strategy 服务 IB 配置与环境生成说明》）。
 - 主程序通过 `RISK_SERVICE_URL` 与 `RISK_SERVICE_TIMEOUT` 配置下游风控服务代理，启动时会自动聚合 Risk 服务 OpenAPI 并在 WebSocket 网关注册 `risk.alert`、`risk.metric` 推送频道。
+- 主程序通过 `STRATEGY_SERVICE_URL` 与 `STRATEGY_SERVICE_TIMEOUT` 连接 Strategy 服务，启动时自动聚合策略 OpenAPI 并注册 `strategy.status`、`strategy.metric` 推送频道。
 - Account 服务的独立环境文件固定命名为 `config/.env.account`，通过 `python scripts/generate_account_env.py` 自动生成。
   - 生成脚本会读取主程序 `.env`（如不存在则回退至 `.env.example`）中的 `REDIS_URL`、`MARIADB_*` 与 `IB_*` 等连接配置，写入到 `config/.env.account`，确保所有服务共用一致的 Redis、MariaDB 与 IB 网关参数。
   - Account 服务在启动时会优先加载 `config/.env.account`（若存在则补全环境变量），再与主 `.env` 合并，使得 `.env.account` 中仅需维护账户服务专属的 `ACCOUNT_*` 配置。
@@ -69,6 +71,7 @@
   - 每日可配置一个或多个生效时间段（`TimeWindow`），默认提供全天 (`00:00:00-23:59:59`) 的时间窗口。
   - `skip_weekends` 默认开启，周末（星期六、星期日）自动视为非交易日；如需周末运行可显式关闭。
   - 运行时可序列化导出时间窗口列表，便于前端展示与远程配置同步。
+  - 相关主程序聚合流程详见《Strategy 服务主程序聚合与推送对接说明》，环境变量与模板生成指引参见《Strategy 服务 IB 配置与环境生成说明》。
 - **Risk 服务**：执行仓位限制与止损/止盈策略（包含固定阈值与动态追踪），并将风险事件通知主程序。
 - 需要时可扩展其他服务（如通知中心、任务队列），但必须遵循 Redis 消息总线与统一日志规范。
 

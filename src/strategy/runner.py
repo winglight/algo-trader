@@ -1,0 +1,134 @@
+"""Strategy runner and supporting orchestration components."""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import suppress
+from typing import Any, Awaitable, Callable, Dict, List, Mapping
+
+from .base import BaseStrategy, StrategyError, StrategyManager
+
+__all__ = ["StrategyRunner", "StrategyEvent"]
+
+
+StrategyEvent = Mapping[str, Any]
+OrderHandler = Callable[[BaseStrategy, list[Mapping[str, Any]]], Awaitable[None]]
+
+
+class StrategyRunner:
+    """Coordinate strategy execution and market event dispatch."""
+
+    def __init__(
+        self,
+        manager: StrategyManager,
+        *,
+        order_handler: OrderHandler | None = None,
+    ) -> None:
+        self._manager = manager
+        self._order_handlers: List[OrderHandler] = []
+        if order_handler is not None:
+            self._order_handlers.append(order_handler)
+        self._tasks: Dict[str, asyncio.Task[None]] = {}
+        self._event_queues: Dict[str, asyncio.Queue[StrategyEvent]] = {}
+        self._configs: Dict[str, Mapping[str, Any]] = {}
+        self._stop_signals: Dict[str, asyncio.Event] = {}
+
+    # ------------------------------------------------------------------
+    def add_order_handler(self, handler: OrderHandler) -> None:
+        """Register an additional handler invoked for generated orders."""
+
+        if handler not in self._order_handlers:
+            self._order_handlers.append(handler)
+
+    # ------------------------------------------------------------------
+    def remove_order_handler(self, handler: OrderHandler) -> None:
+        """Remove a previously registered order handler."""
+
+        try:
+            self._order_handlers.remove(handler)
+        except ValueError:  # pragma: no cover - defensive
+            pass
+
+    # ------------------------------------------------------------------
+    def register_config(self, strategy_id: str, config: Mapping[str, Any]) -> None:
+        self._configs[strategy_id] = dict(config)
+
+    # ------------------------------------------------------------------
+    def unregister_config(self, strategy_id: str) -> None:
+        self._configs.pop(strategy_id, None)
+
+    # ------------------------------------------------------------------
+    async def start_strategy(self, strategy_id: str, *, ignore_schedule: bool = False) -> None:
+        if strategy_id in self._tasks:
+            return
+        strategy = self._manager.get(strategy_id)
+        started = self._manager.start(strategy_id, ignore_schedule=ignore_schedule)
+        if not started and not strategy.active:
+            return
+        queue: asyncio.Queue[StrategyEvent] = asyncio.Queue()
+        self._event_queues[strategy_id] = queue
+        stop_event = asyncio.Event()
+        self._stop_signals[strategy_id] = stop_event
+        task = asyncio.create_task(self._strategy_loop(strategy, queue, stop_event))
+        self._tasks[strategy_id] = task
+
+    # ------------------------------------------------------------------
+    async def stop_strategy(self, strategy_id: str) -> None:
+        strategy = self._manager.get(strategy_id)
+        if strategy_id in self._stop_signals:
+            self._stop_signals[strategy_id].set()
+        self._manager.stop(strategy_id)
+        queue = self._event_queues.get(strategy_id)
+        if queue is not None:
+            queue.put_nowait({"__stop__": True})
+        task = self._tasks.pop(strategy_id, None)
+        if task is not None:
+            with suppress(asyncio.CancelledError):
+                await task
+        self._event_queues.pop(strategy_id, None)
+        self._stop_signals.pop(strategy_id, None)
+
+    # ------------------------------------------------------------------
+    async def dispatch_market_event(self, strategy_id: str, event: StrategyEvent) -> None:
+        strategy = self._manager.get(strategy_id)
+        if not strategy.active:
+            return
+        queue = self._event_queues.get(strategy_id)
+        if queue is None:
+            queue = asyncio.Queue()
+            self._event_queues[strategy_id] = queue
+        await queue.put(event)
+
+    # ------------------------------------------------------------------
+    async def shutdown(self) -> None:
+        for strategy_id in list(self._tasks):
+            await self.stop_strategy(strategy_id)
+
+    # ------------------------------------------------------------------
+    async def _strategy_loop(
+        self,
+        strategy: BaseStrategy,
+        queue: asyncio.Queue[StrategyEvent],
+        stop_event: asyncio.Event,
+    ) -> None:
+        try:
+            await strategy.on_start()
+            while strategy.active and not stop_event.is_set():
+                event = await queue.get()
+                if event.get("__stop__"):
+                    break
+                await strategy.on_market_event(event)
+                orders = await strategy.generate_orders()
+                if orders and self._order_handlers:
+                    payload = list(orders)
+                    for handler in self._order_handlers:
+                        await handler(strategy, list(payload))
+        except Exception as exc:  # pragma: no cover - defensive logging
+            strategy.logger.exception("Strategy loop crashed: %s", exc)
+            raise StrategyError(f"Strategy '{strategy.name}' loop failed") from exc
+        finally:
+            await strategy.on_stop()
+            strategy.stop()
+            self._tasks.pop(strategy.name, None)
+            self._event_queues.pop(strategy.name, None)
+            self._stop_signals.pop(strategy.name, None)

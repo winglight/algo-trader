@@ -1,0 +1,87 @@
+import { createAsyncThunk } from '@reduxjs/toolkit';
+import type {
+  StrategyItem,
+  StrategyMetricsSnapshot,
+  StrategyPerformanceSnapshot
+} from '@features/dashboard/types';
+import type { RootState } from '@store/index';
+import {
+  getStrategyMetricsSnapshot,
+  getStrategyPerformanceSnapshot,
+  listStrategiesMapped,
+  mapStrategyRecord,
+  startStrategyRequest,
+  stopStrategyRequest,
+  type StrategyMetricsParams,
+  type StrategyPerformanceParams,
+  type StrategyStartParams,
+  type StrategyStopParams,
+  type StrategyRecordPayload
+} from '@services/strategyApi';
+
+export const loadStrategies = createAsyncThunk<StrategyItem[], void, { state: RootState }>(
+  'strategies/loadList',
+  async (_, thunkAPI) => {
+    const token = thunkAPI.getState().auth.token;
+    if (!token) {
+      throw new Error('缺少访问令牌，无法加载策略列表');
+    }
+    return listStrategiesMapped(token);
+  }
+);
+
+export const loadStrategyPerformance = createAsyncThunk<
+  { id: string; performance: StrategyPerformanceSnapshot; metrics: StrategyMetricsSnapshot | null },
+  StrategyPerformanceParams,
+  { state: RootState }
+>('strategies/loadPerformance', async (params, thunkAPI) => {
+  const token = thunkAPI.getState().auth.token;
+  if (!token) {
+    throw new Error('缺少访问令牌，无法加载策略绩效');
+  }
+  const { performance, metrics } = await getStrategyPerformanceSnapshot(token, params);
+  return { id: params.strategyId, performance, metrics };
+});
+
+export const loadStrategyMetrics = createAsyncThunk<
+  { id: string; metrics: StrategyMetricsSnapshot | null },
+  StrategyMetricsParams,
+  { state: RootState }
+>('strategies/loadMetrics', async (params, thunkAPI) => {
+  const token = thunkAPI.getState().auth.token;
+  if (!token) {
+    throw new Error('缺少访问令牌，无法加载策略指标');
+  }
+  const metrics = await getStrategyMetricsSnapshot(token, params);
+  return { id: params.strategyId, metrics };
+});
+
+const mapRecordToItem = (record: StrategyRecordPayload): StrategyItem => {
+  return mapStrategyRecord(record);
+};
+
+export const startStrategy = createAsyncThunk<
+  StrategyItem,
+  StrategyStartParams,
+  { state: RootState }
+>('strategies/start', async (params, thunkAPI) => {
+  const token = thunkAPI.getState().auth.token;
+  if (!token) {
+    throw new Error('缺少访问令牌，无法启动策略');
+  }
+  const record = await startStrategyRequest(token, params);
+  return mapRecordToItem(record);
+});
+
+export const stopStrategy = createAsyncThunk<
+  StrategyItem,
+  StrategyStopParams,
+  { state: RootState }
+>('strategies/stop', async (params, thunkAPI) => {
+  const token = thunkAPI.getState().auth.token;
+  if (!token) {
+    throw new Error('缺少访问令牌，无法停止策略');
+  }
+  const record = await stopStrategyRequest(token, params);
+  return mapRecordToItem(record);
+});
