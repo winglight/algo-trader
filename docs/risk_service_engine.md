@@ -1,0 +1,41 @@
+# Risk 服务风控模型与引擎实现说明
+
+## 1. 目标
+- 在 `src/risk` 中交付可重用的风控引擎，覆盖仓位/损失限制、固定止盈止损与动态追踪止损能力。
+- 为后续 API、事件推送与服务化提供基础数据结构与评估流程。
+- 支持与 Account/Orders 服务解耦的上下文输入，便于单元测试与后续集成。
+
+## 2. 核心组成
+### 2.1 配置与模型
+- `RiskEngineSettings`：控制追踪止损冷却时间、默认减仓比例与告警等级映射，支持 `load_risk_settings()` 从环境变量加载。
+- `RiskRule`：声明式规则描述，字段包含：
+  - `symbol` 匹配范围（`None` 表示全局）。
+  - `PositionLimit`（`max_net`、`max_long`、`max_short`），约束仓位规模。
+  - `LossLimit`（`max_unrealized`、`max_unrealized_pct`），控制浮亏阈值。
+  - `stop_loss_offset`/`take_profit_offset`：固定价差止损/止盈。
+  - `TrailingStopConfig`：动态追踪止损，支持价格差与百分比混合触发。
+- `RiskEvent`/`RiskAction`：标准化风控事件与推荐动作，用于主程序和通知中心消费。
+
+### 2.2 风控引擎
+- `RiskEngine` 管理规则、运行时状态与评估流程：
+  - `evaluate_order()` 根据 `OrderEvaluationContext` 预测仓位，命中限制时返回 `RiskDecision`，携带阻断动作。
+  - `evaluate_position()` 在 `PositionRiskContext` 上执行仓位限制、浮亏限制、固定止盈止损、追踪止损，生成事件列表。
+  - 追踪止损内部维护 `_RuleState`（高/低水位、冷却时间、仓位方向），在仓位归零或方向切换时自动重置。
+- 事件生成统一通过 `_build_reduce_event()`、`_build_close_event()`、`_build_order_event()`，确保指标字段一致，便于后续统计。
+
+## 3. 运行机制
+1. **仓位限制**：按净仓/多头/空头阈值判断，超限时计算所需减仓数量并输出 `REDUCE_POSITION` 动作。
+2. **浮亏限制**：优先使用上下文提供的 `unrealized_pnl`，否则根据 `market_price` 与成本价计算；支持绝对值与占用资金百分比双重限制。
+3. **固定止盈止损**：按价差阈值触发，止盈事件默认使用 `warning` 等级，止损使用 `critical` 等级。
+4. **动态追踪止损**：
+   - 多头记录峰值，空头记录谷值。
+   - 同时支持绝对价差与百分比，取阈值上限判断。
+   - 触发后可按照配置冷却，避免重复告警。
+
+## 4. 单元测试
+- `tests/risk/test_engine.py` 覆盖仓位阻断、浮亏平仓、追踪止损与止盈等级等关键场景，确保逻辑可回归。
+
+## 5. 后续工作
+- 将 `RiskEngine` 注入独立 FastAPI 服务，暴露规则 CRUD 与评估接口。
+- 将事件发布至 Redis/WebSocket，并补充绩效汇总逻辑。
+- 与 Strategy 服务协同定义策略级风控配置的同步与复用流程。

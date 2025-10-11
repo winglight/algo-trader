@@ -1,53 +1,100 @@
 import PanelCard from './PanelCard';
 import styles from './RiskRulesPanel.module.css';
-import { RiskRuleItem } from '../types';
+import type { RiskRuleItem } from '../types';
 
 interface RiskRulesPanelProps {
   rules: RiskRuleItem[];
 }
 
+const formatNumber = (value?: number | null, digits = 2): string => {
+  if (typeof value !== 'number' || Number.isNaN(value)) {
+    return '-';
+  }
+  return value.toFixed(digits);
+};
+
+const formatPercent = (value?: number | null): string => {
+  if (typeof value !== 'number' || Number.isNaN(value)) {
+    return '-';
+  }
+  return `${(value * 100).toFixed(1)}%`;
+};
+
+const formatPositionLimit = (
+  limit: RiskRuleItem['positionLimit']
+): string => {
+  if (!limit) {
+    return '-';
+  }
+  const parts: string[] = [];
+  if (typeof limit.maxNet === 'number') {
+    parts.push(`净 ${limit.maxNet}`);
+  }
+  if (typeof limit.maxLong === 'number') {
+    parts.push(`多 ${limit.maxLong}`);
+  }
+  if (typeof limit.maxShort === 'number') {
+    parts.push(`空 ${limit.maxShort}`);
+  }
+  return parts.length ? parts.join(' / ') : '-';
+};
+
+const formatLastEvent = (timestamp?: string | null): string => {
+  if (!timestamp) {
+    return '—';
+  }
+  const date = new Date(timestamp);
+  if (Number.isNaN(date.getTime())) {
+    return '—';
+  }
+  return date.toLocaleString();
+};
+
 function RiskRulesPanel({ rules }: RiskRulesPanelProps) {
   return (
-    <PanelCard
-      title="风险规则"
-      subtitle="止损/止盈与ATR参数"
-      actions={[{ label: '新增规则' }]}
-    >
+    <PanelCard title="风险规则" subtitle="规则状态与风险限制概览">
       <div className={styles.tableWrapper}>
         <table className={styles.table}>
           <thead>
             <tr>
               <th>合约</th>
-              <th>类型</th>
-              <th>止损</th>
-              <th>止盈</th>
-              <th>ATR 倍数</th>
               <th>状态</th>
-              <th>更新时间</th>
-              <th>操作</th>
+              <th>类型</th>
+              <th>仓位限制</th>
+              <th>止损偏移</th>
+              <th>止盈偏移</th>
+              <th>跟踪参数</th>
+              <th>最近事件</th>
+              <th>事件数</th>
             </tr>
           </thead>
           <tbody>
             {rules.map((rule) => (
               <tr key={rule.id}>
-                <td>{rule.symbol}</td>
-                <td>
-                  <span className={styles.ruleType}>
-                    {rule.ruleType === 'trailing' ? '跟踪' : '固定'}
-                  </span>
-                </td>
-                <td>{rule.stopLoss.toFixed(2)}</td>
-                <td>{rule.takeProfit.toFixed(2)}</td>
-                <td>{rule.atrMultiplier ? rule.atrMultiplier.toFixed(1) : '-'}</td>
+                <td>{rule.symbol ?? '全局'}</td>
                 <td className={rule.enabled ? styles.enabled : styles.disabled}>
                   {rule.enabled ? '启用' : '停用'}
                 </td>
-                <td>{new Date(rule.updatedAt).toLocaleTimeString()}</td>
                 <td>
-                  <button type="button" className={styles.toggleButton}>
-                    {rule.enabled ? '禁用' : '启用'}
-                  </button>
+                  <span className={styles.ruleType}>
+                    {rule.type === 'trailing' ? '跟踪' : '固定'}
+                  </span>
                 </td>
+                <td>{formatPositionLimit(rule.positionLimit)}</td>
+                <td>{formatNumber(rule.stopLossOffset)}</td>
+                <td>{formatNumber(rule.takeProfitOffset)}</td>
+                <td>
+                  {rule.type === 'trailing'
+                    ? [
+                        formatNumber(rule.trailingDistance),
+                        formatPercent(rule.trailingPercent)
+                      ]
+                        .filter((value) => value !== '-')
+                        .join(' / ') || '—'
+                    : '—'}
+                </td>
+                <td>{formatLastEvent(rule.metrics?.lastEventAt)}</td>
+                <td>{rule.metrics?.events ?? 0}</td>
               </tr>
             ))}
           </tbody>
