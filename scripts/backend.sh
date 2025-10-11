@@ -97,7 +97,7 @@ get_service_display_name() {
 get_service_default_env() {
   case "$1" in
     api) echo "${project_root}/.env" ;;
-    account) echo "${project_root}/config/.env.account" ;;
+    account) echo "${project_root}/config/account_service.env" ;;
     orders) echo "${project_root}/config/orders_service.env" ;;
     market_data) echo "${project_root}/config/market_data_service.env" ;;
     risk) echo "${project_root}/config/risk_service.env" ;;
@@ -109,7 +109,7 @@ get_service_default_env() {
 get_service_fallback_env() {
   case "$1" in
     api) echo "${project_root}/.env.example" ;;
-    account) echo "${project_root}/config/.env.account.example" ;;
+    account) echo "${project_root}/config/account_service.env.example" ;;
     orders) echo "${project_root}/config/orders_service.env.example" ;;
     market_data) echo "${project_root}/config/market_data_service.env.example" ;;
     risk) echo "${project_root}/config/risk_service.env.example" ;;

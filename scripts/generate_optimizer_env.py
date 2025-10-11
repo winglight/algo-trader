@@ -95,6 +95,9 @@ def _default_content() -> str:
             # Shared Redis connection
             REDIS_URL={redis_url}
 
+            # MariaDB connection (inherits values from the root `.env`)
+            MARIADB_URL={shared_env["MARIADB_URL"]}
+
             # IB Gateway connection (optional)
             IB_GATEWAY_HOST={ib_settings.host}
             IB_GATEWAY_PORT={ib_settings.port}

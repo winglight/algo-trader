@@ -8,6 +8,16 @@ from dataclasses import dataclass
 
 from .settings import DatabaseSettings
 
+# SQLAlchemy imports (optional)
+try:
+    from sqlalchemy.ext.asyncio import AsyncEngine as SQLAlchemyAsyncEngine
+    from sqlalchemy.ext.asyncio import AsyncSession as SQLAlchemyAsyncSession
+    from sqlalchemy.ext.asyncio import create_async_engine as sqlalchemy_create_async_engine
+    from sqlalchemy import text
+    SQLALCHEMY_AVAILABLE = True
+except ImportError:
+    SQLALCHEMY_AVAILABLE = False
+
 
 @dataclass(slots=True)
 class AsyncCursorResult:
@@ -77,6 +87,76 @@ class AsyncEngine:
         await asyncio.to_thread(self.connection.close)
 
 
+# SQLAlchemy wrapper classes for unified interface
+if SQLALCHEMY_AVAILABLE:
+    class SQLAlchemyAsyncCursorResult:
+        """Wrapper around SQLAlchemy result for unified interface."""
+        
+        def __init__(self, result):
+            self._result = result
+            
+        async def fetchall(self):
+            return self._result.fetchall()
+            
+        async def fetchone(self):
+            return self._result.fetchone()
+            
+        @property
+        def rowcount(self):
+            return self._result.rowcount
+    
+    
+    class SQLAlchemyAsyncSessionWrapper:
+        """Wrapper around SQLAlchemy AsyncSession for unified interface."""
+        
+        def __init__(self, session: SQLAlchemyAsyncSession):
+            self._session = session
+            
+        async def __aenter__(self):
+            return self
+            
+        async def __aexit__(self, exc_type, exc, tb):
+            if exc_type is None:
+                await self._session.commit()
+            else:
+                await self._session.rollback()
+            await self._session.close()
+            
+        async def execute(self, sql: str, parameters=None):
+            if parameters is None:
+                parameters = {}
+            result = await self._session.execute(text(sql), parameters)
+            return SQLAlchemyAsyncCursorResult(result)
+            
+        async def commit(self):
+            await self._session.commit()
+            
+        async def rollback(self):
+            await self._session.rollback()
+    
+    
+    class SQLAlchemyAsyncEngineWrapper:
+        """Wrapper around SQLAlchemy AsyncEngine for unified interface."""
+        
+        def __init__(self, engine: SQLAlchemyAsyncEngine):
+            self._engine = engine
+            
+        @asynccontextmanager
+        async def begin(self):
+            async with self._engine.begin() as conn:
+                session = SQLAlchemyAsyncSessionWrapper(SQLAlchemyAsyncSession(bind=conn))
+                yield session
+                
+        def session_factory(self):
+            def _session_factory():
+                session = SQLAlchemyAsyncSession(self._engine)
+                return SQLAlchemyAsyncSessionWrapper(session)
+            return _session_factory
+            
+        async def dispose(self):
+            await self._engine.dispose()
+
+
 def _create_sqlite_connection(dsn: str) -> sqlite3.Connection:
     if dsn in {"sqlite:///:memory:", "sqlite+memory://"}:
         conn = sqlite3.connect(":memory:", check_same_thread=False)
@@ -90,10 +170,42 @@ def _create_sqlite_connection(dsn: str) -> sqlite3.Connection:
 
 
 def create_async_engine(settings: DatabaseSettings) -> AsyncEngine:
-    """Create a lightweight async engine for SQLite-backed tests."""
-
-    connection = _create_sqlite_connection(settings.dsn)
-    return AsyncEngine(connection)
+    """Create an async engine for SQLite (testing) or MariaDB/MySQL (production)."""
+    
+    dsn = settings.dsn
+    
+    # Handle SQLite DSNs (for testing)
+    if dsn.startswith(("sqlite://", "sqlite+memory://")):
+        connection = _create_sqlite_connection(dsn)
+        return AsyncEngine(connection)
+    
+    # Handle MariaDB/MySQL DSNs (for production)
+    if dsn.startswith(("mariadb://", "mysql://")):
+        if not SQLALCHEMY_AVAILABLE:
+            raise RuntimeError(
+                "SQLAlchemy is required for MariaDB/MySQL connections. "
+                "Please install it with: pip install sqlalchemy aiomysql"
+            )
+        
+        # Convert mariadb:// to mysql+aiomysql:// for SQLAlchemy
+        if dsn.startswith("mariadb://"):
+            sqlalchemy_dsn = dsn.replace("mariadb://", "mysql+aiomysql://", 1)
+        else:
+            sqlalchemy_dsn = dsn.replace("mysql://", "mysql+aiomysql://", 1)
+        
+        # Create SQLAlchemy async engine
+        sqlalchemy_engine = sqlalchemy_create_async_engine(
+            sqlalchemy_dsn,
+            pool_size=getattr(settings, 'pool_size', 10),
+            max_overflow=getattr(settings, 'max_overflow', 5),
+            pool_recycle=getattr(settings, 'pool_recycle', 1800),
+            echo=getattr(settings, 'echo', False)
+        )
+        
+        return SQLAlchemyAsyncEngineWrapper(sqlalchemy_engine)
+    
+    # Fallback for unsupported DSNs
+    raise ValueError(f"Unsupported DSN: {dsn}")
 
 
 def create_session_factory(engine: AsyncEngine):
@@ -104,8 +216,16 @@ def create_session_factory(engine: AsyncEngine):
 
 __all__ = [
     "AsyncCursorResult",
-    "AsyncEngine",
+    "AsyncEngine", 
     "AsyncSession",
     "create_async_engine",
     "create_session_factory",
 ]
+
+# Add SQLAlchemy classes to exports if available
+if SQLALCHEMY_AVAILABLE:
+    __all__.extend([
+        "SQLAlchemyAsyncEngineWrapper",
+        "SQLAlchemyAsyncSessionWrapper", 
+        "SQLAlchemyAsyncCursorResult",
+    ])
