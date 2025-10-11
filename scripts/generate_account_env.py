@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 from pathlib import Path
 from textwrap import dedent
@@ -14,6 +13,7 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+from _env_shared import load_shared_env_values
 from src.account.config import AccountServiceSettings
 from src.account.environment import (
     ACCOUNT_ENV_PRIMARY_PATHS,
@@ -26,23 +26,17 @@ def _default_content() -> str:
     ensure_account_env_loaded()
 
     account_settings = AccountServiceSettings()
-    ib_settings = IBGatewaySettings.from_env()
+    shared_env = load_shared_env_values()
+    redis_url = shared_env["REDIS_URL"]
+    mariadb_url = shared_env["MARIADB_URL"]
 
-    env = os.environ
-
-    def _env_value(key: str, default: str = "") -> str:
-        value = env.get(key)
-        if value is None or value == "":
-            return default
-        return value
-
-    redis_url = _env_value("REDIS_URL", "redis://127.0.0.1:6379/0")
-    mariadb_url = _env_value("MARIADB_URL", "")
-    mariadb_pool_size = _env_value("MARIADB_POOL_SIZE", "")
-    mariadb_max_overflow = _env_value("MARIADB_MAX_OVERFLOW", "")
-    mariadb_pool_recycle = _env_value("MARIADB_POOL_RECYCLE", "")
-    mariadb_retry_attempts = _env_value("MARIADB_RETRY_ATTEMPTS", "")
-    mariadb_retry_base_delay = _env_value("MARIADB_RETRY_BASE_DELAY", "")
+    base_ib = IBGatewaySettings()
+    ib_host = shared_env["IB_GATEWAY_HOST"] or base_ib.host
+    try:
+        ib_port = int(shared_env["IB_GATEWAY_PORT"])
+    except (TypeError, ValueError):
+        ib_port = base_ib.port
+    ib_settings = IBGatewaySettings(host=ib_host, port=ib_port)
 
     return dedent(
         f"""
@@ -89,11 +83,6 @@ def _default_content() -> str:
 
         # MariaDB connection (inherits values from the root `.env`)
         MARIADB_URL={mariadb_url}
-        MARIADB_POOL_SIZE={mariadb_pool_size}
-        MARIADB_MAX_OVERFLOW={mariadb_max_overflow}
-        MARIADB_POOL_RECYCLE={mariadb_pool_recycle}
-        MARIADB_RETRY_ATTEMPTS={mariadb_retry_attempts}
-        MARIADB_RETRY_BASE_DELAY={mariadb_retry_base_delay}
 
         # IB Gateway connection (see docs/ib_connection_manager.md for details)
         IB_GATEWAY_HOST={ib_settings.host}
