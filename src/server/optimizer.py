@@ -1,0 +1,223 @@
+"""HTTP client and schema definitions for the Optimizer service proxy layer."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Mapping
+
+import httpx
+from pydantic import BaseModel, ConfigDict, Field
+
+__all__ = [
+    "OptimizerJobPayload",
+    "OptimizerJobListResponse",
+    "OptimizerJobResponse",
+    "OptimizerJobResultPayload",
+    "OptimizerJobResultResponse",
+    "OptimizerServiceClient",
+    "OptimizerServiceError",
+    "OptimizerServiceResponseError",
+    "OptimizerServiceUnavailable",
+]
+
+
+class OptimizerJobResultPayload(BaseModel):
+    """Representation of an optimizer job result."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    best_parameters: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Parameter set that achieved the best score",
+    )
+    metrics: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Evaluation metrics reported by the optimizer",
+    )
+    samples: int = Field(..., ge=0, description="Number of samples evaluated")
+    completed_at: datetime = Field(
+        ..., description="Timestamp when the optimizer finished running"
+    )
+
+
+class OptimizerJobPayload(BaseModel):
+    """Serializer for optimizer job snapshots."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    job_id: str = Field(..., description="Unique identifier for the optimizer job")
+    strategy_id: str = Field(..., description="Strategy identifier referenced by the job")
+    objective: str = Field(..., description="Objective key used for optimisation")
+    status: str = Field(..., description="Current job status as reported downstream")
+    progress: float = Field(..., ge=0.0, le=1.0, description="Completion percentage")
+    created_at: datetime = Field(..., description="Job creation timestamp")
+    updated_at: datetime = Field(..., description="Timestamp of the last update")
+    metadata: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Arbitrary metadata supplied when the job was created",
+    )
+    parameter_space: dict[str, list[Any]] = Field(
+        default_factory=dict,
+        description="Parameter ranges explored by the optimizer",
+    )
+    result: OptimizerJobResultPayload | None = Field(
+        None, description="Result payload when the job completed successfully"
+    )
+    error: str | None = Field(None, description="Error message when the job failed")
+
+
+class OptimizerJobResponse(BaseModel):
+    """Envelope returned for single job queries."""
+
+    job: OptimizerJobPayload
+
+
+class OptimizerJobListResponse(BaseModel):
+    """Response payload when listing optimizer jobs."""
+
+    items: list[OptimizerJobPayload] = Field(
+        default_factory=list,
+        description="Collection of job snapshots",
+    )
+
+
+class OptimizerJobResultResponse(BaseModel):
+    """Result payload returned for completed jobs."""
+
+    job_id: str = Field(..., description="Identifier of the job that produced the result")
+    status: str = Field(..., description="Latest status of the job")
+    result: OptimizerJobResultPayload = Field(
+        ..., description="Result data returned by the optimizer service"
+    )
+    error: str | None = Field(None, description="Optional failure description")
+
+
+class OptimizerServiceError(RuntimeError):
+    """Base exception raised for optimizer proxy failures."""
+
+
+@dataclass(slots=True)
+class OptimizerServiceResponseError(OptimizerServiceError):
+    """Raised when the downstream optimizer service responds with an error."""
+
+    status_code: int
+    detail: str | None = None
+
+    def __str__(self) -> str:  # pragma: no cover - formatting helper
+        message = self.detail or "Optimizer service returned an error"
+        return f"{message} (status={self.status_code})"
+
+
+class OptimizerServiceUnavailable(OptimizerServiceError):
+    """Raised when the optimizer service cannot be reached."""
+
+
+class OptimizerServiceClient:
+    """HTTP client wrapper used to communicate with the optimizer service."""
+
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        timeout: float = 5.0,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._base_url = base_url.rstrip("/")
+        self._timeout = timeout
+        self._transport = transport
+        self._client: httpx.AsyncClient | None = None
+
+    async def aclose(self) -> None:
+        """Close the underlying HTTP client if it was created."""
+
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
+
+    async def submit_job(self, payload: Mapping[str, Any]) -> OptimizerJobPayload:
+        """Submit a new optimizer job and return its snapshot."""
+
+        response = await self._request("POST", "/optimizer/tasks", json=dict(payload))
+        job = response.get("job") if isinstance(response, Mapping) else None
+        if not isinstance(job, Mapping):
+            raise OptimizerServiceResponseError(
+                502,
+                "Optimizer service returned an unexpected payload",
+            )
+        return OptimizerJobPayload.model_validate(job)
+
+    async def list_jobs(self) -> OptimizerJobListResponse:
+        """Retrieve all optimizer jobs."""
+
+        response = await self._request("GET", "/optimizer/tasks")
+        return OptimizerJobListResponse.model_validate(response)
+
+    async def get_job(self, job_id: str) -> OptimizerJobPayload:
+        """Fetch a single optimizer job snapshot."""
+
+        response = await self._request("GET", f"/optimizer/tasks/{job_id}")
+        job = response.get("job") if isinstance(response, Mapping) else None
+        if not isinstance(job, Mapping):
+            raise OptimizerServiceResponseError(
+                502,
+                "Optimizer service returned an unexpected payload",
+            )
+        return OptimizerJobPayload.model_validate(job)
+
+    async def get_job_result(self, job_id: str) -> OptimizerJobResultResponse:
+        """Fetch the result for a completed optimizer job."""
+
+        response = await self._request(
+            "GET", f"/optimizer/tasks/{job_id}/result"
+        )
+        return OptimizerJobResultResponse.model_validate(response)
+
+    async def _ensure_client(self) -> httpx.AsyncClient:
+        if self._client is None:
+            self._client = httpx.AsyncClient(
+                base_url=self._base_url,
+                timeout=self._timeout,
+                transport=self._transport,
+            )
+        return self._client
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        json: Mapping[str, Any] | None = None,
+    ) -> Any:
+        client = await self._ensure_client()
+        try:
+            response = await client.request(method, path, params=params, json=json)
+        except httpx.RequestError as exc:
+            raise OptimizerServiceUnavailable(
+                "Optimizer service request failed"
+            ) from exc
+
+        if response.status_code >= 400:
+            detail = self._extract_error_detail(response)
+            raise OptimizerServiceResponseError(response.status_code, detail)
+
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise OptimizerServiceResponseError(
+                response.status_code,
+                "Optimizer service returned invalid JSON",
+            ) from exc
+
+    @staticmethod
+    def _extract_error_detail(response: httpx.Response) -> str | None:
+        try:
+            payload = response.json()
+        except ValueError:
+            return response.text or None
+        if isinstance(payload, Mapping):
+            detail = payload.get("detail")
+            if isinstance(detail, str):
+                return detail
+        return response.text or None

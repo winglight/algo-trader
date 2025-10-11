@@ -25,6 +25,7 @@ from server import (
 from server.account import AccountServiceClient
 from server.market_data import MarketDataServiceClient
 from server.orders import OrderServiceClient
+from server.optimizer import OptimizerServiceClient
 from server.risk import RiskServiceClient
 from server.strategy import StrategyServiceClient
 from server.services import RestartResult
@@ -362,6 +363,70 @@ def strategy_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
         yield test_client, captured
 
 
+@pytest.fixture()
+def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
+    job_payload = {
+        "job_id": "demo-job",
+        "strategy_id": "mean-reversion",
+        "objective": "sharpe",
+        "status": "completed",
+        "progress": 1.0,
+        "created_at": "2024-06-14T00:00:00+00:00",
+        "updated_at": "2024-06-14T00:05:00+00:00",
+        "metadata": {"requested_by": "qa"},
+        "parameter_space": {"lookback": [5, 10]},
+        "result": {
+            "best_parameters": {"lookback": 5},
+            "metrics": {"sharpe": 1.5},
+            "samples": 20,
+            "completed_at": "2024-06-14T00:05:00+00:00",
+        },
+    }
+    result_payload = {
+        "job_id": "demo-job",
+        "status": "completed",
+        "result": job_payload["result"],
+        "error": None,
+    }
+
+    captured: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        entry = {
+            "path": request.url.path,
+            "method": request.method,
+            "params": dict(request.url.params),
+        }
+        if request.content:
+            entry["json"] = json.loads(request.content.decode())
+        captured.append(entry)
+
+        if request.url.path == "/optimizer/tasks" and request.method == "POST":
+            payload = entry.get("json", {})
+            assert payload["strategy_id"] == "mean-reversion"
+            assert payload["parameter_space"] == {"lookback": [5, 10]}
+            assert payload["objective"] == "sharpe"
+            return httpx.Response(202, json={"job": job_payload})
+        if request.url.path == "/optimizer/tasks" and request.method == "GET":
+            return httpx.Response(200, json={"items": [job_payload]})
+        if request.url.path == "/optimizer/tasks/demo-job" and request.method == "GET":
+            return httpx.Response(200, json={"job": job_payload})
+        if request.url.path == "/optimizer/tasks/demo-job/result":
+            return httpx.Response(200, json=result_payload)
+        raise AssertionError(f"unexpected optimizer request: {request.url.path}")
+
+    transport = httpx.MockTransport(handler)
+    client = OptimizerServiceClient(
+        "http://optimizer-service",
+        transport=transport,
+    )
+    settings = AppSettings(optimizer_service_url="http://optimizer-service")
+    resources = AppResources(optimizer_client=client)
+    application = create_app(settings=settings, resources=resources)
+    with TestClient(application) as test_client:
+        yield test_client, captured
+
+
 def _login_token(client: TestClient) -> str:
     response = client.post(
         "/auth/login",
@@ -627,6 +692,53 @@ def test_strategy_proxy_routes(
     assert captured[0]["path"] == "/strategies/templates"
     assert captured[1]["path"] == "/strategies"
     assert captured[-1]["path"] == "/strategies/mean-reversion"
+
+
+def test_optimizer_proxy_routes(
+    optimizer_app: tuple[TestClient, list[dict[str, Any]]]
+) -> None:
+    client, captured = optimizer_app
+    token = _login_token(client)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    unauthorized = client.get("/api/optimizer/tasks")
+    assert unauthorized.status_code == 401
+
+    submission = client.post(
+        "/api/optimizer/tasks",
+        json={
+            "strategy_id": "mean-reversion",
+            "parameter_space": {"lookback": [5, 10]},
+            "objective": "sharpe",
+            "metadata": {"requested_by": "qa"},
+        },
+        headers=headers,
+    )
+    assert submission.status_code == 202
+    job_payload = submission.json()["job"]
+    assert job_payload["job_id"] == "demo-job"
+    assert job_payload["status"] == "completed"
+
+    listing = client.get("/api/optimizer/tasks", headers=headers)
+    assert listing.status_code == 200
+    assert listing.json()["items"]
+
+    detail = client.get("/api/optimizer/tasks/demo-job", headers=headers)
+    assert detail.status_code == 200
+    assert detail.json()["job"]["progress"] == 1.0
+
+    result = client.get("/api/optimizer/tasks/demo-job/result", headers=headers)
+    assert result.status_code == 200
+    assert result.json()["result"]["best_parameters"]["lookback"] == 5
+
+    submit_entry = next(
+        entry for entry in captured if entry["path"] == "/optimizer/tasks" and entry["method"] == "POST"
+    )
+    assert submit_entry["json"]["parameter_space"] == {"lookback": [5, 10]}
+
+    settings = client.app.state.settings  # type: ignore[attr-defined]
+    assert any(doc.name == "optimizer" for doc in settings.service_docs)
+    assert "optimizer.progress" in settings.websocket_channels
 
 
 def test_docs_aggregation(monkeypatch: pytest.MonkeyPatch) -> None:
