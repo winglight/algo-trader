@@ -23,7 +23,7 @@ RotationPolicy = Literal[
 ]
 
 
-@dataclass(slots=True)
+@dataclass
 class LoggingConfig:
     """Configuration required to bootstrap a module logger.
 
