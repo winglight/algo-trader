@@ -1,0 +1,289 @@
+import type {
+  MarketAvailability,
+  MarketBar,
+  MarketKlineSnapshot,
+  MarketTickerSnapshot
+} from '@features/dashboard/types';
+import { resolveApiUrl } from './config';
+
+export interface MarketDataBarPayload {
+  timestamp: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume?: number | null;
+}
+
+export interface MarketDataRangeResponsePayload {
+  symbol: string;
+  timeframe: string;
+  count: number;
+  items: MarketDataBarPayload[];
+  start?: string | null;
+  end?: string | null;
+}
+
+export interface MarketDataKlineResponsePayload {
+  symbol: string;
+  timeframe: string;
+  interval_seconds: number;
+  duration_seconds: number;
+  count: number;
+  items: MarketDataBarPayload[];
+  end?: string | null;
+}
+
+export interface MarketDataAvailabilityPayload {
+  symbol: string;
+  data_type: string;
+  file_count: number;
+  total_size: number;
+  start?: string | null;
+  end?: string | null;
+}
+
+export class MarketApiError extends Error {
+  constructor(message: string, public readonly status?: number) {
+    super(message);
+    this.name = 'MarketApiError';
+  }
+}
+
+const fetchJson = async <T>(url: string, token: string, init?: RequestInit): Promise<T> => {
+  const headers: HeadersInit = {
+    Accept: 'application/json',
+    ...(init?.headers ?? {}),
+    Authorization: `Bearer ${token}`
+  };
+  if (init?.body && !(headers as Record<string, string>)['Content-Type']) {
+    (headers as Record<string, string>)['Content-Type'] = 'application/json';
+  }
+
+  const response = await fetch(url, {
+    ...init,
+    headers
+  });
+
+  if (response.status === 401) {
+    throw new MarketApiError('认证已失效，请重新登录', response.status);
+  }
+  if (!response.ok) {
+    let detail = '请求行情服务失败';
+    try {
+      const payload = await response.json();
+      if (payload && typeof payload === 'object' && typeof payload.detail === 'string') {
+        detail = payload.detail;
+      }
+    } catch (error) {
+      // 忽略解析错误，沿用默认文案
+    }
+    throw new MarketApiError(detail, response.status);
+  }
+
+  const text = await response.text();
+  if (!text) {
+    throw new MarketApiError('行情服务返回空响应', response.status);
+  }
+
+  try {
+    return JSON.parse(text) as T;
+  } catch (error) {
+    throw new MarketApiError('解析行情服务响应失败', response.status);
+  }
+};
+
+const absoluteUrl = (path: string): string => {
+  const resolved = resolveApiUrl(path);
+  if (resolved.startsWith('http://') || resolved.startsWith('https://')) {
+    return resolved;
+  }
+  if (typeof window !== 'undefined' && window.location) {
+    const prefix = resolved.startsWith('/') ? '' : '/';
+    return `${window.location.origin}${prefix}${resolved}`;
+  }
+  return resolved;
+};
+
+export const fetchMarketHistorical = async (
+  token: string,
+  params: {
+    symbol: string;
+    timeframe?: string | null;
+    start?: string | null;
+    end?: string | null;
+  }
+): Promise<MarketDataRangeResponsePayload> => {
+  const url = new URL(absoluteUrl('/api/market/historical'));
+  url.searchParams.set('symbol', params.symbol);
+  if (params.timeframe) {
+    url.searchParams.set('timeframe', params.timeframe);
+  }
+  if (params.start) {
+    url.searchParams.set('start', params.start);
+  }
+  if (params.end) {
+    url.searchParams.set('end', params.end);
+  }
+  return fetchJson<MarketDataRangeResponsePayload>(url.toString(), token, { method: 'GET' });
+};
+
+export const fetchMarketKline = async (
+  token: string,
+  params: {
+    symbol: string;
+    intervalSeconds: number;
+    durationSeconds: number;
+    timeframe?: string | null;
+    end?: string | null;
+  }
+): Promise<MarketDataKlineResponsePayload> => {
+  const url = new URL(absoluteUrl('/api/market/kline'));
+  url.searchParams.set('symbol', params.symbol);
+  url.searchParams.set('interval_seconds', params.intervalSeconds.toString());
+  url.searchParams.set('duration_seconds', params.durationSeconds.toString());
+  if (params.timeframe) {
+    url.searchParams.set('timeframe', params.timeframe);
+  }
+  if (params.end) {
+    url.searchParams.set('end', params.end);
+  }
+  return fetchJson<MarketDataKlineResponsePayload>(url.toString(), token, { method: 'GET' });
+};
+
+export const fetchMarketAvailability = async (
+  token: string,
+  params: { symbol: string; timeframe?: string | null; refresh?: boolean }
+): Promise<MarketDataAvailabilityPayload> => {
+  const url = new URL(absoluteUrl('/api/market/availability'));
+  url.searchParams.set('symbol', params.symbol);
+  if (params.timeframe) {
+    url.searchParams.set('timeframe', params.timeframe);
+  }
+  if (params.refresh) {
+    url.searchParams.set('refresh', 'true');
+  }
+  return fetchJson<MarketDataAvailabilityPayload>(url.toString(), token, { method: 'GET' });
+};
+
+const mapBar = (payload: MarketDataBarPayload): MarketBar => ({
+  timestamp: payload.timestamp,
+  open: Number(payload.open ?? 0),
+  high: Number(payload.high ?? payload.open ?? 0),
+  low: Number(payload.low ?? payload.open ?? 0),
+  close: Number(payload.close ?? payload.open ?? 0),
+  volume: payload.volume ?? null
+});
+
+export const mapMarketKline = (payload: MarketDataKlineResponsePayload): MarketKlineSnapshot => ({
+  symbol: payload.symbol,
+  timeframe: payload.timeframe,
+  intervalSeconds: payload.interval_seconds,
+  durationSeconds: payload.duration_seconds,
+  bars: (payload.items ?? []).map(mapBar),
+  end: payload.end ?? null
+});
+
+export const mapMarketAvailability = (
+  payload: MarketDataAvailabilityPayload,
+  refreshedAt: Date
+): MarketAvailability => ({
+  symbol: payload.symbol,
+  timeframe: payload.data_type,
+  fileCount: payload.file_count,
+  totalSize: payload.total_size,
+  start: payload.start ?? null,
+  end: payload.end ?? null,
+  refreshedAt: refreshedAt.toISOString()
+});
+
+export const deriveTickerFromKline = (
+  snapshot: MarketKlineSnapshot
+): MarketTickerSnapshot | null => {
+  if (!snapshot.bars.length) {
+    return null;
+  }
+  const lastBar = snapshot.bars[snapshot.bars.length - 1];
+  const previous = snapshot.bars.length > 1 ? snapshot.bars[snapshot.bars.length - 2] : undefined;
+  const reference = previous?.close ?? lastBar.open;
+  const last = lastBar.close;
+  const change = reference !== undefined ? last - reference : null;
+  const changePercent = change !== null && reference ? (change / reference) * 100 : null;
+  return {
+    symbol: snapshot.symbol,
+    last,
+    close: reference ?? null,
+    change,
+    changePercent,
+    updatedAt: lastBar.timestamp
+  };
+};
+
+export interface MarketSnapshotResult {
+  kline: MarketKlineSnapshot | null;
+  availability: MarketAvailability | null;
+  ticker: MarketTickerSnapshot | null;
+}
+
+const timeframeWindow: Record<string, { intervalSeconds: number; durationSeconds: number }> = {
+  '1m': { intervalSeconds: 60, durationSeconds: 60 * 60 },
+  '5m': { intervalSeconds: 300, durationSeconds: 6 * 60 * 60 },
+  '15m': { intervalSeconds: 900, durationSeconds: 24 * 60 * 60 },
+  '1h': { intervalSeconds: 3600, durationSeconds: 7 * 24 * 60 * 60 },
+  '4h': { intervalSeconds: 4 * 3600, durationSeconds: 30 * 24 * 60 * 60 },
+  '1d': { intervalSeconds: 24 * 3600, durationSeconds: 180 * 24 * 60 * 60 }
+};
+
+export const resolveAggregationWindow = (
+  timeframe: string | null | undefined
+): { intervalSeconds: number; durationSeconds: number } => {
+  if (!timeframe) {
+    return timeframeWindow['5m'];
+  }
+  return timeframeWindow[timeframe] ?? timeframeWindow['5m'];
+};
+
+export const loadMarketSnapshot = async (
+  token: string,
+  params: {
+    symbol: string;
+    timeframe?: string | null;
+    intervalSeconds?: number;
+    durationSeconds?: number;
+    refreshAvailability?: boolean;
+  }
+): Promise<MarketSnapshotResult> => {
+  const window = resolveAggregationWindow(params.timeframe ?? null);
+  const intervalSeconds = params.intervalSeconds ?? window.intervalSeconds;
+  const durationSeconds = params.durationSeconds ?? window.durationSeconds;
+
+  const [klinePayload, availabilityPayload] = await Promise.all([
+    fetchMarketKline(token, {
+      symbol: params.symbol,
+      intervalSeconds,
+      durationSeconds,
+      timeframe: params.timeframe ?? null
+    }),
+    (async () => {
+      try {
+        return await fetchMarketAvailability(token, {
+          symbol: params.symbol,
+          timeframe: params.timeframe ?? null,
+          refresh: params.refreshAvailability ?? false
+        });
+      } catch (error) {
+        if (error instanceof MarketApiError && error.status === 404) {
+          return null;
+        }
+        throw error;
+      }
+    })()
+  ]);
+
+  const kline = mapMarketKline(klinePayload);
+  const availability = availabilityPayload
+    ? mapMarketAvailability(availabilityPayload, new Date())
+    : null;
+  const ticker = deriveTickerFromKline(kline);
+  return { kline, availability, ticker };
+};

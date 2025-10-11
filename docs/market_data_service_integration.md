@@ -1,0 +1,40 @@
+# Market Data 服务主程序聚合与推送对接说明
+
+## 1. 目标
+- 在主程序中透出 Market Data 独立服务的历史查询能力，统一 `/api/market/*` 接口入口。
+- 复用现有订阅通道，注册 `market.ticker`、`market.dom`、`market.depth` 等频道并与 WebSocket 网关打通。
+- 在主程序 OpenAPI 聚合页展示 Market Data 服务文档，方便研发与前端团队联调。
+
+## 2. 聚合客户端
+- `server.market_data.MarketDataServiceClient` 基于 `httpx.AsyncClient` 封装：
+  - `fetch_historical()`：代理 `/market/historical`，支持 `symbol/timeframe/start/end` 参数，返回 `MarketDataRangeResponse`。
+  - `fetch_kline()`：代理 `/market/kline`，封装聚合区间、时长与可选 `end`。
+  - `fetch_availability()`：代理 `/market/availability`，可通过 `refresh` 强制索引刷新。
+- 对下游响应统一做 JSON 校验并转换为 Pydantic 模型，异常时抛出 `MarketDataServiceResponseError`/`MarketDataServiceUnavailable`，便于路由层处理。
+
+## 3. 主程序路由
+- 新增 `src/server/routes/market.py`，挂载 `/api/market` 前缀，要求登录态：
+  - `GET /api/market/historical` → `MarketDataRangeResponse`
+  - `GET /api/market/kline` → `MarketDataKlineResponse`
+  - `GET /api/market/availability` → `MarketDataAvailability`
+- 路由在 `src/server/routes/__init__.py` 中注册，确保与系统、订单等模块一致地出现在主程序 OpenAPI。
+
+## 4. 配置与生命周期
+- `AppSettings` 新增 `market_data_service_url` 与 `market_data_service_timeout`，提供自动化：
+  - 将 Market Data OpenAPI 注册到 `/system/docs/aggregate`。
+  - 在 `websocket_channels` 中补充 `market.ticker`、`market.dom`、`market.depth`，默认映射为同名事件。
+- `create_app()` 根据配置或 `AppResources` 自动构建 `MarketDataServiceClient`，并在应用关闭时释放 HTTP 客户端。
+
+## 5. WebSocket 转发
+- 当 `APP_WS_CHANNELS` 未显式配置时，`AppSettings` 默认包含上述三个行情频道。
+- `forward_redis_events` 会读取 `websocket_channel_mappings`，将 Redis 消息透传到前端订阅的 `market.ticker`/`market.dom`/`market.depth` 事件。
+
+## 6. 测试覆盖
+- `tests/server/test_routes.py` 新增端到端代理用例：
+  - 验证历史、聚合、可用性接口会携带鉴权头并正确转发查询参数。
+  - 校验当下游返回 404 时主程序也保留相同状态码与 `detail`。
+  - 检查默认 WebSocket 频道与文档聚合行为。
+
+## 7. 后续工作
+- 与 Market Data 服务订阅推送打通后，可在主程序内增加 `/api/market/subscribe` 等控制接口。
+- 按需扩展客户端以覆盖实时快照 REST 查询或补数触发操作。

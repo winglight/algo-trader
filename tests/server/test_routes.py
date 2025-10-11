@@ -23,10 +23,16 @@ from server import (
     create_app,
 )
 from server.account import AccountServiceClient
+from server.market_data import MarketDataServiceClient
 from server.orders import OrderServiceClient
 from server.services import RestartResult
 from queue_manager.queue import TaskQueue
 from queue_manager.settings import QueueSettings
+
+
+HISTORICAL_START = datetime(2024, 1, 1, tzinfo=timezone.utc)
+HISTORICAL_END = datetime(2024, 1, 1, 0, 0, 10, tzinfo=timezone.utc)
+KLINE_END = datetime(2024, 1, 1, 0, 1, 0, tzinfo=timezone.utc)
 
 
 @pytest.fixture()
@@ -57,6 +63,92 @@ def data_app(tmp_path) -> Iterator[Tuple[TestClient, TaskQueue]]:
     application = create_app(settings=settings, resources=resources)
     with TestClient(application) as client:
         yield client, queue
+
+
+@pytest.fixture()
+def market_app() -> Iterator[TestClient]:
+    def handler(request: httpx.Request) -> httpx.Response:
+        params = dict(request.url.params)
+        if request.url.path == "/market/historical":
+            assert params.get("symbol") == "ES"
+            assert params.get("start") == HISTORICAL_START.isoformat()
+            assert params.get("end") == HISTORICAL_END.isoformat()
+            assert "timeframe" not in params
+            payload = {
+                "symbol": "ES",
+                "timeframe": "bar_1s",
+                "count": 1,
+                "items": [
+                    {
+                        "timestamp": HISTORICAL_START.isoformat(),
+                        "open": 100.0,
+                        "high": 101.0,
+                        "low": 99.5,
+                        "close": 100.5,
+                        "volume": 10.0,
+                    }
+                ],
+                "start": HISTORICAL_START.isoformat(),
+                "end": HISTORICAL_END.isoformat(),
+            }
+            return httpx.Response(200, json=payload)
+        if request.url.path == "/market/kline":
+            assert params.get("symbol") == "ES"
+            assert params.get("interval_seconds") == "60"
+            assert params.get("duration_seconds") == "120"
+            assert params.get("end") == KLINE_END.isoformat()
+            payload = {
+                "symbol": "ES",
+                "timeframe": "bar_1s",
+                "interval_seconds": 60,
+                "duration_seconds": 120,
+                "count": 2,
+                "items": [
+                    {
+                        "timestamp": HISTORICAL_START.isoformat(),
+                        "open": 100.0,
+                        "high": 101.0,
+                        "low": 99.5,
+                        "close": 100.5,
+                        "volume": 20.0,
+                    },
+                    {
+                        "timestamp": (HISTORICAL_START.replace(minute=1)).isoformat(),
+                        "open": 101.0,
+                        "high": 102.0,
+                        "low": 100.5,
+                        "close": 101.5,
+                        "volume": 30.0,
+                    },
+                ],
+                "end": KLINE_END.isoformat(),
+            }
+            return httpx.Response(200, json=payload)
+        if request.url.path == "/market/availability":
+            if params.get("symbol") == "UNKNOWN":
+                return httpx.Response(404, json={"detail": "not found"})
+            assert params.get("refresh") == "true"
+            payload = {
+                "symbol": "ES",
+                "data_type": "bar_1s",
+                "file_count": 2,
+                "total_size": 1024,
+                "start": HISTORICAL_START.isoformat(),
+                "end": HISTORICAL_END.isoformat(),
+            }
+            return httpx.Response(200, json=payload)
+        raise AssertionError(f"unexpected request path: {request.url.path}")
+
+    transport = httpx.MockTransport(handler)
+    client = MarketDataServiceClient(
+        "http://market-service",
+        transport=transport,
+    )
+    settings = AppSettings(market_data_service_url="http://market-service")
+    resources = AppResources(market_data_client=client)
+    application = create_app(settings=settings, resources=resources)
+    with TestClient(application) as test_client:
+        yield test_client
 
 
 def _login_token(client: TestClient) -> str:
@@ -90,6 +182,61 @@ def test_request_id_middleware_sets_header(app: TestClient) -> None:
     assert response.status_code == 200
     assert response.headers["X-Request-ID"] == request_id
     assert response.json()["request_id"] == request_id
+
+
+def test_market_data_proxy_routes(market_app: TestClient) -> None:
+    token = _login_token(market_app)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    historical = market_app.get(
+        "/api/market/historical",
+        params={
+            "symbol": "ES",
+            "start": HISTORICAL_START.isoformat(),
+            "end": HISTORICAL_END.isoformat(),
+        },
+        headers=headers,
+    )
+    assert historical.status_code == 200
+    hist_payload = historical.json()
+    assert hist_payload["symbol"] == "ES"
+    assert hist_payload["count"] == 1
+    hist_timestamp = datetime.fromisoformat(
+        hist_payload["items"][0]["timestamp"].replace("Z", "+00:00")
+    )
+    assert hist_timestamp == HISTORICAL_START
+
+    kline = market_app.get(
+        "/api/market/kline",
+        params={
+            "symbol": "ES",
+            "interval_seconds": 60,
+            "duration_seconds": 120,
+            "end": KLINE_END.isoformat(),
+        },
+        headers=headers,
+    )
+    assert kline.status_code == 200
+    kline_payload = kline.json()
+    assert kline_payload["interval_seconds"] == 60
+    assert kline_payload["count"] == 2
+
+    availability = market_app.get(
+        "/api/market/availability",
+        params={"symbol": "ES", "refresh": True},
+        headers=headers,
+    )
+    assert availability.status_code == 200
+    availability_payload = availability.json()
+    assert availability_payload["file_count"] == 2
+
+    missing = market_app.get(
+        "/api/market/availability",
+        params={"symbol": "UNKNOWN"},
+        headers=headers,
+    )
+    assert missing.status_code == 404
+    assert missing.json()["detail"] == "not found"
 
 
 def test_docs_aggregation(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -203,9 +350,48 @@ def test_orders_service_docs_auto_registration(monkeypatch: pytest.MonkeyPatch) 
         docs_response = client.get("/system/docs/aggregate")
         assert docs_response.status_code == 200
         docs_payload = docs_response.json()
-        orders_docs = [item for item in docs_payload["services"] if item["name"] == "orders"]
+        orders_docs = [
+            item for item in docs_payload["services"] if item["name"] == "orders"
+        ]
         assert orders_docs, "orders service docs should be present"
         assert orders_docs[0]["openapi"]["info"]["title"] == "Orders API"
+
+
+def test_market_data_service_docs_auto_registration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = {"openapi": "3.1.0", "info": {"title": "Market Data API"}}
+
+    class DummyResponse:
+        def __init__(self, data: dict[str, Any]) -> None:
+            self._data = data
+
+        def read(self) -> bytes:
+            return json.dumps(self._data).encode("utf-8")
+
+        def __enter__(self) -> "DummyResponse":
+            return self
+
+        def __exit__(self, exc_type, exc, tb) -> bool:
+            return False
+
+    def fake_urlopen(url: str, timeout: float) -> DummyResponse:
+        assert url == "http://market-service/openapi.json"
+        return DummyResponse(payload)
+
+    monkeypatch.setattr("server.documentation.urllib.request.urlopen", fake_urlopen)
+
+    settings = AppSettings(market_data_service_url="http://market-service")
+    application = create_app(settings=settings, resources=AppResources())
+    with TestClient(application) as client:
+        docs_response = client.get("/system/docs/aggregate")
+        assert docs_response.status_code == 200
+        docs_payload = docs_response.json()
+        market_docs = [
+            item for item in docs_payload["services"] if item["name"] == "market-data"
+        ]
+        assert market_docs, "market data service docs should be present"
+        assert market_docs[0]["openapi"]["info"]["title"] == "Market Data API"
 
 
 def test_account_settings_websocket_defaults() -> None:
@@ -230,6 +416,19 @@ def test_orders_settings_websocket_defaults() -> None:
     }
     assert mappings["orders.status"] == "orders.status"
     assert mappings["orders.fill"] == "orders.fill"
+
+
+def test_market_data_settings_websocket_defaults() -> None:
+    settings = AppSettings(market_data_service_url="http://market-service/api")
+    channels = set(settings.websocket_channels)
+    assert {"market.ticker", "market.dom", "market.depth"}.issubset(channels)
+
+    mappings = {
+        mapping.source: mapping.target for mapping in settings.websocket_channel_mappings
+    }
+    assert mappings["market.ticker"] == "market.ticker"
+    assert mappings["market.dom"] == "market.dom"
+    assert mappings["market.depth"] == "market.depth"
 
 
 def test_websocket_subscription_and_broadcast(app: TestClient) -> None:

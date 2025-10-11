@@ -1,6 +1,6 @@
 .container {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  display: flex;
+  flex-direction: column;
   gap: 12px;
 }
 
@@ -8,6 +8,48 @@
   background: rgba(255, 255, 255, 0.04);
   border-radius: 10px;
   padding: 12px;
+}
+
+.summaryRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.tablesRow {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.summaryItem {
+  background: rgba(255, 255, 255, 0.05);
+  border-radius: 10px;
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 120px;
+}
+
+.summaryLabel {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.6);
+}
+
+.summaryValue {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.fallbackTip {
+  flex: 1 1 100%;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.75);
+  background: rgba(59, 130, 246, 0.12);
+  border: 1px solid rgba(59, 130, 246, 0.28);
+  border-radius: 8px;
+  padding: 8px 12px;
 }
 
 .title {
