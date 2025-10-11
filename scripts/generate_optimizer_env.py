@@ -92,6 +92,10 @@ def _default_content() -> str:
             OPTIMIZER_WORKER_CONCURRENCY={service_settings.worker_concurrency}
             OPTIMIZER_WORKER_POLL_INTERVAL={service_settings.worker_poll_interval}
 
+            # Shared directories
+            LOG_DIR=logs
+            DATA_DIR=data
+
             # Shared Redis connection
             REDIS_URL={redis_url}
 
