@@ -32,6 +32,7 @@ if TYPE_CHECKING:  # pragma: no cover - used for type hints only
     )
     from .account import AccountServiceClient
     from .orders import OrderServiceClient
+    from .risk import RiskServiceClient
 
 try:  # pragma: no cover - optional dependency
     if find_spec("database") is not None:
@@ -63,3 +64,4 @@ class AppResources:
     account_client: "AccountServiceClient | None" = None
     orders_client: "OrderServiceClient | None" = None
     market_data_client: "MarketDataServiceClient | None" = None
+    risk_client: "RiskServiceClient | None" = None

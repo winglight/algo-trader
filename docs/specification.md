@@ -26,6 +26,10 @@
   - 队列管理：`QUEUE_VISIBILITY_TIMEOUT`（秒）、`QUEUE_MAX_ATTEMPTS`、`QUEUE_BASE_DELAY`、`QUEUE_BACKOFF_MULTIPLIER`、`QUEUE_MAX_DELAY`，用于统一调整任务重试与可见性超时策略。
 - 后续新增服务需同步在规范中登记新的环境变量含义与默认值建议。
 - Orders 服务提供 `scripts/generate_orders_env.py` 脚本与 `config/orders_service.env.example` 模板，涵盖 `ORDERS_*`、`REDIS_URL`、`ORDERS_DATABASE_DSN` 及 `IB_*` 等变量，部署前应基于模板复制并调整。
+- Risk 服务依赖以下环境变量：`RISK_APP_NAME`、`RISK_APP_VERSION`、`RISK_APP_DEBUG`、`RISK_DOCS_URL`、`RISK_REDOC_URL`、`RISK_OPENAPI_URL`、`RISK_CORS_ENABLED`、`RISK_CORS_ALLOW_ORIGINS`、`RISK_CORS_ALLOW_METHODS`、`RISK_CORS_ALLOW_HEADERS`、`RISK_REQUEST_ID_HEADER`、`RISK_ALERTS_CHANNEL`、`RISK_METRICS_CHANNEL`、`RISK_PUBLISH_METRICS`、`RISK_EVENT_HISTORY_LIMIT`、`RISK_PERFORMANCE_METRICS`；如需定制风控事件发布或统计维度，可在部署环境中覆盖这些变量。
+- 风险引擎支持通过环境变量调整追踪止损与告警等级：`RISK_TRAILING_COOLDOWN`、`RISK_DEFAULT_REDUCE_FRACTION`、`RISK_VIOLATION_EVENT_LEVEL`、`RISK_WARNING_EVENT_LEVEL`、`RISK_INFO_EVENT_LEVEL`。
+- Risk 服务提供 `scripts/generate_risk_env.py` 脚本与 `config/risk_service.env.example` 模板，统一生成 `.env.risk` 配置；脚本会保留 `IB_*` 字段以便与 Account/Orders/Market Data 服务共享同一组 IB 连接参数。
+- 主程序通过 `RISK_SERVICE_URL` 与 `RISK_SERVICE_TIMEOUT` 配置下游风控服务代理，启动时会自动聚合 Risk 服务 OpenAPI 并在 WebSocket 网关注册 `risk.alert`、`risk.metric` 推送频道。
 - Account 服务的独立环境文件固定命名为 `config/.env.account`，通过 `python scripts/generate_account_env.py` 自动生成。
   - 生成脚本会读取主程序 `.env`（如不存在则回退至 `.env.example`）中的 `REDIS_URL`、`MARIADB_*` 与 `IB_*` 等连接配置，写入到 `config/.env.account`，确保所有服务共用一致的 Redis、MariaDB 与 IB 网关参数。
   - Account 服务在启动时会优先加载 `config/.env.account`（若存在则补全环境变量），再与主 `.env` 合并，使得 `.env.account` 中仅需维护账户服务专属的 `ACCOUNT_*` 配置。
@@ -84,6 +88,7 @@
   - 中部：TradingView（或等价）K 线组件，支持标的切换、技术指标及可选 DOM 深度视图。
 - 需要支持通知弹窗、日志查看弹窗等交互，保证风险事件、策略消息可及时提醒。
 - 所有实时数据经由 WebSocket 推送，前端需处理断线重连与节流；行情模块已实现 WebSocket→HTTP 轮询回退逻辑（详见《Market Data 服务前端集成与回退策略说明》）。
+- 风险面板和独立页面同样复用 `risk.alert`/`risk.metric` 推送并在断线时回退至 HTTP 轮询，界面会展示当前模式标签，详细设计参见《Risk 服务前端改造与回退策略说明》。
 
 ## 8. 认证与安全
 - 使用 JWT 机制完成认证，主程序提供登录接口并签发 Token。

@@ -13,6 +13,15 @@ import { setAccountSummary, setPositions } from '@store/slices/accountSlice';
 import { setToken } from '@store/slices/authSlice';
 import type { RootState } from '@store/index';
 import { loadMarketSnapshot } from '@services/marketApi';
+import {
+  fetchRiskEvents,
+  fetchRiskMetrics,
+  fetchRiskRules,
+  mapRiskEvents,
+  mapRiskMetrics,
+  mapRiskRules
+} from '@services/riskApi';
+import { setRiskEvents, setRiskMetrics } from '@store/slices/riskSlice';
 
 export interface DashboardInitializationPayload {
   snapshot: DashboardData;
@@ -64,6 +73,26 @@ export const initializeDashboard = createAsyncThunk<DashboardInitializationPaylo
 
     thunkAPI.dispatch(setAccountSummary(snapshot.account));
     thunkAPI.dispatch(setPositions(snapshot.positions));
+
+    try {
+      const [rulesResponse, metricsResponse, eventsResponse] = await Promise.all([
+        fetchRiskRules(token),
+        fetchRiskMetrics(token),
+        fetchRiskEvents(token, { limit: 30 })
+      ]);
+
+      const metrics = mapRiskMetrics(metricsResponse);
+      const rules = mapRiskRules(rulesResponse.items ?? [], metrics.rules);
+      const events = mapRiskEvents(eventsResponse.items ?? []);
+
+      snapshot.riskRules = rules;
+      thunkAPI.dispatch(setRiskMetrics(metrics));
+      thunkAPI.dispatch(setRiskEvents(events));
+    } catch (error) {
+      console.warn('加载风控数据失败，将使用占位数据：', error);
+      thunkAPI.dispatch(setRiskMetrics(null));
+      thunkAPI.dispatch(setRiskEvents([]));
+    }
 
     return { snapshot, user };
   }
