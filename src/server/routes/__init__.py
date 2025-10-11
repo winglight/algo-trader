@@ -10,6 +10,7 @@ from . import (
     data,
     docs,
     health,
+    market,
     notifications,
     orders,
     services,
@@ -30,6 +31,7 @@ def include_routes(app: FastAPI) -> None:
     app.include_router(data.router)
     app.include_router(notifications.router)
     app.include_router(orders.router)
+    app.include_router(market.router)
     app.include_router(services.router)
     app.include_router(websocket.router)
     app.include_router(account.router)

@@ -9,12 +9,14 @@ import StrategiesPanel from '@features/dashboard/components/StrategiesPanel';
 import SymbolToolbar from '@features/dashboard/components/SymbolToolbar';
 import LoadingIndicator from '@components/layout/LoadingIndicator';
 import RouteError from '@components/layout/RouteError';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useStore } from 'react-redux';
 import { AccountRealtimeClient } from '@services/accountRealtime';
+import { MarketRealtimeClient } from '@services/marketRealtime';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import type { RootState } from '@store/index';
 import { initializeDashboard } from '@store/thunks/initializeDashboard';
+import { fetchMarketSnapshot } from '@store/thunks/fetchMarketSnapshot';
 import { markAllNotificationsRead } from '@store/slices/notificationsSlice';
 import { setSelectedSymbol, setSelectedTimeframe } from '@store/slices/marketSlice';
 import PageHeader from './components/PageHeader';
@@ -35,10 +37,16 @@ function DashboardPage() {
   const selectedSymbol = useAppSelector((state) => state.market.selectedSymbol);
   const timeframes = useAppSelector((state) => state.market.timeframes);
   const selectedTimeframe = useAppSelector((state) => state.market.selectedTimeframe);
+  const kline = useAppSelector((state) => state.market.kline);
+  const availability = useAppSelector((state) => state.market.availability);
+  const ticker = useAppSelector((state) => state.market.ticker);
+  const fallbackMode = useAppSelector((state) => state.market.fallbackMode);
   const accountStatus = useAppSelector((state) => state.account.status);
   const marketStatus = useAppSelector((state) => state.market.status);
   const accountError = useAppSelector((state) => state.account.error);
   const token = useAppSelector((state) => state.auth.token);
+
+  const marketRealtimeRef = useRef<MarketRealtimeClient | null>(null);
 
   useEffect(() => {
     if (accountStatus === 'idle') {
@@ -59,6 +67,35 @@ function DashboardPage() {
       void realtime.disconnect();
     };
   }, [accountStatus, marketStatus, dispatch, store, token]);
+
+  useEffect(() => {
+    if (marketStatus !== 'succeeded' || !token) {
+      return;
+    }
+    const client = new MarketRealtimeClient({
+      dispatch,
+      tokenProvider: () => store.getState().auth.token,
+      symbolProvider: () =>
+        store.getState().market.selectedSymbol ?? store.getState().market.symbols[0]?.symbol ?? null,
+      timeframeProvider: () =>
+        store.getState().market.selectedTimeframe ??
+        store.getState().market.timeframes[0]?.value ??
+        null
+    });
+    marketRealtimeRef.current = client;
+    void client.connect();
+    return () => {
+      marketRealtimeRef.current = null;
+      void client.disconnect();
+    };
+  }, [dispatch, marketStatus, store, token]);
+
+  useEffect(() => {
+    if (!selectedSymbol || !selectedTimeframe || !token) {
+      return;
+    }
+    void dispatch(fetchMarketSnapshot({ symbol: selectedSymbol, timeframe: selectedTimeframe }));
+  }, [dispatch, selectedSymbol, selectedTimeframe, token]);
 
   if (accountStatus === 'loading' || marketStatus === 'loading' || !accountSummary || !depth) {
     return <LoadingIndicator message="正在加载仪表盘数据..." />;
@@ -93,8 +130,15 @@ function DashboardPage() {
           <OrdersPanel orders={orders} />
         </div>
         <div className={styles.column}>
-          <ChartArea symbol={selectedSymbol ?? ''} timeframe={selectedTimeframe ?? ''} />
-          <DepthPanel depth={depth} />
+          <ChartArea
+            symbol={selectedSymbol ?? ''}
+            timeframe={selectedTimeframe ?? ''}
+            bars={kline?.bars ?? []}
+            ticker={ticker ?? null}
+            availability={availability ?? null}
+            fallbackMode={fallbackMode ?? null}
+          />
+          <DepthPanel depth={depth} fallbackMode={fallbackMode ?? null} />
         </div>
         <div className={styles.column}>
           <RiskRulesPanel rules={riskRules} />

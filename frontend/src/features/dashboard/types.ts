@@ -70,6 +70,10 @@ export interface DepthEntry {
 export interface DepthSnapshot {
   bids: DepthEntry[];
   asks: DepthEntry[];
+  midPrice?: number | null;
+  spread?: number | null;
+  symbol?: string;
+  updatedAt?: string;
 }
 
 export interface SymbolInfo {
@@ -83,6 +87,50 @@ export interface TimeframeOption {
   label: string;
 }
 
+export interface MarketBar {
+  timestamp: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume?: number | null;
+}
+
+export interface MarketKlineSnapshot {
+  symbol: string;
+  timeframe: string;
+  intervalSeconds: number;
+  durationSeconds: number;
+  bars: MarketBar[];
+  end?: string | null;
+}
+
+export interface MarketAvailability {
+  symbol: string;
+  timeframe: string;
+  fileCount: number;
+  totalSize: number;
+  start?: string | null;
+  end?: string | null;
+  refreshedAt?: string;
+}
+
+export interface MarketTickerSnapshot {
+  symbol: string;
+  bid?: number | null;
+  ask?: number | null;
+  last?: number | null;
+  lastSize?: number | null;
+  close?: number | null;
+  midPrice?: number | null;
+  spread?: number | null;
+  change?: number | null;
+  changePercent?: number | null;
+  updatedAt?: string;
+}
+
+export type MarketFallbackMode = 'websocket' | 'http-polling';
+
 export interface DashboardData {
   account: AccountSummary;
   positions: PositionItem[];
@@ -95,4 +143,7 @@ export interface DashboardData {
   selectedSymbol: string;
   timeframes: TimeframeOption[];
   selectedTimeframe: string;
+  marketKline: MarketKlineSnapshot | null;
+  marketAvailability: MarketAvailability | null;
+  marketTicker: MarketTickerSnapshot | null;
 }
