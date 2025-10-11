@@ -23,7 +23,12 @@ from .services import (
 )
 from .websocket import WebSocketHub
 from .notifications import NotificationManager
-from .market_data import BackfillManager, BackfillJob, MarketDataCatalog
+from .market_data import (
+    BackfillManager,
+    BackfillJob,
+    MarketDataCatalog,
+    MarketDataServiceClient,
+)
 
 __all__ = [
     "create_app",
@@ -45,4 +50,5 @@ __all__ = [
     "MarketDataCatalog",
     "BackfillManager",
     "BackfillJob",
+    "MarketDataServiceClient",
 ]

@@ -1,0 +1,587 @@
+"""Local market data storage utilities for indexing and backfill coordination."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import TYPE_CHECKING, Iterable, Mapping, Sequence
+from uuid import uuid4
+
+try:  # pragma: no cover - import guard mirrors ``parquet_io`` helpers
+    import pyarrow as pa  # type: ignore[import-untyped]
+    import pyarrow.parquet as pq  # type: ignore[import-untyped]
+except ImportError:  # pragma: no cover - optional dependency
+    pa = None  # type: ignore[assignment]
+    pq = None  # type: ignore[assignment]
+
+if TYPE_CHECKING:  # pragma: no cover - typing helpers
+    import pyarrow as pa  # type: ignore[no-redef]
+    import pyarrow.parquet as pq  # type: ignore[no-redef]
+
+try:  # pragma: no cover - optional queue manager dependency
+    from queue_manager.queue import TaskQueue
+except ModuleNotFoundError:  # pragma: no cover - fallback when running inside repo
+    from ..queue_manager.queue import TaskQueue  # type: ignore[no-redef]
+
+__all__ = [
+    "HistoricalBar",
+    "HistoricalDataProvider",
+    "IndexedFile",
+    "LocalDataIndexer",
+    "BackfillRequest",
+    "BackfillScheduler",
+]
+
+
+@dataclass(slots=True, frozen=True)
+class HistoricalBar:
+    """Represents a single 1-second bar used for historical aggregation."""
+
+    timestamp: datetime
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float = 0.0
+
+    def to_record(self, symbol: str) -> dict[str, object]:
+        """Convert the bar to a serialisable dictionary."""
+
+        timestamp = _ensure_utc(self.timestamp)
+        return {
+            "symbol": symbol,
+            "timestamp": timestamp,
+            "open": float(self.open),
+            "high": float(self.high),
+            "low": float(self.low),
+            "close": float(self.close),
+            "volume": float(self.volume),
+        }
+
+
+class HistoricalDataProvider:
+    """Persist and query bar data stored on disk as Parquet files."""
+
+    def __init__(
+        self,
+        base_path: str | Path = Path("data/market_data"),
+        *,
+        schema: "pa.Schema | None" = None,
+        indexer: "LocalDataIndexer | None" = None,
+    ) -> None:
+        pa_module, _ = _require_pyarrow()
+        self._base_path = Path(base_path)
+        self._schema = schema or _default_schema(pa_module)
+        self._indexer = indexer
+        self._write_lock = asyncio.Lock()
+
+    async def cache_bars(
+        self,
+        symbol: str,
+        bars: Iterable[HistoricalBar | Mapping[str, object]],
+        *,
+        timeframe: str = "bar_1s",
+    ) -> Path:
+        """Persist ``bars`` for ``symbol`` and return the written file path."""
+
+        records = _normalise_bars(symbol, bars)
+        if not records:
+            raise ValueError("bars must contain at least one entry")
+
+        data_type = _normalise_timeframe(timeframe)
+        dataset_dir = self._resolve_dataset_dir(data_type, symbol)
+        dataset_dir.mkdir(parents=True, exist_ok=True)
+
+        start = records[0]["timestamp"]
+        end = records[-1]["timestamp"]
+        file_path = dataset_dir / _build_filename(start, end)
+
+        pa_module, pq_module = _require_pyarrow()
+        table = pa_module.Table.from_pylist(records, schema=self._schema)
+        async with self._write_lock:
+            await asyncio.to_thread(pq_module.write_table, table, file_path)
+
+        if self._indexer is not None:
+            await self._indexer.invalidate(data_type, symbol=symbol)
+
+        return file_path
+
+    async def fetch_bars(
+        self,
+        symbol: str,
+        timeframe: str,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> list[dict[str, object]]:
+        """Return cached bars for ``symbol`` within ``start``/``end`` (inclusive)."""
+
+        data_type = _normalise_timeframe(timeframe)
+        start_utc = _ensure_utc(start) if start is not None else None
+        end_utc = _ensure_utc(end) if end is not None else None
+
+        entries = []
+        if self._indexer is not None:
+            entries = await self._indexer.get_ranges(symbol, data_type, refresh=True)
+        else:
+            entries = await _scan_symbol_directory(self._base_path, data_type, symbol)
+
+        records: list[dict[str, object]] = []
+        for entry in entries:
+            if start_utc and entry.end and entry.end < start_utc:
+                continue
+            if end_utc and entry.start and entry.start > end_utc:
+                continue
+            batch = await asyncio.to_thread(
+                _read_filtered_records,
+                entry.path,
+                start_utc,
+                end_utc,
+            )
+            records.extend(batch)
+
+        if start_utc or end_utc:
+            records = [
+                record
+                for record in records
+                if (start_utc is None or record["timestamp"] >= start_utc)
+                and (end_utc is None or record["timestamp"] <= end_utc)
+            ]
+
+        records.sort(key=lambda item: item["timestamp"])
+        return records
+
+    async def aggregate_bars(
+        self,
+        symbol: str,
+        interval: timedelta,
+        duration: timedelta,
+        *,
+        timeframe: str = "bar_1s",
+        end: datetime | None = None,
+    ) -> list[dict[str, object]]:
+        """Aggregate cached bars into ``interval`` buckets covering ``duration``."""
+
+        if interval.total_seconds() <= 0:
+            raise ValueError("interval must be greater than zero seconds")
+        if duration.total_seconds() <= 0:
+            raise ValueError("duration must be greater than zero seconds")
+
+        end_utc = _ensure_utc(end) if end is not None else datetime.now(UTC)
+        start_utc = end_utc - duration
+
+        source = await self.fetch_bars(symbol, timeframe, start=start_utc, end=end_utc)
+        if not source:
+            return []
+
+        bucket_seconds = int(interval.total_seconds())
+        aggregated: list[dict[str, object]] = []
+        current_bucket: list[dict[str, object]] = []
+        current_start: datetime | None = None
+
+        for record in source:
+            timestamp = _ensure_utc(record["timestamp"])
+            bucket_start = _floor_timestamp(timestamp, bucket_seconds)
+            if current_start is None:
+                current_start = bucket_start
+            if bucket_start != current_start:
+                aggregated.append(_aggregate_bucket(symbol, current_start, interval, current_bucket))
+                current_bucket = []
+                current_start = bucket_start
+            current_bucket.append(record)
+
+        if current_bucket and current_start is not None:
+            aggregated.append(_aggregate_bucket(symbol, current_start, interval, current_bucket))
+
+        return aggregated
+
+    def _resolve_dataset_dir(self, data_type: str, symbol: str) -> Path:
+        return self._base_path / data_type / f"symbol={symbol}"
+
+
+@dataclass(slots=True)
+class IndexedFile:
+    """Represents a cached Parquet file along with inferred time range metadata."""
+
+    symbol: str
+    data_type: str
+    start: datetime | None
+    end: datetime | None
+    path: Path
+    size_bytes: int
+    updated_at: datetime
+
+
+class LocalDataIndexer:
+    """Scan ``data/market_data`` and expose file availability information."""
+
+    def __init__(self, base_path: str | Path = Path("data/market_data")) -> None:
+        self._base_path = Path(base_path)
+        self._index: dict[str, dict[str, list[IndexedFile]]] = {}
+        self._lock = asyncio.Lock()
+        self._loaded: set[str] = set()
+
+    @property
+    def base_path(self) -> Path:
+        return self._base_path
+
+    async def scan_directory(self, data_type: str) -> dict[str, list[IndexedFile]]:
+        """Force refresh for ``data_type`` and return the indexed mapping."""
+
+        await self._refresh(data_type)
+        async with self._lock:
+            return {symbol: list(entries) for symbol, entries in self._index.get(data_type, {}).items()}
+
+    async def get_ranges(
+        self,
+        symbol: str,
+        data_type: str,
+        *,
+        refresh: bool = False,
+    ) -> list[IndexedFile]:
+        """Return indexed files for ``symbol`` and ``data_type``."""
+
+        if refresh or data_type not in self._loaded:
+            await self._refresh(data_type)
+
+        async with self._lock:
+            symbol_map = self._index.get(data_type, {})
+            return list(symbol_map.get(symbol, []))
+
+    async def query_availability(
+        self,
+        symbol: str,
+        data_type: str,
+        *,
+        refresh: bool = False,
+    ) -> dict[str, object] | None:
+        """Summarise overall availability for ``symbol``."""
+
+        entries = await self.get_ranges(symbol, data_type, refresh=refresh)
+        if not entries:
+            return None
+
+        starts = [entry.start for entry in entries if entry.start is not None]
+        ends = [entry.end for entry in entries if entry.end is not None]
+        total_size = sum(entry.size_bytes for entry in entries)
+
+        return {
+            "symbol": symbol,
+            "data_type": data_type,
+            "file_count": len(entries),
+            "total_size": total_size,
+            "start": min(starts).isoformat() if starts else None,
+            "end": max(ends).isoformat() if ends else None,
+        }
+
+    async def invalidate(self, data_type: str, *, symbol: str | None = None) -> None:
+        """Invalidate cached metadata for ``data_type``."""
+
+        async with self._lock:
+            if symbol is None:
+                self._index.pop(data_type, None)
+                self._loaded.discard(data_type)
+            else:
+                symbol_map = self._index.get(data_type)
+                if symbol_map is not None:
+                    symbol_map.pop(symbol, None)
+
+    async def _refresh(self, data_type: str) -> None:
+        mapping = await asyncio.to_thread(self._scan_data_type, data_type)
+        async with self._lock:
+            self._index[data_type] = mapping
+            self._loaded.add(data_type)
+
+    def _scan_data_type(self, data_type: str) -> dict[str, list[IndexedFile]]:
+        base = self._base_path / data_type
+        result: dict[str, list[IndexedFile]] = {}
+        if not base.exists():
+            return result
+
+        for symbol_dir in base.iterdir():
+            if not symbol_dir.is_dir():
+                continue
+            symbol = _extract_symbol(symbol_dir.name)
+            entries: list[IndexedFile] = []
+            for file_path in symbol_dir.glob("*.parquet"):
+                start, end = _parse_time_range(file_path.stem)
+                stat = file_path.stat()
+                entries.append(
+                    IndexedFile(
+                        symbol=symbol,
+                        data_type=data_type,
+                        start=start,
+                        end=end,
+                        path=file_path,
+                        size_bytes=stat.st_size,
+                        updated_at=datetime.fromtimestamp(stat.st_mtime, tz=UTC),
+                    )
+                )
+            if entries:
+                entries.sort(key=lambda item: (item.start or datetime.min.replace(tzinfo=UTC), item.updated_at))
+                result[symbol] = entries
+        return result
+
+
+@dataclass(slots=True)
+class BackfillRequest:
+    """Represents a scheduled backfill range for downstream processing."""
+
+    id: str
+    symbol: str
+    data_type: str
+    start: datetime
+    end: datetime
+    metadata: dict[str, object]
+
+
+class BackfillScheduler:
+    """Detect gaps in local storage and enqueue backfill jobs."""
+
+    def __init__(
+        self,
+        indexer: LocalDataIndexer,
+        *,
+        queue: TaskQueue | None = None,
+    ) -> None:
+        self._indexer = indexer
+        self._queue = queue
+
+    async def detect_missing(
+        self,
+        symbol: str,
+        start: datetime,
+        end: datetime,
+        data_type: str,
+    ) -> list[tuple[datetime, datetime]]:
+        """Return time ranges not covered by cached files."""
+
+        start_utc = _ensure_utc(start)
+        end_utc = _ensure_utc(end)
+        if end_utc < start_utc:
+            raise ValueError("end must be greater than or equal to start")
+
+        entries = await self._indexer.get_ranges(symbol, data_type, refresh=True)
+        ranges = [
+            (entry.start, entry.end)
+            for entry in entries
+            if entry.start is not None and entry.end is not None
+        ]
+        ranges.sort(key=lambda item: item[0])
+
+        missing: list[tuple[datetime, datetime]] = []
+        cursor = start_utc
+        for range_start, range_end in ranges:
+            if range_end < cursor:
+                continue
+            if range_start > end_utc:
+                break
+            if range_start > cursor:
+                missing.append((cursor, min(range_start, end_utc)))
+            cursor = max(cursor, range_end)
+            if cursor >= end_utc:
+                break
+
+        if cursor < end_utc:
+            missing.append((cursor, end_utc))
+
+        return missing
+
+    async def submit_backfill(
+        self,
+        symbol: str,
+        data_type: str,
+        ranges: Sequence[tuple[datetime, datetime]],
+        *,
+        metadata: Mapping[str, object] | None = None,
+    ) -> list[BackfillRequest]:
+        """Create requests for ``ranges`` and enqueue them if a queue is configured."""
+
+        requests: list[BackfillRequest] = []
+        payload_meta = dict(metadata or {})
+
+        for start, end in ranges:
+            start_utc = _ensure_utc(start)
+            end_utc = _ensure_utc(end)
+            if end_utc < start_utc:
+                raise ValueError("range end must be after range start")
+            request = BackfillRequest(
+                id=uuid4().hex,
+                symbol=symbol,
+                data_type=data_type,
+                start=start_utc,
+                end=end_utc,
+                metadata=dict(payload_meta),
+            )
+            requests.append(request)
+            if self._queue is not None:
+                payload = {
+                    "job_id": request.id,
+                    "symbol": symbol,
+                    "data_type": data_type,
+                    "start": request.start.isoformat(),
+                    "end": request.end.isoformat(),
+                    "metadata": request.metadata,
+                }
+                await self._queue.enqueue(payload, message_id=request.id)
+
+        return requests
+
+
+# ---------------------------------------------------------------------------
+# Helper functions
+
+
+def _require_pyarrow() -> tuple["pa", "pq"]:
+    if pa is None or pq is None:  # pragma: no cover - defensive runtime guard
+        raise ImportError("pyarrow is required for market data storage operations")
+    return pa, pq
+
+
+def _default_schema(pa_module: "pa") -> "pa.Schema":
+    return pa_module.schema(
+        [
+            pa_module.field("symbol", pa_module.string()),
+            pa_module.field("timestamp", pa_module.timestamp("us", tz="UTC")),
+            pa_module.field("open", pa_module.float64()),
+            pa_module.field("high", pa_module.float64()),
+            pa_module.field("low", pa_module.float64()),
+            pa_module.field("close", pa_module.float64()),
+            pa_module.field("volume", pa_module.float64()),
+        ]
+    )
+
+
+def _normalise_bars(
+    symbol: str, bars: Iterable[HistoricalBar | Mapping[str, object]]
+) -> list[dict[str, object]]:
+    records: list[dict[str, object]] = []
+    for bar in bars:
+        if isinstance(bar, HistoricalBar):
+            records.append(bar.to_record(symbol))
+        else:
+            mapping = dict(bar)
+            mapping.setdefault("symbol", symbol)
+            mapping["timestamp"] = _ensure_utc(mapping["timestamp"])
+            records.append(mapping)
+
+    records.sort(key=lambda item: item["timestamp"])
+    return records
+
+
+def _ensure_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+def _build_filename(start: datetime, end: datetime) -> str:
+    start_token = start.astimezone(UTC).strftime("%Y%m%dT%H%M%S")
+    end_token = end.astimezone(UTC).strftime("%Y%m%dT%H%M%S")
+    return f"{start_token}-{end_token}.parquet"
+
+
+def _extract_symbol(directory_name: str) -> str:
+    if directory_name.startswith("symbol="):
+        return directory_name.split("=", 1)[1]
+    return directory_name
+
+
+def _parse_time_range(stem: str) -> tuple[datetime | None, datetime | None]:
+    parts = stem.split("-")
+    if len(parts) < 2:
+        return None, None
+    start = _try_parse_timestamp(parts[0])
+    end = _try_parse_timestamp(parts[1])
+    return start, end
+
+
+def _try_parse_timestamp(token: str) -> datetime | None:
+    token = token.strip()
+    if not token:
+        return None
+    formats = [
+        "%Y%m%dT%H%M%S",
+        "%Y%m%d%H%M%S",
+        "%Y-%m-%dT%H:%M:%S",
+    ]
+    for fmt in formats:
+        try:
+            parsed = datetime.strptime(token, fmt)
+        except ValueError:
+            continue
+        return parsed.replace(tzinfo=UTC)
+    return None
+
+
+async def _scan_symbol_directory(
+    base_path: Path, data_type: str, symbol: str
+) -> list[IndexedFile]:
+    indexer = LocalDataIndexer(base_path)
+    mapping = await indexer.scan_directory(data_type)
+    return mapping.get(symbol, [])
+
+
+def _read_filtered_records(
+    path: Path,
+    start: datetime | None,
+    end: datetime | None,
+) -> list[dict[str, object]]:
+    _, pq_module = _require_pyarrow()
+    table = pq_module.read_table(path)
+    records = table.to_pylist()
+    for record in records:
+        record["timestamp"] = _ensure_utc(record["timestamp"])
+    if start is None and end is None:
+        return records
+    filtered: list[dict[str, object]] = []
+    for record in records:
+        timestamp = record["timestamp"]
+        if start is not None and timestamp < start:
+            continue
+        if end is not None and timestamp > end:
+            continue
+        filtered.append(record)
+    return filtered
+
+
+def _normalise_timeframe(timeframe: str) -> str:
+    timeframe = timeframe.strip()
+    if timeframe.startswith("bar_"):
+        return timeframe
+    if timeframe.endswith("s"):
+        return f"bar_{timeframe}"
+    return f"bar_{timeframe}s"
+
+
+def _floor_timestamp(value: datetime, bucket_seconds: int) -> datetime:
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+    total_seconds = int((value - epoch).total_seconds())
+    floored = total_seconds - (total_seconds % bucket_seconds)
+    return epoch + timedelta(seconds=floored)
+
+
+def _aggregate_bucket(
+    symbol: str,
+    bucket_start: datetime,
+    interval: timedelta,
+    records: Sequence[Mapping[str, object]],
+) -> dict[str, object]:
+    ordered = sorted(records, key=lambda item: item["timestamp"])
+    opens = ordered[0]["open"]
+    closes = ordered[-1]["close"]
+    highs = max(item["high"] for item in ordered)
+    lows = min(item["low"] for item in ordered)
+    volume = sum(float(item.get("volume", 0.0)) for item in ordered)
+    return {
+        "symbol": symbol,
+        "timestamp": bucket_start,
+        "open": opens,
+        "high": highs,
+        "low": lows,
+        "close": closes,
+        "volume": volume,
+        "duration_seconds": interval.total_seconds(),
+    }
+

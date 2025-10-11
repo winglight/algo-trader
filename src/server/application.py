@@ -25,7 +25,7 @@ from .config import AppSettings
 from .anyio_compat import register_asyncio_loop
 from .middleware import AuthMiddleware, RequestIdMiddleware
 from .notifications import NotificationManager
-from .market_data import BackfillManager, MarketDataCatalog
+from .market_data import BackfillManager, MarketDataCatalog, MarketDataServiceClient
 from .resources import AppResources
 from .services import ServiceController, ServiceHealthChecker, ServiceRegistry
 from .websocket import WebSocketHub, forward_redis_events
@@ -65,6 +65,7 @@ def create_app(
         redis_forward_stop: asyncio.Event | None = None
         account_client = getattr(app.state, "account_client", None)
         orders_client = getattr(app.state, "orders_client", None)
+        market_data_client = getattr(app.state, "market_data_client", None)
         if resources.database_factory is not None:
             database_engine = resources.database_factory()
             app.state.database_engine = database_engine
@@ -100,6 +101,8 @@ def create_app(
                 await account_client.aclose()
             if orders_client is not None:
                 await orders_client.aclose()
+            if market_data_client is not None:
+                await market_data_client.aclose()
             for queue in app.state.queues.values():
                 await queue.requeue_inflight()
             if redis_forward_stop is not None:
@@ -172,6 +175,14 @@ def create_app(
             timeout=settings.orders_request_timeout,
         )
     app.state.orders_client = orders_client
+
+    market_data_client = resources.market_data_client
+    if market_data_client is None and settings.market_data_service_url:
+        market_data_client = MarketDataServiceClient(
+            settings.market_data_service_url,
+            timeout=settings.market_data_request_timeout,
+        )
+    app.state.market_data_client = market_data_client
 
     app.add_middleware(RequestIdMiddleware)
     app.add_middleware(
