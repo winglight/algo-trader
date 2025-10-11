@@ -21,8 +21,10 @@ if anyio is not None:  # pragma: no cover - behaviour depends on external packag
     def _bridged_run(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         try:
             return _original_run(func, *args, **kwargs)  # type: ignore[misc]
-        except anyio.NoEventLoopError:  # type: ignore[attr-defined]
-            pass
+        except anyio.NoEventLoopError as exc:  # type: ignore[attr-defined]
+            last_error = exc
+        else:
+            return
 
         loop = _bridge_loop
         if loop is None:
