@@ -2,13 +2,6 @@
 set -euo pipefail
 IFS=$'\n\t'
 
-if [[ -z "${BASH_VERSINFO:-}" || "${BASH_VERSINFO[0]}" -lt 4 ]]; then
-  echo "[backend] ERROR: scripts/backend.sh requires Bash 4.0 or newer." >&2
-  echo "[backend] Detected Bash version ${BASH_VERSION:-unknown}." >&2
-  echo "[backend] On macOS, install a modern Bash (e.g. via 'brew install bash') and run the script with that interpreter." >&2
-  exit 2
-fi
-
 usage() {
   cat <<'USAGE'
 Usage: scripts/backend.sh <command> [uvicorn-args...]
@@ -54,54 +47,69 @@ SELECTED_ENV_FILE=""
 SELECTED_ENV_SOURCE=""
 
 pids=()
-declare -A PID_TO_NAME
+pid_names=()
 
-SERVICE_ORDER=(api account orders market_data risk optimizer)
+SERVICE_ORDER="api account orders market_data risk optimizer"
 
-declare -A SERVICE_MODULES=(
-  [api]="src.server.application:create_app"
-  [account]="src.account.application:create_app"
-  [orders]="src.orders.application:create_app"
-  [market_data]="src.market_data.application:create_app"
-  [risk]="src.risk_service.application:create_app"
-  [optimizer]="src.optimizer_service.application:create_app"
-)
+get_service_module() {
+  case "$1" in
+    api) echo "src.server.application:create_app" ;;
+    account) echo "src.account.application:create_app" ;;
+    orders) echo "src.orders.application:create_app" ;;
+    market_data) echo "src.market_data.application:create_app" ;;
+    risk) echo "src.risk_service.application:create_app" ;;
+    optimizer) echo "src.optimizer_service.application:create_app" ;;
+    *) return 1 ;;
+  esac
+}
 
-declare -A SERVICE_DEFAULT_PORTS=(
-  [api]=8000
-  [account]=8100
-  [orders]=8101
-  [market_data]=8102
-  [risk]=8103
-  [optimizer]=8104
-)
+get_service_default_port() {
+  case "$1" in
+    api) echo 8000 ;;
+    account) echo 8100 ;;
+    orders) echo 8101 ;;
+    market_data) echo 8102 ;;
+    risk) echo 8103 ;;
+    optimizer) echo 8104 ;;
+    *) return 1 ;;
+  esac
+}
 
-declare -A SERVICE_DISPLAY_NAMES=(
-  [api]="API Gateway"
-  [account]="Account Service"
-  [orders]="Orders Service"
-  [market_data]="Market Data Service"
-  [risk]="Risk Service"
-  [optimizer]="Optimizer Service"
-)
+get_service_display_name() {
+  case "$1" in
+    api) echo "API Gateway" ;;
+    account) echo "Account Service" ;;
+    orders) echo "Orders Service" ;;
+    market_data) echo "Market Data Service" ;;
+    risk) echo "Risk Service" ;;
+    optimizer) echo "Optimizer Service" ;;
+    *) echo "$1" ;;
+  esac
+}
 
-declare -A SERVICE_DEFAULT_ENVS=(
-  [api]="${project_root}/.env"
-  [account]="${project_root}/config/.env.account"
-  [orders]="${project_root}/config/orders_service.env"
-  [market_data]="${project_root}/config/market_data_service.env"
-  [risk]="${project_root}/config/risk_service.env"
-  [optimizer]="${project_root}/config/optimizer_service.env"
-)
+get_service_default_env() {
+  case "$1" in
+    api) echo "${project_root}/.env" ;;
+    account) echo "${project_root}/config/.env.account" ;;
+    orders) echo "${project_root}/config/orders_service.env" ;;
+    market_data) echo "${project_root}/config/market_data_service.env" ;;
+    risk) echo "${project_root}/config/risk_service.env" ;;
+    optimizer) echo "${project_root}/config/optimizer_service.env" ;;
+    *) return 1 ;;
+  esac
+}
 
-declare -A SERVICE_FALLBACK_ENVS=(
-  [api]="${project_root}/.env.example"
-  [account]="${project_root}/config/.env.account.example"
-  [orders]="${project_root}/config/orders_service.env.example"
-  [market_data]="${project_root}/config/market_data_service.env.example"
-  [risk]="${project_root}/config/risk_service.env.example"
-  [optimizer]="${project_root}/config/optimizer_service.env.example"
-)
+get_service_fallback_env() {
+  case "$1" in
+    api) echo "${project_root}/.env.example" ;;
+    account) echo "${project_root}/config/.env.account.example" ;;
+    orders) echo "${project_root}/config/orders_service.env.example" ;;
+    market_data) echo "${project_root}/config/market_data_service.env.example" ;;
+    risk) echo "${project_root}/config/risk_service.env.example" ;;
+    optimizer) echo "${project_root}/config/optimizer_service.env.example" ;;
+    *) return 1 ;;
+  esac
+}
 
 info() {
   echo "[backend] $*"
@@ -112,8 +120,9 @@ warn() {
 }
 
 normalise_service_name() {
-  local raw="${1,,}"
-  raw="${raw//-/_}"
+  local raw
+  raw="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  raw="$(printf '%s' "$raw" | tr '-' '_')"
   echo "$raw"
 }
 
@@ -160,8 +169,9 @@ select_service_env() {
   SELECTED_ENV_FILE=""
   SELECTED_ENV_SOURCE=""
 
-  local upper_key="${key^^}"
-  upper_key="${upper_key//-/_}"
+  local upper_key
+  upper_key="$(printf '%s' "$key" | tr '[:lower:]' '[:upper:]')"
+  upper_key="$(printf '%s' "$upper_key" | tr '-' '_')"
   local override_var="BACKEND_${upper_key}_ENV"
   local override_path="${!override_var:-}"
 
@@ -171,17 +181,19 @@ select_service_env() {
       SELECTED_ENV_SOURCE="override"
       return 0
     fi
-    warn "Environment override for ${SERVICE_DISPLAY_NAMES[$key]:-$key} not found: $override_path"
+    warn "Environment override for $(get_service_display_name "$key") not found: $override_path"
   fi
 
-  local default_path="${SERVICE_DEFAULT_ENVS[$key]:-}"
+  local default_path
+  default_path="$(get_service_default_env "$key" 2>/dev/null || true)"
   if [ -n "$default_path" ] && [ -f "$default_path" ]; then
     SELECTED_ENV_FILE="$default_path"
     SELECTED_ENV_SOURCE="default"
     return 0
   fi
 
-  local fallback_path="${SERVICE_FALLBACK_ENVS[$key]:-}"
+  local fallback_path
+  fallback_path="$(get_service_fallback_env "$key" 2>/dev/null || true)"
   if [ -n "$fallback_path" ] && [ -f "$fallback_path" ]; then
     SELECTED_ENV_FILE="$fallback_path"
     SELECTED_ENV_SOURCE="example"
@@ -209,21 +221,23 @@ apply_env_files() {
 
 get_service_port() {
   local key="$1"
-  local upper_key="${key^^}"
-  upper_key="${upper_key//-/_}"
+  local upper_key
+  upper_key="$(printf '%s' "$key" | tr '[:lower:]' '[:upper:]')"
+  upper_key="$(printf '%s' "$upper_key" | tr '-' '_')"
   local var_name="BACKEND_${upper_key}_PORT"
   local override="${!var_name:-}"
   if [ -n "$override" ]; then
     echo "$override"
   else
-    echo "${SERVICE_DEFAULT_PORTS[$key]}"
+    get_service_default_port "$key"
   fi
 }
 
 get_service_host() {
   local key="$1"
-  local upper_key="${key^^}"
-  upper_key="${upper_key//-/_}"
+  local upper_key
+  upper_key="$(printf '%s' "$key" | tr '[:lower:]' '[:upper:]')"
+  upper_key="$(printf '%s' "$upper_key" | tr '-' '_')"
   local var_name="BACKEND_${upper_key}_HOST"
   local override="${!var_name:-}"
   if [ -n "$override" ]; then
@@ -239,13 +253,15 @@ run_service() {
   shift 2
   local extra_args=("$@")
 
-  local module="${SERVICE_MODULES[$key]:-}"
+  local module
+  module="$(get_service_module "$key" 2>/dev/null || true)"
   if [ -z "$module" ]; then
     echo "Unknown service: $key" >&2
     exit 1
   fi
 
-  local display="${SERVICE_DISPLAY_NAMES[$key]:-$key}"
+  local display
+  display="$(get_service_display_name "$key")"
   local port
   port="$(get_service_port "$key")"
   local host
@@ -280,7 +296,7 @@ run_service() {
     ) &
     local pid=$!
     pids+=("$pid")
-    PID_TO_NAME["$pid"]="$display"
+    pid_names+=("$display")
   else
     (
       set -euo pipefail
@@ -292,7 +308,7 @@ run_service() {
 
 start_services_in_background() {
   local extra_args=("$@")
-  for key in "${SERVICE_ORDER[@]}"; do
+  for key in $SERVICE_ORDER; do
     run_service "$key" background "${extra_args[@]}"
   done
 }
@@ -301,13 +317,15 @@ monitor_services() {
   local status=0
   while true; do
     sleep 1
-    for pid in "${pids[@]}"; do
+    local i
+    for ((i = 0; i < ${#pids[@]}; i++)); do
+      local pid="${pids[$i]}"
       if ! kill -0 "$pid" >/dev/null 2>&1; then
         set +e
         wait "$pid"
         status=$?
         set -e
-        local name="${PID_TO_NAME[$pid]:-PID $pid}"
+        local name="${pid_names[$i]:-PID $pid}"
         if [ "$status" -eq 0 ]; then
           warn "$name stopped; shutting down remaining services"
         else
