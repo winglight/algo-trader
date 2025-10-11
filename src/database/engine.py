@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
@@ -31,6 +31,7 @@ class AsyncCursorResult:
     def fetchone(self) -> sqlite3.Row | None:
         return self._cursor.fetchone()
 
+    @property
     def rowcount(self) -> int:
         return self._cursor.rowcount
 
@@ -89,18 +90,48 @@ class AsyncEngine:
 
 # SQLAlchemy wrapper classes for unified interface
 if SQLALCHEMY_AVAILABLE:
+    def _prepare_sqlalchemy_statement(
+        sql: str, parameters: Sequence | None
+    ) -> tuple[str, Mapping[str, object]]:
+        """Convert ``?`` placeholders into named parameters for SQLAlchemy."""
+
+        if parameters is None:
+            return sql, {}
+
+        bound_params: dict[str, object] = {}
+        parts: list[str] = []
+        param_index = 0
+
+        for char in sql:
+            if char == "?":
+                key = f"param_{param_index}"
+                parts.append(f":{key}")
+                try:
+                    bound_params[key] = parameters[param_index]
+                except IndexError as exc:  # pragma: no cover - defensive
+                    raise ValueError("parameter count does not match placeholders") from exc
+                param_index += 1
+            else:
+                parts.append(char)
+
+        if param_index != len(parameters):  # pragma: no cover - defensive
+            raise ValueError("parameter count does not match placeholders")
+
+        return "".join(parts), bound_params
+
+
     class SQLAlchemyAsyncCursorResult:
         """Wrapper around SQLAlchemy result for unified interface."""
-        
+
         def __init__(self, result):
             self._result = result
-            
-        async def fetchall(self):
+
+        def fetchall(self):
             return self._result.fetchall()
-            
-        async def fetchone(self):
+
+        def fetchone(self):
             return self._result.fetchone()
-            
+
         @property
         def rowcount(self):
             return self._result.rowcount
@@ -123,9 +154,21 @@ if SQLALCHEMY_AVAILABLE:
             await self._session.close()
             
         async def execute(self, sql: str, parameters=None):
+            statement = sql
+            bound_parameters: Mapping[str, object] | None = None
+
             if parameters is None:
-                parameters = {}
-            result = await self._session.execute(text(sql), parameters)
+                bound_parameters = {}
+            elif isinstance(parameters, Mapping):
+                bound_parameters = dict(parameters)
+            elif isinstance(parameters, Sequence):
+                statement, bound_parameters = _prepare_sqlalchemy_statement(
+                    sql, list(parameters)
+                )
+            else:  # pragma: no cover - defensive
+                statement, bound_parameters = _prepare_sqlalchemy_statement(sql, [parameters])
+
+            result = await self._session.execute(text(statement), bound_parameters)
             return SQLAlchemyAsyncCursorResult(result)
             
         async def commit(self):

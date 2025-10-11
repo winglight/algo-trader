@@ -14,17 +14,17 @@ __all__ = ["OptimizerJobRepository", "OPTIMIZER_JOBS_SCHEMA"]
 
 OPTIMIZER_JOBS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS optimizer_jobs (
-    job_id TEXT PRIMARY KEY,
-    strategy_id TEXT NOT NULL,
-    objective TEXT NOT NULL,
-    status TEXT NOT NULL,
-    progress REAL NOT NULL,
-    metadata TEXT,
-    parameter_space TEXT,
-    result_payload TEXT,
-    error TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    job_id VARCHAR(191) PRIMARY KEY,
+    strategy_id VARCHAR(191) NOT NULL,
+    objective VARCHAR(128) NOT NULL,
+    status VARCHAR(32) NOT NULL DEFAULT 'pending',
+    progress DOUBLE NOT NULL DEFAULT 0,
+    metadata JSON NULL,
+    parameter_space JSON NULL,
+    result_payload JSON NULL,
+    error TEXT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 )
 """
 
@@ -34,7 +34,7 @@ def _serialize_datetime(value: datetime) -> str:
         dt = value.replace(tzinfo=timezone.utc)
     else:
         dt = value.astimezone(timezone.utc)
-    return dt.isoformat()
+    return dt.replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _deserialize_datetime(value: Any) -> datetime:
