@@ -1,0 +1,67 @@
+from datetime import datetime, timezone
+
+import pytest
+
+from src.database.engine import create_async_engine
+from src.database.settings import DatabaseSettings
+from src.optimizer_service.models import OptimizerJobEntity, OptimizerJobResult, OptimizerJobStatus
+from src.optimizer_service.repository import OPTIMIZER_JOBS_SCHEMA, OptimizerJobRepository
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+@pytest.mark.anyio
+async def test_repository_persists_and_recovers_jobs() -> None:
+    settings = DatabaseSettings(dsn="sqlite+memory://")
+    engine = create_async_engine(settings)
+
+    async with engine.begin() as session:
+        await session.execute(OPTIMIZER_JOBS_SCHEMA)
+
+    repository = OptimizerJobRepository(engine.session_factory())
+
+    job = OptimizerJobEntity(
+        job_id="job-1",
+        strategy_id="momentum",
+        objective="sharpe",
+        parameter_space={"alpha": (0.1, 0.2)},
+        metadata={"window": 20},
+    )
+
+    stored = await repository.create(job)
+    assert stored.job_id == "job-1"
+    assert stored.status is OptimizerJobStatus.PENDING
+    assert stored.metadata == {"window": 20}
+
+    stored.status = OptimizerJobStatus.RUNNING
+    stored.progress = 0.5
+    stored.updated_at = datetime.now(timezone.utc)
+    stored = await repository.update(stored)
+    assert stored.status is OptimizerJobStatus.RUNNING
+    assert pytest.approx(stored.progress, rel=1e-6) == 0.5
+
+    result = OptimizerJobResult(
+        job_id=stored.job_id,
+        best_parameters={"alpha": 0.1},
+        metrics={"score": 42},
+        samples=7,
+        completed_at=datetime.now(timezone.utc),
+    )
+    stored.result = result
+    stored.status = OptimizerJobStatus.COMPLETED
+    stored.progress = 1.0
+    stored.updated_at = datetime.now(timezone.utc)
+
+    stored = await repository.update(stored)
+    assert stored.status is OptimizerJobStatus.COMPLETED
+    assert stored.result is not None
+    assert stored.result.best_parameters["alpha"] == 0.1
+
+    all_jobs = await repository.list_jobs()
+    assert len(all_jobs) == 1
+    assert all_jobs[0].result is not None
+
+    await engine.dispose()

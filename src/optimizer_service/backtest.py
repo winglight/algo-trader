@@ -1,0 +1,289 @@
+"""Backtesting utilities and optimization engine implementation."""
+
+from __future__ import annotations
+
+import math
+import statistics
+from dataclasses import dataclass
+from itertools import product
+from typing import Iterable, Mapping, MutableMapping, Sequence
+
+from .models import OptimizerJobResult, OptimizerTaskDefinition
+
+__all__ = [
+    "BacktestDataset",
+    "BacktestRun",
+    "GridSearchBacktestEngine",
+]
+
+
+@dataclass(slots=True, frozen=True)
+class BacktestDataset:
+    """Simple container for historical prices used during backtests."""
+
+    symbol: str
+    prices: Sequence[float]
+    frequency: str = "daily"
+
+    def validate(self) -> None:
+        if len(self.prices) < 3:
+            raise ValueError("backtest dataset requires at least three price points")
+        if any(price <= 0 for price in self.prices):
+            raise ValueError("prices must be positive for backtest calculations")
+
+
+@dataclass(slots=True)
+class BacktestRun:
+    """Result of executing a single parameter combination backtest."""
+
+    parameters: Mapping[str, object]
+    metrics: Mapping[str, float]
+
+
+class _StrategySimulator:
+    """Base helper capable of evaluating a strategy on price data."""
+
+    def run(self, dataset: BacktestDataset, parameters: Mapping[str, object]) -> BacktestRun:
+        raise NotImplementedError
+
+
+class _MeanReversionSimulator(_StrategySimulator):
+    def run(self, dataset: BacktestDataset, parameters: Mapping[str, object]) -> BacktestRun:
+        window = max(2, int(parameters.get("window", 5)))
+        threshold = float(parameters.get("threshold", 0.01))
+        return _simulate_signals(
+            dataset, parameters, window, threshold, mean_reversion=True
+        )
+
+
+class _MomentumSimulator(_StrategySimulator):
+    def run(self, dataset: BacktestDataset, parameters: Mapping[str, object]) -> BacktestRun:
+        window = max(2, int(parameters.get("window", 10)))
+        threshold = float(parameters.get("threshold", 0.0))
+        return _simulate_signals(
+            dataset, parameters, window, threshold, mean_reversion=False
+        )
+
+
+def _simulate_signals(
+    dataset: BacktestDataset,
+    parameters: Mapping[str, object],
+    window: int,
+    threshold: float,
+    *,
+    mean_reversion: bool,
+) -> BacktestRun:
+    prices = list(dataset.prices)
+    dataset.validate()
+    returns: list[float] = []
+    wins = 0
+    trades = 0
+    equity_curve: list[float] = [1.0]
+
+    for idx in range(window, len(prices) - 1):
+        price = prices[idx]
+        average = statistics.fmean(prices[idx - window : idx])
+        next_price = prices[idx + 1]
+        raw_return = (next_price - price) / price
+        signal = 0
+        deviation = (price - average) / average if average else 0.0
+        if mean_reversion:
+            if deviation <= -threshold:
+                signal = 1
+            elif deviation >= threshold:
+                signal = -1
+        else:
+            if deviation >= threshold:
+                signal = 1
+            elif deviation <= -threshold:
+                signal = -1
+        position_return = signal * raw_return
+        returns.append(position_return)
+        if signal:
+            trades += 1
+            if position_return > 0:
+                wins += 1
+        equity_curve.append(equity_curve[-1] * (1.0 + position_return))
+
+    metrics = _compute_metrics(returns, wins=wins, trades=trades, equity_curve=equity_curve)
+    metrics["window"] = float(window)
+    metrics["threshold"] = float(threshold)
+    return BacktestRun(parameters=dict(parameters), metrics=metrics)
+
+
+def _compute_metrics(
+    returns: Sequence[float], *, wins: int, trades: int, equity_curve: Sequence[float]
+) -> MutableMapping[str, float]:
+    metrics: MutableMapping[str, float] = {
+        "total_return": 0.0,
+        "annualized_return": 0.0,
+        "average_return": 0.0,
+        "volatility": 0.0,
+        "sharpe_ratio": 0.0,
+        "max_drawdown": 0.0,
+        "win_rate": 0.0,
+        "trades": float(trades),
+    }
+    if not returns:
+        return metrics
+
+    total_return = 1.0
+    for value in returns:
+        total_return *= 1.0 + value
+    metrics["total_return"] = total_return - 1.0
+
+    periods = len(returns)
+    if total_return > 0:
+        try:
+            metrics["annualized_return"] = math.pow(total_return, 252.0 / periods) - 1.0
+        except ValueError:
+            metrics["annualized_return"] = -1.0
+    metrics["average_return"] = statistics.fmean(returns)
+    std_dev = statistics.pstdev(returns) if periods > 1 else 0.0
+    metrics["volatility"] = std_dev * math.sqrt(252.0)
+    if std_dev > 0:
+        metrics["sharpe_ratio"] = (
+            metrics["average_return"] / std_dev * math.sqrt(252.0)
+        )
+
+    max_drawdown = 0.0
+    peak = equity_curve[0]
+    for value in equity_curve:
+        if value > peak:
+            peak = value
+        if peak <= 0:
+            continue
+        drawdown = (peak - value) / peak
+        if drawdown > max_drawdown:
+            max_drawdown = drawdown
+    metrics["max_drawdown"] = max_drawdown
+    if trades > 0:
+        metrics["win_rate"] = wins / trades
+    return metrics
+
+
+class GridSearchBacktestEngine:
+    """Optimizer engine that evaluates parameter grids via historical backtests."""
+
+    def __init__(
+        self,
+        datasets: Mapping[str, BacktestDataset],
+        simulators: Mapping[str, _StrategySimulator] | None = None,
+    ) -> None:
+        if not datasets:
+            raise ValueError("at least one dataset must be provided")
+        self._datasets = dict(datasets)
+        self._simulators = dict(simulators or {
+            "mean-reversion": _MeanReversionSimulator(),
+            "momentum": _MomentumSimulator(),
+        })
+
+    async def evaluate(
+        self,
+        task: OptimizerTaskDefinition,
+        reporter: "ProgressReporter | None" = None,
+    ) -> OptimizerJobResult:
+        dataset = self._datasets.get(task.strategy_id)
+        if dataset is None:
+            raise ValueError(f"missing dataset for strategy {task.strategy_id}")
+        simulator = self._simulators.get(task.strategy_id)
+        if simulator is None:
+            raise ValueError(f"no simulator registered for {task.strategy_id}")
+
+        combinations = list(self._expand(task.parameter_space))
+        if not combinations:
+            combinations = [dict()]
+        total = len(combinations)
+        objective = (task.objective or "sharpe").lower()
+        evaluations: list[MutableMapping[str, object]] = []
+        best_run: BacktestRun | None = None
+        best_score: float | None = None
+
+        for index, combo in enumerate(combinations, start=1):
+            run = self.run_backtest(task.strategy_id, combo)
+            score = self._score(run.metrics, objective)
+            evaluations.append(
+                {
+                    "parameters": dict(run.parameters),
+                    "metrics": dict(run.metrics),
+                    "score": score,
+                }
+            )
+            if reporter is not None:
+                progress = 0.1 + 0.8 * (index / total)
+                await reporter.report(
+                    min(progress, 0.95),
+                    {
+                        "parameters": dict(run.parameters),
+                        "score": score,
+                        "index": index,
+                        "total": total,
+                        "objective": objective,
+                    },
+                )
+            if best_run is None or self._is_better(score, best_score, objective):
+                best_run = run
+                best_score = score
+
+        if best_run is None:
+            raise RuntimeError("grid search did not evaluate any combinations")
+
+        metrics: MutableMapping[str, object] = dict(best_run.metrics)
+        metrics["objective"] = objective
+        metrics["best_score"] = best_score if best_score is not None else 0.0
+        metrics["evaluations"] = evaluations
+        metrics["samples"] = float(len(combinations))
+
+        return OptimizerJobResult(
+            job_id=task.job_id,
+            best_parameters=dict(best_run.parameters),
+            metrics=metrics,
+            samples=len(combinations),
+        )
+
+    def run_backtest(self, strategy_id: str, parameters: Mapping[str, object]) -> BacktestRun:
+        dataset = self._datasets.get(strategy_id)
+        if dataset is None:
+            raise ValueError(f"missing dataset for strategy {strategy_id}")
+        simulator = self._simulators.get(strategy_id)
+        if simulator is None:
+            raise ValueError(f"no simulator registered for {strategy_id}")
+        return simulator.run(dataset, parameters)
+
+    @staticmethod
+    def _expand(parameter_space: Mapping[str, Sequence[object]]) -> Iterable[dict[str, object]]:
+        items = [(key, tuple(values)) for key, values in parameter_space.items()]
+        if not items:
+            return []
+        keys = [key for key, _ in items]
+        value_lists = [values if values else (None,) for _, values in items]
+        return [dict(zip(keys, combo)) for combo in product(*value_lists)]
+
+    @staticmethod
+    def _score(metrics: Mapping[str, float], objective: str) -> float:
+        key = objective.lower()
+        if key in {"return", "total_return"}:
+            return float(metrics.get("total_return", 0.0))
+        if key in {"max_drawdown", "drawdown"}:
+            return float(metrics.get("max_drawdown", 0.0))
+        if key in {"volatility", "risk"}:
+            return float(metrics.get("volatility", 0.0))
+        if key in {"win_rate", "wins"}:
+            return float(metrics.get("win_rate", 0.0))
+        return float(metrics.get("sharpe_ratio", 0.0))
+
+    @staticmethod
+    def _is_better(score: float, best_score: float | None, objective: str) -> bool:
+        if best_score is None:
+            return True
+        key = objective.lower()
+        if key in {"max_drawdown", "drawdown", "volatility", "risk"}:
+            return score < best_score
+        return score > best_score
+
+
+# Avoid circular import during runtime type checking.
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from .service import ProgressReporter

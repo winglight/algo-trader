@@ -1,0 +1,121 @@
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.fieldGroup,
+.fieldGroupInline {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fieldGroupInline {
+  flex-direction: row;
+  gap: 16px;
+}
+
+.inlineItem {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.label {
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.7);
+}
+
+.input {
+  width: 100%;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(12, 16, 24, 0.65);
+  color: #f5f6fa;
+  padding: 10px 12px;
+  font-size: 13px;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.input:focus {
+  border-color: rgba(86, 141, 255, 0.8);
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(86, 141, 255, 0.2);
+}
+
+.textarea {
+  font-family: 'Fira Code', 'SFMono-Regular', Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
+  min-height: 120px;
+}
+
+.help {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.5);
+  margin: 0;
+}
+
+.inlineCode {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background-color: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.8);
+  font-family: 'Fira Code', 'SFMono-Regular', Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
+}
+
+.actions {
+  display: flex;
+  gap: 12px;
+}
+
+.submitButton,
+.resetButton {
+  padding: 10px 18px;
+  border-radius: 8px;
+  font-size: 13px;
+  cursor: pointer;
+  border: none;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.submitButton {
+  background: linear-gradient(90deg, rgba(86, 141, 255, 0.9), rgba(140, 82, 255, 0.85));
+  color: #ffffff;
+}
+
+.submitButton:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.resetButton {
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.8);
+}
+
+.error {
+  background-color: rgba(244, 67, 54, 0.12);
+  border: 1px solid rgba(244, 67, 54, 0.3);
+  color: #ff9e80;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.success {
+  background-color: rgba(76, 175, 80, 0.15);
+  border: 1px solid rgba(129, 199, 132, 0.4);
+  color: #a5d6a7;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+@media (max-width: 960px) {
+  .fieldGroupInline {
+    flex-direction: column;
+  }
+}

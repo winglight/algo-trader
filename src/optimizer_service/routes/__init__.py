@@ -1,0 +1,17 @@
+"""Router registration for the optimizer service."""
+
+from __future__ import annotations
+
+from fastapi import FastAPI
+
+from .system import router as system_router
+from .tasks import router as tasks_router
+
+__all__ = ["include_routes"]
+
+
+def include_routes(app: FastAPI) -> None:
+    """Attach all optimizer service routers to ``app``."""
+
+    app.include_router(system_router)
+    app.include_router(tasks_router)
