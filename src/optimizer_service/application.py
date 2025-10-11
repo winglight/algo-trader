@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import logging
+import os
 from contextlib import asynccontextmanager
+from typing import Callable, Mapping
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from ..app_logging.setup import setup_logging
+from ..database.engine import AsyncEngine, create_async_engine
+from ..database.settings import DatabaseSettings
 from ..queue_manager.queue import TaskQueue
 from ..redis_client.pubsub import PubSubChannel
 from ..server.middleware import RequestIdMiddleware
@@ -23,6 +27,23 @@ __all__ = ["create_app"]
 LOGGER = logging.getLogger(__name__)
 
 
+def _should_auto_configure_database(env: Mapping[str, str]) -> bool:
+    return "MARIADB_URL" in env
+
+
+def _build_database_factory_from_env(env: Mapping[str, str]) -> Callable[[], AsyncEngine] | None:
+    try:
+        settings = DatabaseSettings.from_env()
+    except Exception as exc:  # pragma: no cover - configuration failure
+        LOGGER.warning("Failed to load database settings from environment: %s", exc)
+        return None
+
+    def factory() -> AsyncEngine:
+        return create_async_engine(settings)
+
+    return factory
+
+
 def create_app(
     settings: OptimizerServiceSettings | None = None,
     resources: OptimizerServiceResources | None = None,
@@ -31,6 +52,21 @@ def create_app(
 
     settings = settings or OptimizerServiceSettings()
     resources = resources or OptimizerServiceResources()
+
+    if resources.database_factory is None and _should_auto_configure_database(os.environ):
+        LOGGER.info("Auto-configuring database factory from environment")
+        auto_factory = _build_database_factory_from_env(os.environ)
+        if auto_factory is not None:
+            resources.database_factory = auto_factory
+            LOGGER.info("Database factory auto-configuration successful")
+        else:
+            LOGGER.warning(
+                "Database factory was not provided and automatic configuration failed"
+            )
+    elif resources.database_factory is None:
+        LOGGER.warning("Database factory is None and MARIADB_URL not found in environment")
+    else:
+        LOGGER.info("Database factory already provided")
 
     repository = resources.repository
     publisher = resources.publisher
