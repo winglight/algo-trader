@@ -25,6 +25,7 @@ from server import (
 from server.account import AccountServiceClient
 from server.market_data import MarketDataServiceClient
 from server.orders import OrderServiceClient
+from server.risk import RiskServiceClient
 from server.services import RestartResult
 from queue_manager.queue import TaskQueue
 from queue_manager.settings import QueueSettings
@@ -151,6 +152,101 @@ def market_app() -> Iterator[TestClient]:
         yield test_client
 
 
+@pytest.fixture()
+def risk_app() -> Iterator[TestClient]:
+    rule_payload = {
+        "rule_id": "max-position",
+        "symbol": "AAPL",
+        "enabled": True,
+        "position_limit": {"max_net": 10},
+    }
+
+    event_payload = {
+        "rule_id": "max-position",
+        "symbol": "AAPL",
+        "message": "position limit exceeded",
+        "level": "critical",
+        "created_at": "2024-05-01T00:00:00+00:00",
+        "metrics": {"unrealized_pnl": -250.0},
+        "actions": [
+            {
+                "action": "block_order",
+                "symbol": "AAPL",
+                "side": "BUY",
+                "quantity": 5,
+                "description": "Block additional exposure",
+            }
+        ],
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/risk/rules" and request.method == "GET":
+            return httpx.Response(200, json={"items": [rule_payload]})
+        if request.url.path == "/risk/rules" and request.method == "POST":
+            body = json.loads(request.content.decode())
+            assert body["rule_id"] == "max-position"
+            return httpx.Response(201, json={"rule": rule_payload})
+        if request.url.path == "/risk/rules/max-position" and request.method == "GET":
+            return httpx.Response(200, json={"rule": rule_payload})
+        if request.url.path == "/risk/rules/max-position" and request.method == "PUT":
+            payload = json.loads(request.content.decode())
+            assert payload["rule_id"] == "max-position"
+            return httpx.Response(200, json={"rule": payload})
+        if request.url.path == "/risk/rules/max-position" and request.method == "DELETE":
+            return httpx.Response(status_code=204)
+        if request.url.path == "/risk/evaluate/order":
+            body = json.loads(request.content.decode())
+            assert body["symbol"] == "AAPL"
+            return httpx.Response(
+                200,
+                json={
+                    "permitted": False,
+                    "reason": "position limit",
+                    "events": [event_payload],
+                },
+            )
+        if request.url.path == "/risk/evaluate/position":
+            body = json.loads(request.content.decode())
+            assert body["quantity"] == 15
+            return httpx.Response(200, json={"events": [event_payload]})
+        if request.url.path == "/risk/events":
+            params = dict(request.url.params)
+            assert params.get("limit") == "100"
+            return httpx.Response(200, json={"items": [event_payload]})
+        if request.url.path == "/risk/metrics":
+            return httpx.Response(
+                200,
+                json={
+                    "total_events": 1,
+                    "events_by_level": {"critical": 1},
+                    "actions": {"block_order": 1},
+                    "last_event_at": "2024-05-01T00:00:00+00:00",
+                    "tracked_metrics": {"unrealized_pnl": -250.0},
+                    "rules": {
+                        "max-position": {
+                            "events": 1,
+                            "last_event_at": "2024-05-01T00:00:00+00:00",
+                            "levels": {"critical": 1},
+                            "actions": {"block_order": 1},
+                            "metrics": {"unrealized_pnl": -250.0},
+                        }
+                    },
+                },
+            )
+        raise AssertionError(f"unexpected request path: {request.url.path}")
+
+    transport = httpx.MockTransport(handler)
+    client = RiskServiceClient(
+        "http://risk-service",
+        transport=transport,
+    )
+    settings = AppSettings(risk_service_url="http://risk-service")
+    resources = AppResources(risk_client=client)
+    application = create_app(settings=settings, resources=resources)
+    with TestClient(application) as test_client:
+        yield test_client
+
+
 def _login_token(client: TestClient) -> str:
     response = client.post(
         "/auth/login",
@@ -237,6 +333,87 @@ def test_market_data_proxy_routes(market_app: TestClient) -> None:
     )
     assert missing.status_code == 404
     assert missing.json()["detail"] == "not found"
+
+
+def test_risk_proxy_routes(risk_app: TestClient) -> None:
+    token = _login_token(risk_app)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    list_response = risk_app.get("/api/risk/rules", headers=headers)
+    assert list_response.status_code == 200
+    assert list_response.json()["items"][0]["rule_id"] == "max-position"
+
+    get_response = risk_app.get("/api/risk/rules/max-position", headers=headers)
+    assert get_response.status_code == 200
+    assert get_response.json()["rule"]["symbol"] == "AAPL"
+
+    create_response = risk_app.post(
+        "/api/risk/rules",
+        json={
+            "rule_id": "max-position",
+            "symbol": "AAPL",
+            "position_limit": {"max_net": 10},
+        },
+        headers=headers,
+    )
+    assert create_response.status_code == 201
+
+    update_payload = {
+        "rule_id": "max-position",
+        "symbol": "AAPL",
+        "enabled": False,
+        "position_limit": {"max_net": 5},
+    }
+    update_response = risk_app.put(
+        "/api/risk/rules/max-position",
+        json=update_payload,
+        headers=headers,
+    )
+    assert update_response.status_code == 200
+    assert update_response.json()["rule"]["enabled"] is False
+
+    delete_response = risk_app.delete("/api/risk/rules/max-position", headers=headers)
+    assert delete_response.status_code == 204
+
+    order_eval = risk_app.post(
+        "/api/risk/evaluate/order",
+        json={
+            "symbol": "AAPL",
+            "side": "BUY",
+            "quantity": 10,
+            "current_position": 5,
+        },
+        headers=headers,
+    )
+    assert order_eval.status_code == 200
+    assert order_eval.json()["permitted"] is False
+
+    position_eval = risk_app.post(
+        "/api/risk/evaluate/position",
+        json={
+            "symbol": "AAPL",
+            "quantity": 15,
+            "avg_cost": 100.0,
+            "market_price": 95.0,
+        },
+        headers=headers,
+    )
+    assert position_eval.status_code == 200
+    assert position_eval.json()["events"]
+
+    events_response = risk_app.get(
+        "/api/risk/events",
+        params={"limit": 100},
+        headers=headers,
+    )
+    assert events_response.status_code == 200
+    assert events_response.json()["items"]
+
+    metrics_response = risk_app.get("/api/risk/metrics", headers=headers)
+    assert metrics_response.status_code == 200
+    payload = metrics_response.json()
+    assert payload["total_events"] == 1
+    assert payload["rules"]["max-position"]["events"] == 1
 
 
 def test_docs_aggregation(monkeypatch: pytest.MonkeyPatch) -> None:

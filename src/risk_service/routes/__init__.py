@@ -1,0 +1,21 @@
+"""Router registration for the Risk service."""
+
+from __future__ import annotations
+
+from fastapi import FastAPI
+
+from .metrics import router as metrics_router
+from .rules import router as rules_router
+from .system import router as system_router
+from .evaluation import router as evaluation_router
+
+__all__ = ["include_routes"]
+
+
+def include_routes(app: FastAPI) -> None:
+    """Register all API routes on the application."""
+
+    app.include_router(system_router)
+    app.include_router(rules_router)
+    app.include_router(evaluation_router)
+    app.include_router(metrics_router)

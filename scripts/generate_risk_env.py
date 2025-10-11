@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Generate an environment file for the Risk service configuration."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from pathlib import Path
+from textwrap import dedent
+
+
+ROOT_DIR = Path(__file__).resolve().parents[1]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from src.ib.config import IBGatewaySettings
+from src.risk.config import load_risk_settings
+from src.risk_service.config import load_risk_service_settings
+
+
+def _serialise_cors(values: tuple[str, ...]) -> str:
+    if not values:
+        return "*"
+    return ",".join(values)
+
+
+def _serialise_metrics(values: tuple[str, ...]) -> str:
+    if not values:
+        return ""
+    return ",".join(values)
+
+
+def _default_content() -> str:
+    env = dict(os.environ)
+
+    service_settings = load_risk_service_settings(env)
+    engine_settings = load_risk_settings(env)
+    ib_settings = IBGatewaySettings.from_env()
+
+    redis_url = env.get("REDIS_URL", "redis://127.0.0.1:6379/0")
+
+    performance_metrics = _serialise_metrics(service_settings.performance_metric_keys)
+
+    return (
+        dedent(
+            f"""
+            # Risk service environment configuration
+            # Generated from scripts/generate_risk_env.py
+            #
+            # Copy this file to `.env.risk` (或类似路径) 并根据部署环境调整变量。
+            # 服务会读取这些变量构建 FastAPI、风险引擎参数及可选的 IB 客户端。
+            # 参阅 docs/ib_service_client_template.md 与 docs/ib_connection_manager.md
+            # 获取 IB 连接的详细说明。
+
+            # FastAPI metadata
+            RISK_APP_NAME="{service_settings.app_name}"
+            RISK_APP_VERSION="{service_settings.version}"
+            RISK_APP_DEBUG={str(service_settings.debug).lower()}
+            RISK_DOCS_URL="{service_settings.docs_url or '/docs'}"
+            RISK_REDOC_URL="{service_settings.redoc_url or '/redoc'}"
+            RISK_OPENAPI_URL="{service_settings.openapi_url}"
+
+            # Request correlation
+            RISK_REQUEST_ID_HEADER="{service_settings.request_id_header}"
+
+            # CORS configuration
+            RISK_CORS_ENABLED={str(service_settings.cors_enabled).lower()}
+            RISK_CORS_ALLOW_ORIGINS={_serialise_cors(service_settings.cors_allow_origins)}
+            RISK_CORS_ALLOW_METHODS={_serialise_cors(service_settings.cors_allow_methods)}
+            RISK_CORS_ALLOW_HEADERS={_serialise_cors(service_settings.cors_allow_headers)}
+
+            # Redis publish/subscribe channels
+            RISK_ALERTS_CHANNEL="{service_settings.alerts_channel}"
+            RISK_METRICS_CHANNEL="{service_settings.metrics_channel}"
+            RISK_PUBLISH_METRICS={str(service_settings.publish_metrics).lower()}
+            RISK_EVENT_HISTORY_LIMIT={service_settings.event_history_limit}
+            RISK_PERFORMANCE_METRICS="{performance_metrics}"
+
+            # Risk engine tuning
+            RISK_TRAILING_COOLDOWN={engine_settings.trailing_cooldown_seconds}
+            RISK_DEFAULT_REDUCE_FRACTION={engine_settings.default_reduce_fraction}
+            RISK_VIOLATION_EVENT_LEVEL="{engine_settings.violation_event_level.value}"
+            RISK_WARNING_EVENT_LEVEL="{engine_settings.warning_event_level.value}"
+            RISK_INFO_EVENT_LEVEL="{engine_settings.info_event_level.value}"
+
+            # Shared Redis connection
+            REDIS_URL={redis_url}
+
+            # IB Gateway connection (optional, see docs/ib_connection_manager.md)
+            IB_GATEWAY_HOST={ib_settings.host}
+            IB_GATEWAY_PORT={ib_settings.port}
+            IB_CLIENT_ID={ib_settings.client_id}
+            IB_CONNECT_TIMEOUT={ib_settings.connect_timeout}
+            IB_READ_ONLY={str(ib_settings.read_only).lower()}
+            IB_ACCOUNT="{ib_settings.account or ''}"
+            IB_MARKET_DATA_DEPTH_ROWS={ib_settings.market_data_depth_rows}
+            IB_MARKET_DATA_QUEUE_SIZE={ib_settings.market_data_queue_size}
+            """
+        ).strip()
+        + "\n"
+    )
+
+
+def generate_risk_env(path: Path, *, overwrite: bool = False) -> Path:
+    if path.exists() and not overwrite:
+        raise SystemExit(
+            f"Refusing to overwrite existing file: {path}. Use --overwrite to replace it."
+        )
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    content = _default_content()
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=Path("config/risk_service.env"),
+        help="Path to the environment file to generate (default: config/risk_service.env)",
+    )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Overwrite the output file if it already exists.",
+    )
+    args = parser.parse_args()
+
+    path = generate_risk_env(args.output, overwrite=args.overwrite)
+    print(f"Generated risk service environment file at: {path}")
+
+
+if __name__ == "__main__":
+    main()
