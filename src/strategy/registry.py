@@ -1,0 +1,114 @@
+"""Strategy registry and configuration helpers."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import time
+from typing import Any, Dict, Mapping, Type
+
+from pydantic import BaseModel, Field
+
+from .base import BaseStrategy, StrategyRegistrationError
+from .schedule import StrategyRuntimeConfig, StrategySchedule
+
+__all__ = [
+    "StrategyTemplateInfo",
+    "StrategyConfigModel",
+    "StrategyRegistry",
+]
+
+
+class TimeWindowModel(BaseModel):
+    start: time | str
+    end: time | str
+
+    def as_tuple(self) -> tuple[time | str, time | str]:
+        return self.start, self.end
+
+
+class StrategyScheduleModel(BaseModel):
+    skip_weekends: bool = True
+    windows: list[TimeWindowModel] = Field(default_factory=list)
+
+
+class StrategyConfigModel(BaseModel):
+    strategy_id: str
+    strategy_type: str
+    title: str
+    description: str | None = None
+    enabled: bool = True
+    parameters: dict[str, Any] = Field(default_factory=dict)
+    schedule: StrategyScheduleModel | None = None
+
+
+@dataclass(slots=True)
+class StrategyTemplateInfo:
+    identifier: str
+    name: str
+    description: str
+    parameters: Mapping[str, Mapping[str, Any]]
+
+
+class StrategyRegistry:
+    """Register strategy templates and instantiate strategies from config payloads."""
+
+    def __init__(self) -> None:
+        self._templates: Dict[str, Type[BaseStrategy]] = {}
+
+    def register(self, strategy_cls: Type[BaseStrategy]) -> None:
+        identifier = getattr(strategy_cls, "strategy_type", None) or strategy_cls.__name__
+        if identifier in self._templates:
+            raise StrategyRegistrationError(f"Strategy template '{identifier}' already registered")
+        self._templates[identifier] = strategy_cls
+
+    def unregister(self, identifier: str) -> None:
+        self._templates.pop(identifier, None)
+
+    def list_templates(self) -> list[StrategyTemplateInfo]:
+        templates: list[StrategyTemplateInfo] = []
+        for identifier, strategy_cls in self._templates.items():
+            instance = strategy_cls(name=identifier)
+            templates.append(
+                StrategyTemplateInfo(
+                    identifier=identifier,
+                    name=getattr(strategy_cls, "__name__", identifier),
+                    description=getattr(instance, "description", identifier),
+                    parameters=instance.get_parameter_definitions(),
+                )
+            )
+        return templates
+
+    def create_instance(self, config: StrategyConfigModel) -> BaseStrategy:
+        try:
+            strategy_cls = self._templates[config.strategy_type]
+        except KeyError as exc:
+            raise StrategyRegistrationError(
+                f"Unknown strategy template '{config.strategy_type}'"
+            ) from exc
+
+        runtime_config = StrategyRuntimeConfig(
+            name=config.strategy_id,
+            schedule=self._build_schedule(config.schedule),
+        )
+        strategy = strategy_cls(
+            name=config.strategy_id,
+            description=config.description or config.title,
+            runtime_config=runtime_config,
+            enabled=config.enabled,
+        )
+
+        if config.parameters:
+            strategy.apply_parameter_updates(config.parameters)
+
+        return strategy
+
+    @staticmethod
+    def _build_schedule(model: StrategyScheduleModel | None) -> StrategySchedule:
+        schedule = StrategySchedule()
+        if model is None:
+            return schedule
+        windows = [window.as_tuple() for window in model.windows]
+        schedule.update(windows=windows, skip_weekends=model.skip_weekends)
+        return schedule
+
+

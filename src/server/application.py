@@ -22,6 +22,7 @@ else:  # pragma: no cover - fallback when executed as part of the src package
 from .account import AccountServiceClient
 from .orders import OrderServiceClient
 from .risk import RiskServiceClient
+from .strategy import StrategyServiceClient
 from .config import AppSettings
 from .anyio_compat import register_asyncio_loop
 from .middleware import AuthMiddleware, RequestIdMiddleware
@@ -68,6 +69,7 @@ def create_app(
         orders_client = getattr(app.state, "orders_client", None)
         market_data_client = getattr(app.state, "market_data_client", None)
         risk_client = getattr(app.state, "risk_client", None)
+        strategy_client = getattr(app.state, "strategy_client", None)
         if resources.database_factory is not None:
             database_engine = resources.database_factory()
             app.state.database_engine = database_engine
@@ -107,6 +109,8 @@ def create_app(
                 await market_data_client.aclose()
             if risk_client is not None:
                 await risk_client.aclose()
+            if strategy_client is not None:
+                await strategy_client.aclose()
             for queue in app.state.queues.values():
                 await queue.requeue_inflight()
             if redis_forward_stop is not None:
@@ -195,6 +199,14 @@ def create_app(
             timeout=settings.risk_request_timeout,
         )
     app.state.risk_client = risk_client
+
+    strategy_client = resources.strategy_client
+    if strategy_client is None and settings.strategy_service_url:
+        strategy_client = StrategyServiceClient(
+            settings.strategy_service_url,
+            timeout=settings.strategy_request_timeout,
+        )
+    app.state.strategy_client = strategy_client
 
     app.add_middleware(RequestIdMiddleware)
     app.add_middleware(
