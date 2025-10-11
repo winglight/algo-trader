@@ -14,6 +14,7 @@ from . import (
     notifications,
     orders,
     risk,
+    strategy,
     services,
     system,
     websocket,
@@ -33,6 +34,7 @@ def include_routes(app: FastAPI) -> None:
     app.include_router(notifications.router)
     app.include_router(orders.router)
     app.include_router(risk.router)
+    app.include_router(strategy.router)
     app.include_router(market.router)
     app.include_router(services.router)
     app.include_router(websocket.router)

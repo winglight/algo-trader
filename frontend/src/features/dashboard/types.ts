@@ -57,14 +57,84 @@ export interface RiskRuleItem {
   metrics?: RiskRuleMetrics | null;
 }
 
+export type StrategyStatus = 'running' | 'stopped' | 'error' | 'starting';
+
+export type StrategyFallbackMode = 'websocket' | 'http-polling';
+
+export interface StrategyScheduleWindow {
+  start: string;
+  end: string;
+}
+
+export interface StrategyScheduleConfig {
+  skipWeekends: boolean;
+  windows: StrategyScheduleWindow[];
+  timezone?: string | null;
+}
+
+export interface StrategyParameterOption {
+  value: string | number | boolean;
+  label: string;
+}
+
+export interface StrategyParameterConfig {
+  name: string;
+  label?: string | null;
+  type?: string | null;
+  value: unknown;
+  defaultValue?: unknown;
+  description?: string | null;
+  options?: StrategyParameterOption[] | null;
+  min?: number | null;
+  max?: number | null;
+  step?: number | null;
+}
+
+export interface StrategyMetricsSnapshot {
+  metrics: Record<string, number | string>;
+  updatedAt?: string | null;
+  period?: string | null;
+}
+
+export interface StrategyOrderItem {
+  id: string;
+  timestamp: string;
+  side: string;
+  quantity: number;
+  price: number;
+  pnl?: number | null;
+  metadata?: Record<string, unknown> | null;
+}
+
+export interface StrategyPerformanceSnapshot {
+  summary: Record<string, number | string | null>;
+  orders: StrategyOrderItem[];
+  totalOrders: number;
+  page: number;
+  pageSize: number;
+  hasNext: boolean;
+  realtime?: Record<string, number | string | null> | null;
+  updatedAt?: string | null;
+  period: string;
+}
+
 export interface StrategyItem {
   id: string;
   name: string;
   symbol: string;
-  status: 'running' | 'stopped' | 'error' | 'starting';
+  status: StrategyStatus;
   mode: 'live' | 'paper' | 'backtest';
   returnRate: number;
-  lastSignal?: string;
+  lastSignal?: string | null;
+  description?: string | null;
+  templateId?: string | null;
+  schedule?: StrategyScheduleConfig | null;
+  parameters?: StrategyParameterConfig[] | null;
+  metricsSnapshot?: StrategyMetricsSnapshot | null;
+  performanceSnapshot?: StrategyPerformanceSnapshot | null;
+  lastUpdatedAt?: string | null;
+  enabled?: boolean;
+  active?: boolean;
 }
 
 export interface NotificationItem {

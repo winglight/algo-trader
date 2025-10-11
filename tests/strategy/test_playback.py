@@ -1,0 +1,74 @@
+import asyncio
+
+from src.strategy.playback import StrategyPlaybackEngine
+from src.strategy.registry import StrategyConfigModel, StrategyRegistry
+from src.strategy.resources import StrategyServiceResources
+from src.strategy.metrics import (
+    InMemoryMetricsStore,
+    StrategyMetricsScheduler,
+    StrategyPerformanceService,
+)
+
+
+def test_strategy_playback_generates_orders_and_metrics():
+    resources = StrategyServiceResources()
+    resources.performance_service = StrategyPerformanceService(InMemoryMetricsStore())
+    resources.metrics_scheduler = StrategyMetricsScheduler(
+        resources.performance_service, interval_seconds=0.05
+    )
+    resources.initialise()
+
+    manager = resources.manager
+    registry: StrategyRegistry = resources.registry
+    runner = resources.runner_factory(manager)
+    performance = resources.performance_service
+    scheduler = resources.metrics_scheduler
+
+    config = StrategyConfigModel(
+        strategy_id="mean",
+        strategy_type="mean_reversion",
+        title="Mean Reversion",
+        enabled=True,
+        parameters={
+            "lookback": 3,
+            "entry_zscore": 1.0,
+            "exit_zscore": 0.1,
+            "order_quantity": 1.0,
+        },
+    )
+    strategy = registry.create_instance(config)
+    manager.register(strategy)
+    runner.register_config("mean", config.model_dump())
+
+    playback = StrategyPlaybackEngine(
+        manager,
+        runner,
+        performance_service=performance,
+        dispatch_interval=0.01,
+        drain_timeout=0.05,
+    )
+
+    events = [
+        {"price": 100.0},
+        {"price": 100.0},
+        {"price": 100.0},
+        {"price": 110.0},
+        {"price": 100.0},
+    ]
+
+    async def scenario():
+        await scheduler.start_realtime_metrics("mean")
+        report = await playback.run("mean", events)
+        await asyncio.sleep(0.2)
+        realtime = await performance.get_realtime_metrics("mean")
+        await runner.shutdown()
+        await scheduler.shutdown()
+        return report, realtime
+
+    report, realtime = asyncio.run(scenario())
+
+    assert report.processed_events == len(events)
+    assert len(report.orders) >= 2
+    assert report.performance_summary["trade_count"] >= 2
+    assert realtime is not None
+    assert realtime["trade_count"] >= 2
