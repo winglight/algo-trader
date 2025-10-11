@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 from ..app_logging.config import LoggingConfig
 from ..redis_client.manager import RedisClientManager
 from ..risk.engine import RiskEngine
+from ..risk.repository import RiskRuleRepository
 
 if TYPE_CHECKING:  # pragma: no cover - for typing only
+    from ..database.engine import AsyncEngine
     from ..redis_client.pubsub import PubSubChannel
 
 __all__ = ["RiskServiceResources"]
@@ -23,3 +25,5 @@ class RiskServiceResources:
     redis_manager: RedisClientManager | None = None
     engine: RiskEngine | None = None
     publisher: "PubSubChannel" | None = None
+    database_factory: Callable[[], "AsyncEngine"] | None = None
+    repository: RiskRuleRepository | None = None
