@@ -25,6 +25,9 @@
   - 功能开关：`ENABLE_NOTIFICATIONS`、`ENABLE_WEBSOCKET_PUSH`。
   - 队列管理：`QUEUE_VISIBILITY_TIMEOUT`（秒）、`QUEUE_MAX_ATTEMPTS`、`QUEUE_BASE_DELAY`、`QUEUE_BACKOFF_MULTIPLIER`、`QUEUE_MAX_DELAY`，用于统一调整任务重试与可见性超时策略。
 - 后续新增服务需同步在规范中登记新的环境变量含义与默认值建议。
+- Account 服务的独立环境文件固定命名为 `config/.env.account`，通过 `python scripts/generate_account_env.py` 自动生成。
+  - 生成脚本会读取主程序 `.env`（如不存在则回退至 `.env.example`）中的 `REDIS_URL`、`MARIADB_*` 与 `IB_*` 等连接配置，写入到 `config/.env.account`，确保所有服务共用一致的 Redis、MariaDB 与 IB 网关参数。
+  - Account 服务在启动时会优先加载 `config/.env.account`（若存在则补全环境变量），再与主 `.env` 合并，使得 `.env.account` 中仅需维护账户服务专属的 `ACCOUNT_*` 配置。
 
 ## 4. 日志与监控约定
 - 所有服务初始化时使用 `src/app_logging` 中的 `LoggingConfig` 与 `setup_logging`；日志默认写入 `logs/{module_name}`，支持按天滚动与 JSON 格式。

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 from textwrap import dedent
@@ -14,21 +15,44 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from src.account.config import AccountServiceSettings
+from src.account.environment import (
+    ACCOUNT_ENV_PRIMARY_PATHS,
+    ensure_account_env_loaded,
+)
 from src.ib.config import IBGatewaySettings
 
 
 def _default_content() -> str:
+    ensure_account_env_loaded()
+
     account_settings = AccountServiceSettings()
-    ib_settings = IBGatewaySettings()
+    ib_settings = IBGatewaySettings.from_env()
+
+    env = os.environ
+
+    def _env_value(key: str, default: str = "") -> str:
+        value = env.get(key)
+        if value is None or value == "":
+            return default
+        return value
+
+    redis_url = _env_value("REDIS_URL", "redis://127.0.0.1:6379/0")
+    mariadb_url = _env_value("MARIADB_URL", "")
+    mariadb_pool_size = _env_value("MARIADB_POOL_SIZE", "")
+    mariadb_max_overflow = _env_value("MARIADB_MAX_OVERFLOW", "")
+    mariadb_pool_recycle = _env_value("MARIADB_POOL_RECYCLE", "")
+    mariadb_retry_attempts = _env_value("MARIADB_RETRY_ATTEMPTS", "")
+    mariadb_retry_base_delay = _env_value("MARIADB_RETRY_BASE_DELAY", "")
 
     return dedent(
         f"""
         # Account service environment configuration
         # Generated from scripts/generate_account_env.py
         #
-        # Copy this file to `.env.account` (or similar) and adjust the values to match your
-        # deployment. The service reads these variables on startup. See docs/ib_service_client_template.md
-        # and docs/ib_connection_manager.md for detailed guidance.
+        # This file mirrors the shared connectivity values from the root `.env` so
+        # that Account service instances stay in sync with the main application.
+        # See docs/ib_service_client_template.md and docs/ib_connection_manager.md
+        # for detailed guidance.
 
         # FastAPI metadata
         ACCOUNT_APP_NAME="{account_settings.app_name}"
@@ -61,7 +85,15 @@ def _default_content() -> str:
         ACCOUNT_AUTO_CONFIGURE_IB=1
 
         # Redis connection URL
-        REDIS_URL=redis://127.0.0.1:6379/0
+        REDIS_URL={redis_url}
+
+        # MariaDB connection (inherits values from the root `.env`)
+        MARIADB_URL={mariadb_url}
+        MARIADB_POOL_SIZE={mariadb_pool_size}
+        MARIADB_MAX_OVERFLOW={mariadb_max_overflow}
+        MARIADB_POOL_RECYCLE={mariadb_pool_recycle}
+        MARIADB_RETRY_ATTEMPTS={mariadb_retry_attempts}
+        MARIADB_RETRY_BASE_DELAY={mariadb_retry_base_delay}
 
         # IB Gateway connection (see docs/ib_connection_manager.md for details)
         IB_GATEWAY_HOST={ib_settings.host}
@@ -93,8 +125,8 @@ def main() -> None:
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path("config/account_service.env"),
-        help="Path to the environment file to generate (default: config/account_service.env)",
+        default=ACCOUNT_ENV_PRIMARY_PATHS[0],
+        help="Path to the environment file to generate (default: config/.env.account)",
     )
     parser.add_argument(
         "--overwrite",
