@@ -15,6 +15,7 @@ from ..risk.engine import (
     RiskEngine,
 )
 from ..risk.models import RiskActionType, RiskEvent, RiskEventLevel, RiskRule
+from ..risk.repository import RiskRuleRepository
 from .config import RiskServiceSettings
 
 __all__ = ["RiskService", "RiskPerformanceSnapshot", "RulePerformance"]
@@ -125,10 +126,12 @@ class RiskService:
         *,
         engine: RiskEngine | None = None,
         publisher: Publisher | None = None,
+        repository: RiskRuleRepository | None = None,
     ) -> None:
         self.settings = settings or RiskServiceSettings()
         self.engine = engine or RiskEngine()
         self._publisher = publisher
+        self._repository = repository
         self._tracker = RiskPerformanceTracker(
             history_limit=self.settings.event_history_limit,
             tracked_metrics=self.settings.performance_metric_keys,
@@ -138,8 +141,14 @@ class RiskService:
     def set_publisher(self, publisher: Publisher | None) -> None:
         self._publisher = publisher
 
-    async def startup(self) -> None:  # pragma: no cover - placeholder for parity
-        return None
+    def set_repository(self, repository: RiskRuleRepository | None) -> None:
+        self._repository = repository
+
+    async def startup(self) -> None:
+        async with self._lock:
+            if self._repository is not None:
+                rules = await self._repository.list_rules()
+                self.engine.replace_rules(rules)
 
     async def shutdown(self) -> None:  # pragma: no cover - placeholder for parity
         return None
@@ -154,11 +163,16 @@ class RiskService:
 
     async def upsert_rule(self, rule: RiskRule) -> RiskRule:
         async with self._lock:
-            self.engine.upsert_rule(rule)
-            return rule
+            stored = rule
+            if self._repository is not None:
+                stored = await self._repository.upsert_rule(rule)
+            self.engine.upsert_rule(stored)
+            return stored
 
     async def remove_rule(self, rule_id: str) -> None:
         async with self._lock:
+            if self._repository is not None:
+                await self._repository.delete_rule(rule_id)
             self.engine.remove_rule(rule_id)
 
     async def evaluate_order(self, context: OrderEvaluationContext) -> RiskDecision:

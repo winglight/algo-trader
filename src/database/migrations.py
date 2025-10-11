@@ -52,7 +52,7 @@ class MigrationManager:
                     await session.execute(statement)
                 await session.execute(
                     f"INSERT INTO {self._config.table_name} (version, applied_at) VALUES (?, ?)",
-                    (version, datetime.now(timezone.utc).isoformat()),
+                    (version, _format_timestamp(datetime.now(timezone.utc))),
                 )
             executed.append(migration)
         return executed
@@ -62,8 +62,8 @@ class MigrationManager:
             await session.execute(
                 f"""
                 CREATE TABLE IF NOT EXISTS {self._config.table_name} (
-                    version TEXT PRIMARY KEY,
-                    applied_at TEXT NOT NULL
+                    version VARCHAR(255) PRIMARY KEY,
+                    applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
                 )
                 """
             )
@@ -104,6 +104,11 @@ def _slugify(message: str) -> str:
         slug = slug.replace("--", "-")
     slug = slug.strip("-") or "migration"
     return slug
+
+
+def _format_timestamp(value: datetime) -> str:
+    dt = value.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt.strftime("%Y-%m-%d %H:%M:%S")
 
 
 __all__ = [
