@@ -44,6 +44,9 @@ async def test_upsert_and_get_rule() -> None:
         updated = await repository.upsert_rule(updated_rule)
         assert updated.notes == "updated"
 
+        repeated = await repository.upsert_rule(updated_rule)
+        assert repeated.notes == "updated"
+
     finally:
         await engine.dispose()
 
