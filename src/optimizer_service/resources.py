@@ -14,6 +14,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from ..database.engine import AsyncEngine
     from ..redis_client.pubsub import PubSubChannel
     from .service import OptimizerEngine
+    from .generation import StrategyGenerator
 
 __all__ = ["OptimizerServiceResources"]
 
@@ -29,3 +30,4 @@ class OptimizerServiceResources:
     queue: TaskQueue | None = None
     publisher: "PubSubChannel" | None = None
     engine: "OptimizerEngine" | None = None
+    generator: "StrategyGenerator" | None = None
