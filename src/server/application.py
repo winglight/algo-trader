@@ -21,6 +21,7 @@ else:  # pragma: no cover - fallback when executed as part of the src package
 
 from .account import AccountServiceClient
 from .orders import OrderServiceClient
+from .optimizer import OptimizerServiceClient
 from .risk import RiskServiceClient
 from .strategy import StrategyServiceClient
 from .config import AppSettings
@@ -70,6 +71,7 @@ def create_app(
         market_data_client = getattr(app.state, "market_data_client", None)
         risk_client = getattr(app.state, "risk_client", None)
         strategy_client = getattr(app.state, "strategy_client", None)
+        optimizer_client = getattr(app.state, "optimizer_client", None)
         if resources.database_factory is not None:
             database_engine = resources.database_factory()
             app.state.database_engine = database_engine
@@ -111,6 +113,8 @@ def create_app(
                 await risk_client.aclose()
             if strategy_client is not None:
                 await strategy_client.aclose()
+            if optimizer_client is not None:
+                await optimizer_client.aclose()
             for queue in app.state.queues.values():
                 await queue.requeue_inflight()
             if redis_forward_stop is not None:
@@ -207,6 +211,14 @@ def create_app(
             timeout=settings.strategy_request_timeout,
         )
     app.state.strategy_client = strategy_client
+
+    optimizer_client = resources.optimizer_client
+    if optimizer_client is None and settings.optimizer_service_url:
+        optimizer_client = OptimizerServiceClient(
+            settings.optimizer_service_url,
+            timeout=settings.optimizer_request_timeout,
+        )
+    app.state.optimizer_client = optimizer_client
 
     app.add_middleware(RequestIdMiddleware)
     app.add_middleware(

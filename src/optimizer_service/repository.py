@@ -1,0 +1,249 @@
+"""Persistence helpers for optimizer jobs."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from typing import Any, Mapping
+
+from ..database import BaseRepository
+from .models import OptimizerJobEntity, OptimizerJobResult, OptimizerJobStatus
+
+__all__ = ["OptimizerJobRepository", "OPTIMIZER_JOBS_SCHEMA"]
+
+
+OPTIMIZER_JOBS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS optimizer_jobs (
+    job_id TEXT PRIMARY KEY,
+    strategy_id TEXT NOT NULL,
+    objective TEXT NOT NULL,
+    status TEXT NOT NULL,
+    progress REAL NOT NULL,
+    metadata TEXT,
+    parameter_space TEXT,
+    result_payload TEXT,
+    error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+)
+"""
+
+
+def _serialize_datetime(value: datetime) -> str:
+    if value.tzinfo is None:
+        dt = value.replace(tzinfo=timezone.utc)
+    else:
+        dt = value.astimezone(timezone.utc)
+    return dt.isoformat()
+
+
+def _deserialize_datetime(value: Any) -> datetime:
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+    if value in (None, "", b""):
+        return datetime.now(timezone.utc)
+    try:
+        dt = datetime.fromisoformat(str(value))
+    except ValueError:
+        return datetime.now(timezone.utc)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def _serialize_metadata(metadata: Mapping[str, Any]) -> str:
+    return json.dumps(dict(metadata or {}))
+
+
+def _serialize_parameter_space(parameter_space: Mapping[str, tuple[Any, ...]]) -> str:
+    data = {key: list(values) for key, values in parameter_space.items()}
+    return json.dumps(data)
+
+
+def _serialize_result(result: OptimizerJobResult | None) -> str | None:
+    if result is None:
+        return None
+    payload = {
+        "best_parameters": dict(result.best_parameters),
+        "metrics": dict(result.metrics),
+        "samples": result.samples,
+        "completed_at": _serialize_datetime(result.completed_at),
+    }
+    return json.dumps(payload)
+
+
+def _deserialize_metadata(raw: Any) -> Mapping[str, Any]:
+    if raw in (None, "", b""):
+        return {}
+    if isinstance(raw, Mapping):
+        return dict(raw)
+    try:
+        data = json.loads(raw)
+        if isinstance(data, Mapping):
+            return dict(data)
+    except (TypeError, json.JSONDecodeError):
+        return {}
+    return {}
+
+
+def _deserialize_parameter_space(raw: Any) -> Mapping[str, tuple[Any, ...]]:
+    data: dict[str, tuple[Any, ...]] = {}
+    if raw in (None, "", b""):
+        return data
+    if isinstance(raw, Mapping):
+        iterator = raw.items()
+    else:
+        try:
+            loaded = json.loads(raw)
+        except (TypeError, json.JSONDecodeError):
+            loaded = {}
+        if not isinstance(loaded, Mapping):
+            loaded = {}
+        iterator = loaded.items()
+    for key, values in iterator:
+        if isinstance(values, (list, tuple)):
+            data[str(key)] = tuple(values)
+        else:
+            data[str(key)] = (values,)
+    return data
+
+
+def _deserialize_result(raw: Any, *, job_id: str) -> OptimizerJobResult | None:
+    if raw in (None, "", b""):
+        return None
+    if isinstance(raw, Mapping):
+        payload = raw
+    else:
+        try:
+            payload = json.loads(raw)
+        except (TypeError, json.JSONDecodeError):
+            return None
+        if not isinstance(payload, Mapping):
+            return None
+    best_parameters = payload.get("best_parameters") or {}
+    if not isinstance(best_parameters, Mapping):
+        best_parameters = {}
+    metrics = payload.get("metrics") or {}
+    if not isinstance(metrics, Mapping):
+        metrics = {}
+    samples = payload.get("samples")
+    try:
+        samples_int = int(samples)
+    except (TypeError, ValueError):
+        samples_int = 0
+    completed_at_raw = payload.get("completed_at")
+    completed_at = _deserialize_datetime(completed_at_raw)
+    return OptimizerJobResult(
+        job_id=job_id,
+        best_parameters=dict(best_parameters),
+        metrics=dict(metrics),
+        samples=samples_int,
+        completed_at=completed_at,
+    )
+
+
+class OptimizerJobRepository(BaseRepository):
+    """Data access helper for optimizer job persistence."""
+
+    async def create(self, record: OptimizerJobEntity) -> OptimizerJobEntity:
+        sql = (
+            "INSERT INTO optimizer_jobs (job_id, strategy_id, objective, status, progress, "
+            "metadata, parameter_space, result_payload, error, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        )
+        await self.execute(
+            sql,
+            [
+                record.job_id,
+                record.strategy_id,
+                record.objective,
+                record.status.value,
+                float(record.progress),
+                _serialize_metadata(record.metadata),
+                _serialize_parameter_space(record.parameter_space),
+                _serialize_result(record.result),
+                record.error,
+                _serialize_datetime(record.created_at),
+                _serialize_datetime(record.updated_at),
+            ],
+        )
+        refreshed = await self.get(record.job_id)
+        if refreshed is None:  # pragma: no cover - defensive
+            raise RuntimeError(f"Optimizer job {record.job_id} was not persisted")
+        return refreshed
+
+    async def update(self, record: OptimizerJobEntity) -> OptimizerJobEntity:
+        sql = (
+            "UPDATE optimizer_jobs SET "
+            "strategy_id = ?, "
+            "objective = ?, "
+            "status = ?, "
+            "progress = ?, "
+            "metadata = ?, "
+            "parameter_space = ?, "
+            "result_payload = ?, "
+            "error = ?, "
+            "updated_at = ? "
+            "WHERE job_id = ?"
+        )
+        await self.execute(
+            sql,
+            [
+                record.strategy_id,
+                record.objective,
+                record.status.value,
+                float(record.progress),
+                _serialize_metadata(record.metadata),
+                _serialize_parameter_space(record.parameter_space),
+                _serialize_result(record.result),
+                record.error,
+                _serialize_datetime(record.updated_at),
+                record.job_id,
+            ],
+        )
+        refreshed = await self.get(record.job_id)
+        if refreshed is None:  # pragma: no cover - defensive
+            raise RuntimeError(f"Optimizer job {record.job_id} missing after update")
+        refreshed.created_at = record.created_at
+        return refreshed
+
+    async def get(self, job_id: str) -> OptimizerJobEntity | None:
+        row = await self.fetch_one("SELECT * FROM optimizer_jobs WHERE job_id = ?", (job_id,))
+        if row is None:
+            return None
+        return self._from_row(row)
+
+    async def list_jobs(self) -> list[OptimizerJobEntity]:
+        rows = await self.fetch_all(
+            "SELECT * FROM optimizer_jobs ORDER BY created_at ASC",
+        )
+        return [self._from_row(row) for row in rows]
+
+    def _from_row(self, row: Mapping[str, Any]) -> OptimizerJobEntity:
+        row_map = dict(row)
+        status_raw = row_map.get("status")
+        try:
+            status = OptimizerJobStatus(str(status_raw))
+        except ValueError:
+            status = OptimizerJobStatus.PENDING
+        progress_raw = row_map.get("progress")
+        try:
+            progress = float(progress_raw)
+        except (TypeError, ValueError):
+            progress = 0.0
+        entity = OptimizerJobEntity(
+            job_id=str(row_map.get("job_id")),
+            strategy_id=str(row_map.get("strategy_id")),
+            objective=str(row_map.get("objective")),
+            parameter_space=_deserialize_parameter_space(row_map.get("parameter_space")),
+            metadata=_deserialize_metadata(row_map.get("metadata")),
+            status=status,
+            progress=progress,
+            created_at=_deserialize_datetime(row_map.get("created_at")),
+            updated_at=_deserialize_datetime(row_map.get("updated_at")),
+            result=_deserialize_result(row_map.get("result_payload"), job_id=str(row_map.get("job_id"))),
+            error=row_map.get("error") or None,
+        )
+        return entity
