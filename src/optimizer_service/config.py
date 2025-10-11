@@ -31,6 +31,8 @@ class OptimizerServiceSettings:
     result_channel: str = "optimizer.result"
     publish_progress: bool = True
     publish_results: bool = True
+    strategy_output_dir: str = "src/strategies"
+    strategy_package: str = "src.strategies"
     queue_settings: QueueSettings = field(
         default_factory=lambda: QueueSettings(name="optimizer.tasks")
     )
@@ -109,6 +111,9 @@ def load_optimizer_service_settings(
         env.get("OPTIMIZER_PUBLISH_RESULTS"), default=defaults.publish_results
     )
 
+    strategy_output_dir = env.get("OPTIMIZER_STRATEGY_OUTPUT_DIR", defaults.strategy_output_dir)
+    strategy_package = env.get("OPTIMIZER_STRATEGY_PACKAGE", defaults.strategy_package)
+
     # Queue level overrides fall back to shared queue environment variables when present.
     queue_name = env.get("OPTIMIZER_QUEUE_NAME", defaults.queue_settings.name)
     max_size = _coerce_int(
@@ -176,6 +181,8 @@ def load_optimizer_service_settings(
         result_channel=result_channel,
         publish_progress=publish_progress,
         publish_results=publish_results,
+        strategy_output_dir=strategy_output_dir,
+        strategy_package=strategy_package,
         queue_settings=queue_settings,
         worker_concurrency=max(1, worker_concurrency),
         worker_poll_interval=max(0.01, worker_poll_interval),
