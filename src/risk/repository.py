@@ -119,6 +119,9 @@ class RiskRuleRepository(BaseRepository):
         ]
         result = await self.execute(update_sql, update_params)
         if result.rowcount == 0:
+            existing = await self.get_rule(rule.rule_id)
+            if existing is not None:
+                return existing
             insert_sql = (
                 "INSERT INTO risk_rules ("
                 "rule_id, symbol, enabled, position_limit, loss_limit, "
