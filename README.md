@@ -62,6 +62,16 @@ Account 服务会在启动时根据环境变量自动创建 IB 客户端工厂�
 2. 确认 `IB_GATEWAY_HOST`、`IB_GATEWAY_PORT`、`IB_CLIENT_ID` 等值与实际 IB Gateway/TWS 一致；如需禁用自动注入，可将
    `ACCOUNT_AUTO_CONFIGURE_IB` 设置为 `0` 并通过自定义 `AccountServiceResources` 注入工厂。
 
+### Orders 服务配置
+
+Orders 服务与账户服务类似，会在启动时依据环境变量构建 Redis 发布通道、默认交易参数以及 IB 客户端。仓库新增 `config/orders_service.env.example` 模板，可通过以下命令重新生成：
+
+```bash
+python scripts/generate_orders_env.py
+```
+
+脚本默认写入 `config/orders_service.env`（可通过 `--output` 调整路径），模板涵盖 `ORDERS_*`、`IB_*` 与 `ORDERS_DATABASE_DSN`、`REDIS_URL` 等字段。部署时请根据实际的 IB 网关客户端 ID、Redis/MariaDB 地址与事件通道前缀进行修改；若需要禁用自动注入，可将 `ORDERS_AUTO_CONFIGURE_IB` 设为 `0` 并在应用工厂中显式注入 `OrdersServiceResources.ib_client_factory`。
+
 ### 启动 FastAPI 服务
 开发模式下可使用 Uvicorn 启动主程序：
 ```bash

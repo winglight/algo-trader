@@ -1,0 +1,203 @@
+"""HTTP client and payload schemas for the Orders service proxy layer."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Mapping
+
+import httpx
+from pydantic import BaseModel, ConfigDict, Field
+
+__all__ = [
+    "OrderRecordPayload",
+    "OrderListResponse",
+    "OrderServiceClient",
+    "OrderServiceError",
+    "OrderServiceResponseError",
+    "OrderServiceUnavailable",
+]
+
+
+class OrderRecordPayload(BaseModel):
+    """Representation of an order record returned by the downstream service."""
+
+    model_config = ConfigDict(extra="allow")
+
+    id: int = Field(..., description="Internal identifier for the order record")
+    symbol: str = Field(..., description="Symbol the order targets")
+    side: str | None = Field(
+        None, description="Side of the order (BUY/SELL or similar enumerations)",
+    )
+    status: str = Field(..., description="Current lifecycle status reported by IB")
+    quantity: float | None = Field(None, description="Original order quantity")
+    filled_quantity: float | None = Field(
+        None, description="Total quantity filled so far",
+    )
+    account: str | None = Field(None, description="Associated IB account identifier")
+    order_type: str | None = Field(None, description="Order execution type")
+    created_at: datetime | None = Field(
+        None, description="Timestamp when the record was created",
+    )
+    updated_at: datetime | None = Field(
+        None, description="Timestamp when the record was last updated",
+    )
+
+
+class OrderListResponse(BaseModel):
+    """Response payload structure for the order listing endpoint."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    items: list[OrderRecordPayload] = Field(
+        default_factory=list,
+        description="Collection of order records returned by the downstream service",
+    )
+    total: int = Field(..., ge=0, description="Total count matching the query")
+    page: int = Field(..., ge=1, description="Current page number")
+    page_size: int = Field(..., ge=1, description="Configured page size")
+    has_next: bool = Field(..., description="Whether more records are available")
+
+
+class OrderServiceError(RuntimeError):
+    """Base exception raised for proxy errors."""
+
+
+@dataclass(slots=True)
+class OrderServiceResponseError(OrderServiceError):
+    """Raised when the downstream service responds with an error."""
+
+    status_code: int
+    detail: str | None = None
+
+    def __str__(self) -> str:  # pragma: no cover - trivial formatting helper
+        message = self.detail or "Orders service returned an error"
+        return f"{message} (status={self.status_code})"
+
+
+class OrderServiceUnavailable(OrderServiceError):
+    """Raised when the downstream orders service cannot be reached."""
+
+
+class OrderServiceClient:
+    """HTTP client wrapper used to communicate with the orders microservice."""
+
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        timeout: float = 5.0,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._base_url = base_url.rstrip("/")
+        self._timeout = timeout
+        self._transport = transport
+        self._client: httpx.AsyncClient | None = None
+
+    async def aclose(self) -> None:
+        """Close the underlying HTTP client if it exists."""
+
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
+
+    async def list_orders(self, params: Mapping[str, Any]) -> OrderListResponse:
+        """Fetch a paginated list of orders from the downstream service."""
+
+        payload = await self._request("GET", "/orders", params=dict(params))
+        return OrderListResponse.model_validate(payload)
+
+    async def submit_order(self, order: Mapping[str, Any]) -> OrderRecordPayload:
+        """Submit a new order and return the persisted record."""
+
+        payload = await self._request("POST", "/orders", json=dict(order))
+        record = payload.get("order") if isinstance(payload, dict) else None
+        if not isinstance(record, Mapping):
+            raise OrderServiceResponseError(
+                502,
+                "Orders service returned an unexpected payload",
+            )
+        return OrderRecordPayload.model_validate(record)
+
+    async def cancel_order(
+        self,
+        order_id: int,
+        *,
+        reason: str | None = None,
+    ) -> OrderRecordPayload:
+        """Cancel a single order and return the updated record."""
+
+        params = {"reason": reason} if reason else None
+        payload = await self._request("DELETE", f"/orders/{order_id}", params=params)
+        record = payload.get("order") if isinstance(payload, dict) else None
+        if not isinstance(record, Mapping):
+            raise OrderServiceResponseError(
+                502,
+                "Orders service returned an unexpected payload",
+            )
+        return OrderRecordPayload.model_validate(record)
+
+    async def cancel_all(
+        self,
+        *,
+        reason: str | None = None,
+    ) -> Mapping[str, Any]:
+        """Request cancellation of all active orders."""
+
+        body = {"reason": reason} if reason else None
+        payload = await self._request("POST", "/orders/cancel_all", json=body)
+        if not isinstance(payload, Mapping):
+            raise OrderServiceResponseError(
+                502,
+                "Orders service returned an unexpected payload",
+            )
+        return payload
+
+    async def _ensure_client(self) -> httpx.AsyncClient:
+        if self._client is None:
+            self._client = httpx.AsyncClient(
+                base_url=self._base_url,
+                timeout=self._timeout,
+                transport=self._transport,
+            )
+        return self._client
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        json: Mapping[str, Any] | None = None,
+    ) -> Any:
+        client = await self._ensure_client()
+        try:
+            response = await client.request(method, path, params=params, json=json)
+        except httpx.RequestError as exc:
+            raise OrderServiceUnavailable("Orders service request failed") from exc
+
+        if response.status_code >= 400:
+            detail = self._extract_error_detail(response)
+            raise OrderServiceResponseError(response.status_code, detail)
+
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise OrderServiceResponseError(
+                response.status_code,
+                "Orders service returned invalid JSON",
+            ) from exc
+
+        return data
+
+    @staticmethod
+    def _extract_error_detail(response: httpx.Response) -> str | None:
+        try:
+            payload = response.json()
+        except ValueError:
+            return response.text or None
+        if isinstance(payload, Mapping):
+            detail = payload.get("detail")
+            if isinstance(detail, str):
+                return detail
+        return response.text or None

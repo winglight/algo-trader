@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import sys
 from typing import Any, Callable
 
 try:  # pragma: no cover - optional dependency
@@ -25,7 +26,7 @@ if anyio is not None:  # pragma: no cover - behaviour depends on external packag
 
         loop = _bridge_loop
         if loop is None:
-            raise
+            raise RuntimeError("No asyncio loop registered for anyio bridging")
 
         result = func(*args, **kwargs)
         if inspect.iscoroutine(result):
@@ -49,4 +50,10 @@ def register_asyncio_loop(loop: asyncio.AbstractEventLoop) -> None:
 
     global _bridge_loop
     _bridge_loop = loop
+
+
+if __name__ == "server.anyio_compat":  # pragma: no cover - import hook
+    sys.modules.setdefault("src.server.anyio_compat", sys.modules[__name__])
+elif __name__ == "src.server.anyio_compat":  # pragma: no cover - import hook
+    sys.modules.setdefault("server.anyio_compat", sys.modules[__name__])
 
