@@ -86,6 +86,8 @@ def _default_content() -> str:
             MARKET_DATA_RESTART_DELAY_SECONDS={service_settings.restart_delay_seconds}
 
             # Shared storage/configuration
+            LOG_DIR=logs
+            DATA_DIR=data
             REDIS_URL={redis_url}
             MARKET_DATA_PATH={market_data_path}
 
