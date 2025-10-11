@@ -49,7 +49,14 @@ SELECTED_ENV_SOURCE=""
 pids=()
 pid_names=()
 
-SERVICE_ORDER="api account orders market_data risk optimizer"
+SERVICE_ORDER=(
+  api
+  account
+  orders
+  market_data
+  risk
+  optimizer
+)
 
 get_service_module() {
   case "$1" in
@@ -251,7 +258,7 @@ run_service() {
   local key="$1"
   local mode="$2"
   shift 2
-  local extra_args=("$@")
+  local -a extra_args=("$@")
 
   local module
   module="$(get_service_module "$key" 2>/dev/null || true)"
@@ -288,11 +295,23 @@ run_service() {
     info "[${display}] No dedicated environment file found; using current environment"
   fi
 
+  local -a uvicorn_cmd=(
+    "$PYTHON_BIN"
+    -m uvicorn
+    "$module"
+    --factory
+    --host "$host"
+    --port "$port"
+  )
+  if [ ${#extra_args[@]} -gt 0 ]; then
+    uvicorn_cmd+=("${extra_args[@]}")
+  fi
+
   if [ "$mode" = "background" ]; then
     (
       set -euo pipefail
       apply_env_files "$env_file"
-      exec "$PYTHON_BIN" -m uvicorn "$module" --factory --host "$host" --port "$port" "${extra_args[@]}"
+      exec "${uvicorn_cmd[@]}"
     ) &
     local pid=$!
     pids+=("$pid")
@@ -301,14 +320,14 @@ run_service() {
     (
       set -euo pipefail
       apply_env_files "$env_file"
-      exec "$PYTHON_BIN" -m uvicorn "$module" --factory --host "$host" --port "$port" "${extra_args[@]}"
+      exec "${uvicorn_cmd[@]}"
     )
   fi
 }
 
 start_services_in_background() {
-  local extra_args=("$@")
-  for key in $SERVICE_ORDER; do
+  local -a extra_args=("$@")
+  for key in "${SERVICE_ORDER[@]}"; do
     run_service "$key" background "${extra_args[@]}"
   done
 }
