@@ -1,0 +1,200 @@
+"""Order management API routes for the Orders service."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Query, Request, status
+from pydantic import BaseModel, ConfigDict
+
+from ..models import OrderQuery, OrderSide, OrderSource, OrderStatus, OrderType
+from ..repository import OrderRepository
+from ..service import (
+    BulkCancelResult,
+    OrderExecutionError,
+    OrderExecutionService,
+    OrderNotFoundError,
+    OrderSubmission,
+)
+
+__all__ = ["router"]
+
+
+router = APIRouter(tags=["orders"])
+
+
+class OrderSubmissionPayload(BaseModel):
+    symbol: str
+    side: OrderSide
+    quantity: float
+    order_type: OrderType
+    limit_price: float | None = None
+    stop_price: float | None = None
+    tif: str | None = None
+    exchange: str | None = None
+    currency: str | None = None
+    account: str | None = None
+    sec_type: str = "STK"
+    last_trade_date: str | None = None
+    multiplier: str | None = None
+    local_symbol: str | None = None
+    trading_class: str | None = None
+    command_id: str | None = None
+    client_order_id: str | None = None
+    order_id: str | None = None
+    order_source: OrderSource | None = None
+    strategy: str | None = None
+    strategy_name: str | None = None
+    rule_id: str | None = None
+    parent_order_id: str | None = None
+    notes: str | None = None
+    raw_payload: dict[str, Any] | None = None
+    trigger: str | None = None
+    trigger_type: str | None = None
+    trigger_price: float | None = None
+
+    model_config = ConfigDict(use_enum_values=False, extra="allow")
+
+    def to_submission(self) -> OrderSubmission:
+        return OrderSubmission(**self.model_dump())
+
+
+class CancelAllPayload(BaseModel):
+    reason: str | None = None
+
+
+def _get_service(request: Request) -> OrderExecutionService:
+    service = getattr(request.app.state, "order_service", None)
+    if service is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Orders service unavailable",
+        )
+    return service
+
+
+def _get_repository(request: Request) -> OrderRepository:
+    repository = getattr(request.app.state, "order_repository", None)
+    if repository is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Order repository unavailable",
+        )
+    return repository
+
+
+def _combine_status_filters(request: Request, initial: list[OrderStatus]) -> list[OrderStatus]:
+    filters = list(initial)
+    for key in ("status", "statuses"):
+        for value in request.query_params.getlist(key):
+            try:
+                status_enum = OrderStatus(value)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Unknown order status: {value}",
+                ) from exc
+            if status_enum not in filters:
+                filters.append(status_enum)
+    return filters
+
+
+@router.get("/orders", summary="List orders with optional filters")
+async def list_orders(
+    request: Request,
+    symbol: str | None = Query(None, description="Filter by symbol"),
+    status: list[OrderStatus] = Query(default_factory=list, description="Filter by status"),
+    strategy: str | None = Query(None, description="Filter by strategy identifier"),
+    order_source: OrderSource | None = Query(
+        None,
+        description="Filter by order source",
+        alias="source",
+    ),
+    account: str | None = Query(None, description="Filter by IB account"),
+    start: datetime | None = Query(None, description="Filter orders created after this timestamp"),
+    end: datetime | None = Query(None, description="Filter orders created before this timestamp"),
+    page: int = Query(1, ge=1, description="Page number"),
+    page_size: int = Query(50, ge=1, le=500, description="Number of orders per page"),
+    include_deleted: bool = Query(False, description="Include soft-deleted orders"),
+) -> dict[str, Any]:
+    repository = _get_repository(request)
+    statuses = _combine_status_filters(request, list(status))
+    query = OrderQuery(
+        symbol=symbol,
+        statuses=statuses or None,
+        strategy=strategy,
+        order_source=order_source,
+        account=account,
+        created_from=start,
+        created_to=end,
+        include_deleted=include_deleted,
+        limit=page_size,
+        offset=(page - 1) * page_size,
+    )
+    records = await repository.list(query)
+    total = await repository.count(query)
+    return {
+        "items": [record.as_dict() for record in records],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "has_next": page * page_size < total,
+    }
+
+
+@router.post(
+    "/orders",
+    status_code=status.HTTP_201_CREATED,
+    summary="Submit a new order",
+)
+@router.post(
+    "/orders/submit",
+    status_code=status.HTTP_201_CREATED,
+    include_in_schema=False,
+)
+async def submit_order(request: Request, payload: OrderSubmissionPayload) -> dict[str, Any]:
+    service = _get_service(request)
+    try:
+        record = await service.submit_order(payload.to_submission())
+    except OrderExecutionError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return {"order": record.as_dict()}
+
+
+@router.delete(
+    "/orders/{order_id}",
+    summary="Cancel a single order",
+)
+async def cancel_order(
+    order_id: int,
+    request: Request,
+    reason: str | None = Query(None, description="Optional cancellation reason"),
+) -> dict[str, Any]:
+    service = _get_service(request)
+    try:
+        record = await service.cancel_order(order_id, reason=reason)
+    except OrderNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except OrderExecutionError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return {"order": record.as_dict()}
+
+
+@router.post("/orders/cancel_all", summary="Cancel all active orders")
+async def cancel_all_orders(
+    request: Request,
+    payload: CancelAllPayload | None = None,
+) -> dict[str, Any]:
+    service = _get_service(request)
+    result: BulkCancelResult = await service.cancel_all_orders(
+        reason=payload.reason if payload else None
+    )
+    return {
+        "cancelled": result.cancelled,
+        "failed": [
+            {"order_id": order_id, "reason": reason}
+            for order_id, reason in result.failed
+        ],
+    }
+
