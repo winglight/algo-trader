@@ -30,6 +30,7 @@ from .market_data import (
     MarketDataServiceClient,
 )
 from .risk import RiskServiceClient
+from .strategy import StrategyServiceClient
 
 __all__ = [
     "create_app",
@@ -53,4 +54,5 @@ __all__ = [
     "BackfillJob",
     "MarketDataServiceClient",
     "RiskServiceClient",
+    "StrategyServiceClient",
 ]

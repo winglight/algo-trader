@@ -1,0 +1,347 @@
+"""HTTP client and payload schemas for the Strategy service proxy layer."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import time
+from typing import Any, Mapping
+
+import httpx
+from pydantic import BaseModel, ConfigDict, Field
+
+__all__ = [
+    "StrategyTemplatePayload",
+    "StrategyTemplateList",
+    "StrategyScheduleWindow",
+    "StrategyScheduleConfig",
+    "StrategyRecordPayload",
+    "StrategyListResponse",
+    "StrategyDetailResponse",
+    "StrategyParametersResponse",
+    "StrategyPerformancePayload",
+    "StrategyMetricsPayload",
+    "StrategyServiceClient",
+    "StrategyServiceError",
+    "StrategyServiceResponseError",
+    "StrategyServiceUnavailable",
+]
+
+
+class StrategyTemplatePayload(BaseModel):
+    """Representation of an available downstream strategy template."""
+
+    identifier: str = Field(..., description="Template identifier registered downstream")
+    name: str = Field(..., description="Human readable template name")
+    description: str | None = Field(
+        None, description="Optional description of the strategy template"
+    )
+    parameters: dict[str, dict[str, Any]] = Field(
+        default_factory=dict,
+        description="Parameter definitions exposed by the template",
+    )
+
+
+class StrategyTemplateList(BaseModel):
+    """Response payload returned when listing strategy templates."""
+
+    templates: list[StrategyTemplatePayload] = Field(
+        default_factory=list,
+        description="Collection of available strategy templates",
+    )
+
+
+class StrategyScheduleWindow(BaseModel):
+    """Represents a trading window used by the schedule payload."""
+
+    start: time | str = Field(..., description="Start of the trading window")
+    end: time | str = Field(..., description="End of the trading window")
+
+    def to_payload(self) -> dict[str, str]:
+        """Serialise the window into a JSON payload accepted by the service."""
+
+        def _to_string(value: time | str) -> str:
+            if isinstance(value, time):
+                return value.strftime("%H:%M:%S")
+            return str(value)
+
+        return {"start": _to_string(self.start), "end": _to_string(self.end)}
+
+
+class StrategyScheduleConfig(BaseModel):
+    """Schedule configuration forwarded to the downstream service."""
+
+    skip_weekends: bool = Field(True, description="Whether weekends are disabled")
+    windows: list[StrategyScheduleWindow] = Field(
+        default_factory=list,
+        description="Trading windows defined for the schedule",
+    )
+
+    def to_payload(self) -> dict[str, Any]:
+        payload = {"skip_weekends": self.skip_weekends}
+        if self.windows:
+            payload["windows"] = [window.to_payload() for window in self.windows]
+        else:
+            payload["windows"] = []
+        return payload
+
+
+class StrategyRecordPayload(BaseModel):
+    """Representation of a strategy instance returned by the service."""
+
+    model_config = ConfigDict(extra="allow")
+
+    name: str = Field(..., description="Unique identifier of the strategy instance")
+    description: str | None = Field(None, description="Optional description")
+    enabled: bool = Field(..., description="Whether the strategy is enabled")
+    active: bool = Field(..., description="Whether the strategy is currently running")
+    skip_weekends: bool | None = Field(
+        None, description="Whether weekends are skipped by the schedule"
+    )
+    windows: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Trading windows configured for the strategy",
+    )
+    parameters: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Editable parameter descriptions with current values",
+    )
+
+
+class StrategyListResponse(BaseModel):
+    """Envelope returned when listing registered strategies."""
+
+    strategies: list[StrategyRecordPayload] = Field(
+        default_factory=list,
+        description="Collection of registered strategies",
+    )
+
+
+class StrategyDetailResponse(BaseModel):
+    """Envelope returned for single-strategy operations."""
+
+    strategy: StrategyRecordPayload
+
+
+class StrategyParametersResponse(BaseModel):
+    """Envelope returned when updating strategy parameters."""
+
+    parameters: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Parameter values applied to the strategy",
+    )
+
+
+class StrategyPerformancePayload(BaseModel):
+    """Envelope describing downstream performance payloads."""
+
+    model_config = ConfigDict(extra="allow")
+
+    summary: Mapping[str, Any] = Field(
+        default_factory=dict,
+        description="Aggregated performance summary",
+    )
+    orders: Mapping[str, Any] = Field(
+        default_factory=dict,
+        description="Paginated order history for the selected period",
+    )
+    realtime: Mapping[str, Any] | None = Field(
+        default=None,
+        description="Latest realtime metrics recorded for the strategy",
+    )
+
+
+class StrategyMetricsPayload(BaseModel):
+    """Envelope for realtime metrics responses."""
+
+    metrics: Mapping[str, Any] = Field(
+        default_factory=dict,
+        description="Realtime metrics keyed by indicator name",
+    )
+
+
+class StrategyServiceError(RuntimeError):
+    """Base exception raised for proxy errors."""
+
+
+@dataclass(slots=True)
+class StrategyServiceResponseError(StrategyServiceError):
+    """Raised when the downstream strategy service responds with an error."""
+
+    status_code: int
+    detail: str | None = None
+
+    def __str__(self) -> str:  # pragma: no cover - trivial formatting helper
+        message = self.detail or "Strategy service returned an error"
+        return f"{message} (status={self.status_code})"
+
+
+class StrategyServiceUnavailable(StrategyServiceError):
+    """Raised when the downstream service cannot be reached."""
+
+
+class StrategyServiceClient:
+    """HTTP client wrapper used to communicate with the strategy microservice."""
+
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        timeout: float = 5.0,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._base_url = base_url.rstrip("/")
+        self._timeout = timeout
+        self._transport = transport
+        self._client: httpx.AsyncClient | None = None
+
+    async def aclose(self) -> None:
+        """Close the underlying HTTP client if it exists."""
+
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
+
+    async def list_templates(self) -> StrategyTemplateList:
+        payload = await self._request("GET", "/strategies/templates")
+        return StrategyTemplateList.model_validate(payload)
+
+    async def list_strategies(self) -> StrategyListResponse:
+        payload = await self._request("GET", "/strategies")
+        return StrategyListResponse.model_validate(payload)
+
+    async def create_strategy(self, body: Mapping[str, Any]) -> StrategyRecordPayload:
+        payload = await self._request("POST", "/strategies", json=dict(body))
+        record = payload.get("strategy") if isinstance(payload, Mapping) else None
+        if not isinstance(record, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return StrategyRecordPayload.model_validate(record)
+
+    async def start_strategy(
+        self, strategy_id: str, *, ignore_schedule: bool = False
+    ) -> StrategyRecordPayload:
+        params = {"ignore_schedule": str(ignore_schedule).lower()} if ignore_schedule else None
+        payload = await self._request(
+            "POST", f"/strategies/{strategy_id}/start", params=params
+        )
+        record = payload.get("strategy") if isinstance(payload, Mapping) else None
+        if not isinstance(record, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return StrategyRecordPayload.model_validate(record)
+
+    async def stop_strategy(self, strategy_id: str) -> StrategyRecordPayload:
+        payload = await self._request("POST", f"/strategies/{strategy_id}/stop")
+        record = payload.get("strategy") if isinstance(payload, Mapping) else None
+        if not isinstance(record, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return StrategyRecordPayload.model_validate(record)
+
+    async def delete_strategy(self, strategy_id: str) -> Mapping[str, Any]:
+        payload = await self._request("DELETE", f"/strategies/{strategy_id}")
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return payload
+
+    async def update_parameters(
+        self, strategy_id: str, updates: Mapping[str, Any]
+    ) -> StrategyParametersResponse:
+        payload = await self._request(
+            "POST", f"/strategies/{strategy_id}/parameters", json=dict(updates)
+        )
+        return StrategyParametersResponse.model_validate(payload)
+
+    async def update_schedule(
+        self, strategy_id: str, updates: Mapping[str, Any]
+    ) -> StrategyRecordPayload:
+        payload = await self._request(
+            "POST", f"/strategies/{strategy_id}/schedule", json=dict(updates)
+        )
+        record = payload.get("strategy") if isinstance(payload, Mapping) else None
+        if not isinstance(record, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return StrategyRecordPayload.model_validate(record)
+
+    async def get_performance(
+        self,
+        strategy_id: str,
+        *,
+        period: str = "day",
+        page: int = 1,
+        page_size: int = 50,
+    ) -> StrategyPerformancePayload:
+        params = {
+            "period": period,
+            "page": str(page),
+            "page_size": str(page_size),
+        }
+        payload = await self._request(
+            "GET", f"/strategies/{strategy_id}/performance", params=params
+        )
+        return StrategyPerformancePayload.model_validate(payload)
+
+    async def get_realtime_metrics(
+        self, strategy_id: str
+    ) -> StrategyMetricsPayload:
+        payload = await self._request(
+            "GET", f"/strategies/{strategy_id}/metrics"
+        )
+        return StrategyMetricsPayload.model_validate(payload)
+
+    async def _ensure_client(self) -> httpx.AsyncClient:
+        if self._client is None:
+            self._client = httpx.AsyncClient(
+                base_url=self._base_url,
+                timeout=self._timeout,
+                transport=self._transport,
+            )
+        return self._client
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        json: Mapping[str, Any] | None = None,
+    ) -> Any:
+        client = await self._ensure_client()
+        try:
+            response = await client.request(method, path, params=params, json=json)
+        except httpx.RequestError as exc:
+            raise StrategyServiceUnavailable("Strategy service request failed") from exc
+
+        if response.status_code >= 400:
+            detail = self._extract_error_detail(response)
+            raise StrategyServiceResponseError(response.status_code, detail)
+
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise StrategyServiceResponseError(
+                response.status_code,
+                "Strategy service returned invalid JSON",
+            ) from exc
+
+        return data
+
+    @staticmethod
+    def _extract_error_detail(response: httpx.Response) -> str | None:
+        try:
+            payload = response.json()
+        except ValueError:
+            return response.text or None
+        if isinstance(payload, Mapping):
+            detail = payload.get("detail")
+            if isinstance(detail, str):
+                return detail
+        return response.text or None
+

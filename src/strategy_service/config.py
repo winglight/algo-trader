@@ -1,0 +1,127 @@
+"""Configuration helpers for the Strategy service application."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from typing import Tuple
+
+__all__ = ["StrategyServiceSettings", "load_strategy_service_settings"]
+
+
+@dataclass(slots=True, frozen=True)
+class StrategyServiceSettings:
+    """Runtime configuration for the Strategy FastAPI service."""
+
+    app_name: str = "Strategy Service"
+    version: str = "0.1.0"
+    debug: bool = False
+    docs_url: str | None = "/docs"
+    redoc_url: str | None = "/redoc"
+    openapi_url: str = "/openapi.json"
+    cors_enabled: bool = False
+    cors_allow_origins: Tuple[str, ...] = field(default_factory=lambda: ("*",))
+    cors_allow_methods: Tuple[str, ...] = field(default_factory=lambda: ("*",))
+    cors_allow_headers: Tuple[str, ...] = field(default_factory=lambda: ("*",))
+    request_id_header: str = "X-Request-ID"
+    status_channel: str = "strategy.status"
+    metrics_channel: str = "strategy.metric"
+    publish_status_events: bool = True
+    publish_metric_events: bool = True
+    metrics_refresh_interval: float = 5.0
+    performance_periods: Tuple[str, ...] = ("day", "week", "month", "all")
+
+
+def _split_env_list(value: str | None) -> tuple[str, ...]:
+    if not value:
+        return tuple()
+    return tuple(item.strip() for item in value.split(",") if item.strip())
+
+
+def _coerce_bool(value: str | None, *, default: bool) -> bool:
+    if value is None:
+        return default
+    return value.lower() in {"1", "true", "yes", "on"}
+
+
+def _coerce_float(value: str | None, *, default: float) -> float:
+    if value is None or value.strip() == "":
+        return default
+    try:
+        return float(value)
+    except ValueError:
+        return default
+
+
+def load_strategy_service_settings(
+    env: dict[str, str] | None = None,
+) -> StrategyServiceSettings:
+    """Load :class:`StrategyServiceSettings` from environment variables."""
+
+    env = env or os.environ
+    defaults = StrategyServiceSettings()
+
+    app_name = env.get("STRATEGY_APP_NAME", defaults.app_name)
+    version = env.get("STRATEGY_APP_VERSION", defaults.version)
+    debug = _coerce_bool(env.get("STRATEGY_APP_DEBUG"), default=defaults.debug)
+
+    docs_url = env.get("STRATEGY_DOCS_URL", defaults.docs_url or "") or None
+    redoc_url = env.get("STRATEGY_REDOC_URL", defaults.redoc_url or "") or None
+    openapi_url = env.get("STRATEGY_OPENAPI_URL", defaults.openapi_url)
+
+    cors_enabled = _coerce_bool(
+        env.get("STRATEGY_CORS_ENABLED"), default=defaults.cors_enabled
+    )
+    cors_allow_origins = (
+        _split_env_list(env.get("STRATEGY_CORS_ALLOW_ORIGINS"))
+        or defaults.cors_allow_origins
+    )
+    cors_allow_methods = (
+        _split_env_list(env.get("STRATEGY_CORS_ALLOW_METHODS"))
+        or defaults.cors_allow_methods
+    )
+    cors_allow_headers = (
+        _split_env_list(env.get("STRATEGY_CORS_ALLOW_HEADERS"))
+        or defaults.cors_allow_headers
+    )
+
+    status_channel = env.get("STRATEGY_STATUS_CHANNEL", defaults.status_channel)
+    metrics_channel = env.get("STRATEGY_METRICS_CHANNEL", defaults.metrics_channel)
+    publish_status_events = _coerce_bool(
+        env.get("STRATEGY_PUBLISH_STATUS_EVENTS"),
+        default=defaults.publish_status_events,
+    )
+    publish_metric_events = _coerce_bool(
+        env.get("STRATEGY_PUBLISH_METRIC_EVENTS"),
+        default=defaults.publish_metric_events,
+    )
+    metrics_refresh_interval = _coerce_float(
+        env.get("STRATEGY_METRICS_REFRESH_INTERVAL"),
+        default=defaults.metrics_refresh_interval,
+    )
+    performance_periods = (
+        _split_env_list(env.get("STRATEGY_PERFORMANCE_PERIODS"))
+        or defaults.performance_periods
+    )
+
+    return StrategyServiceSettings(
+        app_name=app_name,
+        version=version,
+        debug=debug,
+        docs_url=docs_url,
+        redoc_url=redoc_url,
+        openapi_url=openapi_url,
+        cors_enabled=cors_enabled,
+        cors_allow_origins=cors_allow_origins,
+        cors_allow_methods=cors_allow_methods,
+        cors_allow_headers=cors_allow_headers,
+        request_id_header=env.get(
+            "STRATEGY_REQUEST_ID_HEADER", defaults.request_id_header
+        ),
+        status_channel=status_channel,
+        metrics_channel=metrics_channel,
+        publish_status_events=publish_status_events,
+        publish_metric_events=publish_metric_events,
+        metrics_refresh_interval=metrics_refresh_interval,
+        performance_periods=performance_periods,
+    )

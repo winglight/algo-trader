@@ -1,0 +1,353 @@
+"""Strategy service base abstractions and manager."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+import logging
+from typing import Any, Callable, Dict, Iterable, List, Mapping, MutableMapping, Optional, Sequence
+
+from .schedule import StrategyRuntimeConfig, StrategySchedule, TimeWindow
+
+__all__ = [
+    "StrategyError",
+    "StrategyRegistrationError",
+    "BaseStrategy",
+    "StrategyManager",
+]
+
+
+class StrategyError(RuntimeError):
+    """Base error raised for strategy lifecycle issues."""
+
+
+class StrategyRegistrationError(StrategyError):
+    """Raised when a strategy cannot be registered with the manager."""
+
+
+@dataclass(slots=True)
+class BaseStrategy:
+    """Common lifecycle and configuration scaffolding for strategies."""
+
+    name: str
+    description: str = ""
+    runtime_config: StrategyRuntimeConfig | None = None
+    enabled: bool = True
+    active: bool = False
+    strategy_manager: "StrategyManager" | None = field(default=None, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if not self.description:
+            object.__setattr__(self, "description", self.name)
+        if self.runtime_config is None:
+            object.__setattr__(
+                self,
+                "runtime_config",
+                StrategyRuntimeConfig(name=self.name, schedule=StrategySchedule()),
+            )
+        self._logger = logging.getLogger(f"strategy.{self.name}")
+        self._parameter_definitions: Dict[str, Dict[str, Any]] = {}
+        self._dependencies: Dict[str, Any] = {}
+
+    # ------------------------------------------------------------------
+    @property
+    def logger(self) -> logging.Logger:
+        return self._logger
+
+    # ------------------------------------------------------------------
+    def set_dependencies(self, **dependencies: Any) -> None:
+        """Inject runtime dependencies into the strategy."""
+
+        if not dependencies:
+            return
+        self._dependencies.update(dependencies)
+        for key, value in dependencies.items():
+            setattr(self, key, value)
+
+    # ------------------------------------------------------------------
+    async def on_start(self) -> None:
+        """Hook executed when a strategy runner starts the strategy."""
+
+    # ------------------------------------------------------------------
+    async def on_stop(self) -> None:
+        """Hook executed when a strategy runner stops the strategy."""
+
+    # ------------------------------------------------------------------
+    async def on_market_event(self, event: Mapping[str, Any]) -> None:
+        """Handle an incoming market event dispatched by the runner."""
+
+    # ------------------------------------------------------------------
+    async def generate_orders(self) -> Sequence[Mapping[str, Any]]:
+        """Produce orders based on the internal signal state."""
+
+        return []
+
+    # ------------------------------------------------------------------
+    def start(self) -> bool:
+        """Activate the strategy runtime."""
+
+        if self.active:
+            return False
+        if not self.enabled:
+            raise StrategyError(f"Strategy '{self.name}' is disabled")
+        self.active = True
+        self.logger.info("Strategy started")
+        return True
+
+    # ------------------------------------------------------------------
+    def stop(self) -> bool:
+        """Deactivate the strategy runtime."""
+
+        if not self.active:
+            return False
+        self.active = False
+        self.logger.info("Strategy stopped")
+        return True
+
+    # ------------------------------------------------------------------
+    def enable(self) -> None:
+        """Enable the strategy."""
+
+        self.enabled = True
+
+    # ------------------------------------------------------------------
+    def disable(self) -> None:
+        """Disable the strategy and stop it if active."""
+
+        self.enabled = False
+        if self.active:
+            self.stop()
+
+    # ------------------------------------------------------------------
+    def on_registered(self) -> None:
+        """Hook executed after the strategy is registered with the manager."""
+
+    # ------------------------------------------------------------------
+    def set_parameter_definitions(self, definitions: Mapping[str, Mapping[str, Any]]) -> None:
+        """Register editable parameter definitions for the strategy."""
+
+        cleaned: Dict[str, Dict[str, Any]] = {}
+        for name, metadata in (definitions or {}).items():
+            if not isinstance(metadata, MutableMapping):
+                continue
+            entry = dict(metadata)
+            entry.setdefault("type", "float")
+            cleaned[name] = entry
+        self._parameter_definitions = cleaned
+
+    # ------------------------------------------------------------------
+    def get_parameter_definitions(self) -> Dict[str, Dict[str, Any]]:
+        return {name: dict(meta) for name, meta in self._parameter_definitions.items()}
+
+    # ------------------------------------------------------------------
+    def describe_parameters(self) -> List[Dict[str, Any]]:
+        descriptions: List[Dict[str, Any]] = []
+        for name, meta in self._parameter_definitions.items():
+            entry = dict(meta)
+            entry["name"] = name
+            entry["value"] = getattr(self, name, entry.get("default"))
+            descriptions.append(entry)
+        return descriptions
+
+    # ------------------------------------------------------------------
+    def apply_parameter_updates(self, updates: Mapping[str, Any]) -> Dict[str, Any]:
+        if not updates:
+            return {}
+
+        applied: Dict[str, Any] = {}
+        definitions = self._parameter_definitions
+        for key, raw_value in updates.items():
+            if key not in definitions:
+                raise StrategyError(f"Parameter '{key}' is not configurable for {self.name}")
+            definition = definitions[key]
+            coerced = self._coerce_parameter_value(key, raw_value, definition)
+            setattr(self, key, coerced)
+            applied[key] = coerced
+        return applied
+
+    # ------------------------------------------------------------------
+    def _coerce_parameter_value(self, name: str, value: Any, definition: Mapping[str, Any]) -> Any:
+        allow_null = bool(definition.get("allow_null"))
+        if value == "":
+            value = None
+
+        if value is None:
+            if allow_null:
+                return None
+            raise StrategyError(f"Parameter '{name}' does not allow null values")
+
+        param_type = str(definition.get("type", "float")).lower()
+
+        try:
+            if param_type == "int":
+                coerced: Any = int(float(value))
+            elif param_type == "float":
+                coerced = float(value)
+            elif param_type == "bool":
+                if isinstance(value, str):
+                    lowered = value.strip().lower()
+                    if lowered in {"true", "1", "yes", "on"}:
+                        coerced = True
+                    elif lowered in {"false", "0", "no", "off"}:
+                        coerced = False
+                    else:
+                        raise ValueError
+                else:
+                    coerced = bool(value)
+            else:
+                coerced = value
+        except (TypeError, ValueError) as exc:
+            raise StrategyError(f"Parameter '{name}' expects {param_type} values") from exc
+
+        if param_type in {"int", "float"}:
+            minimum = definition.get("min")
+            maximum = definition.get("max")
+            if minimum is not None and coerced < minimum:
+                raise StrategyError(f"Parameter '{name}' must be >= {minimum}")
+            if maximum is not None and coerced > maximum:
+                raise StrategyError(f"Parameter '{name}' must be <= {maximum}")
+
+        choices: Optional[Sequence[Any]] = definition.get("choices")  # type: ignore[assignment]
+        if choices is not None and coerced not in choices:
+            raise StrategyError(
+                f"Parameter '{name}' value {coerced!r} not in allowed choices {list(choices)}"
+            )
+
+        return coerced
+
+    # ------------------------------------------------------------------
+    def describe(self) -> Dict[str, Any]:
+        schedule = self.runtime_config.schedule
+        return {
+            "name": self.name,
+            "description": self.description,
+            "enabled": self.enabled,
+            "active": self.active,
+            "skip_weekends": schedule.skip_weekends,
+            "windows": schedule.describe(),
+            "parameters": self.describe_parameters(),
+        }
+
+
+class StrategyManager:
+    """Registry and lifecycle controller for strategies."""
+
+    def __init__(
+        self,
+        *,
+        dependencies: Optional[Dict[str, Any]] = None,
+        clock: Callable[[], datetime] = datetime.now,
+    ) -> None:
+        self._strategies: Dict[str, BaseStrategy] = {}
+        self._dependencies = dict(dependencies or {})
+        self._clock = clock
+        self._logger = logging.getLogger("strategy.manager")
+
+    # ------------------------------------------------------------------
+    def register(self, strategy: BaseStrategy, *, auto_start: bool = False) -> None:
+        name = strategy.name
+        if name in self._strategies:
+            raise StrategyRegistrationError(f"Strategy '{name}' already registered")
+
+        self._strategies[name] = strategy
+        strategy.strategy_manager = self
+        strategy.set_dependencies(**self._dependencies, strategy_manager=self)
+        strategy.on_registered()
+        self._logger.info("Registered strategy '%s'", name)
+
+        if auto_start:
+            self.start(name)
+
+    # ------------------------------------------------------------------
+    def unregister(self, name: str) -> None:
+        strategy = self._strategies.pop(name, None)
+        if strategy is None:
+            raise StrategyRegistrationError(f"Strategy '{name}' is not registered")
+        if strategy.active:
+            strategy.stop()
+        strategy.strategy_manager = None
+        self._logger.info("Unregistered strategy '%s'", name)
+
+    # ------------------------------------------------------------------
+    def get(self, name: str) -> BaseStrategy:
+        try:
+            return self._strategies[name]
+        except KeyError as exc:
+            raise StrategyRegistrationError(f"Strategy '{name}' is not registered") from exc
+
+    # ------------------------------------------------------------------
+    def list_descriptions(self) -> List[Dict[str, Any]]:
+        return [strategy.describe() for strategy in self._strategies.values()]
+
+    # ------------------------------------------------------------------
+    def start(self, name: str, *, ignore_schedule: bool = False) -> bool:
+        strategy = self.get(name)
+        if not ignore_schedule and not strategy.runtime_config.is_available(self._clock()):
+            self._logger.info("Skip starting '%s': outside schedule", name)
+            return False
+        return strategy.start()
+
+    # ------------------------------------------------------------------
+    def stop(self, name: str) -> bool:
+        strategy = self.get(name)
+        return strategy.stop()
+
+    # ------------------------------------------------------------------
+    def enable(self, name: str) -> None:
+        strategy = self.get(name)
+        strategy.enable()
+
+    # ------------------------------------------------------------------
+    def disable(self, name: str) -> None:
+        strategy = self.get(name)
+        strategy.disable()
+
+    # ------------------------------------------------------------------
+    def apply_parameters(self, name: str, updates: Mapping[str, Any]) -> Dict[str, Any]:
+        strategy = self.get(name)
+        return strategy.apply_parameter_updates(updates)
+
+    # ------------------------------------------------------------------
+    def update_schedule(
+        self,
+        name: str,
+        *,
+        windows: Iterable[TimeWindow | Sequence[Any]] | None = None,
+        skip_weekends: Optional[bool] = None,
+    ) -> None:
+        strategy = self.get(name)
+        strategy.runtime_config.update_schedule(
+            windows=windows, skip_weekends=skip_weekends
+        )
+
+    # ------------------------------------------------------------------
+    def synchronize(self, moment: Optional[datetime] = None) -> Dict[str, str]:
+        """Ensure strategies align with their schedules.
+
+        Returns a dict of strategy name to performed action: "started", "stopped".
+        """
+
+        moment = moment or self._clock()
+        actions: Dict[str, str] = {}
+        for name, strategy in self._strategies.items():
+            if not strategy.enabled:
+                if strategy.active:
+                    strategy.stop()
+                    actions[name] = "stopped"
+                continue
+            should_run = strategy.runtime_config.is_available(moment)
+            if should_run and not strategy.active:
+                strategy.start()
+                actions[name] = "started"
+            elif not should_run and strategy.active:
+                strategy.stop()
+                actions[name] = "stopped"
+        return actions
+
+    # ------------------------------------------------------------------
+    def set_shared_dependencies(self, **dependencies: Any) -> None:
+        if not dependencies:
+            return
+        self._dependencies.update(dependencies)
+        for strategy in self._strategies.values():
+            strategy.set_dependencies(**dependencies)
