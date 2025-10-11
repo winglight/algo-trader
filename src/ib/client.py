@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Awaitable, Callable, TypeVar
 
-from ib_async import IB
+from ib_async import IB, Order
 
 from .config import IBGatewaySettings
 from .exceptions import IBConnectionError, IBMarketDataError, IBOrderError
@@ -219,6 +219,28 @@ class IBAsyncClient:
         except ValueError as exc:
             raise IBOrderError(str(exc)) from exc
         return await self._submit_order(contract, order)
+
+    async def cancel_order(self, order_id: int | str) -> None:
+        """Cancel an existing order using its IB identifier."""
+
+        try:
+            ib_order_id = int(str(order_id))
+        except (TypeError, ValueError) as exc:
+            raise IBOrderError("Invalid order identifier for cancellation") from exc
+
+        async def cancel(ib: IB) -> None:
+            try:
+                cancel_by_id = getattr(ib, "cancelOrderById", None)
+                if callable(cancel_by_id):
+                    cancel_by_id(ib_order_id)
+                    return
+                order = Order()
+                order.orderId = ib_order_id  # type: ignore[attr-defined]
+                ib.cancelOrder(order)
+            except Exception as exc:  # pragma: no cover - runtime failure
+                raise IBOrderError("Failed to cancel order") from exc
+
+        await self._run_with_ib(cancel)
 
     async def get_historical_data(
         self,

@@ -1,9 +1,13 @@
 {
   "compilerOptions": {
     "composite": true,
+    "target": "ES2020",
     "module": "ESNext",
-    "moduleResolution": "Node",
-    "allowSyntheticDefaultImports": true
+    "moduleResolution": "Bundler",
+    "allowSyntheticDefaultImports": true,
+    "skipLibCheck": true,
+    "lib": ["ES2020"],
+    "types": ["./types/node-shims"]
   },
-  "include": ["vite.config.ts"]
+  "include": ["vite.config.ts", "types/node-shims.d.ts"]
 }

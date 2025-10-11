@@ -1,0 +1,429 @@
+import asyncio
+from datetime import datetime, timezone
+
+import pytest
+
+from src.database.engine import create_async_engine, create_session_factory
+from src.database.settings import DatabaseSettings
+from src.ib.exceptions import IBOrderError
+from src.ib.orders import OrderResult
+from src.orders import (
+    OrderExecutionError,
+    OrderExecutionService,
+    OrderQuery,
+    OrderSide,
+    OrderSource,
+    OrderStatus,
+    OrderSubmission,
+    OrderType,
+    OrdersServiceSettings,
+    TradeUpdate,
+)
+from src.orders.repository import OrderRepository
+
+pytestmark = pytest.mark.anyio("asyncio")
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+class DummyPublisher:
+    def __init__(self) -> None:
+        self.messages: list[tuple[str, dict[str, object]]] = []
+
+    async def publish(self, channel: str, message: dict[str, object]) -> int:
+        self.messages.append((channel, dict(message)))
+        return 1
+
+
+class DummyIBClient:
+    def __init__(self, stock_result: OrderResult | None = None, future_result: OrderResult | None = None) -> None:
+        self.stock_result = stock_result or OrderResult(
+            order_id=101,
+            status="Submitted",
+            filled=0.0,
+            remaining=0.0,
+            avg_fill_price=None,
+            contract={"symbol": "AAPL", "secType": "STK", "exchange": "SMART"},
+        )
+        self.future_result = future_result or OrderResult(
+            order_id=202,
+            status="Submitted",
+            filled=0.0,
+            remaining=0.0,
+            avg_fill_price=None,
+            contract={"symbol": "ES", "secType": "FUT", "exchange": "GLOBEX"},
+        )
+        self.stock_requests = []
+        self.future_requests = []
+        self.disconnected = False
+        self.cancelled: list[int] = []
+        self.fail_next_cancel = False
+
+    async def place_stock_order(self, request):
+        self.stock_requests.append(request)
+        return self.stock_result
+
+    async def place_future_order(self, request):
+        self.future_requests.append(request)
+        return self.future_result
+
+    async def cancel_order(self, order_id):
+        if self.fail_next_cancel:
+            self.fail_next_cancel = False
+            raise IBOrderError("Failed to cancel order")
+        self.cancelled.append(int(order_id))
+
+    async def disconnect(self) -> None:  # pragma: no cover - invoked during shutdown
+        self.disconnected = True
+
+
+async def _create_repository() -> tuple[object, OrderRepository]:
+    settings = DatabaseSettings(dsn="sqlite+memory://")
+    engine = create_async_engine(settings)
+    session_factory = create_session_factory(engine)
+
+    async with engine.begin() as session:
+        await session.execute(
+            """
+            CREATE TABLE orders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                command_id TEXT,
+                order_id TEXT,
+                client_order_id TEXT,
+                ib_order_id TEXT,
+                symbol TEXT NOT NULL,
+                action TEXT,
+                side TEXT,
+                quantity REAL,
+                order_type TEXT,
+                price REAL,
+                limit_price REAL,
+                stop_price REAL,
+                status TEXT NOT NULL,
+                created_at TEXT DEFAULT (datetime('now')),
+                updated_at TEXT DEFAULT (datetime('now')),
+                executed_at TEXT,
+                order_timestamp TEXT,
+                fill_price REAL,
+                filled_quantity REAL,
+                remaining_quantity REAL,
+                avg_fill_price REAL,
+                order_source TEXT,
+                strategy TEXT,
+                strategy_name TEXT,
+                rule_id TEXT,
+                parent_order_id TEXT,
+                exchange TEXT,
+                sec_type TEXT,
+                notes TEXT,
+                commission REAL,
+                pnl REAL,
+                realized_pnl REAL,
+                unrealized_pnl REAL,
+                trigger TEXT,
+                trigger_type TEXT,
+                trigger_status TEXT,
+                trigger_price REAL,
+                account TEXT,
+                source TEXT,
+                raw_payload TEXT,
+                is_deleted INTEGER DEFAULT 0
+            )
+            """
+        )
+
+    repository = OrderRepository(session_factory)
+    return engine, repository
+
+
+async def test_submit_order_rejects_non_positive_quantity():
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    ib_client = DummyIBClient()
+    settings = OrdersServiceSettings()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=lambda: ib_client,
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    submission = OrderSubmission(
+        symbol="AAPL",
+        side=OrderSide.BUY,
+        quantity=0,
+        order_type=OrderType.MARKET,
+    )
+
+    with pytest.raises(OrderExecutionError) as excinfo:
+        await service.submit_order(submission)
+
+    assert "quantity" in str(excinfo.value)
+    records = await repository.list(OrderQuery(symbol="AAPL"))
+    assert records == []
+    assert ib_client.stock_requests == []
+
+    await service.shutdown()
+    await engine.dispose()
+
+
+async def test_submit_order_rejects_unsupported_type_without_calling_ib():
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    ib_client = DummyIBClient()
+    settings = OrdersServiceSettings()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=lambda: ib_client,
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    submission = OrderSubmission(
+        symbol="AAPL",
+        side=OrderSide.BUY,
+        quantity=1,
+        order_type=OrderType.STOP,
+    )
+
+    with pytest.raises(OrderExecutionError) as excinfo:
+        await service.submit_order(submission)
+
+    assert "unsupported order type" in str(excinfo.value)
+    assert ib_client.stock_requests == []
+    total = await repository.count(OrderQuery(symbol="AAPL"))
+    assert total == 0
+
+    await service.shutdown()
+    await engine.dispose()
+
+
+async def test_submit_stock_order_persists_record_and_publishes_event():
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    ib_client = DummyIBClient()
+    settings = OrdersServiceSettings(redis_channel_prefix="test.")
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=lambda: ib_client,
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    submission = OrderSubmission(
+        symbol="AAPL",
+        side=OrderSide.BUY,
+        quantity=5,
+        order_type=OrderType.LIMIT,
+        limit_price=175.25,
+        order_source=OrderSource.MANUAL,
+        raw_payload={"requested_by": "tester"},
+    )
+
+    record = await service.submit_order(submission)
+    assert record.id is not None
+    assert record.symbol == "AAPL"
+    assert record.sec_type == "STK"
+    assert record.exchange == settings.default_stock_exchange
+    assert record.order_source is OrderSource.MANUAL
+    assert record.raw_payload is not None
+    assert record.raw_payload.get("ib_contract", {}).get("symbol") == "AAPL"
+
+    stored = await repository.get_by_id(record.id)
+    assert stored is not None
+    assert stored.status is OrderStatus.SUBMITTED
+
+    status_events = [msg for channel, msg in publisher.messages if channel == "test.orders.status"]
+    assert status_events, "status event should be published"
+    assert status_events[0]["status"] == OrderStatus.SUBMITTED.value
+
+    await service.shutdown()
+    await engine.dispose()
+
+
+async def test_submit_future_order_uses_future_defaults():
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    future_result = OrderResult(
+        order_id=303,
+        status="Submitted",
+        filled=0.0,
+        remaining=1.0,
+        avg_fill_price=None,
+        contract={"symbol": "ES", "secType": "FUT", "exchange": "GLOBEX"},
+    )
+    ib_client = DummyIBClient(future_result=future_result)
+    settings = OrdersServiceSettings()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=lambda: ib_client,
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    submission = OrderSubmission(
+        symbol="ES",
+        side=OrderSide.SELL,
+        quantity=1,
+        order_type=OrderType.MARKET,
+        sec_type="FUT",
+        last_trade_date="202406",
+        multiplier="50",
+        order_source=OrderSource.STRATEGY,
+        strategy="alpha",
+        strategy_name="Alpha",
+    )
+
+    record = await service.submit_order(submission)
+    assert record.sec_type == "FUT"
+    assert record.exchange == settings.default_future_exchange
+    assert record.order_source is OrderSource.STRATEGY
+    assert record.strategy == "alpha"
+    assert ib_client.future_requests, "future order should be dispatched"
+
+    await service.shutdown()
+    await engine.dispose()
+
+
+async def test_handle_trade_update_updates_record_and_publishes_fill():
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    ib_client = DummyIBClient()
+    settings = OrdersServiceSettings(redis_channel_prefix="test.")
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=lambda: ib_client,
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    submission = OrderSubmission(
+        symbol="AAPL",
+        side=OrderSide.BUY,
+        quantity=2,
+        order_type=OrderType.LIMIT,
+        limit_price=170.0,
+        order_source=OrderSource.MANUAL,
+    )
+
+    record = await service.submit_order(submission)
+    assert record.ib_order_id is not None
+
+    update = TradeUpdate(
+        ib_order_id=int(record.ib_order_id),
+        status="Filled",
+        filled=2.0,
+        remaining=0.0,
+        avg_fill_price=171.5,
+        last_fill_price=171.5,
+        commission=1.25,
+        realized_pnl=10.0,
+        event_time=datetime.now(timezone.utc),
+    )
+
+    updated = await service.handle_trade_update(update)
+    assert updated is not None
+    assert updated.status is OrderStatus.FILLED
+    assert updated.filled_quantity == pytest.approx(2.0)
+    assert updated.commission == pytest.approx(1.25)
+    assert updated.realized_pnl == pytest.approx(10.0)
+
+    status_events = [msg for channel, msg in publisher.messages if channel == "test.orders.status"]
+    fill_events = [msg for channel, msg in publisher.messages if channel == "test.orders.fill"]
+
+    assert len(status_events) >= 2
+    assert any(event.get("status") == OrderStatus.FILLED.value for event in status_events)
+    assert fill_events, "fill event should be published"
+    assert fill_events[-1]["fill_delta"] == pytest.approx(2.0)
+
+    await service.shutdown()
+    await engine.dispose()
+
+
+async def test_cancel_order_updates_status_and_notifies_publisher():
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    ib_client = DummyIBClient()
+    settings = OrdersServiceSettings(redis_channel_prefix="orders.")
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=lambda: ib_client,
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    submission = OrderSubmission(
+        symbol="AAPL",
+        side=OrderSide.SELL,
+        quantity=1,
+        order_type=OrderType.MARKET,
+        order_source=OrderSource.MANUAL,
+    )
+    record = await service.submit_order(submission)
+    assert record.id is not None
+    assert record.ib_order_id is not None
+
+    cancelled = await service.cancel_order(record.id, reason="user")
+    assert cancelled.status is OrderStatus.CANCELLED
+    assert int(record.ib_order_id) in ib_client.cancelled
+
+    status_events = [msg for channel, msg in publisher.messages if channel == "orders.orders.status"]
+    assert any(event.get("status") == OrderStatus.CANCELLED.value for event in status_events)
+
+    stored = await repository.get_by_id(record.id)
+    assert stored is not None
+    assert stored.status is OrderStatus.CANCELLED
+    assert stored.raw_payload is not None
+    assert stored.raw_payload.get("cancel_reason") == "user"
+
+    await service.shutdown()
+    await engine.dispose()
+
+
+async def test_cancel_all_orders_collects_failures():
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    ib_client = DummyIBClient()
+    settings = OrdersServiceSettings()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=lambda: ib_client,
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    submission1 = OrderSubmission(
+        symbol="AAPL",
+        side=OrderSide.BUY,
+        quantity=1,
+        order_type=OrderType.MARKET,
+    )
+    submission2 = OrderSubmission(
+        symbol="MSFT",
+        side=OrderSide.SELL,
+        quantity=2,
+        order_type=OrderType.MARKET,
+    )
+
+    order1 = await service.submit_order(submission1)
+    order2 = await service.submit_order(submission2)
+    assert order1.id is not None and order2.id is not None
+
+    ib_client.fail_next_cancel = True
+    result = await service.cancel_all_orders(reason="bulk")
+
+    assert result.cancelled == 1
+    assert len(result.failed) == 1
+    failed_id, message = result.failed[0]
+    assert failed_id in {order1.id, order2.id}
+    assert "Failed" in message
+
+    remaining = await repository.get_by_id(failed_id)
+    assert remaining is not None
+    assert remaining.status is OrderStatus.SUBMITTED
+
+    await service.shutdown()
+    await engine.dispose()

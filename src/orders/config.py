@@ -1,0 +1,86 @@
+"""Configuration helpers for the Orders service."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+
+__all__ = ["OrdersServiceSettings", "load_orders_settings"]
+
+
+@dataclass(slots=True, frozen=True)
+class OrdersServiceSettings:
+    """Runtime configuration for order execution and event publishing."""
+
+    app_name: str = "Orders Service"
+    version: str = "0.1.0"
+    debug: bool = False
+    docs_url: str | None = "/docs"
+    redoc_url: str | None = "/redoc"
+    openapi_url: str = "/openapi.json"
+    request_id_header: str = "X-Request-ID"
+    redis_status_channel: str = "orders.status"
+    redis_fill_channel: str = "orders.fill"
+    redis_channel_prefix: str = ""
+    default_stock_exchange: str = "SMART"
+    default_stock_currency: str = "USD"
+    default_future_exchange: str = "GLOBEX"
+    default_future_currency: str = "USD"
+    default_time_in_force: str = "DAY"
+    enable_status_events: bool = True
+    enable_fill_events: bool = True
+
+
+def _coerce_bool(value: str | None, *, default: bool) -> bool:
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def load_orders_settings(env: dict[str, str] | None = None) -> OrdersServiceSettings:
+    """Load :class:`OrdersServiceSettings` from environment variables."""
+
+    env = env or os.environ
+    defaults = OrdersServiceSettings()
+
+    return OrdersServiceSettings(
+        app_name=env.get("ORDERS_APP_NAME", defaults.app_name),
+        version=env.get("ORDERS_APP_VERSION", defaults.version),
+        debug=_coerce_bool(env.get("ORDERS_APP_DEBUG"), default=defaults.debug),
+        docs_url=env.get("ORDERS_DOCS_URL", defaults.docs_url or "") or None,
+        redoc_url=env.get("ORDERS_REDOC_URL", defaults.redoc_url or "") or None,
+        openapi_url=env.get("ORDERS_OPENAPI_URL", defaults.openapi_url),
+        request_id_header=env.get("ORDERS_REQUEST_ID_HEADER", defaults.request_id_header),
+        redis_status_channel=env.get(
+            "ORDERS_REDIS_STATUS_CHANNEL", defaults.redis_status_channel
+        ),
+        redis_fill_channel=env.get(
+            "ORDERS_REDIS_FILL_CHANNEL", defaults.redis_fill_channel
+        ),
+        redis_channel_prefix=env.get(
+            "ORDERS_REDIS_CHANNEL_PREFIX", defaults.redis_channel_prefix
+        ),
+        default_stock_exchange=env.get(
+            "ORDERS_DEFAULT_STOCK_EXCHANGE", defaults.default_stock_exchange
+        ),
+        default_stock_currency=env.get(
+            "ORDERS_DEFAULT_STOCK_CURRENCY", defaults.default_stock_currency
+        ),
+        default_future_exchange=env.get(
+            "ORDERS_DEFAULT_FUTURE_EXCHANGE", defaults.default_future_exchange
+        ),
+        default_future_currency=env.get(
+            "ORDERS_DEFAULT_FUTURE_CURRENCY", defaults.default_future_currency
+        ),
+        default_time_in_force=env.get(
+            "ORDERS_DEFAULT_TIF", defaults.default_time_in_force
+        ),
+        enable_status_events=_coerce_bool(
+            env.get("ORDERS_ENABLE_STATUS_EVENTS"),
+            default=defaults.enable_status_events,
+        ),
+        enable_fill_events=_coerce_bool(
+            env.get("ORDERS_ENABLE_FILL_EVENTS"),
+            default=defaults.enable_fill_events,
+        ),
+    )

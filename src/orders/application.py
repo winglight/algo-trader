@@ -1,0 +1,154 @@
+"""FastAPI application factory for the Orders service."""
+
+from __future__ import annotations
+
+import logging
+import os
+from contextlib import asynccontextmanager
+from typing import Callable, Mapping
+
+from fastapi import FastAPI
+
+from ..app_logging.setup import setup_logging
+from ..ib.client import IBAsyncClient
+from ..ib.config import IBGatewaySettings
+from ..redis_client.manager import RedisDependencyError
+from ..redis_client.pubsub import PubSubChannel
+from ..server.middleware import RequestIdMiddleware
+from .config import OrdersServiceSettings
+from .repository import OrderRepository
+from .resources import OrdersServiceResources
+from .routes import include_routes
+from .service import OrderExecutionService
+
+__all__ = ["create_app"]
+
+
+LOGGER = logging.getLogger(__name__)
+
+
+_TRUTHY = {"1", "true", "yes", "on"}
+
+
+def _should_auto_configure_ib(env: Mapping[str, str]) -> bool:
+    raw = env.get("ORDERS_AUTO_CONFIGURE_IB")
+    if raw is None:
+        return True
+    return raw.strip().lower() in _TRUTHY
+
+
+def _build_ib_client_factory_from_env(env: Mapping[str, str]) -> Callable[[], IBAsyncClient] | None:
+    try:
+        settings = IBGatewaySettings.from_env()
+    except Exception as exc:  # pragma: no cover - configuration failure
+        LOGGER.warning("Failed to load IB gateway settings from environment: %s", exc)
+        return None
+
+    def factory() -> IBAsyncClient:
+        return IBAsyncClient(settings)
+
+    return factory
+
+
+def create_app(
+    settings: OrdersServiceSettings | None = None,
+    resources: OrdersServiceResources | None = None,
+) -> FastAPI:
+    settings = settings or OrdersServiceSettings()
+    resources = resources or OrdersServiceResources()
+
+    if resources.ib_client_factory is None and _should_auto_configure_ib(os.environ):
+        auto_factory = _build_ib_client_factory_from_env(os.environ)
+        if auto_factory is not None:
+            resources.ib_client_factory = auto_factory
+        else:
+            LOGGER.warning(
+                "IB client factory was not provided and automatic configuration failed"
+            )
+
+    repository = resources.repository
+    publisher = resources.publisher
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        logger_handle = None
+        if resources.logging_config is not None:
+            logger_handle = setup_logging(resources.logging_config)
+            app.state.logger = logger_handle
+
+        redis_client = None
+        if resources.redis_manager is not None:
+            try:
+                redis_client = await resources.redis_manager.init_pool()
+            except RedisDependencyError as exc:  # pragma: no cover - optional dependency
+                raise RuntimeError(
+                    "Redis support is required but the dependency is not available."
+                ) from exc
+            app.state.redis_client = redis_client
+            if publisher is None:
+                publisher_obj = PubSubChannel(resources.redis_manager)
+            else:
+                publisher_obj = publisher
+        else:
+            publisher_obj = publisher
+
+        database_engine = None
+        if repository is None:
+            if resources.database_factory is None:
+                raise RuntimeError("Orders repository requires a database factory or explicit instance")
+            database_engine = resources.database_factory()
+            app.state.database_engine = database_engine
+            session_factory = database_engine.session_factory()
+            repository_obj = OrderRepository(session_factory)
+        else:
+            repository_obj = repository
+
+        resources.repository = repository_obj
+        resources.publisher = publisher_obj
+
+        service = OrderExecutionService(
+            repository_obj,
+            settings,
+            ib_client_factory=resources.ib_client_factory,
+            publisher=publisher_obj,
+        )
+
+        app.state.order_service = service
+        app.state.order_repository = repository_obj
+        app.state.resources = resources
+        app.state.settings = settings
+        app.state.redis_manager = resources.redis_manager
+        app.state.database_factory = resources.database_factory
+        app.state.ib_client_factory = resources.ib_client_factory
+        app.state.publisher = publisher_obj
+
+        await service.startup()
+
+        try:
+            yield
+        finally:
+            await service.shutdown()
+            if resources.redis_manager is not None:
+                await resources.redis_manager.close()
+            if database_engine is not None:
+                await database_engine.dispose()
+            if logger_handle is not None:
+                close = getattr(logger_handle, "close", None)
+                if callable(close):
+                    close()
+
+    app = FastAPI(
+        title=settings.app_name,
+        version=settings.version,
+        debug=settings.debug,
+        docs_url=settings.docs_url,
+        redoc_url=settings.redoc_url,
+        openapi_url=settings.openapi_url,
+        lifespan=lifespan,
+    )
+
+    app.add_middleware(RequestIdMiddleware, header_name=settings.request_id_header)
+
+    include_routes(app)
+
+    return app
