@@ -1,0 +1,281 @@
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from datetime import datetime
+from enum import Enum
+from typing import Any, ClassVar, Iterable, Mapping, MutableMapping, Sequence
+
+from ..database import BaseModel
+
+
+class OrderSide(str, Enum):
+    """Supported order directions."""
+
+    BUY = "BUY"
+    SELL = "SELL"
+
+
+class OrderType(str, Enum):
+    """Order execution styles aligned with IB semantics."""
+
+    MARKET = "MKT"
+    LIMIT = "LMT"
+    STOP = "STP"
+    STOP_LIMIT = "STP LMT"
+    TRAIL = "TRAIL"
+
+
+class OrderStatus(str, Enum):
+    """Subset of IB order states tracked for persistence."""
+
+    PENDING_SUBMIT = "PendingSubmit"
+    SUBMITTED = "Submitted"
+    PRESUBMITTED = "PreSubmitted"
+    FILLED = "Filled"
+    CANCELLED = "Cancelled"
+    API_CANCELLED = "ApiCancelled"
+    INACTIVE = "Inactive"
+    REJECTED = "Rejected"
+    UNKNOWN = "Unknown"
+
+
+class OrderSource(str, Enum):
+    """High-level origin of an order used for analytics."""
+
+    MANUAL = "manual"
+    STRATEGY = "strategy"
+    RISK = "risk"
+    SYSTEM = "system"
+
+
+def _parse_datetime(value: Any) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value
+    text = str(value).strip()
+    if not text:
+        return None
+    # Support both ``YYYY-MM-DD HH:MM:SS`` and ISO-8601 strings.
+    text = text.replace(" ", "T", 1)
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
+        # SQLite may omit the ``T`` separator when seconds are integers.
+        try:
+            return datetime.strptime(text.replace("T", " "), "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            return None
+
+
+def _dump_json(value: Mapping[str, Any] | Sequence[Any] | None) -> str | None:
+    if value is None:
+        return None
+    return json.dumps(value)
+
+
+def _load_json(value: Any) -> Any:
+    if value in (None, "", b""):
+        return None
+    if isinstance(value, (dict, list)):
+        return value
+    try:
+        return json.loads(value)
+    except (TypeError, json.JSONDecodeError):
+        return None
+
+
+@dataclass(slots=True)
+class OrderRecord(BaseModel):
+    """Representation of a persisted order row."""
+
+    command_id: str | None = None
+    order_id: str | None = None
+    client_order_id: str | None = None
+    ib_order_id: str | None = None
+    symbol: str = ""
+    action: str | None = None
+    side: OrderSide | None = None
+    quantity: float | None = None
+    order_type: OrderType | None = None
+    price: float | None = None
+    limit_price: float | None = None
+    stop_price: float | None = None
+    status: OrderStatus = OrderStatus.SUBMITTED
+    executed_at: datetime | None = None
+    order_timestamp: datetime | None = None
+    fill_price: float | None = None
+    filled_quantity: float | None = None
+    remaining_quantity: float | None = None
+    avg_fill_price: float | None = None
+    order_source: OrderSource | None = None
+    strategy: str | None = None
+    strategy_name: str | None = None
+    rule_id: str | None = None
+    parent_order_id: str | None = None
+    exchange: str | None = None
+    sec_type: str | None = None
+    notes: str | None = None
+    commission: float | None = None
+    pnl: float | None = None
+    realized_pnl: float | None = None
+    unrealized_pnl: float | None = None
+    trigger: str | None = None
+    trigger_type: str | None = None
+    trigger_status: str | None = None
+    trigger_price: float | None = None
+    account: str | None = None
+    source: str | None = None
+    raw_payload: Mapping[str, Any] | None = None
+    is_deleted: bool = False
+
+    _COLUMN_MAP: ClassVar[dict[str, str]] = {
+        "command_id": "command_id",
+        "order_id": "order_id",
+        "client_order_id": "client_order_id",
+        "ib_order_id": "ib_order_id",
+        "symbol": "symbol",
+        "action": "action",
+        "side": "side",
+        "quantity": "quantity",
+        "order_type": "order_type",
+        "price": "price",
+        "limit_price": "limit_price",
+        "stop_price": "stop_price",
+        "status": "status",
+        "executed_at": "executed_at",
+        "order_timestamp": "order_timestamp",
+        "fill_price": "fill_price",
+        "filled_quantity": "filled_quantity",
+        "remaining_quantity": "remaining_quantity",
+        "avg_fill_price": "avg_fill_price",
+        "order_source": "order_source",
+        "strategy": "strategy",
+        "strategy_name": "strategy_name",
+        "rule_id": "rule_id",
+        "parent_order_id": "parent_order_id",
+        "exchange": "exchange",
+        "sec_type": "sec_type",
+        "notes": "notes",
+        "commission": "commission",
+        "pnl": "pnl",
+        "realized_pnl": "realized_pnl",
+        "unrealized_pnl": "unrealized_pnl",
+        "trigger": "trigger",
+        "trigger_type": "trigger_type",
+        "trigger_status": "trigger_status",
+        "trigger_price": "trigger_price",
+        "account": "account",
+        "source": "source",
+        "raw_payload": "raw_payload",
+        "is_deleted": "is_deleted",
+    }
+
+    @classmethod
+    def from_row(cls, row: Mapping[str, Any]) -> "OrderRecord":
+        row_map = dict(row)
+        data: MutableMapping[str, Any] = {}
+        for field_name, column in cls._COLUMN_MAP.items():
+            value = row_map.get(column)
+            if field_name in {"executed_at", "order_timestamp", "created_at", "updated_at"}:
+                data[field_name] = _parse_datetime(value)
+            elif field_name == "side" and value is not None:
+                try:
+                    data[field_name] = OrderSide(value)
+                except ValueError:
+                    data[field_name] = None
+            elif field_name == "order_type" and value is not None:
+                try:
+                    data[field_name] = OrderType(value)
+                except ValueError:
+                    data[field_name] = None
+            elif field_name == "status" and value is not None:
+                try:
+                    data[field_name] = OrderStatus(value)
+                except ValueError:
+                    data[field_name] = OrderStatus.UNKNOWN
+            elif field_name == "order_source" and value is not None:
+                try:
+                    data[field_name] = OrderSource(value)
+                except ValueError:
+                    data[field_name] = None
+            elif field_name == "raw_payload":
+                data[field_name] = _load_json(value)
+            elif field_name == "is_deleted":
+                data[field_name] = bool(value)
+            else:
+                data[field_name] = value
+
+        base_fields = {"id", "created_at", "updated_at"}
+        for field_name in base_fields:
+            if field_name in row_map:
+                if field_name in {"created_at", "updated_at"}:
+                    data[field_name] = _parse_datetime(row_map[field_name])
+                else:
+                    data[field_name] = row_map[field_name]
+
+        return cls(**data)
+
+    def as_dict(self) -> dict[str, Any]:  # type: ignore[override]
+        payload = BaseModel.as_dict(self)
+        for field_name, column in self._COLUMN_MAP.items():
+            value = getattr(self, field_name)
+            if isinstance(value, Enum):
+                payload[column] = value.value
+            elif isinstance(value, datetime):
+                payload[column] = value.isoformat()
+            elif field_name == "raw_payload":
+                payload[column] = json.loads(json.dumps(value)) if value is not None else None
+            else:
+                payload[column] = value
+        payload["is_deleted"] = bool(payload["is_deleted"])
+        return payload
+
+    def to_insert_columns(self) -> tuple[list[str], list[Any]]:
+        columns: list[str] = []
+        values: list[Any] = []
+        for field_name, column in self._COLUMN_MAP.items():
+            value = getattr(self, field_name)
+            if value is None:
+                continue
+            if isinstance(value, Enum):
+                value = value.value
+            elif isinstance(value, datetime):
+                value = value.isoformat()
+            elif field_name == "raw_payload":
+                value = _dump_json(value)
+            elif field_name == "is_deleted":
+                value = int(bool(value))
+            columns.append(column)
+            values.append(value)
+        return columns, values
+
+
+@dataclass(slots=True)
+class OrderQuery:
+    """Filter options when retrieving historical orders."""
+
+    symbol: str | None = None
+    statuses: Sequence[OrderStatus] | None = None
+    strategy: str | None = None
+    order_source: OrderSource | None = None
+    account: str | None = None
+    created_from: datetime | None = None
+    created_to: datetime | None = None
+    include_deleted: bool = False
+    limit: int = 100
+    offset: int = 0
+
+    def normalized_limit(self) -> int:
+        return max(1, min(self.limit, 500))
+
+
+__all__ = [
+    "OrderSide",
+    "OrderType",
+    "OrderStatus",
+    "OrderSource",
+    "OrderRecord",
+    "OrderQuery",
+]
