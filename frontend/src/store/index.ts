@@ -7,6 +7,7 @@ import ordersReducer from './slices/ordersSlice';
 import realtimeReducer from './slices/realtimeSlice';
 import riskReducer from './slices/riskSlice';
 import strategiesReducer from './slices/strategiesSlice';
+import optimizerReducer from './slices/optimizerSlice';
 import uiReducer from './slices/uiSlice';
 
 export const store = configureStore({
@@ -19,7 +20,8 @@ export const store = configureStore({
     strategies: strategiesReducer,
     notifications: notificationsReducer,
     market: marketReducer,
-    realtime: realtimeReducer
+    realtime: realtimeReducer,
+    optimizer: optimizerReducer
   }
 });
 

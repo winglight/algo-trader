@@ -1,0 +1,214 @@
+import PanelCard from '@features/dashboard/components/PanelCard';
+import type { OptimizerJobItem } from '@features/optimizer/types';
+import styles from './OptimizerJobDetail.module.css';
+
+interface OptimizerJobDetailProps {
+  job: OptimizerJobItem | null;
+  onRefresh?: () => void;
+  onLoadResult?: () => void;
+}
+
+const statusLabel: Record<OptimizerJobItem['status'], string> = {
+  pending: '排队中',
+  running: '运行中',
+  completed: '已完成',
+  failed: '失败'
+};
+
+const formatValue = (value: unknown): string => {
+  if (value === null || value === undefined) {
+    return '—';
+  }
+  if (typeof value === 'object') {
+    return JSON.stringify(value, null, 0);
+  }
+  return String(value);
+};
+
+const parseProgressDetail = (job: OptimizerJobItem | null): Array<[string, string]> => {
+  if (!job) {
+    return [];
+  }
+  const detailRaw = job.metadata?._last_progress;
+  if (!detailRaw || typeof detailRaw !== 'object') {
+    return [];
+  }
+  return Object.entries(detailRaw as Record<string, unknown>).map(([key, value]) => [
+    key,
+    formatValue(value)
+  ]);
+};
+
+const filterMetadata = (job: OptimizerJobItem | null): Array<[string, string]> => {
+  if (!job) {
+    return [];
+  }
+  const entries: Array<[string, string]> = [];
+  for (const [key, value] of Object.entries(job.metadata)) {
+    if (key === '_last_progress') {
+      continue;
+    }
+    entries.push([key, formatValue(value)]);
+  }
+  return entries;
+};
+
+const parameterEntries = (job: OptimizerJobItem | null): Array<[string, string]> => {
+  if (!job) {
+    return [];
+  }
+  return Object.entries(job.parameterSpace).map(([key, values]) => [
+    key,
+    values.map((value) => formatValue(value)).join(', ')
+  ]);
+};
+
+function OptimizerJobDetail({ job, onRefresh, onLoadResult }: OptimizerJobDetailProps) {
+  const actions = [] as Array<{ label: string; onClick: () => void }>;
+  if (job && onRefresh) {
+    actions.push({ label: '刷新任务', onClick: onRefresh });
+  }
+  if (job && onLoadResult) {
+    actions.push({ label: '获取最新结果', onClick: onLoadResult });
+  }
+
+  const progressDetail = parseProgressDetail(job);
+  const metadata = filterMetadata(job);
+  const parameters = parameterEntries(job);
+
+  return (
+    <PanelCard title="任务详情" subtitle="跟踪当前任务的参数、进度与结果" actions={actions}>
+      {!job ? (
+        <div className={styles.empty}>请选择左侧任务或提交新的优化任务。</div>
+      ) : (
+        <div className={styles.detailGrid}>
+          <section className={styles.section}>
+            <h3 className={styles.sectionTitle}>基本信息</h3>
+            <dl className={styles.definitionList}>
+              <div>
+                <dt>任务 ID</dt>
+                <dd>{job.id}</dd>
+              </div>
+              <div>
+                <dt>策略 ID</dt>
+                <dd>{job.strategyId}</dd>
+              </div>
+              <div>
+                <dt>目标函数</dt>
+                <dd>{job.objective}</dd>
+              </div>
+              <div>
+                <dt>状态</dt>
+                <dd className={`${styles.status} ${styles[job.status]}`}>{statusLabel[job.status]}</dd>
+              </div>
+              <div>
+                <dt>进度</dt>
+                <dd>{Math.round(Math.max(0, Math.min(1, job.progress)) * 100)}%</dd>
+              </div>
+              <div>
+                <dt>创建时间</dt>
+                <dd>{job.createdAt}</dd>
+              </div>
+              <div>
+                <dt>最近更新</dt>
+                <dd>{job.updatedAt}</dd>
+              </div>
+              {job.error ? (
+                <div>
+                  <dt>错误信息</dt>
+                  <dd className={styles.error}>{job.error}</dd>
+                </div>
+              ) : null}
+            </dl>
+          </section>
+
+          <section className={styles.section}>
+            <h3 className={styles.sectionTitle}>参数空间</h3>
+            {parameters.length === 0 ? (
+              <p className={styles.placeholder}>未提供参数范围。</p>
+            ) : (
+              <ul className={styles.list}>
+                {parameters.map(([key, value]) => (
+                  <li key={key}>
+                    <span className={styles.key}>{key}</span>
+                    <span className={styles.value}>{value}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section className={styles.section}>
+            <h3 className={styles.sectionTitle}>最新进度</h3>
+            {progressDetail.length === 0 ? (
+              <p className={styles.placeholder}>暂无进度明细，等待优化器上报。</p>
+            ) : (
+              <ul className={styles.list}>
+                {progressDetail.map(([key, value]) => (
+                  <li key={key}>
+                    <span className={styles.key}>{key}</span>
+                    <span className={styles.value}>{value}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section className={styles.section}>
+            <h3 className={styles.sectionTitle}>附加信息</h3>
+            {metadata.length === 0 ? (
+              <p className={styles.placeholder}>暂无额外元数据。</p>
+            ) : (
+              <ul className={styles.list}>
+                {metadata.map(([key, value]) => (
+                  <li key={key}>
+                    <span className={styles.key}>{key}</span>
+                    <span className={styles.value}>{value}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section className={`${styles.section} ${styles.resultSection}`}>
+            <h3 className={styles.sectionTitle}>优化结果</h3>
+            {!job.result ? (
+              <p className={styles.placeholder}>任务尚未产出结果，完成后将在此展示最优参数与指标。</p>
+            ) : (
+              <div className={styles.resultGrid}>
+                <div>
+                  <h4 className={styles.subTitle}>最优参数</h4>
+                  <ul className={styles.list}>
+                    {Object.entries(job.result.bestParameters).map(([key, value]) => (
+                      <li key={key}>
+                        <span className={styles.key}>{key}</span>
+                        <span className={styles.value}>{formatValue(value)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+                <div>
+                  <h4 className={styles.subTitle}>绩效指标</h4>
+                  <ul className={styles.list}>
+                    {Object.entries(job.result.metrics).map(([key, value]) => (
+                      <li key={key}>
+                        <span className={styles.key}>{key}</span>
+                        <span className={styles.value}>{formatValue(value)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+                <div className={styles.resultFooter}>
+                  <span>评估样本数：{job.result.samples}</span>
+                  <span>完成时间：{job.result.completedAt}</span>
+                </div>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+    </PanelCard>
+  );
+}
+
+export default OptimizerJobDetail;

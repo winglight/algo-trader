@@ -32,6 +32,7 @@ if TYPE_CHECKING:  # pragma: no cover - used for type hints only
     )
     from .account import AccountServiceClient
     from .orders import OrderServiceClient
+    from .optimizer import OptimizerServiceClient
     from .risk import RiskServiceClient
     from .strategy import StrategyServiceClient
 
@@ -67,3 +68,4 @@ class AppResources:
     market_data_client: "MarketDataServiceClient | None" = None
     risk_client: "RiskServiceClient | None" = None
     strategy_client: "StrategyServiceClient | None" = None
+    optimizer_client: "OptimizerServiceClient | None" = None
