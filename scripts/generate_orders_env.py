@@ -71,6 +71,10 @@ def _default_content() -> str:
             # Automatic IB client setup (1 to enable, 0 to disable)
             ORDERS_AUTO_CONFIGURE_IB=1
 
+            # Shared directories
+            LOG_DIR=logs
+            DATA_DIR=data
+
             # Redis connection URL
             REDIS_URL={shared_env["REDIS_URL"]}
 

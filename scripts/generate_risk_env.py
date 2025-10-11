@@ -93,6 +93,10 @@ def _default_content() -> str:
             RISK_WARNING_EVENT_LEVEL="{engine_settings.warning_event_level.value}"
             RISK_INFO_EVENT_LEVEL="{engine_settings.info_event_level.value}"
 
+            # Shared directories
+            LOG_DIR=logs
+            DATA_DIR=data
+
             # Shared Redis connection
             REDIS_URL={redis_url}
 

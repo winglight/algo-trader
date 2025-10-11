@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Callable, Mapping
 
 from fastapi import FastAPI
@@ -17,6 +18,7 @@ from ..queue_manager.queue import TaskQueue
 from ..redis_client.pubsub import PubSubChannel
 from ..server.middleware import RequestIdMiddleware
 from .config import OptimizerServiceSettings
+from .generation import StrategyGenerator
 from .repository import OptimizerJobRepository
 from .resources import OptimizerServiceResources
 from .service import OptimizerService
@@ -103,17 +105,21 @@ def create_app(
 
         queue_obj = queue or TaskQueue(settings.queue_settings)
 
+        generator_obj = resources.generator or StrategyGenerator.from_settings(settings, Path(__file__).resolve().parents[2])
         service = OptimizerService(
             settings=settings,
             queue=queue_obj,
             engine=resources.engine,
             publisher=publisher_obj,
             repository=repository_obj,
+            generator=generator_obj,
         )
 
         await service.startup()
 
         worker = service.create_worker()
+
+        resources.generator = generator_obj
         await worker.start()
 
         resources.repository = repository_obj

@@ -87,6 +87,10 @@ def _default_content() -> str:
             STRATEGY_METRICS_REFRESH_INTERVAL={service_settings.metrics_refresh_interval}
             STRATEGY_PERFORMANCE_PERIODS="{performance_periods}"
 
+            # Shared directories
+            LOG_DIR=logs
+            DATA_DIR=data
+
             # Shared Redis connection
             REDIS_URL={redis_url}
 
