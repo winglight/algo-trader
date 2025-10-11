@@ -1,0 +1,404 @@
+#!/usr/bin/env bash
+set -euo pipefail
+IFS=$'\n\t'
+
+if [[ -z "${BASH_VERSINFO:-}" || "${BASH_VERSINFO[0]}" -lt 4 ]]; then
+  echo "[backend] ERROR: scripts/backend.sh requires Bash 4.0 or newer." >&2
+  echo "[backend] Detected Bash version ${BASH_VERSION:-unknown}." >&2
+  echo "[backend] On macOS, install a modern Bash (e.g. via 'brew install bash') and run the script with that interpreter." >&2
+  exit 2
+fi
+
+usage() {
+  cat <<'USAGE'
+Usage: scripts/backend.sh <command> [uvicorn-args...]
+
+Commands:
+  start           Start the API gateway and all backend microservices together
+  api             Run only the API gateway
+  account         Run only the account service
+  orders          Run only the orders service
+  market-data     Run only the market data service
+  risk            Run only the risk service
+  optimizer       Run only the optimizer service
+  -h, --help      Show this help message
+
+Any additional arguments after the command are forwarded to the underlying
+"python -m uvicorn" invocation(s).
+
+Environment overrides:
+  BACKEND_PYTHON           Python interpreter to use (default: python)
+  BACKEND_BASE_ENV         Path to base .env file loaded for every service
+  BACKEND_HOST             Default bind host for services (default: 0.0.0.0)
+  BACKEND_<SERVICE>_HOST   Override bind host for a specific service
+  BACKEND_<SERVICE>_PORT   Override listen port for a specific service
+  BACKEND_<SERVICE>_ENV    Override env file for a specific service
+
+<SERVICE> placeholders correspond to: API, ACCOUNT, ORDERS, MARKET_DATA,
+RISK, OPTIMIZER. Example: BACKEND_ACCOUNT_PORT=8200.
+USAGE
+}
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+project_root="$(cd "${script_dir}/.." && pwd)"
+cd "$project_root"
+
+PYTHON_BIN="${BACKEND_PYTHON:-python}"
+DEFAULT_HOST="${BACKEND_HOST:-0.0.0.0}"
+BASE_ENV_DEFAULT="${project_root}/.env"
+BASE_ENV_FALLBACK="${project_root}/.env.example"
+
+BASE_ENV_PATH=""
+BASE_ENV_SOURCE=""
+SELECTED_ENV_FILE=""
+SELECTED_ENV_SOURCE=""
+
+pids=()
+declare -A PID_TO_NAME
+
+SERVICE_ORDER=(api account orders market_data risk optimizer)
+
+declare -A SERVICE_MODULES=(
+  [api]="src.server.application:create_app"
+  [account]="src.account.application:create_app"
+  [orders]="src.orders.application:create_app"
+  [market_data]="src.market_data.application:create_app"
+  [risk]="src.risk_service.application:create_app"
+  [optimizer]="src.optimizer_service.application:create_app"
+)
+
+declare -A SERVICE_DEFAULT_PORTS=(
+  [api]=8000
+  [account]=8100
+  [orders]=8101
+  [market_data]=8102
+  [risk]=8103
+  [optimizer]=8104
+)
+
+declare -A SERVICE_DISPLAY_NAMES=(
+  [api]="API Gateway"
+  [account]="Account Service"
+  [orders]="Orders Service"
+  [market_data]="Market Data Service"
+  [risk]="Risk Service"
+  [optimizer]="Optimizer Service"
+)
+
+declare -A SERVICE_DEFAULT_ENVS=(
+  [api]="${project_root}/.env"
+  [account]="${project_root}/config/.env.account"
+  [orders]="${project_root}/config/orders_service.env"
+  [market_data]="${project_root}/config/market_data_service.env"
+  [risk]="${project_root}/config/risk_service.env"
+  [optimizer]="${project_root}/config/optimizer_service.env"
+)
+
+declare -A SERVICE_FALLBACK_ENVS=(
+  [api]="${project_root}/.env.example"
+  [account]="${project_root}/config/.env.account.example"
+  [orders]="${project_root}/config/orders_service.env.example"
+  [market_data]="${project_root}/config/market_data_service.env.example"
+  [risk]="${project_root}/config/risk_service.env.example"
+  [optimizer]="${project_root}/config/optimizer_service.env.example"
+)
+
+info() {
+  echo "[backend] $*"
+}
+
+warn() {
+  echo "[backend] WARNING: $*" >&2
+}
+
+normalise_service_name() {
+  local raw="${1,,}"
+  raw="${raw//-/_}"
+  echo "$raw"
+}
+
+ensure_python() {
+  if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
+    echo "Python interpreter not found: $PYTHON_BIN" >&2
+    exit 1
+  fi
+}
+
+ensure_uvicorn() {
+  if ! "$PYTHON_BIN" -m uvicorn --help >/dev/null 2>&1; then
+    echo "uvicorn is required but was not found in the current environment" >&2
+    exit 1
+  fi
+}
+
+select_base_env() {
+  if [ -n "${BACKEND_BASE_ENV:-}" ]; then
+    if [ -f "$BACKEND_BASE_ENV" ]; then
+      BASE_ENV_PATH="$BACKEND_BASE_ENV"
+      BASE_ENV_SOURCE="override"
+      return 0
+    fi
+    warn "Base environment override not found: $BACKEND_BASE_ENV"
+  fi
+  if [ -f "$BASE_ENV_DEFAULT" ]; then
+    BASE_ENV_PATH="$BASE_ENV_DEFAULT"
+    BASE_ENV_SOURCE="default"
+    return 0
+  fi
+  if [ -f "$BASE_ENV_FALLBACK" ]; then
+    BASE_ENV_PATH="$BASE_ENV_FALLBACK"
+    BASE_ENV_SOURCE="example"
+    return 0
+  fi
+  BASE_ENV_PATH=""
+  BASE_ENV_SOURCE=""
+  return 1
+}
+
+select_service_env() {
+  local key="$1"
+  SELECTED_ENV_FILE=""
+  SELECTED_ENV_SOURCE=""
+
+  local upper_key="${key^^}"
+  upper_key="${upper_key//-/_}"
+  local override_var="BACKEND_${upper_key}_ENV"
+  local override_path="${!override_var:-}"
+
+  if [ -n "$override_path" ]; then
+    if [ -f "$override_path" ]; then
+      SELECTED_ENV_FILE="$override_path"
+      SELECTED_ENV_SOURCE="override"
+      return 0
+    fi
+    warn "Environment override for ${SERVICE_DISPLAY_NAMES[$key]:-$key} not found: $override_path"
+  fi
+
+  local default_path="${SERVICE_DEFAULT_ENVS[$key]:-}"
+  if [ -n "$default_path" ] && [ -f "$default_path" ]; then
+    SELECTED_ENV_FILE="$default_path"
+    SELECTED_ENV_SOURCE="default"
+    return 0
+  fi
+
+  local fallback_path="${SERVICE_FALLBACK_ENVS[$key]:-}"
+  if [ -n "$fallback_path" ] && [ -f "$fallback_path" ]; then
+    SELECTED_ENV_FILE="$fallback_path"
+    SELECTED_ENV_SOURCE="example"
+    return 0
+  fi
+
+  return 1
+}
+
+apply_env_files() {
+  if [ -n "$BASE_ENV_PATH" ] && [ -f "$BASE_ENV_PATH" ]; then
+    set -a
+    # shellcheck disable=SC1090
+    source "$BASE_ENV_PATH"
+    set +a
+  fi
+  local service_env="$1"
+  if [ -n "$service_env" ] && [ -f "$service_env" ]; then
+    set -a
+    # shellcheck disable=SC1090
+    source "$service_env"
+    set +a
+  fi
+}
+
+get_service_port() {
+  local key="$1"
+  local upper_key="${key^^}"
+  upper_key="${upper_key//-/_}"
+  local var_name="BACKEND_${upper_key}_PORT"
+  local override="${!var_name:-}"
+  if [ -n "$override" ]; then
+    echo "$override"
+  else
+    echo "${SERVICE_DEFAULT_PORTS[$key]}"
+  fi
+}
+
+get_service_host() {
+  local key="$1"
+  local upper_key="${key^^}"
+  upper_key="${upper_key//-/_}"
+  local var_name="BACKEND_${upper_key}_HOST"
+  local override="${!var_name:-}"
+  if [ -n "$override" ]; then
+    echo "$override"
+  else
+    echo "$DEFAULT_HOST"
+  fi
+}
+
+run_service() {
+  local key="$1"
+  local mode="$2"
+  shift 2
+  local extra_args=("$@")
+
+  local module="${SERVICE_MODULES[$key]:-}"
+  if [ -z "$module" ]; then
+    echo "Unknown service: $key" >&2
+    exit 1
+  fi
+
+  local display="${SERVICE_DISPLAY_NAMES[$key]:-$key}"
+  local port
+  port="$(get_service_port "$key")"
+  local host
+  host="$(get_service_host "$key")"
+
+  select_service_env "$key" || true
+  local env_file="$SELECTED_ENV_FILE"
+  local env_source="$SELECTED_ENV_SOURCE"
+
+  info "Starting ${display} on ${host}:${port}"
+  if [ -n "$env_file" ]; then
+    case "$env_source" in
+      override)
+        info "[${display}] Loading environment override: $env_file"
+        ;;
+      default)
+        info "[${display}] Loading environment: $env_file"
+        ;;
+      example)
+        info "[${display}] Loading example environment: $env_file"
+        ;;
+    esac
+  else
+    info "[${display}] No dedicated environment file found; using current environment"
+  fi
+
+  if [ "$mode" = "background" ]; then
+    (
+      set -euo pipefail
+      apply_env_files "$env_file"
+      exec "$PYTHON_BIN" -m uvicorn "$module" --factory --host "$host" --port "$port" "${extra_args[@]}"
+    ) &
+    local pid=$!
+    pids+=("$pid")
+    PID_TO_NAME["$pid"]="$display"
+  else
+    (
+      set -euo pipefail
+      apply_env_files "$env_file"
+      exec "$PYTHON_BIN" -m uvicorn "$module" --factory --host "$host" --port "$port" "${extra_args[@]}"
+    )
+  fi
+}
+
+start_services_in_background() {
+  local extra_args=("$@")
+  for key in "${SERVICE_ORDER[@]}"; do
+    run_service "$key" background "${extra_args[@]}"
+  done
+}
+
+monitor_services() {
+  local status=0
+  while true; do
+    sleep 1
+    for pid in "${pids[@]}"; do
+      if ! kill -0 "$pid" >/dev/null 2>&1; then
+        set +e
+        wait "$pid"
+        status=$?
+        set -e
+        local name="${PID_TO_NAME[$pid]:-PID $pid}"
+        if [ "$status" -eq 0 ]; then
+          warn "$name stopped; shutting down remaining services"
+        else
+          warn "$name exited with status $status; shutting down remaining services"
+        fi
+        return "$status"
+      fi
+    done
+  done
+}
+
+cleanup() {
+  local reason="${1:-EXIT}"
+  local status="${2:-0}"
+  trap - EXIT INT TERM
+  if [ "${#pids[@]}" -gt 0 ]; then
+    info "Stopping services..."
+    for pid in "${pids[@]}"; do
+      if kill -0 "$pid" >/dev/null 2>&1; then
+        kill "$pid" >/dev/null 2>&1 || true
+      fi
+    done
+    wait "${pids[@]}" >/dev/null 2>&1 || true
+  fi
+  if [ "$reason" = "INT" ]; then
+    exit 130
+  elif [ "$reason" = "TERM" ]; then
+    exit 143
+  elif [ "$reason" != "EXIT" ]; then
+    exit "$status"
+  else
+    exit "$status"
+  fi
+}
+
+trap 'cleanup EXIT $?' EXIT
+trap 'cleanup INT' INT
+trap 'cleanup TERM' TERM
+
+command="${1:-}"
+if [ -z "$command" ]; then
+  usage
+  exit 1
+fi
+
+case "$command" in
+  -h|--help|help)
+    usage
+    exit 0
+    ;;
+esac
+
+shift || true
+
+command="$(normalise_service_name "$command")"
+
+ensure_python
+ensure_uvicorn
+select_base_env || true
+if [ -n "$BASE_ENV_PATH" ]; then
+  case "$BASE_ENV_SOURCE" in
+    override)
+      info "Using base environment override: $BASE_ENV_PATH"
+      ;;
+    default)
+      info "Using base environment file: $BASE_ENV_PATH"
+      ;;
+    example)
+      info "Using example base environment file: $BASE_ENV_PATH"
+      ;;
+  esac
+else
+  info "No base environment file detected"
+fi
+
+case "$command" in
+  start)
+    start_services_in_background "$@"
+    info "All backend services are running. Press Ctrl+C to stop."
+    monitor_services
+    exit $?
+    ;;
+  api|account|orders|market_data|risk|optimizer)
+    run_service "$command" foreground "$@"
+    ;;
+  market-data)
+    run_service "market_data" foreground "$@"
+    ;;
+  *)
+    echo "Unknown command: $command" >&2
+    usage
+    exit 1
+    ;;
+esac
