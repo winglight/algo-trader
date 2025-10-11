@@ -13,6 +13,7 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+from _env_shared import load_shared_env_values
 from src.ib.config import IBGatewaySettings
 from src.optimizer_service.config import load_optimizer_service_settings
 
@@ -27,9 +28,17 @@ def _default_content() -> str:
     env = dict(os.environ)
 
     service_settings = load_optimizer_service_settings(env)
-    ib_settings = IBGatewaySettings.from_env()
 
-    redis_url = env.get("REDIS_URL", "redis://127.0.0.1:6379/0")
+    shared_env = load_shared_env_values()
+    redis_url = shared_env["REDIS_URL"]
+
+    base_ib = IBGatewaySettings()
+    ib_host = shared_env["IB_GATEWAY_HOST"] or base_ib.host
+    try:
+        ib_port = int(shared_env["IB_GATEWAY_PORT"])
+    except (TypeError, ValueError):
+        ib_port = base_ib.port
+    ib_settings = IBGatewaySettings(host=ib_host, port=ib_port)
 
     queue_settings = service_settings.queue_settings
     retry_policy = queue_settings.retry_policy
