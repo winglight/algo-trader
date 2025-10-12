@@ -14,6 +14,7 @@ Commands:
   orders          Run only the orders service
   market-data     Run only the market data service
   risk            Run only the risk service
+  strategy        Run only the strategy service
   optimizer       Run only the optimizer service
   -h, --help      Show this help message
 
@@ -33,7 +34,7 @@ Environment overrides:
   BACKEND_<SERVICE>_ENV    Override env file for a specific service
 
 <SERVICE> placeholders correspond to: API, ACCOUNT, ORDERS, MARKET_DATA,
-RISK, OPTIMIZER. Example: BACKEND_ACCOUNT_PORT=8200.
+RISK, STRATEGY, OPTIMIZER. Example: BACKEND_ACCOUNT_PORT=8200.
 USAGE
 }
 
@@ -62,6 +63,7 @@ SERVICE_ORDER=(
   orders
   market_data
   risk
+  strategy
   optimizer
 )
 
@@ -93,6 +95,7 @@ get_service_module() {
     orders) echo "src.orders.application:create_app" ;;
     market_data) echo "src.market_data.application:create_app" ;;
     risk) echo "src.risk_service.application:create_app" ;;
+    strategy) echo "src.strategy_service.application:create_app" ;;
     optimizer) echo "src.optimizer_service.application:create_app" ;;
     *) return 1 ;;
   esac
@@ -105,7 +108,8 @@ get_service_default_port() {
     orders) echo 8101 ;;
     market_data) echo 8102 ;;
     risk) echo 8103 ;;
-    optimizer) echo 8104 ;;
+    strategy) echo 8104 ;;
+    optimizer) echo 8105 ;;
     *) return 1 ;;
   esac
 }
@@ -117,6 +121,7 @@ get_service_display_name() {
     orders) echo "Orders Service" ;;
     market_data) echo "Market Data Service" ;;
     risk) echo "Risk Service" ;;
+    strategy) echo "Strategy Service" ;;
     optimizer) echo "Optimizer Service" ;;
     *) echo "$1" ;;
   esac
@@ -129,6 +134,7 @@ get_service_default_env() {
     orders) echo "${project_root}/config/orders_service.env" ;;
     market_data) echo "${project_root}/config/market_data_service.env" ;;
     risk) echo "${project_root}/config/risk_service.env" ;;
+    strategy) echo "${project_root}/config/strategy_service.env" ;;
     optimizer) echo "${project_root}/config/optimizer_service.env" ;;
     *) return 1 ;;
   esac
@@ -141,6 +147,7 @@ get_service_fallback_env() {
     orders) echo "${project_root}/config/orders_service.env.example" ;;
     market_data) echo "${project_root}/config/market_data_service.env.example" ;;
     risk) echo "${project_root}/config/risk_service.env.example" ;;
+    strategy) echo "${project_root}/config/strategy_service.env.example" ;;
     optimizer) echo "${project_root}/config/optimizer_service.env.example" ;;
     *) return 1 ;;
   esac
@@ -659,11 +666,14 @@ case "$command" in
     monitor_services
     exit $?
     ;;
-  api|account|orders|market_data|risk|optimizer)
+  api|account|orders|market_data|risk|strategy|optimizer)
     run_service "$command" foreground "$@"
     ;;
   market-data)
     run_service "market_data" foreground "$@"
+    ;;
+  strategy-service)
+    run_service "strategy" foreground "$@"
     ;;
   *)
     echo "Unknown command: $command" >&2
