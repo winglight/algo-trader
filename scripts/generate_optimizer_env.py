@@ -30,7 +30,9 @@ def _default_content() -> str:
     service_settings = load_optimizer_service_settings(env)
 
     shared_env = load_shared_env_values()
-    shared_env_with_quotes = load_shared_env_values(("MARIADB_URL",), keep_quotes=True)
+    shared_env_with_quotes = load_shared_env_values(
+        ("MARIADB_URL",), keep_quotes=True, prefer_env=False
+    )
     redis_url = shared_env["REDIS_URL"]
     log_dir = shared_env.get("LOG_DIR", "logs")
     log_level = shared_env.get("LOG_LEVEL", "INFO") or "INFO"
