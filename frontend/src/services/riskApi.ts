@@ -217,11 +217,11 @@ export const mapRiskMetrics = (payload: RiskMetricsPayload): RiskMetricsSummary 
 };
 
 export const fetchRiskRules = async (token: string): Promise<RiskRuleListResponse> => {
-  return fetchJson<RiskRuleListResponse>('/api/risk/rules', token, { method: 'GET' });
+  return fetchJson<RiskRuleListResponse>('/risk/rules', token, { method: 'GET' });
 };
 
 export const fetchRiskMetrics = async (token: string): Promise<RiskMetricsPayload> => {
-  return fetchJson<RiskMetricsPayload>('/api/risk/metrics', token, { method: 'GET' });
+  return fetchJson<RiskMetricsPayload>('/risk/metrics', token, { method: 'GET' });
 };
 
 export const fetchRiskEvents = async (
@@ -233,6 +233,6 @@ export const fetchRiskEvents = async (
     searchParams.set('limit', limit.toString());
   }
   const query = searchParams.toString();
-  const endpoint = query ? `/api/risk/events?${query}` : '/api/risk/events';
+  const endpoint = query ? `/risk/events?${query}` : '/risk/events';
   return fetchJson<RiskEventsResponse>(endpoint, token, { method: 'GET' });
 };
