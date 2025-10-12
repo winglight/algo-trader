@@ -1,18 +1,6 @@
-import { resolveApiUrl } from './config.js';
+import { resolveRequestUrl } from './config.js';
 
-const absoluteUrl = (path: string): string => {
-  const resolved = resolveApiUrl(path);
-  if (resolved.startsWith('http://') || resolved.startsWith('https://')) {
-    return resolved;
-  }
-  if (typeof window !== 'undefined' && window.location) {
-    const prefix = resolved.startsWith('/') ? '' : '/';
-    return `${window.location.origin}${prefix}${resolved}`;
-  }
-  return resolved;
-};
-
-const fetchJson = async <T>(url: string, token?: string): Promise<T> => {
+const requestJson = async <T>(path: string, token?: string): Promise<T> => {
   const headers: HeadersInit = {
     Accept: 'application/json'
   };
@@ -20,7 +8,7 @@ const fetchJson = async <T>(url: string, token?: string): Promise<T> => {
     headers.Authorization = `Bearer ${token}`;
   }
 
-  const response = await fetch(url, {
+  const response = await fetch(resolveRequestUrl(path), {
     method: 'GET',
     headers
   });
@@ -155,8 +143,7 @@ const normaliseAggregateSummary = (
 export const fetchDocumentationAggregate = async (
   token?: string | null
 ): Promise<DocumentationAggregate> => {
-  const url = new URL(absoluteUrl('/system/docs/aggregate'));
-  const raw = await fetchJson<RawDocsAggregateResponse>(url.toString(), token ?? undefined);
+  const raw = await requestJson<RawDocsAggregateResponse>('/system/docs/aggregate', token ?? undefined);
   const services = Array.isArray(raw.services) ? raw.services.map(normaliseEntry) : [];
   return {
     generatedAt: raw.generated_at ?? null,

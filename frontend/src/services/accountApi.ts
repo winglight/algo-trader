@@ -1,5 +1,5 @@
 import type { AccountSummary, PositionItem } from '@features/dashboard/types';
-import { resolveApiUrl } from './config.js';
+import { resolveRequestUrl } from './config.js';
 
 export interface AccountSummaryPayload {
   account: string;
@@ -33,7 +33,7 @@ export class AccountApiError extends Error {
   }
 }
 
-const fetchJson = async <T>(url: string, token: string, init?: RequestInit): Promise<T> => {
+const fetchJson = async <T>(path: string, token: string, init?: RequestInit): Promise<T> => {
   const headers: HeadersInit = {
     Accept: 'application/json',
     ...(init?.headers ?? {}),
@@ -43,7 +43,7 @@ const fetchJson = async <T>(url: string, token: string, init?: RequestInit): Pro
     (headers as Record<string, string>)['Content-Type'] = 'application/json';
   }
 
-  const response = await fetch(url, {
+  const response = await fetch(resolveRequestUrl(path), {
     ...init,
     headers
   });
@@ -122,46 +122,36 @@ export const mapAccountPositions = (payload: AccountPositionsPayload): PositionI
   });
 };
 
-const absoluteUrl = (path: string): string => {
-  const resolved = resolveApiUrl(path);
-  if (resolved.startsWith('http://') || resolved.startsWith('https://')) {
-    return resolved;
-  }
-  if (typeof window !== 'undefined' && window.location) {
-    const prefix = resolved.startsWith('/') ? '' : '/';
-    return `${window.location.origin}${prefix}${resolved}`;
-  }
-  return resolved;
-};
-
 export const fetchAccountSummary = async (
   token: string,
   { refresh = false }: { refresh?: boolean } = {}
 ): Promise<AccountSummaryPayload> => {
-  const url = new URL(absoluteUrl('/api/account/summary'));
+  const searchParams = new URLSearchParams();
   if (refresh) {
-    url.searchParams.set('refresh', 'true');
+    searchParams.set('refresh', 'true');
   }
-  return fetchJson<AccountSummaryPayload>(url.toString(), token, { method: 'GET' });
+  const query = searchParams.toString();
+  const endpoint = query ? `/api/account/summary?${query}` : '/api/account/summary';
+  return fetchJson<AccountSummaryPayload>(endpoint, token, { method: 'GET' });
 };
 
 export const fetchAccountPositions = async (
   token: string,
   { refresh = false }: { refresh?: boolean } = {}
 ): Promise<AccountPositionsPayload> => {
-  const url = new URL(absoluteUrl('/api/account/positions'));
+  const searchParams = new URLSearchParams();
   if (refresh) {
-    url.searchParams.set('refresh', 'true');
+    searchParams.set('refresh', 'true');
   }
-  return fetchJson<AccountPositionsPayload>(url.toString(), token, { method: 'GET' });
+  const query = searchParams.toString();
+  const endpoint = query ? `/api/account/positions?${query}` : '/api/account/positions';
+  return fetchJson<AccountPositionsPayload>(endpoint, token, { method: 'GET' });
 };
 
 export const subscribeAccount = async (token: string): Promise<void> => {
-  const url = absoluteUrl('/api/account/subscribe');
-  await fetchJson<Record<string, unknown>>(url, token, { method: 'POST' });
+  await fetchJson<Record<string, unknown>>('/api/account/subscribe', token, { method: 'POST' });
 };
 
 export const unsubscribeAccount = async (token: string): Promise<void> => {
-  const url = absoluteUrl('/api/account/unsubscribe');
-  await fetchJson<Record<string, unknown>>(url, token, { method: 'POST' });
+  await fetchJson<Record<string, unknown>>('/api/account/unsubscribe', token, { method: 'POST' });
 };

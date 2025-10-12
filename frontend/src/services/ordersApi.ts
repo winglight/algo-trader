@@ -1,5 +1,5 @@
 import type { OrderItem } from '@features/dashboard/types';
-import { resolveApiUrl } from './config.js';
+import { resolveRequestUrl } from './config.js';
 
 export interface OrderRecordPayload {
   id?: number | string;
@@ -80,24 +80,12 @@ export class OrdersApiError extends Error {
   }
 }
 
-const absoluteUrl = (path: string): string => {
-  const resolved = resolveApiUrl(path);
-  if (resolved.startsWith('http://') || resolved.startsWith('https://')) {
-    return resolved;
-  }
-  if (typeof window !== 'undefined' && window.location) {
-    const prefix = resolved.startsWith('/') ? '' : '/';
-    return `${window.location.origin}${prefix}${resolved}`;
-  }
-  return resolved;
-};
-
 const requestJson = async <T>(
   path: string,
   token: string,
   init: RequestInit = {}
 ): Promise<T> => {
-  const url = absoluteUrl(path);
+  const url = resolveRequestUrl(path);
   const headers: HeadersInit = {
     Accept: 'application/json',
     Authorization: `Bearer ${token}`,
@@ -319,41 +307,43 @@ export const listOrders = async (
   token: string,
   params: OrderListParams = {}
 ): Promise<OrderListResult> => {
-  const url = new URL(absoluteUrl('/api/orders'));
+  const searchParams = new URLSearchParams();
   if (params.page) {
-    url.searchParams.set('page', params.page.toString());
+    searchParams.set('page', params.page.toString());
   }
   if (params.pageSize) {
-    url.searchParams.set('page_size', params.pageSize.toString());
+    searchParams.set('page_size', params.pageSize.toString());
   }
   if (params.symbol) {
-    url.searchParams.set('symbol', params.symbol);
+    searchParams.set('symbol', params.symbol);
   }
   if (params.status && params.status.length) {
     for (const value of params.status) {
-      url.searchParams.append('status', value);
+      searchParams.append('status', value);
     }
   }
   if (params.strategy) {
-    url.searchParams.set('strategy', params.strategy);
+    searchParams.set('strategy', params.strategy);
   }
   if (params.source) {
-    url.searchParams.set('source', params.source);
+    searchParams.set('source', params.source);
   }
   if (params.account) {
-    url.searchParams.set('account', params.account);
+    searchParams.set('account', params.account);
   }
   if (params.start) {
-    url.searchParams.set('start', params.start);
+    searchParams.set('start', params.start);
   }
   if (params.end) {
-    url.searchParams.set('end', params.end);
+    searchParams.set('end', params.end);
   }
   if (params.includeDeleted) {
-    url.searchParams.set('include_deleted', 'true');
+    searchParams.set('include_deleted', 'true');
   }
 
-  const payload = await requestJson<OrderListResponsePayload>(url.toString(), token, {
+  const query = searchParams.toString();
+  const endpoint = query ? `/api/orders?${query}` : '/api/orders';
+  const payload = await requestJson<OrderListResponsePayload>(endpoint, token, {
     method: 'GET'
   });
 
@@ -372,11 +362,13 @@ export const cancelOrder = async (
   orderId: string | number,
   options: { reason?: string } = {}
 ): Promise<OrderItem> => {
-  const url = new URL(absoluteUrl(`/api/orders/${orderId}`));
+  const searchParams = new URLSearchParams();
   if (options.reason) {
-    url.searchParams.set('reason', options.reason);
+    searchParams.set('reason', options.reason);
   }
-  const payload = await requestJson<OrderResponsePayload>(url.toString(), token, {
+  const query = searchParams.toString();
+  const endpoint = query ? `/api/orders/${orderId}?${query}` : `/api/orders/${orderId}`;
+  const payload = await requestJson<OrderResponsePayload>(endpoint, token, {
     method: 'DELETE'
   });
   if (!payload || typeof payload !== 'object' || !payload.order) {
