@@ -1,7 +1,9 @@
 import asyncio
 import time
+from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from src.database.engine import create_async_engine
@@ -15,6 +17,23 @@ from src.optimizer_service import (
 from src.optimizer_service.models import OptimizerJobResult, OptimizerTaskDefinition
 from src.optimizer_service.repository import OPTIMIZER_JOBS_SCHEMA
 from src.optimizer_service.service import OptimizerEngine
+
+
+def test_optimizer_app_configures_logging(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LOG_DIRECTORY", str(tmp_path))
+    monkeypatch.setenv("LOG_RETENTION_DAYS", "5")
+
+    app = create_app(settings=OptimizerServiceSettings())
+
+    resources = app.state.resources
+    assert resources.logging_config is not None
+
+    config = resources.logging_config
+    assert config.module_name == "optimizer_service"
+    assert Path(config.log_dir) == tmp_path / "optimizer_service"
+    assert config.retention_days == 5
 
 
 class DummyPublisher:

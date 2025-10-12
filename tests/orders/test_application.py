@@ -1,4 +1,5 @@
 import asyncio
+from pathlib import Path
 
 import pytest
 
@@ -17,6 +18,25 @@ from src.orders import (
     OrdersServiceSettings,
     create_app,
 )
+
+
+def test_create_app_configures_logging_defaults(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LOG_DIR", str(tmp_path))
+    monkeypatch.setenv("LOG_JSON", "0")
+
+    settings = OrdersServiceSettings()
+    app = create_app(settings=settings)
+
+    resources = app.state.resources
+    assert resources.logging_config is not None
+
+    config = resources.logging_config
+    assert config.module_name == "orders_service"
+    assert Path(config.log_dir) == tmp_path / "orders_service"
+    assert config.json_format is False
+    assert config.rotation == "midnight"
 
 
 class DummyPublisher:

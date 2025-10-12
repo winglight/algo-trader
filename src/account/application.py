@@ -10,6 +10,7 @@ from typing import Callable, Mapping
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from ..app_logging.environment import build_logging_config
 from ..app_logging.setup import setup_logging
 from ..ib.client import IBAsyncClient
 from ..ib.config import IBGatewaySettings
@@ -77,7 +78,15 @@ def create_app(
     ensure_account_env_loaded()
 
     settings = settings or AccountServiceSettings()
+    provided_resources = resources
     resources = resources or AccountServiceResources()
+
+    if provided_resources is None and resources.logging_config is None:
+        resources.logging_config = build_logging_config(
+            module_name="account_service",
+            app_name=settings.app_name,
+            fallback_module_name="account_service",
+        )
 
     subscription_queue = None
     if settings.subscription_queue_name:

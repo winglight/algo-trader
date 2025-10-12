@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 pytest.importorskip("fastapi")
@@ -97,6 +99,39 @@ def test_create_app_initializes_resources() -> None:
 
     payload = ready_response.json()
     assert payload == {"redis": True, "database": True, "queues": True}
+
+
+def test_create_app_configures_logging_from_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LOG_DIRECTORY", str(tmp_path))
+    monkeypatch.setenv("LOG_MODULE_NAME", "gateway")
+    monkeypatch.setenv("LOG_LEVEL", "debug")
+    monkeypatch.setenv("LOG_ROTATION", "H")
+    monkeypatch.setenv("LOG_RETENTION_DAYS", "3")
+    monkeypatch.setenv("LOG_STREAM", "1")
+    monkeypatch.setenv("LOG_JSON", "0")
+    monkeypatch.setenv("LOG_FORMAT", "%(levelname)s:%(message)s")
+    monkeypatch.setenv("LOG_DATEFMT", "%Y-%m-%d %H:%M:%S")
+
+    settings = AppSettings(app_name="Gateway Backend")
+    app = create_app(settings=settings)
+
+    resources = app.state.resources
+    assert resources.logging_config is not None
+
+    config = resources.logging_config
+    assert config.module_name == "gateway"
+    assert Path(config.log_dir) == tmp_path / "gateway"
+    assert config.level == "debug"
+    assert config.rotation == "H"
+    assert config.retention_days == 3
+    assert config.json_format is False
+    assert config.stream is True
+    assert config.formatter_kwargs == {
+        "fmt": "%(levelname)s:%(message)s",
+        "datefmt": "%Y-%m-%d %H:%M:%S",
+    }
 
 
 def test_cors_headers_with_credentials_and_wildcard_origin() -> None:

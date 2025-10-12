@@ -10,6 +10,7 @@ from typing import Callable, Mapping
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from ..app_logging.environment import build_logging_config
 from ..app_logging.setup import setup_logging
 from ..database.engine import AsyncEngine, create_async_engine
 from ..database.settings import DatabaseSettings
@@ -56,7 +57,15 @@ def create_app(
     """Create and configure the Risk FastAPI application."""
 
     settings = settings or RiskServiceSettings()
+    provided_resources = resources
     resources = resources or RiskServiceResources()
+
+    if provided_resources is None and resources.logging_config is None:
+        resources.logging_config = build_logging_config(
+            module_name="risk_service",
+            app_name=settings.app_name,
+            fallback_module_name="risk_service",
+        )
 
     if resources.database_factory is None and _should_auto_configure_database(os.environ):
         auto_factory = _build_database_factory_from_env(os.environ)
