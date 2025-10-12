@@ -583,7 +583,7 @@ class MarketDataServiceClient:
         if refresh:
             params["refresh"] = "true"
 
-        payload = await self._request("GET", "/availability", params=params)
+        payload = await self._request("GET", "/market/availability", params=params)
         return MarketDataAvailability.model_validate(payload)
 
     async def _ensure_client(self) -> httpx.AsyncClient:
