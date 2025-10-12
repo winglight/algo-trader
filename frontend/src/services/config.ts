@@ -18,10 +18,9 @@ const readMetaEnv = (): EnvRecord => {
 
 const metaEnv = readMetaEnv();
 
-const API_BASE_URL = (metaEnv.VITE_API_BASE_URL ?? '').trim();
+const DEFAULT_API_BASE_URL = 'http://localhost:8000';
+const API_BASE_URL = (metaEnv.VITE_API_BASE_URL ?? DEFAULT_API_BASE_URL).trim();
 const WS_BASE_URL = (metaEnv.VITE_WS_URL ?? '').trim();
-const API_USERNAME = (metaEnv.VITE_API_USERNAME ?? '').trim();
-const API_PASSWORD = (metaEnv.VITE_API_PASSWORD ?? '').trim();
 
 const normalizeBase = (base: string): string => {
   if (!base) {
@@ -78,7 +77,3 @@ export const resolveWsUrl = (path: string): string => {
   return path;
 };
 
-export const getDefaultCredentials = () => ({
-  username: API_USERNAME || 'admin',
-  password: API_PASSWORD || 'admin'
-});
