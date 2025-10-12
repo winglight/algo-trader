@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+import logging
 from typing import Any
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
+
+LOGGER = logging.getLogger(__name__)
 
 __all__ = [
     "AccountField",
@@ -176,10 +179,32 @@ class AccountServiceClient:
         try:
             response = await client.request(method, path, params=params, json=json)
         except httpx.RequestError as exc:
+            LOGGER.warning(
+                "Account service request failed",
+                exc_info=exc,
+                extra={
+                    "account_service.base_url": self._base_url,
+                    "account_service.method": method,
+                    "account_service.path": path,
+                    "account_service.params": params or {},
+                },
+            )
             raise AccountServiceUnavailable("Account service request failed") from exc
 
         if response.status_code >= 400:
             detail = self._extract_error_detail(response)
+            LOGGER.warning(
+                "Account service returned error response",
+                extra={
+                    "account_service.base_url": self._base_url,
+                    "account_service.method": method,
+                    "account_service.path": path,
+                    "account_service.params": params or {},
+                    "account_service.status_code": response.status_code,
+                    "account_service.detail": detail,
+                    "account_service.url": str(response.request.url),
+                },
+            )
             raise AccountServiceResponseError(response.status_code, detail)
 
         try:
