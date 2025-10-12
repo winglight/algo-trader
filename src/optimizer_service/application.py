@@ -21,10 +21,12 @@ from ..server.docs_ui import configure_redoc_docs
 from ..server.middleware import RequestIdMiddleware
 from .config import OptimizerServiceSettings
 from .generation import StrategyGenerator
+from .plan_store import OptimizerPlanStore
 from .repository import OptimizerJobRepository
 from .resources import OptimizerServiceResources
 from .service import OptimizerService
 from .routes import include_routes
+from .ui import mount_optimizer_ui
 
 __all__ = ["create_app"]
 
@@ -116,6 +118,8 @@ def create_app(
         queue_obj = queue or TaskQueue(settings.queue_settings)
 
         generator_obj = resources.generator or StrategyGenerator.from_settings(settings, Path(__file__).resolve().parents[2])
+        plan_store = resources.plan_store or OptimizerPlanStore()
+
         service = OptimizerService(
             settings=settings,
             queue=queue_obj,
@@ -135,11 +139,13 @@ def create_app(
         resources.repository = repository_obj
         resources.queue = queue_obj
         resources.publisher = publisher_obj
+        resources.plan_store = plan_store
 
         app.state.optimizer_service = service
         app.state.optimizer_worker = worker
         app.state.optimizer_repository = repository_obj
         app.state.optimizer_queue = queue_obj
+        app.state.optimizer_plan_store = plan_store
         app.state.resources = resources
         app.state.settings = settings
 
@@ -182,6 +188,7 @@ def create_app(
         )
 
     include_routes(app)
+    mount_optimizer_ui(app, settings)
 
     configure_redoc_docs(
         app,

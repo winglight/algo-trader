@@ -38,6 +38,10 @@ class OptimizerServiceSettings:
     )
     worker_concurrency: int = 1
     worker_poll_interval: float = 0.2
+    ui_enabled: bool = True
+    ui_index_path: str = "/"
+    ui_compare_path: str = "/compare"
+    ui_static_mount: str = "/optimizer-static"
 
 
 def _split_env_list(value: str | None) -> tuple[str, ...]:
@@ -167,6 +171,19 @@ def load_optimizer_service_settings(
         default=defaults.worker_poll_interval,
     )
 
+    ui_enabled = _coerce_bool(
+        env.get("OPTIMIZER_UI_ENABLED"), default=defaults.ui_enabled
+    )
+    ui_index_path = env.get(
+        "OPTIMIZER_UI_INDEX_PATH", defaults.ui_index_path
+    ) or defaults.ui_index_path
+    ui_compare_path = env.get(
+        "OPTIMIZER_UI_COMPARE_PATH", defaults.ui_compare_path
+    ) or defaults.ui_compare_path
+    ui_static_mount = env.get(
+        "OPTIMIZER_UI_STATIC_MOUNT", defaults.ui_static_mount
+    ) or defaults.ui_static_mount
+
     return OptimizerServiceSettings(
         app_name=app_name,
         version=version,
@@ -190,4 +207,8 @@ def load_optimizer_service_settings(
         queue_settings=queue_settings,
         worker_concurrency=max(1, worker_concurrency),
         worker_poll_interval=max(0.01, worker_poll_interval),
+        ui_enabled=ui_enabled,
+        ui_index_path=ui_index_path,
+        ui_compare_path=ui_compare_path,
+        ui_static_mount=ui_static_mount,
     )
