@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from ..security import AuthenticatedUser, get_current_user
 from ..strategy import (
     StrategyDetailResponse,
+    StrategyFileList,
     StrategyListResponse,
     StrategyMetricsPayload,
     StrategyParametersResponse,
@@ -21,6 +22,7 @@ from ..strategy import (
     StrategyServiceUnavailable,
     StrategyTemplateList,
 )
+from ..strategy_files import discover_strategy_files
 
 __all__ = ["router", "compat_router"]
 
@@ -118,6 +120,20 @@ def _handle_response_error(exc: StrategyServiceResponseError) -> HTTPException:
     return HTTPException(status_code=exc.status_code, detail=exc.detail)
 
 
+def _merge_strategy_files(
+    primary: StrategyFileList, secondary: StrategyFileList
+) -> StrategyFileList:
+    seen = {entry.path for entry in primary.files}
+    combined = list(primary.files)
+    for entry in secondary.files:
+        if entry.path in seen:
+            continue
+        combined.append(entry)
+        seen.add(entry.path)
+    combined.sort(key=lambda entry: entry.path)
+    return StrategyFileList(files=combined)
+
+
 @router.get(
     "/templates",
     response_model=StrategyTemplateList,
@@ -137,6 +153,32 @@ async def list_strategy_templates(
         ) from exc
     except StrategyServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+
+
+@router.get(
+    "/files",
+    response_model=StrategyFileList,
+    summary="List available strategy files",
+)
+async def list_strategy_files(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> StrategyFileList:
+    local_listing = discover_strategy_files()
+    client = getattr(request.app.state, "strategy_client", None)
+    if not isinstance(client, StrategyServiceClient):
+        return local_listing
+    try:
+        remote_listing = await client.list_strategy_files()
+    except StrategyServiceUnavailable:
+        return local_listing
+    except StrategyServiceResponseError as exc:
+        if exc.status_code >= 500:
+            return local_listing
+        raise _handle_response_error(exc) from exc
+    if not remote_listing.files:
+        return local_listing
+    return _merge_strategy_files(remote_listing, local_listing)
 
 
 @router.get(
