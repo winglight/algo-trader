@@ -96,6 +96,25 @@ class RiskRulePayload(BaseModel):
     trailing_stop: TrailingStopPayload | None = Field(
         None, description="Optional trailing stop configuration"
     )
+    stop_loss_price: float | None = Field(
+        None, description="Absolute stop-loss price target if configured"
+    )
+    take_profit_price: float | None = Field(
+        None, description="Absolute take-profit price target if configured"
+    )
+    max_loss_percent: float | None = Field(
+        None, description="Maximum tolerated percentage loss expressed as 0-1"
+    )
+    max_time_span: int | None = Field(
+        None, description="Maximum holding duration in minutes before forced exit"
+    )
+    auto_trailing: bool = Field(
+        False, description="Whether ATR trailing should be automatically maintained"
+    )
+    atr_params: Mapping[str, Any] | None = Field(
+        None, description="Optional ATR configuration blob"
+    )
+    rule_type: str = Field("fixed", description="Rule family, e.g. fixed or trailing")
     notes: str | None = Field(None, description="Free-form notes about the rule")
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from fastapi import FastAPI
 
+from .optimize import router as optimize_router
 from .strategies import router as strategies_router
 from .system import router as system_router
 from .tasks import router as tasks_router
@@ -17,3 +18,4 @@ def include_routes(app: FastAPI) -> None:
     app.include_router(system_router)
     app.include_router(tasks_router)
     app.include_router(strategies_router)
+    app.include_router(optimize_router)

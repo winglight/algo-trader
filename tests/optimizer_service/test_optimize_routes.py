@@ -1,0 +1,105 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from src.optimizer_service.application import create_app
+from src.optimizer_service.config import OptimizerServiceSettings
+from src.optimizer_service.resources import OptimizerServiceResources
+
+
+class _DummyRepository:
+    async def list_jobs(self):  # pragma: no cover - trivial
+        return []
+
+    async def create(self, record):  # pragma: no cover - trivial
+        return record
+
+    async def update(self, record):  # pragma: no cover - trivial
+        return record
+
+
+def _create_dom_files(base: Path) -> None:
+    dom_root = base / "dom" / "ES"
+    dom_root.mkdir(parents=True, exist_ok=True)
+    (dom_root / "ES_20240520T090000_20240520T093000.jsonl").write_text("{}\n{}\n", encoding="utf-8")
+
+
+def test_optimizer_optimize_routes(tmp_path, monkeypatch):
+    storage_root = tmp_path / "storage"
+    _create_dom_files(storage_root)
+    monkeypatch.setenv("OPTIMIZER_DOM_STORAGE_PATH", str(storage_root))
+
+    settings = OptimizerServiceSettings(
+        strategy_output_dir=str(tmp_path / "strategies"),
+        strategy_package="tests.generated",
+    )
+
+    resources = OptimizerServiceResources(repository=_DummyRepository())
+    app = create_app(settings=settings, resources=resources)
+
+    with TestClient(app) as client:
+        metadata = client.get("/api/optimize/metadata")
+        assert metadata.status_code == 200
+        body = metadata.json()
+        assert "base_metrics" in body and body["algorithms"]
+
+        symbols = client.get("/api/optimize/dom/symbols")
+        assert symbols.json()["symbols"] == ["ES"]
+
+        coverage = client.get("/api/optimize/dom/coverage", params={"symbol": "ES", "limit": 1})
+        assert coverage.status_code == 200
+        assert coverage.json()["symbol"] == "ES"
+
+        empty_groups = client.get("/api/optimize/parameter-groups")
+        assert empty_groups.status_code == 200
+        assert empty_groups.json()["groups"] == []
+
+        created = client.post(
+            "/api/optimize/plans",
+            json={"name": "Plan A", "strategy": "dom", "symbol": "ES"},
+        )
+        assert created.status_code == 201
+        plan_id = created.json()["plan"]["id"]
+
+        listing = client.get("/api/optimize/plans")
+        assert listing.status_code == 200
+        assert listing.json()["plans"][0]["id"] == plan_id
+
+        started = client.post(f"/api/optimize/plans/{plan_id}/start")
+        assert started.status_code == 200
+        assert started.json()["plan"]["is_active"] is True
+
+        run = client.post(f"/api/optimize/plans/{plan_id}/run")
+        assert run.status_code == 200
+        report_payload = run.json()
+        task_id = report_payload["report"]["task_id"]
+        assert report_payload["plan"]["id"] == plan_id
+
+        reports = client.get(f"/api/optimize/plans/{plan_id}/reports")
+        assert reports.status_code == 200
+        assert reports.json()["reports"][0]["task_id"] == task_id
+
+        stopped_task = client.post(f"/api/optimize/tasks/{task_id}/stop")
+        assert stopped_task.status_code == 200
+        assert stopped_task.json()["accepted"] is True
+
+        stopped_plan = client.post(f"/api/optimize/plans/{plan_id}/stop")
+        assert stopped_plan.status_code == 200
+        assert stopped_plan.json()["plan"]["is_active"] is False
+
+        strategy = client.post(
+            "/api/optimize/strategies",
+            json={"strategy_name": "GeneratedStrategy", "base_parameters": {"symbol": "ES"}},
+        )
+        assert strategy.status_code == 201
+        generated_path = Path(strategy.json()["file_path"])
+        assert generated_path.exists()
+
+        delete = client.delete(f"/api/optimize/plans/{plan_id}")
+        assert delete.status_code == 200
+        assert delete.json()["deleted"] is True
+
+        after_delete = client.get("/api/optimize/plans")
+        assert after_delete.json()["plans"] == []
