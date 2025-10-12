@@ -9,6 +9,9 @@ import riskReducer from './slices/riskSlice';
 import strategiesReducer from './slices/strategiesSlice';
 import optimizerReducer from './slices/optimizerSlice';
 import uiReducer from './slices/uiSlice';
+import documentationReducer from './slices/documentationSlice';
+import systemReducer from './slices/systemSlice';
+import logsReducer from './slices/logsSlice';
 
 export const store = configureStore({
   reducer: {
@@ -21,7 +24,10 @@ export const store = configureStore({
     notifications: notificationsReducer,
     market: marketReducer,
     realtime: realtimeReducer,
-    optimizer: optimizerReducer
+    optimizer: optimizerReducer,
+    documentation: documentationReducer,
+    system: systemReducer,
+    logs: logsReducer
   }
 });
 

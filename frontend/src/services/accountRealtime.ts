@@ -11,7 +11,7 @@ import {
   type AccountSummaryPayload,
   type AccountPositionsPayload
 } from './accountApi';
-import { resolveWsUrl } from './config';
+import { resolveWsUrl } from './config.js';
 
 interface AccountRealtimeClientOptions {
   dispatch: AppDispatch;
@@ -107,7 +107,7 @@ export class AccountRealtimeClient {
   private openSocket() {
     const token = this.tokenProvider();
     if (!token) {
-      this.dispatch(setConnectionStatus('disconnected'));
+      this.dispatch(setConnectionStatus({ channel: 'account', status: 'disconnected' }));
       this.startPolling();
       return;
     }
@@ -116,10 +116,10 @@ export class AccountRealtimeClient {
     url.searchParams.set('token', token);
     const socket = new WebSocket(url.toString());
     this.websocket = socket;
-    this.dispatch(setConnectionStatus('connecting'));
+    this.dispatch(setConnectionStatus({ channel: 'account', status: 'connecting' }));
 
     socket.onopen = () => {
-      this.dispatch(setConnectionStatus('connected'));
+      this.dispatch(setConnectionStatus({ channel: 'account', status: 'connected' }));
       this.stopPolling();
       this.send({ action: 'subscribe', topics: ['account.snapshot', 'positions.update'] });
     };
@@ -133,7 +133,7 @@ export class AccountRealtimeClient {
     };
 
     socket.onclose = () => {
-      this.dispatch(setConnectionStatus('disconnected'));
+      this.dispatch(setConnectionStatus({ channel: 'account', status: 'disconnected' }));
       this.websocket = null;
       if (this.started) {
         this.scheduleReconnect();
@@ -188,6 +188,7 @@ export class AccountRealtimeClient {
       this.dispatch(setPositions(mapAccountPositions(positions)));
       this.dispatch(
         setHeartbeat({
+          channel: 'account',
           timestamp: new Date().toISOString()
         })
       );
@@ -216,6 +217,7 @@ export class AccountRealtimeClient {
         case 'pong':
           this.dispatch(
             setHeartbeat({
+              channel: 'account',
               timestamp: new Date().toISOString()
             })
           );
@@ -239,6 +241,7 @@ export class AccountRealtimeClient {
         const latency = Math.max(0, Date.now() - eventTime);
         this.dispatch(
           setHeartbeat({
+            channel: 'account',
             timestamp: new Date().toISOString(),
             latencyMs: latency
           })

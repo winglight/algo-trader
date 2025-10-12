@@ -1,5 +1,5 @@
 import type { AccountSummary, PositionItem } from '@features/dashboard/types';
-import { resolveApiUrl } from './config';
+import { resolveApiUrl } from './config.js';
 
 export interface AccountSummaryPayload {
   account: string;

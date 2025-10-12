@@ -89,6 +89,25 @@ uvicorn src.server.application:create_app --factory --reload --host 0.0.0.0 --po
 ```
 应用启动后可访问：http://localhost:8000/docs 查看交互式接口文档，或使用 `/health/live`、`/health/ready` 检查运行状态。
 
+#### OpenAPI 聚合与服务自检
+
+主程序提供 `/system/docs/aggregate` 聚合端点，会返回自身与所有已注册下游服务的 OpenAPI 文档摘要：
+
+- `core`：主程序自身的完整 OpenAPI（含账户、订单、市场数据、日志等路由），包含路径/标签数量、生成时间与原始 JSON 文档。
+- `services`：每个子服务的抓取结果，携带状态（`online`/`offline`/`stale`）、最后同步时间以及聚合统计信息。
+- `summary`：聚合生成时间、全局路径数、标签数与失败服务列表，便于前端一次性展示健康状态。
+
+当某个服务暂时不可达时，端点会返回缓存中的上一次成功抓取结果，并将状态标记为 `stale`。前端文档页面与后端单测均依赖该接口，建议在部署环境中为每个子服务设置正确的 `OPENAPI_URL`。
+
+#### 系统日志 API
+
+为支撑前端日志页面，主程序暴露以下接口：
+
+- `GET /system/logs`：分页返回最新日志条目，可通过 `level`（INFO/WARN/ERROR 等）、`search`、`since`/`until` 时间戳过滤，默认按生成时间倒序排列。
+- `GET /system/logs/stream`：长轮询接口，接受上一条日志的 `last_sequence` 并返回增量更新，同时回传缓存窗口信息（`window_start`、`window_end`、`has_more`）。
+
+若部署环境使用自定义日志目录，请在 `.env` 中设置 `LOG_DIRECTORY`。接口会自动识别 JSON 与纯文本日志并统一格式化输出。
+
 ### 使用 Docker Compose（一键启动 Redis/MariaDB）
 仓库提供 `docker-compose.yml` 和基础 `Dockerfile`，用于在本地快速启动后端与依赖：
 ```bash
@@ -99,13 +118,24 @@ Compose 会自动构建后端镜像，并拉起 Redis、MariaDB 等服务（默�
 ### 运行测试（可选）
 安装测试依赖后执行：
 ```bash
-pip install pytest pytest-asyncio
+pip install -r requirements.txt
 pytest
 ```
-测试覆盖日志、数据库、Redis、队列、策略以及 FastAPI 路由等关键模块，有助于验证环境是否配置正确。
+如需运行可选的市场数据单测，请额外安装 `pyarrow`：
+```bash
+pip install pyarrow
+pytest tests/market_data
+```
+
+前端可使用以下命令进行质量检查：
+```bash
+cd frontend
+npm run lint
+```
+测试覆盖日志、数据库、Redis、队列、策略以及 FastAPI 路由等关键模块，前端则通过 Redux store 与真实接口交互，建议在提交前全部运行。
 
 ## 前端开发
-前端采用 React + TypeScript + Vite 实现，代码位于 `frontend/` 目录，已完成基础框架与路由骨架：
+前端采用 React + TypeScript + Vite 实现，代码位于 `frontend/` 目录，已完成仪表盘、订单、通知、日志、系统设置、文档等业务页面，并与后端 REST/WebSocket 接口打通：
 
 ```bash
 cd frontend
@@ -119,9 +149,21 @@ npm run dev
 ./scripts/frontend.sh dev
 ```
 
-开发服务器默认运行在 http://localhost:5173 ，后续将在此基础上接入主程序提供的 REST 与 WebSocket 接口，实现实时行情、订单、风险等模块的可视化。
+开发服务器默认运行在 http://localhost:5173 。前端会在启动时请求以下核心接口：
 
-生产部署可通过内置的多阶段 `frontend/Dockerfile` 构建镜像，或使用 `docker compose up -d frontend backend` 同时启动后端与前端容器。
+- `/system/info`、`/services`：展示主程序与下游微服务状态。
+- `/system/docs/aggregate`：渲染文档页面摘要及下载链接。
+- `/orders/*`、`/notifications/*`：驱动订单列表、批量撤单、通知中心。
+- `/system/logs`、`/system/logs/stream`：提供日志分页浏览与增量刷新。
+
+若后端暂未运行，上述页面会显示离线/错误状态，并在后台定期重试。生产部署可通过内置的多阶段 `frontend/Dockerfile` 构建镜像，或使用 `docker compose up -d frontend backend` 同时启动后端与前端容器。
+
+### 前端调试与监控
+
+- 使用 `npm run lint` 保持 TypeScript/React 代码风格一致；CI 同样依赖该命令。
+- 仪表盘会在初始化阶段串联账户、订单、通知等接口，并持续通过 WebSocket/轮询刷新。
+- 日志页面支持按级别、关键字筛选，并在收到增量数据时高亮“实时跟踪”状态。
+- 文档页面根据 `online`/`stale`/`offline` 状态展示不同颜色的标签，帮助快速识别服务健康度。
 
 ### 后端服务启动脚本
 

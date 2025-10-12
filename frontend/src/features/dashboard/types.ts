@@ -143,6 +143,8 @@ export interface NotificationItem {
   title: string;
   message: string;
   timestamp: string;
+  read?: boolean;
+  acknowledgedAt?: string | null;
 }
 
 export interface DepthEntry {

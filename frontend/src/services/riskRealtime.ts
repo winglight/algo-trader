@@ -14,7 +14,7 @@ import {
   mapRiskMetrics
 } from './riskApi';
 import type { RiskMetricsPayload } from './riskApi';
-import { resolveWsUrl } from './config';
+import { resolveWsUrl } from './config.js';
 
 interface RiskRealtimeClientOptions {
   dispatch: AppDispatch;
