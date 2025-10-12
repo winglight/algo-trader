@@ -11,7 +11,7 @@ import {
   type AccountSummaryPayload,
   type AccountPositionsPayload
 } from './accountApi';
-import { resolveWsUrl } from './config.js';
+import { subscribeWebSocket, type WebSocketSubscription } from './websocketHub';
 
 interface AccountRealtimeClientOptions {
   dispatch: AppDispatch;
@@ -34,8 +34,7 @@ export class AccountRealtimeClient {
   private readonly dispatch: AppDispatch;
   private readonly tokenProvider: () => string | null;
   private readonly pollIntervalMs: number;
-  private websocket: WebSocket | null = null;
-  private reconnectTimer: number | null = null;
+  private socketHandle: WebSocketSubscription | null = null;
   private pollTimer: number | null = null;
   private started = false;
   private subscribed = false;
@@ -58,15 +57,9 @@ export class AccountRealtimeClient {
 
   async disconnect() {
     this.started = false;
-    if (this.reconnectTimer) {
-      window.clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
     this.stopPolling();
-    if (this.websocket) {
-      this.websocket.close();
-      this.websocket = null;
-    }
+    this.socketHandle?.dispose();
+    this.socketHandle = null;
     await this.releaseSubscription();
   }
 
@@ -111,47 +104,29 @@ export class AccountRealtimeClient {
       this.startPolling();
       return;
     }
-
-    const url = new URL(resolveWsUrl('/ws/events'));
-    url.searchParams.set('token', token);
-    const socket = new WebSocket(url.toString());
-    this.websocket = socket;
     this.dispatch(setConnectionStatus({ channel: 'account', status: 'connecting' }));
-
-    socket.onopen = () => {
-      this.dispatch(setConnectionStatus({ channel: 'account', status: 'connected' }));
-      this.stopPolling();
-      this.send({ action: 'subscribe', topics: ['account.snapshot', 'positions.update'] });
-    };
-
-    socket.onmessage = (event) => {
-      this.handleMessage(event.data);
-    };
-
-    socket.onerror = () => {
-      socket.close();
-    };
-
-    socket.onclose = () => {
-      this.dispatch(setConnectionStatus({ channel: 'account', status: 'disconnected' }));
-      this.websocket = null;
-      if (this.started) {
-        this.scheduleReconnect();
+    this.socketHandle?.dispose();
+    this.socketHandle = subscribeWebSocket({
+      name: 'ws',
+      tokenProvider: this.tokenProvider,
+      onOpen: () => {
+        this.dispatch(setConnectionStatus({ channel: 'account', status: 'connected' }));
+        this.stopPolling();
+        this.send({ action: 'subscribe', topics: ['account.snapshot', 'positions.update'] });
+      },
+      onMessage: (data) => {
+        this.handleMessage(data);
+      },
+      onError: () => {
+        this.dispatch(setConnectionStatus({ channel: 'account', status: 'connecting' }));
+      },
+      onClose: () => {
+        this.dispatch(setConnectionStatus({ channel: 'account', status: 'disconnected' }));
+        if (this.started) {
+          this.startPolling();
+        }
       }
-      this.startPolling();
-    };
-  }
-
-  private scheduleReconnect() {
-    if (this.reconnectTimer) {
-      return;
-    }
-    this.reconnectTimer = window.setTimeout(() => {
-      this.reconnectTimer = null;
-      if (this.started) {
-        this.openSocket();
-      }
-    }, 5000);
+    });
   }
 
   private startPolling() {
@@ -286,9 +261,6 @@ export class AccountRealtimeClient {
   }
 
   private send(message: Record<string, unknown>) {
-    if (!this.websocket || this.websocket.readyState !== WebSocket.OPEN) {
-      return;
-    }
-    this.websocket.send(JSON.stringify(message));
+    this.socketHandle?.send(message);
   }
 }
