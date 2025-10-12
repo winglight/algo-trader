@@ -46,6 +46,17 @@ def _serialize_dataclass(instance: Any) -> str | None:
     return json.dumps(payload)
 
 
+def _serialize_mapping(mapping: Mapping[str, Any] | None) -> str | None:
+    if mapping is None:
+        return None
+    if not isinstance(mapping, Mapping):
+        return None
+    payload = {key: value for key, value in mapping.items() if value is not None}
+    if not payload:
+        return None
+    return json.dumps(payload)
+
+
 def _deserialize_position_limit(raw: Any) -> PositionLimit | None:
     data = _load_mapping(raw)
     if not data:
@@ -101,7 +112,14 @@ class RiskRuleRepository(BaseRepository):
             "loss_limit = ?, "
             "stop_loss_offset = ?, "
             "take_profit_offset = ?, "
+            "stop_loss_price = ?, "
+            "take_profit_price = ?, "
+            "max_loss_percent = ?, "
+            "max_time_span = ?, "
             "trailing_stop = ?, "
+            "auto_trailing = ?, "
+            "atr_params = ?, "
+            "rule_type = ?, "
             "notes = ?, "
             "updated_at = CURRENT_TIMESTAMP "
             "WHERE rule_id = ?"
@@ -113,7 +131,14 @@ class RiskRuleRepository(BaseRepository):
             payload["loss_limit"],
             payload["stop_loss_offset"],
             payload["take_profit_offset"],
+            payload["stop_loss_price"],
+            payload["take_profit_price"],
+            payload["max_loss_percent"],
+            payload["max_time_span"],
             payload["trailing_stop"],
+            payload["auto_trailing"],
+            payload["atr_params"],
+            payload["rule_type"],
             payload["notes"],
             payload["rule_id"],
         ]
@@ -125,8 +150,10 @@ class RiskRuleRepository(BaseRepository):
             insert_sql = (
                 "INSERT INTO risk_rules ("
                 "rule_id, symbol, enabled, position_limit, loss_limit, "
-                "stop_loss_offset, take_profit_offset, trailing_stop, notes"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                "stop_loss_offset, take_profit_offset, stop_loss_price, take_profit_price, "
+                "max_loss_percent, max_time_span, trailing_stop, auto_trailing, atr_params, "
+                "rule_type, notes"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
             )
             insert_params = [
                 payload["rule_id"],
@@ -136,7 +163,14 @@ class RiskRuleRepository(BaseRepository):
                 payload["loss_limit"],
                 payload["stop_loss_offset"],
                 payload["take_profit_offset"],
+                payload["stop_loss_price"],
+                payload["take_profit_price"],
+                payload["max_loss_percent"],
+                payload["max_time_span"],
                 payload["trailing_stop"],
+                payload["auto_trailing"],
+                payload["atr_params"],
+                payload["rule_type"],
                 payload["notes"],
             ]
             await self.execute(insert_sql, insert_params)
@@ -158,7 +192,14 @@ class RiskRuleRepository(BaseRepository):
             "loss_limit": _serialize_dataclass(rule.loss_limit),
             "stop_loss_offset": rule.stop_loss_offset,
             "take_profit_offset": rule.take_profit_offset,
+            "stop_loss_price": rule.stop_loss_price,
+            "take_profit_price": rule.take_profit_price,
+            "max_loss_percent": rule.max_loss_percent,
+            "max_time_span": rule.max_time_span,
             "trailing_stop": _serialize_dataclass(rule.trailing_stop),
+            "auto_trailing": 1 if rule.auto_trailing else 0,
+            "atr_params": _serialize_mapping(rule.atr_params),
+            "rule_type": (rule.rule_type or "fixed").lower(),
             "notes": rule.notes,
         }
 
@@ -167,6 +208,13 @@ class RiskRuleRepository(BaseRepository):
         enabled_raw = data.get("enabled", 1)
         enabled = bool(int(enabled_raw)) if not isinstance(enabled_raw, bool) else enabled_raw
         symbol = data.get("symbol") or None
+        auto_raw = data.get("auto_trailing", 0)
+        auto_trailing = bool(int(auto_raw)) if not isinstance(auto_raw, bool) else auto_raw
+        max_time_span_raw = data.get("max_time_span")
+        try:
+            max_time_span = int(max_time_span_raw) if max_time_span_raw is not None else None
+        except (TypeError, ValueError):
+            max_time_span = None
         return RiskRule(
             rule_id=str(data.get("rule_id")),
             symbol=symbol,
@@ -175,6 +223,13 @@ class RiskRuleRepository(BaseRepository):
             loss_limit=_deserialize_loss_limit(data.get("loss_limit")),
             stop_loss_offset=_coerce_float(data.get("stop_loss_offset")),
             take_profit_offset=_coerce_float(data.get("take_profit_offset")),
+            stop_loss_price=_coerce_float(data.get("stop_loss_price")),
+            take_profit_price=_coerce_float(data.get("take_profit_price")),
+            max_loss_percent=_coerce_float(data.get("max_loss_percent")),
+            max_time_span=max_time_span,
             trailing_stop=_deserialize_trailing_stop(data.get("trailing_stop")),
+            auto_trailing=auto_trailing,
+            atr_params=_load_mapping(data.get("atr_params")),
+            rule_type=(data.get("rule_type") or "fixed").lower(),
             notes=data.get("notes") or None,
         )

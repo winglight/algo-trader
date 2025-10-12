@@ -1,0 +1,271 @@
+"""Per-strategy risk supervision helpers mirroring the demo manager."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Mapping, Protocol, Sequence
+
+from ..orders.models import OrderSide
+
+__all__ = [
+    "StrategyRiskConfig",
+    "StrategyOrderRequest",
+    "StrategyRiskDecision",
+    "StrategyViolation",
+    "StrategyRiskManager",
+    "StopHandler",
+]
+
+
+class StopHandler(Protocol):  # pragma: no cover - typing helper
+    async def trigger_stop(self, strategy_id: str, symbol: str, reason: str) -> None:  # noqa: D401
+        """Trigger a protective stop for the supplied strategy."""
+
+
+@dataclass(slots=True)
+class StrategyRiskConfig:
+    """Configuration applied to a single strategy instance."""
+
+    strategy_id: str
+    max_position: float | None = None
+    max_trade_quantity: float | None = None
+    max_daily_loss: float | None = None
+    allow_add_ons: bool = True
+    stop_timeout: float | None = None  # seconds before scheduling a protective stop
+    stop_reason: str = "scheduled_stop_timeout"
+
+
+@dataclass(slots=True)
+class StrategyOrderRequest:
+    """Order level information required for risk checks."""
+
+    symbol: str
+    side: OrderSide
+    quantity: float
+    current_position: float = 0.0
+    realized_pnl: float | None = None
+    unrealized_pnl: float | None = None
+
+
+@dataclass(slots=True)
+class StrategyViolation:
+    """Individual rule violation returned to callers."""
+
+    code: str
+    message: str
+
+
+@dataclass(slots=True)
+class StrategyRiskDecision:
+    """Outcome of evaluating a strategy order request."""
+
+    permitted: bool
+    violations: Sequence[StrategyViolation] = field(default_factory=tuple)
+
+    @property
+    def reason(self) -> str | None:
+        if not self.violations:
+            return None
+        return "; ".join(violation.message for violation in self.violations)
+
+
+@dataclass(slots=True)
+class _StrategyState:
+    """Mutable runtime state tracked for stop monitoring."""
+
+    symbol: str | None = None
+    net_position: float = 0.0
+    realized_pnl: float = 0.0
+    unrealized_pnl: float = 0.0
+    last_update: datetime | None = None
+    stop_task: asyncio.Task[None] | None = None
+
+    def cancel_stop(self) -> None:
+        task = self.stop_task
+        if task is not None and not task.done():
+            task.cancel()
+        self.stop_task = None
+
+
+class StrategyRiskManager:
+    """Lightweight strategy risk supervisor matching the demo capabilities."""
+
+    def __init__(self) -> None:
+        self._configs: dict[str, StrategyRiskConfig] = {}
+        self._state: dict[str, _StrategyState] = {}
+        self._stop_handler: StopHandler | None = None
+        self._lock = asyncio.Lock()
+
+    def register_strategy(self, config: StrategyRiskConfig) -> None:
+        """Register or update the configuration for a strategy."""
+
+        self._configs[config.strategy_id] = config
+        self._state.setdefault(config.strategy_id, _StrategyState())
+
+    def configure_strategies(self, configs: Sequence[StrategyRiskConfig]) -> None:
+        """Replace all configured strategies with ``configs``."""
+
+        self._configs = {config.strategy_id: config for config in configs}
+        for strategy_id in self._state.keys() - self._configs.keys():
+            self._state[strategy_id].cancel_stop()
+            self._state.pop(strategy_id, None)
+        for strategy_id in self._configs:
+            self._state.setdefault(strategy_id, _StrategyState())
+
+    def set_stop_handler(self, handler: StopHandler | None) -> None:
+        """Inject the async handler used for scheduled protective stops."""
+
+        self._stop_handler = handler
+
+    def assess_order(
+        self, strategy_id: str, request: StrategyOrderRequest
+    ) -> StrategyRiskDecision:
+        """Validate an order request against per-strategy limits."""
+
+        config = self._configs.get(strategy_id)
+        if config is None:
+            return StrategyRiskDecision(permitted=True)
+
+        violations: list[StrategyViolation] = []
+
+        quantity = max(float(request.quantity), 0.0)
+        if quantity <= 0.0:
+            return StrategyRiskDecision(permitted=True)
+
+        if config.max_trade_quantity is not None and quantity > config.max_trade_quantity + 1e-9:
+            violations.append(
+                StrategyViolation(
+                    code="max_trade_quantity",
+                    message=(
+                        f"Order quantity {quantity:.4f} exceeds trade limit "
+                        f"{config.max_trade_quantity:.4f}"
+                    ),
+                )
+            )
+
+        projected = request.current_position
+        if request.side is OrderSide.BUY:
+            projected += quantity
+        else:
+            projected -= quantity
+
+        if (
+            config.max_position is not None
+            and abs(projected) > config.max_position + 1e-9
+        ):
+            violations.append(
+                StrategyViolation(
+                    code="max_position",
+                    message=(
+                        f"Projected position {projected:.4f} exceeds limit "
+                        f"{config.max_position:.4f}"
+                    ),
+                )
+            )
+
+        if not config.allow_add_ons and request.current_position != 0.0:
+            same_direction = (request.current_position > 0 and request.side is OrderSide.BUY) or (
+                request.current_position < 0 and request.side is OrderSide.SELL
+            )
+            if same_direction and abs(projected) > abs(request.current_position) + 1e-9:
+                violations.append(
+                    StrategyViolation(
+                        code="add_on_blocked",
+                        message="Add-on orders are disabled while position is open",
+                    )
+                )
+
+        max_loss = config.max_daily_loss
+        if max_loss is not None:
+            realized = request.realized_pnl or 0.0
+            unrealized = request.unrealized_pnl or 0.0
+            total_pnl = realized + unrealized
+            if total_pnl <= -abs(max_loss) - 1e-9:
+                violations.append(
+                    StrategyViolation(
+                        code="max_daily_loss",
+                        message=(
+                            f"Total PnL {total_pnl:.2f} breaches daily loss limit "
+                            f"-{abs(max_loss):.2f}"
+                        ),
+                    )
+                )
+
+        permitted = not violations
+        return StrategyRiskDecision(permitted=permitted, violations=tuple(violations))
+
+    async def record_execution(
+        self,
+        strategy_id: str,
+        *,
+        symbol: str,
+        net_position: float,
+        realized_pnl: float | None = None,
+        unrealized_pnl: float | None = None,
+    ) -> None:
+        """Record the latest strategy position snapshot and manage scheduled stops."""
+
+        config = self._configs.get(strategy_id)
+        if config is None:
+            return None
+
+        async with self._lock:
+            state = self._state.setdefault(strategy_id, _StrategyState())
+            state.symbol = symbol
+            state.net_position = float(net_position)
+            if realized_pnl is not None:
+                state.realized_pnl = float(realized_pnl)
+            if unrealized_pnl is not None:
+                state.unrealized_pnl = float(unrealized_pnl)
+            state.last_update = datetime.now(timezone.utc)
+
+            if abs(state.net_position) < 1e-9:
+                state.cancel_stop()
+                return None
+
+            if config.stop_timeout is None or config.stop_timeout <= 0:
+                return None
+
+            state.cancel_stop()
+            loop = asyncio.get_running_loop()
+            state.stop_task = loop.create_task(
+                self._issue_scheduled_stop(strategy_id, config, state.symbol)
+            )
+
+    async def _issue_scheduled_stop(
+        self, strategy_id: str, config: StrategyRiskConfig, symbol: str | None
+    ) -> None:
+        try:
+            await asyncio.sleep(config.stop_timeout or 0.0)
+            handler = self._stop_handler
+            if handler is None or symbol is None:
+                return None
+            state = self._state.get(strategy_id)
+            if state is None or abs(state.net_position) < 1e-9:
+                return None
+            await handler.trigger_stop(strategy_id, symbol, config.stop_reason)
+        except asyncio.CancelledError:  # pragma: no cover - defensive
+            raise
+        finally:
+            state = self._state.get(strategy_id)
+            if state is not None:
+                state.stop_task = None
+
+    def current_state(self, strategy_id: str) -> Mapping[str, object] | None:
+        """Return a serialisable snapshot of the tracked state for observability."""
+
+        state = self._state.get(strategy_id)
+        if state is None:
+            return None
+        return {
+            "strategy_id": strategy_id,
+            "symbol": state.symbol,
+            "net_position": state.net_position,
+            "realized_pnl": state.realized_pnl,
+            "unrealized_pnl": state.unrealized_pnl,
+            "last_update": state.last_update.isoformat() if state.last_update else None,
+            "stop_pending": state.stop_task is not None and not state.stop_task.done(),
+        }
+
