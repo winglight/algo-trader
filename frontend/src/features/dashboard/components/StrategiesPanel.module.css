@@ -1,88 +1,96 @@
 .list {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 0.85rem;
 }
 
 .item {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 12px;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.04);
+  gap: 1rem;
+  padding: 0.9rem 1rem;
+  border-radius: 14px;
+  border: 1px solid rgba(122, 152, 255, 0.18);
+  background: rgba(8, 12, 22, 0.72);
 }
 
 .details {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 0.4rem;
 }
 
 .nameRow {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 0.6rem;
 }
 
-.name {
-  font-size: 14px;
+.nameButton {
+  border: none;
+  background: none;
+  color: inherit;
+  font-size: 1rem;
   font-weight: 600;
+  cursor: pointer;
+  padding: 0;
+  text-align: left;
 }
 
 .meta {
-  font-size: 12px;
-  color: rgba(255, 255, 255, 0.55);
+  font-size: 0.75rem;
+  color: rgba(226, 232, 240, 0.65);
 }
 
 .returnPositive {
-  color: #4cd964;
+  color: #34d399;
   font-weight: 600;
 }
 
 .returnNegative {
-  color: #ff7875;
+  color: #f87171;
   font-weight: 600;
 }
 
 .statusBadge {
-  padding: 2px 8px;
+  padding: 0.25rem 0.7rem;
   border-radius: 999px;
-  font-size: 11px;
-  text-transform: uppercase;
+  font-size: 0.7rem;
+  font-weight: 600;
 }
 
 .statusRunning {
-  background: rgba(76, 217, 100, 0.16);
-  color: #4cd964;
+  background: rgba(52, 211, 153, 0.18);
+  color: rgba(209, 250, 229, 0.95);
 }
 
 .statusStopped {
-  background: rgba(255, 255, 255, 0.08);
-  color: rgba(255, 255, 255, 0.55);
+  background: rgba(148, 163, 184, 0.2);
+  color: rgba(226, 232, 240, 0.85);
 }
 
 .statusError {
-  background: rgba(255, 77, 79, 0.18);
-  color: #ff7875;
+  background: rgba(248, 113, 113, 0.2);
+  color: rgba(254, 205, 211, 0.95);
 }
 
 .statusStarting {
-  background: rgba(255, 214, 102, 0.18);
-  color: #ffd666;
+  background: rgba(250, 204, 21, 0.2);
+  color: rgba(254, 240, 138, 0.95);
 }
 
 .actions {
   display: flex;
-  gap: 8px;
+  gap: 0.6rem;
 }
 
 .actionButton {
-  background: transparent;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: 6px;
-  padding: 4px 10px;
-  font-size: 11px;
-  color: rgba(255, 255, 255, 0.85);
+  border: 1px solid rgba(122, 152, 255, 0.3);
+  border-radius: 8px;
+  background: rgba(14, 18, 32, 0.75);
+  color: inherit;
+  padding: 0.35rem 0.8rem;
+  font-size: 0.75rem;
   cursor: pointer;
 }

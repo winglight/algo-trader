@@ -4,6 +4,9 @@ import { StrategyItem } from '../types';
 
 interface StrategiesPanelProps {
   strategies: StrategyItem[];
+  onInspect: (strategy: StrategyItem) => void;
+  onToggle: (strategy: StrategyItem) => void;
+  onRefresh?: () => void;
 }
 
 function getStatusBadge(status: StrategyItem['status']) {
@@ -20,12 +23,12 @@ function getStatusBadge(status: StrategyItem['status']) {
   }
 }
 
-function StrategiesPanel({ strategies }: StrategiesPanelProps) {
+function StrategiesPanel({ strategies, onInspect, onToggle, onRefresh }: StrategiesPanelProps) {
   return (
     <PanelCard
-      title="策略控制"
+      title="策略列表"
       subtitle="策略运行状态与绩效"
-      actions={[{ label: '新增策略' }]}
+      actions={[onRefresh ? { label: '刷新', onClick: onRefresh } : null].filter(Boolean) as { label: string; onClick?: () => void }[]}
     >
       <div className={styles.list}>
         {strategies.map((strategy) => {
@@ -35,7 +38,9 @@ function StrategiesPanel({ strategies }: StrategiesPanelProps) {
             <div key={strategy.id} className={styles.item}>
               <div className={styles.details}>
                 <div className={styles.nameRow}>
-                  <span className={styles.name}>{strategy.name}</span>
+                  <button type="button" className={styles.nameButton} onClick={() => onInspect(strategy)}>
+                    {strategy.name}
+                  </button>
                   <span className={status.className}>{status.label}</span>
                 </div>
                 <div className={styles.meta}>
@@ -47,10 +52,10 @@ function StrategiesPanel({ strategies }: StrategiesPanelProps) {
                 </div>
               </div>
               <div className={styles.actions}>
-                <button type="button" className={styles.actionButton}>
+                <button type="button" className={styles.actionButton} onClick={() => onInspect(strategy)}>
                   详情
                 </button>
-                <button type="button" className={styles.actionButton}>
+                <button type="button" className={styles.actionButton} onClick={() => onToggle(strategy)}>
                   {strategy.status === 'running' ? '停止' : '启动'}
                 </button>
               </div>
