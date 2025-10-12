@@ -126,13 +126,13 @@ CREATE TABLE IF NOT EXISTS `notifications` (
     `category` VARCHAR(64) NOT NULL DEFAULT 'general',
     `title` VARCHAR(191) NULL,
     `metadata` JSON NULL,
-    `read` TINYINT(1) NOT NULL DEFAULT 0,
+    `is_read` TINYINT(1) NOT NULL DEFAULT 0,
     `read_at` DATETIME NULL,
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
     KEY `ix_notifications_created` (`created_at`),
-    KEY `ix_notifications_read` (`read`)
+    KEY `ix_notifications_is_read` (`is_read`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `schema_migrations` (
