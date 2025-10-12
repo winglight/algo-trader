@@ -29,6 +29,14 @@ class RiskServiceSettings:
     publish_metrics: bool = True
     event_history_limit: int = 200
     performance_metric_keys: Tuple[str, ...] = ("unrealized_pnl", "realized_pnl")
+    service_registry_enabled: bool = True
+    service_registry_name: str = "risk"
+    service_registry_scheme: str = "http"
+    service_registry_host: str = "127.0.0.1"
+    service_registry_port: int = 8103
+    service_registry_url: str | None = None
+    service_registry_key: str = "services:registry"
+    service_registry_heartbeat: float = 30.0
 
 
 def _split_env_list(value: str | None) -> tuple[str, ...]:
@@ -99,4 +107,36 @@ def load_risk_service_settings(env: dict[str, str] | None = None) -> RiskService
         publish_metrics=publish_metrics,
         event_history_limit=history_limit,
         performance_metric_keys=performance_metric_keys or defaults.performance_metric_keys,
+        service_registry_enabled=_coerce_bool(
+            env.get("RISK_SERVICE_REGISTRY_ENABLED"),
+            default=defaults.service_registry_enabled,
+        ),
+        service_registry_name=env.get(
+            "RISK_SERVICE_REGISTRY_NAME", defaults.service_registry_name
+        ),
+        service_registry_scheme=env.get(
+            "RISK_SERVICE_REGISTRY_SCHEME", defaults.service_registry_scheme
+        ),
+        service_registry_host=env.get(
+            "RISK_SERVICE_REGISTRY_HOST", defaults.service_registry_host
+        ),
+        service_registry_port=int(
+            env.get(
+                "RISK_SERVICE_REGISTRY_PORT",
+                str(defaults.service_registry_port),
+            )
+        ),
+        service_registry_url=(
+            env.get("RISK_SERVICE_REGISTRY_URL", defaults.service_registry_url or "")
+            or None
+        ),
+        service_registry_key=env.get(
+            "RISK_SERVICE_REGISTRY_KEY", defaults.service_registry_key
+        ),
+        service_registry_heartbeat=float(
+            env.get(
+                "RISK_SERVICE_REGISTRY_HEARTBEAT",
+                str(defaults.service_registry_heartbeat),
+            )
+        ),
     )

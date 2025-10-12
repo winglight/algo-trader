@@ -42,6 +42,14 @@ class OptimizerServiceSettings:
     ui_index_path: str = "/"
     ui_compare_path: str = "/compare"
     ui_static_mount: str = "/optimizer-static"
+    service_registry_enabled: bool = True
+    service_registry_name: str = "optimizer"
+    service_registry_scheme: str = "http"
+    service_registry_host: str = "127.0.0.1"
+    service_registry_port: int = 8104
+    service_registry_url: str | None = None
+    service_registry_key: str = "services:registry"
+    service_registry_heartbeat: float = 30.0
 
 
 def _split_env_list(value: str | None) -> tuple[str, ...]:
@@ -211,4 +219,34 @@ def load_optimizer_service_settings(
         ui_index_path=ui_index_path,
         ui_compare_path=ui_compare_path,
         ui_static_mount=ui_static_mount,
+        service_registry_enabled=_coerce_bool(
+            env.get("OPTIMIZER_SERVICE_REGISTRY_ENABLED"),
+            default=defaults.service_registry_enabled,
+        ),
+        service_registry_name=env.get(
+            "OPTIMIZER_SERVICE_REGISTRY_NAME", defaults.service_registry_name
+        ),
+        service_registry_scheme=env.get(
+            "OPTIMIZER_SERVICE_REGISTRY_SCHEME", defaults.service_registry_scheme
+        ),
+        service_registry_host=env.get(
+            "OPTIMIZER_SERVICE_REGISTRY_HOST", defaults.service_registry_host
+        ),
+        service_registry_port=_coerce_int(
+            env.get("OPTIMIZER_SERVICE_REGISTRY_PORT"),
+            default=defaults.service_registry_port,
+        ),
+        service_registry_url=(
+            env.get(
+                "OPTIMIZER_SERVICE_REGISTRY_URL", defaults.service_registry_url or "",
+            )
+            or None
+        ),
+        service_registry_key=env.get(
+            "OPTIMIZER_SERVICE_REGISTRY_KEY", defaults.service_registry_key
+        ),
+        service_registry_heartbeat=_coerce_float(
+            env.get("OPTIMIZER_SERVICE_REGISTRY_HEARTBEAT"),
+            default=defaults.service_registry_heartbeat,
+        ),
     )
