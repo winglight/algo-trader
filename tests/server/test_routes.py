@@ -477,7 +477,7 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
 
 def _login_token(client: TestClient) -> str:
     response = client.post(
-        "/auth/login",
+        "/login",
         json={"username": "admin", "password": "admin"},
     )
     assert response.status_code == 200
