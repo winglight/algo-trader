@@ -14,7 +14,7 @@ import {
   mapRiskMetrics
 } from './riskApi';
 import type { RiskMetricsPayload } from './riskApi';
-import { resolveWsUrl } from './config.js';
+import { subscribeWebSocket, type WebSocketSubscription } from './websocketHub';
 
 interface RiskRealtimeClientOptions {
   dispatch: AppDispatch;
@@ -87,8 +87,7 @@ export class RiskRealtimeClient {
   private readonly tokenProvider: () => string | null;
   private readonly pollIntervalMs: number;
   private readonly eventsLimit: number;
-  private websocket: WebSocket | null = null;
-  private reconnectTimer: number | null = null;
+  private socketHandle: WebSocketSubscription | null = null;
   private pollTimer: number | null = null;
   private pollingPromise: Promise<void> | null = null;
   private started = false;
@@ -110,15 +109,9 @@ export class RiskRealtimeClient {
 
   async disconnect() {
     this.started = false;
-    if (this.reconnectTimer) {
-      window.clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
     this.stopPolling();
-    if (this.websocket) {
-      this.websocket.close();
-      this.websocket = null;
-    }
+    this.socketHandle?.dispose();
+    this.socketHandle = null;
   }
 
   private openSocket() {
@@ -128,46 +121,28 @@ export class RiskRealtimeClient {
       this.startPolling();
       return;
     }
-
-    const url = new URL(resolveWsUrl('/ws/events'));
-    url.searchParams.set('token', token);
-    const socket = new WebSocket(url.toString());
-    this.websocket = socket;
-
-    socket.onopen = () => {
-      this.dispatch(setRiskFallbackMode('websocket'));
-      this.stopPolling();
-      this.send({ action: 'subscribe', topics: ['risk.alert', 'risk.metric'] });
-    };
-
-    socket.onmessage = (event) => {
-      this.handleMessage(event.data);
-    };
-
-    socket.onerror = () => {
-      socket.close();
-    };
-
-    socket.onclose = () => {
-      this.websocket = null;
-      if (this.started) {
-        this.scheduleReconnect();
+    this.socketHandle?.dispose();
+    this.socketHandle = subscribeWebSocket({
+      name: 'ws',
+      tokenProvider: this.tokenProvider,
+      onOpen: () => {
+        this.dispatch(setRiskFallbackMode('websocket'));
+        this.stopPolling();
+        this.send({ action: 'subscribe', topics: ['risk.alert', 'risk.metric'] });
+      },
+      onMessage: (data) => {
+        this.handleMessage(data);
+      },
+      onError: () => {
+        this.dispatch(setRiskFallbackMode('http-polling'));
+      },
+      onClose: () => {
+        this.dispatch(setRiskFallbackMode('http-polling'));
+        if (this.started) {
+          this.startPolling();
+        }
       }
-      this.dispatch(setRiskFallbackMode('http-polling'));
-      this.startPolling();
-    };
-  }
-
-  private scheduleReconnect() {
-    if (this.reconnectTimer) {
-      return;
-    }
-    this.reconnectTimer = window.setTimeout(() => {
-      this.reconnectTimer = null;
-      if (this.started) {
-        this.openSocket();
-      }
-    }, 5000);
+    });
   }
 
   private handleMessage(raw: string) {
@@ -262,9 +237,6 @@ export class RiskRealtimeClient {
   }
 
   private send(message: Record<string, unknown>) {
-    if (!this.websocket || this.websocket.readyState !== WebSocket.OPEN) {
-      return;
-    }
-    this.websocket.send(JSON.stringify(message));
+    this.socketHandle?.send(message);
   }
 }

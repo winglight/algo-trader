@@ -120,8 +120,8 @@ async def get_availability(
 
     if availability is None:
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="No availability information for the requested symbol",
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Availability index is not configured",
         )
 
     return availability
