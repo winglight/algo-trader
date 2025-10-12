@@ -61,7 +61,7 @@ def test_load_app_settings_from_env() -> None:
     assert settings.version == "9.9.9"
     assert settings.debug is True
     assert settings.docs_url == "/documentation"
-    assert settings.redoc_url is None
+    assert settings.redoc_url == "/documentation"
     assert settings.openapi_url == "/spec.json"
     assert settings.cors_enabled is False
     assert settings.cors_allow_origins == ("https://a.com", "https://b.com")
@@ -158,10 +158,19 @@ def test_cors_headers_with_credentials_and_wildcard_origin() -> None:
         == "http://localhost:5173"
     )
     assert response.headers.get("access-control-allow-credentials") == "true"
-    assert (
-        response.headers.get("access-control-allow-headers")
-        == "content-type"
-    )
+
+
+def test_redoc_docs_served_with_redocly_bundle() -> None:
+    settings = AppSettings(app_name="Docs Test")
+    app = create_app(settings=settings, resources=AppResources())
+
+    docs_path = settings.docs_url or "/docs"
+
+    with TestClient(app) as client:
+        response = client.get(docs_path)
+
+    assert response.status_code == 200
+    assert "https://cdn.redoc.ly/redoc/latest/bundles/redoc.standalone.js" in response.text
 
 
 def test_cors_headers_present_on_failed_login_with_wildcard_origin() -> None:

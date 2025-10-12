@@ -61,7 +61,7 @@ def _default_content() -> str:
             OPTIMIZER_APP_VERSION="{service_settings.version}"
             OPTIMIZER_APP_DEBUG={str(service_settings.debug).lower()}
             OPTIMIZER_DOCS_URL="{service_settings.docs_url or '/docs'}"
-            OPTIMIZER_REDOC_URL="{service_settings.redoc_url or '/redoc'}"
+            OPTIMIZER_REDOC_URL="{service_settings.redoc_url or '/docs'}"
             OPTIMIZER_OPENAPI_URL="{service_settings.openapi_url}"
 
             # Request correlation

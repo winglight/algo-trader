@@ -67,7 +67,7 @@ def _default_content() -> str:
             RISK_APP_VERSION="{service_settings.version}"
             RISK_APP_DEBUG={str(service_settings.debug).lower()}
             RISK_DOCS_URL="{service_settings.docs_url or '/docs'}"
-            RISK_REDOC_URL="{service_settings.redoc_url or '/redoc'}"
+            RISK_REDOC_URL="{service_settings.redoc_url or '/docs'}"
             RISK_OPENAPI_URL="{service_settings.openapi_url}"
 
             # Request correlation
