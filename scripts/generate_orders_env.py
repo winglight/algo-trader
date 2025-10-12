@@ -23,6 +23,9 @@ def _default_content() -> str:
 
     shared_env = load_shared_env_values()
     shared_env_with_quotes = load_shared_env_values(("MARIADB_URL",), keep_quotes=True)
+    log_dir = shared_env.get("LOG_DIR", "logs")
+    log_level = shared_env.get("LOG_LEVEL", "INFO") or "INFO"
+    log_stream = shared_env.get("LOG_STREAM", "1") or "1"
 
     base_ib = IBGatewaySettings()
     ib_host = shared_env["IB_GATEWAY_HOST"] or base_ib.host
@@ -72,8 +75,12 @@ def _default_content() -> str:
             # Automatic IB client setup (1 to enable, 0 to disable)
             ORDERS_AUTO_CONFIGURE_IB=1
 
+            # Logging configuration
+            LOG_DIR={log_dir}
+            LOG_LEVEL={log_level}
+            LOG_STREAM={log_stream}
+
             # Shared directories
-            LOG_DIR=logs
             DATA_DIR=data
 
             # Redis connection URL

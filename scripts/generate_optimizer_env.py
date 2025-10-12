@@ -32,6 +32,9 @@ def _default_content() -> str:
     shared_env = load_shared_env_values()
     shared_env_with_quotes = load_shared_env_values(("MARIADB_URL",), keep_quotes=True)
     redis_url = shared_env["REDIS_URL"]
+    log_dir = shared_env.get("LOG_DIR", "logs")
+    log_level = shared_env.get("LOG_LEVEL", "INFO") or "INFO"
+    log_stream = shared_env.get("LOG_STREAM", "1") or "1"
 
     base_ib = IBGatewaySettings()
     ib_host = shared_env["IB_GATEWAY_HOST"] or base_ib.host
@@ -93,8 +96,12 @@ def _default_content() -> str:
             OPTIMIZER_WORKER_CONCURRENCY={service_settings.worker_concurrency}
             OPTIMIZER_WORKER_POLL_INTERVAL={service_settings.worker_poll_interval}
 
+            # Logging configuration
+            LOG_DIR={log_dir}
+            LOG_LEVEL={log_level}
+            LOG_STREAM={log_stream}
+
             # Shared directories
-            LOG_DIR=logs
             DATA_DIR=data
 
             # Shared Redis connection
