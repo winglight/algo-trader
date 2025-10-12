@@ -276,7 +276,12 @@ def create_app(
     app.add_middleware(
         AuthMiddleware,
         secret=settings.jwt_secret,
-        exempt_paths=("/auth/login",),
+        exempt_paths=(
+            "/auth/login",
+            "/login",
+            "/logout",
+            "/healthz",
+        ),
     )
 
     if settings.cors_enabled:

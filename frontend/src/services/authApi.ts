@@ -37,7 +37,7 @@ const withJson = async <T>(response: Response): Promise<T> => {
 };
 
 export const login = async (username: string, password: string): Promise<LoginResponse> => {
-  const url = resolveApiUrl('/auth/login');
+  const url = resolveApiUrl('/login');
   const response = await fetch(url, {
     method: 'POST',
     headers: {
