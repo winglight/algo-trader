@@ -12,16 +12,20 @@ import RiskEventsPanel from '@features/risk/components/RiskEventsPanel';
 import type { RootState } from '@store/index';
 import { RiskRealtimeClient } from '@services/riskRealtime';
 import RiskRuleDetailModal from '@components/modals/RiskRuleDetailModal';
-import RiskRuleEditorModal from '@components/modals/RiskRuleEditorModal';
+import RiskRuleEditorModal, { type RiskRuleEditorContext } from '@components/modals/RiskRuleEditorModal';
 import type { RiskRuleItem } from '@features/dashboard/types';
 import { saveRiskRule, type SaveRiskRuleArgs } from '@store/thunks/riskRules';
 import { resetRiskRuleSave } from '@store/slices/riskSlice';
+import type { UpsertRiskRuleInput } from '@services/riskApi';
+import { computeRiskTargets } from '../utils/riskDefaults';
+import { toUpsertInputFromRule } from '../utils/riskRules';
 
 function RiskRulesPage() {
   const dispatch = useAppDispatch();
   const store = useStore<RootState>();
   const token = useAppSelector((state) => state.auth.token);
   const rules = useAppSelector((state) => state.risk.rules);
+  const positions = useAppSelector((state) => state.account.positions);
   const riskState = useAppSelector((state) => state.risk);
   const metrics = riskState.metrics;
   const events = riskState.events;
@@ -33,6 +37,8 @@ function RiskRulesPage() {
   const [inspectedRule, setInspectedRule] = useState<RiskRuleItem | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingRule, setEditingRule] = useState<RiskRuleItem | null>(null);
+  const [ruleDraft, setRuleDraft] = useState<Partial<UpsertRiskRuleInput> | null>(null);
+  const [ruleContext, setRuleContext] = useState<RiskRuleEditorContext | null>(null);
 
   useEffect(() => {
     if (!token || status !== 'idle') {
@@ -48,6 +54,8 @@ function RiskRulesPage() {
     if (riskState.saveStatus === 'succeeded') {
       setEditorOpen(false);
       setEditingRule(null);
+      setRuleDraft(null);
+      setRuleContext(null);
       dispatch(resetRiskRuleSave());
     }
   }, [dispatch, editorOpen, riskState.saveStatus]);
@@ -76,22 +84,66 @@ function RiskRulesPage() {
     return <RouteError status={500} message={error} />;
   }
 
+  const buildContext = (symbol: string | null | undefined): RiskRuleEditorContext | null => {
+    if (!symbol) {
+      return null;
+    }
+    const position = positions.find((item) => item.symbol === symbol);
+    if (!position) {
+      return null;
+    }
+    const computed = computeRiskTargets({
+      symbol: position.symbol,
+      avgPrice: position.avgPrice,
+      direction: position.direction
+    });
+    return {
+      symbol: position.symbol,
+      basePrice: position.avgPrice,
+      quantity: position.quantity,
+      direction: position.direction,
+      leverage: computed?.leverage ?? null,
+      recommended: computed
+        ? {
+            stopLossPrice: computed.stopLossPrice,
+            takeProfitPrice: computed.takeProfitPrice,
+            stopLossOffset: computed.stopLossOffset,
+            takeProfitOffset: computed.takeProfitOffset,
+            stopLossRatio: computed.stopLossRatio,
+            takeProfitRatio: computed.takeProfitRatio
+          }
+        : null
+    };
+  };
+
   const handleCreateRule = () => {
     dispatch(resetRiskRuleSave());
     setEditingRule(null);
+    setRuleDraft(null);
+    setRuleContext(null);
     setEditorOpen(true);
   };
 
   const handleEditRule = (rule: RiskRuleItem) => {
     dispatch(resetRiskRuleSave());
     setEditingRule(rule);
+    setRuleDraft(null);
+    setRuleContext(buildContext(rule.symbol));
     setEditorOpen(true);
   };
 
   const handleCloseEditor = () => {
     setEditorOpen(false);
     setEditingRule(null);
+    setRuleDraft(null);
+    setRuleContext(null);
     dispatch(resetRiskRuleSave());
+  };
+
+  const handleToggleRule = (rule: RiskRuleItem) => {
+    dispatch(resetRiskRuleSave());
+    const payload = toUpsertInputFromRule(rule, { enabled: !rule.enabled });
+    void dispatch(saveRiskRule(payload));
   };
 
   const handleSubmitRule = (payload: SaveRiskRuleArgs) => {
@@ -114,8 +166,8 @@ function RiskRulesPage() {
           <RiskRulesPanel
             rules={rules}
             onViewRule={setInspectedRule}
-            onCreateRule={handleCreateRule}
             onEditRule={handleEditRule}
+            onToggleRule={handleToggleRule}
           />
         </div>
         <div className={styles.column}>
@@ -126,6 +178,8 @@ function RiskRulesPage() {
       <RiskRuleEditorModal
         open={editorOpen}
         rule={editingRule}
+        defaults={ruleDraft}
+        context={ruleContext}
         submitting={riskState.saveStatus === 'loading'}
         error={riskState.saveError ?? null}
         onSubmit={handleSubmitRule}
