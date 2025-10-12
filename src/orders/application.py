@@ -16,6 +16,11 @@ from ..database.settings import DatabaseSettings
 from ..ib.client import IBAsyncClient
 from ..ib.config import IBGatewaySettings
 from ..redis_client.manager import RedisDependencyError
+from ..redis_client.service_registry import (
+    ServiceRegistrar,
+    ServiceRegistrationConfig,
+    ServiceRegistrationError,
+)
 from ..redis_client.pubsub import PubSubChannel
 from ..server.docs_ui import configure_redoc_docs
 from ..server.middleware import RequestIdMiddleware
@@ -71,6 +76,15 @@ def _build_ib_client_factory_from_env(env: Mapping[str, str]) -> Callable[[], IB
     return factory
 
 
+def _build_registration_metadata(settings: OrdersServiceSettings) -> dict[str, str]:
+    metadata: dict[str, str] = {"version": settings.version}
+    if settings.docs_url:
+        metadata["docs_url"] = settings.docs_url
+    if settings.openapi_url:
+        metadata["openapi_url"] = settings.openapi_url
+    return metadata
+
+
 def create_app(
     settings: OrdersServiceSettings | None = None,
     resources: OrdersServiceResources | None = None,
@@ -115,6 +129,7 @@ def create_app(
             app.state.logger = logger_handle
 
         redis_client = None
+        registrar: ServiceRegistrar | None = None
         if resources.redis_manager is not None:
             try:
                 redis_client = await resources.redis_manager.init_pool()
@@ -127,6 +142,23 @@ def create_app(
                 publisher_obj = PubSubChannel(resources.redis_manager)
             else:
                 publisher_obj = publisher
+            if settings.service_registry_enabled:
+                if hasattr(resources.redis_manager, "get_client"):
+                    registration = ServiceRegistrationConfig(
+                        name=settings.service_registry_name,
+                        registry_key=settings.service_registry_key,
+                        url=settings.service_registry_url,
+                        scheme=settings.service_registry_scheme,
+                        host=settings.service_registry_host,
+                        port=settings.service_registry_port,
+                        metadata=_build_registration_metadata(settings),
+                        heartbeat_interval=settings.service_registry_heartbeat,
+                    )
+                    registrar = ServiceRegistrar(resources.redis_manager, registration)
+                else:  # pragma: no cover - defensive branch for stubs
+                    LOGGER.warning(
+                        "Redis manager does not expose get_client(); skipping service discovery registration",
+                    )
         else:
             publisher_obj = publisher
 
@@ -162,10 +194,23 @@ def create_app(
 
         await service.startup()
 
+        if registrar is not None:
+            try:
+                await registrar.start()
+                app.state.service_registrar = registrar
+            except ServiceRegistrationError:
+                LOGGER.exception("Failed to register orders service in Redis")
+                registrar = None
+
         try:
             yield
         finally:
             await service.shutdown()
+            if registrar is not None:
+                try:
+                    await registrar.stop()
+                except ServiceRegistrationError:
+                    LOGGER.exception("Failed to unregister orders service from Redis")
             if resources.redis_manager is not None:
                 await resources.redis_manager.close()
             if database_engine is not None:

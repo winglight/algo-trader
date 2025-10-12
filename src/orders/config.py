@@ -29,6 +29,14 @@ class OrdersServiceSettings:
     default_time_in_force: str = "DAY"
     enable_status_events: bool = True
     enable_fill_events: bool = True
+    service_registry_enabled: bool = True
+    service_registry_name: str = "orders"
+    service_registry_scheme: str = "http"
+    service_registry_host: str = "127.0.0.1"
+    service_registry_port: int = 8101
+    service_registry_url: str | None = None
+    service_registry_key: str = "services:registry"
+    service_registry_heartbeat: float = 30.0
 
 
 def _coerce_bool(value: str | None, *, default: bool) -> bool:
@@ -89,5 +97,37 @@ def load_orders_settings(env: dict[str, str] | None = None) -> OrdersServiceSett
         enable_fill_events=_coerce_bool(
             env.get("ORDERS_ENABLE_FILL_EVENTS"),
             default=defaults.enable_fill_events,
+        ),
+        service_registry_enabled=_coerce_bool(
+            env.get("ORDERS_SERVICE_REGISTRY_ENABLED"),
+            default=defaults.service_registry_enabled,
+        ),
+        service_registry_name=env.get(
+            "ORDERS_SERVICE_REGISTRY_NAME", defaults.service_registry_name
+        ),
+        service_registry_scheme=env.get(
+            "ORDERS_SERVICE_REGISTRY_SCHEME", defaults.service_registry_scheme
+        ),
+        service_registry_host=env.get(
+            "ORDERS_SERVICE_REGISTRY_HOST", defaults.service_registry_host
+        ),
+        service_registry_port=int(
+            env.get(
+                "ORDERS_SERVICE_REGISTRY_PORT",
+                str(defaults.service_registry_port),
+            )
+        ),
+        service_registry_url=(
+            env.get("ORDERS_SERVICE_REGISTRY_URL", defaults.service_registry_url or "")
+            or None
+        ),
+        service_registry_key=env.get(
+            "ORDERS_SERVICE_REGISTRY_KEY", defaults.service_registry_key
+        ),
+        service_registry_heartbeat=float(
+            env.get(
+                "ORDERS_SERVICE_REGISTRY_HEARTBEAT",
+                str(defaults.service_registry_heartbeat),
+            )
         ),
     )
