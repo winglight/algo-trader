@@ -47,7 +47,7 @@ class MarketDataApiSettings:
     version: str = "0.1.0"
     debug: bool = False
     docs_url: str | None = "/docs"
-    redoc_url: str | None = "/redoc"
+    redoc_url: str | None = "/docs"
     openapi_url: str = "/openapi.json"
     request_id_header: str = "X-Request-ID"
     default_timeframe: str = "bar_1s"
@@ -207,6 +207,10 @@ def load_market_data_api_settings(
 
     docs_url = env.get("MARKET_DATA_DOCS_URL", defaults.docs_url or "") or None
     redoc_url = env.get("MARKET_DATA_REDOC_URL", defaults.redoc_url or "") or None
+    if docs_url is None and redoc_url is not None:
+        docs_url = redoc_url
+    if redoc_url is None:
+        redoc_url = docs_url
     openapi_url = env.get("MARKET_DATA_OPENAPI_URL", defaults.openapi_url)
 
     default_timeframe = env.get(

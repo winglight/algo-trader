@@ -46,6 +46,7 @@ except Exception:  # pragma: no cover - database optional
 from .notifications import NotificationManager, NotificationRepository
 from .market_data import BackfillManager, MarketDataCatalog, MarketDataServiceClient
 from .resources import AppResources
+from .docs_ui import configure_redoc_docs
 from .services import ServiceController, ServiceHealthChecker, ServiceRegistry
 from .discovery import RedisServiceDiscovery, ServiceDiscovery, ServiceDiscoveryError
 from .websocket import WebSocketHub, forward_redis_events
@@ -172,8 +173,8 @@ def create_app(
         title=settings.app_name,
         version=settings.version,
         debug=settings.debug,
-        docs_url=settings.docs_url,
-        redoc_url=settings.redoc_url,
+        docs_url=None,
+        redoc_url=None,
         openapi_url=settings.openapi_url,
         lifespan=lifespan,
     )
@@ -340,5 +341,12 @@ def create_app(
         )
 
     include_routes(app)
+
+    configure_redoc_docs(
+        app,
+        docs_url=settings.docs_url,
+        openapi_url=settings.openapi_url,
+        title=settings.app_name,
+    )
 
     return app

@@ -46,7 +46,7 @@ def _default_content() -> str:
             ORDERS_APP_VERSION="{orders_settings.version}"
             ORDERS_APP_DEBUG={str(orders_settings.debug).lower()}
             ORDERS_DOCS_URL="{orders_settings.docs_url or '/docs'}"
-            ORDERS_REDOC_URL="{orders_settings.redoc_url or '/redoc'}"
+            ORDERS_REDOC_URL="{orders_settings.redoc_url or '/docs'}"
             ORDERS_OPENAPI_URL="{orders_settings.openapi_url}"
 
             # Request correlation
