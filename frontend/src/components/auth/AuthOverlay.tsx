@@ -1,0 +1,46 @@
+import { useEffect } from 'react';
+import { useAppDispatch, useAppSelector } from '@store/hooks';
+import { initializeDashboard } from '@store/thunks/initializeDashboard';
+import { loadStoredSession, loginWithCredentials, persistAccessToken } from '@store/thunks/auth';
+import { closeLoginDialog, openLoginDialog } from '@store/slices/authSlice';
+import LoginDialog from './LoginDialog';
+
+function AuthOverlay() {
+  const dispatch = useAppDispatch();
+  const { showLoginDialog, status, error, token } = useAppSelector((state) => state.auth);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      dispatch(openLoginDialog());
+      return;
+    }
+    void (async () => {
+      const result = await dispatch(loadStoredSession());
+      if (loadStoredSession.fulfilled.match(result)) {
+        await dispatch(initializeDashboard());
+      }
+    })();
+  }, [dispatch]);
+
+  useEffect(() => {
+    if (!token) {
+      persistAccessToken(null);
+    }
+  }, [token]);
+
+  const handleSubmit = (credentials: { username: string; password: string }) => {
+    void (async () => {
+      const result = await dispatch(loginWithCredentials(credentials));
+      if (loginWithCredentials.fulfilled.match(result)) {
+        dispatch(closeLoginDialog());
+        await dispatch(initializeDashboard());
+      }
+    })();
+  };
+
+  return (
+    <LoginDialog open={showLoginDialog} loading={status === 'loading'} error={error} onSubmit={handleSubmit} />
+  );
+}
+
+export default AuthOverlay;
