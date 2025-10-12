@@ -51,11 +51,7 @@ def _coerce_level(level: Any) -> int:
 def setup_logging(config: LoggingConfig) -> logging.Logger:
     """Configure and return a logger for the provided configuration."""
 
-    logger = logging.getLogger(config.module_name)
-    logger.setLevel(_coerce_level(config.level))
-    logger.handlers.clear()
-    logger.propagate = False
-
+    level = _coerce_level(config.level)
     log_path = config.resolve_log_path()
     handler = TimedRotatingFileHandler(
         filename=str(log_path),
@@ -82,14 +78,39 @@ def setup_logging(config: LoggingConfig) -> logging.Logger:
             datefmt=config.formatter_kwargs.get("datefmt"),
         )
     handler.setFormatter(formatter)
-    logger.addHandler(handler)
 
+    handler._algo_trader_managed = True  # type: ignore[attr-defined]
+
+    root_logger = logging.getLogger()
+    for existing in list(root_logger.handlers):
+        if getattr(existing, "_algo_trader_managed", False):
+            root_logger.removeHandler(existing)
+            try:
+                existing.close()
+            except Exception:
+                pass
+
+    root_logger.setLevel(level)
+    root_logger.addHandler(handler)
+
+    stream_handler: logging.Handler | None = None
     if config.stream:
         stream_handler = logging.StreamHandler()
-        stream_handler.setLevel(_coerce_level(config.level))
+        stream_handler.setLevel(level)
         stream_handler.addFilter(RequestIdFilter(manager))
         stream_handler.setFormatter(formatter)
-        logger.addHandler(stream_handler)
+        stream_handler._algo_trader_managed = True  # type: ignore[attr-defined]
+        root_logger.addHandler(stream_handler)
 
-    logger.debug("Logger configured", extra={"log_path": str(Path(log_path))})
+    logger = logging.getLogger(config.module_name)
+    logger.setLevel(level)
+    logger.handlers.clear()
+    logger.propagate = True
+
+    extra = {
+        "log_path": str(Path(log_path)),
+        "level": logging.getLevelName(level),
+        "stream_enabled": stream_handler is not None,
+    }
+    logger.debug("Logger configured", extra=extra)
     return logger

@@ -30,6 +30,14 @@ def _default_content() -> str:
     shared_env_with_quotes = load_shared_env_values(("MARIADB_URL",), keep_quotes=True)
     redis_url = shared_env["REDIS_URL"]
     mariadb_url = shared_env_with_quotes["MARIADB_URL"]
+    mariadb_pool_size = shared_env.get("MARIADB_POOL_SIZE", "10") or "10"
+    mariadb_max_overflow = shared_env.get("MARIADB_MAX_OVERFLOW", "5") or "5"
+    mariadb_pool_recycle = shared_env.get("MARIADB_POOL_RECYCLE", "1800") or "1800"
+    mariadb_retry_attempts = shared_env.get("MARIADB_RETRY_ATTEMPTS", "3") or "3"
+    mariadb_retry_base_delay = shared_env.get("MARIADB_RETRY_BASE_DELAY", "0.2") or "0.2"
+    log_dir = shared_env.get("LOG_DIR", "logs")
+    log_level = shared_env.get("LOG_LEVEL", "INFO") or "INFO"
+    log_stream = shared_env.get("LOG_STREAM", "1") or "1"
 
     base_ib = IBGatewaySettings()
     ib_host = shared_env["IB_GATEWAY_HOST"] or base_ib.host
@@ -79,8 +87,12 @@ def _default_content() -> str:
         # Automatic IB client setup (1 to enable, 0 to disable)
         ACCOUNT_AUTO_CONFIGURE_IB=1
 
+        # Logging configuration
+        LOG_DIR={log_dir}
+        LOG_LEVEL={log_level}
+        LOG_STREAM={log_stream}
+
         # Shared directories
-        LOG_DIR=logs
         DATA_DIR=data
 
         # Redis connection URL
@@ -88,6 +100,11 @@ def _default_content() -> str:
 
         # MariaDB connection (inherits values from the root `.env`)
         MARIADB_URL={mariadb_url}
+        MARIADB_POOL_SIZE={mariadb_pool_size}
+        MARIADB_MAX_OVERFLOW={mariadb_max_overflow}
+        MARIADB_POOL_RECYCLE={mariadb_pool_recycle}
+        MARIADB_RETRY_ATTEMPTS={mariadb_retry_attempts}
+        MARIADB_RETRY_BASE_DELAY={mariadb_retry_base_delay}
 
         # IB Gateway connection (see docs/ib_connection_manager.md for details)
         IB_GATEWAY_HOST={ib_settings.host}
