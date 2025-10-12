@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from datetime import datetime, timezone
 
 from anyio import to_thread
@@ -16,6 +17,9 @@ router = APIRouter(prefix="/system", tags=["system"])
 @router.get("/info", summary="Return application metadata")
 async def system_info(request: Request) -> dict:
     settings = request.app.state.settings
+    risk_defaults = asdict(settings.risk_defaults)
+    risk_defaults["leverage_overrides"] = settings.risk_defaults.leverage_overrides()
+
     return {
         "name": settings.app_name,
         "version": settings.version,
@@ -25,6 +29,7 @@ async def system_info(request: Request) -> dict:
         "openapi_url": settings.openapi_url,
         "request_id": getattr(request.state, "request_id", None),
         "timestamp": datetime.now(timezone.utc).isoformat(),
+        "risk_defaults": risk_defaults,
     }
 
 
