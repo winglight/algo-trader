@@ -31,9 +31,15 @@ async def system_info(request: Request) -> dict:
 @router.get("/services", summary="List downstream services and their documentation status")
 async def list_services(request: Request) -> dict:
     settings = request.app.state.settings
+    headers = None
+    if settings.service_docs_auth_header_name and settings.service_docs_auth_header_value:
+        headers = {
+            settings.service_docs_auth_header_name: settings.service_docs_auth_header_value
+        }
     aggregator = ServiceDocsAggregator(
         settings.service_docs,
         timeout=settings.docs_request_timeout,
+        headers=headers,
     )
     results = await aggregator.collect(include_spec=False)
     return {"services": [result.to_summary() for result in results]}

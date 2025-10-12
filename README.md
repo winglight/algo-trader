@@ -98,6 +98,9 @@ uvicorn src.server.application:create_app --factory --reload --host 0.0.0.0 --po
 - `summary`：聚合生成时间、全局路径数、标签数与失败服务列表，便于前端一次性展示健康状态。
 
 当某个服务暂时不可达时，端点会返回缓存中的上一次成功抓取结果，并将状态标记为 `stale`。前端文档页面与后端单测均依赖该接口，建议在部署环境中为每个子服务设置正确的 `OPENAPI_URL`。
+如需访问带鉴权的 OpenAPI 文档，可在 `.env` 中设置 `APP_SERVICE_OPENAPI_AUTH_HEADER_NAME` 与
+`APP_SERVICE_OPENAPI_AUTH_HEADER_VALUE`，系统会为所有文档抓取请求附加统一的 Header（例如
+`Authorization: Bearer <token>`），`/system/services` 与 `/system/docs/aggregate` 均会复用该配置。
 
 #### 系统日志 API
 

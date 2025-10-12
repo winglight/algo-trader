@@ -7,7 +7,7 @@ import json
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 from .config import ServiceDocConfig
 
@@ -162,9 +162,19 @@ class ServiceDocsAggregator:
         services: Iterable[ServiceDocConfig],
         *,
         timeout: float = 5.0,
+        headers: Mapping[str, str] | None = None,
     ) -> None:
         self._services = tuple(services)
         self._timeout = timeout
+        cleaned_headers: dict[str, str] = {}
+        if headers:
+            for key, value in headers.items():
+                if not key:
+                    continue
+                if value is None:
+                    continue
+                cleaned_headers[str(key)] = str(value)
+        self._headers = cleaned_headers
 
     async def collect(self, include_spec: bool = True) -> list[ServiceDocResult]:
         tasks = [self._fetch(service, include_spec) for service in self._services]
@@ -178,7 +188,10 @@ class ServiceDocsAggregator:
         include_spec: bool,
     ) -> ServiceDocResult:
         def _retrieve() -> bytes:
-            with urllib.request.urlopen(service.openapi_url, timeout=self._timeout) as resp:
+            request = urllib.request.Request(service.openapi_url)
+            for header, value in self._headers.items():
+                request.add_header(header, value)
+            with urllib.request.urlopen(request, timeout=self._timeout) as resp:
                 return resp.read()
 
         try:
