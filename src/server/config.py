@@ -60,6 +60,8 @@ class AppSettings:
     token_expire_minutes: int = 60
     docs_request_timeout: float = 5.0
     service_docs: Tuple[ServiceDocConfig, ...] = field(default_factory=tuple)
+    service_docs_auth_header_name: str | None = None
+    service_docs_auth_header_value: str | None = None
     websocket_channels: Tuple[str, ...] = field(default_factory=tuple)
     websocket_channel_prefix: str = ""
     websocket_channel_mappings: Tuple[WebSocketChannelMapping, ...] = field(
@@ -279,6 +281,23 @@ def load_app_settings(env: dict[str, str] | None = None) -> AppSettings:
         env.get("DOCS_REQUEST_TIMEOUT", str(defaults.docs_request_timeout))
     )
     service_docs = _parse_service_docs(env.get("APP_SERVICE_OPENAPI_ENDPOINTS"))
+    service_docs_auth_header_name = (
+        env.get(
+            "APP_SERVICE_OPENAPI_AUTH_HEADER_NAME",
+            defaults.service_docs_auth_header_name or "",
+        )
+        or None
+    )
+    service_docs_auth_header_value = (
+        env.get(
+            "APP_SERVICE_OPENAPI_AUTH_HEADER_VALUE",
+            defaults.service_docs_auth_header_value or "",
+        )
+        or None
+    )
+    if not service_docs_auth_header_name or not service_docs_auth_header_value:
+        service_docs_auth_header_name = None
+        service_docs_auth_header_value = None
     websocket_channels = _split_env_list(env.get("APP_WS_CHANNELS"))
     websocket_channel_prefix = env.get(
         "APP_WS_CHANNEL_PREFIX", defaults.websocket_channel_prefix
@@ -355,6 +374,8 @@ def load_app_settings(env: dict[str, str] | None = None) -> AppSettings:
         token_expire_minutes=token_expire_minutes,
         docs_request_timeout=docs_request_timeout,
         service_docs=service_docs,
+        service_docs_auth_header_name=service_docs_auth_header_name,
+        service_docs_auth_header_value=service_docs_auth_header_value,
         websocket_channels=websocket_channels,
         websocket_channel_prefix=websocket_channel_prefix,
         websocket_channel_mappings=websocket_channel_mappings,
