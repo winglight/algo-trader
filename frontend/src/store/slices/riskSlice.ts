@@ -8,6 +8,7 @@ import type {
 } from '@features/risk/types';
 import { initializeDashboard } from '@store/thunks/initializeDashboard';
 import { loadRiskOverview } from '@store/thunks/loadRiskOverview';
+import { saveRiskRule } from '@store/thunks/riskRules';
 
 export type RequestStatus = 'idle' | 'loading' | 'succeeded' | 'failed';
 
@@ -18,6 +19,9 @@ interface RiskState {
   status: RequestStatus;
   fallbackMode: RiskFallbackMode;
   error?: string;
+  saveStatus: RequestStatus;
+  saveError?: string;
+  lastSavedRuleId?: string;
 }
 
 const initialState: RiskState = {
@@ -25,7 +29,8 @@ const initialState: RiskState = {
   metrics: null,
   events: [],
   status: 'idle',
-  fallbackMode: 'websocket'
+  fallbackMode: 'websocket',
+  saveStatus: 'idle'
 };
 
 const upsertRule = (rules: RiskRuleItem[], rule: RiskRuleItem) => {
@@ -84,6 +89,11 @@ const riskSlice = createSlice({
     },
     setRiskFallbackMode(state, action: PayloadAction<RiskFallbackMode>) {
       state.fallbackMode = action.payload;
+    },
+    resetRiskRuleSave(state) {
+      state.saveStatus = 'idle';
+      state.saveError = undefined;
+      state.lastSavedRuleId = undefined;
     }
   },
   extraReducers: (builder) => {
@@ -119,6 +129,19 @@ const riskSlice = createSlice({
       .addCase(loadRiskOverview.rejected, (state, action) => {
         state.status = 'failed';
         state.error = action.error.message;
+      })
+      .addCase(saveRiskRule.pending, (state) => {
+        state.saveStatus = 'loading';
+        state.saveError = undefined;
+      })
+      .addCase(saveRiskRule.fulfilled, (state, action) => {
+        state.saveStatus = 'succeeded';
+        state.lastSavedRuleId = action.payload.id;
+        upsertRule(state.rules, action.payload);
+      })
+      .addCase(saveRiskRule.rejected, (state, action) => {
+        state.saveStatus = 'failed';
+        state.saveError = action.error.message;
       });
   }
 });
@@ -130,7 +153,8 @@ export const {
   setRiskMetrics,
   setRiskEvents,
   pushRiskEvent,
-  setRiskFallbackMode
+  setRiskFallbackMode,
+  resetRiskRuleSave
 } = riskSlice.actions;
 
 export default riskSlice.reducer;

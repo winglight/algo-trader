@@ -1,0 +1,16 @@
+.chart {
+  width: 100%;
+  display: block;
+}
+
+.empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 160px;
+  color: rgba(148, 163, 184, 0.75);
+  background: rgba(15, 23, 42, 0.4);
+  border: 1px dashed rgba(148, 163, 184, 0.25);
+  border-radius: 12px;
+  font-size: 0.85rem;
+}

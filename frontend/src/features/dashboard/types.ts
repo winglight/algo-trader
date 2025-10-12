@@ -35,6 +35,16 @@ export interface OrderItem {
   updatedAt: string;
 }
 
+export interface RiskRuleAtrConfig {
+  lookback?: number | null;
+  barMinutes?: number | null;
+  streamInterval?: number | null;
+  updateThrottle?: number | null;
+  multiplierSl?: number | null;
+  multiplierTp?: number | null;
+  deltaThreshold?: number | null;
+}
+
 export interface RiskRuleItem {
   id: string;
   symbol: string | null;
@@ -44,6 +54,7 @@ export interface RiskRuleItem {
   takeProfitOffset?: number | null;
   trailingDistance?: number | null;
   trailingPercent?: number | null;
+  maxTimeSpan?: string | null;
   positionLimit?: {
     maxNet?: number | null;
     maxLong?: number | null;
@@ -55,6 +66,7 @@ export interface RiskRuleItem {
   } | null;
   notes?: string | null;
   metrics?: RiskRuleMetrics | null;
+  atrConfig?: RiskRuleAtrConfig | null;
 }
 
 export type StrategyStatus = 'running' | 'stopped' | 'error' | 'starting';
@@ -88,6 +100,13 @@ export interface StrategyParameterConfig {
   min?: number | null;
   max?: number | null;
   step?: number | null;
+}
+
+export interface StrategyTemplateItem {
+  id: string;
+  name: string;
+  description?: string | null;
+  parameters?: StrategyParameterConfig[] | null;
 }
 
 export interface StrategyMetricsSnapshot {
@@ -135,6 +154,7 @@ export interface StrategyItem {
   lastUpdatedAt?: string | null;
   enabled?: boolean;
   active?: boolean;
+  tags?: string[] | null;
 }
 
 export interface NotificationItem {
@@ -145,6 +165,10 @@ export interface NotificationItem {
   timestamp: string;
   read?: boolean;
   acknowledgedAt?: string | null;
+  channel?: string | null;
+  status?: string | null;
+  event?: string | null;
+  errorDetail?: string | null;
 }
 
 export interface DepthEntry {
@@ -159,6 +183,21 @@ export interface DepthSnapshot {
   spread?: number | null;
   symbol?: string;
   updatedAt?: string;
+}
+
+export interface DomTrendPoint {
+  timestamp: number;
+  imbalanceRatio: number;
+  momentum: number;
+}
+
+export interface DomSignal {
+  id: string;
+  timestamp: number;
+  type: 'buy' | 'sell';
+  strength: number;
+  momentum: number;
+  text: string;
 }
 
 export interface SymbolInfo {

@@ -6,8 +6,24 @@ import type {
 } from '@features/risk/types';
 import { resolveRequestUrl } from './config.js';
 
+export interface RiskRuleAtrConfigPayload {
+  lookback?: number | null;
+  bar_minutes?: number | null;
+  stream_interval?: number | null;
+  update_throttle?: number | null;
+  multiplier_sl?: number | null;
+  multiplier_tp?: number | null;
+  delta_threshold?: number | null;
+}
+
+export interface RiskRuleTrailingPayload {
+  price_distance?: number | null;
+  percent?: number | null;
+  atr_config?: RiskRuleAtrConfigPayload | null;
+}
+
 export interface RiskRulePayload {
-  rule_id: string;
+  rule_id?: string;
   symbol?: string | null;
   enabled: boolean;
   position_limit?: {
@@ -21,11 +37,9 @@ export interface RiskRulePayload {
   } | null;
   stop_loss_offset?: number | null;
   take_profit_offset?: number | null;
-  trailing_stop?: {
-    price_distance?: number | null;
-    percent?: number | null;
-  } | null;
+  trailing_stop?: RiskRuleTrailingPayload | null;
   notes?: string | null;
+  max_time_span?: string | null;
 }
 
 export interface RiskRuleListResponse {
@@ -128,14 +142,33 @@ const toRuleMetrics = (payload?: RiskRuleMetricsPayload): RiskRuleMetrics | null
   };
 };
 
+const toAtrConfig = (
+  payload?: RiskRuleAtrConfigPayload | null
+): RiskRuleItem['atrConfig'] => {
+  if (!payload) {
+    return null;
+  }
+  return {
+    lookback: payload.lookback ?? null,
+    barMinutes: payload.bar_minutes ?? null,
+    streamInterval: payload.stream_interval ?? null,
+    updateThrottle: payload.update_throttle ?? null,
+    multiplierSl: payload.multiplier_sl ?? null,
+    multiplierTp: payload.multiplier_tp ?? null,
+    deltaThreshold: payload.delta_threshold ?? null
+  };
+};
+
 export const mapRiskRule = (
   payload: RiskRulePayload,
   metricsMap: Record<string, RiskRuleMetricsPayload> | undefined
 ): RiskRuleItem => {
   const trailing = payload.trailing_stop ?? null;
-  const metrics = toRuleMetrics(metricsMap?.[payload.rule_id]);
+  const atrConfig = toAtrConfig(trailing?.atr_config ?? null);
+  const ruleId = payload.rule_id ?? payload.symbol ?? `rule-${Math.random().toString(36).slice(2, 10)}`;
+  const metrics = toRuleMetrics(metricsMap?.[ruleId]);
   return {
-    id: payload.rule_id,
+    id: ruleId,
     symbol: payload.symbol ?? null,
     type: trailing ? 'trailing' : 'fixed',
     enabled: payload.enabled,
@@ -143,6 +176,7 @@ export const mapRiskRule = (
     takeProfitOffset: payload.take_profit_offset ?? null,
     trailingDistance: trailing?.price_distance ?? null,
     trailingPercent: trailing?.percent ?? null,
+    maxTimeSpan: payload.max_time_span ?? null,
     positionLimit: payload.position_limit
       ? {
           maxNet: payload.position_limit.max_net ?? null,
@@ -157,7 +191,8 @@ export const mapRiskRule = (
         }
       : null,
     notes: payload.notes ?? null,
-    metrics
+    metrics,
+    atrConfig
   };
 };
 
@@ -214,6 +249,116 @@ export const mapRiskMetrics = (payload: RiskMetricsPayload): RiskMetricsSummary 
     trackedMetrics: payload.tracked_metrics ?? {},
     rules
   };
+};
+
+export interface RiskRuleAtrConfigInput {
+  lookback?: number | null;
+  barMinutes?: number | null;
+  streamInterval?: number | null;
+  updateThrottle?: number | null;
+  multiplierSl?: number | null;
+  multiplierTp?: number | null;
+  deltaThreshold?: number | null;
+}
+
+export interface UpsertRiskRuleInput {
+  ruleId?: string;
+  symbol?: string | null;
+  enabled: boolean;
+  type: 'fixed' | 'trailing';
+  stopLossOffset?: number | null;
+  takeProfitOffset?: number | null;
+  trailingDistance?: number | null;
+  trailingPercent?: number | null;
+  maxTimeSpan?: string | null;
+  positionLimit?: {
+    maxNet?: number | null;
+    maxLong?: number | null;
+    maxShort?: number | null;
+  } | null;
+  lossLimit?: {
+    maxUnrealized?: number | null;
+    maxUnrealizedPct?: number | null;
+  } | null;
+  notes?: string | null;
+  atrConfig?: RiskRuleAtrConfigInput | null;
+}
+
+const normalizeLimitPayload = <T extends Record<string, number | string | null | undefined>>(input: T | null | undefined) => {
+  if (!input) {
+    return null;
+  }
+  const entries = Object.entries(input).map(([key, value]) => [key, value ?? null]);
+  if (entries.every(([, value]) => value == null)) {
+    return null;
+  }
+  return Object.fromEntries(entries) as { [K in keyof T]: T[K] | null };
+};
+
+const serializeRiskRuleRequest = (input: UpsertRiskRuleInput): RiskRulePayload => {
+  const positionLimit = normalizeLimitPayload({
+    max_net: input.positionLimit?.maxNet,
+    max_long: input.positionLimit?.maxLong,
+    max_short: input.positionLimit?.maxShort
+  });
+  const lossLimit = normalizeLimitPayload({
+    max_unrealized: input.lossLimit?.maxUnrealized,
+    max_unrealized_pct: input.lossLimit?.maxUnrealizedPct
+  });
+  const atrConfig = normalizeLimitPayload({
+    lookback: input.atrConfig?.lookback,
+    bar_minutes: input.atrConfig?.barMinutes,
+    stream_interval: input.atrConfig?.streamInterval,
+    update_throttle: input.atrConfig?.updateThrottle,
+    multiplier_sl: input.atrConfig?.multiplierSl,
+    multiplier_tp: input.atrConfig?.multiplierTp,
+    delta_threshold: input.atrConfig?.deltaThreshold
+  }) as RiskRuleAtrConfigPayload | null;
+
+  const trailing: RiskRuleTrailingPayload | null =
+    input.type === 'trailing'
+      ? normalizeLimitPayload({
+          price_distance: input.trailingDistance,
+          percent: input.trailingPercent,
+          atr_config: atrConfig ?? undefined
+        }) as RiskRuleTrailingPayload | null
+      : null;
+
+  return {
+    rule_id: input.ruleId,
+    symbol: input.symbol ?? null,
+    enabled: input.enabled,
+    position_limit: positionLimit,
+    loss_limit: lossLimit,
+    stop_loss_offset: input.type === 'fixed' ? input.stopLossOffset ?? null : null,
+    take_profit_offset: input.type === 'fixed' ? input.takeProfitOffset ?? null : null,
+    trailing_stop: trailing,
+    max_time_span: input.maxTimeSpan ?? null,
+    notes: input.notes ?? null
+  };
+};
+
+export const createRiskRule = async (
+  token: string,
+  input: UpsertRiskRuleInput
+): Promise<RiskRulePayload> => {
+  const body = JSON.stringify(serializeRiskRuleRequest(input));
+  return fetchJson<RiskRulePayload>('/risk/rules', token, {
+    method: 'POST',
+    body
+  });
+};
+
+export const updateRiskRule = async (
+  token: string,
+  ruleId: string,
+  input: UpsertRiskRuleInput
+): Promise<RiskRulePayload> => {
+  const body = JSON.stringify(serializeRiskRuleRequest({ ...input, ruleId }));
+  return fetchJson<RiskRulePayload>(`/risk/rules/${encodeURIComponent(ruleId)}`, token, {
+    method: 'PUT',
+    body
+  });
 };
 
 export const fetchRiskRules = async (token: string): Promise<RiskRuleListResponse> => {

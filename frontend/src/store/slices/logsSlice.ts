@@ -10,6 +10,9 @@ interface LogsFiltersState {
   start: string | null;
   end: string | null;
   search: string;
+  module: string;
+  requestId: string;
+  range: 'today' | 'week' | 'custom';
 }
 
 export interface LogsState {
@@ -28,13 +31,17 @@ export interface LogsState {
   latestSequence: number | null;
   streamStatus: LogsStreamStatus;
   streamError: string | null;
+  autoTail: boolean;
 }
 
 const initialFilters: LogsFiltersState = {
   levels: [],
   start: null,
   end: null,
-  search: ''
+  search: '',
+  module: 'internal_strategy,queue_manager',
+  requestId: '',
+  range: 'today'
 };
 
 const initialState: LogsState = {
@@ -52,7 +59,8 @@ const initialState: LogsState = {
   generatedAt: null,
   latestSequence: null,
   streamStatus: 'idle',
-  streamError: null
+  streamError: null,
+  autoTail: true
 };
 
 const logsSlice = createSlice({
@@ -75,6 +83,18 @@ const logsSlice = createSlice({
     setSearch(state, action: PayloadAction<string>) {
       state.filters.search = action.payload;
     },
+    setModule(state, action: PayloadAction<string>) {
+      state.filters.module = action.payload;
+    },
+    setRequestId(state, action: PayloadAction<string>) {
+      state.filters.requestId = action.payload;
+    },
+    setRange(state, action: PayloadAction<LogsFiltersState['range']>) {
+      state.filters.range = action.payload;
+    },
+    setAutoTail(state, action: PayloadAction<boolean>) {
+      state.autoTail = action.payload;
+    },
     resetFilters(state) {
       state.filters = { ...initialFilters };
       state.page = 1;
@@ -96,7 +116,13 @@ const logsSlice = createSlice({
         state.pageSize = action.payload.pageSize;
         state.hasNext = action.payload.hasNext;
         state.availableLevels = action.payload.availableLevels;
-        state.filters = { ...action.payload.filters };
+        state.filters = {
+          ...state.filters,
+          levels: action.payload.filters.levels,
+          start: action.payload.filters.start,
+          end: action.payload.filters.end,
+          search: action.payload.filters.search
+        };
         state.sourcePath = action.payload.sourcePath;
         state.sourceUpdatedAt = action.payload.sourceUpdatedAt;
         state.generatedAt = action.payload.generatedAt;
@@ -154,7 +180,17 @@ const logsSlice = createSlice({
   }
 });
 
-export const { setPage, setPageSize, setLevels, setDateRange, setSearch, resetFilters } =
-  logsSlice.actions;
+export const {
+  setPage,
+  setPageSize,
+  setLevels,
+  setDateRange,
+  setSearch,
+  setModule,
+  setRequestId,
+  setRange,
+  setAutoTail,
+  resetFilters
+} = logsSlice.actions;
 
 export default logsSlice.reducer;
