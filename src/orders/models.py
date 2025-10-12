@@ -121,10 +121,10 @@ class OrderRecord(BaseModel):
     pnl: float | None = None
     realized_pnl: float | None = None
     unrealized_pnl: float | None = None
-    trigger: str | None = None
-    trigger_type: str | None = None
-    trigger_status: str | None = None
-    trigger_price: float | None = None
+    invoker: str | None = None
+    invoker_type: str | None = None
+    invoker_status: str | None = None
+    invoker_price: float | None = None
     account: str | None = None
     source: str | None = None
     raw_payload: Mapping[str, Any] | None = None
@@ -162,10 +162,10 @@ class OrderRecord(BaseModel):
         "pnl": "pnl",
         "realized_pnl": "realized_pnl",
         "unrealized_pnl": "unrealized_pnl",
-        "trigger": "trigger",
-        "trigger_type": "trigger_type",
-        "trigger_status": "trigger_status",
-        "trigger_price": "trigger_price",
+        "invoker": "invoker",
+        "invoker_type": "invoker_type",
+        "invoker_status": "invoker_status",
+        "invoker_price": "invoker_price",
         "account": "account",
         "source": "source",
         "raw_payload": "raw_payload",
