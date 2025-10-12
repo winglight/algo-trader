@@ -41,4 +41,5 @@ def include_routes(app: FastAPI) -> None:
     app.include_router(services.router)
     app.include_router(websocket.router)
     app.include_router(account.router)
+    app.include_router(account.legacy_router)
     app.include_router(optimizer.router)
