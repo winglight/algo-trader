@@ -8,6 +8,7 @@ from importlib.util import find_spec
 from typing import Sequence
 
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import Response
 from starlette.types import ASGIApp
 
 if find_spec("app_logging") is not None:
@@ -22,7 +23,92 @@ from .security import (
     verify_token,
 )
 
-__all__ = ["RequestIdMiddleware", "AuthMiddleware"]
+__all__ = [
+    "RequestIdMiddleware",
+    "AuthMiddleware",
+    "CredentialedWildcardCORSMiddleware",
+]
+
+
+class CredentialedWildcardCORSMiddleware(BaseHTTPMiddleware):
+    """Ensure wildcard CORS configurations work with credentialed requests."""
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        allow_methods: Sequence[str],
+        allow_headers: Sequence[str],
+    ) -> None:
+        super().__init__(app)
+        normalized_methods = {method.upper() for method in allow_methods}
+        self._allow_all_methods = "*" in normalized_methods
+        self._allow_methods = tuple(
+            sorted(method for method in normalized_methods if method != "*")
+        )
+
+        normalized_headers = {header.lower() for header in allow_headers}
+        self._allow_all_headers = "*" in normalized_headers
+        self._allow_headers = tuple(
+            sorted(header for header in normalized_headers if header != "*")
+        )
+
+    @staticmethod
+    def _set_basic_headers(headers, origin: str) -> None:
+        headers.setdefault("Access-Control-Allow-Origin", origin)
+        headers.setdefault("Access-Control-Allow-Credentials", "true")
+        if hasattr(headers, "add_vary_header"):
+            headers.add_vary_header("Origin")
+        else:
+            vary_headers = headers.get("Vary")
+            if vary_headers:
+                if "Origin" not in {item.strip() for item in vary_headers.split(",")}:
+                    headers["Vary"] = f"{vary_headers}, Origin"
+            else:
+                headers["Vary"] = "Origin"
+
+    def _set_preflight_headers(self, request_headers, response_headers, origin: str) -> None:
+        self._set_basic_headers(response_headers, origin)
+
+        if self._allow_all_methods:
+            response_headers.setdefault(
+                "Access-Control-Allow-Methods",
+                request_headers.get("access-control-request-method", "GET").upper(),
+            )
+        else:
+            response_headers.setdefault(
+                "Access-Control-Allow-Methods",
+                ", ".join(self._allow_methods),
+            )
+
+        requested_headers = request_headers.get("access-control-request-headers")
+        if requested_headers:
+            response_headers.setdefault(
+                "Access-Control-Allow-Headers",
+                requested_headers,
+            )
+        elif not self._allow_all_headers and self._allow_headers:
+            response_headers.setdefault(
+                "Access-Control-Allow-Headers",
+                ", ".join(self._allow_headers),
+            )
+
+    async def dispatch(self, request, call_next):  # type: ignore[override]
+        origin = request.headers.get("origin")
+        if not origin:
+            return await call_next(request)
+
+        if (
+            request.method == "OPTIONS"
+            and "access-control-request-method" in request.headers
+        ):
+            response = Response(status_code=200)
+            self._set_preflight_headers(request.headers, response.headers, origin)
+            return response
+
+        response = await call_next(request)
+        self._set_basic_headers(response.headers, origin)
+        return response
 
 
 class RequestIdMiddleware(BaseHTTPMiddleware):

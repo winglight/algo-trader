@@ -26,7 +26,11 @@ from .risk import RiskServiceClient
 from .strategy import StrategyServiceClient
 from .config import AppSettings
 from .anyio_compat import register_asyncio_loop
-from .middleware import AuthMiddleware, RequestIdMiddleware
+from .middleware import (
+    AuthMiddleware,
+    CredentialedWildcardCORSMiddleware,
+    RequestIdMiddleware,
+)
 try:  # pragma: no cover - optional database dependency
     if find_spec("database") is not None:
         from database import create_session_factory
@@ -252,6 +256,19 @@ def create_app(
         )
     app.state.optimizer_client = optimizer_client
 
+    wildcard_credentials = (
+        settings.cors_enabled
+        and settings.cors_allow_credentials
+        and "*" in settings.cors_allow_origins
+    )
+
+    if wildcard_credentials:
+        app.add_middleware(
+            CredentialedWildcardCORSMiddleware,
+            allow_methods=list(settings.cors_allow_methods),
+            allow_headers=list(settings.cors_allow_headers),
+        )
+
     app.add_middleware(RequestIdMiddleware)
     app.add_middleware(
         AuthMiddleware,
@@ -260,13 +277,23 @@ def create_app(
     )
 
     if settings.cors_enabled:
-        app.add_middleware(
-            CORSMiddleware,
-            allow_origins=list(settings.cors_allow_origins),
+        allow_origin_regex = None
+        allow_origins = [origin for origin in settings.cors_allow_origins if origin != "*"]
+        if wildcard_credentials:
+            allow_origin_regex = ".*"
+        elif "*" in settings.cors_allow_origins:
+            allow_origins = ["*"]
+
+        cors_kwargs = dict(
+            allow_origins=allow_origins,
             allow_methods=list(settings.cors_allow_methods),
             allow_headers=list(settings.cors_allow_headers),
-            allow_credentials=True,
+            allow_credentials=settings.cors_allow_credentials,
         )
+        if allow_origin_regex is not None:
+            cors_kwargs["allow_origin_regex"] = allow_origin_regex
+
+        app.add_middleware(CORSMiddleware, **cors_kwargs)
 
     include_routes(app)
 
