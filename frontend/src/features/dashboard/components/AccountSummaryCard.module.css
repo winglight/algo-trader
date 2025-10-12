@@ -1,39 +1,39 @@
 .summaryGrid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 0.75rem;
 }
 
 .metric {
+  background: rgba(8, 12, 22, 0.75);
+  border: 1px solid rgba(122, 152, 255, 0.18);
+  border-radius: 12px;
+  padding: 0.85rem;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  background: rgba(255, 255, 255, 0.04);
-  border-radius: 10px;
-  padding: 12px;
+  gap: 0.4rem;
 }
 
 .label {
-  font-size: 12px;
-  color: rgba(255, 255, 255, 0.6);
+  font-size: 0.75rem;
+  color: rgba(226, 232, 240, 0.65);
 }
 
 .value {
-  font-size: 18px;
+  font-size: 1.1rem;
   font-weight: 600;
-  color: #f5f6fa;
 }
 
 .positive {
-  color: #4cd964;
+  color: #34d399;
 }
 
 .negative {
-  color: #ff4d4f;
+  color: #f87171;
 }
 
 .timestamp {
-  font-size: 11px;
-  color: rgba(255, 255, 255, 0.45);
+  font-size: 0.75rem;
+  color: rgba(226, 232, 240, 0.55);
   text-align: right;
 }

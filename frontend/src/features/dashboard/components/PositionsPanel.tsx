@@ -4,14 +4,16 @@ import { PositionItem } from '../types';
 
 interface PositionsPanelProps {
   positions: PositionItem[];
+  onSelectSymbol: (symbol: string) => void;
+  onRefresh?: () => void;
 }
 
-function PositionsPanel({ positions }: PositionsPanelProps) {
+function PositionsPanel({ positions, onSelectSymbol, onRefresh }: PositionsPanelProps) {
   return (
     <PanelCard
-      title="持仓一览"
-      subtitle="实时头寸及浮动盈亏"
-      actions={[{ label: '新建对冲' }, { label: '导出' }]}
+      title="持仓信息"
+      subtitle="当前持仓方向、数量与浮动盈亏"
+      actions={[onRefresh ? { label: '刷新', onClick: onRefresh } : null].filter(Boolean) as { label: string; onClick?: () => void }[]}
     >
       <div className={styles.tableWrapper}>
         <table className={styles.table}>
@@ -28,15 +30,17 @@ function PositionsPanel({ positions }: PositionsPanelProps) {
           <tbody>
             {positions.map((position) => (
               <tr key={position.id}>
-                <td>{position.symbol}</td>
                 <td>
-                  <span
-                    className={
-                      position.direction === 'long'
-                        ? styles.directionLong
-                        : styles.directionShort
-                    }
+                  <button
+                    type="button"
+                    className={styles.symbolButton}
+                    onClick={() => onSelectSymbol(position.symbol)}
                   >
+                    {position.symbol}
+                  </button>
+                </td>
+                <td>
+                  <span className={position.direction === 'long' ? styles.directionLong : styles.directionShort}>
                     {position.direction === 'long' ? '多' : '空'}
                   </span>
                 </td>
@@ -44,11 +48,7 @@ function PositionsPanel({ positions }: PositionsPanelProps) {
                 <td>{position.avgPrice.toFixed(2)}</td>
                 <td>{position.markPrice.toFixed(2)}</td>
                 <td>
-                  <span
-                    className={
-                      position.pnl >= 0 ? styles.pnlPositive : styles.pnlNegative
-                    }
-                  >
+                  <span className={position.pnl >= 0 ? styles.pnlPositive : styles.pnlNegative}>
                     {position.pnl.toFixed(2)}
                   </span>
                 </td>
