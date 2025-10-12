@@ -179,6 +179,82 @@
   box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.2);
 }
 
+.previewSection {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-md);
+  padding: var(--spacing-lg);
+  background: rgba(15, 23, 42, 0.4);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: var(--radius-md);
+}
+
+.previewGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--spacing-md);
+}
+
+.previewRow {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.previewLabel {
+  font-size: 0.8rem;
+  color: var(--color-text-tertiary);
+}
+
+.previewValue {
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  word-break: break-all;
+}
+
+.previewHint {
+  font-size: 0.85rem;
+  color: var(--color-success);
+}
+
+.previewDetails,
+.previewBody {
+  background: rgba(15, 23, 42, 0.5);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: var(--radius-sm);
+  padding: var(--spacing-sm) var(--spacing-md);
+}
+
+.previewHeadersTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+
+.previewHeadersTable th,
+.previewHeadersTable td {
+  text-align: left;
+  padding: 4px 8px;
+}
+
+.previewHeadersTable th {
+  color: var(--color-text-tertiary);
+  white-space: nowrap;
+}
+
+.previewBody pre {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+}
+
+.previewIssues {
+  margin: 0;
+  padding-left: 20px;
+  color: #f97316;
+  font-size: 0.85rem;
+}
+
 .actionsRow {
   display: flex;
   justify-content: flex-end;
