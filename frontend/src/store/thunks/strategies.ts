@@ -1,5 +1,6 @@
 import { createAsyncThunk } from '@reduxjs/toolkit';
 import type {
+  StrategyFileItem,
   StrategyItem,
   StrategyMetricsSnapshot,
   StrategyPerformanceSnapshot,
@@ -13,6 +14,7 @@ import {
   getStrategyPerformanceSnapshot,
   listStrategiesMapped,
   listStrategyTemplatesMapped,
+  listStrategyFilesMapped,
   mapStrategyRecord,
   startStrategyRequest,
   stopStrategyRequest,
@@ -75,6 +77,18 @@ export const loadStrategyTemplates = createAsyncThunk<
   return listStrategyTemplatesMapped(token);
 });
 
+export const loadStrategyFiles = createAsyncThunk<
+  StrategyFileItem[],
+  void,
+  { state: RootState }
+>('strategies/loadFiles', async (_, thunkAPI) => {
+  const token = thunkAPI.getState().auth.token;
+  if (!token) {
+    throw new Error('缺少访问令牌，无法获取策略文件列表');
+  }
+  return listStrategyFilesMapped(token);
+});
+
 const mapRecordToItem = (record: StrategyRecordPayload): StrategyItem => {
   return mapStrategyRecord(record);
 };
@@ -92,6 +106,7 @@ export interface SaveStrategyArgs {
   enabled?: boolean;
   active?: boolean;
   tags?: string[];
+  filePath?: string | null;
 }
 
 const toMutationPayload = (payload: SaveStrategyArgs): StrategyMutationPayload => ({

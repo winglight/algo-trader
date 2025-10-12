@@ -13,6 +13,7 @@ import {
   loadStrategyMetrics,
   loadStrategyPerformance,
   loadStrategyTemplates,
+  loadStrategyFiles,
   startStrategy,
   stopStrategy,
   createStrategy,
@@ -38,6 +39,8 @@ function StrategiesPage() {
   const fallbackMode = useAppSelector((state) => state.strategies.fallbackMode);
   const strategyTemplates = useAppSelector((state) => state.strategies.templates);
   const templatesStatus = useAppSelector((state) => state.strategies.templatesStatus);
+  const strategyFiles = useAppSelector((state) => state.strategies.files);
+  const filesStatus = useAppSelector((state) => state.strategies.filesStatus);
   const strategySaveStatus = useAppSelector((state) => state.strategies.saveStatus);
   const strategySaveError = useAppSelector((state) => state.strategies.saveError ?? null);
   const token = useAppSelector((state) => state.auth.token);
@@ -91,6 +94,15 @@ function StrategiesPage() {
       void dispatch(loadStrategyTemplates());
     }
   }, [dispatch, editorOpen, templatesStatus]);
+
+  useEffect(() => {
+    if (!editorOpen) {
+      return;
+    }
+    if (filesStatus === 'idle') {
+      void dispatch(loadStrategyFiles());
+    }
+  }, [dispatch, editorOpen, filesStatus]);
 
   useEffect(() => {
     if (!editorOpen) {
@@ -160,6 +172,14 @@ function StrategiesPage() {
     }
   };
 
+  const handleRefreshStrategyTemplates = () => {
+    void dispatch(loadStrategyTemplates());
+  };
+
+  const handleRefreshStrategyFiles = () => {
+    void dispatch(loadStrategyFiles());
+  };
+
   return (
     <div className={styles.page}>
       <PageHeader
@@ -223,11 +243,12 @@ function StrategiesPage() {
         strategy={editorStrategy}
         templates={strategyTemplates}
         templatesLoading={templatesStatus === 'loading'}
+        files={strategyFiles}
+        filesLoading={filesStatus === 'loading'}
         submitting={strategySaveStatus === 'loading'}
         error={strategySaveError}
-        onRefreshTemplates={() => {
-          void dispatch(loadStrategyTemplates());
-        }}
+        onRefreshTemplates={handleRefreshStrategyTemplates}
+        onRefreshFiles={handleRefreshStrategyFiles}
         onSubmit={handleSubmitStrategy}
         onClose={handleCloseEditor}
       />

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, status
@@ -85,6 +86,47 @@ def _get_repository(request: Request) -> StrategyRepository | None:
     return getattr(request.app.state, "strategy_repository", None)
 
 
+def _get_settings(request: Request):
+    settings = getattr(request.app.state, "strategy_settings", None)
+    if settings is None:
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Strategy settings unavailable")
+    return settings
+
+
+def _resolve_strategy_root(settings) -> Path:
+    base_dir = Path(__file__).resolve().parents[2]
+    raw_dir = getattr(settings, "strategy_source_dir", "src/strategies")
+    root = Path(raw_dir)
+    if not root.is_absolute():
+        root = (base_dir / root).resolve()
+    return root
+
+
+def _normalise_strategy_files(root: Path, package: str) -> list[dict[str, Any]]:
+    if not root.exists():
+        return []
+    package = package.rstrip(".")
+    files: list[dict[str, Any]] = []
+    for path in sorted(root.rglob("*.py")):
+        if not path.is_file():
+            continue
+        if "__pycache__" in path.parts:
+            continue
+        if any(part.startswith(".") for part in path.parts):
+            continue
+        relative = path.relative_to(root)
+        module_parts = [part for part in relative.with_suffix("").parts if part]
+        module = ".".join([part for part in (package, *module_parts) if part])
+        files.append(
+            {
+                "path": relative.as_posix(),
+                "name": relative.stem,
+                "module": module,
+            }
+        )
+    return files
+
+
 def _snapshot_parameters(strategy: BaseStrategy) -> dict[str, Any]:
     parameters: dict[str, Any] = {}
     for entry in strategy.describe_parameters():
@@ -127,6 +169,15 @@ async def list_templates(request: Request) -> dict[str, Any]:
         for info in registry.list_templates()
     ]
     return {"templates": templates}
+
+
+@router.get("/files", summary="List available local strategy files")
+async def list_strategy_files(request: Request) -> dict[str, Any]:
+    settings = _get_settings(request)
+    root = _resolve_strategy_root(settings)
+    package = getattr(settings, "strategy_package", "src.strategies")
+    files = _normalise_strategy_files(root, package)
+    return {"files": files}
 
 
 @router.get("", summary="List registered strategies")

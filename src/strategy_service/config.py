@@ -30,6 +30,8 @@ class StrategyServiceSettings:
     publish_metric_events: bool = True
     metrics_refresh_interval: float = 5.0
     performance_periods: Tuple[str, ...] = ("day", "week", "month", "all")
+    strategy_source_dir: str = "src/strategies"
+    strategy_package: str = "src.strategies"
 
 
 def _split_env_list(value: str | None) -> tuple[str, ...]:
@@ -107,6 +109,14 @@ def load_strategy_service_settings(
         _split_env_list(env.get("STRATEGY_PERFORMANCE_PERIODS"))
         or defaults.performance_periods
     )
+    strategy_source_dir = env.get(
+        "STRATEGY_SOURCE_DIR",
+        defaults.strategy_source_dir,
+    )
+    strategy_package = env.get(
+        "STRATEGY_PACKAGE",
+        defaults.strategy_package,
+    )
 
     return StrategyServiceSettings(
         app_name=app_name,
@@ -128,4 +138,6 @@ def load_strategy_service_settings(
         publish_metric_events=publish_metric_events,
         metrics_refresh_interval=metrics_refresh_interval,
         performance_periods=performance_periods,
+        strategy_source_dir=strategy_source_dir,
+        strategy_package=strategy_package,
     )

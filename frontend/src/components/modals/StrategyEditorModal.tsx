@@ -2,6 +2,7 @@ import { ChangeEvent, FormEvent, useEffect, useMemo, useState } from 'react';
 import Modal from './Modal';
 import styles from './StrategyEditorModal.module.css';
 import type {
+  StrategyFileItem,
   StrategyItem,
   StrategyParameterConfig,
   StrategyScheduleWindow,
@@ -14,9 +15,12 @@ interface StrategyEditorModalProps {
   strategy: StrategyItem | null;
   templates: StrategyTemplateItem[];
   templatesLoading: boolean;
+  files: StrategyFileItem[];
+  filesLoading: boolean;
   submitting: boolean;
   error?: string | null;
   onRefreshTemplates: () => void;
+  onRefreshFiles: () => void;
   onSubmit: (values: SaveStrategyArgs) => void;
   onClose: () => void;
 }
@@ -51,6 +55,9 @@ interface FormState {
   enabled: boolean;
   active: boolean;
   tags: string;
+  strategyFile: string;
+  fileMode: 'new' | 'existing';
+  autoGenerateFile: boolean;
 }
 
 const createId = (): string => Math.random().toString(36).slice(2, 10);
@@ -143,7 +150,51 @@ const defaultFormState: FormState = {
   parameters: [],
   enabled: true,
   active: false,
-  tags: ''
+  tags: '',
+  strategyFile: '',
+  fileMode: 'new',
+  autoGenerateFile: true
+};
+
+const STRATEGY_FILE_BASE = 'src/strategies';
+
+const toSnakeCase = (value: string): string => {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return '';
+  }
+  let result = '';
+  let previousIsLower = false;
+  for (const char of trimmed.replace(/[\s-]+/g, '_')) {
+    if (/^[A-Z]$/.test(char) && previousIsLower) {
+      result += '_';
+    }
+    if (/^[A-Za-z0-9]$/.test(char)) {
+      result += char.toLowerCase();
+      previousIsLower = /[a-z0-9]/.test(char);
+    } else if (char === '_' && !result.endsWith('_')) {
+      result += '_';
+      previousIsLower = false;
+    }
+  }
+  return result.replace(/^_+|_+$/g, '') || 'strategy';
+};
+
+const toFileName = (value: string): string => {
+  const stem = toSnakeCase(value);
+  return stem ? `${stem}.py` : '';
+};
+
+const toStrategyNameFromFile = (filePath: string): string => {
+  const fileName = filePath.split(/[\\/]/).pop() ?? filePath;
+  const stem = fileName.replace(/\.py$/i, '');
+  const tokens = stem.split(/[_-]+/).filter(Boolean);
+  if (!tokens.length) {
+    return stem;
+  }
+  return tokens
+    .map((token) => token.charAt(0).toUpperCase() + token.slice(1))
+    .join('');
 };
 
 function StrategyEditorModal({
@@ -151,9 +202,12 @@ function StrategyEditorModal({
   strategy,
   templates,
   templatesLoading,
+  files,
+  filesLoading,
   submitting,
   error,
   onRefreshTemplates,
+  onRefreshFiles,
   onSubmit,
   onClose
 }: StrategyEditorModalProps) {
@@ -196,16 +250,43 @@ function StrategyEditorModal({
     [templates, formState.templateId]
   );
 
+  const resolvedStrategyFile = useMemo(() => {
+    if (formState.fileMode === 'existing') {
+      return formState.strategyFile;
+    }
+    if (formState.strategyFile) {
+      return formState.strategyFile;
+    }
+    return formState.name ? toFileName(formState.name) : '';
+  }, [formState.fileMode, formState.strategyFile, formState.name]);
+
+  const strategyFileDisplayPath = resolvedStrategyFile
+    ? `${STRATEGY_FILE_BASE}/${resolvedStrategyFile}`
+    : `${STRATEGY_FILE_BASE}/...`;
+
   const handleBasicChange = (field: keyof FormState) => (
     event: ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>
   ) => {
-    const value = event.target.type === 'checkbox'
-      ? (event.target as HTMLInputElement).checked
-      : event.target.value;
-    setFormState((previous) => ({
-      ...previous,
-      [field]: value
-    }));
+    const target = event.target;
+    const value = target.type === 'checkbox'
+      ? (target as HTMLInputElement).checked
+      : target.value;
+    setFormState((previous) => {
+      const nextState: FormState = {
+        ...previous,
+        [field]: value
+      };
+      if (field === 'name') {
+        const nameValue = typeof value === 'string' ? value : String(value ?? '');
+        const normalizedName = nameValue ? toStrategyNameFromFile(toFileName(nameValue)) : '';
+        nextState.name = normalizedName;
+        if (previous.fileMode === 'new' || previous.autoGenerateFile) {
+          nextState.strategyFile = normalizedName ? toFileName(normalizedName) : '';
+          nextState.autoGenerateFile = true;
+        }
+      }
+      return nextState;
+    });
   };
 
   const handleTemplateChange = (event: ChangeEvent<HTMLSelectElement>) => {
@@ -219,6 +300,32 @@ function StrategyEditorModal({
               .map((parameter) => toParameterDraft(parameter))
           : previous.parameters
     }));
+  };
+
+  const handleFileSelectChange = (event: ChangeEvent<HTMLSelectElement>) => {
+    const fileValue = event.target.value;
+    if (fileValue === '__new__') {
+      setFormState((previous) => ({
+        ...previous,
+        fileMode: 'new',
+        autoGenerateFile: true,
+        strategyFile: previous.name ? toFileName(previous.name) : ''
+      }));
+      return;
+    }
+    setFormState((previous) => {
+      const matching = files.find((file) => file.path === fileValue);
+      const derivedName = matching
+        ? toStrategyNameFromFile(matching.path)
+        : toStrategyNameFromFile(fileValue);
+      return {
+        ...previous,
+        fileMode: 'existing',
+        autoGenerateFile: false,
+        strategyFile: fileValue,
+        name: derivedName
+      };
+    });
   };
 
   const handleWindowChange = (id: string, field: keyof StrategyScheduleWindow) => (
@@ -290,6 +397,8 @@ function StrategyEditorModal({
       .filter((tag) => tag.length > 0);
   }, [formState.tags]);
 
+  const selectedFileValue = formState.fileMode === 'existing' ? formState.strategyFile : '__new__';
+
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!formState.name.trim()) {
@@ -323,6 +432,11 @@ function StrategyEditorModal({
       active: formState.active,
       tags: tagsList
     };
+
+    const filePath = resolvedStrategyFile.trim();
+    if (filePath) {
+      payload.filePath = filePath;
+    }
 
     onSubmit(payload);
   };
@@ -391,6 +505,37 @@ function StrategyEditorModal({
                 </button>
                 {templatesLoading ? <span className={styles.templateStatus}>加载模板中...</span> : null}
               </div>
+            </label>
+            <label className={styles.field}>
+              <span className={styles.label}>策略文件</span>
+              <div className={styles.templateActions}>
+                <select
+                  className={styles.select}
+                  value={selectedFileValue}
+                  onChange={handleFileSelectChange}
+                >
+                  <option value="__new__">创建新文件</option>
+                  {files.map((file) => (
+                    <option key={file.path} value={file.path}>
+                      {file.path}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className={styles.refreshButton}
+                  onClick={onRefreshFiles}
+                  disabled={filesLoading}
+                >
+                  刷新
+                </button>
+                {filesLoading ? <span className={styles.templateStatus}>加载文件中...</span> : null}
+              </div>
+              <span className={styles.fileHint}>
+                {selectedFileValue === '__new__'
+                  ? `将创建文件：${strategyFileDisplayPath}`
+                  : `已选择：${strategyFileDisplayPath}`}
+              </span>
             </label>
           </div>
           <label className={styles.field}>
