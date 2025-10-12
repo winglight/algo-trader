@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
-__all__ = ["router", "legacy_router"]
+__all__ = ["router", "compat_router"]
 
 
 from ..account import (
@@ -21,8 +21,8 @@ from ..account import (
 from ..discovery import ServiceDiscovery, ServiceDiscoveryError, ServiceInstance
 from ..security import AuthenticatedUser, get_current_user
 
-router = APIRouter(prefix="/api/account", tags=["account"])
-legacy_router = APIRouter(tags=["account"], include_in_schema=False)
+router = APIRouter(prefix="/account", tags=["account"])
+compat_router = APIRouter(prefix="/api", tags=["account"], include_in_schema=False)
 
 
 async def _resolve_account_service(
@@ -214,25 +214,6 @@ async def get_account_summary(
     )
 
 
-@legacy_router.get(
-    "/account/summary",
-    response_model=AccountSummaryResponse,
-    summary="Get account summary",
-)
-async def legacy_account_summary(
-    request: Request,
-    response: Response,
-    refresh: bool = Query(False, description="Force refresh from the account service"),
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> AccountSummaryResponse:
-    return await _fetch_account_summary(
-        request,
-        response,
-        refresh=refresh,
-        user=user,
-    )
-
-
 async def _fetch_account_positions(
     request: Request,
     response: Response,
@@ -280,48 +261,12 @@ async def get_account_positions(
     )
 
 
-@legacy_router.get(
-    "/account/positions",
-    response_model=AccountPositionsResponse,
-    summary="Get account positions",
-)
-async def legacy_account_positions(
-    request: Request,
-    response: Response,
-    refresh: bool = Query(False, description="Force refresh from the account service"),
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> AccountPositionsResponse:
-    return await _fetch_account_positions(
-        request,
-        response,
-        refresh=refresh,
-        user=user,
-    )
-
-
 @router.post(
     "/subscribe",
     response_model=AccountSubscriptionStatus,
     summary="Subscribe to account updates",
 )
 async def subscribe_account_updates(
-    request: Request,
-    response: Response,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> AccountSubscriptionStatus:
-    return await _subscribe_to_account_updates(
-        request,
-        response,
-        user=user,
-    )
-
-
-@legacy_router.post(
-    "/account/subscribe",
-    response_model=AccountSubscriptionStatus,
-    summary="Subscribe to account updates",
-)
-async def legacy_subscribe_account_updates(
     request: Request,
     response: Response,
     user: AuthenticatedUser = Depends(get_current_user),
@@ -350,18 +295,4 @@ async def unsubscribe_account_updates(
     )
 
 
-@legacy_router.post(
-    "/account/unsubscribe",
-    response_model=AccountSubscriptionStatus,
-    summary="Unsubscribe from account updates",
-)
-async def legacy_unsubscribe_account_updates(
-    request: Request,
-    response: Response,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> AccountSubscriptionStatus:
-    return await _unsubscribe_from_account_updates(
-        request,
-        response,
-        user=user,
-    )
+compat_router.include_router(router)
