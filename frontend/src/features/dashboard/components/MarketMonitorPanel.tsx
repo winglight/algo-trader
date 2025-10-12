@@ -1,17 +1,20 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type {
-  DepthSnapshot,
   DomSignal,
   DomTrendPoint,
   MarketAvailability,
   MarketBar,
   MarketFallbackMode,
   MarketTickerSnapshot,
+  PositionItem,
+  RiskRuleItem,
   SymbolInfo,
   TimeframeOption
 } from '../types';
-import CandlestickChart from './CandlestickChart';
+import type { SaveRiskRuleArgs } from '@store/thunks/riskRules';
+import CandlestickChart, { PriceOverlay } from './CandlestickChart';
 import DomTrendChart from './DomTrendChart';
+import SymbolCombobox from './SymbolCombobox';
 import styles from './MarketMonitorPanel.module.css';
 
 interface MarketMonitorPanelProps {
@@ -22,31 +25,54 @@ interface MarketMonitorPanelProps {
   bars: MarketBar[];
   ticker: MarketTickerSnapshot | null;
   availability: MarketAvailability | null;
-  depth: DepthSnapshot;
   fallbackMode: MarketFallbackMode | null;
   monitorActive: boolean;
   domSeries: DomTrendPoint[];
   signals: DomSignal[];
   selectedDuration: string;
+  position: PositionItem | null;
+  riskRule: RiskRuleItem | null;
+  riskRuleSaving: boolean;
+  lastSavedRuleId?: string;
   onSymbolChange: (symbol: string) => void;
   onTimeframeChange: (timeframe: string) => void;
   onToggleMonitor: () => void;
   onRefresh: () => void;
   onDurationChange: (duration: string) => void;
+  onSaveRiskRule: (input: SaveRiskRuleArgs) => void;
+  onToggleRiskRule: (rule: RiskRuleItem, enabled: boolean) => void;
+  onQuickClosePosition?: (symbol: string, position: PositionItem) => void;
+  onQuickReversePosition?: (symbol: string, position: PositionItem) => void;
 }
 
 const DURATION_OPTIONS = [
   { value: '6H', label: '近 6 小时' },
   { value: '12H', label: '近 12 小时' },
   { value: '1D', label: '近 1 天' },
-  { value: '3D', label: '近 3 天' }
+  { value: '1W', label: '近 1 周' },
+  { value: '1M', label: '近 1 个月' }
 ];
+
+const numberFormatter = new Intl.NumberFormat('en-US', {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2
+});
+
+const currencyFormatter = new Intl.NumberFormat('en-US', {
+  style: 'currency',
+  currency: 'USD',
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2
+});
 
 const formatNumber = (value: number | null | undefined, fractionDigits = 2): string => {
   if (value === null || value === undefined || Number.isNaN(value)) {
     return '—';
   }
-  return value.toFixed(fractionDigits);
+  if (fractionDigits !== 2) {
+    return value.toFixed(fractionDigits);
+  }
+  return numberFormatter.format(value);
 };
 
 const formatPercent = (value: number | null | undefined): string => {
@@ -55,6 +81,20 @@ const formatPercent = (value: number | null | undefined): string => {
   }
   const sign = value > 0 ? '+' : '';
   return `${sign}${value.toFixed(2)}%`;
+};
+
+const formatCurrency = (value: number | null | undefined): string => {
+  if (value === null || value === undefined || Number.isNaN(value)) {
+    return '—';
+  }
+  return currencyFormatter.format(value);
+};
+
+const formatQuantity = (value: number | null | undefined): string => {
+  if (value === null || value === undefined || Number.isNaN(value)) {
+    return '—';
+  }
+  return value.toLocaleString();
 };
 
 const formatVolume = (value: number | null | undefined): string => {
@@ -93,6 +133,95 @@ const formatSignalTime = (timestamp: number): string => {
   return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 };
 
+const parsePrice = (value: string): number | null => {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed)) {
+    return null;
+  }
+  return parsed;
+};
+
+const pickMetricValue = (rule: RiskRuleItem | null, keys: string[]): number | null => {
+  if (!rule?.metrics?.metrics) {
+    return null;
+  }
+  for (const key of keys) {
+    const candidate = rule.metrics.metrics[key];
+    if (typeof candidate === 'number' && Number.isFinite(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+};
+
+const resolveRiskPrice = (
+  rule: RiskRuleItem | null,
+  type: 'stopLoss' | 'takeProfit',
+  position: PositionItem | null
+): number | null => {
+  if (!rule) {
+    return null;
+  }
+  const metric = pickMetricValue(rule, type === 'stopLoss'
+    ? ['stop_loss_price', 'sl_price', 'stop_loss']
+    : ['take_profit_price', 'tp_price', 'take_profit']);
+  if (metric != null) {
+    return metric;
+  }
+  const base = position?.avgPrice;
+  if (base == null || Number.isNaN(base)) {
+    return null;
+  }
+  const offset = type === 'stopLoss' ? rule.stopLossOffset : rule.takeProfitOffset;
+  if (offset == null || Number.isNaN(offset)) {
+    return null;
+  }
+  return base + offset;
+};
+
+const computePnl = (position: PositionItem | null, currentPrice: number | null) => {
+  if (!position || currentPrice === null || Number.isNaN(currentPrice)) {
+    return { value: null as number | null, percent: null as number | null };
+  }
+  const quantity = Math.abs(position.quantity ?? 0);
+  if (!quantity) {
+    return { value: null, percent: null };
+  }
+  const avgPrice = position.avgPrice ?? 0;
+  const direction = position.direction === 'long' ? 1 : -1;
+  const pnlValue = (currentPrice - avgPrice) * quantity * direction;
+  const base = avgPrice * quantity;
+  const pnlPercent = base > 0 ? (pnlValue / base) * 100 : null;
+  return { value: pnlValue, percent: pnlPercent };
+};
+
+const computeDistribution = (bars: MarketBar[], lastPrice: number | null) => {
+  if (!bars.length) {
+    return { low: null, high: null, position: 0 };
+  }
+  const lows = bars
+    .map((bar) => bar.low)
+    .filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
+  const highs = bars
+    .map((bar) => bar.high)
+    .filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
+  if (!lows.length || !highs.length) {
+    return { low: null, high: null, position: 0 };
+  }
+  const low = Math.min(...lows);
+  const high = Math.max(...highs);
+  if (lastPrice === null || Number.isNaN(lastPrice) || high === low) {
+    return { low, high, position: 0 };
+  }
+  const ratio = ((lastPrice - low) / (high - low)) * 100;
+  const position = Math.max(0, Math.min(100, ratio));
+  return { low, high, position };
+};
+
 function MarketMonitorPanel({
   symbols,
   selectedSymbol,
@@ -101,53 +230,152 @@ function MarketMonitorPanel({
   bars,
   ticker,
   availability,
-  depth,
   fallbackMode,
   monitorActive,
   domSeries,
   signals,
   selectedDuration,
+  position,
+  riskRule,
+  riskRuleSaving,
+  lastSavedRuleId,
   onSymbolChange,
   onTimeframeChange,
   onToggleMonitor,
   onRefresh,
-  onDurationChange
+  onDurationChange,
+  onSaveRiskRule,
+  onToggleRiskRule,
+  onQuickClosePosition,
+  onQuickReversePosition
 }: MarketMonitorPanelProps) {
-
   const latestBar = bars.length > 0 ? bars[bars.length - 1] : undefined;
   const previousBar = bars.length > 1 ? bars[bars.length - 2] : undefined;
   const lastPrice = ticker?.last ?? latestBar?.close ?? null;
   const referencePrice = ticker?.close ?? previousBar?.close ?? latestBar?.open ?? null;
-  const changeValue =
-    ticker?.change ?? (lastPrice !== null && referencePrice !== null ? lastPrice - referencePrice : null);
-  const changePercent =
-    ticker?.changePercent ?? (changeValue !== null && referencePrice ? (changeValue / referencePrice) * 100 : null);
-  const spread =
-    ticker?.spread ??
-    (ticker?.ask != null && ticker?.bid != null
-      ? ticker.ask - ticker.bid
-      : latestBar
-        ? latestBar.high - latestBar.low
-        : null);
+  const changeValue = ticker?.change ?? (lastPrice !== null && referencePrice !== null ? lastPrice - referencePrice : null);
+  const changePercent = ticker?.changePercent ?? (changeValue !== null && referencePrice ? (changeValue / referencePrice) * 100 : null);
+
+  const distribution = useMemo(() => computeDistribution(bars, lastPrice), [bars, lastPrice]);
+  const { value: pnlValue, percent: pnlPercent } = useMemo(() => computePnl(position, lastPrice), [position, lastPrice]);
+
+  const resolvedStopLoss = useMemo(() => resolveRiskPrice(riskRule, 'stopLoss', position), [riskRule, position]);
+  const resolvedTakeProfit = useMemo(() => resolveRiskPrice(riskRule, 'takeProfit', position), [riskRule, position]);
+
+  const [stopLossInput, setStopLossInput] = useState('');
+  const [takeProfitInput, setTakeProfitInput] = useState('');
+  const [dirty, setDirty] = useState(false);
+
+  const fixedRule = riskRule?.type === 'fixed';
+
+  useEffect(() => {
+    if (!fixedRule) {
+      setStopLossInput('');
+      setTakeProfitInput('');
+      setDirty(false);
+      return;
+    }
+    setStopLossInput(resolvedStopLoss != null ? resolvedStopLoss.toFixed(2) : '');
+    setTakeProfitInput(resolvedTakeProfit != null ? resolvedTakeProfit.toFixed(2) : '');
+    setDirty(false);
+  }, [fixedRule, resolvedStopLoss, resolvedTakeProfit, riskRule?.id, selectedSymbol]);
+
+  useEffect(() => {
+    if (!lastSavedRuleId || !riskRule || lastSavedRuleId !== riskRule.id) {
+      return;
+    }
+    if (!fixedRule) {
+      return;
+    }
+    setDirty(false);
+  }, [fixedRule, lastSavedRuleId, riskRule]);
+
+  const stopLossPrice = fixedRule ? parsePrice(stopLossInput) : resolvedStopLoss;
+  const takeProfitPrice = fixedRule ? parsePrice(takeProfitInput) : resolvedTakeProfit;
+
+  const avgPrice = position?.avgPrice ?? null;
+  const stopLossPercent = avgPrice && stopLossPrice != null ? ((stopLossPrice - avgPrice) / avgPrice) * 100 : null;
+  const takeProfitPercent = avgPrice && takeProfitPrice != null ? ((takeProfitPrice - avgPrice) / avgPrice) * 100 : null;
+
+  const positionNotional = position && lastPrice != null ? lastPrice * Math.abs(position.quantity ?? 0) : null;
+
+  const overlays = useMemo<PriceOverlay[]>(() => {
+    const next: PriceOverlay[] = [];
+    if (lastPrice !== null && Number.isFinite(lastPrice)) {
+      next.push({
+        id: 'last-price',
+        price: lastPrice,
+        label: `最新 ${formatNumber(lastPrice)}`,
+        color: '#f59e0b'
+      });
+    }
+    if (position?.avgPrice != null && Number.isFinite(position.avgPrice)) {
+      next.push({
+        id: 'avg-price',
+        price: position.avgPrice,
+        label: `成本 ${formatNumber(position.avgPrice)}`,
+        color: '#c084fc'
+      });
+    }
+    if (stopLossPrice != null && Number.isFinite(stopLossPrice)) {
+      next.push({
+        id: 'stop-loss',
+        price: stopLossPrice,
+        label: `SL ${formatNumber(stopLossPrice)}`,
+        color: '#f87171',
+        dashed: true,
+        draggable: Boolean(fixedRule && position),
+        onDrag: fixedRule
+          ? (price) => {
+              setStopLossInput(price.toFixed(2));
+              setDirty(true);
+            }
+          : undefined
+      });
+    }
+    if (takeProfitPrice != null && Number.isFinite(takeProfitPrice)) {
+      next.push({
+        id: 'take-profit',
+        price: takeProfitPrice,
+        label: `TP ${formatNumber(takeProfitPrice)}`,
+        color: '#60a5fa',
+        dashed: true,
+        draggable: Boolean(fixedRule && position),
+        onDrag: fixedRule
+          ? (price) => {
+              setTakeProfitInput(price.toFixed(2));
+              setDirty(true);
+            }
+          : undefined
+      });
+    }
+    return next;
+  }, [fixedRule, lastPrice, position, stopLossPrice, takeProfitPrice]);
 
   const metrics = useMemo(
     () => [
-      { label: '最新价', value: formatNumber(lastPrice), className: '' },
+      {
+        label: '涨跌额',
+        value: formatNumber(changeValue),
+        className: changeValue && changeValue >= 0 ? styles.metricPositive : styles.metricNegative
+      },
       {
         label: '涨跌幅',
         value: formatPercent(changePercent),
         className: changePercent && changePercent >= 0 ? styles.metricPositive : styles.metricNegative
       },
       {
-        label: '买一 / 卖一',
-        value: `${formatNumber(ticker?.bid)} / ${formatNumber(ticker?.ask)}`,
+        label: '当日高 / 低',
+        value: `${formatNumber(distribution.high)} / ${formatNumber(distribution.low)}`,
         className: ''
       },
-      { label: '价差', value: formatNumber(spread), className: '' },
-      { label: '成交量', value: formatVolume(latestBar?.volume ?? ticker?.lastSize ?? null), className: '' },
-      { label: '更新时间', value: depth.updatedAt ? new Date(depth.updatedAt).toLocaleTimeString() : '—', className: '' }
+      {
+        label: '参考价',
+        value: formatNumber(referencePrice),
+        className: ''
+      }
     ],
-    [changePercent, depth.updatedAt, lastPrice, latestBar?.volume, spread, ticker?.ask, ticker?.bid, ticker?.lastSize]
+    [changePercent, changeValue, distribution.high, distribution.low, referencePrice]
   );
 
   const domSummary = useMemo(() => {
@@ -190,21 +418,66 @@ function MarketMonitorPanel({
     );
   }, [signals]);
 
+  const canSave = Boolean(
+    fixedRule &&
+      position &&
+      (dirty || stopLossPrice !== resolvedStopLoss || takeProfitPrice !== resolvedTakeProfit)
+  );
+
+  const handleSaveRules = () => {
+    if (!fixedRule || !riskRule || !position) {
+      return;
+    }
+    const avg = position.avgPrice ?? 0;
+    const stopLossOffset = stopLossPrice != null ? stopLossPrice - avg : null;
+    const takeProfitOffset = takeProfitPrice != null ? takeProfitPrice - avg : null;
+    onSaveRiskRule({
+      ruleId: riskRule.id,
+      symbol: riskRule.symbol ?? selectedSymbol,
+      enabled: riskRule.enabled,
+      type: 'fixed',
+      stopLossOffset,
+      takeProfitOffset,
+      trailingDistance: riskRule.trailingDistance ?? null,
+      trailingPercent: riskRule.trailingPercent ?? null,
+      maxTimeSpan: riskRule.maxTimeSpan ?? null,
+      positionLimit: riskRule.positionLimit ?? null,
+      lossLimit: riskRule.lossLimit ?? null,
+      notes: riskRule.notes ?? null,
+      atrConfig: riskRule.atrConfig ?? null
+    });
+  };
+
+  const handleToggleRule = () => {
+    if (!riskRule) {
+      return;
+    }
+    onToggleRiskRule(riskRule, !riskRule.enabled);
+  };
+
+  const handleQuickClose = () => {
+    if (position && onQuickClosePosition) {
+      onQuickClosePosition(selectedSymbol, position);
+    }
+  };
+
+  const handleQuickReverse = () => {
+    if (position && onQuickReversePosition) {
+      onQuickReversePosition(selectedSymbol, position);
+    }
+  };
+
   return (
     <section className={styles.panel}>
       <div className={styles.toolbar}>
         <div className={styles.toolbarLeft}>
-          <select
-            className={styles.symbolSelect}
-            value={selectedSymbol}
-            onChange={(event) => onSymbolChange(event.target.value)}
-          >
-            {symbols.map((symbol) => (
-              <option key={symbol.symbol} value={symbol.symbol}>
-                {symbol.symbol} · {symbol.description}
-              </option>
-            ))}
-          </select>
+          <div className={styles.symbolCluster}>
+            <SymbolCombobox value={selectedSymbol} symbols={symbols} onChange={onSymbolChange} />
+            <div className={styles.priceBadge}>
+              <span className={styles.priceBadgeLabel}>最新价</span>
+              <span className={styles.priceBadgeValue}>{formatNumber(lastPrice)}</span>
+            </div>
+          </div>
           <div className={styles.toolbarGroup}>
             {timeframes.map((timeframe) => (
               <button
@@ -256,6 +529,158 @@ function MarketMonitorPanel({
             当前监控已暂停，点击“监控”按钮将重新请求 DOM 指标与 K 线数据并恢复实时订阅。
           </div>
         ) : null}
+        <div className={styles.statusBar}>
+          <div className={styles.statusCard}>
+            <span className={styles.statusLabel}>Today&apos;s change</span>
+            <span className={`${styles.statusValue} ${changeValue && changeValue >= 0 ? styles.metricPositive : styles.metricNegative}`}>
+              {formatCurrency(changeValue)}
+            </span>
+            <span className={`${styles.statusSub} ${changePercent && changePercent >= 0 ? styles.metricPositive : styles.metricNegative}`}>
+              {formatPercent(changePercent)}
+            </span>
+          </div>
+          <div className={styles.distributionCard}>
+            <div className={styles.statusLabel}>Intraday price distribution (low to high)</div>
+            <div className={styles.rangeTrack}>
+              <div className={styles.rangeFill} style={{ width: `${distribution.position}%` }} />
+              <div className={styles.rangeThumb} style={{ left: `${distribution.position}%` }} />
+            </div>
+            <div className={styles.rangeLabels}>
+              <span>L {formatNumber(distribution.low)}</span>
+              <span className={styles.rangeCurrent}>{formatNumber(lastPrice)}</span>
+              <span>H {formatNumber(distribution.high)}</span>
+            </div>
+          </div>
+          <div className={styles.positionCard}>
+            <div className={styles.statusLabel}>Position</div>
+            <div className={styles.positionHeadline}>
+              {position
+                ? `${position.direction === 'long' ? 'Long' : 'Short'} ${formatQuantity(Math.abs(position.quantity ?? 0))}`
+                : 'No position'}
+            </div>
+            <div className={styles.positionSubValue}>{formatCurrency(positionNotional)}</div>
+            <div className={styles.positionLines}>
+              <div className={styles.positionLine}>
+                <span>Current Price</span>
+                <span className={styles.currentPriceValue}>{formatNumber(lastPrice)}</span>
+              </div>
+              <div className={styles.positionLine}>
+                <span>Average cost</span>
+                <span className={styles.averagePriceValue}>{formatNumber(avgPrice)}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div className={styles.pnlRiskRow}>
+          <div className={styles.pnlCard}>
+            <span className={styles.statusLabel}>Live PnL</span>
+            <span
+              className={`${styles.pnlValue} ${
+                pnlValue == null
+                  ? ''
+                  : pnlValue >= 0
+                    ? styles.pnlPositive
+                    : styles.pnlNegative
+              }`.trim()}
+            >
+              {formatCurrency(pnlValue)}
+            </span>
+            <span className={styles.pnlPercent}>{formatPercent(pnlPercent)}</span>
+          </div>
+          <div className={styles.riskCard}>
+            <div className={styles.riskHeader}>
+              <span>Risk Rules</span>
+              <label className={styles.switch}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(riskRule?.enabled)}
+                  onChange={handleToggleRule}
+                  disabled={!riskRule}
+                />
+                <span>Activate</span>
+              </label>
+            </div>
+            <div className={styles.riskMeta}>
+              {riskRule
+                ? `类型：${riskRule.type === 'trailing' ? 'Trail' : 'Fixed'}${riskRule.enabled ? '' : ' · 未启用'}`
+                : '当前未配置专属风险规则'}
+            </div>
+            <div className={styles.riskFields}>
+              <div className={styles.riskField}>
+                <span className={styles.riskLabel}>Stop-loss</span>
+                <div className={styles.riskControl}>
+                  {fixedRule ? (
+                    <input
+                      type="number"
+                      className={styles.riskInput}
+                      value={stopLossInput}
+                      step="0.01"
+                      placeholder="—"
+                      onChange={(event) => {
+                        setStopLossInput(event.target.value);
+                        setDirty(true);
+                      }}
+                      disabled={!position}
+                    />
+                  ) : (
+                    <span className={styles.readonlyValue}>{formatNumber(resolvedStopLoss)}</span>
+                  )}
+                  <span className={styles.riskPercent}>{formatPercent(stopLossPercent)}</span>
+                </div>
+              </div>
+              <div className={styles.riskField}>
+                <span className={styles.riskLabel}>Take-profit</span>
+                <div className={styles.riskControl}>
+                  {fixedRule ? (
+                    <input
+                      type="number"
+                      className={styles.riskInput}
+                      value={takeProfitInput}
+                      step="0.01"
+                      placeholder="—"
+                      onChange={(event) => {
+                        setTakeProfitInput(event.target.value);
+                        setDirty(true);
+                      }}
+                      disabled={!position}
+                    />
+                  ) : (
+                    <span className={styles.readonlyValue}>{formatNumber(resolvedTakeProfit)}</span>
+                  )}
+                  <span className={styles.riskPercent}>{formatPercent(takeProfitPercent)}</span>
+                </div>
+              </div>
+            </div>
+            <div className={styles.riskActions}>
+              <button
+                type="button"
+                className={styles.saveButton}
+                onClick={handleSaveRules}
+                disabled={!canSave || riskRuleSaving}
+              >
+                Save Rules
+              </button>
+              <div className={styles.quickActions}>
+                <button
+                  type="button"
+                  className={styles.quickButton}
+                  onClick={handleQuickClose}
+                  disabled={!position}
+                >
+                  Close Position
+                </button>
+                <button
+                  type="button"
+                  className={styles.quickButton}
+                  onClick={handleQuickReverse}
+                  disabled={!position}
+                >
+                  Reverse Order
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
         <div className={styles.metrics}>
           {metrics.map((metric) => (
             <div key={metric.label} className={styles.metric}>
@@ -338,7 +763,7 @@ function MarketMonitorPanel({
             <span>价格蜡烛图（含成交量）</span>
             <span>{fallbackMode === 'http-polling' ? '实时性降低：已切换为 HTTP 轮询' : '实时模式：WebSocket'}</span>
           </div>
-          <CandlestickChart bars={bars} />
+          <CandlestickChart bars={bars} overlays={overlays} />
           <div className={styles.availability}>{formatTimeRange(availability)}</div>
           <div className={styles.chartFooter}>
             <div className={styles.footerCard}>
@@ -353,7 +778,7 @@ function MarketMonitorPanel({
             </div>
             <div className={styles.footerCard}>
               <span className={styles.footerLabel}>成交量</span>
-              <span className={styles.footerValue}>{formatVolume(latestBar?.volume ?? null)}</span>
+              <span className={styles.footerValue}>{formatVolume(latestBar?.volume ?? ticker?.lastSize ?? null)}</span>
             </div>
             <div className={styles.footerCard}>
               <span className={styles.footerLabel}>买卖盘失衡</span>
