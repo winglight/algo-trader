@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from ..app_logging.environment import build_logging_config
 from ..app_logging.setup import setup_logging
+from ..server.docs_ui import configure_redoc_docs
 from ..server.middleware import RequestIdMiddleware
 from .config import MarketDataApiSettings
 from .query import MarketDataQueryService
@@ -88,8 +89,8 @@ def create_app(
         title=settings.app_name,
         version=settings.version,
         debug=settings.debug,
-        docs_url=settings.docs_url,
-        redoc_url=settings.redoc_url,
+        docs_url=None,
+        redoc_url=None,
         openapi_url=settings.openapi_url,
         lifespan=lifespan,
     )
@@ -111,6 +112,13 @@ def create_app(
         )
 
     include_routes(app)
+
+    configure_redoc_docs(
+        app,
+        docs_url=settings.docs_url,
+        openapi_url=settings.openapi_url,
+        title=settings.app_name,
+    )
 
     return app
 
