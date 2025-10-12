@@ -196,6 +196,28 @@ def test_cors_headers_present_on_failed_login_with_wildcard_origin() -> None:
     assert response.headers.get("access-control-allow-credentials") == "true"
 
 
+def test_cors_headers_present_on_successful_get_with_wildcard_origin() -> None:
+    settings = AppSettings(
+        cors_enabled=True,
+        cors_allow_origins=("*",),
+        cors_allow_credentials=True,
+    )
+    app = create_app(settings=settings, resources=AppResources())
+
+    with TestClient(app) as client:
+        response = client.get(
+            "/health/live",
+            headers={"Origin": "http://localhost:5173"},
+        )
+
+    assert response.status_code == 200
+    assert (
+        response.headers.get("access-control-allow-origin")
+        == "http://localhost:5173"
+    )
+    assert response.headers.get("access-control-allow-credentials") == "true"
+
+
 def test_preflight_without_requested_method_header_returns_success() -> None:
     settings = AppSettings(
         cors_enabled=True,

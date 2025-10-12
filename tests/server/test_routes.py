@@ -1519,6 +1519,28 @@ def test_account_proxy_routes() -> None:
         assert unsubscribe_response.json()["status"] == "unsubscribed"
         assert captured[3]["path"] == "/account/unsubscribe"
 
+        legacy_summary = client.get("/account/summary", headers=headers)
+        assert legacy_summary.status_code == 200
+        assert legacy_summary.json()["account"] == "DU123"
+        assert captured[4]["path"] == "/account"
+        assert captured[4]["params"] == {}
+
+        legacy_positions = client.get("/account/positions", headers=headers)
+        assert legacy_positions.status_code == 200
+        assert legacy_positions.json()["count"] == 1
+        assert captured[5]["path"] == "/positions"
+        assert captured[5]["params"] == {}
+
+        legacy_subscribe = client.post("/account/subscribe", headers=headers)
+        assert legacy_subscribe.status_code == 200
+        assert legacy_subscribe.json()["status"] == "subscribed"
+        assert captured[6]["path"] == "/account/subscribe"
+
+        legacy_unsubscribe = client.post("/account/unsubscribe", headers=headers)
+        assert legacy_unsubscribe.status_code == 200
+        assert legacy_unsubscribe.json()["status"] == "unsubscribed"
+        assert captured[7]["path"] == "/account/unsubscribe"
+
 
 def test_account_proxy_error_response() -> None:
     async def handler(request: httpx.Request) -> httpx.Response:

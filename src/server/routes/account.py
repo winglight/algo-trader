@@ -6,6 +6,9 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
+__all__ = ["router", "legacy_router"]
+
+
 from ..account import (
     AccountField,
     AccountPositionsResponse,
@@ -19,6 +22,7 @@ from ..discovery import ServiceDiscovery, ServiceDiscoveryError, ServiceInstance
 from ..security import AuthenticatedUser, get_current_user
 
 router = APIRouter(prefix="/api/account", tags=["account"])
+legacy_router = APIRouter(tags=["account"], include_in_schema=False)
 
 
 async def _resolve_account_service(
@@ -113,75 +117,11 @@ def _apply_warning(response: Response, warning: str | None) -> None:
         response.headers["X-Account-Service-Status"] = warning
 
 
-@router.get("/summary", response_model=AccountSummaryResponse, summary="Get account summary")
-async def get_account_summary(
+async def _subscribe_to_account_updates(
     request: Request,
     response: Response,
-    refresh: bool = Query(False, description="Force refresh from the account service"),
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> AccountSummaryResponse:
-    client, warning = await _get_account_client(request)
-    if client is None:
-        _apply_warning(response, warning)
-        return _fallback_summary_response()
-    try:
-        summary = await client.fetch_summary(refresh=refresh)
-    except AccountServiceUnavailable as exc:
-        _apply_warning(response, str(exc))
-        return _fallback_summary_response()
-    except AccountServiceResponseError as exc:
-        if exc.status_code >= 500:
-            _apply_warning(
-                response,
-                exc.detail or "Account service returned an error",
-            )
-            return _fallback_summary_response()
-        raise _handle_response_error(exc) from exc
-    _apply_warning(response, warning)
-    return summary
-
-
-@router.get(
-    "/positions",
-    response_model=AccountPositionsResponse,
-    summary="Get account positions",
-)
-async def get_account_positions(
-    request: Request,
-    response: Response,
-    refresh: bool = Query(False, description="Force refresh from the account service"),
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> AccountPositionsResponse:
-    client, warning = await _get_account_client(request)
-    if client is None:
-        _apply_warning(response, warning)
-        return _fallback_positions_response()
-    try:
-        positions = await client.fetch_positions(refresh=refresh)
-    except AccountServiceUnavailable as exc:
-        _apply_warning(response, str(exc))
-        return _fallback_positions_response()
-    except AccountServiceResponseError as exc:
-        if exc.status_code >= 500:
-            _apply_warning(
-                response,
-                exc.detail or "Account service returned an error",
-            )
-            return _fallback_positions_response()
-        raise _handle_response_error(exc) from exc
-    _apply_warning(response, warning)
-    return positions
-
-
-@router.post(
-    "/subscribe",
-    response_model=AccountSubscriptionStatus,
-    summary="Subscribe to account updates",
-)
-async def subscribe_account_updates(
-    request: Request,
-    response: Response,
-    user: AuthenticatedUser = Depends(get_current_user),
+    *,
+    user: AuthenticatedUser,
 ) -> AccountSubscriptionStatus:
     client, warning = await _get_account_client(request)
     if client is None:
@@ -204,15 +144,11 @@ async def subscribe_account_updates(
     return status_payload
 
 
-@router.post(
-    "/unsubscribe",
-    response_model=AccountSubscriptionStatus,
-    summary="Unsubscribe from account updates",
-)
-async def unsubscribe_account_updates(
+async def _unsubscribe_from_account_updates(
     request: Request,
     response: Response,
-    user: AuthenticatedUser = Depends(get_current_user),
+    *,
+    user: AuthenticatedUser,
 ) -> AccountSubscriptionStatus:
     client, warning = await _get_account_client(request)
     if client is None:
@@ -233,3 +169,199 @@ async def unsubscribe_account_updates(
         raise _handle_response_error(exc) from exc
     _apply_warning(response, warning)
     return status_payload
+
+
+async def _fetch_account_summary(
+    request: Request,
+    response: Response,
+    *,
+    refresh: bool,
+    user: AuthenticatedUser,
+) -> AccountSummaryResponse:
+    client, warning = await _get_account_client(request)
+    if client is None:
+        _apply_warning(response, warning)
+        return _fallback_summary_response()
+    try:
+        summary = await client.fetch_summary(refresh=refresh)
+    except AccountServiceUnavailable as exc:
+        _apply_warning(response, str(exc))
+        return _fallback_summary_response()
+    except AccountServiceResponseError as exc:
+        if exc.status_code >= 500:
+            _apply_warning(
+                response,
+                exc.detail or "Account service returned an error",
+            )
+            return _fallback_summary_response()
+        raise _handle_response_error(exc) from exc
+    _apply_warning(response, warning)
+    return summary
+
+
+@router.get("/summary", response_model=AccountSummaryResponse, summary="Get account summary")
+async def get_account_summary(
+    request: Request,
+    response: Response,
+    refresh: bool = Query(False, description="Force refresh from the account service"),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> AccountSummaryResponse:
+    return await _fetch_account_summary(
+        request,
+        response,
+        refresh=refresh,
+        user=user,
+    )
+
+
+@legacy_router.get(
+    "/account/summary",
+    response_model=AccountSummaryResponse,
+    summary="Get account summary",
+)
+async def legacy_account_summary(
+    request: Request,
+    response: Response,
+    refresh: bool = Query(False, description="Force refresh from the account service"),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> AccountSummaryResponse:
+    return await _fetch_account_summary(
+        request,
+        response,
+        refresh=refresh,
+        user=user,
+    )
+
+
+async def _fetch_account_positions(
+    request: Request,
+    response: Response,
+    *,
+    refresh: bool,
+    user: AuthenticatedUser,
+) -> AccountPositionsResponse:
+    client, warning = await _get_account_client(request)
+    if client is None:
+        _apply_warning(response, warning)
+        return _fallback_positions_response()
+    try:
+        positions = await client.fetch_positions(refresh=refresh)
+    except AccountServiceUnavailable as exc:
+        _apply_warning(response, str(exc))
+        return _fallback_positions_response()
+    except AccountServiceResponseError as exc:
+        if exc.status_code >= 500:
+            _apply_warning(
+                response,
+                exc.detail or "Account service returned an error",
+            )
+            return _fallback_positions_response()
+        raise _handle_response_error(exc) from exc
+    _apply_warning(response, warning)
+    return positions
+
+
+@router.get(
+    "/positions",
+    response_model=AccountPositionsResponse,
+    summary="Get account positions",
+)
+async def get_account_positions(
+    request: Request,
+    response: Response,
+    refresh: bool = Query(False, description="Force refresh from the account service"),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> AccountPositionsResponse:
+    return await _fetch_account_positions(
+        request,
+        response,
+        refresh=refresh,
+        user=user,
+    )
+
+
+@legacy_router.get(
+    "/account/positions",
+    response_model=AccountPositionsResponse,
+    summary="Get account positions",
+)
+async def legacy_account_positions(
+    request: Request,
+    response: Response,
+    refresh: bool = Query(False, description="Force refresh from the account service"),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> AccountPositionsResponse:
+    return await _fetch_account_positions(
+        request,
+        response,
+        refresh=refresh,
+        user=user,
+    )
+
+
+@router.post(
+    "/subscribe",
+    response_model=AccountSubscriptionStatus,
+    summary="Subscribe to account updates",
+)
+async def subscribe_account_updates(
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> AccountSubscriptionStatus:
+    return await _subscribe_to_account_updates(
+        request,
+        response,
+        user=user,
+    )
+
+
+@legacy_router.post(
+    "/account/subscribe",
+    response_model=AccountSubscriptionStatus,
+    summary="Subscribe to account updates",
+)
+async def legacy_subscribe_account_updates(
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> AccountSubscriptionStatus:
+    return await _subscribe_to_account_updates(
+        request,
+        response,
+        user=user,
+    )
+
+
+@router.post(
+    "/unsubscribe",
+    response_model=AccountSubscriptionStatus,
+    summary="Unsubscribe from account updates",
+)
+async def unsubscribe_account_updates(
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> AccountSubscriptionStatus:
+    return await _unsubscribe_from_account_updates(
+        request,
+        response,
+        user=user,
+    )
+
+
+@legacy_router.post(
+    "/account/unsubscribe",
+    response_model=AccountSubscriptionStatus,
+    summary="Unsubscribe from account updates",
+)
+async def legacy_unsubscribe_account_updates(
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> AccountSubscriptionStatus:
+    return await _unsubscribe_from_account_updates(
+        request,
+        response,
+        user=user,
+    )
