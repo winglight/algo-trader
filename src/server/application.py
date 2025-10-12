@@ -29,6 +29,7 @@ from .optimizer import OptimizerServiceClient
 from .risk import RiskServiceClient
 from .strategy import StrategyServiceClient
 from .config import AppSettings, load_app_settings
+from .environment import ensure_server_env_loaded
 from .anyio_compat import register_asyncio_loop
 from .middleware import (
     AuthMiddleware,
@@ -62,6 +63,7 @@ def create_app(
 ) -> FastAPI:
     """Create and configure the FastAPI application."""
 
+    ensure_server_env_loaded()
     settings = settings or load_app_settings()
     provided_resources = resources
     resources = resources or AppResources()

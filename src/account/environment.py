@@ -34,13 +34,22 @@ ROOT_ENV_FALLBACK_PATHS: tuple[Path, ...] = (
     _MODULE_ROOT / ".env.example",
 )
 
-ACCOUNT_ENV_PRIMARY_PATHS: tuple[Path, ...] = (
-    _cwd_config_dir() / "account_service.env",
-    _CONFIG_DIR / "account_service.env",
-)
-ACCOUNT_ENV_FALLBACK_PATHS: tuple[Path, ...] = (
-    _cwd_config_dir() / "account_service.env.example",
-    _CONFIG_DIR / "account_service.env.example",
+_ACCOUNT_ENV_FILENAMES = ("account.env", "account_service.env")
+_ACCOUNT_ENV_EXAMPLE_FILENAMES = tuple(f"{name}.example" for name in _ACCOUNT_ENV_FILENAMES)
+
+
+def _build_candidate_paths(*filenames: str) -> tuple[Path, ...]:
+    paths: list[Path] = []
+    config_dir = _cwd_config_dir()
+    for name in filenames:
+        paths.append(config_dir / name)
+        paths.append(_CONFIG_DIR / name)
+    return tuple(paths)
+
+
+ACCOUNT_ENV_PRIMARY_PATHS: tuple[Path, ...] = _build_candidate_paths(*_ACCOUNT_ENV_FILENAMES)
+ACCOUNT_ENV_FALLBACK_PATHS: tuple[Path, ...] = _build_candidate_paths(
+    *_ACCOUNT_ENV_EXAMPLE_FILENAMES
 )
 
 
@@ -119,7 +128,7 @@ def load_account_environment(
 
     for path in _existing_paths(account_primary_paths):
         values = parse_env_file(path)
-        _apply_env(values, overwrite=False)
+        _apply_env(values, overwrite=True)
         loaded[str(path)] = values
 
     for path in _existing_paths(account_fallback_paths):
