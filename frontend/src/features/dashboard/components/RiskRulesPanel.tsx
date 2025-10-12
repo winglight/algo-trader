@@ -4,6 +4,8 @@ import type { RiskRuleItem } from '../types';
 
 interface RiskRulesPanelProps {
   rules: RiskRuleItem[];
+  onViewRule: (rule: RiskRuleItem) => void;
+  onRefresh?: () => void;
 }
 
 const formatNumber = (value?: number | null, digits = 2): string => {
@@ -20,9 +22,7 @@ const formatPercent = (value?: number | null): string => {
   return `${(value * 100).toFixed(1)}%`;
 };
 
-const formatPositionLimit = (
-  limit: RiskRuleItem['positionLimit']
-): string => {
+const formatPositionLimit = (limit: RiskRuleItem['positionLimit']): string => {
   if (!limit) {
     return '-';
   }
@@ -50,9 +50,13 @@ const formatLastEvent = (timestamp?: string | null): string => {
   return date.toLocaleString();
 };
 
-function RiskRulesPanel({ rules }: RiskRulesPanelProps) {
+function RiskRulesPanel({ rules, onViewRule, onRefresh }: RiskRulesPanelProps) {
   return (
-    <PanelCard title="风险规则" subtitle="规则状态与风险限制概览">
+    <PanelCard
+      title="风险规则"
+      subtitle="规则状态与仓位控制"
+      actions={[onRefresh ? { label: '刷新', onClick: onRefresh } : null].filter(Boolean) as { label: string; onClick?: () => void }[]}
+    >
       <div className={styles.tableWrapper}>
         <table className={styles.table}>
           <thead>
@@ -71,24 +75,23 @@ function RiskRulesPanel({ rules }: RiskRulesPanelProps) {
           <tbody>
             {rules.map((rule) => (
               <tr key={rule.id}>
-                <td>{rule.symbol ?? '全局'}</td>
+                <td>
+                  <button type="button" className={styles.ruleButton} onClick={() => onViewRule(rule)}>
+                    {rule.symbol ?? '全局'}
+                  </button>
+                </td>
                 <td className={rule.enabled ? styles.enabled : styles.disabled}>
                   {rule.enabled ? '启用' : '停用'}
                 </td>
                 <td>
-                  <span className={styles.ruleType}>
-                    {rule.type === 'trailing' ? '跟踪' : '固定'}
-                  </span>
+                  <span className={styles.ruleType}>{rule.type === 'trailing' ? '跟踪' : '固定'}</span>
                 </td>
                 <td>{formatPositionLimit(rule.positionLimit)}</td>
                 <td>{formatNumber(rule.stopLossOffset)}</td>
                 <td>{formatNumber(rule.takeProfitOffset)}</td>
                 <td>
                   {rule.type === 'trailing'
-                    ? [
-                        formatNumber(rule.trailingDistance),
-                        formatPercent(rule.trailingPercent)
-                      ]
+                    ? [formatNumber(rule.trailingDistance), formatPercent(rule.trailingPercent)]
                         .filter((value) => value !== '-')
                         .join(' / ') || '—'
                     : '—'}

@@ -4,6 +4,8 @@ import { AccountSummary } from '../types';
 
 interface AccountSummaryCardProps {
   account: AccountSummary;
+  onRefresh?: () => void;
+  onViewDetails?: () => void;
 }
 
 function formatCurrency(value: number, currency: string | null | undefined) {
@@ -15,12 +17,15 @@ function formatCurrency(value: number, currency: string | null | undefined) {
   });
 }
 
-function AccountSummaryCard({ account }: AccountSummaryCardProps) {
+function AccountSummaryCard({ account, onRefresh, onViewDetails }: AccountSummaryCardProps) {
   return (
     <PanelCard
       title="账户概览"
       subtitle="实时账户资金与盈亏"
-      actions={[{ label: '刷新' }, { label: '查看明细' }]}
+      actions={[
+        onRefresh ? { label: '刷新', onClick: onRefresh } : null,
+        onViewDetails ? { label: '资金明细', onClick: onViewDetails } : null
+      ].filter(Boolean) as { label: string; onClick?: () => void }[]}
       badges={[
         { label: `账户：${account.accountId}` },
         account.currency ? { label: `币种：${account.currency}` } : null
@@ -37,17 +42,13 @@ function AccountSummaryCard({ account }: AccountSummaryCardProps) {
         </div>
         <div className={styles.metric}>
           <span className={styles.label}>当日盈亏</span>
-          <span
-            className={`${styles.value} ${account.pnlDaily >= 0 ? styles.positive : styles.negative}`}
-          >
+          <span className={`${styles.value} ${account.pnlDaily >= 0 ? styles.positive : styles.negative}`.trim()}>
             {formatCurrency(account.pnlDaily, account.currency)}
           </span>
         </div>
         <div className={styles.metric}>
           <span className={styles.label}>累计盈亏</span>
-          <span
-            className={`${styles.value} ${account.pnlTotal >= 0 ? styles.positive : styles.negative}`}
-          >
+          <span className={`${styles.value} ${account.pnlTotal >= 0 ? styles.positive : styles.negative}`.trim()}>
             {formatCurrency(account.pnlTotal, account.currency)}
           </span>
         </div>
