@@ -237,6 +237,11 @@ export interface MarketAvailability {
   start?: string | null;
   end?: string | null;
   refreshedAt?: string;
+  status?: 'ready' | 'missing' | 'unknown';
+  suggestedStart?: string | null;
+  suggestedEnd?: string | null;
+  pendingBackfill?: boolean;
+  backfillJobId?: string | null;
 }
 
 export interface MarketTickerSnapshot {
