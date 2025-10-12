@@ -23,9 +23,10 @@ from ..schemas import (
 from ..generation import StrategyGenerationError
 from .tasks import _get_service
 
-__all__ = ["router"]
+__all__ = ["router", "compat_router"]
 
-router = APIRouter(prefix="/api/optimize", tags=["optimizer-compat"])
+router = APIRouter(prefix="/optimize", tags=["optimizer"])
+compat_router = APIRouter(prefix="/api", tags=["optimizer"], include_in_schema=False)
 
 _DEFAULT_METADATA = OptimizerMetadataResponse(
     base_metrics=["mid_price", "bid_volume", "ask_volume", "delta_volume"],
@@ -174,3 +175,6 @@ async def generate_strategy_from_report(
     except StrategyGenerationError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return StrategyGenerationResponse.from_domain(result)
+
+
+compat_router.include_router(router)
