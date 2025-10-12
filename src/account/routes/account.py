@@ -19,12 +19,9 @@ def _get_service(request: Request) -> AccountDataService:
     return service
 
 
-@router.get("/account", summary="Retrieve the latest account snapshot")
-async def get_account(
-    request: Request,
-    refresh: bool = Query(False, description="Force refresh from IB gateway"),
+async def _fetch_account_summary(
+    service: AccountDataService, *, refresh: bool
 ) -> dict[str, object]:
-    service = _get_service(request)
     try:
         snapshot = await service.get_account_snapshot(refresh=refresh)
     except AccountDataUnavailable as exc:
@@ -35,12 +32,27 @@ async def get_account(
     return snapshot.to_dict()
 
 
-@router.get("/positions", summary="Return the latest positions snapshot")
-async def get_positions(
+@router.get("/account", summary="Retrieve the latest account snapshot")
+async def get_account(
     request: Request,
     refresh: bool = Query(False, description="Force refresh from IB gateway"),
 ) -> dict[str, object]:
     service = _get_service(request)
+    return await _fetch_account_summary(service, refresh=refresh)
+
+
+@router.get("/account/summary", summary="Retrieve the latest account snapshot")
+async def get_account_summary(
+    request: Request,
+    refresh: bool = Query(False, description="Force refresh from IB gateway"),
+) -> dict[str, object]:
+    service = _get_service(request)
+    return await _fetch_account_summary(service, refresh=refresh)
+
+
+async def _fetch_positions(
+    service: AccountDataService, *, refresh: bool
+) -> dict[str, object]:
     try:
         account, positions = await service.get_positions_snapshot(refresh=refresh)
     except AccountDataUnavailable as exc:
@@ -55,6 +67,24 @@ async def get_positions(
         "positions": [position.to_dict() for position in positions],
         "count": len(positions),
     }
+
+
+@router.get("/positions", summary="Return the latest positions snapshot")
+async def get_positions(
+    request: Request,
+    refresh: bool = Query(False, description="Force refresh from IB gateway"),
+) -> dict[str, object]:
+    service = _get_service(request)
+    return await _fetch_positions(service, refresh=refresh)
+
+
+@router.get("/account/positions", summary="Return the latest positions snapshot")
+async def get_account_positions(
+    request: Request,
+    refresh: bool = Query(False, description="Force refresh from IB gateway"),
+) -> dict[str, object]:
+    service = _get_service(request)
+    return await _fetch_positions(service, refresh=refresh)
 
 
 @router.post("/account/subscribe", summary="Start account update publishing")

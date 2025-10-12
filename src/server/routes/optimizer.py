@@ -15,9 +15,10 @@ from ..optimizer import (
 )
 from ..security import AuthenticatedUser, get_current_user
 
-__all__ = ["router"]
+__all__ = ["router", "compat_router"]
 
-router = APIRouter(prefix="/api/optimizer", tags=["optimizer"])
+router = APIRouter(prefix="/optimizer", tags=["optimizer"])
+compat_router = APIRouter(prefix="/api", tags=["optimizer"], include_in_schema=False)
 
 
 class OptimizerJobSubmissionRequest(BaseModel):
@@ -161,3 +162,6 @@ async def get_optimizer_job_result(
         ) from exc
     except OptimizerServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+
+
+compat_router.include_router(router)
