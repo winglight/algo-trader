@@ -1,68 +1,20 @@
-const getEnvRecord = (): Record<string, string | undefined> => {
-  const metaEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
-  if (metaEnv) {
-    return metaEnv;
-  }
-  const globalEnv = (globalThis as { __VITE_ENV__?: Record<string, string | undefined> }).__VITE_ENV__;
-  if (globalEnv) {
-    return globalEnv;
-  }
-  const processEnv = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
-  if (processEnv) {
-    return processEnv;
-  }
-  return {};
+import type { RiskDefaults } from '@services/systemApi';
+
+const FALLBACK_STOP_LOSS_RATIO = 0.05;
+const FALLBACK_TAKE_PROFIT_RATIO = 0.05;
+const FALLBACK_DEFAULT_LEVERAGE = 1;
+const FALLBACK_FUTURES_LEVERAGE = 20;
+const FALLBACK_LEVERAGE_OVERRIDES: Record<string, number> = {
+  ES: 20,
+  MES: 20,
+  NQ: 20,
+  MNQ: 20,
+  YM: 20,
+  MYM: 20,
+  RTY: 20,
+  M2K: 20,
+  VX: 10
 };
-
-const env = getEnvRecord();
-
-const toNumber = (value: string | undefined, fallback: number): number => {
-  if (typeof value !== 'string') {
-    return fallback;
-  }
-  const parsed = Number(value.trim());
-  if (Number.isFinite(parsed)) {
-    return parsed;
-  }
-  return fallback;
-};
-
-const toPositiveNumber = (value: string | undefined, fallback: number): number => {
-  const parsed = toNumber(value, fallback);
-  return parsed > 0 ? parsed : fallback;
-};
-
-const parseLeverageOverrides = (value: string | undefined): Record<string, number> => {
-  if (!value) {
-    return {};
-  }
-  return value
-    .split(',')
-    .map((item) => item.trim())
-    .filter(Boolean)
-    .reduce<Record<string, number>>((accumulator, entry) => {
-      const [symbolPart, leveragePart] = entry.split(':');
-      if (!symbolPart || !leveragePart) {
-        return accumulator;
-      }
-      const normalizedSymbol = symbolPart.trim().toUpperCase();
-      if (!normalizedSymbol) {
-        return accumulator;
-      }
-      const leverage = Number(leveragePart.trim());
-      if (!Number.isFinite(leverage) || leverage <= 0) {
-        return accumulator;
-      }
-      accumulator[normalizedSymbol] = leverage;
-      return accumulator;
-    }, {});
-};
-
-const STOP_LOSS_RATIO = Math.abs(toNumber(env.VITE_RISK_STOP_LOSS_RATIO, 0.01));
-const TAKE_PROFIT_RATIO = Math.abs(toNumber(env.VITE_RISK_TAKE_PROFIT_RATIO, 0.02));
-const DEFAULT_LEVERAGE = toPositiveNumber(env.VITE_RISK_DEFAULT_LEVERAGE, 1);
-const DEFAULT_FUTURES_LEVERAGE = toPositiveNumber(env.VITE_RISK_DEFAULT_FUTURES_LEVERAGE, 20);
-const LEVERAGE_OVERRIDES = parseLeverageOverrides(env.VITE_RISK_LEVERAGE_OVERRIDES);
 
 const extractRootSymbol = (symbol: string | null | undefined): string | null => {
   if (!symbol) {
@@ -90,23 +42,37 @@ export interface RiskRatioConfig {
   leverageOverrides: Record<string, number>;
 }
 
-export const getRiskRatioConfig = (): RiskRatioConfig => ({
-  stopLossRatio: STOP_LOSS_RATIO,
-  takeProfitRatio: TAKE_PROFIT_RATIO,
-  defaultLeverage: DEFAULT_LEVERAGE,
-  futuresLeverage: DEFAULT_FUTURES_LEVERAGE,
-  leverageOverrides: LEVERAGE_OVERRIDES
-});
+export const getRiskRatioConfig = (defaults?: RiskDefaults | null): RiskRatioConfig => {
+  const stopLossRatio = Math.abs(defaults?.stopLossRatio ?? FALLBACK_STOP_LOSS_RATIO);
+  const takeProfitRatio = Math.abs(defaults?.takeProfitRatio ?? FALLBACK_TAKE_PROFIT_RATIO);
+  const defaultLeverage = defaults?.leverageIndexDefault ?? FALLBACK_DEFAULT_LEVERAGE;
+  const futuresLeverage = defaults?.leverageIndexDefault ?? FALLBACK_FUTURES_LEVERAGE;
+  const leverageOverrides = {
+    ...(defaults?.leverageOverrides ?? FALLBACK_LEVERAGE_OVERRIDES)
+  };
 
-export const getLeverageForSymbol = (symbol: string | null | undefined): number => {
+  return {
+    stopLossRatio,
+    takeProfitRatio,
+    defaultLeverage: defaultLeverage > 0 ? defaultLeverage : FALLBACK_DEFAULT_LEVERAGE,
+    futuresLeverage: futuresLeverage > 0 ? futuresLeverage : FALLBACK_FUTURES_LEVERAGE,
+    leverageOverrides
+  };
+};
+
+export const getLeverageForSymbol = (
+  symbol: string | null | undefined,
+  defaults?: RiskDefaults | null
+): number => {
+  const config = getRiskRatioConfig(defaults);
   const root = extractRootSymbol(symbol);
-  if (root && LEVERAGE_OVERRIDES[root]) {
-    return LEVERAGE_OVERRIDES[root];
+  if (root && config.leverageOverrides[root]) {
+    return config.leverageOverrides[root];
   }
   if (typeof symbol === 'string' && isLikelyFuturesSymbol(symbol)) {
-    return DEFAULT_FUTURES_LEVERAGE;
+    return config.futuresLeverage;
   }
-  return DEFAULT_LEVERAGE;
+  return config.defaultLeverage;
 };
 
 export interface RiskTargetComputationInput {
@@ -126,13 +92,14 @@ export interface RiskTargetComputationResult {
 }
 
 export const computeRiskTargets = (
-  input: RiskTargetComputationInput
+  input: RiskTargetComputationInput,
+  defaults?: RiskDefaults | null
 ): RiskTargetComputationResult | null => {
   if (!input || !Number.isFinite(input.avgPrice) || input.avgPrice <= 0) {
     return null;
   }
-  const config = getRiskRatioConfig();
-  const leverage = getLeverageForSymbol(input.symbol);
+  const config = getRiskRatioConfig(defaults);
+  const leverage = getLeverageForSymbol(input.symbol, defaults);
   const safeLeverage = leverage > 0 ? leverage : 1;
 
   const stopLossPercent = config.stopLossRatio / safeLeverage;
