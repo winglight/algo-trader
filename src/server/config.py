@@ -53,6 +53,7 @@ class AppSettings:
     cors_allow_headers: Tuple[str, ...] = field(
         default_factory=lambda: ("*",),
     )
+    cors_allow_credentials: bool = True
     admin_username: str = "admin"
     admin_password: str = "admin"
     jwt_secret: str = "change-me"
@@ -257,6 +258,10 @@ def load_app_settings(env: dict[str, str] | None = None) -> AppSettings:
     )
     cors_methods = _split_env_list(env.get("APP_CORS_ALLOW_METHODS")) or ("*",)
     cors_headers = _split_env_list(env.get("APP_CORS_ALLOW_HEADERS")) or ("*",)
+    cors_allow_credentials = env.get(
+        "APP_CORS_ALLOW_CREDENTIALS",
+        str(defaults.cors_allow_credentials),
+    ).lower() in {"1", "true", "yes"}
 
     admin_username = env.get("ADMIN_USERNAME", defaults.admin_username)
     admin_password = env.get("ADMIN_PASSWORD", defaults.admin_password)
@@ -326,6 +331,7 @@ def load_app_settings(env: dict[str, str] | None = None) -> AppSettings:
         cors_allow_origins=cors_origins,
         cors_allow_methods=cors_methods,
         cors_allow_headers=cors_headers,
+        cors_allow_credentials=cors_allow_credentials,
         admin_username=admin_username,
         admin_password=admin_password,
         jwt_secret=jwt_secret,
