@@ -10,15 +10,15 @@ npm install
 npm run dev
 ```
 
-开发服务器默认运行在 `http://localhost:5173`，并与主程序后端通过 REST 与 WebSocket 交互（待后续联调）。若未显式配置 `VITE_API_BASE_URL`，前端会默认使用 `http://localhost:8000` 作为后端接口基地址。
+开发服务器默认运行在 `http://localhost:5173`，并与主程序后端通过 REST 与 WebSocket 交互（待后续联调）。若未显式配置 `VITE_API_BASE_URL`，前端会默认使用**当前页面所在的同源地址**来发起接口请求。
 
 要在本地开发或部署时覆盖默认后端地址，可通过下列任意方式指定 `VITE_API_BASE_URL`（以及可选的 `VITE_WS_URL`）：
 
 1. **`.env` 文件**：在 `frontend/` 目录创建 `.env.local` 或 `.env.development.local` 并写入（可参考仓库自带的 `.env.example`）：
 
    ```ini
-   VITE_API_BASE_URL=http://your-backend-host:8000
-   VITE_WS_URL=ws://your-backend-host:8001
+   VITE_API_BASE_URL=https://your-backend-host.example/api
+   VITE_WS_URL=wss://your-backend-host.example/ws
    ```
 
    重新启动 `npm run dev` 后生效。

@@ -1,5 +1,5 @@
 import type { NotificationItem } from '@features/dashboard/types';
-import { resolveApiUrl } from './config.js';
+import { resolveRequestUrl } from './config.js';
 
 export interface NotificationRecordPayload {
   id?: string;
@@ -37,24 +37,12 @@ export class NotificationsApiError extends Error {
   }
 }
 
-const absoluteUrl = (path: string): string => {
-  const resolved = resolveApiUrl(path);
-  if (resolved.startsWith('http://') || resolved.startsWith('https://')) {
-    return resolved;
-  }
-  if (typeof window !== 'undefined' && window.location) {
-    const prefix = resolved.startsWith('/') ? '' : '/';
-    return `${window.location.origin}${prefix}${resolved}`;
-  }
-  return resolved;
-};
-
 const requestJson = async <T>(
   path: string,
   token: string,
   init: RequestInit = {}
 ): Promise<T> => {
-  const url = absoluteUrl(path);
+  const url = resolveRequestUrl(path);
   const headers: HeadersInit = {
     Accept: 'application/json',
     Authorization: `Bearer ${token}`,
@@ -121,15 +109,18 @@ export const listNotifications = async (
   token: string,
   params: NotificationListParams = {}
 ): Promise<NotificationListResult> => {
-  const url = new URL(absoluteUrl('/notifications'));
+  const searchParams = new URLSearchParams();
   if (params.limit) {
-    url.searchParams.set('limit', params.limit.toString());
+    searchParams.set('limit', params.limit.toString());
   }
   if (params.unreadOnly) {
-    url.searchParams.set('unread_only', 'true');
+    searchParams.set('unread_only', 'true');
   }
 
-  const payload = await requestJson<NotificationListResponse>(url.toString(), token, {
+  const query = searchParams.toString();
+  const endpoint = query ? `/notifications?${query}` : '/notifications';
+
+  const payload = await requestJson<NotificationListResponse>(endpoint, token, {
     method: 'GET'
   });
 
@@ -160,7 +151,7 @@ export const acknowledgeAllNotifications = async (token: string): Promise<number
 };
 
 export const deleteNotification = async (token: string, id: string): Promise<void> => {
-  const url = absoluteUrl(`/notifications/${id}`);
+  const url = resolveRequestUrl(`/notifications/${id}`);
   const headers: HeadersInit = {
     Accept: 'application/json',
     Authorization: `Bearer ${token}`

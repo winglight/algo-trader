@@ -1,4 +1,4 @@
-import { resolveApiUrl } from './config.js';
+import { resolveRequestUrl } from './config.js';
 
 export interface LoginResponse {
   accessToken: string;
@@ -37,7 +37,7 @@ const withJson = async <T>(response: Response): Promise<T> => {
 };
 
 export const login = async (username: string, password: string): Promise<LoginResponse> => {
-  const url = resolveApiUrl('/login');
+  const url = resolveRequestUrl('/login');
   const response = await fetch(url, {
     method: 'POST',
     headers: {
@@ -59,7 +59,7 @@ export const login = async (username: string, password: string): Promise<LoginRe
 };
 
 export const fetchCurrentUser = async (token: string): Promise<SessionUser> => {
-  const url = resolveApiUrl('/auth/me');
+  const url = resolveRequestUrl('/auth/me');
   const response = await fetch(url, {
     headers: {
       Authorization: `Bearer ${token}`
