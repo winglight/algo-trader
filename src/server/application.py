@@ -47,6 +47,7 @@ from .notifications import NotificationManager, NotificationRepository
 from .market_data import BackfillManager, MarketDataCatalog, MarketDataServiceClient
 from .resources import AppResources
 from .services import ServiceController, ServiceHealthChecker, ServiceRegistry
+from .discovery import RedisServiceDiscovery, ServiceDiscovery, ServiceDiscoveryError
 from .websocket import WebSocketHub, forward_redis_events
 from .routes import include_routes
 
@@ -90,12 +91,6 @@ def create_app(
         notification_repository = None
         redis_forward_task = None
         redis_forward_stop: asyncio.Event | None = None
-        account_client = getattr(app.state, "account_client", None)
-        orders_client = getattr(app.state, "orders_client", None)
-        market_data_client = getattr(app.state, "market_data_client", None)
-        risk_client = getattr(app.state, "risk_client", None)
-        strategy_client = getattr(app.state, "strategy_client", None)
-        optimizer_client = getattr(app.state, "optimizer_client", None)
         if resources.database_factory is not None:
             database_engine = resources.database_factory()
             app.state.database_engine = database_engine
@@ -148,18 +143,24 @@ def create_app(
                 dispose = getattr(database_engine, "dispose", None)
                 if callable(dispose):
                     await dispose()
-            if account_client is not None:
-                await account_client.aclose()
-            if orders_client is not None:
-                await orders_client.aclose()
-            if market_data_client is not None:
-                await market_data_client.aclose()
-            if risk_client is not None:
-                await risk_client.aclose()
-            if strategy_client is not None:
-                await strategy_client.aclose()
-            if optimizer_client is not None:
-                await optimizer_client.aclose()
+            current_account_client = getattr(app.state, "account_client", None)
+            if current_account_client is not None:
+                await current_account_client.aclose()
+            current_orders_client = getattr(app.state, "orders_client", None)
+            if current_orders_client is not None:
+                await current_orders_client.aclose()
+            current_market_client = getattr(app.state, "market_data_client", None)
+            if current_market_client is not None:
+                await current_market_client.aclose()
+            current_risk_client = getattr(app.state, "risk_client", None)
+            if current_risk_client is not None:
+                await current_risk_client.aclose()
+            current_strategy_client = getattr(app.state, "strategy_client", None)
+            if current_strategy_client is not None:
+                await current_strategy_client.aclose()
+            current_optimizer_client = getattr(app.state, "optimizer_client", None)
+            if current_optimizer_client is not None:
+                await current_optimizer_client.aclose()
             for queue in app.state.queues.values():
                 await queue.requeue_inflight()
             if redis_forward_stop is not None:
@@ -203,6 +204,18 @@ def create_app(
         restart_timeout=settings.service_restart_timeout,
     )
     app.state.service_controller = service_controller
+
+    service_discovery: ServiceDiscovery | None = resources.service_discovery
+    if (
+        service_discovery is None
+        and resources.redis_manager is not None
+        and settings.service_discovery_enabled
+    ):
+        service_discovery = RedisServiceDiscovery(
+            resources.redis_manager,
+            registry_key=settings.service_discovery_registry_key,
+        )
+    app.state.service_discovery = service_discovery
 
     catalog = resources.market_data_catalog or MarketDataCatalog(
         settings.market_data_path

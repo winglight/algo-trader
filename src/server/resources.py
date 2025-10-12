@@ -25,6 +25,7 @@ if TYPE_CHECKING:  # pragma: no cover - used for type hints only
     from .websocket import WebSocketHub
     from .notifications import NotificationManager
     from .services import ServiceController, ServiceHealthChecker, ServiceRegistry
+    from .discovery import ServiceDiscovery
     from .market_data import (
         BackfillManager,
         MarketDataCatalog,
@@ -61,6 +62,7 @@ class AppResources:
     service_registry: "ServiceRegistry | None" = None
     service_health_checker: "ServiceHealthChecker | None" = None
     service_controller: "ServiceController | None" = None
+    service_discovery: "ServiceDiscovery | None" = None
     market_data_catalog: "MarketDataCatalog | None" = None
     backfill_manager: "BackfillManager | None" = None
     account_client: "AccountServiceClient | None" = None
