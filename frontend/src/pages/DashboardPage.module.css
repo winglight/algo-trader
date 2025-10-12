@@ -1,34 +1,50 @@
 .page {
   display: flex;
   flex-direction: column;
-  gap: 1.5rem;
+  gap: 1.25rem;
+  padding: 1rem 1.25rem 1.5rem;
+  min-height: 100%;
+  background: radial-gradient(circle at top left, rgba(30, 41, 82, 0.3), transparent 45%),
+    radial-gradient(circle at bottom right, rgba(15, 118, 110, 0.2), transparent 40%);
 }
 
-.layoutGrid {
+.layout {
   display: grid;
-  grid-template-columns: minmax(260px, 320px) minmax(0, 1fr) minmax(260px, 360px);
-  gap: 1.5rem;
-  align-items: flex-start;
+  grid-template-columns: minmax(260px, 320px) minmax(540px, 1fr) minmax(260px, 340px);
+  gap: 1.25rem;
+  align-items: start;
 }
 
-.column {
+.leftColumn,
+.centerColumn,
+.rightColumn {
   display: flex;
   flex-direction: column;
-  gap: 1.25rem;
+  gap: 1rem;
 }
 
-@media (max-width: 1320px) {
-  .layoutGrid {
-    grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
+@media (max-width: 1380px) {
+  .layout {
+    grid-template-columns: minmax(260px, 320px) minmax(0, 1fr);
   }
 
-  .layoutGrid > :last-child {
+  .rightColumn {
     grid-column: 1 / -1;
   }
 }
 
-@media (max-width: 960px) {
-  .layoutGrid {
+@media (max-width: 980px) {
+  .page {
+    padding: 0.75rem;
+  }
+
+  .layout {
     grid-template-columns: 1fr;
+  }
+
+  .leftColumn,
+  .centerColumn,
+  .rightColumn {
+    gap: 0.85rem;
   }
 }

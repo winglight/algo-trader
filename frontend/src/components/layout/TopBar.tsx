@@ -1,4 +1,3 @@
-import { Link } from 'react-router-dom';
 import clsx from 'clsx';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import { logout, openLoginDialog } from '@store/slices/authSlice';
@@ -70,9 +69,13 @@ function TopBar({ onOpenNotifications, onOpenLogs, onOpenConfiguration }: TopBar
         <button type="button" className={styles.iconButton} onClick={onOpenLogs}>
           日志
         </button>
-        <Link to="/optimizer" className={clsx(styles.iconButton, styles.linkButton)}>
+        <button
+          type="button"
+          className={clsx(styles.iconButton, styles.linkButton)}
+          onClick={() => window.open('/optimizer', '_blank', 'noopener,noreferrer')}
+        >
           Optimizer
-        </Link>
+        </button>
         <div className={styles.userBadge}>
           <div className={styles.userInfo}>
             <span className={styles.userName}>{user?.username ?? '访客用户'}</span>

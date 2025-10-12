@@ -205,7 +205,7 @@ function StrategyDetailPanel({ strategy, metrics, performance, fallbackMode }: S
   if (!strategy) {
     return (
       <div className={styles.stack}>
-        <PanelCard title="策略详情" subtitle="选择策略以查看实时状态">
+        <PanelCard title="策略详情">
           <div className={styles.empty}>请在左侧列表中选择一个策略。</div>
         </PanelCard>
       </div>
@@ -214,7 +214,8 @@ function StrategyDetailPanel({ strategy, metrics, performance, fallbackMode }: S
 
   return (
     <div className={styles.stack}>
-      <PanelCard title="策略详情" subtitle={modeLabel[strategy.mode] ?? strategy.mode}>
+      <PanelCard title="策略详情">
+        <div className={styles.modeTag}>{modeLabel[strategy.mode] ?? strategy.mode}</div>
         {fallbackMode === 'http-polling' ? (
           <div className={styles.notice}>已进入 HTTP 轮询模式，数据刷新频率可能降低。</div>
         ) : null}
@@ -244,7 +245,7 @@ function StrategyDetailPanel({ strategy, metrics, performance, fallbackMode }: S
         {renderSchedule(strategy)}
         {renderParameters(strategy)}
       </PanelCard>
-      <PanelCard title="实时指标与绩效" subtitle="监控最新指标及成交记录">
+      <PanelCard title="实时指标与绩效">
         <div className={styles.section}>
           <div className={styles.sectionHeaderRow}>
             <span>实时指标</span>

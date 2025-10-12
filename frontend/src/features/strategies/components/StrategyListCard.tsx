@@ -51,7 +51,7 @@ function StrategyListCard({
   onStop
 }: StrategyListCardProps) {
   return (
-    <PanelCard title="策略列表" subtitle="管理策略启停与运行状态">
+    <PanelCard title="策略列表">
       <div className={styles.list}>
         {strategies.length === 0 ? (
           <div className={styles.empty}>暂无策略，等待创建或注册。</div>

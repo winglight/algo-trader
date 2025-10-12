@@ -1,44 +1,37 @@
 import { ReactNode } from 'react';
+import clsx from 'clsx';
 import styles from './PanelCard.module.css';
 
-interface PanelAction {
+export interface PanelAction {
   label: string;
   onClick?: () => void;
+  variant?: 'primary' | 'default';
 }
 
-interface PanelBadge {
-  label: string;
-}
-
-interface PanelCardProps {
+export interface PanelCardProps {
   title: string;
-  subtitle?: string;
-  actions?: PanelAction[];
-  badges?: PanelBadge[];
   children: ReactNode;
+  actions?: PanelAction[];
+  footer?: ReactNode;
+  dense?: boolean;
+  className?: string;
 }
 
-function PanelCard({
-  title,
-  subtitle,
-  actions,
-  badges,
-  children
-}: PanelCardProps) {
+function PanelCard({ title, children, actions, footer, dense = false, className }: PanelCardProps) {
   return (
-    <section className={styles.card}>
-      <div className={styles.header}>
-        <div className={styles.titleGroup}>
-          <div className={styles.title}>{title}</div>
-          {subtitle ? <div className={styles.subtitle}>{subtitle}</div> : null}
-        </div>
+    <section className={clsx(styles.card, dense && styles.dense, className)}>
+      <header className={styles.header}>
+        <h3 className={styles.title}>{title}</h3>
         {actions?.length ? (
           <div className={styles.actions}>
             {actions.map((action) => (
               <button
                 key={action.label}
                 type="button"
-                className={styles.actionButton}
+                className={clsx(
+                  styles.actionButton,
+                  action.variant === 'primary' && styles.primaryAction
+                )}
                 onClick={action.onClick}
               >
                 {action.label}
@@ -46,17 +39,9 @@ function PanelCard({
             ))}
           </div>
         ) : null}
-      </div>
-      {badges?.length ? (
-        <div className={styles.badgeRow}>
-          {badges.map((badge) => (
-            <span key={badge.label} className={styles.badge}>
-              {badge.label}
-            </span>
-          ))}
-        </div>
-      ) : null}
+      </header>
       <div className={styles.content}>{children}</div>
+      {footer ? <footer className={styles.footer}>{footer}</footer> : null}
     </section>
   );
 }
