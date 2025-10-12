@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, Tuple
 from urllib.error import URLError
+from urllib.request import Request
 
 import httpx
 import pytest
@@ -925,8 +926,10 @@ def test_docs_aggregation(monkeypatch: pytest.MonkeyPatch) -> None:
         def __exit__(self, exc_type, exc, tb) -> bool:
             return False
 
-    def fake_urlopen(url: str, timeout: float) -> DummyResponse:
-        assert url == "http://orders/openapi.json"
+    def fake_urlopen(request: Request, timeout: float) -> DummyResponse:
+        assert isinstance(request, Request)
+        assert request.get_full_url() == "http://orders/openapi.json"
+        assert request.get_header("Authorization") == "Bearer global-token"
         return DummyResponse(payload)
 
     monkeypatch.setattr("server.documentation.urllib.request.urlopen", fake_urlopen)
@@ -936,6 +939,8 @@ def test_docs_aggregation(monkeypatch: pytest.MonkeyPatch) -> None:
             ServiceDocConfig(name="orders", openapi_url="http://orders/openapi.json"),
         ),
         docs_request_timeout=0.1,
+        service_docs_auth_header_name="Authorization",
+        service_docs_auth_header_value="Bearer global-token",
     )
     application = create_app(settings=settings, resources=AppResources())
     with TestClient(application) as client:
@@ -986,8 +991,10 @@ def test_account_service_docs_auto_registration(monkeypatch: pytest.MonkeyPatch)
         def __exit__(self, exc_type, exc, tb) -> bool:
             return False
 
-    def fake_urlopen(url: str, timeout: float) -> DummyResponse:
-        assert url == "http://account-service/openapi.json"
+    def fake_urlopen(request: Request, timeout: float) -> DummyResponse:
+        assert isinstance(request, Request)
+        assert request.get_full_url() == "http://account-service/openapi.json"
+        assert request.get_header("Authorization") is None
         return DummyResponse(payload)
 
     monkeypatch.setattr("server.documentation.urllib.request.urlopen", fake_urlopen)
@@ -1019,8 +1026,10 @@ def test_orders_service_docs_auto_registration(monkeypatch: pytest.MonkeyPatch) 
         def __exit__(self, exc_type, exc, tb) -> bool:
             return False
 
-    def fake_urlopen(url: str, timeout: float) -> DummyResponse:
-        assert url == "http://orders-service/openapi.json"
+    def fake_urlopen(request: Request, timeout: float) -> DummyResponse:
+        assert isinstance(request, Request)
+        assert request.get_full_url() == "http://orders-service/openapi.json"
+        assert request.get_header("Authorization") is None
         return DummyResponse(payload)
 
     monkeypatch.setattr("server.documentation.urllib.request.urlopen", fake_urlopen)
@@ -1056,8 +1065,10 @@ def test_market_data_service_docs_auto_registration(
         def __exit__(self, exc_type, exc, tb) -> bool:
             return False
 
-    def fake_urlopen(url: str, timeout: float) -> DummyResponse:
-        assert url == "http://market-service/openapi.json"
+    def fake_urlopen(request: Request, timeout: float) -> DummyResponse:
+        assert isinstance(request, Request)
+        assert request.get_full_url() == "http://market-service/openapi.json"
+        assert request.get_header("Authorization") is None
         return DummyResponse(payload)
 
     monkeypatch.setattr("server.documentation.urllib.request.urlopen", fake_urlopen)
@@ -1099,9 +1110,11 @@ def test_docs_aggregate_uses_cached_results_when_service_unavailable(
 
     call_count = {"value": 0}
 
-    def fake_urlopen(url: str, timeout: float) -> DummyResponse:
+    def fake_urlopen(request: Request, timeout: float) -> DummyResponse:
         call_count["value"] += 1
-        assert url == "http://orders/openapi.json"
+        assert isinstance(request, Request)
+        assert request.get_full_url() == "http://orders/openapi.json"
+        assert request.get_header("Authorization") is None
         if call_count["value"] == 1:
             return DummyResponse(payload)
         raise URLError("downstream offline")

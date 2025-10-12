@@ -74,9 +74,15 @@ def _merge_with_cache(
 @router.get("/aggregate", summary="Aggregate downstream and core OpenAPI specifications")
 async def aggregate_docs(request: Request) -> dict:
     settings = request.app.state.settings
+    headers = None
+    if settings.service_docs_auth_header_name and settings.service_docs_auth_header_value:
+        headers = {
+            settings.service_docs_auth_header_name: settings.service_docs_auth_header_value
+        }
     aggregator = ServiceDocsAggregator(
         settings.service_docs,
         timeout=settings.docs_request_timeout,
+        headers=headers,
     )
     downstream_results = await aggregator.collect(include_spec=True)
     cache = _get_service_docs_cache(request)
