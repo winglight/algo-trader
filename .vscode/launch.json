@@ -18,10 +18,11 @@
             "request": "launch",
             "module": "uvicorn",
             "args": [
-                "src.account.application:create_app",
-                "--port", "8020",
+                "src.server.application:create_app",
+                "--port", "8000",
                 "--factory",
-                "--reload"
+                "--reload",
+                "--env-file", "${workspaceFolder}/.env"
             ],
             "cwd": "${workspaceFolder}",
             "python": "${command:python.interpreterPath}",
