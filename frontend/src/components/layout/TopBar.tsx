@@ -1,12 +1,22 @@
 import clsx from 'clsx';
-import { useAppSelector } from '@store/hooks';
+import { useAppDispatch, useAppSelector } from '@store/hooks';
+import { logout, openLoginDialog } from '@store/slices/authSlice';
 import styles from './TopBar.module.css';
 
 function TopBar() {
+  const dispatch = useAppDispatch();
   const { status, lastHeartbeat } = useAppSelector((state) => state.realtime);
   const unreadCount = useAppSelector((state) => state.notifications.unreadCount);
-  const { user } = useAppSelector((state) => state.auth);
+  const { user, token } = useAppSelector((state) => state.auth);
   const roleLabel = user?.roles?.length ? user.roles.join(', ') : '未分配角色';
+
+  const handleAuthAction = () => {
+    if (token) {
+      dispatch(logout());
+      return;
+    }
+    dispatch(openLoginDialog());
+  };
 
   const isConnected = status === 'connected';
   const statusText =
@@ -58,8 +68,13 @@ function TopBar() {
           </button>
         </div>
         <div className={styles.userBadge}>
-          <span className={styles.userName}>{user?.username ?? '访客用户'}</span>
-          <span className={styles.userRole}>{user ? roleLabel : '未登录'}</span>
+          <div className={styles.userInfo}>
+            <span className={styles.userName}>{user?.username ?? '访客用户'}</span>
+            <span className={styles.userRole}>{user ? roleLabel : '未登录'}</span>
+          </div>
+          <button type="button" className={styles.authButton} onClick={handleAuthAction}>
+            {token ? '退出' : '登录'}
+          </button>
         </div>
       </div>
     </header>
