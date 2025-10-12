@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Callable
 from ..app_logging.config import LoggingConfig
 from ..queue_manager.queue import TaskQueue
 from ..redis_client.manager import RedisClientManager
+from .plan_store import OptimizerPlanStore
 from .repository import OptimizerJobRepository
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -31,3 +32,4 @@ class OptimizerServiceResources:
     publisher: "PubSubChannel" | None = None
     engine: "OptimizerEngine" | None = None
     generator: "StrategyGenerator" | None = None
+    plan_store: OptimizerPlanStore | None = None

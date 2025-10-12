@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
-from typing import Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
 from ..orders.models import OrderSide
 
@@ -57,7 +57,14 @@ class RiskRule:
     loss_limit: LossLimit | None = None
     stop_loss_offset: float | None = None
     take_profit_offset: float | None = None
+    stop_loss_price: float | None = None
+    take_profit_price: float | None = None
+    max_loss_percent: float | None = None
+    max_time_span: int | None = None
     trailing_stop: TrailingStopConfig | None = None
+    auto_trailing: bool = False
+    atr_params: Mapping[str, Any] | None = None
+    rule_type: str = "fixed"
     notes: str | None = None
 
     def matches(self, symbol: str) -> bool:

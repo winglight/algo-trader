@@ -87,6 +87,25 @@ class RiskRulePayload(BaseModel):
     stop_loss_offset: float | None = None
     take_profit_offset: float | None = None
     trailing_stop: TrailingStopConfigModel | None = None
+    stop_loss_price: float | None = Field(
+        None, description="Absolute stop-loss price threshold if configured"
+    )
+    take_profit_price: float | None = Field(
+        None, description="Absolute take-profit price threshold if configured"
+    )
+    max_loss_percent: float | None = Field(
+        None, description="Maximum tolerated percentage loss expressed as 0-1"
+    )
+    max_time_span: int | None = Field(
+        None, description="Maximum holding time in minutes before forced exit"
+    )
+    auto_trailing: bool = Field(
+        False, description="Whether ATR-based trailing logic should be auto-managed"
+    )
+    atr_params: dict[str, Any] | None = Field(
+        None, description="Optional ATR configuration blob for trailing rules"
+    )
+    rule_type: str = Field("fixed", description="Rule classification, e.g. fixed or trailing")
     notes: str | None = None
 
     def to_domain(self) -> RiskRule:
@@ -98,7 +117,14 @@ class RiskRulePayload(BaseModel):
             loss_limit=self.loss_limit.to_domain() if self.loss_limit else None,
             stop_loss_offset=self.stop_loss_offset,
             take_profit_offset=self.take_profit_offset,
+            stop_loss_price=self.stop_loss_price,
+            take_profit_price=self.take_profit_price,
+            max_loss_percent=self.max_loss_percent,
+            max_time_span=self.max_time_span,
             trailing_stop=self.trailing_stop.to_domain() if self.trailing_stop else None,
+            auto_trailing=self.auto_trailing,
+            atr_params=dict(self.atr_params) if self.atr_params is not None else None,
+            rule_type=self.rule_type,
             notes=self.notes,
         )
 
@@ -113,6 +139,13 @@ class RiskRulePayload(BaseModel):
             stop_loss_offset=rule.stop_loss_offset,
             take_profit_offset=rule.take_profit_offset,
             trailing_stop=TrailingStopConfigModel.from_domain(rule.trailing_stop),
+            stop_loss_price=rule.stop_loss_price,
+            take_profit_price=rule.take_profit_price,
+            max_loss_percent=rule.max_loss_percent,
+            max_time_span=rule.max_time_span,
+            auto_trailing=rule.auto_trailing,
+            atr_params=dict(rule.atr_params) if rule.atr_params is not None else None,
+            rule_type=rule.rule_type,
             notes=rule.notes,
         )
 
