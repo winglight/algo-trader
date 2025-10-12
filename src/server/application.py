@@ -27,7 +27,15 @@ from .strategy import StrategyServiceClient
 from .config import AppSettings
 from .anyio_compat import register_asyncio_loop
 from .middleware import AuthMiddleware, RequestIdMiddleware
-from .notifications import NotificationManager
+try:  # pragma: no cover - optional database dependency
+    if find_spec("database") is not None:
+        from database import create_session_factory
+    else:  # pragma: no cover - fallback when executed as part of the src package
+        from src.database import create_session_factory
+except Exception:  # pragma: no cover - database optional
+    create_session_factory = None  # type: ignore[assignment]
+
+from .notifications import NotificationManager, NotificationRepository
 from .market_data import BackfillManager, MarketDataCatalog, MarketDataServiceClient
 from .resources import AppResources
 from .services import ServiceController, ServiceHealthChecker, ServiceRegistry
@@ -64,6 +72,8 @@ def create_app(
         app.state.queues = dict(resources.queues)
 
         database_engine = None
+        session_factory = None
+        notification_repository = None
         redis_forward_task = None
         redis_forward_stop: asyncio.Event | None = None
         account_client = getattr(app.state, "account_client", None)
@@ -75,6 +85,27 @@ def create_app(
         if resources.database_factory is not None:
             database_engine = resources.database_factory()
             app.state.database_engine = database_engine
+            if create_session_factory is not None:
+                try:
+                    session_factory = create_session_factory(database_engine)
+                except AttributeError:
+                    session_factory = None
+            else:
+                session_factory = getattr(database_engine, "session_factory", None)
+                if callable(session_factory):
+                    session_factory = session_factory()
+                else:
+                    session_factory = None
+            if session_factory is not None:
+                notification_repository = NotificationRepository(session_factory)
+                app.state.notification_repository = notification_repository
+                if resources.notification_manager is None:
+                    current_manager = getattr(app.state, "notifications", None)
+                    max_size = getattr(current_manager, "_max_size", 200) if current_manager else 200
+                    app.state.notifications = NotificationManager(
+                        max_size=max_size,
+                        repository=notification_repository,
+                    )
 
         if resources.redis_manager is not None and settings.websocket_channels:
             redis_forward_stop = asyncio.Event()
@@ -140,6 +171,7 @@ def create_app(
 
     notifications = resources.notification_manager or NotificationManager()
     app.state.notifications = notifications
+    app.state.notification_repository = None
 
     service_registry = resources.service_registry or ServiceRegistry()
     if settings.managed_services:
