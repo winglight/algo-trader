@@ -57,7 +57,24 @@ class OrderSubmissionPayload(BaseModel):
     model_config = ConfigDict(use_enum_values=False, extra="allow")
 
     def to_submission(self) -> OrderSubmission:
-        return OrderSubmission(**self.model_dump())
+        data = self.model_dump()
+        field_names = set(OrderSubmission.__dataclass_fields__.keys())
+
+        submission_data: dict[str, Any] = {
+            key: value for key, value in data.items() if key in field_names
+        }
+
+        extras = {key: value for key, value in data.items() if key not in field_names}
+
+        if extras:
+            raw_payload = submission_data.get("raw_payload")
+            if raw_payload is None:
+                submission_data["raw_payload"] = extras
+            elif isinstance(raw_payload, dict):
+                # Preserve any explicit raw payload data while tracking extras.
+                submission_data["raw_payload"] = {**raw_payload, **extras}
+
+        return OrderSubmission(**submission_data)
 
 
 class CancelAllPayload(BaseModel):
