@@ -86,6 +86,17 @@
   flex-wrap: wrap;
 }
 
+.toolbarQuickActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.toolbarQuickActions .quickButton {
+  padding: 0.35rem 0.85rem;
+}
+
 .actionButton {
   border: 1px solid rgba(226, 232, 240, 0.42);
   border-radius: 999px;
@@ -155,6 +166,29 @@
   display: flex;
   flex-direction: column;
   gap: 0.45rem;
+}
+
+.summaryCard {
+  gap: 0.75rem;
+}
+
+.summaryHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.75rem;
+}
+
+.summaryValues {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+}
+
+.summaryDistribution {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
 }
 
 .statusLabel {
