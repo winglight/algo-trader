@@ -32,6 +32,7 @@ function RiskRulesPage() {
   const status = riskState.status;
   const error = riskState.error;
   const fallbackMode = riskState.fallbackMode;
+  const riskDefaults = useAppSelector((state) => state.system.info?.riskDefaults ?? null);
 
   const realtimeRef = useRef<RiskRealtimeClient | null>(null);
   const [inspectedRule, setInspectedRule] = useState<RiskRuleItem | null>(null);
@@ -92,11 +93,14 @@ function RiskRulesPage() {
     if (!position) {
       return null;
     }
-    const computed = computeRiskTargets({
-      symbol: position.symbol,
-      avgPrice: position.avgPrice,
-      direction: position.direction
-    });
+    const computed = computeRiskTargets(
+      {
+        symbol: position.symbol,
+        avgPrice: position.avgPrice,
+        direction: position.direction
+      },
+      riskDefaults
+    );
     return {
       symbol: position.symbol,
       basePrice: position.avgPrice,

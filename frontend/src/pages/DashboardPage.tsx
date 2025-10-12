@@ -89,6 +89,7 @@ function DashboardPage() {
   const domSeries = useAppSelector((state) => state.monitor.domSeries);
   const domSignals = useAppSelector((state) => state.monitor.signals);
   const token = useAppSelector((state) => state.auth.token);
+  const riskDefaults = useAppSelector((state) => state.system.info?.riskDefaults ?? null);
 
   const ordersReady = ordersState.status === 'succeeded' || ordersState.status === 'loading';
   const notificationsReady = notificationsStatus === 'succeeded' || notificationsStatus === 'loading';
@@ -435,11 +436,14 @@ function DashboardPage() {
       if (!position) {
         return null;
       }
-      const computed = computeRiskTargets({
-        symbol: position.symbol,
-        avgPrice: position.avgPrice,
-        direction: position.direction
-      });
+      const computed = computeRiskTargets(
+        {
+          symbol: position.symbol,
+          avgPrice: position.avgPrice,
+          direction: position.direction
+        },
+        riskDefaults
+      );
       return {
         symbol: position.symbol,
         basePrice: position.avgPrice,
@@ -458,18 +462,21 @@ function DashboardPage() {
           : null
       };
     },
-    [positions]
+    [positions, riskDefaults]
   );
 
   const handleConfigureRiskRule = useCallback(
     (position: typeof positions[number]) => {
       dispatch(resetRiskRuleSave());
       const existingRule = riskRules.find((rule) => rule.symbol === position.symbol) ?? null;
-      const computed = computeRiskTargets({
-        symbol: position.symbol,
-        avgPrice: position.avgPrice,
-        direction: position.direction
-      });
+      const computed = computeRiskTargets(
+        {
+          symbol: position.symbol,
+          avgPrice: position.avgPrice,
+          direction: position.direction
+        },
+        riskDefaults
+      );
 
       setRiskRuleContext({
         symbol: position.symbol,
@@ -508,7 +515,7 @@ function DashboardPage() {
       }
       setRiskRuleEditorOpen(true);
     },
-    [dispatch, riskRules]
+    [dispatch, riskDefaults, riskRules]
   );
 
   const handleEditRiskRule = useCallback(

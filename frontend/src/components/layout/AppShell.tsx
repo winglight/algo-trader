@@ -1,18 +1,28 @@
-import { ReactNode, useState } from 'react';
+import { ReactNode, useEffect, useState } from 'react';
 import TopBar from './TopBar';
 import styles from './AppShell.module.css';
 import NotificationCenterModal from '../modals/NotificationCenterModal';
 import LogsModal from '../modals/LogsModal';
 import ConfigurationModal from '../modals/ConfigurationModal';
+import { useAppDispatch, useAppSelector } from '@store/hooks';
+import { loadSystemInfo } from '@store/thunks/system';
 
 interface AppShellProps {
   children: ReactNode;
 }
 
 function AppShell({ children }: AppShellProps) {
+  const dispatch = useAppDispatch();
+  const infoStatus = useAppSelector((state) => state.system.infoStatus);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
   const [configurationOpen, setConfigurationOpen] = useState(false);
+
+  useEffect(() => {
+    if (infoStatus === 'idle') {
+      void dispatch(loadSystemInfo());
+    }
+  }, [dispatch, infoStatus]);
 
   return (
     <div className={styles.shell}>
