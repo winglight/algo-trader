@@ -26,6 +26,8 @@ def _parse_env_file(path: Path) -> dict[str, str]:
             continue
         key, value = line.split("=", 1)
         key = key.strip()
+        if key.lower().startswith("export "):
+            key = key[7:].strip()
         value = value.strip()
         if not key:
             continue
