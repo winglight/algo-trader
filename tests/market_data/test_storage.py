@@ -91,6 +91,28 @@ async def test_historical_data_provider_aggregate(tmp_path) -> None:
     assert aggregated[1]["high"] == pytest.approx(bars[3].high)
     assert aggregated[-1]["timestamp"] == start + timedelta(seconds=4)
 
+
+@pytest.mark.anyio
+async def test_local_data_indexer_availability(tmp_path) -> None:
+    indexer = LocalDataIndexer(tmp_path)
+    provider = HistoricalDataProvider(tmp_path, indexer=indexer)
+
+    start = datetime(2024, 3, 1, tzinfo=UTC)
+    bars = _generate_bars(start, 3)
+    await provider.cache_bars("NQ", bars)
+
+    ranges = await indexer.get_ranges("NQ", "bar_1s", refresh=True)
+    assert len(ranges) == 1
+    assert ranges[0].start == start
+    assert ranges[0].end == start + timedelta(seconds=2)
+
+    availability = await indexer.query_availability("NQ", "bar_1s")
+    assert availability is not None
+    assert availability["file_count"] == 1
+    assert availability["symbol"] == "NQ"
+    assert availability["start"].startswith("2024-03-01T00:00:00")
+
+
 @pytest.mark.anyio
 async def test_backfill_scheduler_detect_and_submit(tmp_path) -> None:
     indexer = LocalDataIndexer(tmp_path)

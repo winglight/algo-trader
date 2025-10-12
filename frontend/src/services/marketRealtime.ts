@@ -1,5 +1,11 @@
 import type { AppDispatch } from '@store/index';
-import { setFallbackMode, setMarketKlineSnapshot, setTickerSnapshot, updateDepthSnapshot } from '@store/slices/marketSlice';
+import {
+  setFallbackMode,
+  setMarketAvailability,
+  setMarketKlineSnapshot,
+  setTickerSnapshot,
+  updateDepthSnapshot
+} from '@store/slices/marketSlice';
 import type {
   DepthEntry,
   DepthSnapshot,
@@ -206,11 +212,13 @@ export class MarketRealtimeClient {
     try {
       const snapshot = await loadMarketSnapshot(token, {
         symbol,
-        timeframe
+        timeframe,
+        refreshAvailability: false
       });
       if (snapshot.kline) {
         this.dispatch(setMarketKlineSnapshot(snapshot.kline));
       }
+      this.dispatch(setMarketAvailability(snapshot.availability ?? null));
       this.dispatch(setTickerSnapshot(snapshot.ticker ?? null));
     } catch (error) {
       console.warn('轮询行情数据失败：', error);

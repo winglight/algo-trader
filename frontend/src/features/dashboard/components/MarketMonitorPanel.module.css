@@ -305,6 +305,11 @@
   color: rgba(148, 163, 184, 0.8);
 }
 
+.availability {
+  font-size: 0.72rem;
+  color: rgba(148, 163, 184, 0.75);
+}
+
 .chartFooter {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));

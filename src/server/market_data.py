@@ -26,6 +26,7 @@ __all__ = [
     "BackfillManager",
     "CatalogEntry",
     "MarketDataCatalog",
+    "MarketDataAvailability",
     "MarketDataKlineResponse",
     "MarketDataRangeResponse",
     "MarketDataServiceClient",
@@ -469,6 +470,23 @@ class MarketDataKlineResponse(BaseModel):
     )
 
 
+class MarketDataAvailability(BaseModel):
+    """Availability metadata for cached historical data."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    symbol: str = Field(..., description="Symbol identifier")
+    data_type: str = Field(..., description="Underlying data type (timeframe)")
+    file_count: int = Field(..., ge=0, description="Number of files contributing")
+    total_size: int = Field(..., ge=0, description="Total disk usage in bytes")
+    start: datetime | None = Field(
+        None, description="Earliest timestamp available for the symbol"
+    )
+    end: datetime | None = Field(
+        None, description="Latest timestamp available for the symbol"
+    )
+
+
 class MarketDataServiceError(RuntimeError):
     """Base exception raised for market data proxy errors."""
 
@@ -551,6 +569,22 @@ class MarketDataServiceClient:
 
         payload = await self._request("GET", "/market/kline", params=params)
         return MarketDataKlineResponse.model_validate(payload)
+
+    async def fetch_availability(
+        self,
+        *,
+        symbol: str,
+        timeframe: str | None = None,
+        refresh: bool = False,
+    ) -> MarketDataAvailability:
+        params: dict[str, Any] = {"symbol": symbol}
+        if timeframe:
+            params["timeframe"] = timeframe
+        if refresh:
+            params["refresh"] = "true"
+
+        payload = await self._request("GET", "/market/availability", params=params)
+        return MarketDataAvailability.model_validate(payload)
 
     async def _ensure_client(self) -> httpx.AsyncClient:
         if self._client is None:

@@ -229,6 +229,16 @@ export interface MarketKlineSnapshot {
   end?: string | null;
 }
 
+export interface MarketAvailability {
+  symbol: string;
+  timeframe: string;
+  fileCount: number;
+  totalSize: number;
+  start?: string | null;
+  end?: string | null;
+  refreshedAt?: string;
+}
+
 export interface MarketTickerSnapshot {
   symbol: string;
   bid?: number | null;
@@ -258,5 +268,6 @@ export interface DashboardData {
   timeframes: TimeframeOption[];
   selectedTimeframe: string;
   marketKline: MarketKlineSnapshot | null;
+  marketAvailability: MarketAvailability | null;
   marketTicker: MarketTickerSnapshot | null;
 }

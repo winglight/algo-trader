@@ -7,6 +7,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
 from ..market_data import (
+    MarketDataAvailability,
     MarketDataKlineResponse,
     MarketDataRangeResponse,
     MarketDataServiceClient,
@@ -90,6 +91,37 @@ async def get_kline_market_data(
             duration_seconds=duration_seconds,
             timeframe=timeframe,
             end=end,
+        )
+    except MarketDataServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except MarketDataServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get(
+    "/availability",
+    response_model=MarketDataAvailability,
+    summary="Get cached market data availability",
+)
+async def get_market_availability(
+    request: Request,
+    symbol: str = Query(..., min_length=1, description="Symbol identifier"),
+    timeframe: str | None = Query(None, description="Source timeframe to query"),
+    refresh: bool = Query(
+        False,
+        description="Force downstream index refresh before responding",
+    ),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> MarketDataAvailability:
+    client = _get_market_client(request)
+    try:
+        return await client.fetch_availability(
+            symbol=symbol,
+            timeframe=timeframe,
+            refresh=refresh,
         )
     except MarketDataServiceUnavailable as exc:
         raise HTTPException(
