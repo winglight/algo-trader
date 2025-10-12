@@ -161,6 +161,10 @@ npm run dev
 
 若后端暂未运行，上述页面会显示离线/错误状态，并在后台定期重试。生产部署可通过内置的多阶段 `frontend/Dockerfile` 构建镜像，或使用 `docker compose up -d frontend backend` 同时启动后端与前端容器。
 
+### 仪表盘 QA 与文档
+
+- [Dashboard 前端 QA 记录](docs/frontend/dashboard_qa_report.md)：列出了自动化检查与手动验证用例，可用于回归测试与交接培训。
+
 ### 前端调试与监控
 
 - 使用 `npm run lint` 保持 TypeScript/React 代码风格一致；CI 同样依赖该命令。

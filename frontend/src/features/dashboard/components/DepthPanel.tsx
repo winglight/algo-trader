@@ -1,4 +1,4 @@
-import PanelCard from './PanelCard';
+import PanelCard, { PanelAction } from './PanelCard';
 import styles from './DepthPanel.module.css';
 import type { DepthSnapshot, MarketFallbackMode } from '../types';
 
@@ -26,12 +26,10 @@ const formatTimestamp = (value: string | undefined): string => {
 };
 
 function DepthPanel({ depth, fallbackMode }: DepthPanelProps) {
+  const actions: PanelAction[] = [{ label: '订阅 DOM' }];
+
   return (
-    <PanelCard
-      title="盘口深度"
-      subtitle="TOP3 买卖盘"
-      actions={[{ label: '订阅 DOM' }]}
-    >
+    <PanelCard title="盘口深度" actions={actions}>
       <div className={styles.container}>
         <div className={styles.summaryRow}>
           <div className={styles.summaryItem}>

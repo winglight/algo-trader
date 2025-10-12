@@ -12,21 +12,27 @@ import RiskEventsPanel from '@features/risk/components/RiskEventsPanel';
 import type { RootState } from '@store/index';
 import { RiskRealtimeClient } from '@services/riskRealtime';
 import RiskRuleDetailModal from '@components/modals/RiskRuleDetailModal';
+import RiskRuleEditorModal from '@components/modals/RiskRuleEditorModal';
 import type { RiskRuleItem } from '@features/dashboard/types';
+import { saveRiskRule, type SaveRiskRuleArgs } from '@store/thunks/riskRules';
+import { resetRiskRuleSave } from '@store/slices/riskSlice';
 
 function RiskRulesPage() {
   const dispatch = useAppDispatch();
   const store = useStore<RootState>();
   const token = useAppSelector((state) => state.auth.token);
   const rules = useAppSelector((state) => state.risk.rules);
-  const metrics = useAppSelector((state) => state.risk.metrics);
-  const events = useAppSelector((state) => state.risk.events);
-  const status = useAppSelector((state) => state.risk.status);
-  const error = useAppSelector((state) => state.risk.error);
-  const fallbackMode = useAppSelector((state) => state.risk.fallbackMode);
+  const riskState = useAppSelector((state) => state.risk);
+  const metrics = riskState.metrics;
+  const events = riskState.events;
+  const status = riskState.status;
+  const error = riskState.error;
+  const fallbackMode = riskState.fallbackMode;
 
   const realtimeRef = useRef<RiskRealtimeClient | null>(null);
   const [inspectedRule, setInspectedRule] = useState<RiskRuleItem | null>(null);
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editingRule, setEditingRule] = useState<RiskRuleItem | null>(null);
 
   useEffect(() => {
     if (!token || status !== 'idle') {
@@ -34,6 +40,17 @@ function RiskRulesPage() {
     }
     void dispatch(loadRiskOverview());
   }, [dispatch, status, token]);
+
+  useEffect(() => {
+    if (!editorOpen) {
+      return;
+    }
+    if (riskState.saveStatus === 'succeeded') {
+      setEditorOpen(false);
+      setEditingRule(null);
+      dispatch(resetRiskRuleSave());
+    }
+  }, [dispatch, editorOpen, riskState.saveStatus]);
 
   useEffect(() => {
     if (!token) {
@@ -59,26 +76,61 @@ function RiskRulesPage() {
     return <RouteError status={500} message={error} />;
   }
 
+  const handleCreateRule = () => {
+    dispatch(resetRiskRuleSave());
+    setEditingRule(null);
+    setEditorOpen(true);
+  };
+
+  const handleEditRule = (rule: RiskRuleItem) => {
+    dispatch(resetRiskRuleSave());
+    setEditingRule(rule);
+    setEditorOpen(true);
+  };
+
+  const handleCloseEditor = () => {
+    setEditorOpen(false);
+    setEditingRule(null);
+    dispatch(resetRiskRuleSave());
+  };
+
+  const handleSubmitRule = (payload: SaveRiskRuleArgs) => {
+    void dispatch(saveRiskRule(payload));
+  };
+
   return (
     <div className={styles.page}>
       <PageHeader
         title="风险规则"
         description="维护各标的的止损止盈与仓位控制策略。"
         actions={[
-          { label: '新增规则', variant: 'primary' },
+          { label: '新增规则', variant: 'primary', onClick: handleCreateRule },
           { label: '批量导入', variant: 'outline' }
         ]}
       />
       <div className={styles.gridTwoColumn}>
         <div className={styles.column}>
           <RiskMetricsPanel metrics={metrics} fallbackMode={fallbackMode} />
-          <RiskRulesPanel rules={rules} onViewRule={setInspectedRule} />
+          <RiskRulesPanel
+            rules={rules}
+            onViewRule={setInspectedRule}
+            onCreateRule={handleCreateRule}
+            onEditRule={handleEditRule}
+          />
         </div>
         <div className={styles.column}>
           <RiskEventsPanel events={events} />
         </div>
       </div>
       <RiskRuleDetailModal open={Boolean(inspectedRule)} rule={inspectedRule} onClose={() => setInspectedRule(null)} />
+      <RiskRuleEditorModal
+        open={editorOpen}
+        rule={editingRule}
+        submitting={riskState.saveStatus === 'loading'}
+        error={riskState.saveError ?? null}
+        onSubmit={handleSubmitRule}
+        onClose={handleCloseEditor}
+      />
     </div>
   );
 }

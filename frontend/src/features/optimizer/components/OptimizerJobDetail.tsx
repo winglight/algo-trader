@@ -1,4 +1,4 @@
-import PanelCard from '@features/dashboard/components/PanelCard';
+import PanelCard, { PanelAction } from '@features/dashboard/components/PanelCard';
 import type { OptimizerJobItem } from '@features/optimizer/types';
 import styles from './OptimizerJobDetail.module.css';
 
@@ -64,7 +64,7 @@ const parameterEntries = (job: OptimizerJobItem | null): Array<[string, string]>
 };
 
 function OptimizerJobDetail({ job, onRefresh, onLoadResult }: OptimizerJobDetailProps) {
-  const actions = [] as Array<{ label: string; onClick: () => void }>;
+  const actions: PanelAction[] = [];
   if (job && onRefresh) {
     actions.push({ label: '刷新任务', onClick: onRefresh });
   }
@@ -77,7 +77,7 @@ function OptimizerJobDetail({ job, onRefresh, onLoadResult }: OptimizerJobDetail
   const parameters = parameterEntries(job);
 
   return (
-    <PanelCard title="任务详情" subtitle="跟踪当前任务的参数、进度与结果" actions={actions}>
+    <PanelCard title="任务详情" actions={actions.length ? actions : undefined}>
       {!job ? (
         <div className={styles.empty}>请选择左侧任务或提交新的优化任务。</div>
       ) : (

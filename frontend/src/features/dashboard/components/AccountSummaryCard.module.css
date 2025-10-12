@@ -1,39 +1,73 @@
-.summaryGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 0.75rem;
-}
-
-.metric {
-  background: rgba(8, 12, 22, 0.75);
-  border: 1px solid rgba(122, 152, 255, 0.18);
-  border-radius: 12px;
-  padding: 0.85rem;
+.card {
+  max-height: 32vh;
   display: flex;
   flex-direction: column;
-  gap: 0.4rem;
+}
+
+.metaRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-bottom: 0.35rem;
+  color: rgba(226, 232, 240, 0.7);
+  font-size: 0.78rem;
+}
+
+.accountId {
+  font-weight: 600;
+  color: rgba(248, 250, 252, 0.85);
+}
+
+.currency {
+  white-space: nowrap;
+}
+
+.metricsGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 0.5rem 1rem;
+  padding: 0.25rem 0 0.5rem;
+}
+
+.metricBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  padding: 0.4rem 0.2rem;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.15);
+}
+
+.metricBlock:last-child {
+  border-bottom: none;
 }
 
 .label {
-  font-size: 0.75rem;
-  color: rgba(226, 232, 240, 0.65);
+  font-size: 0.74rem;
+  color: rgba(226, 232, 240, 0.55);
+  letter-spacing: 0.02em;
 }
 
 .value {
-  font-size: 1.1rem;
+  font-size: 1rem;
   font-weight: 600;
+  color: rgba(248, 250, 252, 0.92);
 }
 
-.positive {
+.valueStrong {
+  font-size: 1.05rem;
+  font-weight: 700;
   color: #34d399;
 }
 
-.negative {
+.valueStrong[data-positive='false'] {
   color: #f87171;
 }
 
 .timestamp {
-  font-size: 0.75rem;
-  color: rgba(226, 232, 240, 0.55);
+  margin-top: auto;
+  font-size: 0.72rem;
+  color: rgba(226, 232, 240, 0.5);
   text-align: right;
+  padding-top: 0.4rem;
 }

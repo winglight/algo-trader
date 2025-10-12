@@ -54,12 +54,12 @@ const fallbackBadge = (mode: OptimizerFallbackMode) =>
 
 function OptimizerJobList({ jobs, selectedId, fallbackMode, onSelect }: OptimizerJobListProps) {
   return (
-    <PanelCard
-      title="优化任务列表"
-      subtitle="查看并切换需要跟踪的寻优任务"
-      badges={[{ label: `任务总数：${jobs.length}` }, { label: fallbackBadge(fallbackMode) }]}
-    >
+    <PanelCard title="优化任务列表">
       <div className={styles.list}>
+        <div className={styles.summaryRow}>
+          <span>任务总数：{jobs.length}</span>
+          <span>{fallbackBadge(fallbackMode)}</span>
+        </div>
         {jobs.length === 0 ? (
           <div className={styles.empty}>暂无优化任务，提交后即可在此查看进度。</div>
         ) : (

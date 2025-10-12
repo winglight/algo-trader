@@ -1,6 +1,8 @@
 import { useMemo } from 'react';
 import type {
   DepthSnapshot,
+  DomSignal,
+  DomTrendPoint,
   MarketAvailability,
   MarketBar,
   MarketFallbackMode,
@@ -9,6 +11,7 @@ import type {
   TimeframeOption
 } from '../types';
 import CandlestickChart from './CandlestickChart';
+import DomTrendChart from './DomTrendChart';
 import styles from './MarketMonitorPanel.module.css';
 
 interface MarketMonitorPanelProps {
@@ -22,11 +25,22 @@ interface MarketMonitorPanelProps {
   depth: DepthSnapshot;
   fallbackMode: MarketFallbackMode | null;
   monitorActive: boolean;
+  domSeries: DomTrendPoint[];
+  signals: DomSignal[];
+  selectedDuration: string;
   onSymbolChange: (symbol: string) => void;
   onTimeframeChange: (timeframe: string) => void;
   onToggleMonitor: () => void;
   onRefresh: () => void;
+  onDurationChange: (duration: string) => void;
 }
+
+const DURATION_OPTIONS = [
+  { value: '6H', label: '近 6 小时' },
+  { value: '12H', label: '近 12 小时' },
+  { value: '1D', label: '近 1 天' },
+  { value: '3D', label: '近 3 天' }
+];
 
 const formatNumber = (value: number | null | undefined, fractionDigits = 2): string => {
   if (value === null || value === undefined || Number.isNaN(value)) {
@@ -65,6 +79,11 @@ const formatTimeRange = (value: MarketAvailability | null): string => {
   return `覆盖区间：${start} ~ ${end} · 文件 ${value.fileCount ?? 0} 个`;
 };
 
+const formatSignalTime = (timestamp: number): string => {
+  const date = new Date(timestamp);
+  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+};
+
 function MarketMonitorPanel({
   symbols,
   selectedSymbol,
@@ -76,11 +95,16 @@ function MarketMonitorPanel({
   depth,
   fallbackMode,
   monitorActive,
+  domSeries,
+  signals,
+  selectedDuration,
   onSymbolChange,
   onTimeframeChange,
   onToggleMonitor,
-  onRefresh
+  onRefresh,
+  onDurationChange
 }: MarketMonitorPanelProps) {
+
   const latestBar = bars.length > 0 ? bars[bars.length - 1] : undefined;
   const previousBar = bars.length > 1 ? bars[bars.length - 2] : undefined;
   const lastPrice = ticker?.last ?? latestBar?.close ?? null;
@@ -89,7 +113,8 @@ function MarketMonitorPanel({
     ticker?.change ?? (lastPrice !== null && referencePrice !== null ? lastPrice - referencePrice : null);
   const changePercent =
     ticker?.changePercent ?? (changeValue !== null && referencePrice ? (changeValue / referencePrice) * 100 : null);
-  const spread = ticker?.spread ??
+  const spread =
+    ticker?.spread ??
     (ticker?.ask != null && ticker?.bid != null
       ? ticker.ask - ticker.bid
       : latestBar
@@ -116,15 +141,52 @@ function MarketMonitorPanel({
     [changePercent, depth.updatedAt, lastPrice, latestBar?.volume, spread, ticker?.ask, ticker?.bid, ticker?.lastSize]
   );
 
-  const bids = depth.bids.slice(0, 6);
-  const asks = depth.asks.slice(0, 6);
+  const domSummary = useMemo(() => {
+    if (domSeries.length === 0) {
+      return {
+        imbalance: 0,
+        momentum: 0,
+        avg: 0,
+        stability: 0
+      };
+    }
+    const lastPoint = domSeries[domSeries.length - 1];
+    const recentWindow = domSeries.slice(-60);
+    const avg = recentWindow.reduce((acc, point) => acc + point.imbalanceRatio, 0) / recentWindow.length;
+    const variance =
+      recentWindow.reduce((acc, point) => acc + Math.pow(point.imbalanceRatio - avg, 2), 0) / recentWindow.length;
+    const stability = Math.max(0, 1 - Math.min(1, Math.sqrt(variance) * 4));
+    return {
+      imbalance: lastPoint.imbalanceRatio,
+      momentum: lastPoint.momentum,
+      avg,
+      stability
+    };
+  }, [domSeries]);
+
+  const signalSummary = useMemo(() => {
+    if (signals.length === 0) {
+      return { buy: 0, sell: 0 };
+    }
+    return signals.reduce(
+      (acc, signal) => {
+        if (signal.type === 'buy') {
+          acc.buy += 1;
+        } else {
+          acc.sell += 1;
+        }
+        return acc;
+      },
+      { buy: 0, sell: 0 }
+    );
+  }, [signals]);
 
   return (
     <section className={styles.panel}>
-      <div className={styles.header}>
-        <div className={styles.headerLeft}>
+      <div className={styles.toolbar}>
+        <div className={styles.toolbarLeft}>
           <select
-            className={styles.select}
+            className={styles.symbolSelect}
             value={selectedSymbol}
             onChange={(event) => onSymbolChange(event.target.value)}
           >
@@ -134,13 +196,13 @@ function MarketMonitorPanel({
               </option>
             ))}
           </select>
-          <div className={styles.timeframes}>
+          <div className={styles.toolbarGroup}>
             {timeframes.map((timeframe) => (
               <button
                 key={timeframe.value}
                 type="button"
-                className={`${styles.timeframeButton} ${
-                  timeframe.value === selectedTimeframe ? styles.timeframeActive : ''
+                className={`${styles.compactButton} ${
+                  timeframe.value === selectedTimeframe ? styles.compactButtonActive : ''
                 }`.trim()}
                 onClick={() => onTimeframeChange(timeframe.value)}
               >
@@ -148,15 +210,29 @@ function MarketMonitorPanel({
               </button>
             ))}
           </div>
+          <div className={styles.toolbarGroup}>
+            {DURATION_OPTIONS.map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                className={`${styles.compactButton} ${
+                  option.value === selectedDuration ? styles.compactButtonActive : ''
+                }`.trim()}
+                onClick={() => onDurationChange(option.value)}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
         </div>
-        <div className={styles.headerActions}>
-          <button type="button" className={styles.headerButton} onClick={onRefresh}>
+        <div className={styles.toolbarActions}>
+          <button type="button" className={styles.actionButton} onClick={onRefresh}>
             刷新
           </button>
           <button
             type="button"
-            className={`${styles.headerButton} ${styles.monitorButton} ${
-              monitorActive ? styles.monitorButtonActive : styles.monitorButtonInactive
+            className={`${styles.actionButton} ${styles.monitorButton} ${
+              monitorActive ? styles.monitorActive : styles.monitorInactive
             }`.trim()}
             onClick={onToggleMonitor}
           >
@@ -168,7 +244,7 @@ function MarketMonitorPanel({
       <div className={styles.body}>
         {!monitorActive ? (
           <div className={styles.monitorPaused}>
-            当前监控已暂停，点击“监控”按钮将重新请求 DOM 与 K 线数据并恢复实时订阅。
+            当前监控已暂停，点击“监控”按钮将重新请求 DOM 指标与 K 线数据并恢复实时订阅。
           </div>
         ) : null}
         <div className={styles.metrics}>
@@ -179,52 +255,101 @@ function MarketMonitorPanel({
             </div>
           ))}
         </div>
-        <div className={styles.chartArea}>
+        <div className={styles.domSection}>
+          <div className={styles.domChartBlock}>
+            <div className={styles.sectionTitle}>
+              <span>DOM 趋势</span>
+              <div className={styles.domLegend}>
+                <span className={styles.legendItem}>
+                  <span className={styles.legendSwatch} style={{ background: 'rgba(59, 130, 246, 0.85)' }} />
+                  买卖盘失衡
+                </span>
+                <span className={styles.legendItem}>
+                  <span className={styles.legendSwatch} style={{ background: 'rgba(34, 197, 94, 0.55)' }} />
+                  动能柱
+                </span>
+              </div>
+            </div>
+            <DomTrendChart data={domSeries} />
+            <div className={styles.domIndicators}>
+              <div className={styles.domIndicatorCard}>
+                <span className={styles.domIndicatorLabel}>当前失衡</span>
+                <span className={styles.domIndicatorValue}>{formatPercent(domSummary.imbalance * 100)}</span>
+              </div>
+              <div className={styles.domIndicatorCard}>
+                <span className={styles.domIndicatorLabel}>动能变化</span>
+                <span className={styles.domIndicatorValue}>{formatNumber(domSummary.momentum * 100, 2)}</span>
+              </div>
+              <div className={styles.domIndicatorCard}>
+                <span className={styles.domIndicatorLabel}>近 60 次均值</span>
+                <span className={styles.domIndicatorValue}>{formatPercent(domSummary.avg * 100)}</span>
+              </div>
+              <div className={styles.domIndicatorCard}>
+                <span className={styles.domIndicatorLabel}>趋势稳定度</span>
+                <span className={styles.domIndicatorValue}>{formatPercent(domSummary.stability * 100)}</span>
+              </div>
+            </div>
+          </div>
+          <aside className={styles.signalPanel}>
+            <div className={styles.signalHeader}>
+              <span>信号快照</span>
+              <span className={styles.signalSummary}>
+                多头 {signalSummary.buy} · 空头 {signalSummary.sell}
+              </span>
+            </div>
+            <div className={styles.signalList}>
+              {signals.length === 0 ? (
+                <div className={styles.signalSummary}>暂无信号，等待 DOM 指标触发。</div>
+              ) : (
+                signals
+                  .slice()
+                  .reverse()
+                  .map((signal) => (
+                    <div
+                      key={signal.id}
+                      className={`${styles.signalItem} ${
+                        signal.type === 'buy' ? styles.signalBuy : styles.signalSell
+                      }`.trim()}
+                    >
+                      <div className={styles.signalMeta}>
+                        <span>{signal.text}</span>
+                        <span className={styles.signalStrength}>
+                          {formatSignalTime(signal.timestamp)} · 强度 {formatPercent(signal.strength * 100)} · 动能Δ
+                          {formatNumber(signal.momentum * 100, 2)}
+                        </span>
+                      </div>
+                    </div>
+                  ))
+              )}
+            </div>
+          </aside>
+        </div>
+        <div className={styles.chartStack}>
           <div className={styles.chartHeader}>
             <span>价格蜡烛图（含成交量）</span>
             <span>{fallbackMode === 'http-polling' ? '实时性降低：已切换为 HTTP 轮询' : '实时模式：WebSocket'}</span>
           </div>
           <CandlestickChart bars={bars} />
           <div className={styles.availability}>{formatTimeRange(availability)}</div>
-        </div>
-        <div className={styles.orderBook}>
-          <div className={styles.orderSide}>
-            <div className={styles.orderTitle}>买盘 DOM</div>
-            <table className={styles.orderTable}>
-              <thead>
-                <tr>
-                  <th>价格</th>
-                  <th>数量</th>
-                </tr>
-              </thead>
-              <tbody>
-                {bids.map((bid, index) => (
-                  <tr key={`bid-${index}`}>
-                    <td className={styles.bid}>{bid.price.toFixed(2)}</td>
-                    <td>{bid.size.toLocaleString()}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <div className={styles.orderSide}>
-            <div className={styles.orderTitle}>卖盘 DOM</div>
-            <table className={styles.orderTable}>
-              <thead>
-                <tr>
-                  <th>价格</th>
-                  <th>数量</th>
-                </tr>
-              </thead>
-              <tbody>
-                {asks.map((ask, index) => (
-                  <tr key={`ask-${index}`}>
-                    <td className={styles.ask}>{ask.price.toFixed(2)}</td>
-                    <td>{ask.size.toLocaleString()}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div className={styles.chartFooter}>
+            <div className={styles.footerCard}>
+              <span className={styles.footerLabel}>参考价</span>
+              <span className={styles.footerValue}>{formatNumber(referencePrice)}</span>
+            </div>
+            <div className={styles.footerCard}>
+              <span className={styles.footerLabel}>最高 / 最低</span>
+              <span className={styles.footerValue}>
+                {formatNumber(latestBar?.high)} / {formatNumber(latestBar?.low)}
+              </span>
+            </div>
+            <div className={styles.footerCard}>
+              <span className={styles.footerLabel}>成交量</span>
+              <span className={styles.footerValue}>{formatVolume(latestBar?.volume ?? null)}</span>
+            </div>
+            <div className={styles.footerCard}>
+              <span className={styles.footerLabel}>买卖盘失衡</span>
+              <span className={styles.footerValue}>{formatPercent(domSummary.avg * 100)}</span>
+            </div>
           </div>
         </div>
       </div>

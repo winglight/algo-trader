@@ -1,17 +1,19 @@
-.tableWrapper {
-  border: 1px solid rgba(122, 152, 255, 0.18);
-  border-radius: 14px;
-  overflow: hidden;
+.tableScroller {
+  width: 100%;
+  overflow-x: auto;
 }
 
 .table {
   width: 100%;
+  min-width: 720px;
   border-collapse: collapse;
-  font-size: 0.78rem;
+  font-size: 0.8rem;
 }
 
 .table thead {
   background: rgba(12, 16, 28, 0.92);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 
 .table th,
@@ -19,6 +21,7 @@
   padding: 0.55rem 0.65rem;
   border-bottom: 1px solid rgba(255, 255, 255, 0.05);
   text-align: left;
+  white-space: nowrap;
 }
 
 .table tbody tr:nth-child(even) {
@@ -35,13 +38,6 @@
   font: inherit;
 }
 
-.ruleType {
-  font-size: 0.7rem;
-  padding: 0.2rem 0.6rem;
-  border-radius: 999px;
-  background: rgba(148, 163, 184, 0.16);
-}
-
 .enabled {
   color: #34d399;
   font-weight: 600;
@@ -49,4 +45,25 @@
 
 .disabled {
   color: rgba(226, 232, 240, 0.55);
+}
+
+.rowActions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.actionButton {
+  background: rgba(30, 64, 175, 0.18);
+  border: 1px solid rgba(96, 165, 250, 0.35);
+  border-radius: 999px;
+  color: #bfdbfe;
+  padding: 0.2rem 0.8rem;
+  font-size: 0.72rem;
+  cursor: pointer;
+  transition: background 0.2s ease;
+}
+
+.actionButton:hover,
+.actionButton:focus {
+  background: rgba(59, 130, 246, 0.28);
 }
