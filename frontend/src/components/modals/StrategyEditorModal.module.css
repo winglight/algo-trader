@@ -224,6 +224,13 @@
   color: rgba(148, 163, 184, 0.65);
 }
 
+.fileHint {
+  display: block;
+  margin-top: 0.25rem;
+  font-size: 0.7rem;
+  color: rgba(148, 163, 184, 0.75);
+}
+
 .templateActions {
   display: flex;
   align-items: center;

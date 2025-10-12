@@ -1,4 +1,5 @@
 import type {
+  StrategyFileItem,
   StrategyItem,
   StrategyMetricsSnapshot,
   StrategyOrderItem,
@@ -17,6 +18,12 @@ export interface StrategyTemplatePayload {
   parameters?: Record<string, Record<string, unknown>> | null;
 }
 
+export interface StrategyFilePayload {
+  path: string;
+  name: string;
+  module: string;
+}
+
 export interface StrategyMutationPayload {
   name: string;
   symbol: string;
@@ -33,6 +40,10 @@ export interface StrategyMutationPayload {
 
 export interface StrategyTemplateListResponse {
   templates: StrategyTemplatePayload[];
+}
+
+export interface StrategyFileListResponse {
+  files: StrategyFilePayload[];
 }
 
 export interface StrategyRecordPayload {
@@ -515,6 +526,12 @@ const mapStrategyTemplate = (payload: StrategyTemplatePayload): StrategyTemplate
   };
 };
 
+const mapStrategyFile = (payload: StrategyFilePayload): StrategyFileItem => ({
+  path: payload.path,
+  name: payload.name,
+  module: payload.module
+});
+
 export const mapStrategyPerformance = (
   strategyId: string,
   payload: StrategyPerformanceResponse,
@@ -550,6 +567,12 @@ export const fetchStrategyTemplates = async (
   token: string
 ): Promise<StrategyTemplateListResponse> => {
   return requestJson<StrategyTemplateListResponse>('/strategy/templates', token);
+};
+
+export const fetchStrategyFiles = async (
+  token: string
+): Promise<StrategyFileListResponse> => {
+  return requestJson<StrategyFileListResponse>('/strategy/files', token);
 };
 
 export const fetchStrategies = async (token: string): Promise<StrategyListResponse> => {
@@ -695,6 +718,11 @@ export const listStrategiesMapped = async (token: string): Promise<StrategyItem[
 export const listStrategyTemplatesMapped = async (token: string): Promise<StrategyTemplateItem[]> => {
   const response = await fetchStrategyTemplates(token);
   return (response.templates ?? []).map((template) => mapStrategyTemplate(template));
+};
+
+export const listStrategyFilesMapped = async (token: string): Promise<StrategyFileItem[]> => {
+  const response = await fetchStrategyFiles(token);
+  return (response.files ?? []).map((file) => mapStrategyFile(file));
 };
 
 export const getStrategyPerformanceSnapshot = async (
