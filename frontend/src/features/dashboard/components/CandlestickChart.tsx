@@ -1,10 +1,22 @@
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
+import type { PointerEvent as ReactPointerEvent } from 'react';
 import type { MarketBar } from '../types';
 import styles from './ChartArea.module.css';
+
+export interface PriceOverlay {
+  id: string;
+  price: number;
+  label: string;
+  color: string;
+  dashed?: boolean;
+  draggable?: boolean;
+  onDrag?: (price: number) => void;
+}
 
 interface CandlestickChartProps {
   bars: MarketBar[];
   height?: number;
+  overlays?: PriceOverlay[];
 }
 
 const mapRange = (value: number, minValue: number, maxValue: number, size: number): number => {
@@ -14,7 +26,14 @@ const mapRange = (value: number, minValue: number, maxValue: number, size: numbe
   return ((maxValue - value) / (maxValue - minValue)) * size;
 };
 
-function CandlestickChart({ bars, height = 320 }: CandlestickChartProps) {
+const clamp = (value: number, min: number, max: number): number => {
+  return Math.min(Math.max(value, min), max);
+};
+
+const PRICE_AREA_PADDING = 8;
+
+function CandlestickChart({ bars, height = 320, overlays = [] }: CandlestickChartProps) {
+  const svgRef = useRef<SVGSVGElement | null>(null);
   const data = useMemo(() => {
     if (!Array.isArray(bars) || bars.length === 0) {
       return [] as MarketBar[];
@@ -31,22 +50,78 @@ function CandlestickChart({ bars, height = 320 }: CandlestickChartProps) {
   const gap = 4;
   const candleWidth = Math.max(6, Math.min(16, Math.floor((800 - gap * data.length) / data.length)));
   const chartWidth = data.length * (candleWidth + gap) + gap;
-  const maxPrice = Math.max(...data.map((bar) => bar.high ?? 0));
-  const minPrice = Math.min(...data.map((bar) => bar.low ?? 0));
+  const prices = data
+    .flatMap((bar) => [bar.high ?? null, bar.low ?? null])
+    .filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
+  const overlayPrices = overlays
+    .map((overlay) => overlay.price)
+    .filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
+  const combined = [...prices, ...overlayPrices];
+  const maxPrice = combined.length ? Math.max(...combined) : Math.max(...prices);
+  const minPrice = combined.length ? Math.min(...combined) : Math.min(...prices);
   const maxVolume = Math.max(...data.map((bar) => bar.volume ?? 0));
 
+  const effectiveMax = maxPrice === minPrice ? maxPrice + 1 : maxPrice;
+  const effectiveMin = maxPrice === minPrice ? minPrice - 1 : minPrice;
+
+  const yForPrice = (value: number) => mapRange(value, effectiveMin, effectiveMax, priceHeight) + PRICE_AREA_PADDING;
+  const priceForY = (value: number) => {
+    const ratio = clamp(value, 0, priceHeight) / priceHeight;
+    return effectiveMax - (effectiveMax - effectiveMin) * ratio;
+  };
+
+  const handlePointerDown = (overlay: PriceOverlay) => (event: ReactPointerEvent<SVGLineElement | SVGCircleElement>) => {
+    if (!overlay.draggable || !overlay.onDrag) {
+      return;
+    }
+    event.preventDefault();
+    const svg = svgRef.current;
+    if (!svg) {
+      return;
+    }
+
+    const updateFromClientY = (clientY: number) => {
+      const rect = svg.getBoundingClientRect();
+      const relativeY = clientY - rect.top - PRICE_AREA_PADDING;
+      const nextPrice = priceForY(relativeY);
+      overlay.onDrag?.(nextPrice);
+    };
+
+    updateFromClientY(event.clientY);
+
+    const handleMove = (moveEvent: PointerEvent) => {
+      moveEvent.preventDefault();
+      updateFromClientY(moveEvent.clientY);
+    };
+
+    const handleUp = () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+    };
+
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+  };
+
   return (
-    <svg width="100%" viewBox={`0 0 ${chartWidth} ${height}`} preserveAspectRatio="none" role="img" aria-label="K线图">
+    <svg
+      ref={svgRef}
+      width="100%"
+      viewBox={`0 0 ${chartWidth} ${height}`}
+      preserveAspectRatio="none"
+      role="img"
+      aria-label="K线图"
+    >
       {data.map((bar, index) => {
         const x = index * (candleWidth + gap) + gap;
         const open = bar.open ?? bar.close ?? 0;
         const close = bar.close ?? bar.open ?? 0;
         const high = bar.high ?? Math.max(open, close);
         const low = bar.low ?? Math.min(open, close);
-        const yHigh = mapRange(high, minPrice, maxPrice, priceHeight);
-        const yLow = mapRange(low, minPrice, maxPrice, priceHeight);
-        const yOpen = mapRange(open, minPrice, maxPrice, priceHeight);
-        const yClose = mapRange(close, minPrice, maxPrice, priceHeight);
+        const yHigh = mapRange(high, effectiveMin, effectiveMax, priceHeight);
+        const yLow = mapRange(low, effectiveMin, effectiveMax, priceHeight);
+        const yOpen = mapRange(open, effectiveMin, effectiveMax, priceHeight);
+        const yClose = mapRange(close, effectiveMin, effectiveMax, priceHeight);
         const positive = close >= open;
         const volume = bar.volume ?? 0;
         const volumeHeightScaled = maxVolume > 0 ? (volume / maxVolume) * (volumeHeight - 12) : 0;
@@ -55,14 +130,14 @@ function CandlestickChart({ bars, height = 320 }: CandlestickChartProps) {
             <line
               x1={x + candleWidth / 2}
               x2={x + candleWidth / 2}
-              y1={yHigh + 8}
-              y2={yLow + 8}
+              y1={yHigh + PRICE_AREA_PADDING}
+              y2={yLow + PRICE_AREA_PADDING}
               stroke={positive ? '#4ade80' : '#f87171'}
               strokeWidth={1.2}
             />
             <rect
               x={x}
-              y={Math.min(yOpen, yClose) + 8}
+              y={Math.min(yOpen, yClose) + PRICE_AREA_PADDING}
               width={candleWidth}
               height={Math.max(Math.abs(yClose - yOpen), 2)}
               fill={positive ? 'rgba(74, 222, 128, 0.8)' : 'rgba(248, 113, 113, 0.8)'}
@@ -83,11 +158,52 @@ function CandlestickChart({ bars, height = 320 }: CandlestickChartProps) {
       <line
         x1={0}
         x2={chartWidth}
-        y1={priceHeight + 14}
-        y2={priceHeight + 14}
+        y1={priceHeight + PRICE_AREA_PADDING + 6}
+        y2={priceHeight + PRICE_AREA_PADDING + 6}
         stroke="rgba(148, 163, 184, 0.25)"
         strokeDasharray="6 6"
       />
+      {overlays
+        .filter((overlay) => Number.isFinite(overlay.price))
+        .map((overlay) => {
+          const y = yForPrice(overlay.price);
+          return (
+            <g key={overlay.id}>
+              <line
+                x1={0}
+                x2={chartWidth}
+                y1={y}
+                y2={y}
+                stroke={overlay.color}
+                strokeWidth={1.6}
+                strokeDasharray={overlay.dashed ? '6 6' : undefined}
+                opacity={overlay.dashed ? 0.85 : 1}
+                cursor={overlay.draggable ? 'ns-resize' : 'default'}
+                onPointerDown={handlePointerDown(overlay)}
+              />
+              <text
+                x={chartWidth - 8}
+                y={y - 6}
+                textAnchor="end"
+                fontSize={11}
+                fill={overlay.color}
+                fontWeight={600}
+              >
+                {overlay.label}
+              </text>
+              {overlay.draggable ? (
+                <circle
+                  cx={chartWidth - 12}
+                  cy={y}
+                  r={5.5}
+                  fill={overlay.color}
+                  opacity={0.85}
+                  onPointerDown={handlePointerDown(overlay)}
+                />
+              ) : null}
+            </g>
+          );
+        })}
     </svg>
   );
 }
