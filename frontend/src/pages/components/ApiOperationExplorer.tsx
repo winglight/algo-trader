@@ -301,8 +301,9 @@ function ApiOperationExplorer({ services, authHeader }: ApiOperationExplorerProp
   const [specStates, setSpecStates] = useState<Record<string, SpecState>>(() => {
     const initial: Record<string, SpecState> = {};
     for (const service of services) {
-      if (service.openapi) {
-        initial[service.name] = { status: 'ready', spec: service.openapi };
+      const openapiSpec = service.openapi;
+      if (openapiSpec) {
+        initial[service.name] = { status: 'ready', spec: openapiSpec };
       } else if (service.url) {
         initial[service.name] = { status: 'idle', spec: null };
       } else {
@@ -321,8 +322,9 @@ function ApiOperationExplorer({ services, authHeader }: ApiOperationExplorerProp
       const next: Record<string, SpecState> = {};
       for (const service of services) {
         const existing = prev[service.name];
-        if (service.openapi) {
-          next[service.name] = { status: 'ready', spec: service.openapi };
+        const openapiSpec = service.openapi;
+        if (openapiSpec) {
+          next[service.name] = { status: 'ready', spec: openapiSpec };
           continue;
         }
         if (existing) {
@@ -363,13 +365,14 @@ function ApiOperationExplorer({ services, authHeader }: ApiOperationExplorerProp
     if (!service) {
       return;
     }
-    if (service.openapi) {
+    const openapiSpec = service.openapi;
+    if (openapiSpec) {
       if (specState?.status === 'ready') {
         return;
       }
       setSpecStates((prev) => ({
         ...prev,
-        [service.name]: { status: 'ready', spec: service.openapi }
+        [service.name]: { status: 'ready', spec: openapiSpec }
       }));
       return;
     }
