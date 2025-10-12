@@ -519,71 +519,75 @@ def test_market_data_proxy_routes(market_app: TestClient) -> None:
     token = _login_token(market_app)
     headers = {"Authorization": f"Bearer {token}"}
 
-    historical = market_app.get(
-        "/api/market/historical",
-        params={
-            "symbol": "ES",
-            "start": HISTORICAL_START.isoformat(),
-            "end": HISTORICAL_END.isoformat(),
-        },
-        headers=headers,
-    )
-    assert historical.status_code == 200
-    hist_payload = historical.json()
-    assert hist_payload["symbol"] == "ES"
-    assert hist_payload["count"] == 1
-    hist_timestamp = datetime.fromisoformat(
-        hist_payload["items"][0]["timestamp"].replace("Z", "+00:00")
-    )
-    assert hist_timestamp == HISTORICAL_START
+    for prefix in ("", "/api"):
+        base = f"{prefix}/market" if prefix else "/market"
+        historical = market_app.get(
+            f"{base}/historical",
+            params={
+                "symbol": "ES",
+                "start": HISTORICAL_START.isoformat(),
+                "end": HISTORICAL_END.isoformat(),
+            },
+            headers=headers,
+        )
+        assert historical.status_code == 200
+        hist_payload = historical.json()
+        assert hist_payload["symbol"] == "ES"
+        assert hist_payload["count"] == 1
+        hist_timestamp = datetime.fromisoformat(
+            hist_payload["items"][0]["timestamp"].replace("Z", "+00:00")
+        )
+        assert hist_timestamp == HISTORICAL_START
 
-    kline = market_app.get(
-        "/api/market/kline",
-        params={
-            "symbol": "ES",
-            "interval_seconds": 60,
-            "duration_seconds": 120,
-            "end": KLINE_END.isoformat(),
-        },
-        headers=headers,
-    )
-    assert kline.status_code == 200
-    kline_payload = kline.json()
-    assert kline_payload["interval_seconds"] == 60
-    assert kline_payload["count"] == 2
+        kline = market_app.get(
+            f"{base}/kline",
+            params={
+                "symbol": "ES",
+                "interval_seconds": 60,
+                "duration_seconds": 120,
+                "end": KLINE_END.isoformat(),
+            },
+            headers=headers,
+        )
+        assert kline.status_code == 200
+        kline_payload = kline.json()
+        assert kline_payload["interval_seconds"] == 60
+        assert kline_payload["count"] == 2
 
-    availability = market_app.get(
-        "/api/market/availability",
-        params={"symbol": "ES", "refresh": True},
-        headers=headers,
-    )
-    assert availability.status_code == 200
-    availability_payload = availability.json()
-    assert availability_payload["file_count"] == 2
+        availability = market_app.get(
+            f"{base}/availability",
+            params={"symbol": "ES", "refresh": True},
+            headers=headers,
+        )
+        assert availability.status_code == 200
+        availability_payload = availability.json()
+        assert availability_payload["file_count"] == 2
 
-    missing = market_app.get(
-        "/api/market/availability",
-        params={"symbol": "UNKNOWN"},
-        headers=headers,
-    )
-    assert missing.status_code == 404
-    assert missing.json()["detail"] == "not found"
+    for prefix in ("", "/api"):
+        base = f"{prefix}/market" if prefix else "/market"
+        missing = market_app.get(
+            f"{base}/availability",
+            params={"symbol": "UNKNOWN"},
+            headers=headers,
+        )
+        assert missing.status_code == 404
+        assert missing.json()["detail"] == "not found"
 
 
 def test_risk_proxy_routes(risk_app: TestClient) -> None:
     token = _login_token(risk_app)
     headers = {"Authorization": f"Bearer {token}"}
 
-    list_response = risk_app.get("/api/risk/rules", headers=headers)
+    list_response = risk_app.get("/risk/rules", headers=headers)
     assert list_response.status_code == 200
     assert list_response.json()["items"][0]["rule_id"] == "max-position"
 
-    get_response = risk_app.get("/api/risk/rules/max-position", headers=headers)
+    get_response = risk_app.get("/risk/rules/max-position", headers=headers)
     assert get_response.status_code == 200
     assert get_response.json()["rule"]["symbol"] == "AAPL"
 
     create_response = risk_app.post(
-        "/api/risk/rules",
+        "/risk/rules",
         json={
             "rule_id": "max-position",
             "symbol": "AAPL",
@@ -600,18 +604,18 @@ def test_risk_proxy_routes(risk_app: TestClient) -> None:
         "position_limit": {"max_net": 5},
     }
     update_response = risk_app.put(
-        "/api/risk/rules/max-position",
+        "/risk/rules/max-position",
         json=update_payload,
         headers=headers,
     )
     assert update_response.status_code == 200
     assert update_response.json()["rule"]["enabled"] is False
 
-    delete_response = risk_app.delete("/api/risk/rules/max-position", headers=headers)
+    delete_response = risk_app.delete("/risk/rules/max-position", headers=headers)
     assert delete_response.status_code == 204
 
     order_eval = risk_app.post(
-        "/api/risk/evaluate/order",
+        "/risk/evaluate/order",
         json={
             "symbol": "AAPL",
             "side": "BUY",
@@ -624,7 +628,7 @@ def test_risk_proxy_routes(risk_app: TestClient) -> None:
     assert order_eval.json()["permitted"] is False
 
     position_eval = risk_app.post(
-        "/api/risk/evaluate/position",
+        "/risk/evaluate/position",
         json={
             "symbol": "AAPL",
             "quantity": 15,
@@ -637,18 +641,21 @@ def test_risk_proxy_routes(risk_app: TestClient) -> None:
     assert position_eval.json()["events"]
 
     events_response = risk_app.get(
-        "/api/risk/events",
+        "/risk/events",
         params={"limit": 100},
         headers=headers,
     )
     assert events_response.status_code == 200
     assert events_response.json()["items"]
 
-    metrics_response = risk_app.get("/api/risk/metrics", headers=headers)
+    metrics_response = risk_app.get("/risk/metrics", headers=headers)
     assert metrics_response.status_code == 200
     payload = metrics_response.json()
     assert payload["total_events"] == 1
     assert payload["rules"]["max-position"]["events"] == 1
+
+    compat_metrics = risk_app.get("/api/risk/metrics", headers=headers)
+    assert compat_metrics.status_code == 200
 
 
 def test_strategy_proxy_routes(
@@ -658,16 +665,16 @@ def test_strategy_proxy_routes(
     token = _login_token(client)
     headers = {"Authorization": f"Bearer {token}"}
 
-    templates = client.get("/api/strategy/templates", headers=headers)
+    templates = client.get("/strategy/templates", headers=headers)
     assert templates.status_code == 200
     assert templates.json()["templates"][0]["identifier"] == "mean-reversion"
 
-    strategies = client.get("/api/strategy", headers=headers)
+    strategies = client.get("/strategy", headers=headers)
     assert strategies.status_code == 200
     assert strategies.json()["strategies"][0]["name"] == "mean-reversion"
 
     create_response = client.post(
-        "/api/strategy",
+        "/strategy",
         json={
             "strategy_id": "mean-reversion",
             "strategy_type": "mean-reversion",
@@ -687,7 +694,7 @@ def test_strategy_proxy_routes(
     assert create_response.status_code == 201
 
     start_response = client.post(
-        "/api/strategy/mean-reversion/start",
+        "/strategy/mean-reversion/start",
         params={"ignore_schedule": True},
         headers=headers,
     )
@@ -695,7 +702,7 @@ def test_strategy_proxy_routes(
     assert start_response.json()["strategy"]["active"] is True
 
     params_response = client.post(
-        "/api/strategy/mean-reversion/parameters",
+        "/strategy/mean-reversion/parameters",
         json={"parameters": {"threshold": 0.7}},
         headers=headers,
     )
@@ -703,7 +710,7 @@ def test_strategy_proxy_routes(
     assert params_response.json()["parameters"]["threshold"] == 0.7
 
     schedule_response = client.post(
-        "/api/strategy/mean-reversion/schedule",
+        "/strategy/mean-reversion/schedule",
         json={
             "skip_weekends": False,
             "windows": [{"start": "10:00", "end": "15:00"}],
@@ -714,7 +721,7 @@ def test_strategy_proxy_routes(
     assert schedule_response.json()["strategy"]["skip_weekends"] is False
 
     performance = client.get(
-        "/api/strategy/mean-reversion/performance",
+        "/strategy/mean-reversion/performance",
         params={"period": "week", "page": 2, "page_size": 10},
         headers=headers,
     )
@@ -724,29 +731,32 @@ def test_strategy_proxy_routes(
     assert payload["orders"]["page"] == 2
 
     metrics = client.get(
-        "/api/strategy/mean-reversion/metrics",
+        "/strategy/mean-reversion/metrics",
         headers=headers,
     )
     assert metrics.status_code == 200
     assert metrics.json()["metrics"]["pnl"] == 12.5
 
     stop_response = client.post(
-        "/api/strategy/mean-reversion/stop",
+        "/strategy/mean-reversion/stop",
         headers=headers,
     )
     assert stop_response.status_code == 200
 
     delete_response = client.delete(
-        "/api/strategy/mean-reversion",
+        "/strategy/mean-reversion",
         headers=headers,
     )
     assert delete_response.status_code == 200
     assert delete_response.json()["status"] == "deleted"
 
-    assert len(captured) == 10
+    compat_templates = client.get("/api/strategy/templates", headers=headers)
+    assert compat_templates.status_code == 200
+
+    assert len(captured) == 11
     assert captured[0]["path"] == "/strategies/templates"
     assert captured[1]["path"] == "/strategies"
-    assert captured[-1]["path"] == "/strategies/mean-reversion"
+    assert captured[-1]["path"] == "/strategies/templates"
 
 
 def test_optimizer_proxy_routes(
@@ -756,11 +766,11 @@ def test_optimizer_proxy_routes(
     token = _login_token(client)
     headers = {"Authorization": f"Bearer {token}"}
 
-    unauthorized = client.get("/api/optimizer/tasks")
+    unauthorized = client.get("/optimizer/tasks")
     assert unauthorized.status_code == 401
 
     submission = client.post(
-        "/api/optimizer/tasks",
+        "/optimizer/tasks",
         json={
             "strategy_id": "mean-reversion",
             "parameter_space": {"lookback": [5, 10]},
@@ -774,17 +784,20 @@ def test_optimizer_proxy_routes(
     assert job_payload["job_id"] == "demo-job"
     assert job_payload["status"] == "completed"
 
-    listing = client.get("/api/optimizer/tasks", headers=headers)
+    listing = client.get("/optimizer/tasks", headers=headers)
     assert listing.status_code == 200
     assert listing.json()["items"]
 
-    detail = client.get("/api/optimizer/tasks/demo-job", headers=headers)
+    detail = client.get("/optimizer/tasks/demo-job", headers=headers)
     assert detail.status_code == 200
     assert detail.json()["job"]["progress"] == 1.0
 
-    result = client.get("/api/optimizer/tasks/demo-job/result", headers=headers)
+    result = client.get("/optimizer/tasks/demo-job/result", headers=headers)
     assert result.status_code == 200
     assert result.json()["result"]["best_parameters"]["lookback"] == 5
+
+    compat_listing = client.get("/api/optimizer/tasks", headers=headers)
+    assert compat_listing.status_code == 200
 
     submit_entry = next(
         entry for entry in captured if entry["path"] == "/optimizer/tasks" and entry["method"] == "POST"
@@ -1493,14 +1506,14 @@ def test_account_proxy_routes() -> None:
         token = _login_token(client)
         headers = {"Authorization": f"Bearer {token}"}
 
-        summary_response = client.get("/api/account/summary", headers=headers)
+        summary_response = client.get("/account/summary", headers=headers)
         assert summary_response.status_code == 200
         assert summary_response.json()["account"] == "DU123"
         assert captured[0]["path"] == "/account"
         assert captured[0]["params"] == {}
 
         positions_response = client.get(
-            "/api/account/positions",
+            "/account/positions",
             params={"refresh": "true"},
             headers=headers,
         )
@@ -1509,36 +1522,36 @@ def test_account_proxy_routes() -> None:
         assert captured[1]["path"] == "/positions"
         assert captured[1]["params"] == {"refresh": "true"}
 
-        subscribe_response = client.post("/api/account/subscribe", headers=headers)
+        subscribe_response = client.post("/account/subscribe", headers=headers)
         assert subscribe_response.status_code == 200
         assert subscribe_response.json()["status"] == "subscribed"
         assert captured[2]["path"] == "/account/subscribe"
 
-        unsubscribe_response = client.post("/api/account/unsubscribe", headers=headers)
+        unsubscribe_response = client.post("/account/unsubscribe", headers=headers)
         assert unsubscribe_response.status_code == 200
         assert unsubscribe_response.json()["status"] == "unsubscribed"
         assert captured[3]["path"] == "/account/unsubscribe"
 
-        legacy_summary = client.get("/account/summary", headers=headers)
-        assert legacy_summary.status_code == 200
-        assert legacy_summary.json()["account"] == "DU123"
+        compat_summary = client.get("/api/account/summary", headers=headers)
+        assert compat_summary.status_code == 200
+        assert compat_summary.json()["account"] == "DU123"
         assert captured[4]["path"] == "/account"
         assert captured[4]["params"] == {}
 
-        legacy_positions = client.get("/account/positions", headers=headers)
-        assert legacy_positions.status_code == 200
-        assert legacy_positions.json()["count"] == 1
+        compat_positions = client.get("/api/account/positions", headers=headers)
+        assert compat_positions.status_code == 200
+        assert compat_positions.json()["count"] == 1
         assert captured[5]["path"] == "/positions"
         assert captured[5]["params"] == {}
 
-        legacy_subscribe = client.post("/account/subscribe", headers=headers)
-        assert legacy_subscribe.status_code == 200
-        assert legacy_subscribe.json()["status"] == "subscribed"
+        compat_subscribe = client.post("/api/account/subscribe", headers=headers)
+        assert compat_subscribe.status_code == 200
+        assert compat_subscribe.json()["status"] == "subscribed"
         assert captured[6]["path"] == "/account/subscribe"
 
-        legacy_unsubscribe = client.post("/account/unsubscribe", headers=headers)
-        assert legacy_unsubscribe.status_code == 200
-        assert legacy_unsubscribe.json()["status"] == "unsubscribed"
+        compat_unsubscribe = client.post("/api/account/unsubscribe", headers=headers)
+        assert compat_unsubscribe.status_code == 200
+        assert compat_unsubscribe.json()["status"] == "unsubscribed"
         assert captured[7]["path"] == "/account/unsubscribe"
 
 
@@ -1556,7 +1569,7 @@ def test_account_proxy_error_response() -> None:
         token = _login_token(client)
         headers = {"Authorization": f"Bearer {token}"}
 
-        response = client.get("/api/account/summary", headers=headers)
+        response = client.get("/account/summary", headers=headers)
         assert response.status_code == 200
         payload = response.json()
         assert payload["account"] == "DEMO"
@@ -1577,7 +1590,7 @@ def test_account_proxy_unavailable() -> None:
         token = _login_token(client)
         headers = {"Authorization": f"Bearer {token}"}
 
-    response = client.get("/api/account/summary", headers=headers)
+    response = client.get("/account/summary", headers=headers)
     assert response.status_code == 200
     payload = response.json()
     assert payload["account"] == "DEMO"
@@ -1649,12 +1662,12 @@ def test_account_proxy_uses_service_discovery(monkeypatch: pytest.MonkeyPatch) -
         token = _login_token(client)
         headers = {"Authorization": f"Bearer {token}"}
 
-        response = client.get("/api/account/summary", headers=headers)
+        response = client.get("/account/summary", headers=headers)
         assert response.status_code == 200
         assert DummyAccountClient.created
         assert DummyAccountClient.created[0].base_url == "http://discovered-account"
 
-        second_response = client.get("/api/account/summary", headers=headers)
+        second_response = client.get("/account/summary", headers=headers)
         assert second_response.status_code == 200
 
     assert len(DummyAccountClient.created) == 1
@@ -1671,7 +1684,7 @@ def test_account_proxy_service_discovery_missing() -> None:
     with TestClient(application) as client:
         token = _login_token(client)
         headers = {"Authorization": f"Bearer {token}"}
-        response = client.get("/api/account/summary", headers=headers)
+        response = client.get("/account/summary", headers=headers)
         assert response.status_code == 200
         payload = response.json()
         assert payload["account"] == "DEMO"
@@ -1692,7 +1705,7 @@ def test_account_proxy_service_discovery_error() -> None:
     with TestClient(application) as client:
         token = _login_token(client)
         headers = {"Authorization": f"Bearer {token}"}
-        response = client.get("/api/account/summary", headers=headers)
+        response = client.get("/account/summary", headers=headers)
         assert response.status_code == 200
         payload = response.json()
         assert payload["account"] == "DEMO"
@@ -1707,7 +1720,7 @@ def test_account_proxy_without_discovery() -> None:
     with TestClient(application) as client:
         token = _login_token(client)
         headers = {"Authorization": f"Bearer {token}"}
-        response = client.get("/api/account/summary", headers=headers)
+        response = client.get("/account/summary", headers=headers)
         assert response.status_code == 200
         payload = response.json()
         assert payload["account"] == "DEMO"
@@ -1784,7 +1797,7 @@ def test_orders_proxy_routes() -> None:
         headers = {"Authorization": f"Bearer {token}"}
 
         listing = client.get(
-            "/api/orders",
+            "/orders",
             params={"symbol": "AAPL", "status": ["Submitted"]},
             headers=headers,
         )
@@ -1795,7 +1808,7 @@ def test_orders_proxy_routes() -> None:
         assert captured[0]["status_values"] == ["Submitted"]
 
         submitted = client.post(
-            "/api/orders",
+            "/orders",
             json={"symbol": "AAPL", "side": "BUY", "quantity": 10, "order_type": "LMT"},
             headers=headers,
         )
@@ -1804,14 +1817,14 @@ def test_orders_proxy_routes() -> None:
         assert captured[1]["path"] == "/orders"
 
         alias_submit = client.post(
-            "/api/orders/submit",
+            "/orders/submit",
             json={"symbol": "AAPL", "side": "BUY", "quantity": 5, "order_type": "MKT"},
             headers=headers,
         )
         assert alias_submit.status_code == 201
 
         cancelled = client.delete(
-            "/api/orders/1",
+            "/orders/1",
             params={"reason": "user"},
             headers=headers,
         )
@@ -1820,14 +1833,14 @@ def test_orders_proxy_routes() -> None:
         assert captured[3]["params"]["reason"] == "user"
 
         cancel_alias = client.post(
-            "/api/orders/cancel",
+            "/orders/cancel",
             json={"order_id": 1, "reason": "duplicate"},
             headers=headers,
         )
         assert cancel_alias.status_code == 200
 
         cancel_all = client.post(
-            "/api/orders/cancel_all",
+            "/orders/cancel_all",
             json={"reason": "risk"},
             headers=headers,
         )
@@ -1837,11 +1850,19 @@ def test_orders_proxy_routes() -> None:
         assert captured[-1]["json"] == {"reason": "risk"}
 
         bulk = client.post(
-            "/api/orders/bulk",
+            "/orders/bulk",
             json={},
             headers=headers,
         )
         assert bulk.status_code == 200
+
+        compat_listing = client.get(
+            "/api/orders",
+            params={"symbol": "AAPL"},
+            headers=headers,
+        )
+        assert compat_listing.status_code == 200
+        assert captured[-1]["path"] == "/orders"
 
 
 def test_orders_proxy_error_response() -> None:
@@ -1859,7 +1880,7 @@ def test_orders_proxy_error_response() -> None:
         headers = {"Authorization": f"Bearer {token}"}
 
         response = client.post(
-            "/api/orders",
+            "/orders",
             json={"symbol": "AAPL", "side": "BUY", "quantity": 0, "order_type": "MKT"},
             headers=headers,
         )
@@ -1875,6 +1896,6 @@ def test_orders_proxy_unavailable() -> None:
         token = _login_token(client)
         headers = {"Authorization": f"Bearer {token}"}
 
-        response = client.get("/api/orders", headers=headers)
+        response = client.get("/orders", headers=headers)
         assert response.status_code == 503
         assert response.json()["detail"] == "Orders service client is not configured"

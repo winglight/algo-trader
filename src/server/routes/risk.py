@@ -20,7 +20,10 @@ from ..risk import (
 )
 from ..security import AuthenticatedUser, get_current_user
 
-router = APIRouter(prefix="/api/risk", tags=["risk"])
+__all__ = ["router", "compat_router"]
+
+router = APIRouter(prefix="/risk", tags=["risk"])
+compat_router = APIRouter(prefix="/api", tags=["risk"], include_in_schema=False)
 
 
 def _get_risk_client(request: Request) -> RiskServiceClient:
@@ -243,3 +246,6 @@ async def get_risk_metrics(
         ) from exc
     except RiskServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+
+
+compat_router.include_router(router)

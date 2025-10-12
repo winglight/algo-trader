@@ -349,7 +349,7 @@ class OptimizerApp {
 
         try {
             const params = new URLSearchParams({ symbol, limit: String(limit) });
-            const response = await fetch(`/api/optimize/dom/coverage?${params.toString()}`);
+            const response = await fetch(`/optimize/dom/coverage?${params.toString()}`);
             if (!response.ok) {
                 let message = `请求失败（${response.status}）`;
                 try {
@@ -541,7 +541,7 @@ class OptimizerApp {
             return;
         }
         try {
-            const res = await fetch('/api/optimize/metadata');
+            const res = await fetch('/optimize/metadata');
             if (!res.ok) throw new Error('Failed to load metadata');
             this.state.metadata = await res.json();
         } catch (err) {
@@ -552,7 +552,7 @@ class OptimizerApp {
     async loadPlans(force = false) {
         if (!force && this.state.plans.length) return;
         try {
-            const res = await fetch('/api/optimize/plans');
+            const res = await fetch('/optimize/plans');
             if (!res.ok) throw new Error('Failed to load plans');
             const data = await res.json();
             this.state.plans = data.plans ?? [];
@@ -642,17 +642,17 @@ class OptimizerApp {
         try {
             switch (action) {
                 case 'start':
-                    await this.postJson(`/api/optimize/plans/${planId}/start`);
+                    await this.postJson(`/optimize/plans/${planId}/start`);
                     break;
                 case 'stop':
-                    await this.postJson(`/api/optimize/plans/${planId}/stop`);
+                    await this.postJson(`/optimize/plans/${planId}/stop`);
                     break;
                 case 'run':
-                    await this.postJson(`/api/optimize/plans/${planId}/run`);
+                    await this.postJson(`/optimize/plans/${planId}/run`);
                     break;
                 case 'delete':
                     if (confirm('确定要删除该计划吗？')) {
-                        await fetch(`/api/optimize/plans/${planId}`, { method: 'DELETE' });
+                        await fetch(`/optimize/plans/${planId}`, { method: 'DELETE' });
                     }
                     break;
                 case 'duplicate':
@@ -702,7 +702,7 @@ class OptimizerApp {
         if (plan.iterations !== undefined && plan.iterations !== null) {
             payload.iterations = plan.iterations;
         }
-        await this.postJson('/api/optimize/plans', payload);
+        await this.postJson('/optimize/plans', payload);
     }
 
     generateCopyName(originalName) {
@@ -719,7 +719,7 @@ class OptimizerApp {
             const planTitle = plan?.name
                 ? `${this.escapeHtml(String(plan.name))} - 计划报告`
                 : '计划报告';
-            const res = await fetch(`/api/optimize/plans/${planId}/reports`);
+            const res = await fetch(`/optimize/plans/${planId}/reports`);
             if (!res.ok) throw new Error('failed to load reports');
             const data = await res.json();
             const reports = data.reports ?? [];
@@ -753,7 +753,7 @@ class OptimizerApp {
             return;
         }
         try {
-            const res = await fetch(`/api/optimize/plans/${planId}/reports`);
+            const res = await fetch(`/optimize/plans/${planId}/reports`);
             if (!res.ok) throw new Error('failed to load reports');
             const data = await res.json();
             const reports = data.reports ?? [];
@@ -1236,7 +1236,7 @@ class OptimizerApp {
                 button.disabled = true;
                 button.textContent = '停止中...';
                 try {
-                    const response = await this.postJson(`/api/optimize/tasks/${taskId}/stop`);
+                    const response = await this.postJson(`/optimize/tasks/${taskId}/stop`);
                     if (planId) {
                         await this.refreshReportModalContent(planId, modalMain);
                     } else {
@@ -1280,7 +1280,7 @@ class OptimizerApp {
                 const strategyName = window.prompt('请输入策略名称', suggested);
                 if (!strategyName) return;
                 try {
-                    const response = await this.postJson('/api/optimize/strategies', {
+                    const response = await this.postJson('/optimize/strategies', {
                         strategy_name: strategyName,
                         plan_id: planId,
                         task_id: taskId,
@@ -1477,7 +1477,7 @@ class OptimizerApp {
             try {
                 const symbol = symbolInput.value.trim();
                 if (!symbol) return;
-                const res = await fetch(`/api/optimize/data-range?symbol=${encodeURIComponent(symbol)}`);
+                const res = await fetch(`/optimize/data-range?symbol=${encodeURIComponent(symbol)}`);
                 if (!res.ok) return;
                 const data = await res.json();
                 if (data.start_date && !startInput.value) startInput.value = data.start_date;
@@ -1752,9 +1752,9 @@ class OptimizerApp {
             try {
                 const payload = this.collectPlanPayload(form);
                 if (planId) {
-                    await this.postJson(`/api/optimize/plans/${planId}`, payload, 'PATCH');
+                    await this.postJson(`/optimize/plans/${planId}`, payload, 'PATCH');
                 } else {
-                    await this.postJson('/api/optimize/plans', payload, 'POST');
+                    await this.postJson('/optimize/plans', payload, 'POST');
                 }
                 this.closeModal();
                 await this.loadPlans(true);
@@ -1918,7 +1918,7 @@ class ParameterComparisonApp {
     async loadData() {
         this.errorMessage = '';
         try {
-            const res = await fetch('/api/optimize/parameter-groups');
+            const res = await fetch('/optimize/parameter-groups');
             if (!res.ok) throw new Error('failed to load parameter groups');
             const data = await res.json();
             this.state.groups = Array.isArray(data.groups) ? data.groups : [];
@@ -2182,7 +2182,7 @@ class ParameterComparisonApp {
         const strategyName = window.prompt('请输入策略名称', suggested);
         if (!strategyName) return;
         try {
-            const response = await this.postJson('/api/optimize/strategies', {
+            const response = await this.postJson('/optimize/strategies', {
                 strategy_name: strategyName,
                 plan_id: planId,
                 base_parameters: base,

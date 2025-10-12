@@ -22,10 +22,11 @@ from ..strategy import (
     StrategyTemplateList,
 )
 
-__all__ = ["router"]
+__all__ = ["router", "compat_router"]
 
 
-router = APIRouter(prefix="/api/strategy", tags=["strategy"])
+router = APIRouter(prefix="/strategy", tags=["strategy"])
+compat_router = APIRouter(prefix="/api", tags=["strategy"], include_in_schema=False)
 
 
 class StrategyCreateRequest(BaseModel):
@@ -358,3 +359,6 @@ async def get_strategy_metrics(
         ) from exc
     except StrategyServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+
+
+compat_router.include_router(router)
