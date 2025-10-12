@@ -50,9 +50,9 @@ class OrderSubmissionPayload(BaseModel):
     parent_order_id: str | None = None
     notes: str | None = None
     raw_payload: dict[str, Any] | None = None
-    trigger: str | None = None
-    trigger_type: str | None = None
-    trigger_price: float | None = None
+    invoker: str | None = None
+    invoker_type: str | None = None
+    invoker_price: float | None = None
 
     model_config = ConfigDict(use_enum_values=False, extra="allow")
 
