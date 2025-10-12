@@ -73,10 +73,10 @@ function DashboardPage() {
   const notificationsRealtimeRef = useRef<NotificationsRealtimeClient | null>(null);
 
   useEffect(() => {
-    if (accountStatus === 'idle') {
+    if (accountStatus === 'idle' && token) {
       void dispatch(initializeDashboard());
     }
-  }, [accountStatus, dispatch]);
+  }, [accountStatus, dispatch, token]);
 
   useEffect(() => {
     if (accountStatus !== 'succeeded' || marketStatus !== 'succeeded' || !token) {
