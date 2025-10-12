@@ -66,9 +66,9 @@ class OrderSubmission:
     parent_order_id: str | None = None
     notes: str | None = None
     raw_payload: Mapping[str, Any] | None = None
-    trigger: str | None = None
-    trigger_type: str | None = None
-    trigger_price: float | None = None
+    invoker: str | None = None
+    invoker_type: str | None = None
+    invoker_price: float | None = None
 
 
 @dataclass(slots=True)
@@ -339,9 +339,9 @@ class OrderExecutionService:
             commission=None,
             pnl=None,
             account=submission.account,
-            trigger=submission.trigger,
-            trigger_type=submission.trigger_type,
-            trigger_price=submission.trigger_price,
+            invoker=submission.invoker,
+            invoker_type=submission.invoker_type,
+            invoker_price=submission.invoker_price,
             raw_payload=payload,
         )
 
