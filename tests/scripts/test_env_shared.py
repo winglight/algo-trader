@@ -34,6 +34,23 @@ def test_load_shared_env_values_reads_bom_prefixed_keys(tmp_env_root: Path) -> N
     )
 
 
+def test_load_shared_env_values_preserves_wrapping_quotes(tmp_env_root: Path) -> None:
+    """The helper should keep quotes when requested so URLs stay intact."""
+
+    env_file = tmp_env_root / ".env"
+    env_file.write_text(
+        'MARIADB_URL="mariadb://user:pass@db:3306/app?ssl=true&charset=utf8mb4"\n',
+        encoding="utf-8",
+    )
+
+    values = _env_shared.load_shared_env_values(keep_quotes=True)
+
+    assert (
+        values["MARIADB_URL"]
+        == '"mariadb://user:pass@db:3306/app?ssl=true&charset=utf8mb4"'
+    )
+
+
 @pytest.mark.parametrize(
     "line, expected",
     [
