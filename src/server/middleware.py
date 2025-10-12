@@ -31,7 +31,7 @@ __all__ = [
 
 
 class CredentialedWildcardCORSMiddleware(BaseHTTPMiddleware):
-    """Ensure wildcard CORS configurations work with credentialed requests."""
+    """Enhance CORS handling for credentialed and preflight requests."""
 
     def __init__(
         self,
@@ -70,16 +70,13 @@ class CredentialedWildcardCORSMiddleware(BaseHTTPMiddleware):
     def _set_preflight_headers(self, request_headers, response_headers, origin: str) -> None:
         self._set_basic_headers(response_headers, origin)
 
+        requested_method = request_headers.get("access-control-request-method")
         if self._allow_all_methods:
-            response_headers.setdefault(
-                "Access-Control-Allow-Methods",
-                request_headers.get("access-control-request-method", "GET").upper(),
-            )
+            allow_methods_value = requested_method.upper() if requested_method else "OPTIONS"
         else:
-            response_headers.setdefault(
-                "Access-Control-Allow-Methods",
-                ", ".join(self._allow_methods),
-            )
+            allow_methods_value = ", ".join(self._allow_methods)
+
+        response_headers.setdefault("Access-Control-Allow-Methods", allow_methods_value)
 
         requested_headers = request_headers.get("access-control-request-headers")
         if requested_headers:
@@ -98,10 +95,7 @@ class CredentialedWildcardCORSMiddleware(BaseHTTPMiddleware):
         if not origin:
             return await call_next(request)
 
-        if (
-            request.method == "OPTIONS"
-            and "access-control-request-method" in request.headers
-        ):
+        if request.method == "OPTIONS":
             response = Response(status_code=200)
             self._set_preflight_headers(request.headers, response.headers, origin)
             return response

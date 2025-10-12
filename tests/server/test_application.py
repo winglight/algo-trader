@@ -185,3 +185,29 @@ def test_cors_headers_present_on_failed_login_with_wildcard_origin() -> None:
         == "http://localhost:5173"
     )
     assert response.headers.get("access-control-allow-credentials") == "true"
+
+
+def test_preflight_without_requested_method_header_returns_success() -> None:
+    settings = AppSettings(
+        cors_enabled=True,
+        cors_allow_origins=("http://localhost:5173",),
+        cors_allow_methods=("post",),
+        cors_allow_headers=("Content-Type",),
+        cors_allow_credentials=True,
+    )
+    app = create_app(settings=settings, resources=AppResources())
+
+    with TestClient(app) as client:
+        response = client.options(
+            "/auth/login",
+            headers={"Origin": "http://localhost:5173"},
+        )
+
+    assert response.status_code == 200
+    assert (
+        response.headers.get("access-control-allow-origin")
+        == "http://localhost:5173"
+    )
+    assert response.headers.get("access-control-allow-credentials") == "true"
+    assert response.headers.get("access-control-allow-methods") == "OPTIONS, POST"
+    assert response.headers.get("access-control-allow-headers") == "content-type"
