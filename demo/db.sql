@@ -75,33 +75,19 @@ CREATE TABLE IF NOT EXISTS `risk_rules` (
     UNIQUE KEY `ux_risk_rules_symbol` (`symbol`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- Migration path for deployments upgrading from Redis-backed strategies:
---   ALTER TABLE `strategies`
---       ADD COLUMN `strategy_type` VARCHAR(255) NULL AFTER `name`,
---       ADD COLUMN `params` JSON NULL AFTER `strategy_type`,
---       ADD COLUMN `metadata` JSON NULL AFTER `params`,
---       ADD COLUMN `enabled` TINYINT(1) NOT NULL DEFAULT 1 AFTER `metadata`,
---       ADD COLUMN `enabled_at` DATETIME NULL AFTER `enabled`,
---       ADD COLUMN `disabled_at` DATETIME NULL AFTER `enabled_at`,
---       MODIFY `description` TEXT NULL,
---       DROP COLUMN `strategy_type`,
---       DROP COLUMN `api_endpoint`,
---       DROP COLUMN `file_path`;
-
 CREATE TABLE IF NOT EXISTS `strategies` (
-    `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
-    `name` VARCHAR(191) NOT NULL,
-    `strategy_type` VARCHAR(255) NULL,
-    `params` JSON NULL,
-    `metadata` JSON NULL,
+    `strategy_id` VARCHAR(191) NOT NULL,
+    `strategy_type` VARCHAR(191) NOT NULL,
+    `title` VARCHAR(191) NOT NULL,
     `description` TEXT NULL,
     `enabled` TINYINT(1) NOT NULL DEFAULT 1,
-    `enabled_at` DATETIME NULL,
-    `disabled_at` DATETIME NULL,
+    `parameters` JSON NULL,
+    `schedule` JSON NULL,
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    PRIMARY KEY (`id`),
-    UNIQUE KEY `ux_strategies_name` (`name`)
+    PRIMARY KEY (`strategy_id`),
+    KEY `ix_strategies_enabled` (`enabled`),
+    KEY `ix_strategies_updated` (`updated_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `config` (
@@ -131,6 +117,22 @@ CREATE TABLE IF NOT EXISTS `optimizer_jobs` (
     KEY `ix_optimizer_jobs_strategy` (`strategy_id`),
     KEY `ix_optimizer_jobs_status` (`status`),
     KEY `ix_optimizer_jobs_created` (`created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `notifications` (
+    `id` VARCHAR(64) NOT NULL,
+    `message` TEXT NOT NULL,
+    `level` VARCHAR(32) NOT NULL DEFAULT 'info',
+    `category` VARCHAR(64) NOT NULL DEFAULT 'general',
+    `title` VARCHAR(191) NULL,
+    `metadata` JSON NULL,
+    `read` TINYINT(1) NOT NULL DEFAULT 0,
+    `read_at` DATETIME NULL,
+    `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    KEY `ix_notifications_created` (`created_at`),
+    KEY `ix_notifications_read` (`read`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `schema_migrations` (

@@ -101,3 +101,34 @@ CREATE TABLE IF NOT EXISTS optimizer_jobs (
 
 CREATE INDEX idx_optimizer_jobs_status ON optimizer_jobs (status);
 CREATE INDEX idx_optimizer_jobs_created_at ON optimizer_jobs (created_at);
+
+CREATE TABLE IF NOT EXISTS notifications (
+    id VARCHAR(64) NOT NULL PRIMARY KEY,
+    message TEXT NOT NULL,
+    level VARCHAR(32) NOT NULL DEFAULT 'info',
+    category VARCHAR(64) NOT NULL DEFAULT 'general',
+    title VARCHAR(191) NULL,
+    metadata JSON NULL,
+    read TINYINT(1) NOT NULL DEFAULT 0,
+    read_at DATETIME NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+);
+
+CREATE INDEX idx_notifications_created_at ON notifications (created_at);
+CREATE INDEX idx_notifications_read ON notifications (read);
+
+CREATE TABLE IF NOT EXISTS strategies (
+    strategy_id VARCHAR(191) NOT NULL PRIMARY KEY,
+    strategy_type VARCHAR(191) NOT NULL,
+    title VARCHAR(191) NOT NULL,
+    description TEXT NULL,
+    enabled TINYINT(1) NOT NULL DEFAULT 1,
+    parameters JSON NULL,
+    schedule JSON NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+);
+
+CREATE INDEX idx_strategies_enabled ON strategies (enabled);
+CREATE INDEX idx_strategies_updated_at ON strategies (updated_at);
