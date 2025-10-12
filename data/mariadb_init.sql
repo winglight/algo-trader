@@ -109,14 +109,14 @@ CREATE TABLE IF NOT EXISTS notifications (
     category VARCHAR(64) NOT NULL DEFAULT 'general',
     title VARCHAR(191) NULL,
     metadata JSON NULL,
-    read TINYINT(1) NOT NULL DEFAULT 0,
+    is_read TINYINT(1) NOT NULL DEFAULT 0,
     read_at DATETIME NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 );
 
 CREATE INDEX idx_notifications_created_at ON notifications (created_at);
-CREATE INDEX idx_notifications_read ON notifications (read);
+CREATE INDEX idx_notifications_is_read ON notifications (is_read);
 
 CREATE TABLE IF NOT EXISTS strategies (
     strategy_id VARCHAR(191) NOT NULL PRIMARY KEY,
