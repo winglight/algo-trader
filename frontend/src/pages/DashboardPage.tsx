@@ -36,6 +36,7 @@ import {
   loadStrategyMetrics,
   loadStrategyPerformance,
   loadStrategyTemplates,
+  loadStrategyFiles,
   startStrategy,
   stopStrategy,
   createStrategy,
@@ -66,6 +67,8 @@ function DashboardPage() {
   const strategiesFallbackMode = useAppSelector((state) => state.strategies.fallbackMode);
   const strategyTemplates = useAppSelector((state) => state.strategies.templates);
   const strategyTemplatesStatus = useAppSelector((state) => state.strategies.templatesStatus);
+  const strategyFiles = useAppSelector((state) => state.strategies.files);
+  const strategyFilesStatus = useAppSelector((state) => state.strategies.filesStatus);
   const strategySaveStatus = useAppSelector((state) => state.strategies.saveStatus);
   const strategySaveError = useAppSelector((state) => state.strategies.saveError ?? null);
   const depth = useAppSelector((state) => state.market.depth);
@@ -178,6 +181,15 @@ function DashboardPage() {
       void dispatch(loadStrategyTemplates());
     }
   }, [dispatch, strategyEditorOpen, strategyTemplatesStatus]);
+
+  useEffect(() => {
+    if (!strategyEditorOpen) {
+      return;
+    }
+    if (strategyFilesStatus === 'idle') {
+      void dispatch(loadStrategyFiles());
+    }
+  }, [dispatch, strategyEditorOpen, strategyFilesStatus]);
 
   useEffect(() => {
     if (!strategyEditorOpen) {
@@ -514,6 +526,10 @@ function DashboardPage() {
     void dispatch(loadStrategyTemplates());
   }, [dispatch]);
 
+  const handleRefreshStrategyFiles = useCallback(() => {
+    void dispatch(loadStrategyFiles());
+  }, [dispatch]);
+
   const handleRefreshStrategyDetail = useCallback(() => {
     if (!strategyDetailId) {
       return;
@@ -632,9 +648,12 @@ function DashboardPage() {
         strategy={editingStrategy}
         templates={strategyTemplates}
         templatesLoading={strategyTemplatesStatus === 'loading'}
+        files={strategyFiles}
+        filesLoading={strategyFilesStatus === 'loading'}
         submitting={strategySaveStatus === 'loading'}
         error={strategySaveError}
         onRefreshTemplates={handleRefreshStrategyTemplates}
+        onRefreshFiles={handleRefreshStrategyFiles}
         onSubmit={handleSubmitStrategy}
         onClose={handleCloseStrategyEditor}
       />

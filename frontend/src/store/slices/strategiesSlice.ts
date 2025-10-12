@@ -1,6 +1,7 @@
 import { createSlice, PayloadAction } from '@reduxjs/toolkit';
 import type {
   StrategyFallbackMode,
+  StrategyFileItem,
   StrategyItem,
   StrategyMetricsSnapshot,
   StrategyPerformanceSnapshot,
@@ -12,6 +13,7 @@ import {
   loadStrategyMetrics,
   loadStrategyPerformance,
   loadStrategyTemplates,
+  loadStrategyFiles,
   startStrategy,
   stopStrategy,
   createStrategy,
@@ -32,6 +34,9 @@ interface StrategiesState {
   templates: StrategyTemplateItem[];
   templatesStatus: RequestStatus;
   templatesError?: string;
+  files: StrategyFileItem[];
+  filesStatus: RequestStatus;
+  filesError?: string;
   saveStatus: RequestStatus;
   saveError?: string | null;
 }
@@ -78,6 +83,8 @@ const initialState: StrategiesState = {
   fallbackMode: 'websocket',
   templates: [],
   templatesStatus: 'idle',
+  files: [],
+  filesStatus: 'idle',
   saveStatus: 'idle',
   saveError: null
 };
@@ -216,6 +223,18 @@ const strategiesSlice = createSlice({
       .addCase(loadStrategyTemplates.rejected, (state, action) => {
         state.templatesStatus = 'failed';
         state.templatesError = action.error.message;
+      })
+      .addCase(loadStrategyFiles.pending, (state) => {
+        state.filesStatus = 'loading';
+        state.filesError = undefined;
+      })
+      .addCase(loadStrategyFiles.fulfilled, (state, action) => {
+        state.filesStatus = 'succeeded';
+        state.files = action.payload;
+      })
+      .addCase(loadStrategyFiles.rejected, (state, action) => {
+        state.filesStatus = 'failed';
+        state.filesError = action.error.message;
       })
       .addCase(loadStrategyPerformance.fulfilled, (state, action) => {
         state.performance[action.payload.id] = action.payload.performance;
