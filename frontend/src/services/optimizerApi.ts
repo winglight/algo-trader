@@ -222,7 +222,7 @@ const sortJobsByUpdatedAt = (jobs: OptimizerJobItem[]): OptimizerJobItem[] => {
 };
 
 export const listOptimizerJobs = async (token: string): Promise<OptimizerJobItem[]> => {
-  const response = await requestJson<OptimizerJobListResponse>('/api/optimizer/tasks', token);
+  const response = await requestJson<OptimizerJobListResponse>('/optimizer/tasks', token);
   return sortJobsByUpdatedAt(mapJobList(response.items));
 };
 
@@ -242,7 +242,7 @@ export const submitOptimizerJobRequest = async (
     payload.job_id = params.jobId;
   }
   const response = await requestJson<OptimizerJobResponse>(
-    '/api/optimizer/tasks',
+    '/optimizer/tasks',
     token,
     {
       method: 'POST',
@@ -257,7 +257,7 @@ export const submitOptimizerJobRequest = async (
 };
 
 export const getOptimizerJobSnapshot = async (token: string, jobId: string): Promise<OptimizerJobItem> => {
-  const response = await requestJson<OptimizerJobResponse>(`/api/optimizer/tasks/${encodeURIComponent(jobId)}`, token);
+  const response = await requestJson<OptimizerJobResponse>(`/optimizer/tasks/${encodeURIComponent(jobId)}`, token);
   const job = response.job ?? null;
   if (!job) {
     throw new OptimizerApiError('未找到指定的优化任务');
@@ -270,7 +270,7 @@ export const getOptimizerJobResult = async (
   jobId: string
 ): Promise<OptimizerJobResultResponseData> => {
   const response = await requestJson<OptimizerJobResultResponsePayload>(
-    `/api/optimizer/tasks/${encodeURIComponent(jobId)}/result`,
+    `/optimizer/tasks/${encodeURIComponent(jobId)}/result`,
     token
   );
   const status = toStatus(response.status);
