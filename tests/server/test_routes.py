@@ -184,7 +184,20 @@ def market_app() -> Iterator[TestClient]:
             return httpx.Response(200, json=payload)
         if request.url.path == "/market/availability":
             if params.get("symbol") == "UNKNOWN":
-                return httpx.Response(404, json={"detail": "not found"})
+                payload = {
+                    "symbol": "UNKNOWN",
+                    "data_type": "bar_1s",
+                    "file_count": 0,
+                    "total_size": 0,
+                    "start": None,
+                    "end": None,
+                    "status": "missing",
+                    "suggested_start": HISTORICAL_START.isoformat(),
+                    "suggested_end": HISTORICAL_END.isoformat(),
+                    "pending_backfill": params.get("refresh") == "true",
+                    "backfill_job_id": "auto-job" if params.get("refresh") == "true" else None,
+                }
+                return httpx.Response(200, json=payload)
             assert params.get("refresh") == "true"
             payload = {
                 "symbol": "ES",
@@ -193,6 +206,11 @@ def market_app() -> Iterator[TestClient]:
                 "total_size": 1024,
                 "start": HISTORICAL_START.isoformat(),
                 "end": HISTORICAL_END.isoformat(),
+                "status": "ready",
+                "suggested_start": None,
+                "suggested_end": None,
+                "pending_backfill": False,
+                "backfill_job_id": None,
             }
             return httpx.Response(200, json=payload)
         raise AssertionError(f"unexpected request path: {request.url.path}")
@@ -562,6 +580,7 @@ def test_market_data_proxy_routes(market_app: TestClient) -> None:
         assert availability.status_code == 200
         availability_payload = availability.json()
         assert availability_payload["file_count"] == 2
+        assert availability_payload["status"] == "ready"
 
     for prefix in ("", "/api"):
         base = f"{prefix}/market" if prefix else "/market"
@@ -570,8 +589,20 @@ def test_market_data_proxy_routes(market_app: TestClient) -> None:
             params={"symbol": "UNKNOWN"},
             headers=headers,
         )
-        assert missing.status_code == 404
-        assert missing.json()["detail"] == "not found"
+        assert missing.status_code == 200
+        missing_payload = missing.json()
+        assert missing_payload["status"] == "missing"
+        assert missing_payload["file_count"] == 0
+
+        missing_refresh = market_app.get(
+            f"{base}/availability",
+            params={"symbol": "UNKNOWN", "refresh": True},
+            headers=headers,
+        )
+        assert missing_refresh.status_code == 200
+        missing_refresh_payload = missing_refresh.json()
+        assert missing_refresh_payload["pending_backfill"] is True
+        assert missing_refresh_payload["backfill_job_id"]
 
 
 def test_risk_proxy_routes(risk_app: TestClient) -> None:

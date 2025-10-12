@@ -111,6 +111,15 @@ async def test_local_data_indexer_availability(tmp_path) -> None:
     assert availability["file_count"] == 1
     assert availability["symbol"] == "NQ"
     assert availability["start"].startswith("2024-03-01T00:00:00")
+    assert availability["status"] == "ready"
+    assert availability["data_type"] == "bar_1s"
+
+    missing = await indexer.query_availability("UNKNOWN", "5m")
+    assert missing["file_count"] == 0
+    assert missing["status"] == "missing"
+    assert missing["data_type"] == "bar_5m"
+    assert missing["suggested_start"] is not None
+    assert missing["suggested_end"] is not None
 
 
 @pytest.mark.anyio

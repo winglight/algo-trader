@@ -11,7 +11,7 @@
    - Redux `marketSlice` 的初始状态会填充 `marketKline`、`marketAvailability`、`marketTicker` 字段，保留深度占位。
 2. **标的/周期切换**：
    - `DashboardPage` 监听 `selectedSymbol`、`selectedTimeframe` 变化，触发 `fetchMarketSnapshot` thunk。
-   - thunk 依旧复用 `loadMarketSnapshot()`，支持按需刷新 availability 索引并统一处理 404 等错误。
+   - thunk 依旧复用 `loadMarketSnapshot()`，支持按需刷新 availability 索引并根据 `status` 字段展示缺失数据提示。
 3. **回退策略**：
    - 当 WebSocket 连接不可用或 token 缺失时，`MarketRealtimeClient` 会进入 HTTP 轮询模式，每 20 秒调用 `loadMarketSnapshot()` 更新 K 线与 ticker。
    - Redux `fallbackMode` 字段记录当前模式（`websocket` / `http-polling`），UI 会展示提示。
@@ -44,7 +44,7 @@
 - `fetchMarketSnapshot` thunk 负责更新上述字段并在异常时保留占位数据。
 
 ## 6. 错误与异常处理
-- `MarketApiError` 提供状态码与统一文案，`loadMarketSnapshot()` 对 404 availability 视为缺失数据并返回 `null`。
+- `MarketApiError` 提供状态码与统一文案，`loadMarketSnapshot()` 会读取 availability 响应中的 `status` 字段：当值为 `missing` 时返回带提示信息的结果，而不再依赖 HTTP 404。
 - WebSocket 消息解析失败或字段缺失时记录 `console.warn`，不会中断后续消息。
 - 轮询失败时写入警告日志，但不影响后续重试；UI 仍保留最近一次快照。
 
