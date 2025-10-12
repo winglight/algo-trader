@@ -27,8 +27,9 @@ def _default_content() -> str:
 
     account_settings = AccountServiceSettings()
     shared_env = load_shared_env_values()
+    shared_env_with_quotes = load_shared_env_values(("MARIADB_URL",), keep_quotes=True)
     redis_url = shared_env["REDIS_URL"]
-    mariadb_url = shared_env["MARIADB_URL"]
+    mariadb_url = shared_env_with_quotes["MARIADB_URL"]
 
     base_ib = IBGatewaySettings()
     ib_host = shared_env["IB_GATEWAY_HOST"] or base_ib.host
