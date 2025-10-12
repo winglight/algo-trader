@@ -315,14 +315,27 @@ const serializeRiskRuleRequest = (input: UpsertRiskRuleInput): RiskRulePayload =
     delta_threshold: input.atrConfig?.deltaThreshold
   }) as RiskRuleAtrConfigPayload | null;
 
-  const trailing: RiskRuleTrailingPayload | null =
-    input.type === 'trailing'
-      ? normalizeLimitPayload({
-          price_distance: input.trailingDistance,
-          percent: input.trailingPercent,
-          atr_config: atrConfig ?? undefined
-        }) as RiskRuleTrailingPayload | null
-      : null;
+  const trailing: RiskRuleTrailingPayload | null = (() => {
+    if (input.type !== 'trailing') {
+      return null;
+    }
+
+    const payload: RiskRuleTrailingPayload = {
+      price_distance: input.trailingDistance ?? null,
+      percent: input.trailingPercent ?? null,
+      atr_config: atrConfig
+    };
+
+    if (
+      payload.price_distance == null &&
+      payload.percent == null &&
+      payload.atr_config == null
+    ) {
+      return null;
+    }
+
+    return payload;
+  })();
 
   return {
     rule_id: input.ruleId,
