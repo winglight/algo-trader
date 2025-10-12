@@ -185,6 +185,20 @@ const toFileName = (value: string): string => {
   return stem ? `${stem}.py` : '';
 };
 
+const normalizeExistingFilePath = (filePath: string | null | undefined): string => {
+  if (!filePath) {
+    return '';
+  }
+  const trimmed = filePath.trim();
+  if (!trimmed) {
+    return '';
+  }
+  if (trimmed.startsWith(`${STRATEGY_FILE_BASE}/`)) {
+    return trimmed.slice(STRATEGY_FILE_BASE.length + 1);
+  }
+  return trimmed;
+};
+
 const toStrategyNameFromFile = (filePath: string): string => {
   const fileName = filePath.split(/[\\/]/).pop() ?? filePath;
   const stem = fileName.replace(/\.py$/i, '');
@@ -229,6 +243,13 @@ function StrategyEditorModal({
       ? strategy.parameters.map((parameter) => toParameterDraft(parameter))
       : [];
 
+    const normalizedExistingFilePath = normalizeExistingFilePath(
+      (strategy as { filePath?: string | null } | null)?.filePath ?? null
+    );
+    const derivedFileMode = normalizedExistingFilePath ? 'existing' : 'new';
+    const derivedStrategyFile =
+      normalizedExistingFilePath || (strategy?.name ? toFileName(strategy.name) : '');
+
     setFormState({
       name: strategy?.name ?? '',
       symbol: strategy?.symbol ?? '',
@@ -240,7 +261,10 @@ function StrategyEditorModal({
       parameters,
       enabled: typeof strategy?.enabled === 'boolean' ? strategy.enabled : strategy?.status !== 'stopped',
       active: typeof strategy?.active === 'boolean' ? strategy.active : strategy?.status === 'running',
-      tags: strategy?.tags?.join(', ') ?? ''
+      tags: strategy?.tags?.join(', ') ?? '',
+      strategyFile: derivedStrategyFile,
+      fileMode: derivedFileMode,
+      autoGenerateFile: !normalizedExistingFilePath
     });
     setValidationError(null);
   }, [open, strategy]);
