@@ -95,6 +95,49 @@ def _build_redoc_html(
                 opacity: 0.92;
               }}
 
+              .docs-toolbar__meta {{
+                display: flex;
+                flex-wrap: wrap;
+                gap: 0.5rem;
+                align-items: center;
+                font-size: 0.9rem;
+                color: rgba(255, 255, 255, 0.92);
+                padding: 0.85rem 1rem;
+                background: rgba(15, 23, 42, 0.18);
+                border-radius: 0.85rem;
+                box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+              }}
+
+              .docs-toolbar__meta-label {{
+                font-weight: 600;
+                letter-spacing: 0.04em;
+                text-transform: uppercase;
+              }}
+
+              .docs-toolbar__meta-link {{
+                color: #fdf4ff;
+                text-decoration: underline;
+                word-break: break-all;
+              }}
+
+              .docs-toolbar__button {{
+                border: none;
+                border-radius: 999px;
+                padding: 0.45rem 1.1rem;
+                font-size: 0.85rem;
+                font-weight: 600;
+                cursor: pointer;
+                transition: transform 0.12s ease, box-shadow 0.12s ease;
+                background: rgba(15, 23, 42, 0.2);
+                color: #fff;
+                box-shadow: 0 6px 16px rgba(15, 23, 42, 0.22);
+              }}
+
+              .docs-toolbar__button:hover {{
+                transform: translateY(-1px);
+                box-shadow: 0 12px 24px rgba(15, 23, 42, 0.28);
+              }}
+
               .docs-auth {{
                 display: grid;
                 grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
@@ -187,6 +230,11 @@ def _build_redoc_html(
                   gap: 1rem;
                 }}
 
+                .docs-toolbar__meta {{
+                  flex-direction: column;
+                  align-items: flex-start;
+                }}
+
                 .docs-auth__actions {{
                   justify-content: stretch;
                 }}
@@ -205,6 +253,17 @@ def _build_redoc_html(
                   <div>
                     <h1 class=\"docs-toolbar__title\">{escaped_title}</h1>
                     <p class=\"docs-toolbar__subtitle\">Interactive API documentation powered by Redocly with built-in authentication helpers and grouped navigation.</p>
+                  </div>
+                  <div class=\"docs-toolbar__meta\" data-testid=\"docs-openapi-panel\">
+                    <span class=\"docs-toolbar__meta-label\">OpenAPI JSON</span>
+                    <a
+                      class=\"docs-toolbar__meta-link\"
+                      href={json_openapi_url}
+                      target=\"_blank\"
+                      rel=\"noopener noreferrer\"
+                      data-testid=\"docs-openapi-url\"
+                    >{html.escape(openapi_url)}</a>
+                    <button type=\"button\" class=\"docs-toolbar__button\" data-testid=\"docs-openapi-copy\">Copy link</button>
                   </div>
                   <section class=\"docs-auth\" data-testid=\"docs-auth-panel\">
                     <div class=\"docs-auth__field\">
@@ -238,6 +297,14 @@ def _build_redoc_html(
                 const OPENAPI_URL = {json_openapi_url};
                 const PAGE_TITLE = {json_page_title};
                 const INCLUDE_AUTH = {json_include_auth};
+                const RESOLVED_OPENAPI_URL = (() => {{
+                  try {{
+                    return new URL(OPENAPI_URL, window.location.href).href;
+                  }} catch (error) {{
+                    console.warn('Unable to resolve OpenAPI URL', error);
+                    return OPENAPI_URL;
+                  }}
+                }})();
                 const STORAGE_TOKEN_KEY = "algo-trader.docs.token";
                 const STORAGE_HEADER_KEY = "algo-trader.docs.header";
                 const FETCH_FLAG_KEY = "algoTraderDocsFetchWrapped";
@@ -316,6 +383,42 @@ def _build_redoc_html(
                     return "Authentication header disabled";
                   }}
                   return "Sending " + headerName + " on requests";
+                }}
+
+                function setupOpenApiPanel() {{
+                  const panel = $('[data-testid="docs-openapi-panel"]');
+                  if (!panel) {{
+                    return;
+                  }}
+
+                  const link = panel.querySelector('[data-testid="docs-openapi-url"]');
+                  if (link) {{
+                    link.setAttribute('href', RESOLVED_OPENAPI_URL);
+                    link.textContent = RESOLVED_OPENAPI_URL;
+                  }}
+
+                  const copyButton = panel.querySelector('[data-testid="docs-openapi-copy"]');
+                  if (!copyButton) {{
+                    return;
+                  }}
+
+                  const canUseClipboard = Boolean(navigator?.clipboard?.writeText);
+                  if (!canUseClipboard) {{
+                    copyButton.setAttribute('hidden', 'hidden');
+                    return;
+                  }}
+
+                  copyButton.addEventListener('click', async () => {{
+                    try {{
+                      await navigator.clipboard.writeText(RESOLVED_OPENAPI_URL);
+                      copyButton.textContent = 'Copied!';
+                      setTimeout(() => {{
+                        copyButton.textContent = 'Copy link';
+                      }}, 2000);
+                    }} catch (error) {{
+                      console.warn('Unable to copy OpenAPI URL', error);
+                    }}
+                  }});
                 }}
 
                 function setupAuthPanel() {{
@@ -440,7 +543,7 @@ def _build_redoc_html(
                 }}
 
                 async function loadSpec() {{
-                  const response = await fetch(OPENAPI_URL, {{ cache: 'no-store' }});
+                  const response = await fetch(RESOLVED_OPENAPI_URL, {{ cache: 'no-store' }});
                   if (!response.ok) {{
                     throw new Error('Failed to load OpenAPI document (status ' + response.status + ')');
                   }}
@@ -490,6 +593,7 @@ def _build_redoc_html(
 
                 function init() {{
                   wrapFetch();
+                  setupOpenApiPanel();
                   setupAuthPanel();
                   renderRedoc();
                 }}
