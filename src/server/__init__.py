@@ -12,6 +12,7 @@ from .config import (
     load_app_settings,
 )
 from .resources import AppResources
+from .discovery import RedisServiceDiscovery, ServiceDiscovery, ServiceDiscoveryError
 from .services import (
     RestartError,
     RestartResult,
@@ -40,6 +41,9 @@ __all__ = [
     "WebSocketChannelMapping",
     "load_app_settings",
     "AppResources",
+    "RedisServiceDiscovery",
+    "ServiceDiscovery",
+    "ServiceDiscoveryError",
     "ServiceRegistry",
     "ServiceDefinition",
     "ServiceHealthChecker",

@@ -70,6 +70,8 @@ class AppSettings:
     service_restart_timeout: float = 30.0
     market_data_path: str = "data/market_data"
     backfill_queue_name: str | None = None
+    service_discovery_enabled: bool = True
+    service_discovery_registry_key: str = "services:registry"
     account_service_url: str | None = None
     account_request_timeout: float = 5.0
     orders_service_url: str | None = None
@@ -286,6 +288,17 @@ def load_app_settings(env: dict[str, str] | None = None) -> AppSettings:
     service_restart_timeout = float(
         env.get("SERVICE_RESTART_TIMEOUT", str(defaults.service_restart_timeout))
     )
+    service_discovery_enabled = env.get(
+        "SERVICE_DISCOVERY_ENABLED",
+        str(defaults.service_discovery_enabled),
+    ).lower() in {"1", "true", "yes"}
+    service_discovery_registry_key = (
+        env.get(
+            "SERVICE_DISCOVERY_REGISTRY_KEY",
+            defaults.service_discovery_registry_key,
+        )
+        or defaults.service_discovery_registry_key
+    )
     account_service_url = env.get("ACCOUNT_SERVICE_URL", defaults.account_service_url or "") or None
     account_request_timeout = float(
         env.get("ACCOUNT_SERVICE_TIMEOUT", str(defaults.account_request_timeout))
@@ -344,6 +357,8 @@ def load_app_settings(env: dict[str, str] | None = None) -> AppSettings:
         managed_services=managed_services,
         service_health_timeout=service_health_timeout,
         service_restart_timeout=service_restart_timeout,
+        service_discovery_enabled=service_discovery_enabled,
+        service_discovery_registry_key=service_discovery_registry_key,
         market_data_path=env.get("MARKET_DATA_PATH", defaults.market_data_path),
         backfill_queue_name=(
             env.get("BACKFILL_QUEUE_NAME")
