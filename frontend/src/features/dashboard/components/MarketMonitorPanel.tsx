@@ -3,6 +3,7 @@ import type {
   DepthSnapshot,
   DomSignal,
   DomTrendPoint,
+  MarketAvailability,
   MarketBar,
   MarketFallbackMode,
   MarketTickerSnapshot,
@@ -20,6 +21,7 @@ interface MarketMonitorPanelProps {
   selectedTimeframe: string;
   bars: MarketBar[];
   ticker: MarketTickerSnapshot | null;
+  availability: MarketAvailability | null;
   depth: DepthSnapshot;
   fallbackMode: MarketFallbackMode | null;
   monitorActive: boolean;
@@ -68,6 +70,15 @@ const formatVolume = (value: number | null | undefined): string => {
   return value.toLocaleString();
 };
 
+const formatTimeRange = (value: MarketAvailability | null): string => {
+  if (!value) {
+    return '尚未从服务端获取到可用的历史行情范围';
+  }
+  const start = value.start ? new Date(value.start).toLocaleString() : '—';
+  const end = value.end ? new Date(value.end).toLocaleString() : '—';
+  return `覆盖区间：${start} ~ ${end} · 文件 ${value.fileCount ?? 0} 个`;
+};
+
 const formatSignalTime = (timestamp: number): string => {
   const date = new Date(timestamp);
   return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -80,6 +91,7 @@ function MarketMonitorPanel({
   selectedTimeframe,
   bars,
   ticker,
+  availability,
   depth,
   fallbackMode,
   monitorActive,
@@ -318,6 +330,7 @@ function MarketMonitorPanel({
             <span>{fallbackMode === 'http-polling' ? '实时性降低：已切换为 HTTP 轮询' : '实时模式：WebSocket'}</span>
           </div>
           <CandlestickChart bars={bars} />
+          <div className={styles.availability}>{formatTimeRange(availability)}</div>
           <div className={styles.chartFooter}>
             <div className={styles.footerCard}>
               <span className={styles.footerLabel}>参考价</span>

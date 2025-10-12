@@ -106,3 +106,29 @@ def test_fetch_kline_aggregation(tmp_path) -> None:
         assert first["timestamp"] == start.isoformat()
         assert first["high"] == pytest.approx(max(bar.high for bar in bars[:2]))
 
+
+def test_get_availability(tmp_path) -> None:
+    client, provider = _create_application(tmp_path)
+
+    start = datetime(2024, 3, 1, tzinfo=UTC)
+    bars = _generate_bars(start, 3)
+    asyncio.run(provider.cache_bars("CL", bars))
+
+    with client:
+        response = client.get(
+            "/market/availability",
+            params={"symbol": "CL"},
+        )
+
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["symbol"] == "CL"
+        assert payload["file_count"] == 1
+        assert payload["start"].startswith("2024-03-01T00:00:00")
+
+        missing = client.get(
+            "/market/availability",
+            params={"symbol": "UNKNOWN"},
+        )
+        assert missing.status_code == 404
+
