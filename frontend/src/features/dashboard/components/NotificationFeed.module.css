@@ -1,7 +1,49 @@
+.container {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
 .list {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.statusMessage {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.statusMessage button {
+  background: rgba(255, 255, 255, 0.1);
+  color: inherit;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.statusMessage button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.placeholder {
+  padding: 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.6);
+  text-align: center;
 }
 
 .item {
@@ -14,11 +56,43 @@
   border-left: 3px solid transparent;
 }
 
+.itemHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
 .itemInfo {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 8px;
+}
+
+.itemActions {
+  display: flex;
+  gap: 8px;
+}
+
+.itemActions button {
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 11px;
+  cursor: pointer;
+  transition: background 0.2s ease;
+}
+
+.itemActions button:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.itemActions button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .title {
@@ -35,6 +109,20 @@
   font-size: 12px;
   color: rgba(255, 255, 255, 0.75);
   line-height: 1.5;
+}
+
+.read {
+  opacity: 0.7;
+}
+
+.unread {
+  opacity: 1;
+}
+
+.footer {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.45);
+  text-align: right;
 }
 
 .info {

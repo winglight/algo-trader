@@ -1,4 +1,4 @@
-import { resolveApiUrl } from './config';
+import { resolveApiUrl } from './config.js';
 
 export interface LoginResponse {
   accessToken: string;

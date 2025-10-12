@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "outDir": "./.tests-dist",
+    "rootDir": "./src",
+    "noEmit": false,
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "declaration": false,
+    "incremental": false
+  },
+  "include": ["src/services/ordersApi.test.ts", "types/**/*.d.ts"],
+  "exclude": []
+}

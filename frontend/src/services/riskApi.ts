@@ -4,7 +4,7 @@ import type {
   RiskRuleMetrics,
   RiskMetricsSummary
 } from '@features/risk/types';
-import { resolveApiUrl } from './config';
+import { resolveApiUrl } from './config.js';
 
 export interface RiskRulePayload {
   rule_id: string;

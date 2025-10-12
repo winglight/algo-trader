@@ -1,0 +1,106 @@
+import { createAsyncThunk } from '@reduxjs/toolkit';
+import type { OrderItem } from '@features/dashboard/types';
+import type { RootState } from '@store/index';
+import {
+  OrdersApiError,
+  listOrders,
+  cancelOrder as cancelOrderRequest,
+  cancelAllOrders as cancelAllOrdersRequest,
+  type OrderListResult,
+  type CancelAllOrdersResponse
+} from '@services/ordersApi';
+
+const requireToken = (state: RootState): string => {
+  const token = state.auth.token;
+  if (!token) {
+    throw new Error('当前会话未认证，请重新登录后再试。');
+  }
+  return token;
+};
+
+export interface FetchOrdersArgs {
+  page?: number;
+  pageSize?: number;
+}
+
+export interface FetchOrdersResult extends OrderListResult {
+  receivedAt: string;
+  page: number;
+  pageSize: number;
+}
+
+export const fetchOrders = createAsyncThunk<FetchOrdersResult, FetchOrdersArgs | undefined, { state: RootState }>(
+  'orders/fetchOrders',
+  async (args, thunkAPI) => {
+    const state = thunkAPI.getState();
+    const token = requireToken(state);
+    const ordersState = state.orders;
+
+    const page = args?.page ?? ordersState.page ?? 1;
+    const pageSize = args?.pageSize ?? ordersState.pageSize ?? 25;
+
+    try {
+      const response = await listOrders(token, {
+        page,
+        pageSize,
+        status: ordersState.filters.status.length ? ordersState.filters.status : undefined,
+        symbol: ordersState.filters.symbol.trim() ? ordersState.filters.symbol.trim() : undefined,
+        source: ordersState.filters.source.trim() ? ordersState.filters.source.trim() : undefined,
+        includeDeleted: ordersState.filters.includeDeleted
+      });
+
+      return {
+        ...response,
+        page,
+        pageSize,
+        receivedAt: new Date().toISOString()
+      };
+    } catch (error) {
+      if (error instanceof OrdersApiError) {
+        throw new Error(error.message);
+      }
+      throw error;
+    }
+  }
+);
+
+export interface CancelOrderArgs {
+  id: string;
+  reason?: string;
+}
+
+export const cancelOrderById = createAsyncThunk<OrderItem, CancelOrderArgs, { state: RootState }>(
+  'orders/cancelOrderById',
+  async ({ id, reason }: CancelOrderArgs, thunkAPI) => {
+    const state = thunkAPI.getState();
+    const token = requireToken(state);
+
+    try {
+      const record = await cancelOrderRequest(token, id, { reason });
+      return record;
+    } catch (error) {
+      if (error instanceof OrdersApiError) {
+        throw new Error(error.message);
+      }
+      throw error;
+    }
+  }
+);
+
+export const cancelAllOrders = createAsyncThunk<CancelAllOrdersResponse, string | undefined, { state: RootState }>(
+  'orders/cancelAllOrders',
+  async (reason, thunkAPI) => {
+    const state = thunkAPI.getState();
+    const token = requireToken(state);
+
+    try {
+      const result: CancelAllOrdersResponse = await cancelAllOrdersRequest(token, reason ? { reason } : {});
+      return result;
+    } catch (error) {
+      if (error instanceof OrdersApiError) {
+        throw new Error(error.message);
+      }
+      throw error;
+    }
+  }
+);
