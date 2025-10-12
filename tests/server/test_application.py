@@ -144,7 +144,7 @@ def test_cors_headers_with_credentials_and_wildcard_origin() -> None:
 
     with TestClient(app) as client:
         response = client.options(
-            "/auth/login",
+            "/login",
             headers={
                 "Origin": "http://localhost:5173",
                 "Access-Control-Request-Method": "POST",
@@ -174,7 +174,7 @@ def test_cors_headers_present_on_failed_login_with_wildcard_origin() -> None:
 
     with TestClient(app) as client:
         response = client.post(
-            "/auth/login",
+            "/login",
             headers={"Origin": "http://localhost:5173"},
             json={"username": "bad", "password": "guess"},
         )
@@ -199,7 +199,7 @@ def test_preflight_without_requested_method_header_returns_success() -> None:
 
     with TestClient(app) as client:
         response = client.options(
-            "/auth/login",
+            "/login",
             headers={"Origin": "http://localhost:5173"},
         )
 

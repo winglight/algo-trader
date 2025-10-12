@@ -29,6 +29,7 @@ def include_routes(app: FastAPI) -> None:
 
     app.include_router(health.router)
     app.include_router(system.router)
+    app.include_router(auth.public_router)
     app.include_router(auth.router)
     app.include_router(docs.router)
     app.include_router(data.router)
