@@ -1,126 +1,149 @@
 .topBar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: var(--spacing-lg) var(--spacing-xl);
-  background: var(--color-surface-raised);
-  border-bottom: 1px solid var(--color-border-subtle);
   position: sticky;
   top: 0;
-  z-index: 10;
+  z-index: 20;
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: clamp(0.75rem, 2vw, 2rem);
+  padding: clamp(0.85rem, 1.2vw, 1.35rem) clamp(1.2rem, 2vw, 2.4rem);
+  background: linear-gradient(135deg, rgba(15, 23, 42, 0.95), rgba(30, 41, 59, 0.9));
+  border-bottom: 1px solid rgba(122, 152, 255, 0.25);
+  backdrop-filter: blur(16px);
+}
+
+.leftGroup {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
 }
 
 .branding {
   display: flex;
   align-items: center;
-  gap: var(--spacing-md);
+  gap: 0.85rem;
 }
 
 .logo {
-  display: inline-flex;
+  width: 42px;
+  height: 42px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #667eea, #764ba2);
+  display: flex;
   align-items: center;
   justify-content: center;
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  background: var(--color-primary);
-  color: #fff;
   font-weight: 700;
+  letter-spacing: 0.05em;
+}
+
+.brandText {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
 }
 
 .title {
-  font-size: 1.2rem;
+  font-size: 1.15rem;
   font-weight: 600;
 }
 
 .subtitle {
-  font-size: 0.85rem;
-  color: var(--color-text-secondary);
+  font-size: 0.8rem;
+  color: rgba(226, 232, 240, 0.72);
 }
 
-.rightSection {
+.centerGroup {
   display: flex;
   align-items: center;
-  gap: var(--spacing-lg);
-}
-
-.statusGroup {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-md);
+  justify-content: center;
+  gap: 0.85rem;
 }
 
 .statusPill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 0.45rem;
+  padding: 0.45rem 0.85rem;
   border-radius: 999px;
-  background: var(--color-surface);
-  padding: 6px 12px;
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid rgba(122, 152, 255, 0.28);
   font-size: 0.8rem;
-  color: var(--color-text-secondary);
+  color: rgba(226, 232, 240, 0.85);
 }
 
 .statusDot {
-  width: 8px;
-  height: 8px;
+  width: 9px;
+  height: 9px;
   border-radius: 50%;
-  background: #4cd964;
+  background: #22d3ee;
+  box-shadow: 0 0 8px rgba(34, 211, 238, 0.65);
 }
 
 .statusDotDanger {
-  background: #ff4d4f;
+  background: #f87171;
+  box-shadow: 0 0 8px rgba(248, 113, 113, 0.6);
 }
 
-.actions {
+.rightGroup {
   display: flex;
   align-items: center;
-  gap: var(--spacing-sm);
+  gap: 0.75rem;
 }
 
-.actionButton {
-  border: none;
-  background: var(--color-surface);
-  border-radius: var(--radius-sm);
-  padding: var(--spacing-sm) var(--spacing-md);
-  color: var(--color-text-secondary);
+.iconButton {
+  position: relative;
+  border: 1px solid rgba(122, 152, 255, 0.35);
+  border-radius: 10px;
+  background: rgba(14, 18, 32, 0.75);
+  color: inherit;
+  padding: 0.45rem 0.85rem;
   cursor: pointer;
+  font-size: 0.85rem;
+  transition: background-color 0.2s ease, transform 0.2s ease, border-color 0.2s ease;
+  text-decoration: none;
+}
+
+.iconButton:hover {
+  background: rgba(102, 126, 234, 0.28);
+  border-color: rgba(122, 152, 255, 0.6);
+  transform: translateY(-1px);
+}
+
+.linkButton {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-}
-
-.actionButton:hover {
-  background: var(--color-surface-hover);
-  color: var(--color-text-primary);
 }
 
 .badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  position: absolute;
+  top: -8px;
+  right: -8px;
   min-width: 20px;
   height: 20px;
-  padding: 0 6px;
   border-radius: 999px;
-  background: var(--color-primary);
+  background: #f97316;
   color: #fff;
-  font-size: 0.75rem;
-  font-weight: 600;
+  font-size: 0.7rem;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 6px;
 }
 
 .userBadge {
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: var(--spacing-xs);
+  align-items: center;
+  gap: 0.75rem;
+  padding-left: 0.85rem;
+  border-left: 1px solid rgba(122, 152, 255, 0.25);
 }
 
 .userInfo {
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
-  gap: 2px;
+  gap: 0.2rem;
+  text-align: right;
 }
 
 .userName {
@@ -129,26 +152,32 @@
 
 .userRole {
   font-size: 0.75rem;
-  color: var(--color-text-secondary);
-  text-align: right;
+  color: rgba(226, 232, 240, 0.65);
 }
 
 .authButton {
-  border: none;
-  border-radius: var(--radius-sm);
-  padding: var(--spacing-xs) var(--spacing-md);
-  background: var(--color-surface);
-  color: var(--color-text-primary);
+  border: 1px solid rgba(122, 152, 255, 0.4);
+  border-radius: 10px;
+  padding: 0.4rem 0.8rem;
+  background: rgba(102, 126, 234, 0.22);
+  color: inherit;
   cursor: pointer;
-  font-size: 0.85rem;
-  transition: background-color 120ms ease, transform 120ms ease;
+  font-size: 0.8rem;
 }
 
-.authButton:hover {
-  background: var(--color-surface-hover);
-  transform: translateY(-1px);
-}
+@media (max-width: 960px) {
+  .topBar {
+    grid-template-columns: 1fr;
+    justify-items: stretch;
+  }
 
-.authButton:active {
-  transform: translateY(0);
+  .centerGroup {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .rightGroup {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
 }

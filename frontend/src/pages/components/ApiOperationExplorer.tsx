@@ -145,25 +145,30 @@ const normaliseParameters = (
     if (!Array.isArray(value)) {
       return [];
     }
-    return value
-      .map((item) => {
-        if (!isRecord(item) || typeof item.name !== 'string' || typeof item.in !== 'string') {
-          return null;
-        }
-        const location = item.in as string;
-        if (location !== 'path' && location !== 'query') {
-          return null;
-        }
-        return {
-          name: item.name,
-          in: location,
-          required: Boolean(item.required),
-          description: typeof item.description === 'string' ? item.description : undefined,
-          example: item.example,
-          schema: isRecord(item.schema) ? item.schema : null
-        } satisfies ApiParameter;
-      })
-      .filter((item): item is ApiParameter => Boolean(item));
+    const results: ApiParameter[] = [];
+    for (const item of value) {
+      if (!isRecord(item) || typeof item.name !== 'string' || typeof item.in !== 'string') {
+        continue;
+      }
+      const location = item.in as string;
+      if (location !== 'path' && location !== 'query') {
+        continue;
+      }
+      const parameter: ApiParameter = {
+        name: item.name,
+        in: location,
+        required: Boolean(item.required),
+        schema: isRecord(item.schema) ? item.schema : null
+      };
+      if (typeof item.description === 'string') {
+        parameter.description = item.description;
+      }
+      if (item.example !== undefined) {
+        parameter.example = item.example;
+      }
+      results.push(parameter);
+    }
+    return results;
   };
 
   const pathParams = collectParameters(pathItem?.parameters);

@@ -4,6 +4,10 @@ import { OrderItem } from '../types';
 
 interface OrdersPanelProps {
   orders: OrderItem[];
+  onSelectSymbol: (symbol: string) => void;
+  onViewDetail: (order: OrderItem) => void;
+  onCancel?: (order: OrderItem) => void;
+  onRefresh?: () => void;
 }
 
 function formatStatus(status: OrderItem['status']) {
@@ -22,12 +26,12 @@ function formatStatus(status: OrderItem['status']) {
   }
 }
 
-function OrdersPanel({ orders }: OrdersPanelProps) {
+function OrdersPanel({ orders, onSelectSymbol, onViewDetail, onCancel, onRefresh }: OrdersPanelProps) {
   return (
     <PanelCard
-      title="订单跟踪"
-      subtitle="挂单/成交状态一览"
-      actions={[{ label: '批量撤单' }, { label: '下单' }]}
+      title="订单列表"
+      subtitle="实时委托跟踪及操作"
+      actions={[onRefresh ? { label: '刷新', onClick: onRefresh } : null].filter(Boolean) as { label: string; onClick?: () => void }[]}
     >
       <div className={styles.tableWrapper}>
         <table className={styles.table}>
@@ -52,27 +56,40 @@ function OrdersPanel({ orders }: OrdersPanelProps) {
               return (
                 <tr key={order.id}>
                   <td>{order.id}</td>
-                  <td>{order.symbol}</td>
+                  <td>
+                    <button
+                      type="button"
+                      className={styles.symbolButton}
+                      onClick={() => onSelectSymbol(order.symbol)}
+                    >
+                      {order.symbol}
+                    </button>
+                  </td>
                   <td>{order.side === 'buy' ? '买入' : '卖出'}</td>
                   <td>{order.type.toUpperCase()}</td>
                   <td>{order.quantity}</td>
                   <td>{order.filled}</td>
                   <td>{order.price ? order.price.toFixed(2) : '-'}</td>
                   <td>
-                    <span className={`${styles.status} ${statusInfo.className}`}>
-                      {statusInfo.label}
-                    </span>
+                    <span className={`${styles.status} ${statusInfo.className}`.trim()}>{statusInfo.label}</span>
                   </td>
                   <td>{order.source}</td>
                   <td>{new Date(order.updatedAt).toLocaleTimeString()}</td>
                   <td>
                     <div className={styles.actions}>
-                      <button type="button" className={styles.actionButton}>
+                      <button type="button" className={styles.actionButton} onClick={() => onViewDetail(order)}>
                         详情
                       </button>
-                      <button type="button" className={styles.actionButton}>
-                        撤单
-                      </button>
+                      {onCancel ? (
+                        <button
+                          type="button"
+                          className={styles.actionButton}
+                          onClick={() => onCancel(order)}
+                          disabled={order.status !== 'working' && order.status !== 'pending'}
+                        >
+                          撤单
+                        </button>
+                      ) : null}
                     </div>
                   </td>
                 </tr>

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useStore } from 'react-redux';
 import PageHeader from './components/PageHeader';
 import LoadingIndicator from '@components/layout/LoadingIndicator';
@@ -11,6 +11,8 @@ import RiskMetricsPanel from '@features/risk/components/RiskMetricsPanel';
 import RiskEventsPanel from '@features/risk/components/RiskEventsPanel';
 import type { RootState } from '@store/index';
 import { RiskRealtimeClient } from '@services/riskRealtime';
+import RiskRuleDetailModal from '@components/modals/RiskRuleDetailModal';
+import type { RiskRuleItem } from '@features/dashboard/types';
 
 function RiskRulesPage() {
   const dispatch = useAppDispatch();
@@ -24,6 +26,7 @@ function RiskRulesPage() {
   const fallbackMode = useAppSelector((state) => state.risk.fallbackMode);
 
   const realtimeRef = useRef<RiskRealtimeClient | null>(null);
+  const [inspectedRule, setInspectedRule] = useState<RiskRuleItem | null>(null);
 
   useEffect(() => {
     if (!token || status !== 'idle') {
@@ -69,12 +72,13 @@ function RiskRulesPage() {
       <div className={styles.gridTwoColumn}>
         <div className={styles.column}>
           <RiskMetricsPanel metrics={metrics} fallbackMode={fallbackMode} />
-          <RiskRulesPanel rules={rules} />
+          <RiskRulesPanel rules={rules} onViewRule={setInspectedRule} />
         </div>
         <div className={styles.column}>
           <RiskEventsPanel events={events} />
         </div>
       </div>
+      <RiskRuleDetailModal open={Boolean(inspectedRule)} rule={inspectedRule} onClose={() => setInspectedRule(null)} />
     </div>
   );
 }
