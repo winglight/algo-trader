@@ -37,6 +37,13 @@ def _default_content() -> str:
 
     shared_env = load_shared_env_values()
     redis_url = shared_env["REDIS_URL"]
+    mariadb_url = env.get("MARIADB_URL") or shared_env["MARIADB_URL"]
+    mariadb_pool_size = env.get("MARIADB_POOL_SIZE", "5")
+    mariadb_max_overflow = env.get("MARIADB_MAX_OVERFLOW", "10")
+    mariadb_pool_recycle = env.get("MARIADB_POOL_RECYCLE", "1800")
+    mariadb_echo = env.get("MARIADB_ECHO", "false").strip().lower()
+    if mariadb_echo not in {"true", "false"}:
+        mariadb_echo = "false"
 
     base_ib = IBGatewaySettings()
     ib_host = shared_env["IB_GATEWAY_HOST"] or base_ib.host
@@ -93,6 +100,13 @@ def _default_content() -> str:
 
             # Shared Redis connection
             REDIS_URL={redis_url}
+
+            # MariaDB connection (inherits values from the root `.env`)
+            MARIADB_URL={mariadb_url}
+            MARIADB_POOL_SIZE={mariadb_pool_size}
+            MARIADB_MAX_OVERFLOW={mariadb_max_overflow}
+            MARIADB_POOL_RECYCLE={mariadb_pool_recycle}
+            MARIADB_ECHO={mariadb_echo}
 
             # IB Gateway connection (optional)
             IB_GATEWAY_HOST={ib_settings.host}
