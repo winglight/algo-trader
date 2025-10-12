@@ -12,7 +12,7 @@ import type {
   MarketTickerSnapshot
 } from '@features/dashboard/types';
 import { loadMarketSnapshot } from './marketApi';
-import { resolveWsUrl } from './config';
+import { resolveWsUrl } from './config.js';
 
 type NullableNumber = number | null | undefined;
 

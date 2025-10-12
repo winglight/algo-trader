@@ -7,7 +7,7 @@ import type {
   StrategyScheduleConfig,
   StrategyScheduleWindow
 } from '@features/dashboard/types';
-import { resolveApiUrl } from './config';
+import { resolveApiUrl } from './config.js';
 
 export interface StrategyTemplatePayload {
   identifier: string;

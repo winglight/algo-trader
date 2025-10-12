@@ -54,10 +54,16 @@ export class MockRealtimeClient {
   constructor(private readonly dispatch: AppDispatch, private readonly getState: () => RootState) {}
 
   connect() {
-    this.dispatch(setConnectionStatus('connecting'));
+    this.dispatch(setConnectionStatus({ channel: 'mock', status: 'connecting' }));
     this.connectionTimeout = setTimeout(() => {
-      this.dispatch(setConnectionStatus('connected'));
-      this.dispatch(setHeartbeat({ timestamp: new Date().toISOString(), latencyMs: randomBetween(20, 80) }));
+      this.dispatch(setConnectionStatus({ channel: 'mock', status: 'connected' }));
+      this.dispatch(
+        setHeartbeat({
+          channel: 'mock',
+          timestamp: new Date().toISOString(),
+          latencyMs: randomBetween(20, 80)
+        })
+      );
       this.startStreams();
     }, 380);
   }
@@ -70,7 +76,7 @@ export class MockRealtimeClient {
 
     this.intervals.forEach((intervalId) => clearInterval(intervalId));
     this.intervals = [];
-    this.dispatch(setConnectionStatus('disconnected'));
+    this.dispatch(setConnectionStatus({ channel: 'mock', status: 'disconnected' }));
   }
 
   private startStreams() {
@@ -110,7 +116,13 @@ export class MockRealtimeClient {
       this.dispatch(upsertPosition(updatedPosition));
     }
 
-    this.dispatch(setHeartbeat({ timestamp: new Date().toISOString(), latencyMs: randomBetween(20, 80) }));
+    this.dispatch(
+      setHeartbeat({
+        channel: 'mock',
+        timestamp: new Date().toISOString(),
+        latencyMs: randomBetween(20, 80)
+      })
+    );
   }
 
   private emitOrderUpdate() {
@@ -144,7 +156,8 @@ export class MockRealtimeClient {
         severity: 'info',
         title: '订单成交',
         message: `${target.symbol} ${target.side === 'buy' ? '买入' : '卖出'} ${target.quantity} 手已成交。`,
-        timestamp: new Date().toISOString()
+        timestamp: new Date().toISOString(),
+        read: false
       };
       this.dispatch(pushNotification(notification));
     }
@@ -165,7 +178,13 @@ export class MockRealtimeClient {
     };
 
     this.dispatch(updateDepthSnapshot(nextDepth));
-    this.dispatch(setHeartbeat({ timestamp: new Date().toISOString(), latencyMs: randomBetween(18, 60) }));
+    this.dispatch(
+      setHeartbeat({
+        channel: 'mock',
+        timestamp: new Date().toISOString(),
+        latencyMs: randomBetween(18, 60)
+      })
+    );
   }
 
   private emitStrategyUpdate() {
@@ -190,6 +209,7 @@ export class MockRealtimeClient {
   }
 
   private emitNotification() {
-    this.dispatch(pushNotification(nextNotification()));
+    const notification = { ...nextNotification(), read: false };
+    this.dispatch(pushNotification(notification));
   }
 }

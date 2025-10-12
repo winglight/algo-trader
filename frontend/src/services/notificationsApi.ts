@@ -1,0 +1,175 @@
+import type { NotificationItem } from '@features/dashboard/types';
+import { resolveApiUrl } from './config.js';
+
+export interface NotificationRecordPayload {
+  id?: string;
+  message?: string;
+  level?: string;
+  category?: string;
+  title?: string | null;
+  created_at?: string;
+  read?: boolean;
+  read_at?: string | null;
+  metadata?: Record<string, unknown> | null;
+}
+
+export interface NotificationListResponse {
+  items?: NotificationRecordPayload[] | null;
+  total?: number | null;
+  unread?: number | null;
+}
+
+export interface NotificationListParams {
+  limit?: number;
+  unreadOnly?: boolean;
+}
+
+export interface NotificationListResult {
+  items: NotificationItem[];
+  total: number;
+  unread: number;
+}
+
+export class NotificationsApiError extends Error {
+  constructor(message: string, public readonly status?: number) {
+    super(message);
+    this.name = 'NotificationsApiError';
+  }
+}
+
+const absoluteUrl = (path: string): string => {
+  const resolved = resolveApiUrl(path);
+  if (resolved.startsWith('http://') || resolved.startsWith('https://')) {
+    return resolved;
+  }
+  if (typeof window !== 'undefined' && window.location) {
+    const prefix = resolved.startsWith('/') ? '' : '/';
+    return `${window.location.origin}${prefix}${resolved}`;
+  }
+  return resolved;
+};
+
+const requestJson = async <T>(
+  path: string,
+  token: string,
+  init: RequestInit = {}
+): Promise<T> => {
+  const url = absoluteUrl(path);
+  const headers: HeadersInit = {
+    Accept: 'application/json',
+    Authorization: `Bearer ${token}`,
+    ...(init.headers ?? {})
+  };
+  if (init.body && !(headers as Record<string, string>)['Content-Type']) {
+    (headers as Record<string, string>)['Content-Type'] = 'application/json';
+  }
+
+  const response = await fetch(url, { ...init, headers });
+
+  if (response.status === 401) {
+    throw new NotificationsApiError('认证状态已失效，请重新登录', response.status);
+  }
+  if (!response.ok) {
+    let detail = '获取通知列表失败';
+    try {
+      const payload = await response.json();
+      if (payload && typeof payload === 'object' && typeof payload.detail === 'string') {
+        detail = payload.detail;
+      }
+    } catch (error) {
+      // ignore parsing errors
+    }
+    throw new NotificationsApiError(detail, response.status);
+  }
+
+  try {
+    return (await response.json()) as T;
+  } catch (error) {
+    throw new NotificationsApiError('解析通知服务响应失败', response.status);
+  }
+};
+
+const normalizeSeverity = (value: string | undefined): NotificationItem['severity'] => {
+  const normalized = value?.trim().toLowerCase();
+  if (normalized === 'error' || normalized === 'critical') {
+    return 'error';
+  }
+  if (normalized === 'warning' || normalized === 'warn') {
+    return 'warning';
+  }
+  return 'info';
+};
+
+const generateId = (): string => {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `notification-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+};
+
+export const mapNotificationRecord = (payload: NotificationRecordPayload): NotificationItem => ({
+  id: payload.id ?? generateId(),
+  severity: normalizeSeverity(payload.level),
+  title: payload.title ?? payload.category ?? '系统通知',
+  message: payload.message ?? '—',
+  timestamp: payload.created_at ?? new Date().toISOString(),
+  read: Boolean(payload.read),
+  acknowledgedAt: payload.read_at ?? null
+});
+
+export const listNotifications = async (
+  token: string,
+  params: NotificationListParams = {}
+): Promise<NotificationListResult> => {
+  const url = new URL(absoluteUrl('/notifications'));
+  if (params.limit) {
+    url.searchParams.set('limit', params.limit.toString());
+  }
+  if (params.unreadOnly) {
+    url.searchParams.set('unread_only', 'true');
+  }
+
+  const payload = await requestJson<NotificationListResponse>(url.toString(), token, {
+    method: 'GET'
+  });
+
+  const items = Array.isArray(payload.items) ? payload.items.map(mapNotificationRecord) : [];
+  return {
+    items,
+    total: typeof payload.total === 'number' ? payload.total : items.length,
+    unread: typeof payload.unread === 'number' ? payload.unread : items.filter((item) => !item.read).length
+  };
+};
+
+export const acknowledgeNotification = async (token: string, id: string): Promise<NotificationItem> => {
+  const payload = await requestJson<NotificationRecordPayload>(
+    `/notifications/${id}/ack`,
+    token,
+    { method: 'POST' }
+  );
+  return mapNotificationRecord(payload);
+};
+
+export const acknowledgeAllNotifications = async (token: string): Promise<number> => {
+  const payload = await requestJson<{ updated?: number }>(
+    '/notifications/ack-all',
+    token,
+    { method: 'POST' }
+  );
+  return typeof payload.updated === 'number' ? payload.updated : 0;
+};
+
+export const deleteNotification = async (token: string, id: string): Promise<void> => {
+  const url = absoluteUrl(`/notifications/${id}`);
+  const headers: HeadersInit = {
+    Accept: 'application/json',
+    Authorization: `Bearer ${token}`
+  };
+  const response = await fetch(url, { method: 'DELETE', headers });
+  if (response.status === 401) {
+    throw new NotificationsApiError('认证状态已失效，请重新登录', response.status);
+  }
+  if (!response.ok && response.status !== 404) {
+    throw new NotificationsApiError('删除通知失败', response.status);
+  }
+};
