@@ -1,6 +1,7 @@
 import PanelCard, { PanelAction } from './PanelCard';
 import styles from './PositionsPanel.module.css';
 import { PositionItem } from '../types';
+import { formatPriceWithTick } from '../utils/priceFormatting';
 
 interface PositionsPanelProps {
   positions: PositionItem[];
@@ -88,8 +89,8 @@ function PositionsPanel({ positions, onSelectSymbol, onConfigureRiskRule, onRefr
                   </span>
                 </td>
                 <td>{position.quantity.toLocaleString()}</td>
-                <td>{formatPrice(position.avgPrice, position.symbol)}</td>
-                <td>{formatPrice(position.markPrice, position.symbol)}</td>
+                <td>{formatPriceWithTick(position.avgPrice, position.symbol)}</td>
+                <td>{formatPriceWithTick(position.markPrice, position.symbol)}</td>
                 <td>
                   <span className={position.pnl >= 0 ? styles.pnlPositive : styles.pnlNegative}>
                     {position.pnl.toFixed(2)}

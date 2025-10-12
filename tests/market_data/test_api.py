@@ -125,10 +125,16 @@ def test_get_availability(tmp_path) -> None:
         assert payload["symbol"] == "CL"
         assert payload["file_count"] == 1
         assert payload["start"].startswith("2024-03-01T00:00:00")
+        assert payload["status"] == "ready"
 
         missing = client.get(
             "/market/availability",
             params={"symbol": "UNKNOWN"},
         )
-        assert missing.status_code == 404
+        assert missing.status_code == 200
+        missing_payload = missing.json()
+        assert missing_payload["status"] == "missing"
+        assert missing_payload["file_count"] == 0
+        assert missing_payload["suggested_start"]
+        assert missing_payload["suggested_end"]
 
