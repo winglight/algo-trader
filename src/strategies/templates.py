@@ -4,19 +4,30 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from statistics import mean
-from typing import Any, Deque, Dict, Mapping, Sequence
+import time
+from typing import Any, Awaitable, Callable, ClassVar, Deque, Dict, Iterable, Mapping, Sequence
 
 from src.strategy.base import BaseStrategy
+
+from src.dom import DomSymbolConfig
+from src.orders.models import OrderSide
+from src.risk.engine import OrderEvaluationContext, RiskDecision
 
 from .candle import CandleSubscriptionStrategy
 from .dom import DOMSubscriptionStrategy
 
+try:  # pragma: no cover - optional dependency wiring
+    from src.dom.service import DomSnapshot
+except Exception:  # pragma: no cover - fallback for typing when dom package unavailable
+    DomSnapshot = Any  # type: ignore[misc, assignment]
+
 __all__ = [
     "StrategySignal",
     "StrategyTemplate",
+    "DomStructureStrategy",
     "DomMomentumStrategy",
     "MeanReversionStrategy",
 ]
@@ -63,6 +74,499 @@ class StrategyTemplate(BaseStrategy):
         base["parameters"] = self.describe_parameters()
         return base
 
+
+@dataclass
+class DomStructureStrategy(StrategyTemplate):
+    """Structure-aware DOM strategy orchestrated via the DOM service."""
+
+    name: str = "DOM Structure Strategy"
+    description: str = (
+        "Automates DOM-driven trades by coordinating the DOM service, trend filters, "
+        "structure windows, and loss streak controls."
+    )
+    symbol: str = ""
+    trend_threshold: float | None = 0.5
+    cooldown_seconds: float = 15.0
+    max_loss_streak: int = 3
+    structure_window_seconds: float = 10.0
+    structure_tolerance_ticks: float = 2.0
+    min_signal_conditions: int = 3
+    signal_frequency_seconds: float = 60.0
+    default_quantity: float = 1.0
+    min_processing_interval: float = 0.05
+    depth_levels: int = 10
+
+    strategy_type = "dom_structure"
+    parameter_definitions = {
+        "symbol": {
+            "type": "str",
+            "default": "ES",
+            "description": "Symbol to orchestrate via the DOM service.",
+        },
+        "trend_threshold": {
+            "type": "float",
+            "allow_null": True,
+            "default": 0.5,
+            "min": 0.0,
+            "max": 5.0,
+            "description": "Minimum trend score derived from DOM imbalance.",
+        },
+        "cooldown_seconds": {
+            "type": "float",
+            "default": 15.0,
+            "min": 0.0,
+            "max": 900.0,
+            "description": "Cooldown enforced after emitting an order signal.",
+        },
+        "max_loss_streak": {
+            "type": "int",
+            "default": 3,
+            "min": 1,
+            "max": 10,
+            "description": "Breaker trips after this many consecutive losses.",
+        },
+        "structure_window_seconds": {
+            "type": "float",
+            "default": 10.0,
+            "min": 1.0,
+            "max": 120.0,
+            "description": "Lookback window for support/resistance detection.",
+        },
+        "structure_tolerance_ticks": {
+            "type": "float",
+            "default": 2.0,
+            "min": 0.0,
+            "max": 10.0,
+            "description": "Tick tolerance when matching support/resistance zones.",
+        },
+        "min_signal_conditions": {
+            "type": "int",
+            "default": 3,
+            "min": 1,
+            "max": 5,
+            "description": "Number of DOM conditions required to signal.",
+        },
+        "signal_frequency_seconds": {
+            "type": "float",
+            "default": 60.0,
+            "min": 0.0,
+            "max": 1800.0,
+            "description": "Minimum spacing between emitted order signals.",
+        },
+        "default_quantity": {
+            "type": "float",
+            "default": 1.0,
+            "min": 0.1,
+            "max": 100.0,
+            "description": "Fallback order quantity when risk manager has no guidance.",
+        },
+        "min_processing_interval": {
+            "type": "float",
+            "default": 0.05,
+            "min": 0.0,
+            "max": 1.0,
+            "description": "Throttle interval for processing DOM snapshots (seconds).",
+        },
+        "depth_levels": {
+            "type": "int",
+            "default": 10,
+            "min": 1,
+            "max": 40,
+            "description": "Depth levels requested from the DOM service subscriber.",
+        },
+    }
+    default_parameters = {
+        "symbol": "ES",
+        "trend_threshold": 0.5,
+        "cooldown_seconds": 15.0,
+        "max_loss_streak": 3,
+        "structure_window_seconds": 10.0,
+        "structure_tolerance_ticks": 2.0,
+        "min_signal_conditions": 3,
+        "signal_frequency_seconds": 60.0,
+        "default_quantity": 1.0,
+        "min_processing_interval": 0.05,
+        "depth_levels": 10,
+    }
+
+    _dom_service: Any = field(default=None, init=False, repr=False)
+    _risk_engine: Any = field(default=None, init=False, repr=False)
+    _position_provider: Callable[[str], float] | None = field(
+        default=None, init=False, repr=False
+    )
+    _listener_remove: Callable[[], None] | None = field(
+        default=None, init=False, repr=False
+    )
+    _subscription_active: bool = field(default=False, init=False, repr=False)
+    _structure_window: Deque[tuple[float, float]] = field(
+        default_factory=deque, init=False, repr=False
+    )
+    _recent_metrics: Deque[Dict[str, float]] = field(
+        default_factory=lambda: deque(maxlen=128), init=False, repr=False
+    )
+    _signals: Deque[StrategySignal] = field(
+        default_factory=lambda: deque(maxlen=64), init=False, repr=False
+    )
+    _last_mid_price: float | None = field(default=None, init=False, repr=False)
+    _last_process_monotonic: float = field(default=0.0, init=False, repr=False)
+    _last_signal_monotonic: float = field(default=0.0, init=False, repr=False)
+    _last_signal_wall: float = field(default=0.0, init=False, repr=False)
+    _cooldown_until: float = field(default=0.0, init=False, repr=False)
+    loss_streak: int = field(default=0, init=False)
+    breaker_tripped: bool = field(default=False, init=False)
+
+    _TICK_SIZES: ClassVar[Mapping[str, float]] = {
+        "ES": 0.25,
+        "MES": 0.25,
+        "NQ": 0.25,
+        "MNQ": 0.25,
+        "YM": 1.0,
+        "MYM": 1.0,
+        "RTY": 0.1,
+        "M2K": 0.1,
+        "VX": 0.05,
+    }
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        self.symbol = self.symbol.upper().strip()
+        self.cooldown_seconds = max(0.0, float(self.cooldown_seconds))
+        self.structure_window_seconds = max(1.0, float(self.structure_window_seconds))
+        self.structure_tolerance_ticks = max(0.0, float(self.structure_tolerance_ticks))
+        self.min_signal_conditions = max(1, int(self.min_signal_conditions))
+        self.signal_frequency_seconds = max(0.0, float(self.signal_frequency_seconds))
+        self.default_quantity = max(0.0, float(self.default_quantity))
+        self.min_processing_interval = max(0.0, float(self.min_processing_interval))
+        self.depth_levels = max(1, int(self.depth_levels))
+
+    # ------------------------------------------------------------------
+    def set_dependencies(
+        self,
+        *,
+        dom_service: Any | None = None,
+        risk_engine: Any | None = None,
+        position_provider: Callable[[str], float] | None = None,
+        **dependencies: Any,
+    ) -> None:
+        super().set_dependencies(**dependencies)
+        if dom_service is not None:
+            self._dom_service = dom_service
+        if risk_engine is not None:
+            self._risk_engine = risk_engine
+        if position_provider is not None:
+            self._position_provider = position_provider
+
+    # ------------------------------------------------------------------
+    def start(self) -> bool:
+        if not self.symbol:
+            self.logger.warning("DomStructureStrategy requires a symbol parameter")
+            return False
+        if self._dom_service is None:
+            self.logger.warning("DomStructureStrategy missing dom_service dependency")
+            return False
+        started = super().start()
+        if not started:
+            return False
+        self._listener_remove = self._dom_service.register_listener(
+            self._on_dom_snapshot
+        )
+        self._submit_async(self._ensure_subscription())
+        return True
+
+    # ------------------------------------------------------------------
+    def stop(self) -> bool:
+        stopped = super().stop()
+        if not stopped:
+            return False
+        self._teardown_listener()
+        if self._subscription_active and self._dom_service is not None:
+            self._submit_async(self._dom_service.stop_symbol(self.symbol))
+            self._subscription_active = False
+        return True
+
+    # ------------------------------------------------------------------
+    def record_trade_result(self, pnl: float) -> None:
+        if pnl < 0:
+            self.loss_streak += 1
+            if self.loss_streak >= max(1, self.max_loss_streak):
+                self.breaker_tripped = True
+        else:
+            self.loss_streak = 0
+            self.breaker_tripped = False
+
+    # ------------------------------------------------------------------
+    async def _on_dom_snapshot(self, snapshot: DomSnapshot) -> None:
+        if not self.active:
+            return
+        if snapshot.symbol.upper() != self.symbol:
+            return
+        now_monotonic = time.monotonic()
+        if (
+            self.min_processing_interval > 0.0
+            and now_monotonic - self._last_process_monotonic
+            < self.min_processing_interval
+        ):
+            return
+        self._last_process_monotonic = now_monotonic
+        mid_price = self._extract_mid_price(snapshot)
+        if mid_price is None:
+            return
+        imbalance, total_bid, total_ask = self._compute_imbalance(snapshot)
+        spread = self._compute_spread(snapshot)
+        now_wall = snapshot.received_at.timestamp()
+        self._update_structure(now_wall, mid_price)
+        support, resistance = self._structure_extremes()
+        zone = self._detect_zone(mid_price, support, resistance)
+        if zone is None:
+            return
+        trend_score = self._trend_score(imbalance, total_bid, total_ask)
+        momentum = self._compute_momentum(mid_price)
+        conditions = self._evaluate_conditions(
+            zone=zone,
+            imbalance=imbalance,
+            spread=spread,
+            trend_score=trend_score,
+            momentum=momentum,
+        )
+        if sum(conditions) < self.min_signal_conditions:
+            return
+        now_monotonic = time.monotonic()
+        if now_monotonic < self._cooldown_until:
+            return
+        if self.breaker_tripped:
+            return
+        if (
+            self.signal_frequency_seconds > 0.0
+            and now_wall - self._last_signal_wall < self.signal_frequency_seconds
+        ):
+            return
+        side = self._resolve_side(zone, imbalance)
+        if side is None:
+            return
+        quantity = self.default_quantity or 0.0
+        if quantity <= 0.0:
+            return
+        if not self._passes_risk(side, quantity):
+            return
+        metadata = {
+            "zone": zone,
+            "mid_price": mid_price,
+            "support": support,
+            "resistance": resistance,
+            "imbalance": imbalance,
+            "trend_score": trend_score,
+            "momentum": momentum,
+            "spread": spread,
+        }
+        signal = StrategySignal(
+            side=side,
+            quantity=quantity,
+            reason="dom-structure",
+            metadata=metadata,
+        )
+        self._signals.append(signal)
+        self._last_signal_monotonic = now_monotonic
+        self._last_signal_wall = now_wall
+        self._cooldown_until = now_monotonic + self.cooldown_seconds
+
+    # ------------------------------------------------------------------
+    async def on_start(self) -> None:  # pragma: no cover - logging hook
+        self.logger.info("DOM structure strategy initialised")
+
+    # ------------------------------------------------------------------
+    async def on_stop(self) -> None:  # pragma: no cover - logging hook
+        self.logger.info("DOM structure strategy stopped")
+
+    # ------------------------------------------------------------------
+    async def generate_orders(self) -> Sequence[Mapping[str, Any]]:
+        if not self._signals:
+            return []
+        orders: list[Mapping[str, Any]] = []
+        while self._signals:
+            orders.append(self._signals.popleft().as_dict())
+        return orders
+
+    # ------------------------------------------------------------------
+    def _submit_async(self, coro: Awaitable[Any]) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            asyncio.run(coro)
+        else:
+            loop.create_task(coro)
+
+    # ------------------------------------------------------------------
+    async def _ensure_subscription(self) -> None:
+        assert self._dom_service is not None
+        if not self._dom_service.is_running():
+            await self._dom_service.start()
+        config = DomSymbolConfig(
+            symbol=self.symbol,
+            depth_levels=self.depth_levels,
+            metadata={"strategy": self.name},
+        )
+        await self._dom_service.start_symbol(config)
+        self._subscription_active = True
+
+    # ------------------------------------------------------------------
+    def _teardown_listener(self) -> None:
+        remover = self._listener_remove
+        if remover is not None:
+            remover()
+            self._listener_remove = None
+
+    # ------------------------------------------------------------------
+    def _extract_mid_price(self, snapshot: DomSnapshot) -> float | None:
+        best_bid = snapshot.bids[0] if snapshot.bids else None
+        best_ask = snapshot.asks[0] if snapshot.asks else None
+        if not best_bid or not best_ask:
+            mid = snapshot.metadata.get("metrics", {}).get("mid_price")
+            return float(mid) if mid is not None else None
+        return float((best_bid.price + (best_ask.price - best_bid.price) / 2))
+
+    # ------------------------------------------------------------------
+    def _compute_imbalance(
+        self, snapshot: DomSnapshot
+    ) -> tuple[float, float, float]:
+        total_bid = float(sum(level.size for level in snapshot.bids))
+        total_ask = float(sum(level.size for level in snapshot.asks))
+        metadata = snapshot.metadata.get("metrics", {})
+        total_bid = float(metadata.get("total_bid_size", total_bid) or total_bid)
+        total_ask = float(metadata.get("total_ask_size", total_ask) or total_ask)
+        imbalance = total_bid - total_ask
+        return imbalance, total_bid, total_ask
+
+    # ------------------------------------------------------------------
+    def _compute_spread(self, snapshot: DomSnapshot) -> float | None:
+        metadata_spread = snapshot.metadata.get("metrics", {}).get("spread")
+        if metadata_spread is not None:
+            try:
+                return float(metadata_spread)
+            except (TypeError, ValueError):
+                return None
+        best_bid = snapshot.bids[0] if snapshot.bids else None
+        best_ask = snapshot.asks[0] if snapshot.asks else None
+        if not best_bid or not best_ask:
+            return None
+        return float(best_ask.price - best_bid.price)
+
+    # ------------------------------------------------------------------
+    def _update_structure(self, timestamp: float, mid_price: float) -> None:
+        self._structure_window.append((timestamp, mid_price))
+        cutoff = timestamp - self.structure_window_seconds
+        while self._structure_window and self._structure_window[0][0] < cutoff:
+            self._structure_window.popleft()
+        self._recent_metrics.append(
+            {
+                "timestamp": timestamp,
+                "mid_price": mid_price,
+            }
+        )
+
+    # ------------------------------------------------------------------
+    def _structure_extremes(self) -> tuple[float | None, float | None]:
+        if not self._structure_window:
+            return None, None
+        prices = [price for _, price in self._structure_window]
+        return min(prices), max(prices)
+
+    # ------------------------------------------------------------------
+    def _detect_zone(
+        self, mid_price: float, support: float | None, resistance: float | None
+    ) -> str | None:
+        if support is None or resistance is None:
+            return None
+        tick = self._tick_size()
+        tolerance = self.structure_tolerance_ticks * tick
+        if mid_price <= support + tolerance:
+            return "support"
+        if mid_price >= resistance - tolerance:
+            return "resistance"
+        return None
+
+    # ------------------------------------------------------------------
+    def _trend_score(self, imbalance: float, total_bid: float, total_ask: float) -> float:
+        total = total_bid + total_ask
+        if total <= 0.0:
+            return 0.0
+        return imbalance / total
+
+    # ------------------------------------------------------------------
+    def _compute_momentum(self, mid_price: float) -> float:
+        previous = self._last_mid_price
+        self._last_mid_price = mid_price
+        if previous is None:
+            return 0.0
+        return mid_price - previous
+
+    # ------------------------------------------------------------------
+    def _evaluate_conditions(
+        self,
+        *,
+        zone: str,
+        imbalance: float,
+        spread: float | None,
+        trend_score: float,
+        momentum: float,
+    ) -> Iterable[bool]:
+        conditions = [True]  # zone alignment
+        conditions.append(abs(imbalance) > 0.0)
+        if spread is not None:
+            tick = self._tick_size()
+            conditions.append(spread <= max(tick, self.structure_tolerance_ticks * tick))
+        else:
+            conditions.append(False)
+        threshold = self.trend_threshold
+        if threshold is None:
+            conditions.append(True)
+        else:
+            conditions.append(abs(trend_score) >= float(threshold))
+        conditions.append(abs(momentum) >= self._tick_size() * 0.1)
+        return conditions
+
+    # ------------------------------------------------------------------
+    def _resolve_side(self, zone: str, imbalance: float) -> str | None:
+        if zone == "support" and imbalance >= 0.0:
+            return OrderSide.BUY.value
+        if zone == "resistance" and imbalance <= 0.0:
+            return OrderSide.SELL.value
+        return None
+
+    # ------------------------------------------------------------------
+    def _passes_risk(self, side: str, quantity: float) -> bool:
+        engine = self._risk_engine
+        if engine is None:
+            return True
+        try:
+            order_side = OrderSide(side)
+        except ValueError:
+            return False
+        current_position = self._current_position()
+        context = OrderEvaluationContext(
+            symbol=self.symbol,
+            side=order_side,
+            quantity=quantity,
+            current_position=current_position,
+        )
+        decision: RiskDecision = engine.evaluate_order(context)
+        if not decision.permitted:
+            self.logger.info("Risk engine blocked DOM order: %s", decision.reason)
+            return False
+        return True
+
+    # ------------------------------------------------------------------
+    def _current_position(self) -> float:
+        provider = self._position_provider
+        if provider is None:
+            return 0.0
+        try:
+            return float(provider(self.symbol))
+        except Exception:
+            return 0.0
+
+    # ------------------------------------------------------------------
+    def _tick_size(self) -> float:
+        return float(self._TICK_SIZES.get(self.symbol.upper(), 0.25))
 
 class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
     """DOM pressure based momentum strategy."""

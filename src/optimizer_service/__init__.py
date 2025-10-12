@@ -1,6 +1,7 @@
 """Optimizer service public interface."""
 
 from .application import create_app
+from .cli import app as optimizer_app, main as run_optimizer_cli, parse_args as parse_optimizer_args
 from .backtest import BacktestDataset, GridSearchBacktestEngine
 from .config import OptimizerServiceSettings, load_optimizer_service_settings
 from .models import (
@@ -31,5 +32,8 @@ __all__ = [
     "OptimizerJobStatus",
     "OptimizerTaskDefinition",
     "OptimizerWorker",
+    "optimizer_app",
+    "run_optimizer_cli",
+    "parse_optimizer_args",
     "load_optimizer_service_settings",
 ]
