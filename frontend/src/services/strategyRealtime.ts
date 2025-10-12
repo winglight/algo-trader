@@ -16,7 +16,7 @@ import {
   type StrategyRecordPayload,
   type StrategyMetricsResponse
 } from './strategyApi';
-import { resolveWsUrl } from './config.js';
+import { subscribeWebSocket, type WebSocketSubscription } from './websocketHub';
 
 interface StrategyRealtimeClientOptions {
   dispatch: AppDispatch;
@@ -73,8 +73,7 @@ export class StrategyRealtimeClient {
   private readonly tokenProvider: () => string | null;
   private readonly stateProvider: () => RootState;
   private readonly pollIntervalMs: number;
-  private websocket: WebSocket | null = null;
-  private reconnectTimer: number | null = null;
+  private socketHandle: WebSocketSubscription | null = null;
   private pollTimer: number | null = null;
   private pollingPromise: Promise<void> | null = null;
   private started = false;
@@ -96,15 +95,9 @@ export class StrategyRealtimeClient {
 
   async disconnect() {
     this.started = false;
-    if (this.reconnectTimer) {
-      window.clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
     this.stopPolling();
-    if (this.websocket) {
-      this.websocket.close();
-      this.websocket = null;
-    }
+    this.socketHandle?.dispose();
+    this.socketHandle = null;
   }
 
   private openSocket() {
@@ -114,46 +107,28 @@ export class StrategyRealtimeClient {
       this.startPolling();
       return;
     }
-
-    const url = new URL(resolveWsUrl('/ws/events'));
-    url.searchParams.set('token', token);
-    const socket = new WebSocket(url.toString());
-    this.websocket = socket;
-
-    socket.onopen = () => {
-      this.dispatch(setStrategyFallbackMode('websocket'));
-      this.stopPolling();
-      this.send({ action: 'subscribe', topics: ['strategy.status', 'strategy.metric'] });
-    };
-
-    socket.onmessage = (event) => {
-      this.handleMessage(event.data);
-    };
-
-    socket.onerror = () => {
-      socket.close();
-    };
-
-    socket.onclose = () => {
-      this.websocket = null;
-      if (this.started) {
-        this.scheduleReconnect();
+    this.socketHandle?.dispose();
+    this.socketHandle = subscribeWebSocket({
+      name: 'ws',
+      tokenProvider: this.tokenProvider,
+      onOpen: () => {
+        this.dispatch(setStrategyFallbackMode('websocket'));
+        this.stopPolling();
+        this.send({ action: 'subscribe', topics: ['strategy.status', 'strategy.metric'] });
+      },
+      onMessage: (data) => {
+        this.handleMessage(data);
+      },
+      onError: () => {
+        this.dispatch(setStrategyFallbackMode('http-polling'));
+      },
+      onClose: () => {
+        this.dispatch(setStrategyFallbackMode('http-polling'));
+        if (this.started) {
+          this.startPolling();
+        }
       }
-      this.dispatch(setStrategyFallbackMode('http-polling'));
-      this.startPolling();
-    };
-  }
-
-  private scheduleReconnect() {
-    if (this.reconnectTimer) {
-      return;
-    }
-    this.reconnectTimer = window.setTimeout(() => {
-      this.reconnectTimer = null;
-      if (this.started) {
-        this.openSocket();
-      }
-    }, 5000);
+    });
   }
 
   private handleMessage(raw: string) {
@@ -379,9 +354,6 @@ export class StrategyRealtimeClient {
   }
 
   private send(message: Record<string, unknown>) {
-    if (!this.websocket || this.websocket.readyState !== WebSocket.OPEN) {
-      return;
-    }
-    this.websocket.send(JSON.stringify(message));
+    this.socketHandle?.send(message);
   }
 }

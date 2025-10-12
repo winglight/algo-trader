@@ -91,6 +91,23 @@ function DashboardPage() {
   const token = useAppSelector((state) => state.auth.token);
   const riskDefaults = useAppSelector((state) => state.system.info?.riskDefaults ?? null);
 
+  const effectiveSymbol = useMemo(() => selectedSymbol ?? symbols[0]?.symbol ?? '', [selectedSymbol, symbols]);
+  const effectiveTimeframe = useMemo(
+    () => selectedTimeframe ?? timeframes[0]?.value ?? '',
+    [selectedTimeframe, timeframes]
+  );
+  const selectedPosition = useMemo(
+    () => positions.find((item) => item.symbol === effectiveSymbol) ?? null,
+    [positions, effectiveSymbol]
+  );
+  const inlineRiskRule = useMemo(() => {
+    const matched = riskRules.find((rule) => rule.symbol === effectiveSymbol);
+    if (matched) {
+      return matched;
+    }
+    return riskRules.find((rule) => !rule.symbol) ?? null;
+  }, [riskRules, effectiveSymbol]);
+
   const ordersReady = ordersState.status === 'succeeded' || ordersState.status === 'loading';
   const notificationsReady = notificationsStatus === 'succeeded' || notificationsStatus === 'loading';
 
@@ -553,6 +570,83 @@ function DashboardPage() {
     [dispatch]
   );
 
+  const handleToggleInlineRiskRule = useCallback(
+    (rule: RiskRuleItem, enabled: boolean) => {
+      const payload: SaveRiskRuleArgs =
+        rule.type === 'fixed'
+          ? {
+              ruleId: rule.id,
+              symbol: rule.symbol ?? effectiveSymbol,
+              enabled,
+              type: 'fixed',
+              stopLossOffset: rule.stopLossOffset ?? null,
+              takeProfitOffset: rule.takeProfitOffset ?? null,
+              trailingDistance: rule.trailingDistance ?? null,
+              trailingPercent: rule.trailingPercent ?? null,
+              maxTimeSpan: rule.maxTimeSpan ?? null,
+              positionLimit: rule.positionLimit ?? null,
+              lossLimit: rule.lossLimit ?? null,
+              notes: rule.notes ?? null,
+              atrConfig: rule.atrConfig ?? null
+            }
+          : {
+              ruleId: rule.id,
+              symbol: rule.symbol ?? effectiveSymbol,
+              enabled,
+              type: 'trailing',
+              trailingDistance: rule.trailingDistance ?? null,
+              trailingPercent: rule.trailingPercent ?? null,
+              maxTimeSpan: rule.maxTimeSpan ?? null,
+              positionLimit: rule.positionLimit ?? null,
+              lossLimit: rule.lossLimit ?? null,
+              notes: rule.notes ?? null,
+              atrConfig: rule.atrConfig ?? null
+            };
+      void dispatch(saveRiskRule(payload));
+    },
+    [dispatch, effectiveSymbol]
+  );
+
+  const handleQuickClosePosition = useCallback(
+    (symbol: string, target: PositionItem) => {
+      const quantity = Math.abs(target.quantity ?? 0);
+      if (!quantity) {
+        return;
+      }
+      const side: CreateOrderArgs['side'] = target.direction === 'long' ? 'sell' : 'buy';
+      void dispatch(
+        submitOrder({
+          symbol,
+          side,
+          type: 'market',
+          quantity,
+          transmit: true
+        })
+      );
+    },
+    [dispatch]
+  );
+
+  const handleQuickReversePosition = useCallback(
+    (symbol: string, target: PositionItem) => {
+      const quantity = Math.abs(target.quantity ?? 0);
+      if (!quantity) {
+        return;
+      }
+      const side: CreateOrderArgs['side'] = target.direction === 'long' ? 'sell' : 'buy';
+      void dispatch(
+        submitOrder({
+          symbol,
+          side,
+          type: 'market',
+          quantity: quantity * 2,
+          transmit: true
+        })
+      );
+    },
+    [dispatch]
+  );
+
   const handleInspectStrategy = useCallback(
     (strategy: typeof strategies[number]) => {
       setStrategyDetailId(strategy.id);
@@ -678,23 +772,30 @@ function DashboardPage() {
         <div className={styles.centerColumn}>
           <MarketMonitorPanel
             symbols={symbols}
-            selectedSymbol={selectedSymbol ?? symbols[0]?.symbol ?? ''}
+            selectedSymbol={effectiveSymbol}
             timeframes={timeframes}
-            selectedTimeframe={selectedTimeframe ?? timeframes[0]?.value ?? ''}
+            selectedTimeframe={effectiveTimeframe}
             bars={kline?.bars ?? []}
             ticker={ticker ?? null}
             availability={availability ?? null}
-            depth={depth}
             fallbackMode={fallbackMode ?? null}
             monitorActive={monitorActive}
             domSeries={domSeries}
             signals={domSignals}
             selectedDuration={monitorDuration}
+            position={selectedPosition}
+            riskRule={inlineRiskRule}
+            riskRuleSaving={riskRuleSaveStatus === 'loading'}
+            lastSavedRuleId={riskState.lastSavedRuleId}
             onSymbolChange={handleSelectSymbol}
             onTimeframeChange={handleTimeframeChange}
             onToggleMonitor={handleToggleMonitor}
             onRefresh={handleRefreshMonitor}
             onDurationChange={handleDurationChange}
+            onSaveRiskRule={handleSubmitRiskRule}
+            onToggleRiskRule={handleToggleInlineRiskRule}
+            onQuickClosePosition={handleQuickClosePosition}
+            onQuickReversePosition={handleQuickReversePosition}
           />
         </div>
         <div className={styles.rightColumn}>
