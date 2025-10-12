@@ -1,4 +1,4 @@
-import { resolveApiUrl } from './config.js';
+import { resolveRequestUrl } from './config.js';
 
 export class SystemApiError extends Error {
   constructor(message: string, public readonly status?: number) {
@@ -7,20 +7,8 @@ export class SystemApiError extends Error {
   }
 }
 
-const absoluteUrl = (path: string): string => {
-  const resolved = resolveApiUrl(path);
-  if (resolved.startsWith('http://') || resolved.startsWith('https://')) {
-    return resolved;
-  }
-  if (typeof window !== 'undefined' && window.location) {
-    const prefix = resolved.startsWith('/') ? '' : '/';
-    return `${window.location.origin}${prefix}${resolved}`;
-  }
-  return resolved;
-};
-
 const requestJson = async <T>(path: string, init: RequestInit = {}): Promise<T> => {
-  const url = absoluteUrl(path);
+  const url = resolveRequestUrl(path);
   const headers: HeadersInit = {
     Accept: 'application/json',
     ...(init.headers ?? {})

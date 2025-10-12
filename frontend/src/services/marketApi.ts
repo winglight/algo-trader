@@ -4,7 +4,7 @@ import type {
   MarketKlineSnapshot,
   MarketTickerSnapshot
 } from '@features/dashboard/types';
-import { resolveApiUrl } from './config.js';
+import { resolveRequestUrl } from './config.js';
 
 export interface MarketDataBarPayload {
   timestamp: string;
@@ -50,7 +50,7 @@ export class MarketApiError extends Error {
   }
 }
 
-const fetchJson = async <T>(url: string, token: string, init?: RequestInit): Promise<T> => {
+const fetchJson = async <T>(path: string, token: string, init?: RequestInit): Promise<T> => {
   const headers: HeadersInit = {
     Accept: 'application/json',
     ...(init?.headers ?? {}),
@@ -60,7 +60,7 @@ const fetchJson = async <T>(url: string, token: string, init?: RequestInit): Pro
     (headers as Record<string, string>)['Content-Type'] = 'application/json';
   }
 
-  const response = await fetch(url, {
+  const response = await fetch(resolveRequestUrl(path), {
     ...init,
     headers
   });
@@ -93,18 +93,6 @@ const fetchJson = async <T>(url: string, token: string, init?: RequestInit): Pro
   }
 };
 
-const absoluteUrl = (path: string): string => {
-  const resolved = resolveApiUrl(path);
-  if (resolved.startsWith('http://') || resolved.startsWith('https://')) {
-    return resolved;
-  }
-  if (typeof window !== 'undefined' && window.location) {
-    const prefix = resolved.startsWith('/') ? '' : '/';
-    return `${window.location.origin}${prefix}${resolved}`;
-  }
-  return resolved;
-};
-
 export const fetchMarketHistorical = async (
   token: string,
   params: {
@@ -114,18 +102,20 @@ export const fetchMarketHistorical = async (
     end?: string | null;
   }
 ): Promise<MarketDataRangeResponsePayload> => {
-  const url = new URL(absoluteUrl('/api/market/historical'));
-  url.searchParams.set('symbol', params.symbol);
+  const searchParams = new URLSearchParams();
+  searchParams.set('symbol', params.symbol);
   if (params.timeframe) {
-    url.searchParams.set('timeframe', params.timeframe);
+    searchParams.set('timeframe', params.timeframe);
   }
   if (params.start) {
-    url.searchParams.set('start', params.start);
+    searchParams.set('start', params.start);
   }
   if (params.end) {
-    url.searchParams.set('end', params.end);
+    searchParams.set('end', params.end);
   }
-  return fetchJson<MarketDataRangeResponsePayload>(url.toString(), token, { method: 'GET' });
+  const query = searchParams.toString();
+  const endpoint = query ? `/api/market/historical?${query}` : '/api/market/historical';
+  return fetchJson<MarketDataRangeResponsePayload>(endpoint, token, { method: 'GET' });
 };
 
 export const fetchMarketKline = async (
@@ -138,32 +128,36 @@ export const fetchMarketKline = async (
     end?: string | null;
   }
 ): Promise<MarketDataKlineResponsePayload> => {
-  const url = new URL(absoluteUrl('/api/market/kline'));
-  url.searchParams.set('symbol', params.symbol);
-  url.searchParams.set('interval_seconds', params.intervalSeconds.toString());
-  url.searchParams.set('duration_seconds', params.durationSeconds.toString());
+  const searchParams = new URLSearchParams();
+  searchParams.set('symbol', params.symbol);
+  searchParams.set('interval_seconds', params.intervalSeconds.toString());
+  searchParams.set('duration_seconds', params.durationSeconds.toString());
   if (params.timeframe) {
-    url.searchParams.set('timeframe', params.timeframe);
+    searchParams.set('timeframe', params.timeframe);
   }
   if (params.end) {
-    url.searchParams.set('end', params.end);
+    searchParams.set('end', params.end);
   }
-  return fetchJson<MarketDataKlineResponsePayload>(url.toString(), token, { method: 'GET' });
+  const query = searchParams.toString();
+  const endpoint = query ? `/api/market/kline?${query}` : '/api/market/kline';
+  return fetchJson<MarketDataKlineResponsePayload>(endpoint, token, { method: 'GET' });
 };
 
 export const fetchMarketAvailability = async (
   token: string,
   params: { symbol: string; timeframe?: string | null; refresh?: boolean }
 ): Promise<MarketDataAvailabilityPayload> => {
-  const url = new URL(absoluteUrl('/api/market/availability'));
-  url.searchParams.set('symbol', params.symbol);
+  const searchParams = new URLSearchParams();
+  searchParams.set('symbol', params.symbol);
   if (params.timeframe) {
-    url.searchParams.set('timeframe', params.timeframe);
+    searchParams.set('timeframe', params.timeframe);
   }
   if (params.refresh) {
-    url.searchParams.set('refresh', 'true');
+    searchParams.set('refresh', 'true');
   }
-  return fetchJson<MarketDataAvailabilityPayload>(url.toString(), token, { method: 'GET' });
+  const query = searchParams.toString();
+  const endpoint = query ? `/api/market/availability?${query}` : '/api/market/availability';
+  return fetchJson<MarketDataAvailabilityPayload>(endpoint, token, { method: 'GET' });
 };
 
 const mapBar = (payload: MarketDataBarPayload): MarketBar => ({

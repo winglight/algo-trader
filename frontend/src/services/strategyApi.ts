@@ -7,7 +7,7 @@ import type {
   StrategyScheduleConfig,
   StrategyScheduleWindow
 } from '@features/dashboard/types';
-import { resolveApiUrl } from './config.js';
+import { resolveRequestUrl } from './config.js';
 
 export interface StrategyTemplatePayload {
   identifier: string;
@@ -103,24 +103,12 @@ export class StrategyApiError extends Error {
   }
 }
 
-const absoluteUrl = (path: string): string => {
-  const resolved = resolveApiUrl(path);
-  if (resolved.startsWith('http://') || resolved.startsWith('https://')) {
-    return resolved;
-  }
-  if (typeof window !== 'undefined' && window.location) {
-    const prefix = resolved.startsWith('/') ? '' : '/';
-    return `${window.location.origin}${prefix}${resolved}`;
-  }
-  return resolved;
-};
-
 const requestJson = async <T>(
   path: string,
   token: string,
   init: RequestInit = {}
 ): Promise<T> => {
-  const url = absoluteUrl(path);
+  const url = resolveRequestUrl(path);
   const headers: HeadersInit = {
     Accept: 'application/json',
     Authorization: `Bearer ${token}`,
@@ -540,11 +528,13 @@ export const fetchStrategyPerformance = async (
   token: string,
   params: StrategyPerformanceParams
 ): Promise<StrategyPerformanceResponse> => {
-  const url = new URL(absoluteUrl(`/api/strategy/${params.strategyId}/performance`));
-  url.searchParams.set('period', params.period ?? 'day');
-  url.searchParams.set('page', String(params.page ?? 1));
-  url.searchParams.set('page_size', String(params.pageSize ?? 50));
-  return requestJson<StrategyPerformanceResponse>(url.toString(), token);
+  const searchParams = new URLSearchParams();
+  searchParams.set('period', params.period ?? 'day');
+  searchParams.set('page', String(params.page ?? 1));
+  searchParams.set('page_size', String(params.pageSize ?? 50));
+  const query = searchParams.toString();
+  const endpoint = `/api/strategy/${params.strategyId}/performance${query ? `?${query}` : ''}`;
+  return requestJson<StrategyPerformanceResponse>(endpoint, token);
 };
 
 export const fetchStrategyMetrics = async (
@@ -558,11 +548,13 @@ export const startStrategyRequest = async (
   token: string,
   params: StrategyStartParams
 ): Promise<StrategyRecordPayload> => {
-  const url = new URL(absoluteUrl(`/api/strategy/${params.strategyId}/start`));
+  const searchParams = new URLSearchParams();
   if (params.ignoreSchedule) {
-    url.searchParams.set('ignore_schedule', 'true');
+    searchParams.set('ignore_schedule', 'true');
   }
-  const response = await requestJson<{ strategy: StrategyRecordPayload }>(url.toString(), token, {
+  const query = searchParams.toString();
+  const endpoint = `/api/strategy/${params.strategyId}/start${query ? `?${query}` : ''}`;
+  const response = await requestJson<{ strategy: StrategyRecordPayload }>(endpoint, token, {
     method: 'POST'
   });
   return response.strategy;
