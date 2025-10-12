@@ -13,6 +13,14 @@ _SHARED_DEFAULTS: dict[str, str] = {
     "IB_GATEWAY_PORT": "4002",
     "REDIS_URL": "redis://127.0.0.1:6379/0",
     "MARIADB_URL": "mariadb://app_user:change_me@127.0.0.1:3306/algo_trader",
+    "MARIADB_POOL_SIZE": "10",
+    "MARIADB_MAX_OVERFLOW": "5",
+    "MARIADB_POOL_RECYCLE": "1800",
+    "MARIADB_RETRY_ATTEMPTS": "3",
+    "MARIADB_RETRY_BASE_DELAY": "0.2",
+    "LOG_DIR": "logs",
+    "LOG_LEVEL": "INFO",
+    "LOG_STREAM": "1",
 }
 
 

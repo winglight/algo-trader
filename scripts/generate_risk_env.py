@@ -41,6 +41,9 @@ def _default_content() -> str:
     shared_env = load_shared_env_values()
     shared_env_with_quotes = load_shared_env_values(("MARIADB_URL",), keep_quotes=True)
     redis_url = shared_env["REDIS_URL"]
+    log_dir = shared_env.get("LOG_DIR", "logs")
+    log_level = shared_env.get("LOG_LEVEL", "INFO") or "INFO"
+    log_stream = shared_env.get("LOG_STREAM", "1") or "1"
     mariadb_url = env.get("MARIADB_URL") or shared_env_with_quotes["MARIADB_URL"]
     mariadb_pool_size = env.get("MARIADB_POOL_SIZE", "5")
     mariadb_max_overflow = env.get("MARIADB_MAX_OVERFLOW", "10")
@@ -101,8 +104,12 @@ def _default_content() -> str:
             RISK_WARNING_EVENT_LEVEL="{engine_settings.warning_event_level.value}"
             RISK_INFO_EVENT_LEVEL="{engine_settings.info_event_level.value}"
 
+            # Logging configuration
+            LOG_DIR={log_dir}
+            LOG_LEVEL={log_level}
+            LOG_STREAM={log_stream}
+
             # Shared directories
-            LOG_DIR=logs
             DATA_DIR=data
 
             # Shared Redis connection
