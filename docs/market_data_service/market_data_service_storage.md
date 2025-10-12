@@ -13,7 +13,7 @@
 
 ### 2.2 `LocalDataIndexer`
 - 扫描 `data/market_data`，将每个数据类型/标的的文件信息缓存为 `IndexedFile`，记录起止时间、文件大小与更新时间。
-- 支持 `scan_directory`、`get_ranges`、`query_availability`，供服务或 API 查询磁盘覆盖范围；提供 `invalidate` 用于写入后主动刷新。
+- 支持 `scan_directory`、`get_ranges`，供服务或 API 查询磁盘覆盖范围；提供 `invalidate` 用于写入后主动刷新。
 
 ### 2.3 `BackfillScheduler`
 - 结合 `LocalDataIndexer` 的索引信息识别缺失区间（`detect_missing`），并将补数任务（`BackfillRequest`）投递至注入的 `TaskQueue`。

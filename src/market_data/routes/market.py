@@ -100,29 +100,3 @@ async def get_kline(
         "end": end.isoformat() if end else None,
     }
 
-
-@router.get("/availability", summary="Return cached data availability for a symbol")
-async def get_availability(
-    request: Request,
-    symbol: str = Query(..., min_length=1, description="Symbol identifier"),
-    timeframe: str | None = Query(None, description="Timeframe identifier (e.g. bar_1s)"),
-    refresh: bool = Query(
-        False, description="Force refresh from the local index before responding"
-    ),
-    service: MarketDataQueryService = Depends(_get_query_service),
-    default_timeframe: str = Depends(_get_default_timeframe),
-) -> dict[str, object]:
-    availability = await service.availability(
-        symbol,
-        timeframe=timeframe or default_timeframe,
-        refresh=refresh,
-    )
-
-    if availability is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="No availability information for the requested symbol",
-        )
-
-    return availability
-

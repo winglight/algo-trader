@@ -221,15 +221,6 @@ export const dashboardMockData: DashboardData = {
       { timestamp: '2024-04-29T09:25:00Z', open: 175.4, high: 175.6, low: 175.22, close: 175.4, volume: 98210 }
     ]
   },
-  marketAvailability: {
-    symbol: 'AAPL',
-    timeframe: '5m',
-    fileCount: 12,
-    totalSize: 2359296,
-    start: '2024-04-01T00:00:00Z',
-    end: '2024-04-29T09:25:00Z',
-    refreshedAt: '2024-04-29T09:30:00Z'
-  },
   marketTicker: {
     symbol: 'AAPL',
     bid: 175.35,
