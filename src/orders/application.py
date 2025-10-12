@@ -9,6 +9,7 @@ from typing import Callable, Mapping
 
 from fastapi import FastAPI
 
+from ..app_logging.environment import build_logging_config
 from ..app_logging.setup import setup_logging
 from ..database.engine import AsyncEngine, create_async_engine
 from ..database.settings import DatabaseSettings
@@ -74,7 +75,15 @@ def create_app(
     resources: OrdersServiceResources | None = None,
 ) -> FastAPI:
     settings = settings or OrdersServiceSettings()
+    provided_resources = resources
     resources = resources or OrdersServiceResources()
+
+    if provided_resources is None and resources.logging_config is None:
+        resources.logging_config = build_logging_config(
+            module_name="orders_service",
+            app_name=settings.app_name,
+            fallback_module_name="orders_service",
+        )
 
     if resources.database_factory is None and _should_auto_configure_database(os.environ):
         auto_factory = _build_database_factory_from_env(os.environ)
@@ -174,6 +183,9 @@ def create_app(
         openapi_url=settings.openapi_url,
         lifespan=lifespan,
     )
+
+    app.state.settings = settings
+    app.state.resources = resources
 
     app.add_middleware(RequestIdMiddleware, header_name=settings.request_id_header)
 

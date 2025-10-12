@@ -10,8 +10,12 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 if find_spec("app_logging") is not None:
+    from app_logging.config import LoggingConfig
+    from app_logging.environment import build_logging_config
     from app_logging.setup import setup_logging
 else:  # pragma: no cover - fallback when executed as part of the src package
+    from src.app_logging.config import LoggingConfig
+    from src.app_logging.environment import build_logging_config
     from src.app_logging.setup import setup_logging
 
 if find_spec("redis_client") is not None:
@@ -53,7 +57,13 @@ def create_app(
     """Create and configure the FastAPI application."""
 
     settings = settings or AppSettings()
+    provided_resources = resources
     resources = resources or AppResources()
+    if provided_resources is None and resources.logging_config is None:
+        resources.logging_config = build_logging_config(
+            app_name=settings.app_name,
+            fallback_module_name="server",
+        )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
