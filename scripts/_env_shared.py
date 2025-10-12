@@ -107,10 +107,20 @@ def _load_candidate_envs(*, keep_quotes: bool = False) -> list[dict[str, str]]:
     return candidates
 
 
+def _value_from_environ(key: str) -> str | None:
+    """Return the value for ``key`` from ``os.environ`` if it is meaningful."""
+
+    value = os.environ.get(key)
+    if value is None or value == "":
+        return None
+    return value
+
+
 def load_shared_env_values(
     keys: Iterable[str] | None = None,
     *,
     keep_quotes: bool = False,
+    prefer_env: bool = True,
 ) -> dict[str, str]:
     """Load selected values from the root ``.env`` file or fall back to defaults.
 
@@ -124,6 +134,11 @@ def load_shared_env_values(
         found in ``.env`` files. This is useful for values such as URLs that may
         contain ``&`` or other shell-sensitive characters and need to remain
         quoted verbatim in generated environment files.
+    prefer_env:
+        When ``True`` (the default) values explicitly exported via
+        ``os.environ`` take precedence over entries defined in ``.env`` files.
+        Set this to ``False`` when the literal formatting of the ``.env`` value
+        must be preserved (for example when retaining surrounding quotes).
     """
 
     keys = tuple(keys) if keys is not None else tuple(_SHARED_DEFAULTS.keys())
@@ -131,10 +146,11 @@ def load_shared_env_values(
     resolved: dict[str, str] = {}
 
     for key in keys:
-        value = os.environ.get(key)
-        if value is not None and value != "":
-            resolved[key] = value
-            continue
+        if prefer_env:
+            value = _value_from_environ(key)
+            if value is not None:
+                resolved[key] = value
+                continue
 
         for source in env_sources:
             candidate = source.get(key)
@@ -142,7 +158,11 @@ def load_shared_env_values(
                 resolved[key] = candidate
                 break
         else:
-            resolved[key] = _SHARED_DEFAULTS.get(key, "")
+            value = _value_from_environ(key)
+            if value is not None:
+                resolved[key] = value
+            else:
+                resolved[key] = _SHARED_DEFAULTS.get(key, "")
 
     return resolved
 

@@ -22,7 +22,9 @@ def _default_content() -> str:
     orders_settings = OrdersServiceSettings()
 
     shared_env = load_shared_env_values()
-    shared_env_with_quotes = load_shared_env_values(("MARIADB_URL",), keep_quotes=True)
+    shared_env_with_quotes = load_shared_env_values(
+        ("MARIADB_URL",), keep_quotes=True, prefer_env=False
+    )
     log_dir = shared_env.get("LOG_DIR", "logs")
     log_level = shared_env.get("LOG_LEVEL", "INFO") or "INFO"
     log_stream = shared_env.get("LOG_STREAM", "1") or "1"
