@@ -160,7 +160,7 @@ def test_cors_headers_with_credentials_and_wildcard_origin() -> None:
     assert response.headers.get("access-control-allow-credentials") == "true"
 
 
-def test_redoc_docs_served_with_redocly_bundle() -> None:
+def test_docs_ui_includes_enhancements() -> None:
     settings = AppSettings(app_name="Docs Test")
     app = create_app(settings=settings, resources=AppResources())
 
@@ -170,7 +170,9 @@ def test_redoc_docs_served_with_redocly_bundle() -> None:
         response = client.get(docs_path)
 
     assert response.status_code == 200
-    assert "https://cdn.redoc.ly/redoc/latest/bundles/redoc.standalone.js" in response.text
+    assert "swagger-ui-bundle.js" in response.text
+    assert 'data-testid="docs-auth-token-input"' in response.text
+    assert 'data-testid="docs-ws-url-input"' in response.text
 
 
 def test_cors_headers_present_on_failed_login_with_wildcard_origin() -> None:
