@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
 from typing import Any, Dict, Mapping
 
@@ -191,6 +192,26 @@ async def test_create_app_auto_configures_ib_factory(monkeypatch) -> None:
     assert client.settings.port == 4002
     assert client.settings.client_id == 42
     assert created, "factory should instantiate DummyAutoClient"
+
+
+def test_create_app_configures_logging_when_not_provided(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LOG_DIRECTORY", str(tmp_path))
+    monkeypatch.setenv("LOG_STREAM", "0")
+
+    settings = AccountServiceSettings(cors_enabled=False)
+    app = create_app(settings=settings)
+
+    resources = app.state.resources
+    assert resources.logging_config is not None
+
+    config = resources.logging_config
+    assert config.module_name == "account_service"
+    assert Path(config.log_dir) == tmp_path / "account_service"
+    assert config.rotation == "midnight"
+    assert config.retention_days == 7
+    assert config.stream is False
 
 
 def _build_summary(account: str, value: str = "100000") -> list[AccountSummaryItem]:

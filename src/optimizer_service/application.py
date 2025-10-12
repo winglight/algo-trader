@@ -11,6 +11,7 @@ from typing import Callable, Mapping
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from ..app_logging.environment import build_logging_config
 from ..app_logging.setup import setup_logging
 from ..database.engine import AsyncEngine, create_async_engine
 from ..database.settings import DatabaseSettings
@@ -53,7 +54,15 @@ def create_app(
     """Create and configure the optimizer FastAPI application."""
 
     settings = settings or OptimizerServiceSettings()
+    provided_resources = resources
     resources = resources or OptimizerServiceResources()
+
+    if provided_resources is None and resources.logging_config is None:
+        resources.logging_config = build_logging_config(
+            module_name="optimizer_service",
+            app_name=settings.app_name,
+            fallback_module_name="optimizer_service",
+        )
 
     if resources.database_factory is None and _should_auto_configure_database(os.environ):
         LOGGER.info("Auto-configuring database factory from environment")
@@ -156,6 +165,9 @@ def create_app(
         openapi_url=settings.openapi_url,
         lifespan=lifespan,
     )
+
+    app.state.settings = settings
+    app.state.resources = resources
 
     app.add_middleware(RequestIdMiddleware, header_name=settings.request_id_header)
 
