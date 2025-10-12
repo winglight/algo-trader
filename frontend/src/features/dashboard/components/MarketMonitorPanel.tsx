@@ -16,6 +16,7 @@ import CandlestickChart, { PriceOverlay } from './CandlestickChart';
 import DomTrendChart from './DomTrendChart';
 import SymbolCombobox from './SymbolCombobox';
 import styles from './MarketMonitorPanel.module.css';
+import { formatPriceWithTick } from '../utils/priceFormatting';
 
 interface MarketMonitorPanelProps {
   symbols: SymbolInfo[];
@@ -253,11 +254,19 @@ function MarketMonitorPanel({
   const previousBar = bars.length > 1 ? bars[bars.length - 2] : undefined;
   const lastPrice = ticker?.last ?? latestBar?.close ?? null;
   const referencePrice = ticker?.close ?? previousBar?.close ?? latestBar?.open ?? null;
-  const changeValue = ticker?.change ?? (lastPrice !== null && referencePrice !== null ? lastPrice - referencePrice : null);
-  const changePercent = ticker?.changePercent ?? (changeValue !== null && referencePrice ? (changeValue / referencePrice) * 100 : null);
+  const fallbackPrice = position?.markPrice ?? null;
+  const effectiveLastPrice = lastPrice ?? fallbackPrice;
+  const changeValue =
+    ticker?.change ??
+    (effectiveLastPrice !== null && referencePrice !== null ? effectiveLastPrice - referencePrice : null);
+  const changePercent =
+    ticker?.changePercent ?? (changeValue !== null && referencePrice ? (changeValue / referencePrice) * 100 : null);
 
-  const distribution = useMemo(() => computeDistribution(bars, lastPrice), [bars, lastPrice]);
-  const { value: pnlValue, percent: pnlPercent } = useMemo(() => computePnl(position, lastPrice), [position, lastPrice]);
+  const distribution = useMemo(() => computeDistribution(bars, effectiveLastPrice), [bars, effectiveLastPrice]);
+  const { value: pnlValue, percent: pnlPercent } = useMemo(
+    () => computePnl(position, effectiveLastPrice),
+    [position, effectiveLastPrice]
+  );
 
   const resolvedStopLoss = useMemo(() => resolveRiskPrice(riskRule, 'stopLoss', position), [riskRule, position]);
   const resolvedTakeProfit = useMemo(() => resolveRiskPrice(riskRule, 'takeProfit', position), [riskRule, position]);
@@ -294,18 +303,37 @@ function MarketMonitorPanel({
   const takeProfitPrice = fixedRule ? parsePrice(takeProfitInput) : resolvedTakeProfit;
 
   const avgPrice = position?.avgPrice ?? null;
+  const positionSymbol = position?.symbol ?? selectedSymbol;
   const stopLossPercent = avgPrice && stopLossPrice != null ? ((stopLossPrice - avgPrice) / avgPrice) * 100 : null;
   const takeProfitPercent = avgPrice && takeProfitPrice != null ? ((takeProfitPrice - avgPrice) / avgPrice) * 100 : null;
 
-  const positionNotional = position && lastPrice != null ? lastPrice * Math.abs(position.quantity ?? 0) : null;
+  const positionNotional =
+    position && effectiveLastPrice != null ? effectiveLastPrice * Math.abs(position.quantity ?? 0) : null;
+
+  const formattedCurrentPrice = formatPriceWithTick(effectiveLastPrice, positionSymbol);
+  const formattedAvgPrice = formatPriceWithTick(avgPrice, positionSymbol);
+  const formattedLow = formatPriceWithTick(distribution.low, positionSymbol);
+  const formattedHigh = formatPriceWithTick(distribution.high, positionSymbol);
+  const changeValueClass =
+    changeValue != null && !Number.isNaN(changeValue)
+      ? changeValue >= 0
+        ? styles.metricPositive
+        : styles.metricNegative
+      : '';
+  const changePercentClass =
+    changePercent != null && !Number.isNaN(changePercent)
+      ? changePercent >= 0
+        ? styles.metricPositive
+        : styles.metricNegative
+      : '';
 
   const overlays = useMemo<PriceOverlay[]>(() => {
     const next: PriceOverlay[] = [];
-    if (lastPrice !== null && Number.isFinite(lastPrice)) {
+    if (effectiveLastPrice !== null && Number.isFinite(effectiveLastPrice)) {
       next.push({
         id: 'last-price',
-        price: lastPrice,
-        label: `最新 ${formatNumber(lastPrice)}`,
+        price: effectiveLastPrice,
+        label: `最新 ${formatNumber(effectiveLastPrice)}`,
         color: '#f59e0b'
       });
     }
@@ -351,32 +379,6 @@ function MarketMonitorPanel({
     }
     return next;
   }, [fixedRule, lastPrice, position, stopLossPrice, takeProfitPrice]);
-
-  const metrics = useMemo(
-    () => [
-      {
-        label: '涨跌额',
-        value: formatNumber(changeValue),
-        className: changeValue && changeValue >= 0 ? styles.metricPositive : styles.metricNegative
-      },
-      {
-        label: '涨跌幅',
-        value: formatPercent(changePercent),
-        className: changePercent && changePercent >= 0 ? styles.metricPositive : styles.metricNegative
-      },
-      {
-        label: '当日高 / 低',
-        value: `${formatNumber(distribution.high)} / ${formatNumber(distribution.low)}`,
-        className: ''
-      },
-      {
-        label: '参考价',
-        value: formatNumber(referencePrice),
-        className: ''
-      }
-    ],
-    [changePercent, changeValue, distribution.high, distribution.low, referencePrice]
-  );
 
   const domSummary = useMemo(() => {
     if (domSeries.length === 0) {
@@ -473,10 +475,6 @@ function MarketMonitorPanel({
         <div className={styles.toolbarLeft}>
           <div className={styles.symbolCluster}>
             <SymbolCombobox value={selectedSymbol} symbols={symbols} onChange={onSymbolChange} />
-            <div className={styles.priceBadge}>
-              <span className={styles.priceBadgeLabel}>最新价</span>
-              <span className={styles.priceBadgeValue}>{formatNumber(lastPrice)}</span>
-            </div>
           </div>
           <div className={styles.toolbarGroup}>
             {timeframes.map((timeframe) => (
@@ -517,10 +515,30 @@ function MarketMonitorPanel({
               monitorActive ? styles.monitorActive : styles.monitorInactive
             }`.trim()}
             onClick={onToggleMonitor}
+            aria-pressed={monitorActive}
+            aria-label={monitorActive ? '停止监控' : '开启监控'}
           >
             <span className={styles.monitorIndicator} aria-hidden="true" />
-            {monitorActive ? '监控中' : '监控'}
+            监控
           </button>
+          <div className={styles.toolbarQuickActions}>
+            <button
+              type="button"
+              className={styles.quickButton}
+              onClick={handleQuickClose}
+              disabled={!position}
+            >
+              Cls P
+            </button>
+            <button
+              type="button"
+              className={styles.quickButton}
+              onClick={handleQuickReverse}
+              disabled={!position}
+            >
+              Rev O
+            </button>
+          </div>
         </div>
       </div>
       <div className={styles.body}>
@@ -530,25 +548,25 @@ function MarketMonitorPanel({
           </div>
         ) : null}
         <div className={styles.statusBar}>
-          <div className={styles.statusCard}>
-            <span className={styles.statusLabel}>Today&apos;s change</span>
-            <span className={`${styles.statusValue} ${changeValue && changeValue >= 0 ? styles.metricPositive : styles.metricNegative}`}>
-              {formatCurrency(changeValue)}
-            </span>
-            <span className={`${styles.statusSub} ${changePercent && changePercent >= 0 ? styles.metricPositive : styles.metricNegative}`}>
-              {formatPercent(changePercent)}
-            </span>
-          </div>
-          <div className={styles.distributionCard}>
-            <div className={styles.statusLabel}>Intraday price distribution (low to high)</div>
-            <div className={styles.rangeTrack}>
-              <div className={styles.rangeFill} style={{ width: `${distribution.position}%` }} />
-              <div className={styles.rangeThumb} style={{ left: `${distribution.position}%` }} />
+          <div className={`${styles.statusCard} ${styles.summaryCard}`}>
+            <div className={styles.summaryHeader}>
+              <span className={styles.statusLabel}>Today&apos;s change</span>
+              <div className={styles.summaryValues}>
+                <span className={`${styles.statusValue} ${changeValueClass}`.trim()}>{formatCurrency(changeValue)}</span>
+                <span className={`${styles.statusSub} ${changePercentClass}`.trim()}>{formatPercent(changePercent)}</span>
+              </div>
             </div>
-            <div className={styles.rangeLabels}>
-              <span>L {formatNumber(distribution.low)}</span>
-              <span className={styles.rangeCurrent}>{formatNumber(lastPrice)}</span>
-              <span>H {formatNumber(distribution.high)}</span>
+            <div className={styles.summaryDistribution}>
+              <span className={styles.statusLabel}>Intraday price distribution</span>
+              <div className={styles.rangeTrack}>
+                <div className={styles.rangeFill} style={{ width: `${distribution.position}%` }} />
+                <div className={styles.rangeThumb} style={{ left: `${distribution.position}%` }} />
+              </div>
+              <div className={styles.rangeLabels}>
+                <span>L {formattedLow}</span>
+                <span className={styles.rangeCurrent}>{formattedCurrentPrice}</span>
+                <span>H {formattedHigh}</span>
+              </div>
             </div>
           </div>
           <div className={styles.positionCard}>
@@ -562,11 +580,11 @@ function MarketMonitorPanel({
             <div className={styles.positionLines}>
               <div className={styles.positionLine}>
                 <span>Current Price</span>
-                <span className={styles.currentPriceValue}>{formatNumber(lastPrice)}</span>
+                <span className={styles.currentPriceValue}>{formattedCurrentPrice}</span>
               </div>
               <div className={styles.positionLine}>
                 <span>Average cost</span>
-                <span className={styles.averagePriceValue}>{formatNumber(avgPrice)}</span>
+                <span className={styles.averagePriceValue}>{formattedAvgPrice}</span>
               </div>
             </div>
           </div>
@@ -660,34 +678,8 @@ function MarketMonitorPanel({
               >
                 Save Rules
               </button>
-              <div className={styles.quickActions}>
-                <button
-                  type="button"
-                  className={styles.quickButton}
-                  onClick={handleQuickClose}
-                  disabled={!position}
-                >
-                  Close Position
-                </button>
-                <button
-                  type="button"
-                  className={styles.quickButton}
-                  onClick={handleQuickReverse}
-                  disabled={!position}
-                >
-                  Reverse Order
-                </button>
-              </div>
             </div>
           </div>
-        </div>
-        <div className={styles.metrics}>
-          {metrics.map((metric) => (
-            <div key={metric.label} className={styles.metric}>
-              <span className={styles.metricLabel}>{metric.label}</span>
-              <span className={`${styles.metricValue} ${metric.className}`.trim()}>{metric.value}</span>
-            </div>
-          ))}
         </div>
         <div className={styles.domSection}>
           <div className={styles.domChartBlock}>
