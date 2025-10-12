@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from logging import handlers
 from pathlib import Path
 
@@ -26,10 +27,12 @@ def test_setup_logging_creates_file_and_handler(temp_log_dir: Path) -> None:
     expected_file = config.resolve_log_path()
     assert expected_file.exists(), "log file should be created"
 
+    root_logger = logging.getLogger()
     assert any(
         isinstance(handler, handlers.TimedRotatingFileHandler)
-        for handler in logger.handlers
-    )
+        and getattr(handler, "_algo_trader_managed", False)
+        for handler in root_logger.handlers
+    ), "root logger should include managed timed rotating handler"
 
 
 def test_request_id_is_included_in_log_records(temp_log_dir: Path) -> None:
