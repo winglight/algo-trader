@@ -170,9 +170,10 @@ def test_docs_ui_includes_enhancements() -> None:
         response = client.get(docs_path)
 
     assert response.status_code == 200
-    assert "swagger-ui-bundle.js" in response.text
+    assert "cdn.redoc.ly/redoc/latest/bundles/redoc.standalone.js" in response.text
+    assert 'data-testid="docs-auth-header-input"' in response.text
     assert 'data-testid="docs-auth-token-input"' in response.text
-    assert 'data-testid="docs-ws-url-input"' in response.text
+    assert 'data-testid="docs-redoc-container"' in response.text
 
 
 def test_cors_headers_present_on_failed_login_with_wildcard_origin() -> None:
