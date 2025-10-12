@@ -63,6 +63,7 @@ case "$command" in
     ;;
   dev)
     port="${PORT:-5173}"
+    run_npm_script build
     run_npm_script dev --host 0.0.0.0 --port "$port" "$@"
     ;;
   build)
