@@ -1,9 +1,9 @@
 type EnvRecord = Record<string, string | undefined>;
 
 const readMetaEnv = (): EnvRecord => {
-  const meta = (import.meta as unknown as { env?: EnvRecord }) ?? {};
-  if (meta.env) {
-    return meta.env;
+  const metaEnv = (import.meta as unknown as { env?: EnvRecord })?.env;
+  if (metaEnv) {
+    return metaEnv;
   }
   const globalEnv = (globalThis as { __VITE_ENV__?: EnvRecord }).__VITE_ENV__;
   if (globalEnv) {
