@@ -23,19 +23,32 @@ function LoginDialog({ open, loading = false, error, onSubmit }: LoginDialogProp
   }, [open]);
 
   useEffect(() => {
+    if (!open) {
+      return;
+    }
     if (typeof window === 'undefined') {
+      setAutoLogin(false);
       return;
     }
     const autoLoginPreference = readAutoLoginPreference();
     const storedCredentials = readStoredCredentials();
-    setAutoLogin(autoLoginPreference);
+    const hasStoredCredentials = Boolean(storedCredentials);
+    const shouldAutoLogin = autoLoginPreference && hasStoredCredentials;
+    setAutoLogin(shouldAutoLogin);
     if (storedCredentials) {
       setUsername(storedCredentials.username);
-      if (autoLoginPreference) {
+      if (shouldAutoLogin) {
         setPassword(storedCredentials.password);
+      } else {
+        setPassword('');
+      }
+    } else {
+      setUsername('');
+      if (!shouldAutoLogin) {
+        setPassword('');
       }
     }
-  }, []);
+  }, [open]);
 
   useEffect(() => {
     if (!open && !autoLogin) {
