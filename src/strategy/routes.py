@@ -9,8 +9,9 @@ from pydantic import BaseModel, Field
 
 from .metrics import StrategyMetricsScheduler, StrategyPerformanceService
 from .registry import StrategyConfigModel, StrategyRegistry, StrategyScheduleModel, TimeWindowModel
+from .repository import StrategyRepository
 from .runner import StrategyRunner
-from .base import StrategyError, StrategyManager, StrategyRegistrationError
+from .base import BaseStrategy, StrategyError, StrategyManager, StrategyRegistrationError
 
 __all__ = ["router", "include_routes"]
 
@@ -80,6 +81,32 @@ def _get_performance(request: Request) -> StrategyPerformanceService:
     return service
 
 
+def _get_repository(request: Request) -> StrategyRepository | None:
+    return getattr(request.app.state, "strategy_repository", None)
+
+
+def _snapshot_parameters(strategy: BaseStrategy) -> dict[str, Any]:
+    parameters: dict[str, Any] = {}
+    for entry in strategy.describe_parameters():
+        name = entry.get("name")
+        if not name:
+            continue
+        parameters[name] = entry.get("value")
+    return parameters
+
+
+def _snapshot_schedule(strategy: BaseStrategy) -> StrategyScheduleModel:
+    schedule = strategy.runtime_config.schedule
+    windows = [
+        TimeWindowModel(
+            start=window.start.strftime("%H:%M:%S"),
+            end=window.end.strftime("%H:%M:%S"),
+        )
+        for window in schedule.windows
+    ]
+    return StrategyScheduleModel(skip_weekends=schedule.skip_weekends, windows=windows)
+
+
 def _get_scheduler(request: Request) -> StrategyMetricsScheduler:
     scheduler = getattr(request.app.state, "strategy_metrics_scheduler", None)
     if scheduler is None:
@@ -114,6 +141,7 @@ async def create_strategy(request: Request, payload: StrategyCreatePayload) -> d
     registry = _get_registry(request)
     runner = _get_runner(request)
     scheduler = _get_scheduler(request)
+    repository = _get_repository(request)
 
     config = payload.to_config()
     try:
@@ -126,7 +154,18 @@ async def create_strategy(request: Request, payload: StrategyCreatePayload) -> d
     except StrategyRegistrationError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    runner.register_config(strategy.name, config.model_dump())
+    persisted_config = config.model_copy(
+        update={
+            "parameters": _snapshot_parameters(strategy),
+            "schedule": _snapshot_schedule(strategy),
+            "enabled": strategy.enabled,
+        }
+    )
+
+    runner.register_config(strategy.name, persisted_config.model_dump())
+
+    if repository is not None:
+        await repository.save(persisted_config)
 
     if payload.auto_start:
         await runner.start_strategy(strategy.name, ignore_schedule=payload.ignore_schedule)
@@ -162,6 +201,7 @@ async def delete_strategy(strategy_id: str, request: Request) -> dict[str, Any]:
     manager = _get_manager(request)
     runner = _get_runner(request)
     scheduler = _get_scheduler(request)
+    repository = _get_repository(request)
 
     try:
         await runner.stop_strategy(strategy_id)
@@ -175,6 +215,8 @@ async def delete_strategy(strategy_id: str, request: Request) -> dict[str, Any]:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
     runner.unregister_config(strategy_id)
+    if repository is not None:
+        await repository.delete(strategy_id)
     return {"status": "deleted"}
 
 
@@ -187,6 +229,19 @@ async def update_parameters(
         applied = manager.apply_parameters(strategy_id, payload.parameters)
     except StrategyError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    repository = _get_repository(request)
+    if repository is not None:
+        stored = await repository.get(strategy_id)
+        if stored is not None:
+            strategy = manager.get(strategy_id)
+            updated_config = stored.model_copy(
+                update={
+                    "parameters": _snapshot_parameters(strategy),
+                    "schedule": _snapshot_schedule(strategy),
+                    "enabled": strategy.enabled,
+                }
+            )
+            await repository.save(updated_config)
     return {"parameters": applied}
 
 
@@ -203,7 +258,20 @@ async def update_schedule(
         windows=windows,
         skip_weekends=payload.skip_weekends,
     )
-    return {"strategy": manager.get(strategy_id).describe()}
+    repository = _get_repository(request)
+    strategy = manager.get(strategy_id)
+    if repository is not None:
+        stored = await repository.get(strategy_id)
+        if stored is not None:
+            updated_config = stored.model_copy(
+                update={
+                    "parameters": _snapshot_parameters(strategy),
+                    "schedule": _snapshot_schedule(strategy),
+                    "enabled": strategy.enabled,
+                }
+            )
+            await repository.save(updated_config)
+    return {"strategy": strategy.describe()}
 
 
 @router.get("/{strategy_id}/performance", summary="Fetch strategy performance summary")
