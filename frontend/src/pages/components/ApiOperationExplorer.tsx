@@ -39,6 +39,29 @@ interface ApiOperationExplorerProps {
   authHeader: AuthHeaderConfig | null;
 }
 
+interface PreparedRequest {
+  url: string;
+  headers: Record<string, string>;
+  body?: string;
+  bodyDisplay?: string;
+  hasAuthHeader: boolean;
+  path: string;
+  queryString: string;
+}
+
+type RequestBuildResult =
+  | {
+      ok: true;
+      request: PreparedRequest;
+      issues: string[];
+    }
+  | {
+      ok: false;
+      request: PreparedRequest | null;
+      issues: string[];
+      error: string;
+    };
+
 type SpecState =
   | { status: 'idle'; spec: null; error?: undefined }
   | { status: 'loading'; spec: null; error?: undefined }
@@ -554,79 +577,146 @@ function ApiOperationExplorer({ services, authHeader }: ApiOperationExplorerProp
     setBaseUrl('');
   };
 
+  const buildPreparedRequest = useMemo(() => {
+    if (!operation) {
+      return null;
+    }
+
+    const build = (strict: boolean): RequestBuildResult => {
+      const trimmedBase = baseUrl.trim().replace(/\/$/, '');
+      const resolvedPath = applyPathParameters(operation.path, paramValues);
+      const pathWithLeadingSlash = resolvedPath.startsWith('/') ? resolvedPath : `/${resolvedPath}`;
+      const queryParams = operation.parameters.filter((param) => param.in === 'query');
+      const searchParams = new URLSearchParams();
+      for (const param of queryParams) {
+        const rawValue = paramValues[param.name];
+        if (!rawValue) {
+          continue;
+        }
+        searchParams.append(param.name, rawValue);
+      }
+      const queryString = searchParams.toString();
+      const headers: Record<string, string> = {
+        Accept: 'application/json'
+      };
+      if (operation.requestBody?.mediaType) {
+        headers['Content-Type'] = operation.requestBody.mediaType;
+      }
+      const defaultAuth = buildDefaultAuthHeader(authHeader);
+      const hasAuthHeader = Boolean(defaultAuth);
+      if (defaultAuth) {
+        Object.assign(headers, defaultAuth);
+      }
+
+      const requiredPathParams = operation.parameters.filter((param) => param.in === 'path' && param.required);
+      const missingPathParams = requiredPathParams
+        .map((param) => param.name)
+        .filter((name) => !paramValues[name]);
+
+      let body: string | undefined;
+      let bodyDisplay: string | undefined;
+      let bodyIssue: string | null = null;
+      if (operation.requestBody) {
+        const mediaType = operation.requestBody.mediaType;
+        const trimmedBody = requestBody.trim();
+        if (!trimmedBody) {
+          if (operation.requestBody.required) {
+            bodyIssue = '请求体为必填项';
+          }
+        } else if (mediaType.includes('json')) {
+          try {
+            const parsed = JSON.parse(trimmedBody);
+            body = JSON.stringify(parsed);
+            bodyDisplay = JSON.stringify(parsed, null, 2);
+          } catch (parseError) {
+            console.warn('请求体 JSON 解析失败', parseError);
+            bodyIssue = '请求体不是合法的 JSON 格式';
+            bodyDisplay = trimmedBody;
+          }
+        } else {
+          body = trimmedBody;
+          bodyDisplay = trimmedBody;
+        }
+        if (!bodyDisplay && trimmedBody) {
+          bodyDisplay = trimmedBody;
+        }
+      }
+
+      const issues: string[] = [];
+      if (!trimmedBase) {
+        issues.push('请先填写目标地址');
+      }
+      if (missingPathParams.length > 0) {
+        issues.push(`缺少路径参数：${missingPathParams.join(', ')}`);
+      }
+      if (bodyIssue) {
+        issues.push(bodyIssue);
+      }
+
+      const request: PreparedRequest = {
+        url: `${trimmedBase}${pathWithLeadingSlash}${queryString ? `?${queryString}` : ''}`,
+        headers,
+        body,
+        bodyDisplay,
+        hasAuthHeader,
+        path: pathWithLeadingSlash,
+        queryString
+      };
+
+      if (strict && issues.length > 0) {
+        return {
+          ok: false,
+          request,
+          issues,
+          error: issues[0]
+        };
+      }
+
+      return {
+        ok: true,
+        request,
+        issues
+      };
+    };
+
+    return { build };
+  }, [operation, baseUrl, paramValues, requestBody, authHeader]);
+
+  const requestPreview = useMemo<RequestBuildResult | null>(() => {
+    if (!operation || !buildPreparedRequest) {
+      return null;
+    }
+    return buildPreparedRequest.build(false);
+  }, [buildPreparedRequest, operation]);
+
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     setError(null);
     setResponse(null);
-    if (!operation) {
+    if (!operation || !buildPreparedRequest) {
       return;
-    }
-    const requiredPathParams = operation.parameters.filter((param) => param.in === 'path');
-    for (const param of requiredPathParams) {
-      if (param.required && !paramValues[param.name]) {
-        setError(`路径参数 ${param.name} 为必填项`);
-        return;
-      }
-    }
-    const trimmedBase = baseUrl.trim().replace(/\/$/, '');
-    const resolvedPath = applyPathParameters(operation.path, paramValues);
-    const pathWithLeadingSlash = resolvedPath.startsWith('/') ? resolvedPath : `/${resolvedPath}`;
-    const queryParams = operation.parameters.filter((param) => param.in === 'query');
-    const searchParams = new URLSearchParams();
-    for (const param of queryParams) {
-      const rawValue = paramValues[param.name];
-      if (!rawValue) {
-        continue;
-      }
-      searchParams.append(param.name, rawValue);
-    }
-    const queryString = searchParams.toString();
-    if (!trimmedBase) {
-      setError('请先填写目标地址');
-      return;
-    }
-    const url = `${trimmedBase}${pathWithLeadingSlash}${queryString ? `?${queryString}` : ''}`;
-    const headers: Record<string, string> = {
-      Accept: 'application/json'
-    };
-    if (operation.requestBody?.mediaType) {
-      headers['Content-Type'] = operation.requestBody.mediaType;
-    }
-    const defaultAuth = buildDefaultAuthHeader(authHeader);
-    if (defaultAuth) {
-      Object.assign(headers, defaultAuth);
     }
 
-    let body: string | undefined;
-    if (operation.requestBody) {
-      const mediaType = operation.requestBody.mediaType;
-      const trimmed = requestBody.trim();
-      if (trimmed) {
-        if (mediaType.includes('json')) {
-          try {
-            body = JSON.stringify(JSON.parse(trimmed));
-          } catch (parseError) {
-            setError('请求体不是合法的 JSON 格式');
-            return;
-          }
-        } else {
-          body = trimmed;
-        }
-      } else if (operation.requestBody.required) {
-        setError('请求体为必填项');
-        return;
-      }
+    const result = buildPreparedRequest.build(true);
+    if (!result.ok) {
+      setError(result.error);
+      return;
     }
+
+    const { request } = result;
 
     try {
       setLoading(true);
       const startedAt = performance.now();
-      const response = await fetch(url, {
+      const options: RequestInit = {
         method: operation.method,
-        headers,
-        body,
+        headers: request.headers,
         credentials: 'include'
-      });
+      };
+      if (request.body !== undefined) {
+        options.body = request.body;
+      }
+      const response = await fetch(request.url, options);
       const durationMs = performance.now() - startedAt;
       const contentType = response.headers.get('content-type') ?? '';
       let bodyText = await response.text();
@@ -779,6 +869,55 @@ function ApiOperationExplorer({ services, authHeader }: ApiOperationExplorerProp
               spellCheck={false}
               placeholder={operation.requestBody.required ? '请输入请求体内容' : '可选'}
             />
+          </div>
+        ) : null}
+
+        {operation && requestPreview ? (
+          <div className={styles.previewSection}>
+            <h3 className={styles.subSectionTitle}>请求预览</h3>
+            <div className={styles.previewGrid}>
+              <div className={styles.previewRow}>
+                <span className={styles.previewLabel}>方法</span>
+                <span className={styles.previewValue}>{operation.method}</span>
+              </div>
+              <div className={styles.previewRow}>
+                <span className={styles.previewLabel}>最终 URL</span>
+                <code className={styles.previewValue}>
+                  {requestPreview.request?.url || '请完善请求信息'}
+                </code>
+              </div>
+            </div>
+            {requestPreview.request?.hasAuthHeader ? (
+              <div className={styles.previewHint}>请求将自动携带鉴权 Header</div>
+            ) : null}
+            {requestPreview.request ? (
+              <details className={styles.previewDetails}>
+                <summary>请求 Headers</summary>
+                <table className={styles.previewHeadersTable}>
+                  <tbody>
+                    {Object.entries(requestPreview.request.headers).map(([key, value]) => (
+                      <tr key={key}>
+                        <th>{key}</th>
+                        <td>{value}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </details>
+            ) : null}
+            {requestPreview.request?.bodyDisplay ? (
+              <details className={styles.previewBody}>
+                <summary>请求体示例</summary>
+                <pre>{requestPreview.request.bodyDisplay}</pre>
+              </details>
+            ) : null}
+            {requestPreview.issues.length > 0 ? (
+              <ul className={styles.previewIssues}>
+                {requestPreview.issues.map((issue) => (
+                  <li key={issue}>{issue}</li>
+                ))}
+              </ul>
+            ) : null}
           </div>
         ) : null}
 
