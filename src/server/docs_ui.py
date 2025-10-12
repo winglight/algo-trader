@@ -2,23 +2,543 @@
 
 from __future__ import annotations
 
+import html
+import json
 import textwrap
 
 from fastapi import FastAPI
-from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
 from fastapi.responses import HTMLResponse
 
 __all__ = [
     "configure_docs_ui",
     "configure_redoc_docs",
     "DEFAULT_REDOC_JS_URL",
-    "DEFAULT_SWAGGER_UI_CSS_URL",
-    "DEFAULT_SWAGGER_UI_JS_URL",
 ]
 
 DEFAULT_REDOC_JS_URL = "https://cdn.redoc.ly/redoc/latest/bundles/redoc.standalone.js"
-DEFAULT_SWAGGER_UI_JS_URL = "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js"
-DEFAULT_SWAGGER_UI_CSS_URL = "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css"
+
+
+def _normalise_title(raw: str | None, fallback: str) -> str:
+    text = (raw or "").strip()
+    return text or fallback
+
+
+def _build_redoc_html(
+    *,
+    openapi_url: str,
+    page_title: str,
+    redoc_js_url: str,
+    include_auth_panel: bool,
+) -> str:
+    escaped_title = html.escape(page_title, quote=False)
+    json_openapi_url = json.dumps(openapi_url)
+    json_page_title = json.dumps(page_title)
+    json_include_auth = json.dumps(include_auth_panel)
+    html_template = textwrap.dedent(
+        f"""
+        <!DOCTYPE html>
+        <html lang=\"en\">
+          <head>
+            <meta charset=\"utf-8\" />
+            <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />
+            <title>{escaped_title}</title>
+            <link rel=\"preconnect\" href=\"https://cdn.redoc.ly\" />
+            <style>
+              :root {{
+                color-scheme: light dark;
+              }}
+
+              body {{
+                margin: 0;
+                font-family: "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+                background: #0f172a;
+                color: #e2e8f0;
+                min-height: 100vh;
+                display: flex;
+                flex-direction: column;
+              }}
+
+              .docs-wrapper {{
+                flex: 1 1 auto;
+                display: flex;
+                flex-direction: column;
+              }}
+
+              .docs-toolbar {{
+                background: linear-gradient(135deg, #0ea5e9, #6366f1);
+                color: #fff;
+                padding: 1.5rem clamp(1rem, 4vw, 3rem);
+                box-shadow: 0 4px 20px rgba(15, 23, 42, 0.35);
+                position: sticky;
+                top: 0;
+                z-index: 10;
+              }}
+
+              .docs-toolbar__inner {{
+                display: flex;
+                flex-direction: column;
+                gap: 1.25rem;
+              }}
+
+              .docs-toolbar__title {{
+                margin: 0;
+                font-size: clamp(1.5rem, 2.5vw, 2.25rem);
+                font-weight: 600;
+                letter-spacing: -0.01em;
+              }}
+
+              .docs-toolbar__subtitle {{
+                margin: 0.35rem 0 0;
+                font-size: 0.95rem;
+                max-width: 48rem;
+                line-height: 1.5;
+                opacity: 0.92;
+              }}
+
+              .docs-auth {{
+                display: grid;
+                grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+                gap: 1rem;
+                align-items: end;
+              }}
+
+              .docs-auth__field label {{
+                display: flex;
+                flex-direction: column;
+                gap: 0.4rem;
+                font-size: 0.85rem;
+                text-transform: uppercase;
+                letter-spacing: 0.08em;
+              }}
+
+              .docs-auth__field input {{
+                border: none;
+                border-radius: 0.65rem;
+                padding: 0.6rem 0.75rem;
+                font-size: 0.95rem;
+                color: #0f172a;
+                background: #f8fafc;
+                box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.08);
+              }}
+
+              .docs-auth__actions {{
+                display: flex;
+                gap: 0.75rem;
+                flex-wrap: wrap;
+              }}
+
+              .docs-auth__button {{
+                border: none;
+                border-radius: 999px;
+                padding: 0.55rem 1.35rem;
+                font-size: 0.9rem;
+                font-weight: 600;
+                cursor: pointer;
+                transition: transform 0.12s ease, box-shadow 0.12s ease;
+                background: rgba(15, 23, 42, 0.15);
+                color: #fff;
+              }}
+
+              .docs-auth__button--primary {{
+                background: rgba(255, 255, 255, 0.2);
+                box-shadow: 0 10px 25px rgba(15, 23, 42, 0.2);
+              }}
+
+              .docs-auth__button:hover {{
+                transform: translateY(-1px);
+                box-shadow: 0 12px 25px rgba(15, 23, 42, 0.25);
+              }}
+
+              .docs-auth__status {{
+                font-size: 0.85rem;
+                opacity: 0.85;
+              }}
+
+              .docs-content {{
+                flex: 1 1 auto;
+                position: relative;
+                background: #f1f5f9;
+              }}
+
+              .docs-content__container {{
+                width: 100%;
+                height: 100%;
+              }}
+
+              .docs-error {{
+                display: none;
+                margin: 2rem auto;
+                max-width: 42rem;
+                padding: 1.25rem 1.5rem;
+                border-radius: 0.75rem;
+                background: rgba(239, 68, 68, 0.12);
+                color: #991b1b;
+                font-size: 0.95rem;
+                line-height: 1.5;
+                box-shadow: 0 16px 32px rgba(15, 23, 42, 0.18);
+              }}
+
+              .docs-error[data-visible=\"true\"] {{
+                display: block;
+              }}
+
+              @media (max-width: 720px) {{
+                .docs-toolbar__inner {{
+                  gap: 1rem;
+                }}
+
+                .docs-auth__actions {{
+                  justify-content: stretch;
+                }}
+
+                .docs-auth__button {{
+                  width: 100%;
+                  text-align: center;
+                }}
+              }}
+            </style>
+          </head>
+          <body>
+            <div class=\"docs-wrapper\">
+              <header class=\"docs-toolbar\">
+                <div class=\"docs-toolbar__inner\">
+                  <div>
+                    <h1 class=\"docs-toolbar__title\">{escaped_title}</h1>
+                    <p class=\"docs-toolbar__subtitle\">Interactive API documentation powered by Redocly with built-in authentication helpers and grouped navigation.</p>
+                  </div>
+                  <section class=\"docs-auth\" data-testid=\"docs-auth-panel\">
+                    <div class=\"docs-auth__field\">
+                      <label>
+                        Header name
+                        <input type=\"text\" placeholder=\"Authorization\" data-testid=\"docs-auth-header-input\" autocomplete=\"off\" spellcheck=\"false\" />
+                      </label>
+                    </div>
+                    <div class=\"docs-auth__field\">
+                      <label>
+                        Header value
+                        <input type=\"text\" placeholder=\"Bearer &lt;token&gt;\" data-testid=\"docs-auth-token-input\" autocomplete=\"off\" spellcheck=\"false\" />
+                      </label>
+                    </div>
+                    <div class=\"docs-auth__actions\">
+                      <button type=\"button\" class=\"docs-auth__button docs-auth__button--primary\" data-testid=\"docs-auth-apply\">Apply</button>
+                      <button type=\"button\" class=\"docs-auth__button\" data-testid=\"docs-auth-clear\">Clear</button>
+                    </div>
+                    <p class=\"docs-auth__status\" data-testid=\"docs-auth-status\"></p>
+                  </section>
+                </div>
+              </header>
+              <main class=\"docs-content\">
+                <div class=\"docs-error\" data-testid=\"docs-error\"></div>
+                <div id=\"docs-redoc-container\" class=\"docs-content__container\" data-testid=\"docs-redoc-container\"></div>
+              </main>
+            </div>
+            <script src=\"{redoc_js_url}\"></script>
+            <script>
+              (function () {{
+                const OPENAPI_URL = {json_openapi_url};
+                const PAGE_TITLE = {json_page_title};
+                const INCLUDE_AUTH = {json_include_auth};
+                const STORAGE_TOKEN_KEY = "algo-trader.docs.token";
+                const STORAGE_HEADER_KEY = "algo-trader.docs.header";
+                const FETCH_FLAG_KEY = "algoTraderDocsFetchWrapped";
+
+                function $(selector) {{
+                  return document.querySelector(selector);
+                }}
+
+                function persist(key, value) {{
+                  try {{
+                    if (value) {{
+                      sessionStorage.setItem(key, value);
+                    }} else {{
+                      sessionStorage.removeItem(key);
+                    }}
+                  }} catch (err) {{
+                    console.warn("Unable to persist state", err);
+                  }}
+                }}
+
+                function retrieve(key, fallback) {{
+                  try {{
+                    const value = sessionStorage.getItem(key);
+                    return value === null ? fallback : value;
+                  }} catch (err) {{
+                    console.warn("Unable to read state", err);
+                    return fallback;
+                  }}
+                }}
+
+                function setAuthState(headerName, headerValue) {{
+                  window.__algoTraderDocsHeader = headerName || "";
+                  window.__algoTraderDocsToken = headerValue || "";
+                }}
+
+                function wrapFetch() {{
+                  if (window[FETCH_FLAG_KEY]) {{
+                    return;
+                  }}
+                  const originalFetch = window.fetch ? window.fetch.bind(window) : null;
+                  if (!originalFetch) {{
+                    return;
+                  }}
+
+                  window.fetch = function (input, init) {{
+                    const headerName = window.__algoTraderDocsHeader;
+                    const headerValue = window.__algoTraderDocsToken;
+                    if (!headerName || !headerValue) {{
+                      return originalFetch(input, init);
+                    }}
+
+                    const makeHeaders = (base) => {{
+                      const headers = new Headers(base || undefined);
+                      if (!headers.has(headerName)) {{
+                        headers.set(headerName, headerValue);
+                      }}
+                      return headers;
+                    }};
+
+                    if (input instanceof Request) {{
+                      const headers = makeHeaders(init && init.headers ? init.headers : input.headers);
+                      const request = new Request(input, Object.assign({{}}, init || {{}}, {{ headers }}));
+                      return originalFetch(request);
+                    }}
+
+                    const finalInit = Object.assign({{}}, init || {{}});
+                    finalInit.headers = makeHeaders(finalInit.headers);
+                    return originalFetch(input, finalInit);
+                  }};
+
+                  window[FETCH_FLAG_KEY] = true;
+                }}
+
+                function formatStatus(headerName, headerValue) {{
+                  if (!headerName || !headerValue) {{
+                    return "Authentication header disabled";
+                  }}
+                  return "Sending " + headerName + " on requests";
+                }}
+
+                function setupAuthPanel() {{
+                  const panel = $('[data-testid="docs-auth-panel"]');
+                  if (!panel) {{
+                    return;
+                  }}
+
+                  if (!INCLUDE_AUTH) {{
+                    panel.setAttribute('hidden', 'hidden');
+                    return;
+                  }}
+
+                  const headerInput = $('[data-testid="docs-auth-header-input"]');
+                  const tokenInput = $('[data-testid="docs-auth-token-input"]');
+                  const applyButton = $('[data-testid="docs-auth-apply"]');
+                  const clearButton = $('[data-testid="docs-auth-clear"]');
+                  const statusLabel = $('[data-testid="docs-auth-status"]');
+
+                  const storedHeader = retrieve(STORAGE_HEADER_KEY, "Authorization");
+                  const storedToken = retrieve(STORAGE_TOKEN_KEY, "");
+
+                  if (headerInput) {{
+                    headerInput.value = storedHeader;
+                  }}
+                  if (tokenInput) {{
+                    tokenInput.value = storedToken;
+                  }}
+
+                  setAuthState(storedHeader, storedToken);
+                  if (statusLabel) {{
+                    statusLabel.textContent = formatStatus(storedHeader, storedToken);
+                  }}
+
+                  function applyAuth() {{
+                    const headerName = headerInput ? headerInput.value.trim() : "";
+                    const tokenValue = tokenInput ? tokenInput.value.trim() : "";
+                    setAuthState(headerName, tokenValue);
+                    persist(STORAGE_HEADER_KEY, headerName);
+                    persist(STORAGE_TOKEN_KEY, tokenValue);
+                    if (statusLabel) {{
+                      statusLabel.textContent = formatStatus(headerName, tokenValue);
+                    }}
+                  }}
+
+                  applyButton?.addEventListener('click', applyAuth);
+                  clearButton?.addEventListener('click', () => {{
+                    if (headerInput) {{
+                      headerInput.value = 'Authorization';
+                    }}
+                    if (tokenInput) {{
+                      tokenInput.value = '';
+                    }}
+                    setAuthState('Authorization', '');
+                    persist(STORAGE_HEADER_KEY, 'Authorization');
+                    persist(STORAGE_TOKEN_KEY, '');
+                    if (statusLabel) {{
+                      statusLabel.textContent = formatStatus('Authorization', '');
+                    }}
+                  }});
+                }}
+
+                function normaliseGroupLabel(label) {{
+                  const cleaned = label.replace(/[-_]+/g, ' ');
+                  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+                }}
+
+                function deriveTagGroups(spec) {{
+                  if (!spec || !Array.isArray(spec.tags)) {{
+                    return [];
+                  }}
+
+                  const groups = new Map();
+                  const general = [];
+
+                  for (const tag of spec.tags) {{
+                    if (!tag || typeof tag.name !== 'string') {{
+                      continue;
+                    }}
+                    const name = tag.name.trim();
+                    if (!name) {{
+                      continue;
+                    }}
+
+                    const split = name.split(/[./]/);
+                    if (split.length > 1) {{
+                      const groupKey = split[0].trim();
+                      if (!groupKey) {{
+                        general.push(name);
+                        continue;
+                      }}
+                      if (!groups.has(groupKey)) {{
+                        groups.set(groupKey, {{
+                          name: normaliseGroupLabel(groupKey),
+                          tags: [],
+                        }});
+                      }}
+                      groups.get(groupKey).tags.push(name);
+                      continue;
+                    }}
+
+                    general.push(name);
+                  }}
+
+                  const result = Array.from(groups.values()).sort((a, b) => a.name.localeCompare(b.name));
+                  if (general.length) {{
+                    result.push({{
+                      name: 'General',
+                      tags: Array.from(new Set(general)),
+                    }});
+                  }}
+                  return result;
+                }}
+
+                function showError(message) {{
+                  const errorBox = $('[data-testid="docs-error"]');
+                  if (!errorBox) {{
+                    return;
+                  }}
+                  errorBox.textContent = message;
+                  errorBox.setAttribute('data-visible', 'true');
+                }}
+
+                async function loadSpec() {{
+                  const response = await fetch(OPENAPI_URL, {{ cache: 'no-store' }});
+                  if (!response.ok) {{
+                    throw new Error('Failed to load OpenAPI document (status ' + response.status + ')');
+                  }}
+                  return response.json();
+                }}
+
+                async function renderRedoc() {{
+                  try {{
+                    const spec = await loadSpec();
+                    const tagGroups = deriveTagGroups(spec);
+                    const options = {{
+                      scrollYOffset: 84,
+                      hideDownloadButton: false,
+                      expandResponses: '200,201',
+                      pathInMiddlePanel: true,
+                      untrustedSpec: false,
+                      suppressWarnings: true,
+                      hideHostname: false,
+                      showExtensions: true,
+                      features: {{
+                        search: {{
+                          enabled: true,
+                        }},
+                        tryIt: {{
+                          enabled: true,
+                          credentialsPolicy: 'include',
+                        }},
+                      }},
+                    }};
+
+                    if (tagGroups.length) {{
+                      options.tagGroups = tagGroups;
+                    }}
+
+                    const container = document.getElementById('docs-redoc-container');
+                    if (!container) {{
+                      throw new Error('Missing Redoc container element');
+                    }}
+
+                    document.title = PAGE_TITLE;
+                    Redoc.init(spec, options, container);
+                  }} catch (error) {{
+                    console.error('Unable to render documentation', error);
+                    showError(error.message || 'Unable to render documentation UI.');
+                  }}
+                }}
+
+                function init() {{
+                  wrapFetch();
+                  setupAuthPanel();
+                  renderRedoc();
+                }}
+
+                if (document.readyState === 'loading') {{
+                  document.addEventListener('DOMContentLoaded', init);
+                }} else {{
+                  init();
+                }}
+              }})();
+            </script>
+          </body>
+        </html>
+        """
+    )
+
+    return html_template
+
+
+def _register_redoc_route(
+    app: FastAPI,
+    *,
+    docs_url: str | None,
+    openapi_url: str,
+    title: str | None,
+    redoc_js_url: str,
+    include_auth_panel: bool,
+) -> None:
+    if not docs_url:
+        return
+
+    page_title = _normalise_title(title, "API documentation")
+    html_content = _build_redoc_html(
+        openapi_url=openapi_url,
+        page_title=page_title,
+        redoc_js_url=redoc_js_url,
+        include_auth_panel=include_auth_panel,
+    )
+
+    async def redoc_handler() -> HTMLResponse:
+        return HTMLResponse(content=html_content)
+
+    app.add_api_route(
+        docs_url,
+        redoc_handler,
+        methods=["GET"],
+        include_in_schema=False,
+        name="redoc_docs",
+    )
 
 
 def configure_docs_ui(
@@ -27,412 +547,17 @@ def configure_docs_ui(
     docs_url: str | None,
     openapi_url: str,
     title: str | None = None,
-    swagger_js_url: str = DEFAULT_SWAGGER_UI_JS_URL,
-    swagger_css_url: str = DEFAULT_SWAGGER_UI_CSS_URL,
+    redoc_js_url: str = DEFAULT_REDOC_JS_URL,
 ) -> None:
-    """Mount an enhanced Swagger UI with auth helpers and WebSocket tooling."""
+    """Mount a Redocly-powered UI with auth helpers and grouped navigation."""
 
-    if not docs_url:
-        return
-
-    page_title = f"{title} API explorer" if title else "API explorer"
-
-    swagger_response = get_swagger_ui_html(
+    _register_redoc_route(
+        app,
+        docs_url=docs_url,
         openapi_url=openapi_url,
-        title=page_title,
-        swagger_js_url=swagger_js_url,
-        swagger_css_url=swagger_css_url,
-        swagger_ui_parameters={"persistAuthorization": True},
-    )
-
-    content = swagger_response.body.decode("utf-8")
-    enhancement = textwrap.dedent(
-        """
-        <style>
-          .swagger-ui .topbar .algo-auth-tools {
-            display: flex;
-            align-items: center;
-            gap: 0.5rem;
-            margin-left: 1rem;
-          }
-
-          .swagger-ui .topbar .algo-auth-tools input {
-            min-width: 16rem;
-            padding: 0.3rem 0.5rem;
-          }
-
-          .swagger-ui .topbar .algo-auth-tools .auth-status {
-            font-size: 0.75rem;
-            color: #f3f4f6;
-          }
-
-          .swagger-ui .ws-panel {
-            margin: 2rem 0;
-            padding: 1rem;
-            border: 1px solid #dde3ea;
-            border-radius: 6px;
-            background: #f8fafc;
-          }
-
-          .swagger-ui .ws-panel h2 {
-            margin-top: 0;
-          }
-
-          .swagger-ui .ws-panel textarea {
-            width: 100%;
-            min-height: 6rem;
-            font-family: monospace;
-            resize: vertical;
-          }
-
-          .swagger-ui .ws-panel pre {
-            background: #0f172a;
-            color: #e2e8f0;
-            padding: 0.75rem;
-            border-radius: 4px;
-            max-height: 16rem;
-            overflow: auto;
-          }
-
-          .swagger-ui .ws-panel .ws-actions {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 0.5rem;
-            margin-top: 0.5rem;
-          }
-
-          .swagger-ui .ws-panel input[type="text"] {
-            width: 100%;
-            padding: 0.3rem 0.5rem;
-            margin-bottom: 0.75rem;
-          }
-        </style>
-        <script>
-          (function () {
-            const STORAGE_KEY = "algo-trader-docs-auth-token";
-            const FETCH_FLAG = "algoTraderDocsFetchWrapped";
-            const TOKEN_STATE_KEY = "algoTraderDocsAuthToken";
-
-            function loadToken() {
-              try {
-                return sessionStorage.getItem(STORAGE_KEY) || "";
-              } catch (err) {
-                console.warn("Unable to access sessionStorage", err);
-                return "";
-              }
-            }
-
-            function storeToken(token) {
-              try {
-                if (token) {
-                  sessionStorage.setItem(STORAGE_KEY, token);
-                } else {
-                  sessionStorage.removeItem(STORAGE_KEY);
-                }
-              } catch (err) {
-                console.warn("Unable to persist auth token", err);
-              }
-              window[TOKEN_STATE_KEY] = token || "";
-            }
-
-            function wrapFetch() {
-              if (window[FETCH_FLAG]) {
-                return;
-              }
-              const originalFetch = window.fetch.bind(window);
-              window.fetch = function (input, init) {
-                const token = window[TOKEN_STATE_KEY];
-                if (!token) {
-                  return originalFetch(input, init);
-                }
-
-                const authHeader = `Bearer ${token}`;
-                if (input instanceof Request) {
-                  const headers = new Headers(init && init.headers ? init.headers : input.headers);
-                  if (!headers.has("Authorization")) {
-                    headers.set("Authorization", authHeader);
-                  }
-                  const request = new Request(input, Object.assign({}, init || {}, { headers }));
-                  return originalFetch(request);
-                }
-
-                const finalInit = Object.assign({}, init || {});
-                const headers = new Headers(finalInit.headers || {});
-                if (!headers.has("Authorization")) {
-                  headers.set("Authorization", authHeader);
-                }
-                finalInit.headers = headers;
-                return originalFetch(input, finalInit);
-              };
-              window[FETCH_FLAG] = true;
-            }
-
-            function whenElement(selector, callback, timeoutMs) {
-              const existing = document.querySelector(selector);
-              if (existing) {
-                callback(existing);
-                return;
-              }
-
-              const observer = new MutationObserver((mutations, obs) => {
-                const target = document.querySelector(selector);
-                if (target) {
-                  obs.disconnect();
-                  callback(target);
-                }
-              });
-
-              observer.observe(document.body, { childList: true, subtree: true });
-
-              if (timeoutMs) {
-                setTimeout(() => observer.disconnect(), timeoutMs);
-              }
-            }
-
-            function setupAuthTools() {
-              whenElement(
-                ".swagger-ui .topbar",
-                (topbar) => {
-                  if (!topbar || topbar.querySelector(".algo-auth-tools")) {
-                    return;
-                  }
-
-                  const tools = document.createElement("div");
-                  tools.className = "algo-auth-tools";
-                  tools.innerHTML = `
-                    <input type="text" placeholder="Bearer token" data-testid="docs-auth-token-input" />
-                    <button type="button" class="btn" data-testid="docs-auth-apply">Apply token</button>
-                    <button type="button" class="btn" data-testid="docs-auth-clear">Clear</button>
-                    <span class="auth-status" data-testid="docs-auth-status"></span>
-                  `;
-                  topbar.appendChild(tools);
-
-                  const input = tools.querySelector("input");
-                  const applyBtn = tools.querySelector('[data-testid="docs-auth-apply"]');
-                  const clearBtn = tools.querySelector('[data-testid="docs-auth-clear"]');
-                  const status = tools.querySelector('[data-testid="docs-auth-status"]');
-
-                  function updateStatus(token) {
-                    if (status) {
-                      status.textContent = token ? "Authorization header enabled" : "Authorization header disabled";
-                    }
-                  }
-
-                  function applyToken(token) {
-                    storeToken(token);
-                    updateStatus(token);
-                  }
-
-                  if (input) {
-                    input.value = loadToken();
-                  }
-                  applyToken(loadToken());
-
-                  applyBtn?.addEventListener("click", () => {
-                    applyToken(input ? input.value.trim() : "");
-                  });
-                  clearBtn?.addEventListener("click", () => {
-                    if (input) {
-                      input.value = "";
-                    }
-                    applyToken("");
-                  });
-                },
-                15000
-              );
-            }
-
-            function normaliseWebSocketUrl(raw) {
-              if (!raw) {
-                return "";
-              }
-              const trimmed = raw.trim();
-              if (!trimmed) {
-                return "";
-              }
-              if (/^wss?:\\/\\//i.test(trimmed)) {
-                return trimmed;
-              }
-              const scheme = window.location.protocol === "https:" ? "wss" : "ws";
-              const prefix = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
-              return `${scheme}://${window.location.host}${prefix}`;
-            }
-
-            function setupWebSocketPanel() {
-              whenElement(
-                ".swagger-ui",
-                (container) => {
-                  if (!container || container.querySelector(".ws-panel")) {
-                    return;
-                  }
-
-                  const panel = document.createElement("section");
-                  panel.className = "ws-panel";
-                  panel.innerHTML = `
-                    <h2>WebSocket testing</h2>
-                    <p>Test WebSocket endpoints without leaving the docs.</p>
-                    <label>
-                      Endpoint URL
-                      <input type="text" data-testid="docs-ws-url-input" placeholder="/ws/events" />
-                    </label>
-                    <div class="ws-actions">
-                      <button type="button" class="btn" data-testid="docs-ws-connect">Connect</button>
-                      <button type="button" class="btn" data-testid="docs-ws-disconnect" disabled>Disconnect</button>
-                      <button type="button" class="btn" data-testid="docs-ws-clear">Clear log</button>
-                    </div>
-                    <label>
-                      Message payload
-                      <textarea data-testid="docs-ws-payload" placeholder='{"action": "ping"}'></textarea>
-                    </label>
-                    <div class="ws-actions">
-                      <button type="button" class="btn" data-testid="docs-ws-send" disabled>Send message</button>
-                    </div>
-                    <pre data-testid="docs-ws-log" aria-live="polite"></pre>
-                  `;
-                  container.appendChild(panel);
-
-                  const urlInput = panel.querySelector('[data-testid="docs-ws-url-input"]');
-                  const connectBtn = panel.querySelector('[data-testid="docs-ws-connect"]');
-                  const disconnectBtn = panel.querySelector('[data-testid="docs-ws-disconnect"]');
-                  const clearBtn = panel.querySelector('[data-testid="docs-ws-clear"]');
-                  const sendBtn = panel.querySelector('[data-testid="docs-ws-send"]');
-                  const payloadInput = panel.querySelector('[data-testid="docs-ws-payload"]');
-                  const logArea = panel.querySelector('[data-testid="docs-ws-log"]');
-
-                  const defaultPath = "/ws/events";
-                  if (urlInput && !urlInput.value) {
-                    urlInput.value = defaultPath;
-                  }
-
-                  let socket = null;
-
-                  function appendLog(message) {
-                    if (!logArea) {
-                      return;
-                    }
-                    const now = new Date().toISOString();
-                    logArea.textContent += `[${now}] ${message}\n`;
-                    logArea.scrollTop = logArea.scrollHeight;
-                  }
-
-                  function updateButtons(connected) {
-                    if (connectBtn) {
-                      connectBtn.disabled = connected;
-                    }
-                    if (disconnectBtn) {
-                      disconnectBtn.disabled = !connected;
-                    }
-                    if (sendBtn) {
-                      sendBtn.disabled = !connected;
-                    }
-                  }
-
-                  connectBtn?.addEventListener("click", () => {
-                    if (socket) {
-                      appendLog("Already connected");
-                      return;
-                    }
-                    const rawValue = urlInput ? urlInput.value : defaultPath;
-                    let target = normaliseWebSocketUrl(rawValue || defaultPath);
-                    const token = window[TOKEN_STATE_KEY];
-                    if (token && !/[?&]token=/.test(target)) {
-                      const separator = target.includes("?") ? "&" : "?";
-                      target = `${target}${separator}token=${encodeURIComponent(token)}`;
-                    }
-                    appendLog(`Connecting to ${target}`);
-                    try {
-                      socket = new WebSocket(target);
-                    } catch (err) {
-                      appendLog(`Failed to create WebSocket: ${err}`);
-                      socket = null;
-                      return;
-                    }
-
-                    socket.onopen = () => {
-                      appendLog("Connection opened");
-                      updateButtons(true);
-                    };
-                    socket.onclose = (event) => {
-                      appendLog(`Connection closed (code=${event.code}, reason=${event.reason || ""})`);
-                      socket = null;
-                      updateButtons(false);
-                    };
-                    socket.onerror = (event) => {
-                      const description = event && event.message ? event.message : "unexpected error";
-                      appendLog(`Error: ${description}`);
-                    };
-                    socket.onmessage = (event) => {
-                      appendLog(`Message: ${event.data}`);
-                    };
-                  });
-
-                  disconnectBtn?.addEventListener("click", () => {
-                    if (!socket) {
-                      appendLog("No active connection");
-                      return;
-                    }
-                    socket.close(1000, "closed via docs panel");
-                  });
-
-                  clearBtn?.addEventListener("click", () => {
-                    if (logArea) {
-                      logArea.textContent = "";
-                    }
-                  });
-
-                  sendBtn?.addEventListener("click", () => {
-                    if (!socket) {
-                      appendLog("Cannot send message without a connection");
-                      return;
-                    }
-                    const payload = payloadInput ? payloadInput.value.trim() : "";
-                    if (!payload) {
-                      appendLog("Enter a message payload first");
-                      return;
-                    }
-                    socket.send(payload);
-                    appendLog(`Sent: ${payload}`);
-                  });
-                },
-                15000
-              );
-            }
-
-            function init() {
-              wrapFetch();
-              storeToken(loadToken());
-              setupAuthTools();
-              setupWebSocketPanel();
-            }
-
-            if (document.readyState === "loading") {
-              document.addEventListener("DOMContentLoaded", init);
-            } else {
-              init();
-            }
-          })();
-        </script>
-        """
-    )
-
-    enhanced_content = content.replace("</body>", f"{enhancement}</body>")
-
-    async def swagger_handler() -> HTMLResponse:
-        headers = dict(swagger_response.headers)
-        headers.pop("content-length", None)
-        return HTMLResponse(
-            content=enhanced_content,
-            status_code=swagger_response.status_code,
-            headers=headers,
-            media_type=swagger_response.media_type,
-        )
-
-    app.add_api_route(
-        docs_url,
-        swagger_handler,
-        methods=["GET"],
-        include_in_schema=False,
-        name="swagger_docs",
+        title=title,
+        redoc_js_url=redoc_js_url,
+        include_auth_panel=True,
     )
 
 
@@ -444,24 +569,13 @@ def configure_redoc_docs(
     title: str | None = None,
     redoc_js_url: str = DEFAULT_REDOC_JS_URL,
 ) -> None:
-    """Retained for services that still rely on the Redocly renderer."""
+    """Expose a Redocly renderer for services that expect a documentation page."""
 
-    if not docs_url:
-        return
-
-    page_title = f"{title} API documentation" if title else "API documentation"
-
-    async def redoc_handler() -> HTMLResponse:
-        return get_redoc_html(
-            openapi_url=openapi_url,
-            title=page_title,
-            redoc_js_url=redoc_js_url,
-        )
-
-    app.add_api_route(
-        docs_url,
-        redoc_handler,
-        methods=["GET"],
-        include_in_schema=False,
-        name="redoc_docs",
+    _register_redoc_route(
+        app,
+        docs_url=docs_url,
+        openapi_url=openapi_url,
+        title=title,
+        redoc_js_url=redoc_js_url,
+        include_auth_panel=True,
     )
