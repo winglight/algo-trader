@@ -4,10 +4,11 @@ IFS=$'\n\t'
 
 usage() {
   cat <<'USAGE'
-Usage: scripts/backend.sh <command> [uvicorn-args...]
+Usage: scripts/backend.sh [--reload|--no-reload] <command> [uvicorn-args...]
 
 Commands:
   start           Start the API gateway and all backend microservices together
+  stop            Stop all backend microservices started via this script
   api             Run only the API gateway
   account         Run only the account service
   orders          Run only the orders service
@@ -15,6 +16,10 @@ Commands:
   risk            Run only the risk service
   optimizer       Run only the optimizer service
   -h, --help      Show this help message
+
+Options:
+  --reload        Enable uvicorn autoreload (default)
+  --no-reload     Disable uvicorn autoreload
 
 Any additional arguments after the command are forwarded to the underlying
 "python -m uvicorn" invocation(s).
@@ -49,6 +54,8 @@ SELECTED_ENV_SOURCE=""
 pids=()
 pid_names=()
 
+RELOAD_ENABLED=1
+
 SERVICE_ORDER=(
   api
   account
@@ -57,6 +64,27 @@ SERVICE_ORDER=(
   risk
   optimizer
 )
+
+PID_FILE="${project_root}/logs/backend.pids"
+
+ensure_pid_dir() {
+  local dir
+  dir="$(dirname "$PID_FILE")"
+  mkdir -p "$dir"
+}
+
+persist_pid_file() {
+  ensure_pid_dir
+  : >"$PID_FILE"
+  local i
+  for ((i = 0; i < ${#pids[@]}; i++)); do
+    printf '%s:%s\n' "${pids[$i]}" "${pid_names[$i]}" >>"$PID_FILE"
+  done
+}
+
+remove_pid_file() {
+  rm -f "$PID_FILE" >/dev/null 2>&1 || true
+}
 
 get_service_module() {
   case "$1" in
@@ -254,6 +282,80 @@ get_service_host() {
   fi
 }
 
+kill_pid_group() {
+  local pid="$1"
+  if [ -z "$pid" ]; then
+    return 0
+  fi
+  if ! kill -- -"$pid" >/dev/null 2>&1; then
+    kill "$pid" >/dev/null 2>&1 || true
+  fi
+}
+
+wait_for_pid_exit() {
+  local pid="$1"
+  local attempts=100
+  local delay=0.1
+  while [ "$attempts" -gt 0 ]; do
+    if ! kill -0 "$pid" >/dev/null 2>&1; then
+      return 0
+    fi
+    attempts=$((attempts - 1))
+    sleep "$delay"
+  done
+  return 1
+}
+
+stop_services_from_file() {
+  if [ ! -f "$PID_FILE" ]; then
+    info "No running backend services found"
+    return 0
+  fi
+
+  local line
+  local any_active=0
+  local -a entries=()
+  while IFS= read -r line; do
+    [ -z "$line" ] && continue
+    entries+=("$line")
+  done <"$PID_FILE"
+
+  if [ "${#entries[@]}" -eq 0 ]; then
+    info "No running backend services found"
+    remove_pid_file
+    return 0
+  fi
+
+  local entry
+  for entry in "${entries[@]}"; do
+    local pid="${entry%%:*}"
+    local name="${entry#*:}"
+    if [ -z "$pid" ] || ! [[ "$pid" =~ ^[0-9]+$ ]]; then
+      continue
+    fi
+    if kill -0 "$pid" >/dev/null 2>&1; then
+      any_active=1
+      info "Stopping ${name:-PID $pid} (PID $pid)"
+      kill_pid_group "$pid"
+    fi
+  done
+
+  if [ "$any_active" -eq 1 ]; then
+    for entry in "${entries[@]}"; do
+      local pid="${entry%%:*}"
+      if [ -z "$pid" ] || ! [[ "$pid" =~ ^[0-9]+$ ]]; then
+        continue
+      fi
+      wait_for_pid_exit "$pid" || true
+    done
+    info "All backend services stopped"
+  else
+    info "No backend service processes are currently running"
+  fi
+
+  remove_pid_file
+}
+
 run_service() {
   local key="$1"
   local mode="$2"
@@ -302,6 +404,9 @@ run_service() {
     --host "$host"
     --port "$port"
   )
+  if [ "$RELOAD_ENABLED" -eq 1 ]; then
+    uvicorn_cmd+=(--reload)
+  fi
   if [ "$#" -gt 0 ]; then
     uvicorn_cmd+=("$@")
   fi
@@ -310,7 +415,11 @@ run_service() {
     (
       set -euo pipefail
       apply_env_files "$env_file"
-      exec "${uvicorn_cmd[@]}"
+      if command -v setsid >/dev/null 2>&1; then
+        exec setsid "${uvicorn_cmd[@]}"
+      else
+        exec "${uvicorn_cmd[@]}"
+      fi
     ) &
     local pid=$!
     pids+=("$pid")
@@ -366,11 +475,12 @@ cleanup() {
     info "Stopping services..."
     for pid in "${pids[@]}"; do
       if kill -0 "$pid" >/dev/null 2>&1; then
-        kill "$pid" >/dev/null 2>&1 || true
+        kill_pid_group "$pid"
       fi
     done
     wait "${pids[@]}" >/dev/null 2>&1 || true
   fi
+  remove_pid_file
   if [ "$reason" = "INT" ]; then
     exit 130
   elif [ "$reason" = "TERM" ]; then
@@ -385,6 +495,22 @@ cleanup() {
 trap 'cleanup EXIT $?' EXIT
 trap 'cleanup INT' INT
 trap 'cleanup TERM' TERM
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --reload)
+      RELOAD_ENABLED=1
+      shift
+      ;;
+    --no-reload)
+      RELOAD_ENABLED=0
+      shift
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
 
 command="${1:-}"
 if [ -z "$command" ]; then
@@ -401,7 +527,29 @@ esac
 
 shift || true
 
+declare -a forwarded_args=()
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --reload)
+      RELOAD_ENABLED=1
+      ;;
+    --no-reload)
+      RELOAD_ENABLED=0
+      ;;
+    *)
+      forwarded_args+=("$1")
+      ;;
+  esac
+  shift || true
+done
+set -- "${forwarded_args[@]}"
+
 command="$(normalise_service_name "$command")"
+
+if [ "$command" = "stop" ]; then
+  stop_services_from_file
+  exit 0
+fi
 
 ensure_python
 ensure_uvicorn
@@ -425,6 +573,9 @@ fi
 case "$command" in
   start)
     start_services_in_background "$@"
+    if [ "${#pids[@]}" -gt 0 ]; then
+      persist_pid_file
+    fi
     info "All backend services are running. Press Ctrl+C to stop."
     monitor_services
     exit $?
