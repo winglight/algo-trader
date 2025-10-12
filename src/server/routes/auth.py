@@ -23,7 +23,6 @@ class TokenResponse(BaseModel):
 
 
 @public_router.post("/login", response_model=TokenResponse, summary="Authenticate user")
-@router.post("/login", response_model=TokenResponse, summary="Authenticate user")
 async def login(payload: LoginRequest, request: Request) -> TokenResponse:
     settings = request.app.state.settings
     if payload.username != settings.admin_username or payload.password != settings.admin_password:
