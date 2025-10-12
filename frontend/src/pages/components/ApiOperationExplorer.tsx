@@ -39,6 +39,12 @@ interface ApiOperationExplorerProps {
   authHeader: AuthHeaderConfig | null;
 }
 
+type SpecState =
+  | { status: 'idle'; spec: null; error?: undefined }
+  | { status: 'loading'; spec: null; error?: undefined }
+  | { status: 'ready'; spec: Record<string, unknown>; error?: undefined }
+  | { status: 'error'; spec: null; error: string };
+
 interface ResponseState {
   status: number;
   statusText: string;
@@ -179,8 +185,10 @@ const normaliseParameters = (
   return merged;
 };
 
-const normaliseOperations = (service: ServiceDocEntry): ApiOperation[] => {
-  const spec = service.openapi;
+const normaliseOperations = (
+  serviceName: string,
+  spec: Record<string, unknown>
+): ApiOperation[] => {
   if (!isRecord(spec) || !isRecord(spec.paths)) {
     return [];
   }
@@ -217,7 +225,7 @@ const normaliseOperations = (service: ServiceDocEntry): ApiOperation[] => {
       const summary = typeof operationValue.summary === 'string' ? operationValue.summary : `${method.toUpperCase()} ${pathKey}`;
       const description = typeof operationValue.description === 'string' ? operationValue.description : undefined;
       operations.push({
-        id: `${service.name}:${method}:${pathKey}`,
+        id: `${serviceName}:${method}:${pathKey}`,
         method: method.toUpperCase(),
         path: pathKey,
         summary,
@@ -285,13 +293,164 @@ const applyPathParameters = (path: string, params: Record<string, string>): stri
 };
 
 function ApiOperationExplorer({ services, authHeader }: ApiOperationExplorerProps) {
-  const servicesWithSpecs = useMemo(() => services.filter((service) => Boolean(service.openapi)), [services]);
-  const [selectedService, setSelectedService] = useState<string>(() => servicesWithSpecs[0]?.name ?? '');
+  const [specStates, setSpecStates] = useState<Record<string, SpecState>>(() => {
+    const initial: Record<string, SpecState> = {};
+    for (const service of services) {
+      if (service.openapi) {
+        initial[service.name] = { status: 'ready', spec: service.openapi };
+      } else if (service.url) {
+        initial[service.name] = { status: 'idle', spec: null };
+      } else {
+        initial[service.name] = {
+          status: 'error',
+          spec: null,
+          error: '该服务未提供 OpenAPI 地址'
+        };
+      }
+    }
+    return initial;
+  });
+
+  useEffect(() => {
+    setSpecStates((prev) => {
+      const next: Record<string, SpecState> = {};
+      for (const service of services) {
+        const existing = prev[service.name];
+        if (service.openapi) {
+          next[service.name] = { status: 'ready', spec: service.openapi };
+          continue;
+        }
+        if (existing) {
+          next[service.name] = existing;
+        } else if (service.url) {
+          next[service.name] = { status: 'idle', spec: null };
+        } else {
+          next[service.name] = {
+            status: 'error',
+            spec: null,
+            error: '该服务未提供 OpenAPI 地址'
+          };
+        }
+      }
+      return next;
+    });
+  }, [services]);
+
+  const [selectedService, setSelectedService] = useState<string>(() => services[0]?.name ?? '');
+  useEffect(() => {
+    if (!selectedService && services.length > 0) {
+      setSelectedService(services[0].name);
+      return;
+    }
+    if (selectedService && !services.some((item) => item.name === selectedService)) {
+      setSelectedService(services[0]?.name ?? '');
+    }
+  }, [selectedService, services]);
+
   const service = useMemo(
-    () => servicesWithSpecs.find((item) => item.name === selectedService) ?? servicesWithSpecs[0],
-    [selectedService, servicesWithSpecs]
+    () => services.find((item) => item.name === selectedService) ?? services[0],
+    [selectedService, services]
   );
-  const operations = useMemo(() => (service ? normaliseOperations(service) : []), [service]);
+
+  const specState = service ? specStates[service.name] : undefined;
+
+  useEffect(() => {
+    if (!service) {
+      return;
+    }
+    if (service.openapi) {
+      if (specState?.status === 'ready') {
+        return;
+      }
+      setSpecStates((prev) => ({
+        ...prev,
+        [service.name]: { status: 'ready', spec: service.openapi }
+      }));
+      return;
+    }
+    if (specState?.status === 'loading' || specState?.status === 'ready') {
+      return;
+    }
+    if (!service.url) {
+      setSpecStates((prev) => ({
+        ...prev,
+        [service.name]: {
+          status: 'error',
+          spec: null,
+          error: '该服务未提供 OpenAPI 地址'
+        }
+      }));
+      return;
+    }
+    const controller = new AbortController();
+    setSpecStates((prev) => ({
+      ...prev,
+      [service.name]: { status: 'loading', spec: null }
+    }));
+
+    const fetchSpec = async () => {
+      try {
+        const headers: Record<string, string> = { Accept: 'application/json' };
+        const defaultAuth = buildDefaultAuthHeader(authHeader);
+        if (defaultAuth) {
+          Object.assign(headers, defaultAuth);
+        }
+        const response = await fetch(service.url!, {
+          method: 'GET',
+          headers,
+          signal: controller.signal,
+          credentials: 'include'
+        });
+        if (!response.ok) {
+          throw new Error(`获取 OpenAPI 规范失败（${response.status}）`);
+        }
+        const data = (await response.json()) as Record<string, unknown>;
+        setSpecStates((prev) => ({
+          ...prev,
+          [service.name]: { status: 'ready', spec: data }
+        }));
+      } catch (error) {
+        if (controller.signal.aborted) {
+          return;
+        }
+        const message = error instanceof Error ? error.message : '加载 OpenAPI 规范失败';
+        setSpecStates((prev) => ({
+          ...prev,
+          [service.name]: { status: 'error', spec: null, error: message }
+        }));
+      }
+    };
+
+    void fetchSpec();
+
+    return () => {
+      controller.abort();
+    };
+  }, [service, specState?.status, authHeader]);
+
+  const spec = useMemo(() => {
+    if (!service) {
+      return null;
+    }
+    const state = specStates[service.name];
+    if (state?.status === 'ready') {
+      return state.spec;
+    }
+    if (service.openapi) {
+      return service.openapi;
+    }
+    return null;
+  }, [service, specStates]);
+
+  const operations = useMemo(() => {
+    if (!service || !spec) {
+      return [];
+    }
+    return normaliseOperations(service.name, spec);
+  }, [service, spec]);
+
+  const isSpecLoading = specState?.status === 'loading';
+  const specError = specState?.status === 'error' ? specState.error : null;
   const [selectedOperationId, setSelectedOperationId] = useState<string>(() => operations[0]?.id ?? '');
   const operation = useMemo(() => operations.find((item) => item.id === selectedOperationId) ?? operations[0], [operations, selectedOperationId]);
 
@@ -310,15 +469,6 @@ function ApiOperationExplorer({ services, authHeader }: ApiOperationExplorerProp
   const [response, setResponse] = useState<ResponseState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-
-  useEffect(() => {
-    setSelectedService((current) => {
-      if (current) {
-        return current;
-      }
-      return servicesWithSpecs[0]?.name ?? '';
-    });
-  }, [servicesWithSpecs]);
 
   useEffect(() => {
     if (operations.length === 0) {
@@ -356,10 +506,17 @@ function ApiOperationExplorer({ services, authHeader }: ApiOperationExplorerProp
 
   const handleServiceChange = (event: ChangeEvent<HTMLSelectElement>) => {
     setSelectedService(event.target.value);
+    setResponse(null);
+    setError(null);
+    setParamValues({});
+    setRequestBody('');
+    setBaseUrl('');
   };
 
   const handleOperationChange = (event: ChangeEvent<HTMLSelectElement>) => {
     setSelectedOperationId(event.target.value);
+    setResponse(null);
+    setError(null);
   };
 
   const handleParamChange = (name: string) => (event: ChangeEvent<HTMLInputElement>) => {
@@ -369,6 +526,24 @@ function ApiOperationExplorer({ services, authHeader }: ApiOperationExplorerProp
 
   const handleRequestBodyChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
     setRequestBody(event.target.value);
+  };
+
+  const handleReloadSpec = () => {
+    if (!service) {
+      return;
+    }
+    setSpecStates((prev) => ({
+      ...prev,
+      [service.name]: service.url
+        ? { status: 'idle', spec: null }
+        : { status: 'error', spec: null, error: '该服务未提供 OpenAPI 地址' }
+    }));
+    setResponse(null);
+    setError(null);
+    setSelectedOperationId('');
+    setParamValues({});
+    setRequestBody('');
+    setBaseUrl('');
   };
 
   const handleSubmit = async (event: FormEvent) => {
@@ -398,6 +573,10 @@ function ApiOperationExplorer({ services, authHeader }: ApiOperationExplorerProp
       searchParams.append(param.name, rawValue);
     }
     const queryString = searchParams.toString();
+    if (!trimmedBase) {
+      setError('请先填写目标地址');
+      return;
+    }
     const url = `${trimmedBase}${pathWithLeadingSlash}${queryString ? `?${queryString}` : ''}`;
     const headers: Record<string, string> = {
       Accept: 'application/json'
@@ -465,7 +644,7 @@ function ApiOperationExplorer({ services, authHeader }: ApiOperationExplorerProp
     }
   };
 
-  if (!servicesWithSpecs.length) {
+  if (!services.length) {
     return (
       <section className={styles.section}>
         <h2 className={styles.sectionTitle}>接口调试</h2>
@@ -489,7 +668,7 @@ function ApiOperationExplorer({ services, authHeader }: ApiOperationExplorerProp
           <label className={styles.field}>
             <span className={styles.fieldLabel}>选择服务</span>
             <select className={styles.select} value={service?.name ?? ''} onChange={handleServiceChange}>
-              {servicesWithSpecs.map((item) => (
+              {services.map((item) => (
                 <option key={item.name} value={item.name}>
                   {item.name}
                 </option>
@@ -498,7 +677,12 @@ function ApiOperationExplorer({ services, authHeader }: ApiOperationExplorerProp
           </label>
           <label className={styles.field}>
             <span className={styles.fieldLabel}>选择接口</span>
-            <select className={styles.select} value={operation?.id ?? ''} onChange={handleOperationChange}>
+            <select
+              className={styles.select}
+              value={operation?.id ?? ''}
+              onChange={handleOperationChange}
+              disabled={operations.length === 0}
+            >
               {operations.map((item) => (
                 <option key={item.id} value={item.id}>
                   {item.method} {item.path}
@@ -513,9 +697,29 @@ function ApiOperationExplorer({ services, authHeader }: ApiOperationExplorerProp
               value={baseUrl}
               onChange={(event: ChangeEvent<HTMLInputElement>) => setBaseUrl(event.target.value)}
               placeholder="例如 http://localhost:8000"
+              disabled={!operation}
             />
           </label>
         </div>
+
+        {isSpecLoading ? (
+          <div className={styles.infoBanner}>正在加载 {service?.name} 的 OpenAPI 规范...</div>
+        ) : null}
+
+        {specError ? (
+          <div className={styles.errorBanner}>
+            <span>{specError}</span>
+            {service?.url ? (
+              <button type="button" className={styles.retryButton} onClick={handleReloadSpec}>
+                重新加载
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
+        {!isSpecLoading && !specError && spec && operations.length === 0 ? (
+          <p className={styles.emptyState}>该服务的 OpenAPI 文档中未找到可调用的接口。</p>
+        ) : null}
 
         {operation ? (
           <div className={styles.operationMeta}>
@@ -571,7 +775,7 @@ function ApiOperationExplorer({ services, authHeader }: ApiOperationExplorerProp
         ) : null}
 
         <div className={styles.actionsRow}>
-          <button type="submit" className={styles.submitButton} disabled={loading}>
+          <button type="submit" className={styles.submitButton} disabled={loading || !operation}>
             {loading ? '发送中...' : '发送请求'}
           </button>
         </div>
