@@ -13,6 +13,7 @@ from scripts import _env_shared
 def tmp_env_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Point the shared helpers to a temporary directory for the test."""
 
+    monkeypatch.delenv("MARIADB_URL", raising=False)
     monkeypatch.setattr(_env_shared, "ROOT_DIR", tmp_path)
     return tmp_path
 
@@ -79,3 +80,43 @@ def test_load_shared_env_values_strips_inline_comments(
     values = _env_shared.load_shared_env_values()
 
     assert values["MARIADB_URL"] == expected
+
+
+def test_load_shared_env_values_can_prefer_file_over_environ(
+    tmp_env_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When requested the helper should favour `.env` values over `os.environ`."""
+
+    env_file = tmp_env_root / ".env"
+    env_file.write_text(
+        'MARIADB_URL="mariadb://file_user:secret@db.example.com:3306/prod"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv(
+        "MARIADB_URL", "mariadb://env_user:secret@db.example.com:3306/prod"
+    )
+
+    values = _env_shared.load_shared_env_values(
+        ("MARIADB_URL",), keep_quotes=True, prefer_env=False
+    )
+
+    assert (
+        values["MARIADB_URL"]
+        == '"mariadb://file_user:secret@db.example.com:3306/prod"'
+    )
+
+
+def test_load_shared_env_values_still_falls_back_to_environ(
+    tmp_env_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Environment variables remain a fallback when `.env` lacks the key."""
+
+    monkeypatch.setenv(
+        "MARIADB_URL", "mariadb://env_user:secret@db.example.com:3306/prod"
+    )
+
+    values = _env_shared.load_shared_env_values(
+        ("MARIADB_URL",), keep_quotes=True, prefer_env=False
+    )
+
+    assert values["MARIADB_URL"] == "mariadb://env_user:secret@db.example.com:3306/prod"
