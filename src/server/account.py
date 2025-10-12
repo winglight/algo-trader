@@ -149,13 +149,13 @@ class AccountServiceClient:
     async def subscribe(self) -> AccountSubscriptionStatus:
         """Request the downstream service to start publishing account updates."""
 
-        payload = await self._request("POST", "/subscribe")
+        payload = await self._request("POST", "/account/subscribe")
         return AccountSubscriptionStatus.model_validate(payload)
 
     async def unsubscribe(self) -> AccountSubscriptionStatus:
         """Request the downstream service to stop publishing account updates."""
 
-        payload = await self._request("POST", "/unsubscribe")
+        payload = await self._request("POST", "/account/unsubscribe")
         return AccountSubscriptionStatus.model_validate(payload)
 
     async def _ensure_client(self) -> httpx.AsyncClient:

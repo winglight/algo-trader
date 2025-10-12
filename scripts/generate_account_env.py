@@ -27,7 +27,9 @@ def _default_content() -> str:
 
     account_settings = AccountServiceSettings()
     shared_env = load_shared_env_values()
-    shared_env_with_quotes = load_shared_env_values(("MARIADB_URL",), keep_quotes=True)
+    shared_env_with_quotes = load_shared_env_values(
+        ("MARIADB_URL",), keep_quotes=True, prefer_env=False
+    )
     redis_url = shared_env["REDIS_URL"]
     mariadb_url = shared_env_with_quotes["MARIADB_URL"]
     mariadb_pool_size = shared_env.get("MARIADB_POOL_SIZE", "10") or "10"
