@@ -100,9 +100,22 @@ function ChartArea({ symbol, timeframe, bars, ticker, availability, fallbackMode
   }, null);
   const recentBars = bars.slice(-6).reverse();
 
-  const availabilityText = availability
-    ? `覆盖区间：${formatTime(availability.start)} ~ ${formatTime(availability.end)} · 文件 ${availability.fileCount} 个`
-    : '尚未从服务端获取到可用的历史行情范围（展示占位数据）';
+  const availabilityText = (() => {
+    if (!availability) {
+      return '尚未从服务端获取到可用的历史行情范围（展示占位数据）';
+    }
+    if (availability.status === 'missing') {
+      if (availability.pendingBackfill) {
+        const jobHint = availability.backfillJobId ? `（任务 ${availability.backfillJobId.slice(0, 8)}）` : '';
+        return `本地暂无 ${symbol} ${timeframe} 数据，已自动提交回补${jobHint}`;
+      }
+      const suggestedRange = availability.suggestedStart && availability.suggestedEnd
+        ? `${formatTime(availability.suggestedStart)} ~ ${formatTime(availability.suggestedEnd)}`
+        : '默认回补窗口';
+      return `本地暂无 ${symbol} ${timeframe} 数据，建议发起回补：${suggestedRange}`;
+    }
+    return `覆盖区间：${formatTime(availability.start)} ~ ${formatTime(availability.end)} · 文件 ${availability.fileCount} 个`;
+  })();
 
   const actions: PanelAction[] = [
     { label: '加载更多历史' },
