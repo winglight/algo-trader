@@ -1,10 +1,12 @@
-import PanelCard from './PanelCard';
+import PanelCard, { PanelAction } from './PanelCard';
 import styles from './RiskRulesPanel.module.css';
 import type { RiskRuleItem } from '../types';
 
 interface RiskRulesPanelProps {
   rules: RiskRuleItem[];
   onViewRule: (rule: RiskRuleItem) => void;
+  onCreateRule: () => void;
+  onEditRule?: (rule: RiskRuleItem) => void;
   onRefresh?: () => void;
 }
 
@@ -50,14 +52,19 @@ const formatLastEvent = (timestamp?: string | null): string => {
   return date.toLocaleString();
 };
 
-function RiskRulesPanel({ rules, onViewRule, onRefresh }: RiskRulesPanelProps) {
+const formatRuleTypeLabel = (rule: RiskRuleItem): string => {
+  return rule.type === 'trailing' ? '跟踪 (ATR)' : '固定';
+};
+
+function RiskRulesPanel({ rules, onViewRule, onCreateRule, onEditRule, onRefresh }: RiskRulesPanelProps) {
+  const actions: PanelAction[] = [
+    { label: '新增', onClick: onCreateRule, variant: 'primary' },
+    onRefresh ? { label: '刷新', onClick: onRefresh } : null
+  ].filter(Boolean) as PanelAction[];
+
   return (
-    <PanelCard
-      title="风险规则"
-      subtitle="规则状态与仓位控制"
-      actions={[onRefresh ? { label: '刷新', onClick: onRefresh } : null].filter(Boolean) as { label: string; onClick?: () => void }[]}
-    >
-      <div className={styles.tableWrapper}>
+    <PanelCard title="风险规则" actions={actions}>
+      <div className={styles.tableScroller}>
         <table className={styles.table}>
           <thead>
             <tr>
@@ -70,6 +77,7 @@ function RiskRulesPanel({ rules, onViewRule, onRefresh }: RiskRulesPanelProps) {
               <th>跟踪参数</th>
               <th>最近事件</th>
               <th>事件数</th>
+              <th>操作</th>
             </tr>
           </thead>
           <tbody>
@@ -83,9 +91,7 @@ function RiskRulesPanel({ rules, onViewRule, onRefresh }: RiskRulesPanelProps) {
                 <td className={rule.enabled ? styles.enabled : styles.disabled}>
                   {rule.enabled ? '启用' : '停用'}
                 </td>
-                <td>
-                  <span className={styles.ruleType}>{rule.type === 'trailing' ? '跟踪' : '固定'}</span>
-                </td>
+                <td>{formatRuleTypeLabel(rule)}</td>
                 <td>{formatPositionLimit(rule.positionLimit)}</td>
                 <td>{formatNumber(rule.stopLossOffset)}</td>
                 <td>{formatNumber(rule.takeProfitOffset)}</td>
@@ -98,6 +104,18 @@ function RiskRulesPanel({ rules, onViewRule, onRefresh }: RiskRulesPanelProps) {
                 </td>
                 <td>{formatLastEvent(rule.metrics?.lastEventAt)}</td>
                 <td>{rule.metrics?.events ?? 0}</td>
+                <td>
+                  <div className={styles.rowActions}>
+                    <button type="button" className={styles.actionButton} onClick={() => onViewRule(rule)}>
+                      详情
+                    </button>
+                    {onEditRule ? (
+                      <button type="button" className={styles.actionButton} onClick={() => onEditRule(rule)}>
+                        编辑
+                      </button>
+                    ) : null}
+                  </div>
+                </td>
               </tr>
             ))}
           </tbody>

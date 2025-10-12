@@ -9,8 +9,11 @@ import MarketMonitorPanel from '@features/dashboard/components/MarketMonitorPane
 import LoadingIndicator from '@components/layout/LoadingIndicator';
 import RouteError from '@components/layout/RouteError';
 import StrategyDetailModal from '@components/modals/StrategyDetailModal';
+import StrategyEditorModal from '@components/modals/StrategyEditorModal';
 import OrderDetailModal from '@components/modals/OrderDetailModal';
+import OrderEntryModal from '@components/modals/OrderEntryModal';
 import RiskRuleDetailModal from '@components/modals/RiskRuleDetailModal';
+import RiskRuleEditorModal from '@components/modals/RiskRuleEditorModal';
 import { AccountRealtimeClient } from '@services/accountRealtime';
 import { MarketRealtimeClient } from '@services/marketRealtime';
 import { RiskRealtimeClient } from '@services/riskRealtime';
@@ -24,16 +27,26 @@ import { fetchMarketSnapshot } from '@store/thunks/fetchMarketSnapshot';
 import { setSelectedSymbol, setSelectedTimeframe, updateDepthSnapshot } from '@store/slices/marketSlice';
 import { fetchNotifications } from '@store/thunks/notifications';
 import { refreshAccountSummary, refreshAccountPositions } from '@store/thunks/account';
-import { fetchOrders, cancelOrderById } from '@store/thunks/orders';
+import { fetchOrders, cancelOrderById, submitOrder } from '@store/thunks/orders';
+import type { CreateOrderArgs } from '@store/thunks/orders';
 import { loadRiskOverview } from '@store/thunks/loadRiskOverview';
+import { saveRiskRule, type SaveRiskRuleArgs } from '@store/thunks/riskRules';
 import {
   loadStrategies,
   loadStrategyMetrics,
   loadStrategyPerformance,
+  loadStrategyTemplates,
   startStrategy,
-  stopStrategy
+  stopStrategy,
+  createStrategy,
+  updateStrategy,
+  type SaveStrategyArgs
 } from '@store/thunks/strategies';
 import styles from './DashboardPage.module.css';
+import { resetOrderCreation } from '@store/slices/ordersSlice';
+import { resetRiskRuleSave } from '@store/slices/riskSlice';
+import { resetStrategySave } from '@store/slices/strategiesSlice';
+import { setMonitorActive as setMonitorActiveAction, setMonitorDuration } from '@store/slices/monitorSlice';
 
 function DashboardPage() {
   const dispatch = useAppDispatch();
@@ -44,12 +57,17 @@ function DashboardPage() {
   const accountStatus = useAppSelector((state) => state.account.status);
   const ordersState = useAppSelector((state) => state.orders);
   const orders = ordersState.items;
-  const riskRules = useAppSelector((state) => state.risk.rules);
+  const riskState = useAppSelector((state) => state.risk);
+  const riskRules = riskState.rules;
   const strategies = useAppSelector((state) => state.strategies.items);
   const strategiesStatus = useAppSelector((state) => state.strategies.status);
   const strategyMetricsMap = useAppSelector((state) => state.strategies.metrics);
   const strategyPerformanceMap = useAppSelector((state) => state.strategies.performance);
   const strategiesFallbackMode = useAppSelector((state) => state.strategies.fallbackMode);
+  const strategyTemplates = useAppSelector((state) => state.strategies.templates);
+  const strategyTemplatesStatus = useAppSelector((state) => state.strategies.templatesStatus);
+  const strategySaveStatus = useAppSelector((state) => state.strategies.saveStatus);
+  const strategySaveError = useAppSelector((state) => state.strategies.saveError ?? null);
   const depth = useAppSelector((state) => state.market.depth);
   const symbols = useAppSelector((state) => state.market.symbols);
   const selectedSymbol = useAppSelector((state) => state.market.selectedSymbol);
@@ -63,6 +81,10 @@ function DashboardPage() {
   const marketError = useAppSelector((state) => state.market.error);
   const notificationsState = useAppSelector((state) => state.notifications);
   const notificationsStatus = notificationsState.status;
+  const monitorActive = useAppSelector((state) => state.monitor.active);
+  const monitorDuration = useAppSelector((state) => state.monitor.duration);
+  const domSeries = useAppSelector((state) => state.monitor.domSeries);
+  const domSignals = useAppSelector((state) => state.monitor.signals);
   const token = useAppSelector((state) => state.auth.token);
 
   const ordersReady = ordersState.status === 'succeeded' || ordersState.status === 'loading';
@@ -74,11 +96,21 @@ function DashboardPage() {
   const notificationsRealtimeRef = useRef<NotificationsRealtimeClient | null>(null);
   const strategyRealtimeRef = useRef<StrategyRealtimeClient | null>(null);
 
-  const [monitorActive, setMonitorActive] = useState(true);
   const [selectedOrder, setSelectedOrder] = useState<typeof orders[number] | null>(null);
   const [selectedRiskRule, setSelectedRiskRule] = useState<typeof riskRules[number] | null>(null);
+  const [riskRuleEditorOpen, setRiskRuleEditorOpen] = useState(false);
+  const [editingRiskRule, setEditingRiskRule] = useState<typeof riskRules[number] | null>(null);
   const [strategyModalOpen, setStrategyModalOpen] = useState(false);
+  const [strategyEditorOpen, setStrategyEditorOpen] = useState(false);
+  const [editingStrategy, setEditingStrategy] = useState<typeof strategies[number] | null>(null);
   const [strategyDetailId, setStrategyDetailId] = useState<string | null>(null);
+  const [orderEntryOpen, setOrderEntryOpen] = useState(false);
+  const [orderEntrySymbol, setOrderEntrySymbol] = useState<string>('');
+
+  const orderCreationStatus = ordersState.createStatus;
+  const orderCreationError = ordersState.createError ?? null;
+  const riskRuleSaveStatus = riskState.saveStatus;
+  const riskRuleSaveError = riskState.saveError ?? null;
 
   useEffect(() => {
     if (accountStatus === 'idle' && token) {
@@ -137,6 +169,26 @@ function DashboardPage() {
       void client.disconnect();
     };
   }, [accountStatus, dispatch, store, token]);
+
+  useEffect(() => {
+    if (!strategyEditorOpen) {
+      return;
+    }
+    if (strategyTemplatesStatus === 'idle') {
+      void dispatch(loadStrategyTemplates());
+    }
+  }, [dispatch, strategyEditorOpen, strategyTemplatesStatus]);
+
+  useEffect(() => {
+    if (!strategyEditorOpen) {
+      return;
+    }
+    if (strategySaveStatus === 'succeeded') {
+      setStrategyEditorOpen(false);
+      setEditingStrategy(null);
+      dispatch(resetStrategySave());
+    }
+  }, [dispatch, strategyEditorOpen, strategySaveStatus]);
 
   useEffect(() => {
     if (!token || !ordersReady) {
@@ -230,9 +282,31 @@ function DashboardPage() {
     }
   }, [dispatch, notificationsStatus, token]);
 
+  useEffect(() => {
+    if (!orderEntryOpen) {
+      return;
+    }
+    if (ordersState.createStatus === 'succeeded') {
+      setOrderEntryOpen(false);
+      setOrderEntrySymbol('');
+      dispatch(resetOrderCreation());
+    }
+  }, [dispatch, orderEntryOpen, ordersState.createStatus]);
+
+  useEffect(() => {
+    if (!riskRuleEditorOpen) {
+      return;
+    }
+    if (riskRuleSaveStatus === 'succeeded') {
+      setRiskRuleEditorOpen(false);
+      setEditingRiskRule(null);
+      dispatch(resetRiskRuleSave());
+    }
+  }, [dispatch, riskRuleEditorOpen, riskRuleSaveStatus]);
+
   const handleSelectSymbol = useCallback(
     (symbol: string) => {
-      setMonitorActive(true);
+      dispatch(setMonitorActiveAction(true));
 
       if (symbol === selectedSymbol) {
         if (selectedTimeframe) {
@@ -259,7 +333,7 @@ function DashboardPage() {
 
   const handleTimeframeChange = useCallback(
     (timeframe: string) => {
-      setMonitorActive(true);
+      dispatch(setMonitorActiveAction(true));
       if (selectedSymbol) {
         void dispatch(
           fetchMarketSnapshot({ symbol: selectedSymbol, timeframe, refreshAvailability: true })
@@ -274,20 +348,25 @@ function DashboardPage() {
   );
 
   const handleToggleMonitor = useCallback(() => {
-    setMonitorActive((previous) => {
-      const next = !previous;
-      if (!previous && selectedSymbol && selectedTimeframe) {
-        void dispatch(
-          fetchMarketSnapshot({
-            symbol: selectedSymbol,
-            timeframe: selectedTimeframe,
-            refreshAvailability: true
-          })
-        );
-      }
-      return next;
-    });
-  }, [dispatch, selectedSymbol, selectedTimeframe]);
+    const next = !monitorActive;
+    dispatch(setMonitorActiveAction(next));
+    if (next && selectedSymbol && selectedTimeframe) {
+      void dispatch(
+        fetchMarketSnapshot({
+          symbol: selectedSymbol,
+          timeframe: selectedTimeframe,
+          refreshAvailability: true
+        })
+      );
+    }
+  }, [dispatch, monitorActive, selectedSymbol, selectedTimeframe]);
+
+  const handleDurationChange = useCallback(
+    (duration: string) => {
+      dispatch(setMonitorDuration(duration));
+    },
+    [dispatch]
+  );
 
   const handleRefreshMonitor = useCallback(() => {
     if (!selectedSymbol || !selectedTimeframe) {
@@ -310,6 +389,25 @@ function DashboardPage() {
     void dispatch(fetchOrders({ page: ordersState.page }));
   }, [dispatch, ordersState.page]);
 
+  const handleOpenOrderEntry = useCallback(() => {
+    dispatch(resetOrderCreation());
+    setOrderEntrySymbol(selectedSymbol ?? symbols[0]?.symbol ?? '');
+    setOrderEntryOpen(true);
+  }, [dispatch, selectedSymbol, symbols]);
+
+  const handleCloseOrderEntry = useCallback(() => {
+    setOrderEntryOpen(false);
+    setOrderEntrySymbol('');
+    dispatch(resetOrderCreation());
+  }, [dispatch]);
+
+  const handleSubmitOrder = useCallback(
+    (payload: CreateOrderArgs) => {
+      void dispatch(submitOrder(payload));
+    },
+    [dispatch]
+  );
+
   const handleCancelOrder = useCallback(
     (order: typeof orders[number]) => {
       void dispatch(cancelOrderById({ id: order.id }));
@@ -320,6 +418,34 @@ function DashboardPage() {
   const handleRefreshRiskRules = useCallback(() => {
     void dispatch(loadRiskOverview());
   }, [dispatch]);
+
+  const handleCreateRiskRule = useCallback(() => {
+    dispatch(resetRiskRuleSave());
+    setEditingRiskRule(null);
+    setRiskRuleEditorOpen(true);
+  }, [dispatch]);
+
+  const handleEditRiskRule = useCallback(
+    (rule: typeof riskRules[number]) => {
+      dispatch(resetRiskRuleSave());
+      setEditingRiskRule(rule);
+      setRiskRuleEditorOpen(true);
+    },
+    [dispatch]
+  );
+
+  const handleCloseRiskRuleEditor = useCallback(() => {
+    setRiskRuleEditorOpen(false);
+    setEditingRiskRule(null);
+    dispatch(resetRiskRuleSave());
+  }, [dispatch]);
+
+  const handleSubmitRiskRule = useCallback(
+    (payload: SaveRiskRuleArgs) => {
+      void dispatch(saveRiskRule(payload));
+    },
+    [dispatch]
+  );
 
   const handleInspectStrategy = useCallback(
     (strategy: typeof strategies[number]) => {
@@ -344,6 +470,48 @@ function DashboardPage() {
 
   const handleRefreshStrategies = useCallback(() => {
     void dispatch(loadStrategies());
+  }, [dispatch]);
+
+  const handleCreateStrategy = useCallback(() => {
+    dispatch(resetStrategySave());
+    setEditingStrategy(null);
+    setStrategyEditorOpen(true);
+    if (strategyTemplatesStatus === 'idle') {
+      void dispatch(loadStrategyTemplates());
+    }
+  }, [dispatch, strategyTemplatesStatus]);
+
+  const handleEditStrategy = useCallback(
+    (strategy: typeof strategies[number]) => {
+      dispatch(resetStrategySave());
+      setEditingStrategy(strategy);
+      setStrategyEditorOpen(true);
+      if (strategyTemplatesStatus === 'idle') {
+        void dispatch(loadStrategyTemplates());
+      }
+    },
+    [dispatch, strategyTemplatesStatus]
+  );
+
+  const handleCloseStrategyEditor = useCallback(() => {
+    setStrategyEditorOpen(false);
+    setEditingStrategy(null);
+    dispatch(resetStrategySave());
+  }, [dispatch]);
+
+  const handleSubmitStrategy = useCallback(
+    (payload: SaveStrategyArgs) => {
+      if (payload.id) {
+        void dispatch(updateStrategy(payload));
+      } else {
+        void dispatch(createStrategy(payload));
+      }
+    },
+    [dispatch]
+  );
+
+  const handleRefreshStrategyTemplates = useCallback(() => {
+    void dispatch(loadStrategyTemplates());
   }, [dispatch]);
 
   const handleRefreshStrategyDetail = useCallback(() => {
@@ -383,8 +551,8 @@ function DashboardPage() {
 
   return (
     <div className={styles.page}>
-      <div className={styles.layoutGrid}>
-        <div className={styles.column}>
+      <div className={styles.layout}>
+        <div className={styles.leftColumn}>
           <AccountSummaryCard account={accountSummary} onRefresh={handleRefreshAccount} />
           <PositionsPanel
             positions={positions}
@@ -397,9 +565,10 @@ function DashboardPage() {
             onViewDetail={setSelectedOrder}
             onCancel={handleCancelOrder}
             onRefresh={handleRefreshOrders}
+            onCreateOrder={handleOpenOrderEntry}
           />
         </div>
-        <div className={styles.column}>
+        <div className={styles.centerColumn}>
           <MarketMonitorPanel
             symbols={symbols}
             selectedSymbol={selectedSymbol ?? symbols[0]?.symbol ?? ''}
@@ -411,24 +580,64 @@ function DashboardPage() {
             depth={depth}
             fallbackMode={fallbackMode ?? null}
             monitorActive={monitorActive}
+            domSeries={domSeries}
+            signals={domSignals}
+            selectedDuration={monitorDuration}
             onSymbolChange={handleSelectSymbol}
             onTimeframeChange={handleTimeframeChange}
             onToggleMonitor={handleToggleMonitor}
             onRefresh={handleRefreshMonitor}
+            onDurationChange={handleDurationChange}
           />
         </div>
-        <div className={styles.column}>
-          <RiskRulesPanel rules={riskRules} onViewRule={setSelectedRiskRule} onRefresh={handleRefreshRiskRules} />
+        <div className={styles.rightColumn}>
+          <RiskRulesPanel
+            rules={riskRules}
+            onViewRule={setSelectedRiskRule}
+            onCreateRule={handleCreateRiskRule}
+            onEditRule={handleEditRiskRule}
+            onRefresh={handleRefreshRiskRules}
+          />
           <StrategiesPanel
             strategies={strategies}
             onInspect={handleInspectStrategy}
+            onEdit={handleEditStrategy}
             onToggle={handleToggleStrategy}
+            onCreate={handleCreateStrategy}
             onRefresh={handleRefreshStrategies}
           />
         </div>
       </div>
+      <OrderEntryModal
+        open={orderEntryOpen}
+        symbols={symbols}
+        defaultSymbol={orderEntrySymbol || selectedSymbol ?? symbols[0]?.symbol}
+        submitting={orderCreationStatus === 'loading'}
+        error={orderCreationError}
+        onSubmit={handleSubmitOrder}
+        onClose={handleCloseOrderEntry}
+      />
       <OrderDetailModal open={Boolean(selectedOrder)} order={selectedOrder} onClose={() => setSelectedOrder(null)} />
       <RiskRuleDetailModal open={Boolean(selectedRiskRule)} rule={selectedRiskRule} onClose={() => setSelectedRiskRule(null)} />
+      <RiskRuleEditorModal
+        open={riskRuleEditorOpen}
+        rule={editingRiskRule}
+        submitting={riskRuleSaveStatus === 'loading'}
+        error={riskRuleSaveError}
+        onSubmit={handleSubmitRiskRule}
+        onClose={handleCloseRiskRuleEditor}
+      />
+      <StrategyEditorModal
+        open={strategyEditorOpen}
+        strategy={editingStrategy}
+        templates={strategyTemplates}
+        templatesLoading={strategyTemplatesStatus === 'loading'}
+        submitting={strategySaveStatus === 'loading'}
+        error={strategySaveError}
+        onRefreshTemplates={handleRefreshStrategyTemplates}
+        onSubmit={handleSubmitStrategy}
+        onClose={handleCloseStrategyEditor}
+      />
       <StrategyDetailModal
         open={strategyModalOpen}
         strategy={selectedStrategy}

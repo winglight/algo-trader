@@ -1,4 +1,4 @@
-import PanelCard from './PanelCard';
+import PanelCard, { PanelAction } from './PanelCard';
 import styles from './OrdersPanel.module.css';
 import { OrderItem } from '../types';
 
@@ -8,6 +8,7 @@ interface OrdersPanelProps {
   onViewDetail: (order: OrderItem) => void;
   onCancel?: (order: OrderItem) => void;
   onRefresh?: () => void;
+  onCreateOrder: () => void;
 }
 
 function formatStatus(status: OrderItem['status']) {
@@ -26,14 +27,22 @@ function formatStatus(status: OrderItem['status']) {
   }
 }
 
-function OrdersPanel({ orders, onSelectSymbol, onViewDetail, onCancel, onRefresh }: OrdersPanelProps) {
+function OrdersPanel({
+  orders,
+  onSelectSymbol,
+  onViewDetail,
+  onCancel,
+  onRefresh,
+  onCreateOrder
+}: OrdersPanelProps) {
+  const actions: PanelAction[] = [
+    { label: '下单', onClick: onCreateOrder, variant: 'primary' },
+    onRefresh ? { label: '刷新', onClick: onRefresh } : null
+  ].filter(Boolean) as PanelAction[];
+
   return (
-    <PanelCard
-      title="订单列表"
-      subtitle="实时委托跟踪及操作"
-      actions={[onRefresh ? { label: '刷新', onClick: onRefresh } : null].filter(Boolean) as { label: string; onClick?: () => void }[]}
-    >
-      <div className={styles.tableWrapper}>
+    <PanelCard title="订单列表" actions={actions} className={styles.card}>
+      <div className={styles.tableScroller}>
         <table className={styles.table}>
           <thead>
             <tr>
