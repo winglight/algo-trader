@@ -16,6 +16,7 @@ interface OrderEntryModalProps {
 
 interface OrderFormState {
   symbol: string;
+  secType: string;
   side: 'buy' | 'sell';
   type: 'limit' | 'market' | 'stop';
   quantity: string;
@@ -30,6 +31,7 @@ interface OrderFormState {
 
 const defaultState: OrderFormState = {
   symbol: '',
+  secType: 'STK',
   side: 'buy',
   type: 'limit',
   quantity: '1',
@@ -97,6 +99,17 @@ function OrderEntryModal({
       label: `${item.symbol}${item.description ? ` · ${item.description}` : ''}`
     }));
   }, [symbols]);
+
+  const secTypeOptions = useMemo(
+    () => [
+      { value: 'STK', label: '股票 · STK' },
+      { value: 'FUT', label: '期货 · FUT' },
+      { value: 'OPT', label: '期权 · OPT' },
+      { value: 'CFD', label: '差价合约 · CFD' },
+      { value: 'CRYPTO', label: '加密货币 · CRYPTO' }
+    ],
+    []
+  );
 
   const quantityNumber = useMemo(() => parseNumber(formValues.quantity) ?? 0, [formValues.quantity]);
   const limitPriceNumber = useMemo(() => parseNumber(formValues.price), [formValues.price]);
@@ -171,6 +184,7 @@ function OrderEntryModal({
 
     onSubmit({
       symbol: formValues.symbol,
+      secType: formValues.secType,
       side: formValues.side,
       type: formValues.type,
       quantity,
@@ -191,6 +205,9 @@ function OrderEntryModal({
 
   const formValid = useMemo(() => {
     if (!formValues.symbol.trim()) {
+      return false;
+    }
+    if (!formValues.secType.trim()) {
       return false;
     }
     const quantity = parseNumber(formValues.quantity);
@@ -240,6 +257,16 @@ function OrderEntryModal({
                     请选择合约
                   </option>
                   {symbolOptions.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className={styles.field}>
+                <span className={styles.label}>品种类型</span>
+                <select className={styles.select} value={formValues.secType} onChange={handleChange('secType')}>
+                  {secTypeOptions.map((option) => (
                     <option key={option.value} value={option.value}>
                       {option.label}
                     </option>
@@ -359,6 +386,14 @@ function OrderEntryModal({
                 <div>
                   <div className={styles.metaLabel}>合约</div>
                   <div className={styles.metaValue}>{selectedSymbolLabel || '—'}</div>
+                </div>
+                <div>
+                  <div className={styles.metaLabel}>品种类型</div>
+                  <div className={styles.metaValue}>
+                    {secTypeOptions.find((option) => option.value === formValues.secType)?.label ??
+                      formValues.secType ??
+                      '—'}
+                  </div>
                 </div>
                 <div>
                   <div className={styles.metaLabel}>方向</div>
