@@ -71,6 +71,7 @@ interface OrderResponsePayload {
 
 export interface CreateOrderRequest {
   symbol: string;
+  secType?: string | null;
   side: 'buy' | 'sell';
   type: 'limit' | 'market' | 'stop';
   quantity: number;
@@ -241,6 +242,27 @@ const resolvePrice = (payload: OrderRecordPayload): number | undefined => {
   return undefined;
 };
 
+const mapOrderSideToPayload = (side: CreateOrderRequest['side']): 'BUY' | 'SELL' => {
+  return side === 'sell' ? 'SELL' : 'BUY';
+};
+
+const mapOrderTypeToPayload = (type: CreateOrderRequest['type']): 'MKT' | 'LMT' | 'STP' => {
+  switch (type) {
+    case 'market':
+      return 'MKT';
+    case 'stop':
+      return 'STP';
+    case 'limit':
+    default:
+      return 'LMT';
+  }
+};
+
+const normalizeSecTypeForOrder = (secType?: string | null): string => {
+  const text = typeof secType === 'string' ? secType.trim().toUpperCase() : '';
+  return text || 'STK';
+};
+
 export const mapOrderRecord = (payload: OrderRecordPayload): OrderItem => ({
   id: payload.id !== undefined && payload.id !== null ? String(payload.id) : '—',
   symbol: payload.symbol ?? '—',
@@ -409,15 +431,15 @@ export const createOrder = async (
 ): Promise<OrderItem> => {
   const body: Record<string, unknown> = {
     symbol: payload.symbol,
-    side: payload.side,
+    side: mapOrderSideToPayload(payload.side),
     quantity: payload.quantity
   };
 
-  const typeValue = payload.type?.toString().trim();
-  if (typeValue) {
-    body.type = typeValue;
-    body.order_type = typeValue;
-  }
+  const orderType = mapOrderTypeToPayload(payload.type);
+  body.type = orderType;
+  body.order_type = orderType;
+
+  body.sec_type = normalizeSecTypeForOrder(payload.secType);
 
   if (payload.price !== undefined && payload.price !== null && Number.isFinite(payload.price)) {
     body.price = payload.price;
