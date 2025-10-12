@@ -74,6 +74,15 @@ const formatTimeRange = (value: MarketAvailability | null): string => {
   if (!value) {
     return '尚未从服务端获取到可用的历史行情范围';
   }
+  if (value.status === 'missing') {
+    if (value.pendingBackfill) {
+      const jobHint = value.backfillJobId ? `（任务 ${value.backfillJobId.slice(0, 8)}）` : '';
+      return `本地暂无 ${value.symbol} ${value.timeframe} 数据，已自动提交回补${jobHint}`;
+    }
+    const start = value.suggestedStart ? new Date(value.suggestedStart).toLocaleString() : '—';
+    const end = value.suggestedEnd ? new Date(value.suggestedEnd).toLocaleString() : '—';
+    return `本地暂无 ${value.symbol} ${value.timeframe} 数据，建议回补 ${start} ~ ${end}`;
+  }
   const start = value.start ? new Date(value.start).toLocaleString() : '—';
   const end = value.end ? new Date(value.end).toLocaleString() : '—';
   return `覆盖区间：${start} ~ ${end} · 文件 ${value.fileCount ?? 0} 个`;
