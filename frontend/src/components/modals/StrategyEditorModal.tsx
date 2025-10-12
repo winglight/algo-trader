@@ -1,0 +1,588 @@
+import { ChangeEvent, FormEvent, useEffect, useMemo, useState } from 'react';
+import Modal from './Modal';
+import styles from './StrategyEditorModal.module.css';
+import type {
+  StrategyItem,
+  StrategyParameterConfig,
+  StrategyScheduleWindow,
+  StrategyTemplateItem
+} from '@features/dashboard/types';
+import type { SaveStrategyArgs } from '@store/thunks/strategies';
+
+interface StrategyEditorModalProps {
+  open: boolean;
+  strategy: StrategyItem | null;
+  templates: StrategyTemplateItem[];
+  templatesLoading: boolean;
+  submitting: boolean;
+  error?: string | null;
+  onRefreshTemplates: () => void;
+  onSubmit: (values: SaveStrategyArgs) => void;
+  onClose: () => void;
+}
+
+interface WindowDraft extends StrategyScheduleWindow {
+  id: string;
+}
+
+interface ParameterDraft {
+  id: string;
+  name: string;
+  label: string;
+  type: string;
+  value: string;
+  description: string;
+  defaultValue?: unknown;
+  options?: StrategyParameterConfig['options'];
+  min?: number | null;
+  max?: number | null;
+  step?: number | null;
+}
+
+interface FormState {
+  name: string;
+  symbol: string;
+  mode: StrategyItem['mode'];
+  templateId: string;
+  description: string;
+  skipWeekends: boolean;
+  windows: WindowDraft[];
+  parameters: ParameterDraft[];
+  enabled: boolean;
+  active: boolean;
+  tags: string;
+}
+
+const createId = (): string => Math.random().toString(36).slice(2, 10);
+
+const createWindowDraft = (window?: StrategyScheduleWindow): WindowDraft => ({
+  id: createId(),
+  start: window?.start ?? '',
+  end: window?.end ?? ''
+});
+
+const toParameterDraft = (parameter: StrategyParameterConfig): ParameterDraft => ({
+  id: `${parameter.name}-${createId()}`,
+  name: parameter.name,
+  label: parameter.label ?? '',
+  type: parameter.type ?? '',
+  value:
+    parameter.value === null || parameter.value === undefined
+      ? ''
+      : typeof parameter.value === 'string'
+        ? parameter.value
+        : String(parameter.value),
+  description: parameter.description ?? '',
+  defaultValue: parameter.defaultValue,
+  options: parameter.options ?? null,
+  min: parameter.min ?? null,
+  max: parameter.max ?? null,
+  step: parameter.step ?? null
+});
+
+const createEmptyParameter = (): ParameterDraft => ({
+  id: createId(),
+  name: '',
+  label: '',
+  type: '',
+  value: '',
+  description: '',
+  defaultValue: null,
+  options: null,
+  min: null,
+  max: null,
+  step: null
+});
+
+const parseParameterValue = (value: string): unknown => {
+  const trimmed = value.trim();
+  if (!trimmed.length) {
+    return null;
+  }
+  if (trimmed === 'true' || trimmed === 'false') {
+    return trimmed === 'true';
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isNaN(parsed)) {
+    return parsed;
+  }
+  return trimmed;
+};
+
+const normalizeScheduleWindows = (windows: WindowDraft[]): StrategyScheduleWindow[] => {
+  return windows
+    .filter((window) => window.start.trim() && window.end.trim())
+    .map((window) => ({ start: window.start.trim(), end: window.end.trim() }));
+};
+
+const normalizeParameters = (parameters: ParameterDraft[]): StrategyParameterConfig[] => {
+  return parameters
+    .filter((parameter) => parameter.name.trim())
+    .map((parameter) => ({
+      name: parameter.name.trim(),
+      label: parameter.label.trim() || parameter.name.trim(),
+      type: parameter.type.trim() ? parameter.type.trim() : null,
+      value: parseParameterValue(parameter.value),
+      description: parameter.description.trim() ? parameter.description.trim() : null,
+      defaultValue: parameter.defaultValue ?? null,
+      options: parameter.options ?? null,
+      min: parameter.min ?? null,
+      max: parameter.max ?? null,
+      step: parameter.step ?? null
+    }));
+};
+
+const defaultFormState: FormState = {
+  name: '',
+  symbol: '',
+  mode: 'paper',
+  templateId: '',
+  description: '',
+  skipWeekends: true,
+  windows: [createWindowDraft()],
+  parameters: [],
+  enabled: true,
+  active: false,
+  tags: ''
+};
+
+function StrategyEditorModal({
+  open,
+  strategy,
+  templates,
+  templatesLoading,
+  submitting,
+  error,
+  onRefreshTemplates,
+  onSubmit,
+  onClose
+}: StrategyEditorModalProps) {
+  const [formState, setFormState] = useState<FormState>(defaultFormState);
+  const [validationError, setValidationError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      setFormState(defaultFormState);
+      setValidationError(null);
+      return;
+    }
+
+    const scheduleWindows = strategy?.schedule?.windows?.length
+      ? strategy.schedule.windows.map((window) => createWindowDraft(window))
+      : [createWindowDraft()];
+
+    const parameters = strategy?.parameters?.length
+      ? strategy.parameters.map((parameter) => toParameterDraft(parameter))
+      : [];
+
+    setFormState({
+      name: strategy?.name ?? '',
+      symbol: strategy?.symbol ?? '',
+      mode: strategy?.mode ?? 'paper',
+      templateId: strategy?.templateId ?? '',
+      description: strategy?.description ?? '',
+      skipWeekends: strategy?.schedule?.skipWeekends ?? true,
+      windows: scheduleWindows,
+      parameters,
+      enabled: typeof strategy?.enabled === 'boolean' ? strategy.enabled : strategy?.status !== 'stopped',
+      active: typeof strategy?.active === 'boolean' ? strategy.active : strategy?.status === 'running',
+      tags: strategy?.tags?.join(', ') ?? ''
+    });
+    setValidationError(null);
+  }, [open, strategy]);
+
+  const selectedTemplate = useMemo(
+    () => templates.find((template) => template.id === formState.templateId) ?? null,
+    [templates, formState.templateId]
+  );
+
+  const handleBasicChange = (field: keyof FormState) => (
+    event: ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>
+  ) => {
+    const value = event.target.type === 'checkbox'
+      ? (event.target as HTMLInputElement).checked
+      : event.target.value;
+    setFormState((previous) => ({
+      ...previous,
+      [field]: value
+    }));
+  };
+
+  const handleTemplateChange = (event: ChangeEvent<HTMLSelectElement>) => {
+    const templateId = event.target.value;
+    setFormState((previous) => ({
+      ...previous,
+      templateId,
+      parameters:
+        templateId && templates.length
+          ? (templates.find((template) => template.id === templateId)?.parameters ?? [])
+              .map((parameter) => toParameterDraft(parameter))
+          : previous.parameters
+    }));
+  };
+
+  const handleWindowChange = (id: string, field: keyof StrategyScheduleWindow) => (
+    event: ChangeEvent<HTMLInputElement>
+  ) => {
+    const value = event.target.value;
+    setFormState((previous) => ({
+      ...previous,
+      windows: previous.windows.map((window) =>
+        window.id === id
+          ? {
+              ...window,
+              [field]: value
+            }
+          : window
+      )
+    }));
+  };
+
+  const handleAddWindow = () => {
+    setFormState((previous) => ({
+      ...previous,
+      windows: [...previous.windows, createWindowDraft()]
+    }));
+  };
+
+  const handleRemoveWindow = (id: string) => {
+    setFormState((previous) => ({
+      ...previous,
+      windows: previous.windows.filter((window) => window.id !== id)
+    }));
+  };
+
+  const handleParameterChange = (id: string, field: keyof ParameterDraft) => (
+    event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>
+  ) => {
+    const value = event.target.value;
+    setFormState((previous) => ({
+      ...previous,
+      parameters: previous.parameters.map((parameter) =>
+        parameter.id === id
+          ? {
+              ...parameter,
+              [field]: value
+            }
+          : parameter
+      )
+    }));
+  };
+
+  const handleAddParameter = () => {
+    setFormState((previous) => ({
+      ...previous,
+      parameters: [...previous.parameters, createEmptyParameter()]
+    }));
+  };
+
+  const handleRemoveParameter = (id: string) => {
+    setFormState((previous) => ({
+      ...previous,
+      parameters: previous.parameters.filter((parameter) => parameter.id !== id)
+    }));
+  };
+
+  const tagsList = useMemo(() => {
+    return formState.tags
+      .split(',')
+      .map((tag) => tag.trim())
+      .filter((tag) => tag.length > 0);
+  }, [formState.tags]);
+
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!formState.name.trim()) {
+      setValidationError('请输入策略名称');
+      return;
+    }
+    if (!formState.symbol.trim()) {
+      setValidationError('请输入交易合约代码');
+      return;
+    }
+    const windows = normalizeScheduleWindows(formState.windows);
+    if (!windows.length) {
+      setValidationError('至少需要设置一个交易时段');
+      return;
+    }
+
+    const parameters = normalizeParameters(formState.parameters);
+    const description = formState.description.trim();
+
+    const payload: SaveStrategyArgs = {
+      id: strategy?.id,
+      name: formState.name.trim(),
+      symbol: formState.symbol.trim(),
+      mode: formState.mode,
+      templateId: formState.templateId || null,
+      description: description || undefined,
+      skipWeekends: formState.skipWeekends,
+      windows,
+      parameters,
+      enabled: formState.enabled,
+      active: formState.active,
+      tags: tagsList
+    };
+
+    onSubmit(payload);
+  };
+
+  return (
+    <Modal
+      open={open}
+      title={strategy ? '编辑策略' : '新增策略'}
+      size="lg"
+      onClose={onClose}
+    >
+      <form className={styles.form} onSubmit={handleSubmit}>
+        <section className={styles.section}>
+          <div className={styles.sectionHeader}>
+            <h3 className={styles.sectionTitle}>基本信息</h3>
+          </div>
+          <div className={styles.fieldGrid}>
+            <label className={styles.field}>
+              <span className={styles.label}>策略名称</span>
+              <input
+                className={styles.input}
+                value={formState.name}
+                onChange={handleBasicChange('name')}
+                placeholder="例如：趋势策略 A"
+              />
+            </label>
+            <label className={styles.field}>
+              <span className={styles.label}>交易合约</span>
+              <input
+                className={styles.input}
+                value={formState.symbol}
+                onChange={handleBasicChange('symbol')}
+                placeholder="例如：MNQ"
+              />
+            </label>
+            <label className={styles.field}>
+              <span className={styles.label}>运行模式</span>
+              <select className={styles.select} value={formState.mode} onChange={handleBasicChange('mode')}>
+                <option value="live">实盘</option>
+                <option value="paper">模拟盘</option>
+                <option value="backtest">回测</option>
+              </select>
+            </label>
+            <label className={styles.field}>
+              <span className={styles.label}>策略模板</span>
+              <div className={styles.templateActions}>
+                <select
+                  className={styles.select}
+                  value={formState.templateId}
+                  onChange={handleTemplateChange}
+                >
+                  <option value="">手动配置</option>
+                  {templates.map((template) => (
+                    <option key={template.id} value={template.id}>
+                      {template.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className={styles.refreshButton}
+                  onClick={onRefreshTemplates}
+                  disabled={templatesLoading}
+                >
+                  刷新
+                </button>
+                {templatesLoading ? <span className={styles.templateStatus}>加载模板中...</span> : null}
+              </div>
+            </label>
+          </div>
+          <label className={styles.field}>
+            <span className={styles.label}>策略说明</span>
+            <textarea
+              className={styles.textarea}
+              value={formState.description}
+              onChange={handleBasicChange('description')}
+              placeholder="简要描述策略逻辑与风险提示"
+            />
+          </label>
+          <div className={styles.fieldGrid}>
+            <label className={styles.switchGroup}>
+              <input
+                type="checkbox"
+                checked={formState.enabled}
+                onChange={handleBasicChange('enabled')}
+              />
+              <span className={styles.switchLabel}>启用策略</span>
+            </label>
+            <label className={styles.switchGroup}>
+              <input
+                type="checkbox"
+                checked={formState.active}
+                onChange={handleBasicChange('active')}
+              />
+              <span className={styles.switchLabel}>立即进入运行态</span>
+            </label>
+            <label className={styles.switchGroup}>
+              <input
+                type="checkbox"
+                checked={formState.skipWeekends}
+                onChange={handleBasicChange('skipWeekends')}
+              />
+              <span className={styles.switchLabel}>周末暂停</span>
+            </label>
+          </div>
+          <label className={styles.field}>
+            <span className={styles.label}>标签</span>
+            <input
+              className={styles.input}
+              value={formState.tags}
+              onChange={handleBasicChange('tags')}
+              placeholder="使用逗号分隔，例如：趋势,短线"
+            />
+            <span className={styles.tagsHint}>标签用于筛选与统计展示，可留空。</span>
+          </label>
+        </section>
+
+        <section className={styles.section}>
+          <div className={styles.sectionHeader}>
+            <h3 className={styles.sectionTitle}>交易时段</h3>
+            <button type="button" className={styles.addButton} onClick={handleAddWindow}>
+              新增时段
+            </button>
+          </div>
+          <div className={styles.windowList}>
+            {formState.windows.map((window, index) => (
+              <div key={window.id} className={styles.windowRow}>
+                <label className={styles.field}>
+                  <span className={styles.label}>开始时间</span>
+                  <input
+                    className={styles.input}
+                    value={window.start}
+                    onChange={handleWindowChange(window.id, 'start')}
+                    placeholder="09:30"
+                  />
+                </label>
+                <label className={styles.field}>
+                  <span className={styles.label}>结束时间</span>
+                  <input
+                    className={styles.input}
+                    value={window.end}
+                    onChange={handleWindowChange(window.id, 'end')}
+                    placeholder="16:00"
+                  />
+                </label>
+                {formState.windows.length > 1 ? (
+                  <button
+                    type="button"
+                    className={styles.removeButton}
+                    onClick={() => handleRemoveWindow(window.id)}
+                  >
+                    删除
+                  </button>
+                ) : (
+                  <div />
+                )}
+                {index === 0 ? (
+                  <span className={styles.sectionHint}>时间格式支持 HH:mm 或 HH:mm:ss</span>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section className={styles.section}>
+          <div className={styles.sectionHeader}>
+            <h3 className={styles.sectionTitle}>参数配置</h3>
+            <button type="button" className={styles.addButton} onClick={handleAddParameter}>
+              新增参数
+            </button>
+          </div>
+          {selectedTemplate && !formState.parameters.length ? (
+            <div className={styles.sectionHint}>
+              模板 {selectedTemplate.name} 未提供可编辑参数，可根据实际需求新增。
+            </div>
+          ) : null}
+          <div className={styles.parameterList}>
+            {formState.parameters.map((parameter) => (
+              <div key={parameter.id} className={styles.parameterCard}>
+                <div className={styles.parameterHeader}>
+                  <div>
+                    <p className={styles.parameterTitle}>{parameter.label || parameter.name || '参数'}</p>
+                    <p className={styles.parameterMeta}>{parameter.type || '未指定类型'}</p>
+                  </div>
+                  <button
+                    type="button"
+                    className={styles.removeButton}
+                    onClick={() => handleRemoveParameter(parameter.id)}
+                  >
+                    移除
+                  </button>
+                </div>
+                <label className={styles.field}>
+                  <span className={styles.label}>名称</span>
+                  <input
+                    className={styles.input}
+                    value={parameter.name}
+                    onChange={handleParameterChange(parameter.id, 'name')}
+                    placeholder="参数标识"
+                  />
+                </label>
+                <label className={styles.field}>
+                  <span className={styles.label}>显示名称</span>
+                  <input
+                    className={styles.input}
+                    value={parameter.label}
+                    onChange={handleParameterChange(parameter.id, 'label')}
+                    placeholder="界面展示名称"
+                  />
+                </label>
+                <label className={styles.field}>
+                  <span className={styles.label}>类型</span>
+                  <input
+                    className={styles.input}
+                    value={parameter.type}
+                    onChange={handleParameterChange(parameter.id, 'type')}
+                    placeholder="例如：number / string / boolean"
+                  />
+                </label>
+                <label className={styles.field}>
+                  <span className={styles.label}>取值</span>
+                  <input
+                    className={styles.input}
+                    value={parameter.value}
+                    onChange={handleParameterChange(parameter.id, 'value')}
+                    placeholder="请输入参数数值"
+                  />
+                </label>
+                <label className={styles.field}>
+                  <span className={styles.label}>描述</span>
+                  <textarea
+                    className={styles.textarea}
+                    value={parameter.description}
+                    onChange={handleParameterChange(parameter.id, 'description')}
+                    placeholder="参数用途说明"
+                  />
+                </label>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {validationError ? <div className={styles.error}>{validationError}</div> : null}
+        {error ? <div className={styles.error}>{error}</div> : null}
+
+        <div className={styles.footer}>
+          <button type="button" className={`${styles.footerButton} ${styles.cancelButton}`} onClick={onClose}>
+            取消
+          </button>
+          <button
+            type="submit"
+            className={`${styles.footerButton} ${styles.submitButton}`}
+            disabled={submitting}
+          >
+            {submitting ? '保存中…' : '保存'}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+export default StrategyEditorModal;

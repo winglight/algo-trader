@@ -5,7 +5,8 @@ import type {
   StrategyPerformanceSnapshot,
   StrategyParameterConfig,
   StrategyScheduleConfig,
-  StrategyScheduleWindow
+  StrategyScheduleWindow,
+  StrategyTemplateItem
 } from '@features/dashboard/types';
 import { resolveRequestUrl } from './config.js';
 
@@ -14,6 +15,20 @@ export interface StrategyTemplatePayload {
   name: string;
   description?: string | null;
   parameters?: Record<string, Record<string, unknown>> | null;
+}
+
+export interface StrategyMutationPayload {
+  name: string;
+  symbol: string;
+  mode: StrategyItem['mode'];
+  templateId?: string | null;
+  description?: string | null;
+  skipWeekends?: boolean;
+  windows?: StrategyScheduleWindow[] | null;
+  parameters?: StrategyParameterConfig[] | null;
+  enabled?: boolean;
+  active?: boolean;
+  tags?: string[] | null;
 }
 
 export interface StrategyTemplateListResponse {
@@ -475,12 +490,29 @@ export const mapStrategyRecord = (payload: StrategyRecordPayload): StrategyItem 
     performanceSnapshot: null,
     lastUpdatedAt: typeof payload.updated_at === 'string' ? payload.updated_at : null,
     enabled: typeof payload.enabled === 'boolean' ? payload.enabled : undefined,
-    active: typeof payload.active === 'boolean' ? payload.active : undefined
+    active: typeof payload.active === 'boolean' ? payload.active : undefined,
+    tags: Array.isArray(payload.tags)
+      ? payload.tags.filter((tag): tag is string => typeof tag === 'string')
+      : null
   };
 };
 
 export const mapStrategyRecords = (payloads: StrategyRecordPayload[]): StrategyItem[] => {
   return payloads.map((payload) => mapStrategyRecord(payload));
+};
+
+const mapStrategyTemplate = (payload: StrategyTemplatePayload): StrategyTemplateItem => {
+  const parametersSource = payload.parameters ?? null;
+  const parameterEntries = parametersSource ? Object.values(parametersSource) : [];
+  const parameters = parameterEntries
+    .map((entry) => (entry ? mapParameter(entry as Record<string, unknown>) : null))
+    .filter((value): value is StrategyParameterConfig => Boolean(value));
+  return {
+    id: payload.identifier,
+    name: payload.name ?? payload.identifier,
+    description: typeof payload.description === 'string' ? payload.description : null,
+    parameters: parameters.length ? parameters : null
+  };
 };
 
 export const mapStrategyPerformance = (
@@ -544,6 +576,89 @@ export const fetchStrategyMetrics = async (
   return requestJson<StrategyMetricsResponse>(`/strategy/${params.strategyId}/metrics`, token);
 };
 
+const normalizeParameterValue = (value: unknown): unknown => {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed.length) {
+      return null;
+    }
+    if (trimmed === 'true' || trimmed === 'false') {
+      return trimmed === 'true';
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isNaN(parsed)) {
+      return parsed;
+    }
+    return trimmed;
+  }
+  return value ?? null;
+};
+
+const toParameterRequest = (parameter: StrategyParameterConfig): Record<string, unknown> => {
+  const payload: Record<string, unknown> = {
+    name: parameter.name,
+    label: parameter.label ?? parameter.name,
+    type: parameter.type ?? null,
+    value: normalizeParameterValue(parameter.value),
+    description: parameter.description ?? null
+  };
+  if (parameter.options?.length) {
+    payload.options = parameter.options.map((option) => ({
+      value: option.value,
+      label: option.label
+    }));
+  }
+  if (typeof parameter.min === 'number') {
+    payload.min = parameter.min;
+  }
+  if (typeof parameter.max === 'number') {
+    payload.max = parameter.max;
+  }
+  if (typeof parameter.step === 'number') {
+    payload.step = parameter.step;
+  }
+  if (parameter.defaultValue !== undefined) {
+    payload.default = parameter.defaultValue;
+  }
+  return payload;
+};
+
+const toStrategyMutationBody = (payload: StrategyMutationPayload): Record<string, unknown> => {
+  const body: Record<string, unknown> = {
+    name: payload.name,
+    title: payload.name,
+    symbol: payload.symbol,
+    instrument: payload.symbol,
+    mode: payload.mode,
+    strategy_type: payload.templateId ?? null,
+    template: payload.templateId ?? null,
+    description: payload.description ?? null,
+    enabled: payload.enabled ?? true,
+    active: payload.active ?? false,
+    skip_weekends: payload.skipWeekends ?? true
+  };
+
+  if (payload.windows && payload.windows.length) {
+    body.windows = payload.windows
+      .filter((window) => window.start && window.end)
+      .map((window) => ({ start: window.start, end: window.end }));
+  } else {
+    body.windows = [];
+  }
+
+  if (payload.parameters && payload.parameters.length) {
+    body.parameters = payload.parameters.map((parameter) => toParameterRequest(parameter));
+  } else {
+    body.parameters = [];
+  }
+
+  if (payload.tags && payload.tags.length) {
+    body.tags = payload.tags;
+  }
+
+  return body;
+};
+
 export const startStrategyRequest = async (
   token: string,
   params: StrategyStartParams
@@ -577,6 +692,11 @@ export const listStrategiesMapped = async (token: string): Promise<StrategyItem[
   return mapStrategyRecords(response.strategies ?? []);
 };
 
+export const listStrategyTemplatesMapped = async (token: string): Promise<StrategyTemplateItem[]> => {
+  const response = await fetchStrategyTemplates(token);
+  return (response.templates ?? []).map((template) => mapStrategyTemplate(template));
+};
+
 export const getStrategyPerformanceSnapshot = async (
   token: string,
   params: StrategyPerformanceParams
@@ -599,4 +719,32 @@ export const getStrategyMetricsSnapshot = async (
 ): Promise<StrategyMetricsSnapshot | null> => {
   const payload = await fetchStrategyMetrics(token, params);
   return mapStrategyMetrics(payload, payload.period ?? undefined);
+};
+
+export const createStrategyRequest = async (
+  token: string,
+  payload: StrategyMutationPayload
+): Promise<StrategyRecordPayload> => {
+  const body = toStrategyMutationBody(payload);
+  const response = await requestJson<{ strategy: StrategyRecordPayload }>('/strategy', token, {
+    method: 'POST',
+    body: JSON.stringify(body)
+  });
+  return response.strategy;
+};
+
+export const updateStrategyRequest = async (
+  token: string,
+  params: { strategyId: string; payload: StrategyMutationPayload }
+): Promise<StrategyRecordPayload> => {
+  const body = toStrategyMutationBody(params.payload);
+  const response = await requestJson<{ strategy: StrategyRecordPayload }>(
+    `/strategy/${params.strategyId}`,
+    token,
+    {
+      method: 'PUT',
+      body: JSON.stringify(body)
+    }
+  );
+  return response.strategy;
 };

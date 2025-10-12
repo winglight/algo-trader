@@ -1,7 +1,7 @@
 import { createSlice, PayloadAction } from '@reduxjs/toolkit';
 import type { OrderItem } from '@features/dashboard/types';
 import { initializeDashboard } from '@store/thunks/initializeDashboard';
-import { cancelAllOrders, cancelOrderById, fetchOrders } from '@store/thunks/orders';
+import { cancelAllOrders, cancelOrderById, fetchOrders, submitOrder } from '@store/thunks/orders';
 
 type RequestStatus = 'idle' | 'loading' | 'succeeded' | 'failed';
 
@@ -26,6 +26,9 @@ interface OrdersState {
   bulkCancelStatus: RequestStatus;
   bulkCancelError?: string;
   cancelAllSummary: Record<string, unknown> | null;
+  createStatus: RequestStatus;
+  createError?: string;
+  lastCreatedOrderId?: string;
 }
 
 const createInitialFilters = (): OrdersFilters => ({
@@ -45,7 +48,8 @@ const initialState: OrdersState = {
   filters: createInitialFilters(),
   cancellingIds: [],
   bulkCancelStatus: 'idle',
-  cancelAllSummary: null
+  cancelAllSummary: null,
+  createStatus: 'idle'
 };
 
 const upsertOrderItem = (state: OrdersState, order: OrderItem) => {
@@ -115,6 +119,11 @@ const ordersSlice = createSlice({
     },
     clearOrdersError(state) {
       state.error = undefined;
+    },
+    resetOrderCreation(state) {
+      state.createStatus = 'idle';
+      state.createError = undefined;
+      state.lastCreatedOrderId = undefined;
     }
   },
   extraReducers: (builder) => {
@@ -181,6 +190,19 @@ const ordersSlice = createSlice({
       .addCase(cancelAllOrders.rejected, (state, action) => {
         state.bulkCancelStatus = 'failed';
         state.bulkCancelError = action.error.message ?? '批量撤单失败';
+      })
+      .addCase(submitOrder.pending, (state) => {
+        state.createStatus = 'loading';
+        state.createError = undefined;
+      })
+      .addCase(submitOrder.fulfilled, (state, action) => {
+        state.createStatus = 'succeeded';
+        state.lastCreatedOrderId = action.payload.id;
+        upsertOrderItem(state, action.payload);
+      })
+      .addCase(submitOrder.rejected, (state, action) => {
+        state.createStatus = 'failed';
+        state.createError = action.error.message ?? '下单请求失败';
       });
   }
 });
@@ -196,7 +218,8 @@ export const {
   setPage,
   setPageSize,
   resetFilters,
-  clearOrdersError
+  clearOrdersError,
+  resetOrderCreation
 } = ordersSlice.actions;
 
 export default ordersSlice.reducer;

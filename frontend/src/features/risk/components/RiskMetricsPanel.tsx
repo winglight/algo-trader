@@ -20,17 +20,13 @@ function RiskMetricsPanel({ metrics, fallbackMode }: RiskMetricsPanelProps) {
   const reducePosition = metrics?.actions?.reduce_position ?? 0;
   const lastEventAt = metrics?.lastEventAt ?? null;
 
-  const badges = [
-    { label: fallbackMode === 'websocket' ? '实时订阅' : 'HTTP 轮询' }
-  ];
-
   return (
-    <PanelCard
-      title="风控指标"
-      subtitle="事件统计与执行动作概览"
-      badges={badges}
-    >
+    <PanelCard title="风控指标">
       <div className={styles.metricsGrid}>
+        <div className={styles.summaryRow}>
+          <span>{fallbackMode === 'websocket' ? '实时订阅' : 'HTTP 轮询'}</span>
+          {lastEventAt ? <span>最近事件：{new Date(lastEventAt).toLocaleString()}</span> : null}
+        </div>
         <div className={styles.metricCard}>
           <div className={styles.metricLabel}>累计事件</div>
           <div className={styles.metricValue}>{formatNumber(totalEvents)}</div>

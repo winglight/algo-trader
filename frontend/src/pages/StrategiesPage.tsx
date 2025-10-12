@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from 'react-redux';
 import LoadingIndicator from '@components/layout/LoadingIndicator';
 import RouteError from '@components/layout/RouteError';
 import StrategyDetailPanel from '@features/strategies/components/StrategyDetailPanel';
 import StrategyListCard from '@features/strategies/components/StrategyListCard';
+import StrategyEditorModal from '@components/modals/StrategyEditorModal';
 import { StrategyRealtimeClient } from '@services/strategyRealtime';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import type { RootState } from '@store/index';
@@ -11,10 +12,15 @@ import {
   loadStrategies,
   loadStrategyMetrics,
   loadStrategyPerformance,
+  loadStrategyTemplates,
   startStrategy,
-  stopStrategy
+  stopStrategy,
+  createStrategy,
+  updateStrategy,
+  type SaveStrategyArgs
 } from '@store/thunks/strategies';
-import { selectStrategy } from '@store/slices/strategiesSlice';
+import { resetStrategySave, selectStrategy } from '@store/slices/strategiesSlice';
+import type { StrategyItem } from '@features/dashboard/types';
 import PageHeader from './components/PageHeader';
 import styles from './PageLayout.module.css';
 
@@ -30,9 +36,15 @@ function StrategiesPage() {
   const performanceMap = useAppSelector((state) => state.strategies.performance);
   const operations = useAppSelector((state) => state.strategies.operations);
   const fallbackMode = useAppSelector((state) => state.strategies.fallbackMode);
+  const strategyTemplates = useAppSelector((state) => state.strategies.templates);
+  const templatesStatus = useAppSelector((state) => state.strategies.templatesStatus);
+  const strategySaveStatus = useAppSelector((state) => state.strategies.saveStatus);
+  const strategySaveError = useAppSelector((state) => state.strategies.saveError ?? null);
   const token = useAppSelector((state) => state.auth.token);
 
   const realtimeRef = useRef<StrategyRealtimeClient | null>(null);
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editingStrategy, setEditingStrategy] = useState<StrategyItem | null>(null);
 
   useEffect(() => {
     if (status === 'idle' && token) {
@@ -71,10 +83,38 @@ function StrategiesPage() {
     };
   }, [dispatch, store, token]);
 
+  useEffect(() => {
+    if (!editorOpen) {
+      return;
+    }
+    if (templatesStatus === 'idle') {
+      void dispatch(loadStrategyTemplates());
+    }
+  }, [dispatch, editorOpen, templatesStatus]);
+
+  useEffect(() => {
+    if (!editorOpen) {
+      return;
+    }
+    if (strategySaveStatus === 'succeeded') {
+      setEditorOpen(false);
+      setEditingStrategy(null);
+      dispatch(resetStrategySave());
+      void dispatch(loadStrategies());
+    }
+  }, [dispatch, editorOpen, strategySaveStatus]);
+
   const selectedStrategy = useMemo(
     () => strategies.find((strategy) => strategy.id === selectedId) ?? null,
     [strategies, selectedId]
   );
+
+  const editorStrategy = useMemo(() => {
+    if (!editingStrategy) {
+      return null;
+    }
+    return strategies.find((strategy) => strategy.id === editingStrategy.id) ?? editingStrategy;
+  }, [editingStrategy, strategies]);
 
   const selectedMetrics = selectedId
     ? metricsMap[selectedId] ?? selectedStrategy?.metricsSnapshot ?? null
@@ -91,12 +131,52 @@ function StrategiesPage() {
     return <RouteError status={500} message={error ?? '加载策略数据失败'} />;
   }
 
+  const handleOpenCreate = () => {
+    dispatch(resetStrategySave());
+    setEditingStrategy(null);
+    setEditorOpen(true);
+  };
+
+  const handleOpenEdit = () => {
+    if (!selectedStrategy) {
+      return;
+    }
+    dispatch(resetStrategySave());
+    setEditingStrategy(selectedStrategy);
+    setEditorOpen(true);
+  };
+
+  const handleCloseEditor = () => {
+    setEditorOpen(false);
+    setEditingStrategy(null);
+    dispatch(resetStrategySave());
+  };
+
+  const handleSubmitStrategy = (payload: SaveStrategyArgs) => {
+    if (payload.id) {
+      void dispatch(updateStrategy(payload));
+    } else {
+      void dispatch(createStrategy(payload));
+    }
+  };
+
   return (
     <div className={styles.page}>
       <PageHeader
         title="策略管理中心"
         description="集中管理策略启停、参数与实时运行指标，支持回退轮询模式监控。"
         actions={[
+          {
+            label: '新增策略',
+            variant: 'primary',
+            onClick: handleOpenCreate
+          },
+          {
+            label: '编辑当前',
+            variant: 'outline',
+            onClick: handleOpenEdit,
+            disabled: !selectedStrategy
+          },
           {
             label: '刷新列表',
             variant: 'primary',
@@ -138,6 +218,19 @@ function StrategiesPage() {
           fallbackMode={fallbackMode}
         />
       </div>
+      <StrategyEditorModal
+        open={editorOpen}
+        strategy={editorStrategy}
+        templates={strategyTemplates}
+        templatesLoading={templatesStatus === 'loading'}
+        submitting={strategySaveStatus === 'loading'}
+        error={strategySaveError}
+        onRefreshTemplates={() => {
+          void dispatch(loadStrategyTemplates());
+        }}
+        onSubmit={handleSubmitStrategy}
+        onClose={handleCloseEditor}
+      />
     </div>
   );
 }

@@ -10,6 +10,15 @@ import {
 
 export type RequestStatus = 'idle' | 'loading' | 'succeeded' | 'failed';
 
+interface NotificationFiltersState {
+  severity: 'all' | NotificationItem['severity'];
+  status: string;
+  channel: string;
+  unreadOnly: boolean;
+  since: string | null;
+  search: string;
+}
+
 interface NotificationsState {
   items: NotificationItem[];
   unreadIds: string[];
@@ -20,6 +29,7 @@ interface NotificationsState {
   lastFetchedAt?: string;
   acknowledgingIds: string[];
   deletingIds: string[];
+  filters: NotificationFiltersState;
 }
 
 const initialState: NotificationsState = {
@@ -29,7 +39,15 @@ const initialState: NotificationsState = {
   total: 0,
   status: 'idle',
   acknowledgingIds: [],
-  deletingIds: []
+  deletingIds: [],
+  filters: {
+    severity: 'all',
+    status: '',
+    channel: '',
+    unreadOnly: false,
+    since: null,
+    search: ''
+  }
 };
 
 const sortByTimestampDesc = (a: NotificationItem, b: NotificationItem) =>
@@ -66,6 +84,27 @@ const notificationsSlice = createSlice({
     },
     clearNotificationsError(state) {
       state.error = undefined;
+    },
+    setNotificationSeverity(state, action: PayloadAction<NotificationFiltersState['severity']>) {
+      state.filters.severity = action.payload;
+    },
+    setNotificationStatus(state, action: PayloadAction<string>) {
+      state.filters.status = action.payload;
+    },
+    setNotificationChannel(state, action: PayloadAction<string>) {
+      state.filters.channel = action.payload;
+    },
+    setNotificationUnreadOnly(state, action: PayloadAction<boolean>) {
+      state.filters.unreadOnly = action.payload;
+    },
+    setNotificationSince(state, action: PayloadAction<string | null>) {
+      state.filters.since = action.payload;
+    },
+    setNotificationSearch(state, action: PayloadAction<string>) {
+      state.filters.search = action.payload;
+    },
+    resetNotificationFilters(state) {
+      state.filters = { ...initialState.filters };
     }
   },
   extraReducers: (builder) => {
@@ -177,7 +216,14 @@ export const {
   pushNotification,
   markNotificationRead,
   markAllNotificationsRead,
-  clearNotificationsError
+  clearNotificationsError,
+  setNotificationSeverity,
+  setNotificationStatus,
+  setNotificationChannel,
+  setNotificationUnreadOnly,
+  setNotificationSince,
+  setNotificationSearch,
+  resetNotificationFilters
 } = notificationsSlice.actions;
 
 export default notificationsSlice.reducer;

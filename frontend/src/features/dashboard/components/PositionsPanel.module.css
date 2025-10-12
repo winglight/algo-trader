@@ -1,28 +1,36 @@
-.tableWrapper {
-  border: 1px solid rgba(122, 152, 255, 0.18);
-  border-radius: 14px;
-  overflow: hidden;
+.card {
+  display: flex;
+  flex-direction: column;
+}
+
+.tableScroller {
+  width: 100%;
+  overflow-x: auto;
 }
 
 .table {
   width: 100%;
+  min-width: 720px;
   border-collapse: collapse;
-  font-size: 0.85rem;
+  font-size: 0.82rem;
 }
 
 .table thead {
-  background: rgba(12, 16, 28, 0.9);
+  background: rgba(15, 23, 42, 0.75);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 
 .table th,
 .table td {
-  padding: 0.6rem 0.75rem;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  padding: 0.55rem 0.75rem;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
   text-align: left;
+  white-space: nowrap;
 }
 
 .table tbody tr:nth-child(even) {
-  background: rgba(10, 14, 26, 0.6);
+  background: rgba(15, 23, 42, 0.35);
 }
 
 .symbolButton {
@@ -33,6 +41,11 @@
   text-decoration: underline;
   padding: 0;
   font: inherit;
+}
+
+.symbolButton:hover,
+.symbolButton:focus {
+  color: #bfdbfe;
 }
 
 .directionLong {

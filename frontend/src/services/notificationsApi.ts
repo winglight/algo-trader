@@ -95,15 +95,51 @@ const generateId = (): string => {
   return `notification-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 };
 
-export const mapNotificationRecord = (payload: NotificationRecordPayload): NotificationItem => ({
-  id: payload.id ?? generateId(),
-  severity: normalizeSeverity(payload.level),
-  title: payload.title ?? payload.category ?? '系统通知',
-  message: payload.message ?? '—',
-  timestamp: payload.created_at ?? new Date().toISOString(),
-  read: Boolean(payload.read),
-  acknowledgedAt: payload.read_at ?? null
-});
+const extractString = (value: unknown): string | null => {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed.length > 0) {
+      return trimmed;
+    }
+  }
+  return null;
+};
+
+export const mapNotificationRecord = (payload: NotificationRecordPayload): NotificationItem => {
+  const metadata = (payload.metadata ?? {}) as Record<string, unknown>;
+  const channel =
+    extractString(metadata.channel) ??
+    extractString(metadata.transport) ??
+    extractString(metadata.medium) ??
+    extractString((payload as Record<string, unknown>).channel);
+  const status =
+    extractString(metadata.status) ??
+    extractString(metadata.state) ??
+    extractString((payload as Record<string, unknown>).status);
+  const event =
+    extractString(metadata.event) ??
+    extractString(metadata.category) ??
+    extractString(payload.category ?? undefined);
+  const errorDetail =
+    extractString(metadata.error) ??
+    extractString(metadata.reason) ??
+    extractString(metadata.detail) ??
+    extractString((payload as Record<string, unknown>).error);
+
+  return {
+    id: payload.id ?? generateId(),
+    severity: normalizeSeverity(payload.level),
+    title: payload.title ?? payload.category ?? '系统通知',
+    message: payload.message ?? '—',
+    timestamp: payload.created_at ?? new Date().toISOString(),
+    read: Boolean(payload.read),
+    acknowledgedAt: payload.read_at ?? null,
+    channel,
+    status,
+    event,
+    errorDetail
+  };
+};
 
 export const listNotifications = async (
   token: string,

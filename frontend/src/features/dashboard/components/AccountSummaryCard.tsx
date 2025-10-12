@@ -1,4 +1,4 @@
-import PanelCard from './PanelCard';
+import PanelCard, { PanelAction } from './PanelCard';
 import styles from './AccountSummaryCard.module.css';
 import { AccountSummary } from '../types';
 
@@ -18,45 +18,43 @@ function formatCurrency(value: number, currency: string | null | undefined) {
 }
 
 function AccountSummaryCard({ account, onRefresh, onViewDetails }: AccountSummaryCardProps) {
+  const actions: PanelAction[] = [
+    onRefresh ? { label: '刷新', onClick: onRefresh } : null,
+    onViewDetails ? { label: '资金明细', onClick: onViewDetails } : null
+  ].filter(Boolean) as PanelAction[];
+
   return (
-    <PanelCard
-      title="账户概览"
-      subtitle="实时账户资金与盈亏"
-      actions={[
-        onRefresh ? { label: '刷新', onClick: onRefresh } : null,
-        onViewDetails ? { label: '资金明细', onClick: onViewDetails } : null
-      ].filter(Boolean) as { label: string; onClick?: () => void }[]}
-      badges={[
-        { label: `账户：${account.accountId}` },
-        account.currency ? { label: `币种：${account.currency}` } : null
-      ].filter(Boolean) as { label: string }[]}
-    >
-      <div className={styles.summaryGrid}>
-        <div className={styles.metric}>
+    <PanelCard title="账户概览" actions={actions} className={styles.card}>
+      <div className={styles.metaRow}>
+        <div className={styles.accountId}>账户：{account.accountId}</div>
+        {account.currency ? <div className={styles.currency}>币种：{account.currency}</div> : null}
+      </div>
+      <div className={styles.metricsGrid}>
+        <div className={styles.metricBlock}>
           <span className={styles.label}>账户净值</span>
           <span className={styles.value}>{formatCurrency(account.equity, account.currency)}</span>
         </div>
-        <div className={styles.metric}>
+        <div className={styles.metricBlock}>
           <span className={styles.label}>可用资金</span>
           <span className={styles.value}>{formatCurrency(account.available, account.currency)}</span>
         </div>
-        <div className={styles.metric}>
+        <div className={styles.metricBlock}>
           <span className={styles.label}>当日盈亏</span>
-          <span className={`${styles.value} ${account.pnlDaily >= 0 ? styles.positive : styles.negative}`.trim()}>
+          <span className={styles.valueStrong} data-positive={account.pnlDaily >= 0}>
             {formatCurrency(account.pnlDaily, account.currency)}
           </span>
         </div>
-        <div className={styles.metric}>
+        <div className={styles.metricBlock}>
           <span className={styles.label}>累计盈亏</span>
-          <span className={`${styles.value} ${account.pnlTotal >= 0 ? styles.positive : styles.negative}`.trim()}>
+          <span className={styles.valueStrong} data-positive={account.pnlTotal >= 0}>
             {formatCurrency(account.pnlTotal, account.currency)}
           </span>
         </div>
-        <div className={styles.metric}>
+        <div className={styles.metricBlock}>
           <span className={styles.label}>账户余额</span>
           <span className={styles.value}>{formatCurrency(account.balance, account.currency)}</span>
         </div>
-        <div className={styles.metric}>
+        <div className={styles.metricBlock}>
           <span className={styles.label}>占用保证金</span>
           <span className={styles.value}>{formatCurrency(account.marginUsed, account.currency)}</span>
         </div>

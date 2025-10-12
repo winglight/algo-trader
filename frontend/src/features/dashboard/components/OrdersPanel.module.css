@@ -1,11 +1,19 @@
-.tableWrapper {
+
+.card {
+  gap: 0;
+}
+
+.tableScroller {
   border: 1px solid rgba(122, 152, 255, 0.18);
   border-radius: 14px;
-  overflow: hidden;
+  overflow-x: auto;
+  overflow-y: hidden;
+  background: rgba(10, 14, 26, 0.65);
 }
 
 .table {
   width: 100%;
+  min-width: 880px;
   border-collapse: collapse;
   font-size: 0.8rem;
 }
@@ -16,10 +24,10 @@
 
 .table th,
 .table td {
-  padding: 0.55rem 0.65rem;
+  padding: 0.55rem 0.75rem;
   border-bottom: 1px solid rgba(255, 255, 255, 0.05);
   text-align: left;
-}
+  }
 
 .table tbody tr:nth-child(even) {
   background: rgba(10, 14, 26, 0.6);
@@ -78,4 +86,18 @@
   padding: 0.35rem 0.65rem;
   font-size: 0.75rem;
   cursor: pointer;
+}
+
+.tableScroller::-webkit-scrollbar {
+  height: 6px;
+}
+
+.tableScroller::-webkit-scrollbar-track {
+  background: rgba(15, 23, 42, 0.35);
+  border-radius: 999px;
+}
+
+.tableScroller::-webkit-scrollbar-thumb {
+  background: rgba(96, 165, 250, 0.55);
+  border-radius: 999px;
 }

@@ -12,6 +12,7 @@ import uiReducer from './slices/uiSlice';
 import documentationReducer from './slices/documentationSlice';
 import systemReducer from './slices/systemSlice';
 import logsReducer from './slices/logsSlice';
+import monitorReducer from './slices/monitorSlice';
 
 export const store = configureStore({
   reducer: {
@@ -27,7 +28,8 @@ export const store = configureStore({
     optimizer: optimizerReducer,
     documentation: documentationReducer,
     system: systemReducer,
-    logs: logsReducer
+    logs: logsReducer,
+    monitor: monitorReducer
   }
 });
 

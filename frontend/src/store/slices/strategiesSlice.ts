@@ -3,15 +3,19 @@ import type {
   StrategyFallbackMode,
   StrategyItem,
   StrategyMetricsSnapshot,
-  StrategyPerformanceSnapshot
+  StrategyPerformanceSnapshot,
+  StrategyTemplateItem
 } from '@features/dashboard/types';
 import { initializeDashboard } from '@store/thunks/initializeDashboard';
 import {
   loadStrategies,
   loadStrategyMetrics,
   loadStrategyPerformance,
+  loadStrategyTemplates,
   startStrategy,
-  stopStrategy
+  stopStrategy,
+  createStrategy,
+  updateStrategy
 } from '@store/thunks/strategies';
 
 export type RequestStatus = 'idle' | 'loading' | 'succeeded' | 'failed';
@@ -25,6 +29,11 @@ interface StrategiesState {
   performance: Record<string, StrategyPerformanceSnapshot | null>;
   operations: Record<string, RequestStatus>;
   fallbackMode: StrategyFallbackMode;
+  templates: StrategyTemplateItem[];
+  templatesStatus: RequestStatus;
+  templatesError?: string;
+  saveStatus: RequestStatus;
+  saveError?: string | null;
 }
 
 const createStrategyItem = (
@@ -45,7 +54,8 @@ const createStrategyItem = (
   performanceSnapshot: partial.performanceSnapshot ?? null,
   lastUpdatedAt: partial.lastUpdatedAt ?? null,
   enabled: typeof partial.enabled === 'boolean' ? partial.enabled : partial.status !== 'stopped',
-  active: typeof partial.active === 'boolean' ? partial.active : partial.status === 'running'
+  active: typeof partial.active === 'boolean' ? partial.active : partial.status === 'running',
+  tags: partial.tags ?? null
 });
 
 const mergeStrategyItem = (
@@ -65,7 +75,11 @@ const initialState: StrategiesState = {
   metrics: {},
   performance: {},
   operations: {},
-  fallbackMode: 'websocket'
+  fallbackMode: 'websocket',
+  templates: [],
+  templatesStatus: 'idle',
+  saveStatus: 'idle',
+  saveError: null
 };
 
 const strategiesSlice = createSlice({
@@ -149,6 +163,11 @@ const strategiesSlice = createSlice({
       action: PayloadAction<{ id: string; status: RequestStatus }>
     ) {
       state.operations[action.payload.id] = action.payload.status;
+    },
+    resetStrategySave(state) {
+      state.saveStatus = 'idle';
+      state.saveError = null;
+      delete state.operations.__create__;
     }
   },
   extraReducers: (builder) => {
@@ -186,6 +205,18 @@ const strategiesSlice = createSlice({
         state.status = 'failed';
         state.error = action.error.message;
       })
+      .addCase(loadStrategyTemplates.pending, (state) => {
+        state.templatesStatus = 'loading';
+        state.templatesError = undefined;
+      })
+      .addCase(loadStrategyTemplates.fulfilled, (state, action) => {
+        state.templatesStatus = 'succeeded';
+        state.templates = action.payload;
+      })
+      .addCase(loadStrategyTemplates.rejected, (state, action) => {
+        state.templatesStatus = 'failed';
+        state.templatesError = action.error.message;
+      })
       .addCase(loadStrategyPerformance.fulfilled, (state, action) => {
         state.performance[action.payload.id] = action.payload.performance;
         const index = state.items.findIndex((strategy) => strategy.id === action.payload.id);
@@ -213,6 +244,28 @@ const strategiesSlice = createSlice({
           });
         }
       })
+      .addCase(createStrategy.pending, (state) => {
+        state.saveStatus = 'loading';
+        state.saveError = null;
+        state.operations.__create__ = 'loading';
+      })
+      .addCase(createStrategy.fulfilled, (state, action) => {
+        const strategy = createStrategyItem(action.payload);
+        const index = state.items.findIndex((item) => item.id === strategy.id);
+        if (index === -1) {
+          state.items.push(strategy);
+        } else {
+          state.items[index] = mergeStrategyItem(state.items[index], strategy);
+        }
+        state.operations[strategy.id] = 'succeeded';
+        state.operations.__create__ = 'succeeded';
+        state.saveStatus = 'succeeded';
+      })
+      .addCase(createStrategy.rejected, (state, action) => {
+        state.saveStatus = 'failed';
+        state.saveError = action.error.message ?? '策略创建失败';
+        state.operations.__create__ = 'failed';
+      })
       .addCase(startStrategy.pending, (state, action) => {
         if (action.meta.arg?.strategyId) {
           state.operations[action.meta.arg.strategyId] = 'loading';
@@ -233,6 +286,33 @@ const strategiesSlice = createSlice({
         if (strategyId) {
           state.operations[strategyId] = 'failed';
           state.error = action.error.message;
+        }
+      })
+      .addCase(updateStrategy.pending, (state, action) => {
+        state.saveStatus = 'loading';
+        state.saveError = null;
+        const strategyId = action.meta.arg?.id;
+        if (strategyId) {
+          state.operations[strategyId] = 'loading';
+        }
+      })
+      .addCase(updateStrategy.fulfilled, (state, action) => {
+        const strategy = createStrategyItem(action.payload);
+        const index = state.items.findIndex((item) => item.id === strategy.id);
+        if (index === -1) {
+          state.items.push(strategy);
+        } else {
+          state.items[index] = mergeStrategyItem(state.items[index], strategy);
+        }
+        state.operations[strategy.id] = 'succeeded';
+        state.saveStatus = 'succeeded';
+      })
+      .addCase(updateStrategy.rejected, (state, action) => {
+        state.saveStatus = 'failed';
+        state.saveError = action.error.message ?? '策略更新失败';
+        const strategyId = action.meta.arg?.id;
+        if (strategyId) {
+          state.operations[strategyId] = 'failed';
         }
       })
       .addCase(stopStrategy.pending, (state, action) => {
@@ -269,7 +349,8 @@ export const {
   setStrategyMetrics,
   setStrategyPerformance,
   setStrategyFallbackMode,
-  setStrategyOperationStatus
+  setStrategyOperationStatus,
+  resetStrategySave
 } = strategiesSlice.actions;
 
 export default strategiesSlice.reducer;
