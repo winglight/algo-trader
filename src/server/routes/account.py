@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
@@ -20,6 +21,8 @@ from ..account import (
 )
 from ..discovery import ServiceDiscovery, ServiceDiscoveryError, ServiceInstance
 from ..security import AuthenticatedUser, get_current_user
+
+LOGGER = logging.getLogger(__name__)
 
 router = APIRouter(tags=["account"])
 compat_router = APIRouter(prefix="/api", tags=["account"], include_in_schema=False)
@@ -49,20 +52,43 @@ async def _get_account_client(
     base_url = getattr(settings, "account_service_url", None)
     timeout = getattr(settings, "account_request_timeout", 5.0)
     if base_url:
+        LOGGER.info(
+            "Using configured account service URL",
+            extra={
+                "account_service.url": base_url,
+                "account_service.timeout": timeout,
+            },
+        )
         client = AccountServiceClient(base_url, timeout=timeout)
         request.app.state.account_client = client
         return client, None
 
     discovery, instance, warning = await _resolve_account_service(request)
     if instance is None or not getattr(instance, "url", None):
+        if warning:
+            LOGGER.warning("Account service discovery warning", extra={"account_service.warning": warning})
         return None, warning or "Account service endpoint is not registered"
 
+    LOGGER.info(
+        "Discovered account service instance",
+        extra={
+            "account_service.url": instance.url,
+            "account_service.timeout": timeout,
+        },
+    )
     client = AccountServiceClient(instance.url, timeout=timeout)
     request.app.state.account_client = client
     return client, warning
 
 
 def _handle_response_error(exc: AccountServiceResponseError) -> HTTPException:
+    LOGGER.error(
+        "Account service responded with error",
+        extra={
+            "account_service.status_code": exc.status_code,
+            "account_service.detail": exc.detail,
+        },
+    )
     return HTTPException(
         status_code=exc.status_code,
         detail=exc.detail or "Account service returned an error",
@@ -125,15 +151,30 @@ async def _subscribe_to_account_updates(
 ) -> AccountSubscriptionStatus:
     client, warning = await _get_account_client(request)
     if client is None:
+        LOGGER.warning(
+            "Account service client unavailable; serving fallback subscription status",
+            extra={"account_service.warning": warning},
+        )
         _apply_warning(response, warning)
         return _fallback_subscription_status("offline")
     try:
         status_payload = await client.subscribe()
     except AccountServiceUnavailable as exc:
+        LOGGER.warning(
+            "Account service unavailable during subscription request",
+            extra={"account_service.error": str(exc)},
+        )
         _apply_warning(response, str(exc))
         return _fallback_subscription_status("offline")
     except AccountServiceResponseError as exc:
         if exc.status_code >= 500:
+            LOGGER.error(
+                "Account service error during subscription request",
+                extra={
+                    "account_service.status_code": exc.status_code,
+                    "account_service.detail": exc.detail,
+                },
+            )
             _apply_warning(
                 response,
                 exc.detail or "Account service returned an error",
@@ -152,15 +193,30 @@ async def _unsubscribe_from_account_updates(
 ) -> AccountSubscriptionStatus:
     client, warning = await _get_account_client(request)
     if client is None:
+        LOGGER.warning(
+            "Account service client unavailable; serving fallback subscription status",
+            extra={"account_service.warning": warning},
+        )
         _apply_warning(response, warning)
         return _fallback_subscription_status("offline")
     try:
         status_payload = await client.unsubscribe()
     except AccountServiceUnavailable as exc:
+        LOGGER.warning(
+            "Account service unavailable during unsubscribe request",
+            extra={"account_service.error": str(exc)},
+        )
         _apply_warning(response, str(exc))
         return _fallback_subscription_status("offline")
     except AccountServiceResponseError as exc:
         if exc.status_code >= 500:
+            LOGGER.error(
+                "Account service error during unsubscribe request",
+                extra={
+                    "account_service.status_code": exc.status_code,
+                    "account_service.detail": exc.detail,
+                },
+            )
             _apply_warning(
                 response,
                 exc.detail or "Account service returned an error",
@@ -180,15 +236,30 @@ async def _fetch_account_summary(
 ) -> AccountSummaryResponse:
     client, warning = await _get_account_client(request)
     if client is None:
+        LOGGER.warning(
+            "Account service client unavailable; serving fallback summary",
+            extra={"account_service.warning": warning},
+        )
         _apply_warning(response, warning)
         return _fallback_summary_response()
     try:
         summary = await client.fetch_summary(refresh=refresh)
     except AccountServiceUnavailable as exc:
+        LOGGER.warning(
+            "Account service unavailable during summary fetch",
+            extra={"account_service.error": str(exc)},
+        )
         _apply_warning(response, str(exc))
         return _fallback_summary_response()
     except AccountServiceResponseError as exc:
         if exc.status_code >= 500:
+            LOGGER.error(
+                "Account service error during summary fetch",
+                extra={
+                    "account_service.status_code": exc.status_code,
+                    "account_service.detail": exc.detail,
+                },
+            )
             _apply_warning(
                 response,
                 exc.detail or "Account service returned an error",
@@ -227,15 +298,30 @@ async def _fetch_account_positions(
 ) -> AccountPositionsResponse:
     client, warning = await _get_account_client(request)
     if client is None:
+        LOGGER.warning(
+            "Account service client unavailable; serving fallback positions",
+            extra={"account_service.warning": warning},
+        )
         _apply_warning(response, warning)
         return _fallback_positions_response()
     try:
         positions = await client.fetch_positions(refresh=refresh)
     except AccountServiceUnavailable as exc:
+        LOGGER.warning(
+            "Account service unavailable during positions fetch",
+            extra={"account_service.error": str(exc)},
+        )
         _apply_warning(response, str(exc))
         return _fallback_positions_response()
     except AccountServiceResponseError as exc:
         if exc.status_code >= 500:
+            LOGGER.error(
+                "Account service error during positions fetch",
+                extra={
+                    "account_service.status_code": exc.status_code,
+                    "account_service.detail": exc.detail,
+                },
+            )
             _apply_warning(
                 response,
                 exc.detail or "Account service returned an error",
