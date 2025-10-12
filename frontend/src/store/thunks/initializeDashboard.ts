@@ -165,7 +165,6 @@ export const initializeDashboard = createAsyncThunk<DashboardInitializationPaylo
     const selectedTimeframe = timeframes[0]?.value ?? fallbackTimeframes[0].value;
 
     let marketKline: DashboardData['marketKline'] = null;
-    let marketAvailability: DashboardData['marketAvailability'] = null;
     let marketTicker: DashboardData['marketTicker'] = null;
 
     if (selectedSymbol && selectedTimeframe) {
@@ -175,7 +174,6 @@ export const initializeDashboard = createAsyncThunk<DashboardInitializationPaylo
           timeframe: selectedTimeframe
         });
         marketKline = marketSnapshot.kline ?? null;
-        marketAvailability = marketSnapshot.availability ?? null;
         marketTicker = marketSnapshot.ticker ?? null;
       } catch (error) {
         console.warn('加载行情快照失败，将使用空图表：', error);
@@ -195,7 +193,6 @@ export const initializeDashboard = createAsyncThunk<DashboardInitializationPaylo
       timeframes,
       selectedTimeframe,
       marketKline,
-      marketAvailability,
       marketTicker
     };
 

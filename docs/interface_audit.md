@@ -27,7 +27,6 @@
 | 订单 | POST | http://localhost:8000/orders/bulk | `src/server/routes/orders.py` L209-L228【F:src/server/routes/orders.py†L205-L228】 |
 | 行情 | GET | http://localhost:8000/market/historical | `src/server/routes/market.py` L42-L101【F:src/server/routes/market.py†L42-L135】 |
 | 行情 | GET | http://localhost:8000/market/kline | `src/server/routes/market.py` L72-L102【F:src/server/routes/market.py†L72-L135】 |
-| 行情 | GET | http://localhost:8000/market/availability | `src/server/routes/market.py` L104-L133【F:src/server/routes/market.py†L104-L133】 |
 | 行情目录 | GET | http://localhost:8000/data/market/ranges | `src/server/routes/data.py` L47-L67【F:src/server/routes/data.py†L47-L67】 |
 | 行情目录 | POST | http://localhost:8000/data/market/catalog/refresh | `src/server/routes/data.py` L70-L85【F:src/server/routes/data.py†L70-L85】 |
 | 行情目录 | POST | http://localhost:8000/data/market/backfill | `src/server/routes/data.py` L87-L105【F:src/server/routes/data.py†L87-L105】 |

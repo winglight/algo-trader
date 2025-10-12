@@ -1,9 +1,4 @@
-import type {
-  MarketAvailability,
-  MarketBar,
-  MarketFallbackMode,
-  MarketTickerSnapshot
-} from '../types';
+import type { MarketBar, MarketFallbackMode, MarketTickerSnapshot } from '../types';
 import PanelCard, { PanelAction } from './PanelCard';
 import styles from './ChartArea.module.css';
 
@@ -12,7 +7,6 @@ interface ChartAreaProps {
   timeframe: string;
   bars: MarketBar[];
   ticker: MarketTickerSnapshot | null;
-  availability: MarketAvailability | null;
   fallbackMode: MarketFallbackMode | null;
 }
 
@@ -67,7 +61,7 @@ const formatTimeShort = (value: string | undefined | null): string => {
   }
 };
 
-function ChartArea({ symbol, timeframe, bars, ticker, availability, fallbackMode }: ChartAreaProps) {
+function ChartArea({ symbol, timeframe, bars, ticker, fallbackMode }: ChartAreaProps) {
   const latestBar = bars.length > 0 ? bars[bars.length - 1] : undefined;
   const previousBar = bars.length > 1 ? bars[bars.length - 2] : undefined;
   const lastPrice = ticker?.last ?? latestBar?.close ?? null;
@@ -99,10 +93,6 @@ function ChartArea({ symbol, timeframe, bars, ticker, availability, fallbackMode
     return Math.min(min, bar.low);
   }, null);
   const recentBars = bars.slice(-6).reverse();
-
-  const availabilityText = availability
-    ? `覆盖区间：${formatTime(availability.start)} ~ ${formatTime(availability.end)} · 文件 ${availability.fileCount} 个`
-    : '尚未从服务端获取到可用的历史行情范围（展示占位数据）';
 
   const actions: PanelAction[] = [
     { label: '加载更多历史' },
@@ -180,7 +170,6 @@ function ChartArea({ symbol, timeframe, bars, ticker, availability, fallbackMode
             </tbody>
           </table>
         </div>
-        <div className={styles.availability}>{availabilityText}</div>
       </div>
     </PanelCard>
   );
