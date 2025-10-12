@@ -6,6 +6,16 @@ import App from './App';
 import { store } from './store';
 import '@styles/global.css';
 
+const globalWithEnv = globalThis as typeof globalThis & {
+  __VITE_ENV__?: Record<string, unknown>;
+};
+
+const runtimeEnv = import.meta.env as unknown as Record<string, unknown>;
+globalWithEnv.__VITE_ENV__ = {
+  ...globalWithEnv.__VITE_ENV__,
+  ...runtimeEnv
+};
+
 ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
   <React.StrictMode>
     <Provider store={store}>
