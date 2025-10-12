@@ -1,0 +1,183 @@
+import asyncio
+from datetime import datetime, timezone
+from decimal import Decimal
+from typing import Awaitable, Callable
+
+from src.dom.service import DomLevel, DomSnapshot, DomSymbolConfig
+from src.orders.models import OrderSide
+from src.risk.engine import RiskDecision
+from src.strategies.templates import DomStructureStrategy
+
+
+class DummyDomService:
+    def __init__(self) -> None:
+        self.listeners: list[Callable[[DomSnapshot], Awaitable[None] | None]] = []
+        self.started_symbols: list[DomSymbolConfig] = []
+        self.stopped_symbols: list[str] = []
+        self.running = True
+
+    def register_listener(
+        self, listener: Callable[[DomSnapshot], Awaitable[None] | None]
+    ) -> Callable[[], None]:
+        self.listeners.append(listener)
+
+        def _remove() -> None:
+            if listener in self.listeners:
+                self.listeners.remove(listener)
+
+        return _remove
+
+    def is_running(self) -> bool:
+        return self.running
+
+    async def start(self) -> None:
+        self.running = True
+
+    async def start_symbol(self, config: DomSymbolConfig) -> None:
+        self.started_symbols.append(config)
+
+    async def stop_symbol(self, symbol: str) -> None:
+        self.stopped_symbols.append(symbol)
+
+
+class BlockingRiskEngine:
+    def evaluate_order(self, context) -> RiskDecision:
+        return RiskDecision(permitted=False, reason="blocked")
+
+
+def test_strategy_start_and_stop_wires_dom_service() -> None:
+    asyncio.run(_run_start_and_stop())
+
+
+async def _run_start_and_stop() -> None:
+    service = DummyDomService()
+    strategy = DomStructureStrategy(name="dom-structure", symbol="ES")
+    strategy.set_dependencies(dom_service=service)
+
+    assert strategy.start() is True
+    await asyncio.sleep(0)
+    assert len(service.listeners) == 1
+    assert service.started_symbols and service.started_symbols[0].symbol == "ES"
+
+    assert strategy.stop() is True
+    await asyncio.sleep(0)
+    assert service.stopped_symbols == ["ES"]
+    assert not service.listeners
+
+
+def test_strategy_emits_signal_when_conditions_met() -> None:
+    asyncio.run(_run_emits_signal())
+
+
+async def _run_emits_signal() -> None:
+    service = DummyDomService()
+    strategy = DomStructureStrategy(
+        name="dom-structure",
+        symbol="ES",
+        trend_threshold=0.1,
+        cooldown_seconds=0.0,
+        signal_frequency_seconds=0.0,
+    )
+    strategy.set_dependencies(dom_service=service)
+
+    assert strategy.start() is True
+    await asyncio.sleep(0)
+
+    snapshot = DomSnapshot(
+        symbol="ES",
+        bids=(DomLevel(price=Decimal("4000.00"), size=Decimal("10")),),
+        asks=(DomLevel(price=Decimal("4000.25"), size=Decimal("4")),),
+        received_at=datetime.now(timezone.utc),
+        metadata={},
+    )
+
+    await service.listeners[0](snapshot)
+
+    orders = await strategy.generate_orders()
+    assert len(orders) == 1
+    assert orders[0]["side"] == OrderSide.BUY.value
+    assert orders[0]["reason"] == "dom-structure"
+
+
+def test_strategy_respects_risk_engine_blocks() -> None:
+    asyncio.run(_run_respects_risk_block())
+
+
+async def _run_respects_risk_block() -> None:
+    service = DummyDomService()
+    strategy = DomStructureStrategy(
+        name="dom-structure",
+        symbol="ES",
+        trend_threshold=0.1,
+        cooldown_seconds=0.0,
+        signal_frequency_seconds=0.0,
+    )
+    strategy.set_dependencies(dom_service=service, risk_engine=BlockingRiskEngine())
+
+    assert strategy.start() is True
+    await asyncio.sleep(0)
+
+    snapshot = DomSnapshot(
+        symbol="ES",
+        bids=(DomLevel(price=Decimal("4000.00"), size=Decimal("10")),),
+        asks=(DomLevel(price=Decimal("4000.25"), size=Decimal("4")),),
+        received_at=datetime.now(timezone.utc),
+        metadata={},
+    )
+
+    await service.listeners[0](snapshot)
+
+    orders = await strategy.generate_orders()
+    assert orders == []
+
+
+def test_strategy_cooldown_prevents_duplicate_signals() -> None:
+    asyncio.run(_run_cooldown_prevents_duplicates())
+
+
+async def _run_cooldown_prevents_duplicates() -> None:
+    service = DummyDomService()
+    strategy = DomStructureStrategy(
+        name="dom-structure",
+        symbol="ES",
+        trend_threshold=0.1,
+        cooldown_seconds=5.0,
+        signal_frequency_seconds=0.0,
+    )
+    strategy.set_dependencies(dom_service=service)
+
+    assert strategy.start() is True
+    await asyncio.sleep(0)
+
+    snapshot = DomSnapshot(
+        symbol="ES",
+        bids=(DomLevel(price=Decimal("4000.00"), size=Decimal("10")),),
+        asks=(DomLevel(price=Decimal("4000.25"), size=Decimal("4")),),
+        received_at=datetime.now(timezone.utc),
+        metadata={},
+    )
+
+    await service.listeners[0](snapshot)
+    await strategy.generate_orders()
+
+    second_snapshot = DomSnapshot(
+        symbol="ES",
+        bids=(DomLevel(price=Decimal("4000.00"), size=Decimal("12")),),
+        asks=(DomLevel(price=Decimal("4000.25"), size=Decimal("3")),),
+        received_at=datetime.now(timezone.utc),
+        metadata={},
+    )
+
+    await service.listeners[0](second_snapshot)
+    orders = await strategy.generate_orders()
+    assert orders == []
+
+
+def test_record_trade_result_trips_breaker() -> None:
+    strategy = DomStructureStrategy(name="dom-structure", symbol="ES")
+    strategy.record_trade_result(-1.0)
+    strategy.record_trade_result(-1.0)
+    strategy.record_trade_result(-1.0)
+    assert strategy.breaker_tripped is True
+    strategy.record_trade_result(5.0)
+    assert strategy.breaker_tripped is False

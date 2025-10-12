@@ -5,10 +5,14 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal, Mapping, Sequence
 
+from datetime import datetime
+from typing import Any, Mapping, Sequence
+
 from pydantic import BaseModel, Field, RootModel, field_validator
 
 from .generation import StrategyGenerationRequest, StrategyGenerationResult
 from .models import OptimizerJobRequest, OptimizerJobResult, OptimizerJobSnapshot, OptimizerJobStatus
+from .plan_store import OptimizerPlan, OptimizerPlanReport
 
 __all__ = [
     "StrategyGenerationPayload",
@@ -19,6 +23,17 @@ __all__ = [
     "OptimizerJobResponse",
     "OptimizerJobResultModel",
     "OptimizerJobResultResponse",
+    "OptimizerMetadataResponse",
+    "OptimizerPlanPayload",
+    "OptimizerPlanModel",
+    "OptimizerPlanResponse",
+    "OptimizerPlanListResponse",
+    "OptimizerPlanReportModel",
+    "OptimizerPlanReportListResponse",
+    "OptimizerPlanRunResponse",
+    "OptimizerParameterGroupsResponse",
+    "OptimizerStrategyCreation",
+    "OptimizerTaskStopResponse",
 ]
 
 
@@ -185,5 +200,157 @@ class StrategyGenerationResponse(BaseModel):
             module=result.module,
             template=result.template,
             strategy_type=result.strategy_type,
+        )
+
+
+class OptimizerMetadataResponse(BaseModel):
+    """Describes available metrics and algorithms for optimisation."""
+
+    base_metrics: list[str] = Field(default_factory=list)
+    feature_metrics: list[str] = Field(default_factory=list)
+    algorithms: list[str] = Field(default_factory=list)
+    defaults: Mapping[str, Any] = Field(default_factory=dict)
+
+
+class OptimizerPlanPayload(BaseModel):
+    """Payload accepted when creating or updating a plan."""
+
+    name: str | None = None
+    strategy: str | None = None
+    symbol: str | None = None
+    algorithm: str | None = None
+    base_metrics: Sequence[str] | None = None
+    feature_metrics: Sequence[str] | None = None
+    parameters: Mapping[str, Any] | None = None
+    start_date: str | None = None
+    end_date: str | None = None
+    frequency_minutes: int | None = None
+    iterations: int | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        for field_name in (
+            "name",
+            "strategy",
+            "symbol",
+            "algorithm",
+            "base_metrics",
+            "feature_metrics",
+            "parameters",
+            "start_date",
+            "end_date",
+            "frequency_minutes",
+            "iterations",
+        ):
+            value = getattr(self, field_name)
+            if value is not None:
+                payload[field_name] = value
+        return payload
+
+
+class OptimizerPlanModel(BaseModel):
+    id: str
+    name: str
+    strategy: str
+    symbol: str
+    algorithm: str
+    base_metrics: list[str]
+    feature_metrics: list[str]
+    parameters: Mapping[str, Any]
+    start_date: str | None
+    end_date: str | None
+    frequency_minutes: int | None
+    iterations: int | None
+    created_at: datetime
+    updated_at: datetime
+    is_active: bool
+    last_run_at: datetime | None
+
+    @classmethod
+    def from_domain(cls, plan: OptimizerPlan) -> "OptimizerPlanModel":
+        return cls(
+            id=plan.id,
+            name=plan.name,
+            strategy=plan.strategy,
+            symbol=plan.symbol,
+            algorithm=plan.algorithm,
+            base_metrics=list(plan.base_metrics),
+            feature_metrics=list(plan.feature_metrics),
+            parameters=dict(plan.parameters),
+            start_date=plan.start_date,
+            end_date=plan.end_date,
+            frequency_minutes=plan.frequency_minutes,
+            iterations=plan.iterations,
+            created_at=plan.created_at,
+            updated_at=plan.updated_at,
+            is_active=plan.is_active,
+            last_run_at=plan.last_run_at,
+        )
+
+
+class OptimizerPlanResponse(BaseModel):
+    plan: OptimizerPlanModel
+
+
+class OptimizerPlanListResponse(BaseModel):
+    plans: list[OptimizerPlanModel]
+
+
+class OptimizerPlanReportModel(BaseModel):
+    task_id: str
+    state: str
+    created_at: datetime
+    completed_at: datetime | None
+    report: Mapping[str, Any] | None = None
+    runtime: Mapping[str, Any] | None = None
+    message: str | None = None
+
+    @classmethod
+    def from_domain(cls, report: OptimizerPlanReport) -> "OptimizerPlanReportModel":
+        return cls(
+            task_id=report.task_id,
+            state=report.state,
+            created_at=report.created_at,
+            completed_at=report.completed_at,
+            report=dict(report.report) if report.report else None,
+            runtime=dict(report.runtime) if report.runtime else None,
+            message=report.message,
+        )
+
+
+class OptimizerPlanReportListResponse(BaseModel):
+    reports: list[OptimizerPlanReportModel]
+
+
+class OptimizerPlanRunResponse(BaseModel):
+    plan: OptimizerPlanModel
+    report: OptimizerPlanReportModel
+
+
+class OptimizerParameterGroupsResponse(BaseModel):
+    groups: list[Mapping[str, Any]] = Field(default_factory=list)
+
+
+class OptimizerTaskStopResponse(BaseModel):
+    accepted: bool
+
+
+class OptimizerStrategyCreation(BaseModel):
+    """Payload accepted when generating a strategy from optimisation output."""
+
+    strategy_name: str
+    plan_id: str | None = None
+    task_id: str | None = None
+    base_parameters: Mapping[str, Any] = Field(default_factory=dict)
+    feature_parameters: Mapping[str, Any] = Field(default_factory=dict)
+
+    def to_generation_request(self) -> StrategyGenerationRequest:
+        description = f"Auto-generated strategy derived from plan {self.plan_id or 'N/A'}."
+        return StrategyGenerationRequest(
+            template="dom",
+            class_name=self.strategy_name,
+            description=description,
+            symbol=str(self.base_parameters.get("symbol") or "ES"),
+            overwrite=True,
         )
 
