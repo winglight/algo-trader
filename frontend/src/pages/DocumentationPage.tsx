@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import clsx from 'clsx';
 import PageHeader from './components/PageHeader';
 import LoadingIndicator from '@components/layout/LoadingIndicator';
@@ -8,6 +8,12 @@ import styles from './DocumentationPage.module.css';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import { loadDocumentation } from '@store/thunks/loadDocumentation';
 import type { ServiceDocEntry } from '@services/documentationApi';
+import DocsAuthSettings from './components/DocsAuthSettings';
+import ApiOperationExplorer from './components/ApiOperationExplorer';
+import WebSocketTester from './components/WebSocketTester';
+
+const AUTH_HEADER_NAME_KEY = 'docs.auth.headerName';
+const AUTH_HEADER_VALUE_KEY = 'docs.auth.headerValue';
 
 const formatTimestamp = (value: string | null): string => {
   if (!value) {
@@ -74,12 +80,38 @@ function DocumentationPage() {
   const { status, summary, services, generatedAt, raw, error } = useAppSelector(
     (state) => state.documentation
   );
+  const [authHeaderName, setAuthHeaderName] = useState<string>(() => {
+    if (typeof window === 'undefined') {
+      return 'Authorization';
+    }
+    return window.localStorage.getItem(AUTH_HEADER_NAME_KEY) ?? 'Authorization';
+  });
+  const [authHeaderValue, setAuthHeaderValue] = useState<string>(() => {
+    if (typeof window === 'undefined') {
+      return '';
+    }
+    return window.localStorage.getItem(AUTH_HEADER_VALUE_KEY) ?? '';
+  });
 
   useEffect(() => {
     if (status === 'idle') {
       void dispatch(loadDocumentation());
     }
   }, [dispatch, status]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      return;
+    }
+    window.localStorage.setItem(AUTH_HEADER_NAME_KEY, authHeaderName);
+  }, [authHeaderName]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      return;
+    }
+    window.localStorage.setItem(AUTH_HEADER_VALUE_KEY, authHeaderValue);
+  }, [authHeaderValue]);
 
   const headerActions = useMemo<HeaderAction[]>(() => {
     const actions: HeaderAction[] = [
@@ -137,6 +169,14 @@ function DocumentationPage() {
   const uniqueTags = summary?.uniqueTags ?? [];
   const showEmptyState = services.length === 0;
   const showErrorBanner = status === 'failed' && services.length > 0 && error;
+  const trimmedHeaderName = authHeaderName.trim();
+  const hasAuthHeader = Boolean(trimmedHeaderName && authHeaderValue);
+  const authHeader = hasAuthHeader
+    ? {
+        name: trimmedHeaderName,
+        value: authHeaderValue
+      }
+    : null;
 
   return (
     <div className={layoutStyles.page}>
@@ -237,6 +277,23 @@ function DocumentationPage() {
             </table>
           )}
         </section>
+
+        <DocsAuthSettings
+          headerName={authHeaderName}
+          headerValue={authHeaderValue}
+          onChange={(name, value) => {
+            setAuthHeaderName(name);
+            setAuthHeaderValue(value);
+          }}
+          onReset={() => {
+            setAuthHeaderName('Authorization');
+            setAuthHeaderValue('');
+          }}
+        />
+
+        <ApiOperationExplorer services={services} authHeader={authHeader} />
+
+        <WebSocketTester authHeader={authHeader} />
       </div>
     </div>
   );
