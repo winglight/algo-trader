@@ -47,6 +47,8 @@ class WebSocketHub:
         """Remove a WebSocket client from the hub."""
 
         async with self._lock:
+            if client_id not in self._clients:
+                LOGGER.warning("Attempted to unregister unknown WebSocket client: %s", client_id)
             await self._disconnect_locked(client_id)
 
     async def _disconnect_locked(self, client_id: str) -> None:
@@ -56,8 +58,25 @@ class WebSocketHub:
             subscribers.discard(client_id)
             if not subscribers:
                 self._subscriptions.pop(topic, None)
-        if websocket and websocket.client_state == WebSocketState.CONNECTED:
+        if not websocket:
+            return
+
+        if websocket.client_state not in {WebSocketState.CONNECTED, WebSocketState.CONNECTING}:
+            return
+
+        if websocket.application_state == WebSocketState.DISCONNECTED:
+            return
+
+        try:
             await websocket.close(code=status.WS_1000_NORMAL_CLOSURE)
+        except RuntimeError as exc:
+            LOGGER.debug(
+                "Ignoring WebSocket close error for %s: %s",
+                client_id,
+                exc,
+            )
+        except Exception as exc:  # pragma: no cover - defensive network cleanup
+            LOGGER.warning("WebSocket close failed for %s: %s", client_id, exc)
 
     async def subscribe(self, client_id: str, topics: Iterable[str]) -> list[str]:
         """Subscribe the client to a collection of topics."""
@@ -139,6 +158,12 @@ class WebSocketHub:
     async def _safe_send(self, client_id: str, websocket: WebSocket, message: Mapping[str, Any]) -> None:
         try:
             await websocket.send_json(message)
+        except RuntimeError as exc:
+            LOGGER.debug(
+                "Ignoring WebSocket send error for %s: %s",
+                client_id,
+                exc,
+            )
         except Exception as exc:  # pragma: no cover - network failures are environment specific
             LOGGER.warning("Failed to send WebSocket message to %s: %s", client_id, exc)
             await self.unregister_client(client_id)
