@@ -65,7 +65,7 @@ export const initializeDashboard = createAsyncThunk<DashboardInitializationPaylo
   'app/initializeDashboard',
   async (_, thunkAPI) => {
     const state = thunkAPI.getState();
-    let token = state.auth.token;
+    const token = state.auth.token;
 
     if (!token) {
       throw new Error('未找到有效的访问令牌，请先登录。');
