@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from ..security import AuthenticatedUser, create_access_token, get_current_user
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+public_router = APIRouter(tags=["auth"])
 
 
 class LoginRequest(BaseModel):
@@ -21,6 +22,7 @@ class TokenResponse(BaseModel):
     expires_in: int
 
 
+@public_router.post("/login", response_model=TokenResponse, summary="Authenticate user")
 @router.post("/login", response_model=TokenResponse, summary="Authenticate user")
 async def login(payload: LoginRequest, request: Request) -> TokenResponse:
     settings = request.app.state.settings
