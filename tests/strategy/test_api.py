@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 
 from src.strategy.resources import StrategyServiceResources
 from src.strategy.routes import include_routes
+from src.strategy_service.config import StrategyServiceSettings
 
 class _StubPubSub:
     async def listen(self, channel: str):
@@ -33,6 +34,7 @@ def _create_app() -> tuple[TestClient, StrategyServiceResources, FastAPI]:
     app.state.strategy_runner = runner
     app.state.strategy_performance = resources.performance_service
     app.state.strategy_metrics_scheduler = resources.metrics_scheduler
+    app.state.strategy_settings = StrategyServiceSettings()
 
     client = TestClient(app)
     return client, resources, app
@@ -47,6 +49,12 @@ def test_strategy_routes_crud_flow():
         assert templates.status_code == 200
         template_ids = [item["identifier"] for item in templates.json()["templates"]]
         assert "dom_momentum" in template_ids
+
+        files_response = client.get("/strategies/files")
+        assert files_response.status_code == 200
+        files_payload = files_response.json()
+        assert "files" in files_payload
+        assert isinstance(files_payload["files"], list)
 
         create_payload = {
             "strategy_id": "strat1",

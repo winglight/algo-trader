@@ -12,6 +12,8 @@ from pydantic import BaseModel, ConfigDict, Field
 __all__ = [
     "StrategyTemplatePayload",
     "StrategyTemplateList",
+    "StrategyFileEntry",
+    "StrategyFileList",
     "StrategyScheduleWindow",
     "StrategyScheduleConfig",
     "StrategyRecordPayload",
@@ -47,6 +49,23 @@ class StrategyTemplateList(BaseModel):
     templates: list[StrategyTemplatePayload] = Field(
         default_factory=list,
         description="Collection of available strategy templates",
+    )
+
+
+class StrategyFileEntry(BaseModel):
+    """Metadata describing a locally available strategy file."""
+
+    path: str = Field(..., description="Path relative to the configured strategy root")
+    name: str = Field(..., description="File name without extension")
+    module: str = Field(..., description="Dotted module path importable by Python")
+
+
+class StrategyFileList(BaseModel):
+    """Payload returned when listing local strategy source files."""
+
+    files: list[StrategyFileEntry] = Field(
+        default_factory=list,
+        description="Collection of discovered strategy files",
     )
 
 
@@ -204,6 +223,10 @@ class StrategyServiceClient:
     async def list_templates(self) -> StrategyTemplateList:
         payload = await self._request("GET", "/strategies/templates")
         return StrategyTemplateList.model_validate(payload)
+
+    async def list_strategy_files(self) -> StrategyFileList:
+        payload = await self._request("GET", "/strategies/files")
+        return StrategyFileList.model_validate(payload)
 
     async def list_strategies(self) -> StrategyListResponse:
         payload = await self._request("GET", "/strategies")

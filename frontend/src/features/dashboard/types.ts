@@ -109,6 +109,12 @@ export interface StrategyTemplateItem {
   parameters?: StrategyParameterConfig[] | null;
 }
 
+export interface StrategyFileItem {
+  path: string;
+  name: string;
+  module: string;
+}
+
 export interface StrategyMetricsSnapshot {
   metrics: Record<string, number | string>;
   updatedAt?: string | null;
