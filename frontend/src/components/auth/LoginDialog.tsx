@@ -1,18 +1,20 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
 import clsx from 'clsx';
+import { readAutoLoginPreference, readStoredCredentials } from '@store/thunks/auth';
 import styles from './LoginDialog.module.css';
 
 interface LoginDialogProps {
   open: boolean;
   loading?: boolean;
   error?: string;
-  onSubmit: (credentials: { username: string; password: string }) => void;
+  onSubmit: (credentials: { username: string; password: string; autoLogin: boolean }) => void;
 }
 
 function LoginDialog({ open, loading = false, error, onSubmit }: LoginDialogProps) {
   const usernameRef = useRef<HTMLInputElement | null>(null);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [autoLogin, setAutoLogin] = useState(false);
 
   useEffect(() => {
     if (open && usernameRef.current) {
@@ -21,17 +23,32 @@ function LoginDialog({ open, loading = false, error, onSubmit }: LoginDialogProp
   }, [open]);
 
   useEffect(() => {
-    if (!open) {
+    if (typeof window === 'undefined') {
+      return;
+    }
+    const autoLoginPreference = readAutoLoginPreference();
+    const storedCredentials = readStoredCredentials();
+    setAutoLogin(autoLoginPreference);
+    if (storedCredentials) {
+      setUsername(storedCredentials.username);
+      if (autoLoginPreference) {
+        setPassword(storedCredentials.password);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open && !autoLogin) {
       setPassword('');
     }
-  }, [open]);
+  }, [open, autoLogin]);
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!username.trim() || !password.trim() || loading) {
       return;
     }
-    onSubmit({ username: username.trim(), password });
+    onSubmit({ username: username.trim(), password, autoLogin });
   };
 
   if (!open) {
@@ -76,6 +93,19 @@ function LoginDialog({ open, loading = false, error, onSubmit }: LoginDialogProp
               onChange={(event) => setPassword(event.target.value)}
               disabled={loading}
             />
+          </label>
+          <label className={clsx(styles.autoLogin, { [styles.autoLoginDisabled]: loading })}>
+            <input
+              className={styles.autoLoginCheckbox}
+              type="checkbox"
+              checked={autoLogin}
+              onChange={(event) => setAutoLogin(event.target.checked)}
+              disabled={loading}
+            />
+            <div className={styles.autoLoginTexts}>
+              <span className={styles.autoLoginTitle}>自动登录</span>
+              <span className={styles.autoLoginDescription}>记住用户名和密码，下一次自动登录。</span>
+            </div>
           </label>
           <div className={styles.actions}>
             <button
