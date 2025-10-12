@@ -90,7 +90,14 @@ class ManagedWebSocket {
     if (this.socket) {
       return;
     }
-    const resolved = resolveWsUrl(this.path);
+
+    const token = this.resolveToken();
+    if (!token) {
+      this.scheduleReconnect();
+      return;
+    }
+
+    const resolved = this.resolveSocketUrl(token);
     const socket = new WebSocket(resolved);
     this.socket = socket;
     socket.addEventListener('open', this.handleOpen);
@@ -100,7 +107,6 @@ class ManagedWebSocket {
   }
 
   private handleOpen = (event: Event) => {
-    this.authenticate();
     this.subscribers.forEach((subscriber) => {
       subscriber.onOpen?.(event);
     });
@@ -141,23 +147,6 @@ class ManagedWebSocket {
     }, this.reconnectDelay);
   }
 
-  private authenticate() {
-    const token = this.resolveToken();
-    if (!token) {
-      return;
-    }
-    try {
-      this.socket?.send(
-        JSON.stringify({
-          action: 'authenticate',
-          token
-        })
-      );
-    } catch (error) {
-      console.warn('Failed to authenticate WebSocket connection:', error);
-    }
-  }
-
   private resolveToken(): string | null {
     for (const subscriber of this.subscribers.values()) {
       const token = subscriber.tokenProvider();
@@ -166,6 +155,22 @@ class ManagedWebSocket {
       }
     }
     return null;
+  }
+
+  private resolveSocketUrl(token: string): string {
+    const baseUrl = resolveWsUrl(this.path);
+    try {
+      const origin =
+        typeof window !== 'undefined' && window.location
+          ? window.location.href
+          : 'ws://localhost/';
+      const url = new URL(baseUrl, origin);
+      url.searchParams.set('token', token);
+      return url.toString();
+    } catch (error) {
+      const separator = baseUrl.includes('?') ? '&' : '?';
+      return `${baseUrl}${separator}token=${encodeURIComponent(token)}`;
+    }
   }
 
   private teardown() {
