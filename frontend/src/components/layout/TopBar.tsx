@@ -4,7 +4,7 @@ import styles from './TopBar.module.css';
 
 function TopBar() {
   const { status, lastHeartbeat } = useAppSelector((state) => state.realtime);
-  const unreadCount = useAppSelector((state) => state.notifications.unreadIds.length);
+  const unreadCount = useAppSelector((state) => state.notifications.unreadCount);
   const { user } = useAppSelector((state) => state.auth);
   const roleLabel = user?.roles?.length ? user.roles.join(', ') : '未分配角色';
 

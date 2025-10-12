@@ -10,7 +10,7 @@ import {
   mapOptimizerJobResultPayload,
   type OptimizerJobResultPayload
 } from './optimizerApi';
-import { resolveWsUrl } from './config';
+import { resolveWsUrl } from './config.js';
 
 interface OptimizerRealtimeClientOptions {
   dispatch: AppDispatch;
