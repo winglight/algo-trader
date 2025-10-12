@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Iterator, Tuple
+from urllib.error import URLError
 
 import httpx
 import pytest
@@ -31,6 +33,7 @@ from server.strategy import StrategyServiceClient
 from server.services import RestartResult
 from queue_manager.queue import TaskQueue
 from queue_manager.settings import QueueSettings
+from src.app_logging.config import LoggingConfig
 
 
 HISTORICAL_START = datetime(2024, 1, 1, tzinfo=timezone.utc)
@@ -66,6 +69,51 @@ def data_app(tmp_path) -> Iterator[Tuple[TestClient, TaskQueue]]:
     application = create_app(settings=settings, resources=resources)
     with TestClient(application) as client:
         yield client, queue
+
+
+@pytest.fixture()
+def logs_app(tmp_path) -> Iterator[Tuple[TestClient, Path]]:
+    log_config = LoggingConfig(module_name="server", log_dir=tmp_path, json_format=True)
+    log_path = log_config.resolve_log_path()
+    entries = [
+        {
+            "timestamp": "2024-06-01 09:00:00,000",
+            "level": "info",
+            "logger": "server.app",
+            "message": "application boot",
+            "request_id": "req-1",
+        },
+        {
+            "timestamp": "2024-06-01 09:05:00,000",
+            "level": "warning",
+            "logger": "server.worker",
+            "message": "latency spike detected",
+            "request_id": "req-2",
+        },
+        {
+            "timestamp": "2024-06-01 09:06:00,000",
+            "level": "ERROR",
+            "logger": "server.worker",
+            "message": "backfill task failed",
+            "request_id": "req-3",
+            "job": "backfill",
+        },
+        {
+            "timestamp": "2024-06-01T09:07:00+00:00",
+            "level": "INFO",
+            "logger": "server.app",
+            "message": "service ready",
+            "request_id": "req-4",
+        },
+    ]
+    with log_path.open("w", encoding="utf-8") as handle:
+        for entry in entries:
+            handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+    resources = AppResources(logging_config=log_config)
+    application = create_app(resources=resources)
+    with TestClient(application) as client:
+        yield client, log_path
 
 
 @pytest.fixture()
@@ -741,6 +789,120 @@ def test_optimizer_proxy_routes(
     assert "optimizer.progress" in settings.websocket_channels
 
 
+def test_system_logs_returns_paginated_entries(
+    logs_app: Tuple[TestClient, Path]
+) -> None:
+    client, log_path = logs_app
+    response = client.get("/system/logs?page=1&page_size=2")
+    assert response.status_code == 200
+    payload = response.json()
+
+    assert payload["pagination"]["total"] == 4
+    assert payload["pagination"]["page"] == 1
+    assert payload["pagination"]["page_size"] == 2
+    assert payload["pagination"]["has_next"] is True
+    assert payload["available_levels"] == ["ERROR", "INFO", "WARNING"]
+    assert payload["source"]["path"] == str(log_path)
+
+    entries = payload["entries"]
+    assert len(entries) == 2
+    assert entries[0]["sequence"] > entries[1]["sequence"]
+    assert entries[0]["message"] == "service ready"
+    assert entries[0]["level"] == "INFO"
+    assert entries[1]["message"] == "backfill task failed"
+    assert entries[1]["context"]["job"] == "backfill"
+    assert payload["latest_sequence"] == entries[0]["sequence"]
+
+
+def test_system_logs_supports_filters(logs_app: Tuple[TestClient, Path]) -> None:
+    client, _ = logs_app
+
+    level_response = client.get("/system/logs?level=error")
+    assert level_response.status_code == 200
+    level_payload = level_response.json()
+    assert len(level_payload["entries"]) == 1
+    assert level_payload["entries"][0]["level"] == "ERROR"
+
+    range_response = client.get("/system/logs?start=2024-06-01T09:05:30Z")
+    assert range_response.status_code == 200
+    range_payload = range_response.json()
+    assert len(range_payload["entries"]) == 2
+    cutoff = datetime.fromisoformat("2024-06-01T09:05:30+00:00")
+    assert all(
+        datetime.fromisoformat(entry["timestamp"]) >= cutoff
+        for entry in range_payload["entries"]
+    )
+
+    search_response = client.get("/system/logs?search=backfill")
+    assert search_response.status_code == 200
+    search_payload = search_response.json()
+    assert len(search_payload["entries"]) == 1
+    assert search_payload["entries"][0]["message"] == "backfill task failed"
+
+
+def test_system_logs_stream_returns_incremental_entries(
+    logs_app: Tuple[TestClient, Path]
+) -> None:
+    client, log_path = logs_app
+
+    initial = client.get("/system/logs?page=1&page_size=2")
+    assert initial.status_code == 200
+    initial_payload = initial.json()
+    last_sequence = initial_payload["latest_sequence"]
+    assert isinstance(last_sequence, int)
+
+    new_entry = {
+        "timestamp": "2024-06-01T09:08:00+00:00",
+        "level": "INFO",
+        "logger": "server.worker",
+        "message": "scheduler heartbeat",
+        "request_id": "req-5",
+    }
+    with log_path.open("a", encoding="utf-8") as handle:
+        json.dump(new_entry, handle, ensure_ascii=False)
+        handle.write("\n")
+
+    stream_response = client.get(f"/system/logs/stream?after_sequence={last_sequence}")
+    assert stream_response.status_code == 200
+    stream_payload = stream_response.json()
+    assert stream_payload["entries"], stream_payload
+    assert stream_payload["entries"][0]["message"] == "scheduler heartbeat"
+    assert stream_payload["latest_sequence"] > last_sequence
+    assert stream_payload["available_levels"] == ["ERROR", "INFO", "WARNING"]
+
+    repeat_response = client.get(
+        f"/system/logs/stream?after_sequence={stream_payload['latest_sequence']}"
+    )
+    assert repeat_response.status_code == 200
+    repeat_payload = repeat_response.json()
+    assert repeat_payload["entries"] == []
+
+
+def test_system_logs_stream_respects_filters(logs_app: Tuple[TestClient, Path]) -> None:
+    client, _ = logs_app
+
+    error_stream = client.get("/system/logs/stream?level=error")
+    assert error_stream.status_code == 200
+    error_payload = error_stream.json()
+    assert len(error_payload["entries"]) == 1
+    assert error_payload["entries"][0]["level"] == "ERROR"
+
+    range_stream = client.get("/system/logs/stream?start=2024-06-01T09:06:30Z")
+    assert range_stream.status_code == 200
+    range_payload = range_stream.json()
+    assert all(
+        datetime.fromisoformat(entry["timestamp"]) >= datetime.fromisoformat("2024-06-01T09:06:30+00:00")
+        for entry in range_payload["entries"]
+    )
+
+
+def test_system_logs_requires_logging_configuration() -> None:
+    application = create_app(resources=AppResources())
+    with TestClient(application) as client:
+        response = client.get("/system/logs")
+        assert response.status_code == 503
+
+
 def test_docs_aggregation(monkeypatch: pytest.MonkeyPatch) -> None:
     payload = {"openapi": "3.1.0", "info": {"title": "Orders API"}}
 
@@ -774,21 +936,32 @@ def test_docs_aggregation(monkeypatch: pytest.MonkeyPatch) -> None:
         summary_response = client.get("/system/services")
         assert summary_response.status_code == 200
         summary_payload = summary_response.json()
-        assert summary_payload == {
-            "services": [
-                {
-                    "name": "orders",
-                    "url": "http://orders/openapi.json",
-                    "status": "online",
-                    "error": None,
-                }
-            ]
-        }
+        services = summary_payload["services"]
+        assert len(services) == 1
+        service_entry = services[0]
+        assert service_entry["name"] == "orders"
+        assert service_entry["url"] == "http://orders/openapi.json"
+        assert service_entry["status"] == "online"
+        assert service_entry["error"] is None
+        assert service_entry["kind"] == "service"
+        assert isinstance(service_entry["fetched_at"], str)
 
         docs_response = client.get("/system/docs/aggregate")
         assert docs_response.status_code == 200
         docs_payload = docs_response.json()
-        assert docs_payload["services"][0]["openapi"]["info"]["title"] == "Orders API"
+        assert "generated_at" in docs_payload
+        assert docs_payload["summary"]["service_count"] == len(docs_payload["services"])
+
+        application_entry = docs_payload["services"][0]
+        assert application_entry["kind"] == "application"
+        assert application_entry["openapi"]["openapi"]
+        assert application_entry["summary"]["path_count"] >= 1
+
+        downstream_entry = next(
+            item for item in docs_payload["services"] if item["name"] == "orders"
+        )
+        assert downstream_entry["openapi"]["info"]["title"] == "Orders API"
+        assert downstream_entry["summary"]["path_count"] == 0
 
 
 def test_account_service_docs_auto_registration(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -895,6 +1068,71 @@ def test_market_data_service_docs_auto_registration(
         assert market_docs, "market data service docs should be present"
         assert market_docs[0]["openapi"]["info"]["title"] == "Market Data API"
 
+
+def test_docs_aggregate_uses_cached_results_when_service_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = {
+        "openapi": "3.1.0",
+        "info": {"title": "Orders API"},
+        "paths": {"/orders": {"get": {"summary": "List orders"}}},
+    }
+
+    class DummyResponse:
+        def __init__(self, data: dict[str, Any]) -> None:
+            self._data = data
+
+        def read(self) -> bytes:
+            return json.dumps(self._data).encode("utf-8")
+
+        def __enter__(self) -> "DummyResponse":
+            return self
+
+        def __exit__(self, exc_type, exc, tb) -> bool:
+            return False
+
+    call_count = {"value": 0}
+
+    def fake_urlopen(url: str, timeout: float) -> DummyResponse:
+        call_count["value"] += 1
+        assert url == "http://orders/openapi.json"
+        if call_count["value"] == 1:
+            return DummyResponse(payload)
+        raise URLError("downstream offline")
+
+    monkeypatch.setattr("server.documentation.urllib.request.urlopen", fake_urlopen)
+
+    settings = AppSettings(
+        service_docs=(
+            ServiceDocConfig(name="orders", openapi_url="http://orders/openapi.json"),
+        ),
+        docs_request_timeout=0.1,
+    )
+    application = create_app(settings=settings, resources=AppResources())
+
+    with TestClient(application) as client:
+        first_response = client.get("/system/docs/aggregate")
+        assert first_response.status_code == 200
+        first_payload = first_response.json()
+        orders_entry = next(
+            item for item in first_payload["services"] if item["name"] == "orders"
+        )
+        assert orders_entry["status"] == "online"
+        assert orders_entry["summary"]["path_count"] == 1
+        assert orders_entry["summary"]["operation_count"] == 1
+
+        second_response = client.get("/system/docs/aggregate")
+        assert second_response.status_code == 200
+        second_payload = second_response.json()
+        cached_entry = next(
+            item for item in second_payload["services"] if item["name"] == "orders"
+        )
+        assert cached_entry["status"] == "stale"
+        assert cached_entry["summary"]["path_count"] == 1
+        assert cached_entry["summary"]["operation_count"] == 1
+        assert cached_entry["openapi"]["info"]["title"] == "Orders API"
+        assert "downstream offline" in (cached_entry["error"] or "")
+        assert cached_entry["fetched_at"] == orders_entry["fetched_at"]
 
 def test_account_settings_websocket_defaults() -> None:
     settings = AppSettings(account_service_url="http://account-service/api")

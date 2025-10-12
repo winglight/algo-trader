@@ -1,7 +1,27 @@
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim() ?? '';
-const WS_BASE_URL = (import.meta.env.VITE_WS_URL as string | undefined)?.trim() ?? '';
-const API_USERNAME = (import.meta.env.VITE_API_USERNAME as string | undefined)?.trim() ?? '';
-const API_PASSWORD = (import.meta.env.VITE_API_PASSWORD as string | undefined)?.trim() ?? '';
+type EnvRecord = Record<string, string | undefined>;
+
+const readMetaEnv = (): EnvRecord => {
+  const meta = (import.meta as unknown as { env?: EnvRecord }) ?? {};
+  if (meta.env) {
+    return meta.env;
+  }
+  const globalEnv = (globalThis as { __VITE_ENV__?: EnvRecord }).__VITE_ENV__;
+  if (globalEnv) {
+    return globalEnv;
+  }
+  const globalProcess = (globalThis as { process?: { env?: EnvRecord } }).process;
+  if (globalProcess?.env) {
+    return globalProcess.env;
+  }
+  return {};
+};
+
+const metaEnv = readMetaEnv();
+
+const API_BASE_URL = (metaEnv.VITE_API_BASE_URL ?? '').trim();
+const WS_BASE_URL = (metaEnv.VITE_WS_URL ?? '').trim();
+const API_USERNAME = (metaEnv.VITE_API_USERNAME ?? '').trim();
+const API_PASSWORD = (metaEnv.VITE_API_PASSWORD ?? '').trim();
 
 const normalizeBase = (base: string): string => {
   if (!base) {
