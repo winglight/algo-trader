@@ -4,12 +4,33 @@ import Modal from './Modal';
 import styles from './RiskRuleEditorModal.module.css';
 import type { RiskRuleItem } from '@features/dashboard/types';
 import type { UpsertRiskRuleInput } from '@services/riskApi';
+import { computeExpectedPnl } from '../../utils/riskDefaults';
+
+export interface RiskRuleRecommendations {
+  stopLossPrice?: number | null;
+  takeProfitPrice?: number | null;
+  stopLossOffset?: number | null;
+  takeProfitOffset?: number | null;
+  stopLossRatio?: number | null;
+  takeProfitRatio?: number | null;
+}
+
+export interface RiskRuleEditorContext {
+  symbol?: string | null;
+  basePrice?: number | null;
+  quantity?: number | null;
+  direction?: 'long' | 'short' | null;
+  leverage?: number | null;
+  recommended?: RiskRuleRecommendations | null;
+}
 
 interface RiskRuleEditorModalProps {
   open: boolean;
   rule: RiskRuleItem | null;
   submitting: boolean;
   error?: string | null;
+  defaults?: Partial<UpsertRiskRuleInput> | null;
+  context?: RiskRuleEditorContext | null;
   onSubmit: (values: UpsertRiskRuleInput) => void;
   onClose: () => void;
 }
@@ -76,56 +97,160 @@ const parseNullableNumber = (value: string): number | null => {
 
 const formatCurrency = (value: number | null): string => {
   if (value == null || Number.isNaN(value)) {
-    return '$0.00';
+    return '—';
   }
-  return `${value < 0 ? '-' : ''}$${Math.abs(value).toFixed(2)}`;
+  const sign = value < 0 ? '-' : '';
+  return `${sign}$${Math.abs(value).toFixed(2)}`;
 };
 
-const createInitialState = (rule: RiskRuleItem | null): FormState => ({
-  symbol: rule?.symbol ?? '',
-  enabled: rule?.enabled ?? true,
-  type: rule?.type ?? 'fixed',
-  stopLossOffset: rule?.stopLossOffset != null ? String(rule.stopLossOffset) : '',
-  takeProfitOffset: rule?.takeProfitOffset != null ? String(rule.takeProfitOffset) : '',
-  trailingDistance: rule?.trailingDistance != null ? String(rule.trailingDistance) : '',
-  trailingPercent: rule?.trailingPercent != null ? String(rule.trailingPercent) : '',
-  maxTimeSpan: rule?.maxTimeSpan ?? '',
+const formatPriceValue = (value: number | null): string => {
+  if (value == null || Number.isNaN(value)) {
+    return '—';
+  }
+  return value.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 4
+  });
+};
+
+const formatSignedOffset = (value: number | null | undefined): string | null => {
+  if (value == null || Number.isNaN(value)) {
+    return null;
+  }
+  if (Math.abs(value) < 0.005) {
+    return '0.00';
+  }
+  const formatted = Math.abs(value).toFixed(2);
+  return value > 0 ? `+${formatted}` : `-${formatted}`;
+};
+
+const formatRatioPercent = (value: number | null | undefined): string | null => {
+  if (value == null || Number.isNaN(value)) {
+    return null;
+  }
+  return `${(value * 100).toFixed(2)}%`;
+};
+
+const formatLeverage = (value: number | null | undefined): string | null => {
+  if (value == null || Number.isNaN(value)) {
+    return null;
+  }
+  const digits = value >= 10 ? 0 : value >= 5 ? 1 : 2;
+  const numeric = Number(value.toFixed(digits));
+  return `${numeric}x`;
+};
+
+const createInitialState = (
+  rule: RiskRuleItem | null,
+  defaults?: Partial<UpsertRiskRuleInput> | null
+): FormState => ({
+  symbol: rule?.symbol ?? defaults?.symbol ?? '',
+  enabled: rule?.enabled ?? defaults?.enabled ?? true,
+  type: rule?.type ?? defaults?.type ?? 'fixed',
+  stopLossOffset:
+    rule?.stopLossOffset != null
+      ? String(rule.stopLossOffset)
+      : defaults?.stopLossOffset != null
+        ? String(defaults.stopLossOffset)
+        : '',
+  takeProfitOffset:
+    rule?.takeProfitOffset != null
+      ? String(rule.takeProfitOffset)
+      : defaults?.takeProfitOffset != null
+        ? String(defaults.takeProfitOffset)
+        : '',
+  trailingDistance:
+    rule?.trailingDistance != null
+      ? String(rule.trailingDistance)
+      : defaults?.trailingDistance != null
+        ? String(defaults.trailingDistance)
+        : '',
+  trailingPercent:
+    rule?.trailingPercent != null
+      ? String(rule.trailingPercent)
+      : defaults?.trailingPercent != null
+        ? String(defaults.trailingPercent)
+        : '',
+  maxTimeSpan: rule?.maxTimeSpan ?? defaults?.maxTimeSpan ?? '',
   positionLimit: {
-    maxNet: rule?.positionLimit?.maxNet != null ? String(rule.positionLimit.maxNet) : '',
-    maxLong: rule?.positionLimit?.maxLong != null ? String(rule.positionLimit.maxLong) : '',
-    maxShort: rule?.positionLimit?.maxShort != null ? String(rule.positionLimit.maxShort) : ''
+    maxNet:
+      rule?.positionLimit?.maxNet != null
+        ? String(rule.positionLimit.maxNet)
+        : defaults?.positionLimit?.maxNet != null
+          ? String(defaults.positionLimit.maxNet)
+          : '',
+    maxLong:
+      rule?.positionLimit?.maxLong != null
+        ? String(rule.positionLimit.maxLong)
+        : defaults?.positionLimit?.maxLong != null
+          ? String(defaults.positionLimit.maxLong)
+          : '',
+    maxShort:
+      rule?.positionLimit?.maxShort != null
+        ? String(rule.positionLimit.maxShort)
+        : defaults?.positionLimit?.maxShort != null
+          ? String(defaults.positionLimit.maxShort)
+          : ''
   },
   lossLimit: {
     maxUnrealized:
-      rule?.lossLimit?.maxUnrealized != null ? String(rule.lossLimit.maxUnrealized) : '',
+      rule?.lossLimit?.maxUnrealized != null
+        ? String(rule.lossLimit.maxUnrealized)
+        : defaults?.lossLimit?.maxUnrealized != null
+          ? String(defaults.lossLimit.maxUnrealized)
+          : '',
     maxUnrealizedPct:
-      rule?.lossLimit?.maxUnrealizedPct != null ? String(rule.lossLimit.maxUnrealizedPct) : ''
+      rule?.lossLimit?.maxUnrealizedPct != null
+        ? String(rule.lossLimit.maxUnrealizedPct)
+        : defaults?.lossLimit?.maxUnrealizedPct != null
+          ? String(defaults.lossLimit.maxUnrealizedPct)
+          : ''
   },
   atrConfig: {
-    lookback: rule?.atrConfig?.lookback != null ? String(rule.atrConfig.lookback) : DEFAULT_ATR_CONFIG.lookback,
-    barMinutes: rule?.atrConfig?.barMinutes != null ? String(rule.atrConfig.barMinutes) : DEFAULT_ATR_CONFIG.barMinutes,
+    lookback:
+      rule?.atrConfig?.lookback != null
+        ? String(rule.atrConfig.lookback)
+        : defaults?.atrConfig?.lookback != null
+          ? String(defaults.atrConfig.lookback)
+          : DEFAULT_ATR_CONFIG.lookback,
+    barMinutes:
+      rule?.atrConfig?.barMinutes != null
+        ? String(rule.atrConfig.barMinutes)
+        : defaults?.atrConfig?.barMinutes != null
+          ? String(defaults.atrConfig.barMinutes)
+          : DEFAULT_ATR_CONFIG.barMinutes,
     streamInterval:
       rule?.atrConfig?.streamInterval != null
         ? String(rule.atrConfig.streamInterval)
-        : DEFAULT_ATR_CONFIG.streamInterval,
+        : defaults?.atrConfig?.streamInterval != null
+          ? String(defaults.atrConfig.streamInterval)
+          : DEFAULT_ATR_CONFIG.streamInterval,
     updateThrottle:
       rule?.atrConfig?.updateThrottle != null
         ? String(rule.atrConfig.updateThrottle)
-        : DEFAULT_ATR_CONFIG.updateThrottle,
+        : defaults?.atrConfig?.updateThrottle != null
+          ? String(defaults.atrConfig.updateThrottle)
+          : DEFAULT_ATR_CONFIG.updateThrottle,
     multiplierSl:
       rule?.atrConfig?.multiplierSl != null
         ? String(rule.atrConfig.multiplierSl)
-        : DEFAULT_ATR_CONFIG.multiplierSl,
+        : defaults?.atrConfig?.multiplierSl != null
+          ? String(defaults.atrConfig.multiplierSl)
+          : DEFAULT_ATR_CONFIG.multiplierSl,
     multiplierTp:
       rule?.atrConfig?.multiplierTp != null
         ? String(rule.atrConfig.multiplierTp)
-        : DEFAULT_ATR_CONFIG.multiplierTp,
+        : defaults?.atrConfig?.multiplierTp != null
+          ? String(defaults.atrConfig.multiplierTp)
+          : DEFAULT_ATR_CONFIG.multiplierTp,
     deltaThreshold:
       rule?.atrConfig?.deltaThreshold != null
         ? String(rule.atrConfig.deltaThreshold)
-        : DEFAULT_ATR_CONFIG.deltaThreshold
+        : defaults?.atrConfig?.deltaThreshold != null
+          ? String(defaults.atrConfig.deltaThreshold)
+          : DEFAULT_ATR_CONFIG.deltaThreshold
   },
-  notes: rule?.notes ?? ''
+  notes: rule?.notes ?? defaults?.notes ?? ''
 });
 
 function RiskRuleEditorModal({
@@ -133,32 +258,122 @@ function RiskRuleEditorModal({
   rule,
   submitting,
   error,
+  defaults,
+  context,
   onSubmit,
   onClose
 }: RiskRuleEditorModalProps) {
-  const [form, setForm] = useState<FormState>(() => createInitialState(rule));
+  const [form, setForm] = useState<FormState>(() => createInitialState(rule, defaults));
 
   useEffect(() => {
     if (open) {
-      setForm(createInitialState(rule));
+      setForm(createInitialState(rule, defaults));
     }
-  }, [open, rule]);
+  }, [open, rule, defaults]);
+
+  const basePrice = context?.basePrice ?? null;
+  const quantity = context?.quantity ?? null;
+  const direction = context?.direction ?? null;
+  const leverageLabel = formatLeverage(context?.leverage);
+  const recommended = context?.recommended ?? null;
+  const recommendedStopLossPrice = recommended?.stopLossPrice ?? null;
+  const recommendedTakeProfitPrice = recommended?.takeProfitPrice ?? null;
+  const recommendedStopLossOffset = recommended?.stopLossOffset ?? null;
+  const recommendedTakeProfitOffset = recommended?.takeProfitOffset ?? null;
+  const recommendedStopLossRatio = formatRatioPercent(recommended?.stopLossRatio);
+  const recommendedTakeProfitRatio = formatRatioPercent(recommended?.takeProfitRatio);
+
+  const referenceChips = useMemo(() => {
+    const chips: string[] = [];
+    if (basePrice != null && !Number.isNaN(basePrice)) {
+      chips.push(`基准价 ${formatPriceValue(basePrice)}`);
+    }
+    if (quantity != null && !Number.isNaN(quantity)) {
+      const directionLabel =
+        direction === 'short' ? '空头' : direction === 'long' ? '多头' : '持仓';
+      const quantityLabel = Math.abs(quantity).toLocaleString('en-US');
+      chips.push(`${directionLabel} ${quantityLabel}`);
+    }
+    if (leverageLabel) {
+      chips.push(`杠杆 ${leverageLabel}`);
+    }
+    return chips;
+  }, [basePrice, direction, leverageLabel, quantity]);
+
+  const stopLossOffsetValue = useMemo(() => {
+    if (form.type !== 'fixed') {
+      return null;
+    }
+    return parseNullableNumber(form.stopLossOffset);
+  }, [form.stopLossOffset, form.type]);
+
+  const takeProfitOffsetValue = useMemo(() => {
+    if (form.type !== 'fixed') {
+      return null;
+    }
+    return parseNullableNumber(form.takeProfitOffset);
+  }, [form.takeProfitOffset, form.type]);
+
+  const stopLossPriceValue = useMemo(() => {
+    if (form.type !== 'fixed' || basePrice == null || stopLossOffsetValue == null) {
+      return null;
+    }
+    return basePrice + stopLossOffsetValue;
+  }, [basePrice, form.type, stopLossOffsetValue]);
+
+  const takeProfitPriceValue = useMemo(() => {
+    if (form.type !== 'fixed' || basePrice == null || takeProfitOffsetValue == null) {
+      return null;
+    }
+    return basePrice + takeProfitOffsetValue;
+  }, [basePrice, form.type, takeProfitOffsetValue]);
+
+  const stopLossPricePreview = stopLossPriceValue ?? recommendedStopLossPrice ?? null;
+  const takeProfitPricePreview = takeProfitPriceValue ?? recommendedTakeProfitPrice ?? null;
 
   const stopLossPreview = useMemo(() => {
     if (form.type !== 'fixed') {
       return null;
     }
-    const value = parseNullableNumber(form.stopLossOffset);
-    return value != null ? -Math.abs(value) : null;
-  }, [form.stopLossOffset, form.type]);
+    if (stopLossPriceValue != null) {
+      const pnl = computeExpectedPnl(basePrice, stopLossPriceValue, quantity, direction);
+      if (pnl != null) {
+        return pnl;
+      }
+    }
+    return stopLossOffsetValue;
+  }, [basePrice, direction, form.type, quantity, stopLossOffsetValue, stopLossPriceValue]);
 
   const takeProfitPreview = useMemo(() => {
     if (form.type !== 'fixed') {
       return null;
     }
-    const value = parseNullableNumber(form.takeProfitOffset);
-    return value != null ? Math.abs(value) : null;
-  }, [form.takeProfitOffset, form.type]);
+    if (takeProfitPriceValue != null) {
+      const pnl = computeExpectedPnl(basePrice, takeProfitPriceValue, quantity, direction);
+      if (pnl != null) {
+        return pnl;
+      }
+    }
+    return takeProfitOffsetValue;
+  }, [basePrice, direction, form.type, quantity, takeProfitOffsetValue, takeProfitPriceValue]);
+
+  const stopLossValueClass = clsx(
+    styles.previewValue,
+    stopLossPreview == null
+      ? styles.previewValueNeutral
+      : stopLossPreview >= 0
+        ? styles.previewValuePositive
+        : styles.previewValueNegative
+  );
+
+  const takeProfitValueClass = clsx(
+    styles.previewValue,
+    takeProfitPreview == null
+      ? styles.previewValueNeutral
+      : takeProfitPreview >= 0
+        ? styles.previewValuePositive
+        : styles.previewValueNegative
+  );
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -200,7 +415,10 @@ function RiskRuleEditorModal({
     onSubmit(payload);
   };
 
-  const modalTitle = rule ? `编辑风险规则 · ${rule.symbol ?? '全局'}` : '新增风险规则';
+  const symbolLabel = rule?.symbol ?? defaults?.symbol ?? context?.symbol ?? null;
+  const modalTitle = rule
+    ? `编辑风险规则 · ${symbolLabel ?? '全局'}`
+    : `新增风险规则${symbolLabel ? ` · ${symbolLabel}` : ''}`;
 
   return (
     <Modal
@@ -258,6 +476,15 @@ function RiskRuleEditorModal({
               </select>
             </label>
           </div>
+          {referenceChips.length > 0 ? (
+            <div className={styles.referenceRow}>
+              {referenceChips.map((chip) => (
+                <span key={chip} className={styles.referenceChip}>
+                  {chip}
+                </span>
+              ))}
+            </div>
+          ) : null}
         </section>
 
         <section className={styles.section}>
@@ -284,7 +511,20 @@ function RiskRuleEditorModal({
                       }))
                     }
                   />
-                  <span className={styles.hint}>负值表示亏损金额</span>
+                  <span className={styles.hint}>
+                    负值表示亏损金额
+                    {recommendedStopLossPrice != null ? (
+                      <>
+                        {' · '}建议：{formatPriceValue(recommendedStopLossPrice)}
+                        {recommendedStopLossOffset != null
+                          ? ` (${formatSignedOffset(recommendedStopLossOffset)})`
+                          : null}
+                        {recommendedStopLossRatio
+                          ? ` · 比例：${recommendedStopLossRatio}`
+                          : null}
+                      </>
+                    ) : null}
+                  </span>
                 </label>
                 <label className={styles.field}>
                   <span className={styles.label}>止盈偏移</span>
@@ -300,7 +540,20 @@ function RiskRuleEditorModal({
                       }))
                     }
                   />
-                  <span className={styles.hint}>正值表示盈利目标</span>
+                  <span className={styles.hint}>
+                    正值表示盈利目标
+                    {recommendedTakeProfitPrice != null ? (
+                      <>
+                        {' · '}建议：{formatPriceValue(recommendedTakeProfitPrice)}
+                        {recommendedTakeProfitOffset != null
+                          ? ` (${formatSignedOffset(recommendedTakeProfitOffset)})`
+                          : null}
+                        {recommendedTakeProfitRatio
+                          ? ` · 比例：${recommendedTakeProfitRatio}`
+                          : null}
+                      </>
+                    ) : null}
+                  </span>
                 </label>
                 <label className={styles.field}>
                   <span className={styles.label}>最长持仓时长</span>
@@ -322,11 +575,22 @@ function RiskRuleEditorModal({
               <div className={styles.previewRow}>
                 <div className={clsx(styles.previewCard, styles.previewLoss)}>
                   <span className={styles.previewLabel}>预期止损 PnL</span>
-                  <span className={styles.previewValue}>{formatCurrency(stopLossPreview)}</span>
+                  <span className={stopLossValueClass}>{formatCurrency(stopLossPreview)}</span>
                 </div>
                 <div className={clsx(styles.previewCard, styles.previewProfit)}>
                   <span className={styles.previewLabel}>预期止盈 PnL</span>
-                  <span className={styles.previewValue}>{formatCurrency(takeProfitPreview)}</span>
+                  <span className={takeProfitValueClass}>{formatCurrency(takeProfitPreview)}</span>
+                </div>
+              </div>
+
+              <div className={styles.pricePreviewRow}>
+                <div className={styles.pricePreviewCard}>
+                  <span className={styles.previewLabel}>预期止损价</span>
+                  <span className={styles.previewValue}>{formatPriceValue(stopLossPricePreview)}</span>
+                </div>
+                <div className={styles.pricePreviewCard}>
+                  <span className={styles.previewLabel}>预期止盈价</span>
+                  <span className={styles.previewValue}>{formatPriceValue(takeProfitPricePreview)}</span>
                 </div>
               </div>
             </>
