@@ -484,22 +484,23 @@ function DashboardPage() {
 
   const handleConfigureRiskRule = useCallback(
     (position: typeof positions[number]) => {
+      const latestPosition = positions.find((item) => item.symbol === position.symbol) ?? position;
       dispatch(resetRiskRuleSave());
-      const existingRule = riskRules.find((rule) => rule.symbol === position.symbol) ?? null;
+      const existingRule = riskRules.find((rule) => rule.symbol === latestPosition.symbol) ?? null;
       const computed = computeRiskTargets(
         {
-          symbol: position.symbol,
-          avgPrice: position.avgPrice,
-          direction: position.direction
+          symbol: latestPosition.symbol,
+          avgPrice: latestPosition.avgPrice,
+          direction: latestPosition.direction
         },
         riskDefaults
       );
 
       setRiskRuleContext({
-        symbol: position.symbol,
-        basePrice: position.avgPrice,
-        quantity: position.quantity,
-        direction: position.direction,
+        symbol: latestPosition.symbol,
+        basePrice: latestPosition.avgPrice,
+        quantity: latestPosition.quantity,
+        direction: latestPosition.direction,
         leverage: computed?.leverage ?? null,
         recommended: computed
           ? {
@@ -521,18 +522,18 @@ function DashboardPage() {
         setRiskRuleDraft(
           computed
             ? {
-                symbol: position.symbol,
+                symbol: latestPosition.symbol,
                 enabled: true,
                 type: 'fixed',
                 stopLossOffset: computed.stopLossOffset,
                 takeProfitOffset: computed.takeProfitOffset
               }
-            : { symbol: position.symbol, enabled: true, type: 'fixed' }
+            : { symbol: latestPosition.symbol, enabled: true, type: 'fixed' }
         );
       }
       setRiskRuleEditorOpen(true);
     },
-    [dispatch, riskDefaults, riskRules]
+    [dispatch, positions, riskDefaults, riskRules]
   );
 
   const handleEditRiskRule = useCallback(
