@@ -10,6 +10,28 @@
   gap: 16px;
 }
 
+.riskSection {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  background: var(--surface-elevated);
+  border-radius: 12px;
+  padding: 20px;
+  box-shadow: 0 12px 24px rgba(15, 23, 42, 0.12);
+}
+
+.riskSection h2 {
+  margin: 0;
+  font-size: 1.2rem;
+  font-weight: 600;
+}
+
+.riskSubtitle {
+  margin: 0;
+  font-size: 0.9rem;
+  color: var(--muted-text-color);
+}
+
 .infoGrid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
@@ -153,5 +175,9 @@
 
   .infoGrid {
     grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  }
+
+  .riskSection {
+    padding: 16px;
   }
 }

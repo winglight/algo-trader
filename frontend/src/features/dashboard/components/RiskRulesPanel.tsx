@@ -1,3 +1,4 @@
+import clsx from 'clsx';
 import PanelCard, { PanelAction } from './PanelCard';
 import styles from './RiskRulesPanel.module.css';
 import type { RiskRuleItem } from '../types';
@@ -5,8 +6,8 @@ import type { RiskRuleItem } from '../types';
 interface RiskRulesPanelProps {
   rules: RiskRuleItem[];
   onViewRule: (rule: RiskRuleItem) => void;
-  onCreateRule: () => void;
   onEditRule?: (rule: RiskRuleItem) => void;
+  onToggleRule?: (rule: RiskRuleItem) => void;
   onRefresh?: () => void;
 }
 
@@ -56,11 +57,8 @@ const formatRuleTypeLabel = (rule: RiskRuleItem): string => {
   return rule.type === 'trailing' ? '跟踪 (ATR)' : '固定';
 };
 
-function RiskRulesPanel({ rules, onViewRule, onCreateRule, onEditRule, onRefresh }: RiskRulesPanelProps) {
-  const actions: PanelAction[] = [
-    { label: '新增', onClick: onCreateRule, variant: 'primary' },
-    onRefresh ? { label: '刷新', onClick: onRefresh } : null
-  ].filter(Boolean) as PanelAction[];
+function RiskRulesPanel({ rules, onViewRule, onEditRule, onToggleRule, onRefresh }: RiskRulesPanelProps) {
+  const actions: PanelAction[] = [onRefresh ? { label: '刷新', onClick: onRefresh } : null].filter(Boolean) as PanelAction[];
 
   return (
     <PanelCard title="风险规则" actions={actions}>
@@ -112,6 +110,18 @@ function RiskRulesPanel({ rules, onViewRule, onCreateRule, onEditRule, onRefresh
                     {onEditRule ? (
                       <button type="button" className={styles.actionButton} onClick={() => onEditRule(rule)}>
                         编辑
+                      </button>
+                    ) : null}
+                    {onToggleRule ? (
+                      <button
+                        type="button"
+                        className={clsx(
+                          styles.actionButton,
+                          rule.enabled ? styles.toggleDisable : styles.toggleEnable
+                        )}
+                        onClick={() => onToggleRule(rule)}
+                      >
+                        {rule.enabled ? '停用' : '启用'}
                       </button>
                     ) : null}
                   </div>

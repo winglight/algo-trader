@@ -148,6 +148,41 @@ function SettingsPage() {
 
   const servicesEmpty = services.length === 0;
 
+  const riskDefaults = info?.riskDefaults ?? null;
+
+  const pct = (value: number) => `${(value * 100).toFixed(2)}%`;
+  const leverage = (value: number) => `${Number(value.toFixed(2))}x`;
+
+  const riskItems: InfoItem[] = riskDefaults
+    ? [
+        { label: '止损比例', value: pct(riskDefaults.stopLossRatio) },
+        { label: '止盈比例', value: pct(riskDefaults.takeProfitRatio) },
+        { label: '触发阈值', value: pct(riskDefaults.priceThreshold) },
+        { label: '跟踪止盈止损', value: riskDefaults.enableTrailingSlTp ? '开启' : '关闭' },
+        { label: '指数杠杆', value: leverage(riskDefaults.leverageIndexDefault) },
+        { label: '微型指数杠杆', value: leverage(riskDefaults.leverageIndexMicroDefault) },
+        { label: 'ES 杠杆', value: leverage(riskDefaults.leverageOverrides.ES ?? riskDefaults.leverageIndexDefault) },
+        { label: 'MES 杠杆', value: leverage(riskDefaults.leverageOverrides.MES ?? riskDefaults.leverageIndexMicroDefault) },
+        { label: 'NQ 杠杆', value: leverage(riskDefaults.leverageOverrides.NQ ?? riskDefaults.leverageIndexDefault) },
+        { label: 'MNQ 杠杆', value: leverage(riskDefaults.leverageOverrides.MNQ ?? riskDefaults.leverageIndexMicroDefault) },
+        { label: 'YM 杠杆', value: leverage(riskDefaults.leverageOverrides.YM ?? riskDefaults.leverageIndexDefault) },
+        { label: 'MYM 杠杆', value: leverage(riskDefaults.leverageOverrides.MYM ?? riskDefaults.leverageIndexMicroDefault) },
+        { label: 'RTY 杠杆', value: leverage(riskDefaults.leverageOverrides.RTY ?? riskDefaults.leverageIndexDefault) },
+        { label: 'M2K 杠杆', value: leverage(riskDefaults.leverageOverrides.M2K ?? riskDefaults.leverageIndexMicroDefault) },
+        { label: 'VX 杠杆', value: leverage(riskDefaults.leverageOverrides.VX ?? 10) },
+        { label: '日亏损上限 (R)', value: riskDefaults.cbDailyR.toFixed(2) },
+        { label: '连续亏损次数', value: riskDefaults.cbStreak },
+        { label: '单笔风险 (R)', value: riskDefaults.riskPerTradeR.toFixed(3) },
+        { label: '波动参考值', value: riskDefaults.rvRefValue.toFixed(2) },
+        { label: '波动计算方式', value: riskDefaults.rvRefMethod },
+        { label: '波动窗口', value: riskDefaults.volWindow },
+        { label: '回撤步长', value: riskDefaults.ddStep.toFixed(2) },
+        { label: '最大回撤步数', value: riskDefaults.ddMaxSteps },
+        { label: '回撤缩放', value: riskDefaults.ddScale.toFixed(2) },
+        { label: '合约取整方式', value: riskDefaults.contractRounding }
+      ]
+    : [];
+
   return (
     <div className={layoutStyles.page}>
       <PageHeader
@@ -166,6 +201,22 @@ function SettingsPage() {
               </div>
             ))}
           </div>
+        </section>
+        <section className={styles.riskSection}>
+          <h2>风控默认参数</h2>
+          <p className={styles.riskSubtitle}>以下参数来源于后端 .env 配置，供前端止盈止损计算参考。</p>
+          {riskItems.length ? (
+            <div className={styles.infoGrid}>
+              {riskItems.map((item) => (
+                <div key={item.label} className={styles.infoCard}>
+                  <span className={styles.cardLabel}>{item.label}</span>
+                  <span className={styles.cardValue}>{item.value}</span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className={styles.emptyState}>暂未加载到风控配置，请检查系统状态后刷新。</div>
+          )}
         </section>
 
         <section className={styles.servicesSection}>
