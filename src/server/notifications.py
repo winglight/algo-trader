@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS notifications (
     category VARCHAR(64) NOT NULL DEFAULT 'general',
     title VARCHAR(191) NULL,
     metadata JSON NULL,
-    read TINYINT(1) NOT NULL DEFAULT 0,
+    is_read TINYINT(1) NOT NULL DEFAULT 0,
     read_at DATETIME NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -129,7 +129,7 @@ class NotificationRepository(BaseRepository):
         await self.execute(
             (
                 "INSERT INTO notifications (id, message, level, category, title, metadata, "
-                "read, read_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                "is_read, read_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
             ),
             [
                 notification.id,
@@ -167,7 +167,7 @@ class NotificationRepository(BaseRepository):
         sql = "SELECT * FROM notifications"
         params: list[Any] = []
         if unread_only:
-            sql += " WHERE read = 0"
+            sql += " WHERE is_read = 0"
         sql += f" {self._DEFAULT_SORT}"
         if limit is not None:
             sql += " LIMIT ?"
@@ -179,7 +179,7 @@ class NotificationRepository(BaseRepository):
         row = await self.fetch_one(
             (
                 "SELECT COUNT(*) AS total, "
-                "SUM(CASE WHEN read = 0 THEN 1 ELSE 0 END) AS unread "
+                "SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END) AS unread "
                 "FROM notifications"
             )
         )
@@ -194,7 +194,7 @@ class NotificationRepository(BaseRepository):
     ) -> Notification | None:
         timestamp = _serialize_datetime(read_at or datetime.now(timezone.utc))
         result = await self.execute(
-            "UPDATE notifications SET read = 1, read_at = ?, updated_at = ? WHERE id = ?",
+            "UPDATE notifications SET is_read = 1, read_at = ?, updated_at = ? WHERE id = ?",
             (timestamp, timestamp, notification_id),
         )
         if result.rowcount == 0:
@@ -211,8 +211,8 @@ class NotificationRepository(BaseRepository):
         placeholders = ", ".join(["?"] * len(ids))
         result = await self.execute(
             (
-                "UPDATE notifications SET read = 1, read_at = ?, updated_at = ? "
-                "WHERE id IN (" + placeholders + ") AND read = 0"
+                "UPDATE notifications SET is_read = 1, read_at = ?, updated_at = ? "
+                "WHERE id IN (" + placeholders + ") AND is_read = 0"
             ),
             [timestamp, timestamp, *ids],
         )
@@ -221,7 +221,7 @@ class NotificationRepository(BaseRepository):
     async def acknowledge_all(self, *, read_at: datetime | None = None) -> int:
         timestamp = _serialize_datetime(read_at or datetime.now(timezone.utc))
         result = await self.execute(
-            "UPDATE notifications SET read = 1, read_at = ?, updated_at = ? WHERE read = 0",
+            "UPDATE notifications SET is_read = 1, read_at = ?, updated_at = ? WHERE is_read = 0",
             (timestamp, timestamp),
         )
         return result.rowcount
@@ -265,7 +265,7 @@ class NotificationRepository(BaseRepository):
             category=str(data.get("category", "general")),
             title=data.get("title"),
             created_at=created_at,
-            read=bool(data.get("read", 0)),
+            read=bool(data.get("is_read", 0)),
             read_at=read_at,
             metadata=_deserialize_metadata(data.get("metadata")),
         )
