@@ -5,6 +5,7 @@ import { PositionItem } from '../types';
 interface PositionsPanelProps {
   positions: PositionItem[];
   onSelectSymbol: (symbol: string) => void;
+  onConfigureRiskRule: (position: PositionItem) => void;
   onRefresh?: () => void;
 }
 
@@ -51,7 +52,7 @@ function formatPrice(value: number | null | undefined, symbol: string) {
   });
 }
 
-function PositionsPanel({ positions, onSelectSymbol, onRefresh }: PositionsPanelProps) {
+function PositionsPanel({ positions, onSelectSymbol, onConfigureRiskRule, onRefresh }: PositionsPanelProps) {
   const actions: PanelAction[] = [onRefresh ? { label: '刷新', onClick: onRefresh } : null].filter(Boolean) as PanelAction[];
 
   return (
@@ -66,6 +67,7 @@ function PositionsPanel({ positions, onSelectSymbol, onRefresh }: PositionsPanel
               <th>均价</th>
               <th>最新价</th>
               <th>浮动盈亏</th>
+              <th>风控</th>
             </tr>
           </thead>
           <tbody>
@@ -92,6 +94,15 @@ function PositionsPanel({ positions, onSelectSymbol, onRefresh }: PositionsPanel
                   <span className={position.pnl >= 0 ? styles.pnlPositive : styles.pnlNegative}>
                     {position.pnl.toFixed(2)}
                   </span>
+                </td>
+                <td>
+                  <button
+                    type="button"
+                    className={styles.riskButton}
+                    onClick={() => onConfigureRiskRule(position)}
+                  >
+                    设置风控
+                  </button>
                 </td>
               </tr>
             ))}

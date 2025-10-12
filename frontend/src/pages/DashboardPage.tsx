@@ -13,7 +13,7 @@ import StrategyEditorModal from '@components/modals/StrategyEditorModal';
 import OrderDetailModal from '@components/modals/OrderDetailModal';
 import OrderEntryModal from '@components/modals/OrderEntryModal';
 import RiskRuleDetailModal from '@components/modals/RiskRuleDetailModal';
-import RiskRuleEditorModal from '@components/modals/RiskRuleEditorModal';
+import RiskRuleEditorModal, { type RiskRuleEditorContext } from '@components/modals/RiskRuleEditorModal';
 import { AccountRealtimeClient } from '@services/accountRealtime';
 import { MarketRealtimeClient } from '@services/marketRealtime';
 import { RiskRealtimeClient } from '@services/riskRealtime';
@@ -47,6 +47,9 @@ import { resetOrderCreation } from '@store/slices/ordersSlice';
 import { resetRiskRuleSave } from '@store/slices/riskSlice';
 import { resetStrategySave } from '@store/slices/strategiesSlice';
 import { setMonitorActive as setMonitorActiveAction, setMonitorDuration } from '@store/slices/monitorSlice';
+import type { UpsertRiskRuleInput } from '@services/riskApi';
+import { computeRiskTargets } from '../utils/riskDefaults';
+import { toUpsertInputFromRule } from '../utils/riskRules';
 
 function DashboardPage() {
   const dispatch = useAppDispatch();
@@ -100,6 +103,8 @@ function DashboardPage() {
   const [selectedRiskRule, setSelectedRiskRule] = useState<typeof riskRules[number] | null>(null);
   const [riskRuleEditorOpen, setRiskRuleEditorOpen] = useState(false);
   const [editingRiskRule, setEditingRiskRule] = useState<typeof riskRules[number] | null>(null);
+  const [riskRuleDraft, setRiskRuleDraft] = useState<Partial<UpsertRiskRuleInput> | null>(null);
+  const [riskRuleContext, setRiskRuleContext] = useState<RiskRuleEditorContext | null>(null);
   const [strategyModalOpen, setStrategyModalOpen] = useState(false);
   const [strategyEditorOpen, setStrategyEditorOpen] = useState(false);
   const [editingStrategy, setEditingStrategy] = useState<typeof strategies[number] | null>(null);
@@ -300,6 +305,8 @@ function DashboardPage() {
     if (riskRuleSaveStatus === 'succeeded') {
       setRiskRuleEditorOpen(false);
       setEditingRiskRule(null);
+      setRiskRuleDraft(null);
+      setRiskRuleContext(null);
       dispatch(resetRiskRuleSave());
     }
   }, [dispatch, riskRuleEditorOpen, riskRuleSaveStatus]);
@@ -419,26 +426,118 @@ function DashboardPage() {
     void dispatch(loadRiskOverview());
   }, [dispatch]);
 
-  const handleCreateRiskRule = useCallback(() => {
-    dispatch(resetRiskRuleSave());
-    setEditingRiskRule(null);
-    setRiskRuleEditorOpen(true);
-  }, [dispatch]);
+  const buildRiskContext = useCallback(
+    (symbol: string | null | undefined): RiskRuleEditorContext | null => {
+      if (!symbol) {
+        return null;
+      }
+      const position = positions.find((item) => item.symbol === symbol);
+      if (!position) {
+        return null;
+      }
+      const computed = computeRiskTargets({
+        symbol: position.symbol,
+        avgPrice: position.avgPrice,
+        direction: position.direction
+      });
+      return {
+        symbol: position.symbol,
+        basePrice: position.avgPrice,
+        quantity: position.quantity,
+        direction: position.direction,
+        leverage: computed?.leverage ?? null,
+        recommended: computed
+          ? {
+              stopLossPrice: computed.stopLossPrice,
+              takeProfitPrice: computed.takeProfitPrice,
+              stopLossOffset: computed.stopLossOffset,
+              takeProfitOffset: computed.takeProfitOffset,
+              stopLossRatio: computed.stopLossRatio,
+              takeProfitRatio: computed.takeProfitRatio
+            }
+          : null
+      };
+    },
+    [positions]
+  );
+
+  const handleConfigureRiskRule = useCallback(
+    (position: typeof positions[number]) => {
+      dispatch(resetRiskRuleSave());
+      const existingRule = riskRules.find((rule) => rule.symbol === position.symbol) ?? null;
+      const computed = computeRiskTargets({
+        symbol: position.symbol,
+        avgPrice: position.avgPrice,
+        direction: position.direction
+      });
+
+      setRiskRuleContext({
+        symbol: position.symbol,
+        basePrice: position.avgPrice,
+        quantity: position.quantity,
+        direction: position.direction,
+        leverage: computed?.leverage ?? null,
+        recommended: computed
+          ? {
+              stopLossPrice: computed.stopLossPrice,
+              takeProfitPrice: computed.takeProfitPrice,
+              stopLossOffset: computed.stopLossOffset,
+              takeProfitOffset: computed.takeProfitOffset,
+              stopLossRatio: computed.stopLossRatio,
+              takeProfitRatio: computed.takeProfitRatio
+            }
+          : null
+      });
+
+      if (existingRule) {
+        setEditingRiskRule(existingRule);
+        setRiskRuleDraft(null);
+      } else {
+        setEditingRiskRule(null);
+        setRiskRuleDraft(
+          computed
+            ? {
+                symbol: position.symbol,
+                enabled: true,
+                type: 'fixed',
+                stopLossOffset: computed.stopLossOffset,
+                takeProfitOffset: computed.takeProfitOffset
+              }
+            : { symbol: position.symbol, enabled: true, type: 'fixed' }
+        );
+      }
+      setRiskRuleEditorOpen(true);
+    },
+    [dispatch, riskRules]
+  );
 
   const handleEditRiskRule = useCallback(
     (rule: typeof riskRules[number]) => {
       dispatch(resetRiskRuleSave());
       setEditingRiskRule(rule);
+      setRiskRuleDraft(null);
+      setRiskRuleContext(buildRiskContext(rule.symbol ?? null));
       setRiskRuleEditorOpen(true);
     },
-    [dispatch]
+    [buildRiskContext, dispatch]
   );
 
   const handleCloseRiskRuleEditor = useCallback(() => {
     setRiskRuleEditorOpen(false);
     setEditingRiskRule(null);
+    setRiskRuleDraft(null);
+    setRiskRuleContext(null);
     dispatch(resetRiskRuleSave());
   }, [dispatch]);
+
+  const handleToggleRiskRule = useCallback(
+    (rule: typeof riskRules[number]) => {
+      dispatch(resetRiskRuleSave());
+      const payload = toUpsertInputFromRule(rule, { enabled: !rule.enabled });
+      void dispatch(saveRiskRule(payload));
+    },
+    [dispatch]
+  );
 
   const handleSubmitRiskRule = useCallback(
     (payload: SaveRiskRuleArgs) => {
@@ -557,6 +656,7 @@ function DashboardPage() {
           <PositionsPanel
             positions={positions}
             onSelectSymbol={handleSelectSymbol}
+            onConfigureRiskRule={handleConfigureRiskRule}
             onRefresh={handleRefreshPositions}
           />
           <OrdersPanel
@@ -594,8 +694,8 @@ function DashboardPage() {
           <RiskRulesPanel
             rules={riskRules}
             onViewRule={setSelectedRiskRule}
-            onCreateRule={handleCreateRiskRule}
             onEditRule={handleEditRiskRule}
+            onToggleRule={handleToggleRiskRule}
             onRefresh={handleRefreshRiskRules}
           />
           <StrategiesPanel
@@ -622,6 +722,8 @@ function DashboardPage() {
       <RiskRuleEditorModal
         open={riskRuleEditorOpen}
         rule={editingRiskRule}
+        defaults={riskRuleDraft}
+        context={riskRuleContext}
         submitting={riskRuleSaveStatus === 'loading'}
         error={riskRuleSaveError}
         onSubmit={handleSubmitRiskRule}

@@ -44,6 +44,22 @@
   gap: 1rem;
 }
 
+.referenceRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.referenceChip {
+  padding: 0.25rem 0.65rem;
+  border-radius: 999px;
+  background: rgba(51, 65, 85, 0.65);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  font-size: 0.7rem;
+  color: rgba(226, 232, 240, 0.85);
+  letter-spacing: 0.02em;
+}
+
 .gridThreeCols {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
@@ -130,6 +146,35 @@
   font-size: 1.05rem;
   font-weight: 600;
   color: #f8fafc;
+}
+
+.previewValuePositive {
+  color: #4ade80;
+}
+
+.previewValueNegative {
+  color: #f87171;
+}
+
+.previewValueNeutral {
+  color: rgba(226, 232, 240, 0.75);
+}
+
+.pricePreviewRow {
+  margin-top: 0.8rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 1rem;
+}
+
+.pricePreviewCard {
+  padding: 0.75rem 0.95rem;
+  border-radius: 14px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: rgba(15, 23, 42, 0.75);
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
 }
 
 .notesField {
