@@ -1,0 +1,612 @@
+import { ChangeEvent, FormEvent, useEffect, useMemo, useState } from 'react';
+import clsx from 'clsx';
+import type { ServiceDocEntry } from '@services/documentationApi';
+import styles from './ApiOperationExplorer.module.css';
+
+interface AuthHeaderConfig {
+  name: string;
+  value: string;
+}
+
+interface ApiParameter {
+  name: string;
+  in: 'path' | 'query';
+  required: boolean;
+  description?: string;
+  example?: unknown;
+  schema?: Record<string, unknown> | null;
+}
+
+interface RequestBodyConfig {
+  mediaType: string;
+  example: string;
+  required: boolean;
+}
+
+interface ApiOperation {
+  id: string;
+  method: string;
+  path: string;
+  summary: string;
+  description?: string;
+  parameters: ApiParameter[];
+  requestBody?: RequestBodyConfig;
+  servers: string[];
+}
+
+interface ApiOperationExplorerProps {
+  services: ServiceDocEntry[];
+  authHeader: AuthHeaderConfig | null;
+}
+
+interface ResponseState {
+  status: number;
+  statusText: string;
+  headers: [string, string][];
+  body: string;
+  durationMs: number;
+}
+
+const httpMethods = ['get', 'post', 'put', 'patch', 'delete', 'options', 'head'];
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const toJsonString = (value: unknown): string => {
+  if (typeof value === 'string') {
+    return value;
+  }
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch (error) {
+    console.warn('无法格式化示例', error);
+    return '';
+  }
+};
+
+const generateExampleFromSchema = (schema: Record<string, unknown> | undefined, depth = 0): unknown => {
+  if (!schema || depth > 6) {
+    return undefined;
+  }
+  if ('example' in schema && schema.example !== undefined) {
+    return schema.example;
+  }
+  if ('default' in schema && schema.default !== undefined) {
+    return schema.default;
+  }
+  const type = typeof schema.type === 'string' ? schema.type : undefined;
+  if (type === 'object' || ('properties' in schema && isRecord(schema.properties))) {
+    const properties = isRecord(schema.properties) ? schema.properties : {};
+    const result: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(properties)) {
+      if (isRecord(value)) {
+        result[key] = generateExampleFromSchema(value, depth + 1);
+      }
+    }
+    return result;
+  }
+  if (type === 'array' || ('items' in schema && isRecord(schema.items))) {
+    const item = isRecord(schema.items) ? schema.items : undefined;
+    const example = generateExampleFromSchema(item, depth + 1);
+    return example === undefined ? [] : [example];
+  }
+  if (type === 'number' || type === 'integer') {
+    return 0;
+  }
+  if (type === 'boolean') {
+    return false;
+  }
+  return '';
+};
+
+const normaliseRequestBody = (operation: Record<string, unknown>): RequestBodyConfig | undefined => {
+  if (!('requestBody' in operation) || !isRecord(operation.requestBody)) {
+    return undefined;
+  }
+  const requestBody = operation.requestBody;
+  const required = Boolean(requestBody.required);
+  if (!('content' in requestBody) || !isRecord(requestBody.content)) {
+    return undefined;
+  }
+  const entries = Object.entries(requestBody.content).filter((entry): entry is [string, Record<string, unknown>] => {
+    return typeof entry[0] === 'string' && isRecord(entry[1]);
+  });
+  if (entries.length === 0) {
+    return undefined;
+  }
+  const [mediaType, schemaWrapper] = entries[0];
+  let example: string | undefined;
+  if ('example' in schemaWrapper && schemaWrapper.example !== undefined) {
+    example = toJsonString(schemaWrapper.example);
+  } else if ('examples' in schemaWrapper && isRecord(schemaWrapper.examples)) {
+    const first = Object.values(schemaWrapper.examples)[0];
+    if (isRecord(first) && first.value !== undefined) {
+      example = toJsonString(first.value);
+    }
+  }
+  if (!example && 'schema' in schemaWrapper && isRecord(schemaWrapper.schema)) {
+    const schemaExample = generateExampleFromSchema(schemaWrapper.schema, 0);
+    if (schemaExample !== undefined) {
+      example = toJsonString(schemaExample);
+    }
+  }
+  return {
+    mediaType,
+    example: example ?? '',
+    required
+  };
+};
+
+const normaliseParameters = (
+  pathItem: Record<string, unknown> | undefined,
+  operation: Record<string, unknown>
+): ApiParameter[] => {
+  const collectParameters = (value: unknown): ApiParameter[] => {
+    if (!Array.isArray(value)) {
+      return [];
+    }
+    return value
+      .map((item) => {
+        if (!isRecord(item) || typeof item.name !== 'string' || typeof item.in !== 'string') {
+          return null;
+        }
+        const location = item.in as string;
+        if (location !== 'path' && location !== 'query') {
+          return null;
+        }
+        return {
+          name: item.name,
+          in: location,
+          required: Boolean(item.required),
+          description: typeof item.description === 'string' ? item.description : undefined,
+          example: item.example,
+          schema: isRecord(item.schema) ? item.schema : null
+        } satisfies ApiParameter;
+      })
+      .filter((item): item is ApiParameter => Boolean(item));
+  };
+
+  const pathParams = collectParameters(pathItem?.parameters);
+  const operationParams = collectParameters(operation.parameters);
+  const merged = [...pathParams];
+
+  for (const item of operationParams) {
+    if (!merged.find((existing) => existing.name === item.name && existing.in === item.in)) {
+      merged.push(item);
+    }
+  }
+
+  return merged;
+};
+
+const normaliseOperations = (service: ServiceDocEntry): ApiOperation[] => {
+  const spec = service.openapi;
+  if (!isRecord(spec) || !isRecord(spec.paths)) {
+    return [];
+  }
+  const paths = spec.paths;
+  const operations: ApiOperation[] = [];
+  for (const [pathKey, pathValue] of Object.entries(paths)) {
+    if (!isRecord(pathValue)) {
+      continue;
+    }
+    for (const method of httpMethods) {
+      const operationValue = pathValue[method];
+      if (!isRecord(operationValue)) {
+        continue;
+      }
+      const parameters = normaliseParameters(pathValue, operationValue);
+      const requestBody = normaliseRequestBody(operationValue);
+      const servers: string[] = [];
+      const extractServers = (value: unknown) => {
+        if (!Array.isArray(value)) {
+          return;
+        }
+        for (const entry of value) {
+          if (isRecord(entry) && typeof entry.url === 'string') {
+            servers.push(entry.url);
+          }
+        }
+      };
+      if ('servers' in operationValue) {
+        extractServers(operationValue.servers);
+      }
+      if ('servers' in spec) {
+        extractServers(spec.servers);
+      }
+      const summary = typeof operationValue.summary === 'string' ? operationValue.summary : `${method.toUpperCase()} ${pathKey}`;
+      const description = typeof operationValue.description === 'string' ? operationValue.description : undefined;
+      operations.push({
+        id: `${service.name}:${method}:${pathKey}`,
+        method: method.toUpperCase(),
+        path: pathKey,
+        summary,
+        description,
+        parameters,
+        requestBody,
+        servers
+      });
+    }
+  }
+  return operations.sort((a, b) => a.path.localeCompare(b.path) || a.method.localeCompare(b.method));
+};
+
+const buildDefaultAuthHeader = (authHeader: AuthHeaderConfig | null): Record<string, string> | undefined => {
+  if (!authHeader) {
+    return undefined;
+  }
+  const trimmedName = authHeader.name.trim();
+  if (!trimmedName) {
+    return undefined;
+  }
+  return { [trimmedName]: authHeader.value };
+};
+
+const stringifyHeaders = (headers: Headers): [string, string][] => {
+  const entries: [string, string][] = [];
+  headers.forEach((value, key) => {
+    entries.push([key, value]);
+  });
+  return entries;
+};
+
+const buildInitialParamValue = (param: ApiParameter): string => {
+  if (param.example !== undefined) {
+    if (typeof param.example === 'string') {
+      return param.example;
+    }
+    try {
+      return JSON.stringify(param.example);
+    } catch (error) {
+      console.warn('无法序列化参数示例', error);
+    }
+  }
+  if (param.schema && 'default' in param.schema && param.schema.default !== undefined) {
+    const defaultValue = param.schema.default;
+    if (typeof defaultValue === 'string') {
+      return defaultValue;
+    }
+    try {
+      return JSON.stringify(defaultValue);
+    } catch (error) {
+      console.warn('无法序列化参数默认值', error);
+    }
+  }
+  return '';
+};
+
+const applyPathParameters = (path: string, params: Record<string, string>): string => {
+  return path.replace(/\{([^}]+)\}/g, (match, key) => {
+    if (key in params && params[key]) {
+      return encodeURIComponent(params[key]);
+    }
+    return match;
+  });
+};
+
+function ApiOperationExplorer({ services, authHeader }: ApiOperationExplorerProps) {
+  const servicesWithSpecs = useMemo(() => services.filter((service) => Boolean(service.openapi)), [services]);
+  const [selectedService, setSelectedService] = useState<string>(() => servicesWithSpecs[0]?.name ?? '');
+  const service = useMemo(
+    () => servicesWithSpecs.find((item) => item.name === selectedService) ?? servicesWithSpecs[0],
+    [selectedService, servicesWithSpecs]
+  );
+  const operations = useMemo(() => (service ? normaliseOperations(service) : []), [service]);
+  const [selectedOperationId, setSelectedOperationId] = useState<string>(() => operations[0]?.id ?? '');
+  const operation = useMemo(() => operations.find((item) => item.id === selectedOperationId) ?? operations[0], [operations, selectedOperationId]);
+
+  const [baseUrl, setBaseUrl] = useState<string>(() => {
+    if (operation?.servers.length) {
+      return operation.servers[0];
+    }
+    if (typeof window !== 'undefined') {
+      return window.location.origin;
+    }
+    return '';
+  });
+
+  const [paramValues, setParamValues] = useState<Record<string, string>>({});
+  const [requestBody, setRequestBody] = useState<string>('');
+  const [response, setResponse] = useState<ResponseState | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    setSelectedService((current) => {
+      if (current) {
+        return current;
+      }
+      return servicesWithSpecs[0]?.name ?? '';
+    });
+  }, [servicesWithSpecs]);
+
+  useEffect(() => {
+    if (operations.length === 0) {
+      setSelectedOperationId('');
+      return;
+    }
+    setSelectedOperationId((current) => {
+      if (current && operations.some((item) => item.id === current)) {
+        return current;
+      }
+      return operations[0]?.id ?? '';
+    });
+  }, [operations]);
+
+  useEffect(() => {
+    if (!operation) {
+      return;
+    }
+    if (operation.servers.length > 0) {
+      setBaseUrl(operation.servers[0]);
+    } else if (typeof window !== 'undefined') {
+      setBaseUrl(window.location.origin);
+    } else {
+      setBaseUrl('');
+    }
+    const nextValues: Record<string, string> = {};
+    for (const param of operation.parameters) {
+      nextValues[param.name] = buildInitialParamValue(param);
+    }
+    setParamValues(nextValues);
+    setRequestBody(operation.requestBody?.example ?? '');
+    setResponse(null);
+    setError(null);
+  }, [operation]);
+
+  const handleServiceChange = (event: ChangeEvent<HTMLSelectElement>) => {
+    setSelectedService(event.target.value);
+  };
+
+  const handleOperationChange = (event: ChangeEvent<HTMLSelectElement>) => {
+    setSelectedOperationId(event.target.value);
+  };
+
+  const handleParamChange = (name: string) => (event: ChangeEvent<HTMLInputElement>) => {
+    const value = event.target.value;
+    setParamValues((prev) => ({ ...prev, [name]: value }));
+  };
+
+  const handleRequestBodyChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
+    setRequestBody(event.target.value);
+  };
+
+  const handleSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    setError(null);
+    setResponse(null);
+    if (!operation) {
+      return;
+    }
+    const requiredPathParams = operation.parameters.filter((param) => param.in === 'path');
+    for (const param of requiredPathParams) {
+      if (param.required && !paramValues[param.name]) {
+        setError(`路径参数 ${param.name} 为必填项`);
+        return;
+      }
+    }
+    const trimmedBase = baseUrl.trim().replace(/\/$/, '');
+    const resolvedPath = applyPathParameters(operation.path, paramValues);
+    const pathWithLeadingSlash = resolvedPath.startsWith('/') ? resolvedPath : `/${resolvedPath}`;
+    const queryParams = operation.parameters.filter((param) => param.in === 'query');
+    const searchParams = new URLSearchParams();
+    for (const param of queryParams) {
+      const rawValue = paramValues[param.name];
+      if (!rawValue) {
+        continue;
+      }
+      searchParams.append(param.name, rawValue);
+    }
+    const queryString = searchParams.toString();
+    const url = `${trimmedBase}${pathWithLeadingSlash}${queryString ? `?${queryString}` : ''}`;
+    const headers: Record<string, string> = {
+      Accept: 'application/json'
+    };
+    if (operation.requestBody?.mediaType) {
+      headers['Content-Type'] = operation.requestBody.mediaType;
+    }
+    const defaultAuth = buildDefaultAuthHeader(authHeader);
+    if (defaultAuth) {
+      Object.assign(headers, defaultAuth);
+    }
+
+    let body: string | undefined;
+    if (operation.requestBody) {
+      const mediaType = operation.requestBody.mediaType;
+      const trimmed = requestBody.trim();
+      if (trimmed) {
+        if (mediaType.includes('json')) {
+          try {
+            body = JSON.stringify(JSON.parse(trimmed));
+          } catch (parseError) {
+            setError('请求体不是合法的 JSON 格式');
+            return;
+          }
+        } else {
+          body = trimmed;
+        }
+      } else if (operation.requestBody.required) {
+        setError('请求体为必填项');
+        return;
+      }
+    }
+
+    try {
+      setLoading(true);
+      const startedAt = performance.now();
+      const response = await fetch(url, {
+        method: operation.method,
+        headers,
+        body,
+        credentials: 'include'
+      });
+      const durationMs = performance.now() - startedAt;
+      const contentType = response.headers.get('content-type') ?? '';
+      let bodyText = await response.text();
+      if (contentType.includes('application/json')) {
+        try {
+          bodyText = JSON.stringify(JSON.parse(bodyText), null, 2);
+        } catch (error) {
+          console.warn('响应不是合法 JSON', error);
+        }
+      }
+      setResponse({
+        status: response.status,
+        statusText: response.statusText,
+        headers: stringifyHeaders(response.headers),
+        body: bodyText,
+        durationMs
+      });
+    } catch (fetchError) {
+      const message = fetchError instanceof Error ? fetchError.message : '请求发送失败';
+      setError(message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  if (!servicesWithSpecs.length) {
+    return (
+      <section className={styles.section}>
+        <h2 className={styles.sectionTitle}>接口调试</h2>
+        <p className={styles.emptyState}>暂无可用的 OpenAPI 规范，无法提供接口调试功能。</p>
+      </section>
+    );
+  }
+
+  return (
+    <section className={styles.section}>
+      <div className={styles.sectionHeader}>
+        <div>
+          <h2 className={styles.sectionTitle}>接口调试</h2>
+          <p className={styles.sectionDescription}>
+            选择服务与接口，实时发起请求并查看响应结果。调试请求将复用上方设置的鉴权 Header。
+          </p>
+        </div>
+      </div>
+      <form className={styles.form} onSubmit={handleSubmit}>
+        <div className={styles.fieldRow}>
+          <label className={styles.field}>
+            <span className={styles.fieldLabel}>选择服务</span>
+            <select className={styles.select} value={service?.name ?? ''} onChange={handleServiceChange}>
+              {servicesWithSpecs.map((item) => (
+                <option key={item.name} value={item.name}>
+                  {item.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className={styles.field}>
+            <span className={styles.fieldLabel}>选择接口</span>
+            <select className={styles.select} value={operation?.id ?? ''} onChange={handleOperationChange}>
+              {operations.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.method} {item.path}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className={styles.field}>
+            <span className={styles.fieldLabel}>目标地址</span>
+            <input
+              className={styles.input}
+              value={baseUrl}
+              onChange={(event: ChangeEvent<HTMLInputElement>) => setBaseUrl(event.target.value)}
+              placeholder="例如 http://localhost:8000"
+            />
+          </label>
+        </div>
+
+        {operation ? (
+          <div className={styles.operationMeta}>
+            <span className={clsx(styles.methodBadge, styles[`method${operation.method}` as keyof typeof styles] ?? '')}>
+              {operation.method}
+            </span>
+            <code className={styles.path}>{operation.path}</code>
+            {operation.summary ? <span className={styles.summary}>{operation.summary}</span> : null}
+          </div>
+        ) : null}
+
+        {operation?.description ? <p className={styles.description}>{operation.description}</p> : null}
+
+        {operation && operation.parameters.length > 0 ? (
+          <div className={styles.parametersSection}>
+            <h3 className={styles.subSectionTitle}>请求参数</h3>
+            <div className={styles.parametersGrid}>
+              {operation.parameters.map((param) => (
+                <label key={`${param.in}-${param.name}`} className={styles.parameterField}>
+                  <span className={styles.parameterLabel}>
+                    {param.name}
+                    <span className={styles.parameterMeta}>（{param.in === 'path' ? '路径' : '查询'}）</span>
+                    {param.required ? <span className={styles.required}>*</span> : null}
+                  </span>
+                  <input
+                    className={styles.input}
+                    value={paramValues[param.name] ?? ''}
+                    onChange={handleParamChange(param.name)}
+                    placeholder={param.description}
+                  />
+                  {param.description ? <span className={styles.parameterHelp}>{param.description}</span> : null}
+                </label>
+              ))}
+            </div>
+          </div>
+        ) : null}
+
+        {operation?.requestBody ? (
+          <div className={styles.bodySection}>
+            <div className={styles.bodyHeader}>
+              <h3 className={styles.subSectionTitle}>请求体</h3>
+              <span className={styles.bodyMeta}>{operation.requestBody.mediaType}</span>
+            </div>
+            <textarea
+              className={styles.textarea}
+              value={requestBody}
+              onChange={handleRequestBodyChange}
+              rows={10}
+              spellCheck={false}
+              placeholder={operation.requestBody.required ? '请输入请求体内容' : '可选'}
+            />
+          </div>
+        ) : null}
+
+        <div className={styles.actionsRow}>
+          <button type="submit" className={styles.submitButton} disabled={loading}>
+            {loading ? '发送中...' : '发送请求'}
+          </button>
+        </div>
+      </form>
+
+      {error ? <div className={styles.errorBanner}>{error}</div> : null}
+
+      {response ? (
+        <div className={styles.responseSection}>
+          <div className={styles.responseHeader}>
+            <span className={clsx(styles.statusBadge, response.status >= 200 && response.status < 300 ? styles.statusSuccess : styles.statusError)}>
+              {response.status} {response.statusText}
+            </span>
+            <span className={styles.responseMeta}>耗时：{response.durationMs.toFixed(0)} ms</span>
+          </div>
+          <details className={styles.responseDetails}>
+            <summary>响应 Headers</summary>
+            <table className={styles.responseHeadersTable}>
+              <tbody>
+                {response.headers.map(([key, value]) => (
+                  <tr key={key}>
+                    <th>{key}</th>
+                    <td>{value}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </details>
+          <div className={styles.responseBody}>
+            <pre>{response.body || '（响应为空）'}</pre>
+          </div>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+export default ApiOperationExplorer;
