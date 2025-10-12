@@ -1,7 +1,6 @@
 import { createSlice, PayloadAction } from '@reduxjs/toolkit';
 import type {
   DepthSnapshot,
-  MarketAvailability,
   MarketFallbackMode,
   MarketKlineSnapshot,
   MarketTickerSnapshot,
@@ -20,7 +19,6 @@ interface MarketState {
   timeframes: TimeframeOption[];
   selectedTimeframe: string | null;
   kline: MarketKlineSnapshot | null;
-  availability: MarketAvailability | null;
   ticker: MarketTickerSnapshot | null;
   fallbackMode: MarketFallbackMode | null;
   status: RequestStatus;
@@ -34,7 +32,6 @@ const initialState: MarketState = {
   timeframes: [],
   selectedTimeframe: null,
   kline: null,
-  availability: null,
   ticker: null,
   fallbackMode: null,
   status: 'idle'
@@ -55,9 +52,6 @@ const marketSlice = createSlice({
     },
     setMarketKlineSnapshot(state, action: PayloadAction<MarketKlineSnapshot | null>) {
       state.kline = action.payload;
-    },
-    setMarketAvailability(state, action: PayloadAction<MarketAvailability | null>) {
-      state.availability = action.payload;
     },
     setTickerSnapshot(state, action: PayloadAction<MarketTickerSnapshot | null>) {
       state.ticker = action.payload;
@@ -82,7 +76,6 @@ const marketSlice = createSlice({
         state.timeframes = timeframes;
         state.selectedTimeframe = selectedTimeframe;
         state.kline = action.payload.snapshot.marketKline ?? state.kline;
-        state.availability = action.payload.snapshot.marketAvailability ?? state.availability;
         state.ticker = action.payload.snapshot.marketTicker ?? state.ticker;
       })
       .addCase(initializeDashboard.rejected, (state, action) => {
@@ -98,7 +91,6 @@ const marketSlice = createSlice({
         if (action.payload.kline) {
           state.kline = action.payload.kline;
         }
-        state.availability = action.payload.availability ?? null;
         state.ticker = action.payload.ticker ?? null;
       })
       .addCase(fetchMarketSnapshot.rejected, (state, action) => {
@@ -113,7 +105,6 @@ export const {
   setSelectedTimeframe,
   updateDepthSnapshot,
   setMarketKlineSnapshot,
-  setMarketAvailability,
   setTickerSnapshot,
   setFallbackMode
 } = marketSlice.actions;

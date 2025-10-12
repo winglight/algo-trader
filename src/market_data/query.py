@@ -77,20 +77,6 @@ class MarketDataQueryService:
         )
         return [self._serialise_record(bucket) for bucket in buckets]
 
-    async def availability(
-        self, symbol: str, *, timeframe: str | None = None, refresh: bool = False
-    ) -> dict[str, Any] | None:
-        """Return availability metadata for ``symbol`` when an indexer is present."""
-
-        if self._indexer is None:
-            return None
-        timeframe_value = timeframe or self._default_timeframe
-        return await self._indexer.query_availability(
-            symbol,
-            timeframe_value,
-            refresh=refresh,
-        )
-
     @staticmethod
     def _serialise_record(record: dict[str, Any]) -> dict[str, Any]:
         result = dict(record)

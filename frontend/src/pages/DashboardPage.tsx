@@ -74,7 +74,6 @@ function DashboardPage() {
   const timeframes = useAppSelector((state) => state.market.timeframes);
   const selectedTimeframe = useAppSelector((state) => state.market.selectedTimeframe);
   const kline = useAppSelector((state) => state.market.kline);
-  const availability = useAppSelector((state) => state.market.availability);
   const ticker = useAppSelector((state) => state.market.ticker);
   const fallbackMode = useAppSelector((state) => state.market.fallbackMode);
   const marketStatus = useAppSelector((state) => state.market.status);
@@ -311,7 +310,7 @@ function DashboardPage() {
       if (symbol === selectedSymbol) {
         if (selectedTimeframe) {
           void dispatch(
-            fetchMarketSnapshot({ symbol, timeframe: selectedTimeframe, refreshAvailability: true })
+            fetchMarketSnapshot({ symbol, timeframe: selectedTimeframe })
           );
         }
       } else {
@@ -336,7 +335,7 @@ function DashboardPage() {
       dispatch(setMonitorActiveAction(true));
       if (selectedSymbol) {
         void dispatch(
-          fetchMarketSnapshot({ symbol: selectedSymbol, timeframe, refreshAvailability: true })
+          fetchMarketSnapshot({ symbol: selectedSymbol, timeframe })
         );
       }
 
@@ -354,8 +353,7 @@ function DashboardPage() {
       void dispatch(
         fetchMarketSnapshot({
           symbol: selectedSymbol,
-          timeframe: selectedTimeframe,
-          refreshAvailability: true
+          timeframe: selectedTimeframe
         })
       );
     }
@@ -373,7 +371,7 @@ function DashboardPage() {
       return;
     }
     void dispatch(
-      fetchMarketSnapshot({ symbol: selectedSymbol, timeframe: selectedTimeframe, refreshAvailability: true })
+      fetchMarketSnapshot({ symbol: selectedSymbol, timeframe: selectedTimeframe })
     );
   }, [dispatch, selectedSymbol, selectedTimeframe]);
 
@@ -576,7 +574,6 @@ function DashboardPage() {
             selectedTimeframe={selectedTimeframe ?? timeframes[0]?.value ?? ''}
             bars={kline?.bars ?? []}
             ticker={ticker ?? null}
-            availability={availability ?? null}
             depth={depth}
             fallbackMode={fallbackMode ?? null}
             monitorActive={monitorActive}
