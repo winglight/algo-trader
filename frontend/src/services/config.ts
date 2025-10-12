@@ -29,6 +29,8 @@ const normalizeBase = (base: string): string => {
   return base.endsWith('/') ? base.slice(0, -1) : base;
 };
 
+const ABSOLUTE_URL_PATTERN = /^[a-z][a-z0-9+.-]*:\/\//i;
+
 const joinPath = (basePath: string, path: string): string => {
   const normalizedBase = basePath.endsWith('/') ? basePath.slice(0, -1) : basePath;
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
@@ -38,11 +40,18 @@ const joinPath = (basePath: string, path: string): string => {
 export const getApiBaseUrl = (): string => normalizeBase(API_BASE_URL);
 
 export const resolveApiUrl = (path: string): string => {
+  const trimmed = path.trim();
+  if (!trimmed) {
+    return trimmed;
+  }
+  if (ABSOLUTE_URL_PATTERN.test(trimmed) || trimmed.startsWith('//')) {
+    return trimmed;
+  }
   const base = getApiBaseUrl();
   if (!base) {
-    return path;
+    return trimmed;
   }
-  return joinPath(base, path);
+  return joinPath(base, trimmed);
 };
 
 const getWsBaseUrl = (): string => normalizeBase(WS_BASE_URL);
