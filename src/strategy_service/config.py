@@ -17,7 +17,7 @@ class StrategyServiceSettings:
     version: str = "0.1.0"
     debug: bool = False
     docs_url: str | None = "/docs"
-    redoc_url: str | None = "/redoc"
+    redoc_url: str | None = "/docs"
     openapi_url: str = "/openapi.json"
     cors_enabled: bool = False
     cors_allow_origins: Tuple[str, ...] = field(default_factory=lambda: ("*",))
@@ -67,6 +67,10 @@ def load_strategy_service_settings(
 
     docs_url = env.get("STRATEGY_DOCS_URL", defaults.docs_url or "") or None
     redoc_url = env.get("STRATEGY_REDOC_URL", defaults.redoc_url or "") or None
+    if docs_url is None and redoc_url is not None:
+        docs_url = redoc_url
+    if redoc_url is None:
+        redoc_url = docs_url
     openapi_url = env.get("STRATEGY_OPENAPI_URL", defaults.openapi_url)
 
     cors_enabled = _coerce_bool(

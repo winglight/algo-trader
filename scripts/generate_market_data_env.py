@@ -62,7 +62,7 @@ def _default_content() -> str:
             MARKET_DATA_APP_VERSION="{api_settings.version}"
             MARKET_DATA_APP_DEBUG={str(api_settings.debug).lower()}
             MARKET_DATA_DOCS_URL="{api_settings.docs_url or '/docs'}"
-            MARKET_DATA_REDOC_URL="{api_settings.redoc_url or '/redoc'}"
+            MARKET_DATA_REDOC_URL="{api_settings.redoc_url or '/docs'}"
             MARKET_DATA_OPENAPI_URL="{api_settings.openapi_url}"
             MARKET_DATA_REQUEST_ID_HEADER="{api_settings.request_id_header}"
             MARKET_DATA_DEFAULT_TIMEFRAME="{api_settings.default_timeframe}"

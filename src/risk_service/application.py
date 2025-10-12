@@ -15,6 +15,7 @@ from ..app_logging.setup import setup_logging
 from ..database.engine import AsyncEngine, create_async_engine
 from ..database.settings import DatabaseSettings
 from ..redis_client.pubsub import PubSubChannel
+from ..server.docs_ui import configure_redoc_docs
 from ..server.middleware import RequestIdMiddleware
 from ..risk.repository import RiskRuleRepository
 from .config import RiskServiceSettings
@@ -136,8 +137,8 @@ def create_app(
         title=settings.app_name,
         version=settings.version,
         debug=settings.debug,
-        docs_url=settings.docs_url,
-        redoc_url=settings.redoc_url,
+        docs_url=None,
+        redoc_url=None,
         openapi_url=settings.openapi_url,
         lifespan=lifespan,
     )
@@ -157,5 +158,12 @@ def create_app(
         )
 
     include_routes(app)
+
+    configure_redoc_docs(
+        app,
+        docs_url=settings.docs_url,
+        openapi_url=settings.openapi_url,
+        title=settings.app_name,
+    )
 
     return app
