@@ -132,7 +132,12 @@ def load_shared_env_values(
 
     for key in keys:
         value = os.environ.get(key)
-        if value is not None and value != "":
+        default_value = _SHARED_DEFAULTS.get(key)
+        if (
+            value is not None
+            and value != ""
+            and (default_value is None or value != default_value)
+        ):
             resolved[key] = value
             continue
 

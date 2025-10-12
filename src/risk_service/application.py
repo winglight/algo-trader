@@ -14,7 +14,13 @@ from ..app_logging.environment import build_logging_config
 from ..app_logging.setup import setup_logging
 from ..database.engine import AsyncEngine, create_async_engine
 from ..database.settings import DatabaseSettings
+from ..redis_client.manager import RedisDependencyError
 from ..redis_client.pubsub import PubSubChannel
+from ..redis_client.service_registry import (
+    ServiceRegistrar,
+    ServiceRegistrationConfig,
+    ServiceRegistrationError,
+)
 from ..server.docs_ui import configure_redoc_docs
 from ..server.middleware import RequestIdMiddleware
 from ..risk.repository import RiskRuleRepository
@@ -49,6 +55,15 @@ def _build_database_factory_from_env(env: Mapping[str, str]) -> Callable[[], Asy
         return create_async_engine(settings)
 
     return factory
+
+
+def _build_registration_metadata(settings: RiskServiceSettings) -> dict[str, str]:
+    metadata: dict[str, str] = {"version": settings.version}
+    if settings.docs_url:
+        metadata["docs_url"] = settings.docs_url
+    if settings.openapi_url:
+        metadata["openapi_url"] = settings.openapi_url
+    return metadata
 
 
 def create_app(
@@ -93,11 +108,36 @@ def create_app(
             app.state.logger = logger
 
         redis_client = None
+        registrar: ServiceRegistrar | None = None
         if resources.redis_manager is not None:
-            redis_client = await resources.redis_manager.init_pool()
+            try:
+                redis_client = await resources.redis_manager.init_pool()
+            except RedisDependencyError as exc:  # pragma: no cover - optional dependency
+                raise RuntimeError(
+                    "Redis support is required but the dependency is not available."
+                ) from exc
             app.state.redis_client = redis_client
             if resources.publisher is None:
                 risk_service.set_publisher(PubSubChannel(resources.redis_manager))
+            else:
+                risk_service.set_publisher(resources.publisher)
+            if settings.service_registry_enabled:
+                if hasattr(resources.redis_manager, "get_client"):
+                    registration = ServiceRegistrationConfig(
+                        name=settings.service_registry_name,
+                        registry_key=settings.service_registry_key,
+                        url=settings.service_registry_url,
+                        scheme=settings.service_registry_scheme,
+                        host=settings.service_registry_host,
+                        port=settings.service_registry_port,
+                        metadata=_build_registration_metadata(settings),
+                        heartbeat_interval=settings.service_registry_heartbeat,
+                    )
+                    registrar = ServiceRegistrar(resources.redis_manager, registration)
+                else:  # pragma: no cover - defensive branch for stubs
+                    LOGGER.warning(
+                        "Redis manager does not expose get_client(); skipping service discovery registration",
+                    )
         else:
             risk_service.set_publisher(resources.publisher)
 
@@ -120,10 +160,23 @@ def create_app(
 
         await risk_service.startup()
 
+        if registrar is not None:
+            try:
+                await registrar.start()
+                app.state.service_registrar = registrar
+            except ServiceRegistrationError:
+                LOGGER.exception("Failed to register risk service in Redis")
+                registrar = None
+
         try:
             yield
         finally:
             await risk_service.shutdown()
+            if registrar is not None:
+                try:
+                    await registrar.stop()
+                except ServiceRegistrationError:
+                    LOGGER.exception("Failed to unregister risk service from Redis")
             if resources.redis_manager is not None:
                 await resources.redis_manager.close()
             if database_engine is not None:

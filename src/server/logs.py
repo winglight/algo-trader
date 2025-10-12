@@ -145,9 +145,17 @@ class LogReader:
                 if not line:
                     continue
                 entry = self._parse_line(line, index)
-                if entry is not None:
+                if entry is not None and not self._should_skip(entry):
                     entries.append(entry)
         return tuple(entries)
+
+    @staticmethod
+    def _should_skip(entry: LogEntry) -> bool:
+        if entry.logger and entry.logger.lower() == "httpx" and entry.message.startswith(
+            "HTTP Request"
+        ):
+            return True
+        return False
 
     def _parse_line(self, line: str, sequence: int) -> LogEntry | None:
         try:

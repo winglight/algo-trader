@@ -30,6 +30,14 @@ class AccountServiceSettings:
     subscription_poll_interval: float = 5.0
     request_id_header: str = "X-Request-ID"
     subscription_queue_name: str | None = None
+    service_registry_enabled: bool = True
+    service_registry_name: str = "account"
+    service_registry_scheme: str = "http"
+    service_registry_host: str = "127.0.0.1"
+    service_registry_port: int = 8100
+    service_registry_url: str | None = None
+    service_registry_key: str = "services:registry"
+    service_registry_heartbeat: float = 30.0
 
 
 def _split_env_list(value: str | None) -> tuple[str, ...]:
@@ -100,6 +108,38 @@ def load_account_settings(env: dict[str, str] | None = None) -> AccountServiceSe
         "ACCOUNT_SUBSCRIPTION_QUEUE", defaults.subscription_queue_name or ""
     ) or None
 
+    service_registry_enabled = _coerce_bool(
+        env.get("ACCOUNT_SERVICE_REGISTRY_ENABLED"),
+        default=defaults.service_registry_enabled,
+    )
+    service_registry_name = env.get(
+        "ACCOUNT_SERVICE_REGISTRY_NAME", defaults.service_registry_name
+    )
+    service_registry_scheme = env.get(
+        "ACCOUNT_SERVICE_REGISTRY_SCHEME", defaults.service_registry_scheme
+    )
+    service_registry_host = env.get(
+        "ACCOUNT_SERVICE_REGISTRY_HOST", defaults.service_registry_host
+    )
+    service_registry_port = int(
+        env.get(
+            "ACCOUNT_SERVICE_REGISTRY_PORT",
+            str(defaults.service_registry_port),
+        )
+    )
+    service_registry_url = env.get(
+        "ACCOUNT_SERVICE_REGISTRY_URL", defaults.service_registry_url or ""
+    ) or None
+    service_registry_key = env.get(
+        "ACCOUNT_SERVICE_REGISTRY_KEY", defaults.service_registry_key
+    )
+    service_registry_heartbeat = float(
+        env.get(
+            "ACCOUNT_SERVICE_REGISTRY_HEARTBEAT",
+            str(defaults.service_registry_heartbeat),
+        )
+    )
+
     return AccountServiceSettings(
         app_name=app_name,
         version=version,
@@ -118,4 +158,12 @@ def load_account_settings(env: dict[str, str] | None = None) -> AccountServiceSe
         subscription_poll_interval=subscription_poll_interval,
         request_id_header=request_id_header,
         subscription_queue_name=subscription_queue_name,
+        service_registry_enabled=service_registry_enabled,
+        service_registry_name=service_registry_name,
+        service_registry_scheme=service_registry_scheme,
+        service_registry_host=service_registry_host,
+        service_registry_port=service_registry_port,
+        service_registry_url=service_registry_url,
+        service_registry_key=service_registry_key,
+        service_registry_heartbeat=service_registry_heartbeat,
     )
