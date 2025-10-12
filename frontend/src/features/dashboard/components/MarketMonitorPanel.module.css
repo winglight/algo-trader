@@ -1,0 +1,224 @@
+.panel {
+  background: rgba(14, 18, 32, 0.85);
+  border: 1px solid rgba(122, 152, 255, 0.25);
+  border-radius: 18px;
+  box-shadow: 0 16px 48px rgba(8, 12, 24, 0.45);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  padding: 1.1rem 1.4rem;
+  background: linear-gradient(135deg, rgba(102, 126, 234, 0.9), rgba(118, 75, 162, 0.85));
+  color: #fff;
+}
+
+.headerLeft {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.select {
+  background: rgba(14, 18, 32, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.32);
+  border-radius: 10px;
+  padding: 0.45rem 0.75rem;
+  color: inherit;
+  font-size: 0.9rem;
+}
+
+.timeframes {
+  display: inline-flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.timeframeButton {
+  border: 1px solid rgba(255, 255, 255, 0.32);
+  border-radius: 999px;
+  padding: 0.3rem 0.75rem;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 0.8rem;
+}
+
+.timeframeActive {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+.headerActions {
+  display: inline-flex;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.headerButton {
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.22);
+  color: inherit;
+  padding: 0.4rem 0.9rem;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.monitorButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  transition: background 0.2s ease, border-color 0.2s ease;
+}
+
+.monitorButtonActive {
+  background: rgba(34, 197, 94, 0.18);
+  border-color: rgba(34, 197, 94, 0.45);
+  color: #bbf7d0;
+}
+
+.monitorButtonInactive {
+  background: rgba(248, 113, 113, 0.18);
+  border-color: rgba(248, 113, 113, 0.35);
+  color: #fecaca;
+}
+
+.monitorIndicator {
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 6px rgba(255, 255, 255, 0.6);
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  padding: 1.25rem 1.5rem 1.5rem;
+}
+
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 0.75rem;
+}
+
+.metric {
+  background: rgba(10, 14, 26, 0.75);
+  border: 1px solid rgba(122, 152, 255, 0.22);
+  border-radius: 12px;
+  padding: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.metricLabel {
+  font-size: 0.75rem;
+  color: rgba(226, 232, 240, 0.65);
+}
+
+.metricValue {
+  font-size: 1.1rem;
+  font-weight: 600;
+}
+
+.metricPositive {
+  color: #34d399;
+}
+
+.metricNegative {
+  color: #f87171;
+}
+
+.chartArea {
+  background: rgba(8, 12, 22, 0.75);
+  border: 1px solid rgba(122, 152, 255, 0.18);
+  border-radius: 16px;
+  padding: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.chartHeader {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.8rem;
+  color: rgba(226, 232, 240, 0.65);
+}
+
+.orderBook {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 1rem;
+}
+
+.orderSide {
+  background: rgba(8, 12, 22, 0.75);
+  border: 1px solid rgba(122, 152, 255, 0.18);
+  border-radius: 16px;
+  padding: 1rem;
+}
+
+.orderTitle {
+  font-size: 0.9rem;
+  font-weight: 600;
+  margin-bottom: 0.65rem;
+}
+
+.orderTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+
+.orderTable th,
+.orderTable td {
+  padding: 0.35rem 0.4rem;
+  text-align: right;
+}
+
+.orderTable th {
+  color: rgba(226, 232, 240, 0.65);
+}
+
+.bid {
+  color: #34d399;
+}
+
+.ask {
+  color: #f87171;
+}
+
+.monitorPaused {
+  padding: 0.75rem 1rem;
+  background: rgba(248, 113, 113, 0.12);
+  border: 1px dashed rgba(248, 113, 113, 0.3);
+  border-radius: 12px;
+  font-size: 0.85rem;
+  color: rgba(248, 113, 113, 0.9);
+}
+
+.availability {
+  font-size: 0.75rem;
+  color: rgba(226, 232, 240, 0.55);
+}
+
+@media (max-width: 720px) {
+  .header {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .headerActions {
+    width: 100%;
+  }
+}
