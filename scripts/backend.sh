@@ -542,13 +542,23 @@ while [ "$#" -gt 0 ]; do
   esac
   shift || true
 done
-set -- "${forwarded_args[@]}"
+if [ "${#forwarded_args[@]}" -gt 0 ]; then
+  set -- "${forwarded_args[@]}"
+else
+  set --
+fi
 
 command="$(normalise_service_name "$command")"
 
 if [ "$command" = "stop" ]; then
   stop_services_from_file
   exit 0
+fi
+
+if [ "$command" = "reload" ]; then
+  info "Reloading all backend services"
+  stop_services_from_file
+  command="start"
 fi
 
 ensure_python
