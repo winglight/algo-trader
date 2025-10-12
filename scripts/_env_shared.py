@@ -16,6 +16,52 @@ _SHARED_DEFAULTS: dict[str, str] = {
 }
 
 
+def _strip_inline_comment(value: str) -> str:
+    """Remove inline ``#`` comments while keeping literal hashes inside values."""
+
+    if "#" not in value:
+        return value
+
+    result: list[str] = []
+    quote: str | None = None
+    escaped = False
+    prev_char: str | None = None
+
+    for char in value:
+        if escaped:
+            result.append(char)
+            escaped = False
+            prev_char = char
+            continue
+
+        if char == "\\" and quote is not None:
+            result.append(char)
+            escaped = True
+            prev_char = char
+            continue
+
+        if char in {"'", '"'}:
+            if quote == char:
+                quote = None
+            elif quote is None:
+                quote = char
+            result.append(char)
+            prev_char = char
+            continue
+
+        if (
+            char == "#"
+            and quote is None
+            and (prev_char is None or prev_char.isspace())
+        ):
+            break
+
+        result.append(char)
+        prev_char = char
+
+    return "".join(result).rstrip()
+
+
 def _parse_env_file(path: Path) -> dict[str, str]:
     values: dict[str, str] = {}
     for raw_line in path.read_text(encoding="utf-8").splitlines():
@@ -30,7 +76,7 @@ def _parse_env_file(path: Path) -> dict[str, str]:
         key = key.strip().lstrip("\ufeff")
         if key.lower().startswith("export "):
             key = key[7:].strip()
-        value = value.strip()
+        value = _strip_inline_comment(value).strip()
         if not key:
             continue
         if value and value[0] == value[-1] and value[0] in {"\"", "'"}:
