@@ -16,9 +16,10 @@ from ..market_data import (
 )
 from ..security import AuthenticatedUser, get_current_user
 
-__all__ = ["router"]
+__all__ = ["router", "compat_router"]
 
-router = APIRouter(prefix="/api/market", tags=["market-data"])
+router = APIRouter(prefix="/market", tags=["market-data"])
+compat_router = APIRouter(prefix="/api", tags=["market-data"], include_in_schema=False)
 
 
 def _get_market_client(request: Request) -> MarketDataServiceClient:
@@ -129,3 +130,6 @@ async def get_market_availability(
         ) from exc
     except MarketDataServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+
+
+compat_router.include_router(router)
