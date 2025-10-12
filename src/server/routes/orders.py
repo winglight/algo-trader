@@ -17,9 +17,10 @@ from ..orders import (
 )
 from ..security import AuthenticatedUser, get_current_user
 
-__all__ = ["router"]
+__all__ = ["router", "compat_router"]
 
-router = APIRouter(prefix="/api/orders", tags=["orders"])
+router = APIRouter(prefix="/orders", tags=["orders"])
+compat_router = APIRouter(prefix="/api", tags=["orders"], include_in_schema=False)
 
 
 class OrderSubmissionRequest(BaseModel):
@@ -225,3 +226,6 @@ async def cancel_all_orders(
     except OrderServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
     return dict(result)
+
+
+compat_router.include_router(router)
