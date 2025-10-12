@@ -12,7 +12,7 @@ import type {
   MarketTickerSnapshot
 } from '@features/dashboard/types';
 import { loadMarketSnapshot } from './marketApi';
-import { resolveWsUrl } from './config.js';
+import { subscribeWebSocket, type WebSocketSubscription } from './websocketHub';
 
 type NullableNumber = number | null | undefined;
 
@@ -96,8 +96,7 @@ export class MarketRealtimeClient {
   private readonly symbolProvider: () => string | null;
   private readonly timeframeProvider: () => string | null;
   private readonly pollIntervalMs: number;
-  private websocket: WebSocket | null = null;
-  private reconnectTimer: number | null = null;
+  private socketHandle: WebSocketSubscription | null = null;
   private pollTimer: number | null = null;
   private pollingPromise: Promise<void> | null = null;
   private started = false;
@@ -120,15 +119,9 @@ export class MarketRealtimeClient {
 
   async disconnect() {
     this.started = false;
-    if (this.reconnectTimer) {
-      window.clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
     this.stopPolling();
-    if (this.websocket) {
-      this.websocket.close();
-      this.websocket = null;
-    }
+    this.socketHandle?.dispose();
+    this.socketHandle = null;
   }
 
   private openSocket() {
@@ -138,46 +131,31 @@ export class MarketRealtimeClient {
       this.startPolling();
       return;
     }
-
-    const url = new URL(resolveWsUrl('/ws/events'));
-    url.searchParams.set('token', token);
-    const socket = new WebSocket(url.toString());
-    this.websocket = socket;
-
-    socket.onopen = () => {
-      this.dispatch(setFallbackMode('websocket'));
-      this.stopPolling();
-      this.send({ action: 'subscribe', topics: ['market.depth', 'market.ticker'] });
-    };
-
-    socket.onmessage = (event) => {
-      this.handleMessage(event.data);
-    };
-
-    socket.onerror = () => {
-      socket.close();
-    };
-
-    socket.onclose = () => {
-      this.websocket = null;
-      if (this.started) {
-        this.scheduleReconnect();
+    const symbolName = this.symbolProvider() ?? undefined;
+    const connectionName = symbolName && symbolName.trim() ? symbolName.trim() : 'ws';
+    this.socketHandle?.dispose();
+    this.socketHandle = subscribeWebSocket({
+      name: connectionName,
+      tokenProvider: this.tokenProvider,
+      onOpen: () => {
+        this.dispatch(setFallbackMode('websocket'));
+        this.stopPolling();
+        this.send({ action: 'subscribe', topics: ['market.depth', 'market.ticker'] });
+      },
+      onMessage: (data) => {
+        this.handleMessage(data);
+      },
+      onError: () => {
+        this.dispatch(setFallbackMode('http-polling'));
+        this.startPolling();
+      },
+      onClose: () => {
+        this.dispatch(setFallbackMode('http-polling'));
+        if (this.started) {
+          this.startPolling();
+        }
       }
-      this.dispatch(setFallbackMode('http-polling'));
-      this.startPolling();
-    };
-  }
-
-  private scheduleReconnect() {
-    if (this.reconnectTimer) {
-      return;
-    }
-    this.reconnectTimer = window.setTimeout(() => {
-      this.reconnectTimer = null;
-      if (this.started) {
-        this.openSocket();
-      }
-    }, 5000);
+    });
   }
 
   private startPolling() {
@@ -316,9 +294,6 @@ export class MarketRealtimeClient {
   }
 
   private send(message: Record<string, unknown>) {
-    if (!this.websocket || this.websocket.readyState !== WebSocket.OPEN) {
-      return;
-    }
-    this.websocket.send(JSON.stringify(message));
+    this.socketHandle?.send(message);
   }
 }
