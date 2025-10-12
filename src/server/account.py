@@ -136,14 +136,14 @@ class AccountServiceClient:
         """Fetch the latest account summary snapshot."""
 
         params = {"refresh": "true"} if refresh else None
-        payload = await self._request("GET", "/account/summary", params=params)
+        payload = await self._request("GET", "/summary", params=params)
         return AccountSummaryResponse.model_validate(payload)
 
     async def fetch_positions(self, *, refresh: bool = False) -> AccountPositionsResponse:
         """Fetch the latest positions snapshot."""
 
         params = {"refresh": "true"} if refresh else None
-        payload = await self._request("GET", "/account/positions", params=params)
+        payload = await self._request("GET", "/positions", params=params)
         return AccountPositionsResponse.model_validate(payload)
 
     async def subscribe(self) -> AccountSubscriptionStatus:
