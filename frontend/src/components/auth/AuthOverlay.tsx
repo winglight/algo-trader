@@ -28,7 +28,7 @@ function AuthOverlay() {
     }
   }, [token]);
 
-  const handleSubmit = (credentials: { username: string; password: string }) => {
+  const handleSubmit = (credentials: { username: string; password: string; autoLogin: boolean }) => {
     void (async () => {
       const result = await dispatch(loginWithCredentials(credentials));
       if (loginWithCredentials.fulfilled.match(result)) {
