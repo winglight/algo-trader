@@ -1486,13 +1486,13 @@ def test_account_proxy_routes() -> None:
                 "params": dict(request.url.params),
             }
         )
-        if request.url.path == "/account":
+        if request.url.path == "/summary":
             return httpx.Response(200, json=summary_payload)
         if request.url.path == "/positions":
             return httpx.Response(200, json=positions_payload)
-        if request.url.path == "/account/subscribe":
+        if request.url.path == "/subscribe":
             return httpx.Response(200, json={"status": "subscribed", "subscriptions": 1})
-        if request.url.path == "/account/unsubscribe":
+        if request.url.path == "/unsubscribe":
             return httpx.Response(200, json={"status": "unsubscribed", "subscriptions": 0})
         return httpx.Response(404)
 
@@ -1509,7 +1509,7 @@ def test_account_proxy_routes() -> None:
         summary_response = client.get("/account/summary", headers=headers)
         assert summary_response.status_code == 200
         assert summary_response.json()["account"] == "DU123"
-        assert captured[0]["path"] == "/account"
+        assert captured[0]["path"] == "/summary"
         assert captured[0]["params"] == {}
 
         positions_response = client.get(
@@ -1525,17 +1525,17 @@ def test_account_proxy_routes() -> None:
         subscribe_response = client.post("/account/subscribe", headers=headers)
         assert subscribe_response.status_code == 200
         assert subscribe_response.json()["status"] == "subscribed"
-        assert captured[2]["path"] == "/account/subscribe"
+        assert captured[2]["path"] == "/subscribe"
 
         unsubscribe_response = client.post("/account/unsubscribe", headers=headers)
         assert unsubscribe_response.status_code == 200
         assert unsubscribe_response.json()["status"] == "unsubscribed"
-        assert captured[3]["path"] == "/account/unsubscribe"
+        assert captured[3]["path"] == "/unsubscribe"
 
         compat_summary = client.get("/api/account/summary", headers=headers)
         assert compat_summary.status_code == 200
         assert compat_summary.json()["account"] == "DU123"
-        assert captured[4]["path"] == "/account"
+        assert captured[4]["path"] == "/summary"
         assert captured[4]["params"] == {}
 
         compat_positions = client.get("/api/account/positions", headers=headers)
@@ -1547,12 +1547,35 @@ def test_account_proxy_routes() -> None:
         compat_subscribe = client.post("/api/account/subscribe", headers=headers)
         assert compat_subscribe.status_code == 200
         assert compat_subscribe.json()["status"] == "subscribed"
-        assert captured[6]["path"] == "/account/subscribe"
+        assert captured[6]["path"] == "/subscribe"
 
         compat_unsubscribe = client.post("/api/account/unsubscribe", headers=headers)
         assert compat_unsubscribe.status_code == 200
         assert compat_unsubscribe.json()["status"] == "unsubscribed"
-        assert captured[7]["path"] == "/account/unsubscribe"
+        assert captured[7]["path"] == "/unsubscribe"
+
+
+@pytest.mark.anyio
+async def test_account_client_strips_account_suffix() -> None:
+    summary_payload = {
+        "account": "DU123",
+        "currency": "USD",
+        "updated_at": "2024-05-01T00:00:00+00:00",
+        "fields": {},
+        "metrics": {},
+    }
+    captured: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request.url.path)
+        return httpx.Response(200, json=summary_payload)
+
+    transport = httpx.MockTransport(handler)
+    client = AccountServiceClient("http://account-service/account", transport=transport)
+
+    response = await client.fetch_summary()
+    assert response.account == "DU123"
+    assert captured == ["/summary"]
 
 
 def test_account_proxy_error_response() -> None:

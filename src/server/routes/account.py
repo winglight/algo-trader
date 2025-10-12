@@ -199,28 +199,12 @@ async def _fetch_account_summary(
     return summary
 
 
-@router.get("/account", response_model=AccountSummaryResponse, summary="Get account summary")
-async def get_account_summary(
-    request: Request,
-    response: Response,
-    refresh: bool = Query(False, description="Force refresh from the account service"),
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> AccountSummaryResponse:
-    return await _fetch_account_summary(
-        request,
-        response,
-        refresh=refresh,
-        user=user,
-    )
-
-
 @router.get(
     "/account/summary",
     response_model=AccountSummaryResponse,
     summary="Get account summary",
-    include_in_schema=False,
 )
-async def get_account_summary_alias(
+async def get_account_summary(
     request: Request,
     response: Response,
     refresh: bool = Query(False, description="Force refresh from the account service"),
@@ -263,29 +247,9 @@ async def _fetch_account_positions(
 
 
 @router.get(
-    "/positions",
-    response_model=AccountPositionsResponse,
-    summary="Get account positions",
-)
-async def get_positions(
-    request: Request,
-    response: Response,
-    refresh: bool = Query(False, description="Force refresh from the account service"),
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> AccountPositionsResponse:
-    return await _fetch_account_positions(
-        request,
-        response,
-        refresh=refresh,
-        user=user,
-    )
-
-
-@router.get(
     "/account/positions",
     response_model=AccountPositionsResponse,
     summary="Get account positions",
-    include_in_schema=False,
 )
 async def get_account_positions(
     request: Request,

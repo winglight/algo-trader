@@ -114,7 +114,10 @@ class AccountServiceClient:
         timeout: float = 5.0,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
-        self._base_url = base_url.rstrip("/")
+        normalized = base_url.rstrip("/")
+        if normalized.lower().endswith("/account"):
+            normalized = normalized[: -len("/account")]
+        self._base_url = normalized or "/"
         self._timeout = timeout
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
@@ -130,7 +133,7 @@ class AccountServiceClient:
         """Fetch the latest account summary snapshot."""
 
         params = {"refresh": "true"} if refresh else None
-        payload = await self._request("GET", "/account", params=params)
+        payload = await self._request("GET", "/summary", params=params)
         return AccountSummaryResponse.model_validate(payload)
 
     async def fetch_positions(self, *, refresh: bool = False) -> AccountPositionsResponse:
@@ -143,13 +146,13 @@ class AccountServiceClient:
     async def subscribe(self) -> AccountSubscriptionStatus:
         """Request the downstream service to start publishing account updates."""
 
-        payload = await self._request("POST", "/account/subscribe")
+        payload = await self._request("POST", "/subscribe")
         return AccountSubscriptionStatus.model_validate(payload)
 
     async def unsubscribe(self) -> AccountSubscriptionStatus:
         """Request the downstream service to stop publishing account updates."""
 
-        payload = await self._request("POST", "/account/unsubscribe")
+        payload = await self._request("POST", "/unsubscribe")
         return AccountSubscriptionStatus.model_validate(payload)
 
     async def _ensure_client(self) -> httpx.AsyncClient:
