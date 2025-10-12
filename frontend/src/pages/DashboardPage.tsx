@@ -611,7 +611,7 @@ function DashboardPage() {
       <OrderEntryModal
         open={orderEntryOpen}
         symbols={symbols}
-        defaultSymbol={orderEntrySymbol || selectedSymbol ?? symbols[0]?.symbol}
+        defaultSymbol={orderEntrySymbol || selectedSymbol || symbols[0]?.symbol}
         submitting={orderCreationStatus === 'loading'}
         error={orderCreationError}
         onSubmit={handleSubmitOrder}
