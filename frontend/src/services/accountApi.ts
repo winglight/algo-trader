@@ -131,7 +131,7 @@ export const fetchAccountSummary = async (
     searchParams.set('refresh', 'true');
   }
   const query = searchParams.toString();
-  const endpoint = query ? `/api/account/summary?${query}` : '/api/account/summary';
+  const endpoint = query ? `/account/summary?${query}` : '/account/summary';
   return fetchJson<AccountSummaryPayload>(endpoint, token, { method: 'GET' });
 };
 
@@ -144,14 +144,14 @@ export const fetchAccountPositions = async (
     searchParams.set('refresh', 'true');
   }
   const query = searchParams.toString();
-  const endpoint = query ? `/api/account/positions?${query}` : '/api/account/positions';
+  const endpoint = query ? `/account/positions?${query}` : '/account/positions';
   return fetchJson<AccountPositionsPayload>(endpoint, token, { method: 'GET' });
 };
 
 export const subscribeAccount = async (token: string): Promise<void> => {
-  await fetchJson<Record<string, unknown>>('/api/account/subscribe', token, { method: 'POST' });
+  await fetchJson<Record<string, unknown>>('/account/subscribe', token, { method: 'POST' });
 };
 
 export const unsubscribeAccount = async (token: string): Promise<void> => {
-  await fetchJson<Record<string, unknown>>('/api/account/unsubscribe', token, { method: 'POST' });
+  await fetchJson<Record<string, unknown>>('/account/unsubscribe', token, { method: 'POST' });
 };

@@ -342,7 +342,7 @@ export const listOrders = async (
   }
 
   const query = searchParams.toString();
-  const endpoint = query ? `/api/orders?${query}` : '/api/orders';
+  const endpoint = query ? `/orders?${query}` : '/orders';
   const payload = await requestJson<OrderListResponsePayload>(endpoint, token, {
     method: 'GET'
   });
@@ -367,7 +367,7 @@ export const cancelOrder = async (
     searchParams.set('reason', options.reason);
   }
   const query = searchParams.toString();
-  const endpoint = query ? `/api/orders/${orderId}?${query}` : `/api/orders/${orderId}`;
+  const endpoint = query ? `/orders/${orderId}?${query}` : `/orders/${orderId}`;
   const payload = await requestJson<OrderResponsePayload>(endpoint, token, {
     method: 'DELETE'
   });
@@ -385,5 +385,5 @@ export const cancelAllOrders = async (
   if (options.reason) {
     init.body = JSON.stringify({ reason: options.reason });
   }
-  return requestJson<CancelAllOrdersResponse>('/api/orders/cancel_all', token, init);
+  return requestJson<CancelAllOrdersResponse>('/orders/cancel_all', token, init);
 };

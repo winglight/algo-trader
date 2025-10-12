@@ -517,11 +517,11 @@ export const mapStrategyMetrics = (
 export const fetchStrategyTemplates = async (
   token: string
 ): Promise<StrategyTemplateListResponse> => {
-  return requestJson<StrategyTemplateListResponse>('/api/strategy/templates', token);
+  return requestJson<StrategyTemplateListResponse>('/strategy/templates', token);
 };
 
 export const fetchStrategies = async (token: string): Promise<StrategyListResponse> => {
-  return requestJson<StrategyListResponse>('/api/strategy', token);
+  return requestJson<StrategyListResponse>('/strategy', token);
 };
 
 export const fetchStrategyPerformance = async (
@@ -533,7 +533,7 @@ export const fetchStrategyPerformance = async (
   searchParams.set('page', String(params.page ?? 1));
   searchParams.set('page_size', String(params.pageSize ?? 50));
   const query = searchParams.toString();
-  const endpoint = `/api/strategy/${params.strategyId}/performance${query ? `?${query}` : ''}`;
+  const endpoint = `/strategy/${params.strategyId}/performance${query ? `?${query}` : ''}`;
   return requestJson<StrategyPerformanceResponse>(endpoint, token);
 };
 
@@ -541,7 +541,7 @@ export const fetchStrategyMetrics = async (
   token: string,
   params: StrategyMetricsParams
 ): Promise<StrategyMetricsResponse> => {
-  return requestJson<StrategyMetricsResponse>(`/api/strategy/${params.strategyId}/metrics`, token);
+  return requestJson<StrategyMetricsResponse>(`/strategy/${params.strategyId}/metrics`, token);
 };
 
 export const startStrategyRequest = async (
@@ -553,7 +553,7 @@ export const startStrategyRequest = async (
     searchParams.set('ignore_schedule', 'true');
   }
   const query = searchParams.toString();
-  const endpoint = `/api/strategy/${params.strategyId}/start${query ? `?${query}` : ''}`;
+  const endpoint = `/strategy/${params.strategyId}/start${query ? `?${query}` : ''}`;
   const response = await requestJson<{ strategy: StrategyRecordPayload }>(endpoint, token, {
     method: 'POST'
   });
@@ -565,7 +565,7 @@ export const stopStrategyRequest = async (
   params: StrategyStopParams
 ): Promise<StrategyRecordPayload> => {
   const response = await requestJson<{ strategy: StrategyRecordPayload }>(
-    `/api/strategy/${params.strategyId}/stop`,
+    `/strategy/${params.strategyId}/stop`,
     token,
     { method: 'POST' }
   );
