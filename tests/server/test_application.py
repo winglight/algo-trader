@@ -50,6 +50,7 @@ def test_load_app_settings_from_env() -> None:
         "APP_CORS_ALLOW_ORIGINS": "https://a.com,https://b.com",
         "APP_CORS_ALLOW_METHODS": "GET,POST",
         "APP_CORS_ALLOW_HEADERS": "Authorization,Content-Type",
+        "APP_CORS_ALLOW_CREDENTIALS": "no",
     }
 
     settings = load_app_settings(env)
@@ -64,6 +65,7 @@ def test_load_app_settings_from_env() -> None:
     assert settings.cors_allow_origins == ("https://a.com", "https://b.com")
     assert settings.cors_allow_methods == ("GET", "POST")
     assert settings.cors_allow_headers == ("Authorization", "Content-Type")
+    assert settings.cors_allow_credentials is False
 
 
 def test_create_app_initializes_resources() -> None:
@@ -95,3 +97,56 @@ def test_create_app_initializes_resources() -> None:
 
     payload = ready_response.json()
     assert payload == {"redis": True, "database": True, "queues": True}
+
+
+def test_cors_headers_with_credentials_and_wildcard_origin() -> None:
+    settings = AppSettings(
+        cors_enabled=True,
+        cors_allow_origins=("*",),
+        cors_allow_credentials=True,
+    )
+    app = create_app(settings=settings, resources=AppResources())
+
+    with TestClient(app) as client:
+        response = client.options(
+            "/auth/login",
+            headers={
+                "Origin": "http://localhost:5173",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type",
+            },
+        )
+
+    assert response.status_code == 200
+    assert (
+        response.headers.get("access-control-allow-origin")
+        == "http://localhost:5173"
+    )
+    assert response.headers.get("access-control-allow-credentials") == "true"
+    assert (
+        response.headers.get("access-control-allow-headers")
+        == "content-type"
+    )
+
+
+def test_cors_headers_present_on_failed_login_with_wildcard_origin() -> None:
+    settings = AppSettings(
+        cors_enabled=True,
+        cors_allow_origins=("*",),
+        cors_allow_credentials=True,
+    )
+    app = create_app(settings=settings, resources=AppResources())
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/auth/login",
+            headers={"Origin": "http://localhost:5173"},
+            json={"username": "bad", "password": "guess"},
+        )
+
+    assert response.status_code == 401
+    assert (
+        response.headers.get("access-control-allow-origin")
+        == "http://localhost:5173"
+    )
+    assert response.headers.get("access-control-allow-credentials") == "true"
