@@ -24,7 +24,13 @@ from server import (
     ServiceStatus,
     create_app,
 )
-from server.account import AccountServiceClient
+from server.discovery import ServiceDiscoveryError, ServiceInstance
+from server.account import (
+    AccountPositionsResponse,
+    AccountServiceClient,
+    AccountSubscriptionStatus,
+    AccountSummaryResponse,
+)
 from server.market_data import MarketDataServiceClient
 from server.orders import OrderServiceClient
 from server.optimizer import OptimizerServiceClient
@@ -1534,9 +1540,117 @@ def test_account_proxy_unavailable() -> None:
         token = _login_token(client)
         headers = {"Authorization": f"Bearer {token}"}
 
-        response = client.get("/api/account/summary", headers=headers)
+    response = client.get("/api/account/summary", headers=headers)
     assert response.status_code == 503
     assert response.json()["detail"] == "Account service request failed"
+
+
+def test_account_proxy_uses_service_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    instance = ServiceInstance(name="account", url="http://discovered-account")
+
+    class DummyDiscovery:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        async def get_service(self, name: str) -> ServiceInstance | None:
+            self.calls.append(name)
+            if name == "account":
+                return instance
+            return None
+
+    class DummyAccountClient:
+        created: list["DummyAccountClient"] = []
+
+        def __init__(self, base_url: str, *, timeout: float = 5.0) -> None:
+            self.base_url = base_url
+            self.timeout = timeout
+            DummyAccountClient.created.append(self)
+
+        async def fetch_summary(
+            self, *, refresh: bool = False
+        ) -> AccountSummaryResponse:
+            return AccountSummaryResponse(
+                account="DU123",
+                currency="USD",
+                updated_at=datetime.now(timezone.utc),
+                fields={},
+                metrics={},
+            )
+
+        async def fetch_positions(
+            self, *, refresh: bool = False
+        ) -> AccountPositionsResponse:
+            return AccountPositionsResponse(
+                account="DU123",
+                currency="USD",
+                updated_at=datetime.now(timezone.utc),
+                positions=[],
+                count=0,
+            )
+
+        async def subscribe(self) -> AccountSubscriptionStatus:
+            return AccountSubscriptionStatus(status="subscribed", subscriptions=1)
+
+        async def unsubscribe(self) -> AccountSubscriptionStatus:
+            return AccountSubscriptionStatus(status="unsubscribed", subscriptions=0)
+
+        async def aclose(self) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "server.routes.account.AccountServiceClient",
+        DummyAccountClient,
+    )
+
+    resources = AppResources(service_discovery=DummyDiscovery())
+    settings = AppSettings(account_service_url=None)
+    application = create_app(settings=settings, resources=resources)
+
+    with TestClient(application) as client:
+        token = _login_token(client)
+        headers = {"Authorization": f"Bearer {token}"}
+
+        response = client.get("/api/account/summary", headers=headers)
+        assert response.status_code == 200
+        assert DummyAccountClient.created
+        assert DummyAccountClient.created[0].base_url == "http://discovered-account"
+
+        second_response = client.get("/api/account/summary", headers=headers)
+        assert second_response.status_code == 200
+
+    assert len(DummyAccountClient.created) == 1
+
+
+def test_account_proxy_service_discovery_missing() -> None:
+    class DummyDiscovery:
+        async def get_service(self, name: str) -> ServiceInstance | None:
+            return None
+
+    resources = AppResources(service_discovery=DummyDiscovery())
+    settings = AppSettings(account_service_url=None)
+    application = create_app(settings=settings, resources=resources)
+    with TestClient(application) as client:
+        token = _login_token(client)
+        headers = {"Authorization": f"Bearer {token}"}
+        response = client.get("/api/account/summary", headers=headers)
+    assert response.status_code == 503
+    assert "endpoint is not registered" in response.json()["detail"]
+
+
+def test_account_proxy_service_discovery_error() -> None:
+    class FailingDiscovery:
+        async def get_service(self, name: str) -> ServiceInstance | None:
+            raise ServiceDiscoveryError("boom")
+
+    resources = AppResources(service_discovery=FailingDiscovery())
+    settings = AppSettings(account_service_url=None)
+    application = create_app(settings=settings, resources=resources)
+    with TestClient(application) as client:
+        token = _login_token(client)
+        headers = {"Authorization": f"Bearer {token}"}
+        response = client.get("/api/account/summary", headers=headers)
+    assert response.status_code == 503
+    assert "Account service discovery failed" in response.json()["detail"]
 
 
 def test_orders_proxy_routes() -> None:
