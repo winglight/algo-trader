@@ -97,7 +97,8 @@ export class OrdersApiError extends Error {
 const requestJson = async <T>(
   path: string,
   token: string,
-  init: RequestInit = {}
+  init: RequestInit = {},
+  options: { errorMessage?: string } = {}
 ): Promise<T> => {
   const url = resolveRequestUrl(path);
   const headers: HeadersInit = {
@@ -115,7 +116,7 @@ const requestJson = async <T>(
     throw new OrdersApiError('认证状态已失效，请重新登录', response.status);
   }
   if (!response.ok) {
-    let detail = '获取订单列表失败';
+    let detail = options.errorMessage ?? '获取订单列表失败';
     try {
       const payload = await response.json();
       if (payload && typeof payload === 'object' && typeof payload.detail === 'string') {
@@ -409,9 +410,14 @@ export const createOrder = async (
   const body: Record<string, unknown> = {
     symbol: payload.symbol,
     side: payload.side,
-    type: payload.type,
     quantity: payload.quantity
   };
+
+  const typeValue = payload.type?.toString().trim();
+  if (typeValue) {
+    body.type = typeValue;
+    body.order_type = typeValue;
+  }
 
   if (payload.price !== undefined && payload.price !== null && Number.isFinite(payload.price)) {
     body.price = payload.price;
@@ -435,10 +441,15 @@ export const createOrder = async (
     body.comment = payload.comment;
   }
 
-  const response = await requestJson<OrderResponsePayload>('/orders', token, {
-    method: 'POST',
-    body: JSON.stringify(body)
-  });
+  const response = await requestJson<OrderResponsePayload>(
+    '/orders',
+    token,
+    {
+      method: 'POST',
+      body: JSON.stringify(body)
+    },
+    { errorMessage: '下单失败' }
+  );
 
   if (!response || typeof response !== 'object' || !response.order) {
     throw new OrdersApiError('订单服务返回的结构异常');
