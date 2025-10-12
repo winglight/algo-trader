@@ -16,7 +16,7 @@ class OrdersServiceSettings:
     version: str = "0.1.0"
     debug: bool = False
     docs_url: str | None = "/docs"
-    redoc_url: str | None = "/redoc"
+    redoc_url: str | None = "/docs"
     openapi_url: str = "/openapi.json"
     request_id_header: str = "X-Request-ID"
     redis_status_channel: str = "orders.status"
@@ -43,12 +43,19 @@ def load_orders_settings(env: dict[str, str] | None = None) -> OrdersServiceSett
     env = env or os.environ
     defaults = OrdersServiceSettings()
 
+    docs_url = env.get("ORDERS_DOCS_URL", defaults.docs_url or "") or None
+    redoc_url = env.get("ORDERS_REDOC_URL", defaults.redoc_url or "") or None
+    if docs_url is None and redoc_url is not None:
+        docs_url = redoc_url
+    if redoc_url is None:
+        redoc_url = docs_url
+
     return OrdersServiceSettings(
         app_name=env.get("ORDERS_APP_NAME", defaults.app_name),
         version=env.get("ORDERS_APP_VERSION", defaults.version),
         debug=_coerce_bool(env.get("ORDERS_APP_DEBUG"), default=defaults.debug),
-        docs_url=env.get("ORDERS_DOCS_URL", defaults.docs_url or "") or None,
-        redoc_url=env.get("ORDERS_REDOC_URL", defaults.redoc_url or "") or None,
+        docs_url=docs_url,
+        redoc_url=redoc_url,
         openapi_url=env.get("ORDERS_OPENAPI_URL", defaults.openapi_url),
         request_id_header=env.get("ORDERS_REQUEST_ID_HEADER", defaults.request_id_header),
         redis_status_channel=env.get(

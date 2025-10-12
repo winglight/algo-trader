@@ -33,7 +33,7 @@
 | 变量 | 说明 | 默认值 |
 | --- | --- | --- |
 | `RISK_APP_NAME` / `RISK_APP_VERSION` / `RISK_APP_DEBUG` | FastAPI 应用元数据 | `Risk Service` / `0.1.0` / `false` |
-| `RISK_DOCS_URL` / `RISK_REDOC_URL` / `RISK_OPENAPI_URL` | 文档端点路径 | `/docs` / `/redoc` / `/openapi.json` |
+| `RISK_DOCS_URL` / `RISK_REDOC_URL` / `RISK_OPENAPI_URL` | 文档端点路径 | `/docs` / `/docs` / `/openapi.json` |
 | `RISK_CORS_ENABLED` / `RISK_CORS_ALLOW_ORIGINS` / `RISK_CORS_ALLOW_METHODS` / `RISK_CORS_ALLOW_HEADERS` | CORS 控制 | 关闭 / `*` |
 | `RISK_REQUEST_ID_HEADER` | 请求 ID 头部名称 | `X-Request-ID` |
 | `RISK_ALERTS_CHANNEL` | 风险事件 Redis 通道 | `risk.alert` |

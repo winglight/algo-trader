@@ -65,7 +65,7 @@ def _default_content() -> str:
             STRATEGY_APP_VERSION="{service_settings.version}"
             STRATEGY_APP_DEBUG={str(service_settings.debug).lower()}
             STRATEGY_DOCS_URL="{service_settings.docs_url or '/docs'}"
-            STRATEGY_REDOC_URL="{service_settings.redoc_url or '/redoc'}"
+            STRATEGY_REDOC_URL="{service_settings.redoc_url or '/docs'}"
             STRATEGY_OPENAPI_URL="{service_settings.openapi_url}"
 
             # Request correlation

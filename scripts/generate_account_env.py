@@ -53,7 +53,7 @@ def _default_content() -> str:
         ACCOUNT_APP_VERSION="{account_settings.version}"
         ACCOUNT_APP_DEBUG={str(account_settings.debug).lower()}
         ACCOUNT_DOCS_URL="{account_settings.docs_url or '/docs'}"
-        ACCOUNT_REDOC_URL="{account_settings.redoc_url or '/redoc'}"
+        ACCOUNT_REDOC_URL="{account_settings.redoc_url or '/docs'}"
         ACCOUNT_OPENAPI_URL="{account_settings.openapi_url}"
 
         # CORS configuration
