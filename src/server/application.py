@@ -282,8 +282,24 @@ def create_app(
     if settings.cors_enabled:
         allow_origin_regex = None
         allow_origins = [origin for origin in settings.cors_allow_origins if origin != "*"]
-        allow_methods = list(settings.cors_allow_methods)
-        allow_headers = list(settings.cors_allow_headers)
+
+        if "*" in settings.cors_allow_methods:
+            allow_methods = ["*"]
+        else:
+            normalized_methods = {method.upper() for method in settings.cors_allow_methods if method}
+            normalized_methods.add("OPTIONS")
+            allow_methods = sorted(normalized_methods)
+
+        if "*" in settings.cors_allow_headers:
+            allow_headers = ["*"]
+        else:
+            allow_headers = sorted(
+                {
+                    header.lower()
+                    for header in settings.cors_allow_headers
+                    if header
+                }
+            )
         if wildcard_credentials:
             allow_origin_regex = ".*"
         elif "*" in settings.cors_allow_origins:
@@ -299,12 +315,11 @@ def create_app(
             cors_kwargs["allow_origin_regex"] = allow_origin_regex
 
         app.add_middleware(CORSMiddleware, **cors_kwargs)
-        if wildcard_credentials:
-            app.add_middleware(
-                CredentialedWildcardCORSMiddleware,
-                allow_methods=allow_methods,
-                allow_headers=allow_headers,
-            )
+        app.add_middleware(
+            CredentialedWildcardCORSMiddleware,
+            allow_methods=allow_methods,
+            allow_headers=allow_headers,
+        )
 
     include_routes(app)
 
