@@ -1,0 +1,41 @@
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 0.75rem;
+}
+
+.card {
+  background: rgba(8, 12, 22, 0.75);
+  border: 1px solid rgba(122, 152, 255, 0.18);
+  border-radius: 12px;
+  padding: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.label {
+  font-size: 0.75rem;
+  color: rgba(226, 232, 240, 0.6);
+}
+
+.value {
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.sectionTitle {
+  font-weight: 600;
+  margin-top: 1rem;
+  margin-bottom: 0.5rem;
+}
+
+.raw {
+  background: rgba(8, 12, 22, 0.75);
+  border: 1px solid rgba(122, 152, 255, 0.18);
+  border-radius: 12px;
+  padding: 0.75rem;
+  font-size: 0.78rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
