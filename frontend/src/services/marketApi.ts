@@ -41,6 +41,11 @@ export interface MarketDataAvailabilityPayload {
   total_size: number;
   start?: string | null;
   end?: string | null;
+  status?: string | null;
+  suggested_start?: string | null;
+  suggested_end?: string | null;
+  pending_backfill?: boolean;
+  backfill_job_id?: string | null;
 }
 
 export class MarketApiError extends Error {
@@ -188,7 +193,12 @@ export const mapMarketAvailability = (
   totalSize: payload.total_size,
   start: payload.start ?? null,
   end: payload.end ?? null,
-  refreshedAt: refreshedAt.toISOString()
+  refreshedAt: refreshedAt.toISOString(),
+  status: (payload.status ?? 'ready') as MarketAvailability['status'],
+  suggestedStart: payload.suggested_start ?? null,
+  suggestedEnd: payload.suggested_end ?? null,
+  pendingBackfill: payload.pending_backfill ?? false,
+  backfillJobId: payload.backfill_job_id ?? null
 });
 
 export const deriveTickerFromKline = (

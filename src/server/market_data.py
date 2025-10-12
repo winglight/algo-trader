@@ -485,6 +485,24 @@ class MarketDataAvailability(BaseModel):
     end: datetime | None = Field(
         None, description="Latest timestamp available for the symbol"
     )
+    status: str = Field(
+        "ready",
+        description="State of the cached data (ready, missing, unknown)",
+    )
+    suggested_start: datetime | None = Field(
+        None,
+        description="Recommended backfill start when data is missing",
+    )
+    suggested_end: datetime | None = Field(
+        None,
+        description="Recommended backfill end when data is missing",
+    )
+    pending_backfill: bool = Field(
+        False, description="Whether an automatic backfill job was enqueued"
+    )
+    backfill_job_id: str | None = Field(
+        None, description="Identifier of the enqueued backfill job, if any"
+    )
 
 
 class MarketDataServiceError(RuntimeError):
