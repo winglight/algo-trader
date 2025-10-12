@@ -379,6 +379,22 @@ run_service() {
   local env_file="$SELECTED_ENV_FILE"
   local env_source="$SELECTED_ENV_SOURCE"
 
+  if [ "$key" = "api" ]; then
+    local required_env="${project_root}/.env"
+    if [ -z "$env_file" ] && [ -f "$required_env" ]; then
+      env_file="$required_env"
+      env_source="default"
+    fi
+    if [ -z "$env_file" ]; then
+      echo "API Gateway requires an environment file at $required_env" >&2
+      exit 1
+    fi
+    if [ "$env_source" = "example" ]; then
+      echo "API Gateway must not use the example environment; copy ${required_env}.example to ${required_env}" >&2
+      exit 1
+    fi
+  fi
+
   info "Starting ${display} on ${host}:${port}"
   if [ -n "$env_file" ]; then
     case "$env_source" in
@@ -404,6 +420,9 @@ run_service() {
     --host "$host"
     --port "$port"
   )
+  if [ -n "$env_file" ]; then
+    uvicorn_cmd+=(--env-file "$env_file")
+  fi
   if [ "$RELOAD_ENABLED" -eq 1 ]; then
     uvicorn_cmd+=(--reload)
   fi
