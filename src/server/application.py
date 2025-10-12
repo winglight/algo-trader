@@ -272,13 +272,6 @@ def create_app(
         and "*" in settings.cors_allow_origins
     )
 
-    if wildcard_credentials:
-        app.add_middleware(
-            CredentialedWildcardCORSMiddleware,
-            allow_methods=list(settings.cors_allow_methods),
-            allow_headers=list(settings.cors_allow_headers),
-        )
-
     app.add_middleware(RequestIdMiddleware)
     app.add_middleware(
         AuthMiddleware,
@@ -289,6 +282,8 @@ def create_app(
     if settings.cors_enabled:
         allow_origin_regex = None
         allow_origins = [origin for origin in settings.cors_allow_origins if origin != "*"]
+        allow_methods = list(settings.cors_allow_methods)
+        allow_headers = list(settings.cors_allow_headers)
         if wildcard_credentials:
             allow_origin_regex = ".*"
         elif "*" in settings.cors_allow_origins:
@@ -296,14 +291,20 @@ def create_app(
 
         cors_kwargs = dict(
             allow_origins=allow_origins,
-            allow_methods=list(settings.cors_allow_methods),
-            allow_headers=list(settings.cors_allow_headers),
+            allow_methods=allow_methods,
+            allow_headers=allow_headers,
             allow_credentials=settings.cors_allow_credentials,
         )
         if allow_origin_regex is not None:
             cors_kwargs["allow_origin_regex"] = allow_origin_regex
 
         app.add_middleware(CORSMiddleware, **cors_kwargs)
+        if wildcard_credentials:
+            app.add_middleware(
+                CredentialedWildcardCORSMiddleware,
+                allow_methods=allow_methods,
+                allow_headers=allow_headers,
+            )
 
     include_routes(app)
 
