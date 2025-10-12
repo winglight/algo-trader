@@ -1,18 +1,76 @@
 import { createSlice, PayloadAction } from '@reduxjs/toolkit';
 import type { OrderItem } from '@features/dashboard/types';
 import { initializeDashboard } from '@store/thunks/initializeDashboard';
+import { cancelAllOrders, cancelOrderById, fetchOrders } from '@store/thunks/orders';
 
 type RequestStatus = 'idle' | 'loading' | 'succeeded' | 'failed';
+
+interface OrdersFilters {
+  status: OrderItem['status'][];
+  symbol: string;
+  source: string;
+  includeDeleted: boolean;
+}
 
 interface OrdersState {
   items: OrderItem[];
   status: RequestStatus;
   error?: string;
+  total: number;
+  page: number;
+  pageSize: number;
+  hasNext: boolean;
+  filters: OrdersFilters;
+  lastUpdated?: string;
+  cancellingIds: string[];
+  bulkCancelStatus: RequestStatus;
+  bulkCancelError?: string;
+  cancelAllSummary: Record<string, unknown> | null;
 }
+
+const createInitialFilters = (): OrdersFilters => ({
+  status: [],
+  symbol: '',
+  source: '',
+  includeDeleted: false
+});
 
 const initialState: OrdersState = {
   items: [],
-  status: 'idle'
+  status: 'idle',
+  total: 0,
+  page: 1,
+  pageSize: 25,
+  hasNext: false,
+  filters: createInitialFilters(),
+  cancellingIds: [],
+  bulkCancelStatus: 'idle',
+  cancelAllSummary: null
+};
+
+const upsertOrderItem = (state: OrdersState, order: OrderItem) => {
+  const index = state.items.findIndex((item) => item.id === order.id);
+  if (index === -1) {
+    state.items.unshift(order);
+    return;
+  }
+  state.items[index] = { ...state.items[index], ...order };
+};
+
+const updateOrderItem = (state: OrdersState, id: string, changes: Partial<OrderItem>) => {
+  const index = state.items.findIndex((item) => item.id === id);
+  if (index === -1) {
+    return;
+  }
+  state.items[index] = { ...state.items[index], ...changes };
+};
+
+const removeOrderItem = (state: OrdersState, id: string) => {
+  state.items = state.items.filter((item) => item.id !== id);
+};
+
+const removeCancellingId = (state: OrdersState, id: string) => {
+  state.cancellingIds = state.cancellingIds.filter((existing) => existing !== id);
 };
 
 const ordersSlice = createSlice({
@@ -20,22 +78,43 @@ const ordersSlice = createSlice({
   initialState,
   reducers: {
     upsertOrder(state, action: PayloadAction<OrderItem>) {
-      const index = state.items.findIndex((order) => order.id === action.payload.id);
-      if (index === -1) {
-        state.items.unshift(action.payload);
-        return;
-      }
-      state.items[index] = { ...state.items[index], ...action.payload };
+      upsertOrderItem(state, action.payload);
     },
     updateOrder(state, action: PayloadAction<{ id: string; changes: Partial<OrderItem> }>) {
-      const index = state.items.findIndex((order) => order.id === action.payload.id);
-      if (index === -1) {
-        return;
-      }
-      state.items[index] = { ...state.items[index], ...action.payload.changes };
+      updateOrderItem(state, action.payload.id, action.payload.changes);
     },
     removeOrder(state, action: PayloadAction<string>) {
-      state.items = state.items.filter((order) => order.id !== action.payload);
+      removeOrderItem(state, action.payload);
+    },
+    setStatusFilter(state, action: PayloadAction<OrderItem['status'][]>) {
+      state.filters.status = action.payload;
+      state.page = 1;
+    },
+    setSymbolFilter(state, action: PayloadAction<string>) {
+      state.filters.symbol = action.payload;
+      state.page = 1;
+    },
+    setSourceFilter(state, action: PayloadAction<string>) {
+      state.filters.source = action.payload;
+      state.page = 1;
+    },
+    setIncludeDeleted(state, action: PayloadAction<boolean>) {
+      state.filters.includeDeleted = action.payload;
+      state.page = 1;
+    },
+    setPage(state, action: PayloadAction<number>) {
+      state.page = action.payload;
+    },
+    setPageSize(state, action: PayloadAction<number>) {
+      state.pageSize = action.payload;
+      state.page = 1;
+    },
+    resetFilters(state) {
+      state.filters = createInitialFilters();
+      state.page = 1;
+    },
+    clearOrdersError(state) {
+      state.error = undefined;
     }
   },
   extraReducers: (builder) => {
@@ -43,18 +122,81 @@ const ordersSlice = createSlice({
       .addCase(initializeDashboard.pending, (state) => {
         state.status = 'loading';
         state.error = undefined;
+        state.cancellingIds = [];
+        state.bulkCancelStatus = 'idle';
+        state.bulkCancelError = undefined;
       })
       .addCase(initializeDashboard.fulfilled, (state, action) => {
         state.status = 'succeeded';
+        state.error = undefined;
         state.items = action.payload.snapshot.orders;
+        state.total = action.payload.snapshot.orders.length;
+        state.page = 1;
+        state.hasNext = action.payload.snapshot.orders.length >= state.pageSize;
+        state.lastUpdated = new Date().toISOString();
       })
       .addCase(initializeDashboard.rejected, (state, action) => {
         state.status = 'failed';
         state.error = action.error.message;
+      })
+      .addCase(fetchOrders.pending, (state) => {
+        state.status = 'loading';
+        state.error = undefined;
+      })
+      .addCase(fetchOrders.fulfilled, (state, action) => {
+        state.status = 'succeeded';
+        state.items = action.payload.items;
+        state.total = action.payload.total;
+        state.page = action.payload.page;
+        state.pageSize = action.payload.pageSize;
+        state.hasNext = action.payload.hasNext;
+        state.lastUpdated = action.payload.receivedAt;
+      })
+      .addCase(fetchOrders.rejected, (state, action) => {
+        state.status = 'failed';
+        state.error = action.error.message ?? '订单列表加载失败';
+      })
+      .addCase(cancelOrderById.pending, (state, action) => {
+        if (!state.cancellingIds.includes(action.meta.arg.id)) {
+          state.cancellingIds.push(action.meta.arg.id);
+        }
+        state.error = undefined;
+      })
+      .addCase(cancelOrderById.fulfilled, (state, action) => {
+        removeCancellingId(state, action.meta.arg.id);
+        upsertOrderItem(state, action.payload);
+      })
+      .addCase(cancelOrderById.rejected, (state, action) => {
+        removeCancellingId(state, action.meta.arg.id);
+        state.error = action.error.message ?? '撤单请求失败';
+      })
+      .addCase(cancelAllOrders.pending, (state) => {
+        state.bulkCancelStatus = 'loading';
+        state.bulkCancelError = undefined;
+      })
+      .addCase(cancelAllOrders.fulfilled, (state, action) => {
+        state.bulkCancelStatus = 'succeeded';
+        state.cancelAllSummary = action.payload ?? null;
+      })
+      .addCase(cancelAllOrders.rejected, (state, action) => {
+        state.bulkCancelStatus = 'failed';
+        state.bulkCancelError = action.error.message ?? '批量撤单失败';
       });
   }
 });
 
-export const { upsertOrder, updateOrder, removeOrder } = ordersSlice.actions;
+export const {
+  upsertOrder,
+  updateOrder,
+  removeOrder,
+  setStatusFilter,
+  setSymbolFilter,
+  setSourceFilter,
+  setIncludeDeleted,
+  setPage,
+  setPageSize,
+  resetFilters,
+  clearOrdersError
+} = ordersSlice.actions;
 
 export default ordersSlice.reducer;

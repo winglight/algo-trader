@@ -16,7 +16,7 @@ import {
   type StrategyRecordPayload,
   type StrategyMetricsResponse
 } from './strategyApi';
-import { resolveWsUrl } from './config';
+import { resolveWsUrl } from './config.js';
 
 interface StrategyRealtimeClientOptions {
   dispatch: AppDispatch;
@@ -286,8 +286,9 @@ export class StrategyRealtimeClient {
       }
     }
 
-    const { id: _ignored, ...rest } = mapped;
-    this.dispatch(updateStrategyStatus({ id, changes: rest as Partial<StrategyItem> }));
+    const { id: mappedId, ...rest } = mapped;
+    const targetId = mappedId || id;
+    this.dispatch(updateStrategyStatus({ id: targetId, changes: rest as Partial<StrategyItem> }));
     if (mapped.metricsSnapshot) {
       this.dispatch(setStrategyMetrics({ id, metrics: mapped.metricsSnapshot }));
     }

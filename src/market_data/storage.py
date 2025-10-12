@@ -100,6 +100,14 @@ class HistoricalDataProvider:
 
         pa_module, pq_module = _require_pyarrow()
         table = pa_module.Table.from_pylist(records, schema=self._schema)
+        # ``pyarrow.Table.from_pylist`` may dictionary-encode string columns when
+        # ingesting Python ``dict`` objects. This breaks subsequent writes
+        # because ``self._schema`` expects a plain ``string`` field for
+        # ``symbol``. Casting normalises the table back to the declared schema
+        # and avoids ``ArrowTypeError: ... string vs dictionary`` when writing
+        # multiple batches for the same symbol.
+        if table.schema != self._schema:
+            table = table.cast(self._schema)
         async with self._write_lock:
             await asyncio.to_thread(pq_module.write_table, table, file_path)
 

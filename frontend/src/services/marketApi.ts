@@ -4,7 +4,7 @@ import type {
   MarketKlineSnapshot,
   MarketTickerSnapshot
 } from '@features/dashboard/types';
-import { resolveApiUrl } from './config';
+import { resolveApiUrl } from './config.js';
 
 export interface MarketDataBarPayload {
   timestamp: string;

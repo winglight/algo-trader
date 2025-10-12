@@ -3,7 +3,7 @@ import type {
   OptimizerJobResultSnapshot,
   OptimizerJobStatus
 } from '@features/optimizer/types';
-import { resolveApiUrl } from './config';
+import { resolveApiUrl } from './config.js';
 
 export interface OptimizerJobPayload {
   job_id?: string;

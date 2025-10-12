@@ -6,6 +6,13 @@ import pytest
 
 pytest.importorskip("pyarrow")
 
+
+@pytest.fixture
+def anyio_backend() -> str:
+    """Force AnyIO tests in this module to run with asyncio."""
+
+    return "asyncio"
+
 from src.market_data import (
     BackfillScheduler,
     HistoricalBar,
@@ -139,3 +146,20 @@ async def test_backfill_scheduler_detect_and_submit(tmp_path) -> None:
     payload, message_id = queue.messages[0]
     assert payload["metadata"]["source"] == "test"
     assert payload["job_id"] == message_id
+
+
+@pytest.mark.anyio
+async def test_cache_bars_preserves_schema(tmp_path) -> None:
+    provider = HistoricalDataProvider(tmp_path)
+
+    start = datetime(2024, 5, 1, tzinfo=UTC)
+    bars = _generate_bars(start, 2)
+
+    await provider.cache_bars("GC", bars)
+    # Writing the same payload twice previously triggered a schema mismatch
+    # because ``symbol`` became dictionary-encoded.
+    await provider.cache_bars("GC", bars)
+
+    fetched = await provider.fetch_bars("GC", "bar_1s")
+    assert len(fetched) == len(bars)
+    assert fetched[0]["symbol"] == "GC"
