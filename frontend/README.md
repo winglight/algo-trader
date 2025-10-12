@@ -10,7 +10,28 @@ npm install
 npm run dev
 ```
 
-开发服务器默认运行在 `http://localhost:5173`，并与主程序后端通过 REST 与 WebSocket 交互（待后续联调）。
+开发服务器默认运行在 `http://localhost:5173`，并与主程序后端通过 REST 与 WebSocket 交互（待后续联调）。若未显式配置 `VITE_API_BASE_URL`，前端会默认使用 `http://localhost:8000` 作为后端接口基地址。
+
+要在本地开发或部署时覆盖默认后端地址，可通过下列任意方式指定 `VITE_API_BASE_URL`（以及可选的 `VITE_WS_URL`）：
+
+1. **`.env` 文件**：在 `frontend/` 目录创建 `.env.local` 或 `.env.development.local` 并写入（可参考仓库自带的 `.env.example`）：
+
+   ```ini
+   VITE_API_BASE_URL=http://your-backend-host:8000
+   VITE_WS_URL=ws://your-backend-host:8001
+   ```
+
+   重新启动 `npm run dev` 后生效。
+
+2. **命令行环境变量**：在启动脚本前临时导出，例如：
+
+   ```bash
+   VITE_API_BASE_URL="https://api.example.com" VITE_WS_URL="wss://api.example.com/ws" npm run dev
+   ```
+
+3. **Docker/CI 构建参数**：构建容器镜像时通过 `--build-arg` 传入，或在 `docker-compose.yml` 中设置 `environment` 字段。仓库的 Compose 文件已经示例配置为 `http://backend:8000`。
+
+前端会在运行时读取这些值，并用于生成所有 REST 与 WebSocket 请求地址。
 
 也可以使用仓库根目录提供的辅助脚本：
 
