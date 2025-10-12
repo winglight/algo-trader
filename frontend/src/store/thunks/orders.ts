@@ -6,8 +6,10 @@ import {
   listOrders,
   cancelOrder as cancelOrderRequest,
   cancelAllOrders as cancelAllOrdersRequest,
+  createOrder as createOrderRequest,
   type OrderListResult,
-  type CancelAllOrdersResponse
+  type CancelAllOrdersResponse,
+  type CreateOrderRequest
 } from '@services/ordersApi';
 
 const requireToken = (state: RootState): string => {
@@ -28,6 +30,8 @@ export interface FetchOrdersResult extends OrderListResult {
   page: number;
   pageSize: number;
 }
+
+export interface CreateOrderArgs extends CreateOrderRequest {}
 
 export const fetchOrders = createAsyncThunk<FetchOrdersResult, FetchOrdersArgs | undefined, { state: RootState }>(
   'orders/fetchOrders',
@@ -96,6 +100,23 @@ export const cancelAllOrders = createAsyncThunk<CancelAllOrdersResponse, string 
     try {
       const result: CancelAllOrdersResponse = await cancelAllOrdersRequest(token, reason ? { reason } : {});
       return result;
+    } catch (error) {
+      if (error instanceof OrdersApiError) {
+        throw new Error(error.message);
+      }
+      throw error;
+    }
+  }
+);
+
+export const submitOrder = createAsyncThunk<OrderItem, CreateOrderArgs, { state: RootState }>(
+  'orders/submitOrder',
+  async (payload, thunkAPI) => {
+    const state = thunkAPI.getState();
+    const token = requireToken(state);
+
+    try {
+      return await createOrderRequest(token, payload);
     } catch (error) {
       if (error instanceof OrdersApiError) {
         throw new Error(error.message);

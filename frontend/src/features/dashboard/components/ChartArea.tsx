@@ -4,7 +4,7 @@ import type {
   MarketFallbackMode,
   MarketTickerSnapshot
 } from '../types';
-import PanelCard from './PanelCard';
+import PanelCard, { PanelAction } from './PanelCard';
 import styles from './ChartArea.module.css';
 
 interface ChartAreaProps {
@@ -104,13 +104,18 @@ function ChartArea({ symbol, timeframe, bars, ticker, availability, fallbackMode
     ? `覆盖区间：${formatTime(availability.start)} ~ ${formatTime(availability.end)} · 文件 ${availability.fileCount} 个`
     : '尚未从服务端获取到可用的历史行情范围（展示占位数据）';
 
+  const actions: PanelAction[] = [
+    { label: '加载更多历史' },
+    { label: '指标设置' }
+  ];
+
   return (
-    <PanelCard
-      title="行情图表"
-      subtitle={`标的 ${symbol} · 周期 ${timeframe}`}
-      actions={[{ label: '加载更多历史' }, { label: '指标设置' }]}
-    >
+    <PanelCard title="行情图表" actions={actions}>
       <div className={styles.container}>
+        <div className={styles.headerRow}>
+          <span>标的：{symbol}</span>
+          <span>周期：{timeframe}</span>
+        </div>
         {fallbackMode === 'http-polling' ? (
           <div className={styles.fallbackNotice}>
             WebSocket 暂不可用，已回退为 HTTP 轮询更新行情（实时性会略有降低）。

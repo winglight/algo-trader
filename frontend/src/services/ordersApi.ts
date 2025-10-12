@@ -69,6 +69,20 @@ interface OrderResponsePayload {
   order?: OrderRecordPayload | null;
 }
 
+export interface CreateOrderRequest {
+  symbol: string;
+  side: 'buy' | 'sell';
+  type: 'limit' | 'market' | 'stop';
+  quantity: number;
+  price?: number | null;
+  stopPrice?: number | null;
+  timeInForce?: string | null;
+  destination?: string | null;
+  transmit?: boolean;
+  tag?: string | null;
+  comment?: string | null;
+}
+
 export interface CancelAllOrdersResponse {
   [key: string]: unknown;
 }
@@ -386,4 +400,49 @@ export const cancelAllOrders = async (
     init.body = JSON.stringify({ reason: options.reason });
   }
   return requestJson<CancelAllOrdersResponse>('/orders/cancel_all', token, init);
+};
+
+export const createOrder = async (
+  token: string,
+  payload: CreateOrderRequest
+): Promise<OrderItem> => {
+  const body: Record<string, unknown> = {
+    symbol: payload.symbol,
+    side: payload.side,
+    type: payload.type,
+    quantity: payload.quantity
+  };
+
+  if (payload.price !== undefined && payload.price !== null && Number.isFinite(payload.price)) {
+    body.price = payload.price;
+  }
+  if (payload.stopPrice !== undefined && payload.stopPrice !== null && Number.isFinite(payload.stopPrice)) {
+    body.stop_price = payload.stopPrice;
+  }
+  if (payload.timeInForce) {
+    body.time_in_force = payload.timeInForce;
+  }
+  if (payload.destination) {
+    body.destination = payload.destination;
+  }
+  if (payload.transmit !== undefined) {
+    body.transmit = payload.transmit;
+  }
+  if (payload.tag) {
+    body.tag = payload.tag;
+  }
+  if (payload.comment) {
+    body.comment = payload.comment;
+  }
+
+  const response = await requestJson<OrderResponsePayload>('/orders', token, {
+    method: 'POST',
+    body: JSON.stringify(body)
+  });
+
+  if (!response || typeof response !== 'object' || !response.order) {
+    throw new OrdersApiError('订单服务返回的结构异常');
+  }
+
+  return mapOrderRecord(response.order);
 };

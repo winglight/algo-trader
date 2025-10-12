@@ -1,0 +1,433 @@
+import { ChangeEvent, FormEvent, useEffect, useMemo, useState } from 'react';
+import Modal from './Modal';
+import styles from './OrderEntryModal.module.css';
+import type { CreateOrderArgs } from '@store/thunks/orders';
+import type { SymbolInfo } from '@features/dashboard/types';
+
+interface OrderEntryModalProps {
+  open: boolean;
+  symbols: SymbolInfo[];
+  defaultSymbol?: string;
+  submitting: boolean;
+  error?: string | null;
+  onSubmit: (values: CreateOrderArgs) => void;
+  onClose: () => void;
+}
+
+interface OrderFormState {
+  symbol: string;
+  side: 'buy' | 'sell';
+  type: 'limit' | 'market' | 'stop';
+  quantity: string;
+  price: string;
+  stopPrice: string;
+  timeInForce: string;
+  destination: string;
+  tag: string;
+  comment: string;
+  transmit: boolean;
+}
+
+const defaultState: OrderFormState = {
+  symbol: '',
+  side: 'buy',
+  type: 'limit',
+  quantity: '1',
+  price: '',
+  stopPrice: '',
+  timeInForce: 'DAY',
+  destination: 'SMART',
+  tag: '',
+  comment: '',
+  transmit: true
+};
+
+const parseNumber = (value: string): number | null => {
+  if (!value.trim()) {
+    return null;
+  }
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) {
+    return null;
+  }
+  return parsed;
+};
+
+function formatNumber(value: number | null): string {
+  if (value === null || value === undefined || Number.isNaN(value)) {
+    return '—';
+  }
+  return value.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+}
+
+function OrderEntryModal({
+  open,
+  symbols,
+  defaultSymbol,
+  submitting,
+  error,
+  onSubmit,
+  onClose
+}: OrderEntryModalProps) {
+  const [formValues, setFormValues] = useState<OrderFormState>(defaultState);
+  const [validationError, setValidationError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      setFormValues(defaultState);
+      setValidationError(null);
+      return;
+    }
+    setFormValues({
+      ...defaultState,
+      symbol: defaultSymbol ?? symbols[0]?.symbol ?? ''
+    });
+    setValidationError(null);
+  }, [open, defaultSymbol, symbols]);
+
+  const symbolOptions = useMemo(() => {
+    if (!symbols.length) {
+      return [];
+    }
+    return symbols.map((item) => ({
+      value: item.symbol,
+      label: `${item.symbol}${item.description ? ` · ${item.description}` : ''}`
+    }));
+  }, [symbols]);
+
+  const quantityNumber = useMemo(() => parseNumber(formValues.quantity) ?? 0, [formValues.quantity]);
+  const limitPriceNumber = useMemo(() => parseNumber(formValues.price), [formValues.price]);
+  const stopPriceNumber = useMemo(() => parseNumber(formValues.stopPrice), [formValues.stopPrice]);
+  const notional = useMemo(() => {
+    if (formValues.type === 'market') {
+      return null;
+    }
+    if (limitPriceNumber === null) {
+      return null;
+    }
+    return quantityNumber * limitPriceNumber;
+  }, [formValues.type, limitPriceNumber, quantityNumber]);
+
+  const estimatedRisk = useMemo(() => {
+    if (stopPriceNumber === null || limitPriceNumber === null || formValues.type === 'market') {
+      return null;
+    }
+    const diff = (limitPriceNumber - stopPriceNumber) * quantityNumber;
+    return Number.isFinite(diff) ? diff : null;
+  }, [formValues.type, limitPriceNumber, stopPriceNumber, quantityNumber]);
+
+  const handleChange = (field: keyof OrderFormState) => (event: ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
+    const value = event.target.type === 'checkbox'
+      ? (event.target as HTMLInputElement).checked
+      : event.target.value;
+    setFormValues((previous) => ({
+      ...previous,
+      [field]: value
+    }));
+  };
+
+  const handleTypeChange = (event: ChangeEvent<HTMLSelectElement>) => {
+    const nextType = event.target.value as OrderFormState['type'];
+    setFormValues((previous) => ({
+      ...previous,
+      type: nextType,
+      price: nextType === 'market' ? '' : previous.price,
+      stopPrice: nextType === 'stop' ? previous.stopPrice : ''
+    }));
+  };
+
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const quantity = parseNumber(formValues.quantity);
+    if (!formValues.symbol.trim()) {
+      setValidationError('请选择要下单的合约。');
+      return;
+    }
+    if (quantity === null || quantity <= 0) {
+      setValidationError('请输入有效的下单数量。');
+      return;
+    }
+    let price: number | null = null;
+    if (formValues.type !== 'market') {
+      price = parseNumber(formValues.price);
+      if (price === null || price <= 0) {
+        setValidationError('限价 / 触发价需要大于 0。');
+        return;
+      }
+    }
+    let stopPrice: number | null = null;
+    if (formValues.type === 'stop') {
+      stopPrice = parseNumber(formValues.stopPrice);
+      if (stopPrice === null || stopPrice <= 0) {
+        setValidationError('止损触发价需要大于 0。');
+        return;
+      }
+    }
+
+    setValidationError(null);
+
+    onSubmit({
+      symbol: formValues.symbol,
+      side: formValues.side,
+      type: formValues.type,
+      quantity,
+      price: price ?? undefined,
+      stopPrice: stopPrice ?? undefined,
+      timeInForce: formValues.timeInForce || undefined,
+      destination: formValues.destination || undefined,
+      transmit: formValues.transmit,
+      tag: formValues.tag || undefined,
+      comment: formValues.comment || undefined
+    });
+  };
+
+  const selectedSymbolLabel = useMemo(() => {
+    const match = symbolOptions.find((option) => option.value === formValues.symbol);
+    return match?.label ?? formValues.symbol ?? '—';
+  }, [symbolOptions, formValues.symbol]);
+
+  const formValid = useMemo(() => {
+    if (!formValues.symbol.trim()) {
+      return false;
+    }
+    const quantity = parseNumber(formValues.quantity);
+    if (quantity === null || quantity <= 0) {
+      return false;
+    }
+    if (formValues.type !== 'market') {
+      const price = parseNumber(formValues.price);
+      if (price === null || price <= 0) {
+        return false;
+      }
+    }
+    if (formValues.type === 'stop') {
+      const stop = parseNumber(formValues.stopPrice);
+      if (stop === null || stop <= 0) {
+        return false;
+      }
+    }
+    return true;
+  }, [formValues]);
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="下单窗口"
+      subtitle="参考 DOM 指标与风控规则，快速发起交易委托"
+      size="lg"
+    >
+      <form className={styles.container} onSubmit={handleSubmit}>
+        <div className={styles.formLayout}>
+          <div className={styles.formSection}>
+            <div className={styles.sectionHeader}>
+              <span className={styles.sectionTitle}>基础参数</span>
+              <span className={styles.sectionSubtitle}>选择合约、方向、类型和价格</span>
+            </div>
+            <div className={styles.formGrid}>
+              <label className={styles.field}>
+                <span className={styles.label}>合约</span>
+                <select
+                  className={styles.select}
+                  value={formValues.symbol}
+                  onChange={handleChange('symbol')}
+                  required
+                >
+                  <option value="" disabled>
+                    请选择合约
+                  </option>
+                  {symbolOptions.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className={styles.field}>
+                <span className={styles.label}>方向</span>
+                <select className={styles.select} value={formValues.side} onChange={handleChange('side')}>
+                  <option value="buy">买入</option>
+                  <option value="sell">卖出</option>
+                </select>
+              </label>
+              <label className={styles.field}>
+                <span className={styles.label}>订单类型</span>
+                <select className={styles.select} value={formValues.type} onChange={handleTypeChange}>
+                  <option value="limit">限价单</option>
+                  <option value="market">市价单</option>
+                  <option value="stop">止损单</option>
+                </select>
+              </label>
+              <label className={styles.field}>
+                <span className={styles.label}>数量</span>
+                <input
+                  className={styles.input}
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={formValues.quantity}
+                  onChange={handleChange('quantity')}
+                />
+              </label>
+              {formValues.type !== 'market' ? (
+                <label className={styles.field}>
+                  <span className={styles.label}>{formValues.type === 'stop' ? '限价' : '限价'}</span>
+                  <input
+                    className={styles.input}
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={formValues.price}
+                    onChange={handleChange('price')}
+                  />
+                </label>
+              ) : null}
+              {formValues.type === 'stop' ? (
+                <label className={styles.field}>
+                  <span className={styles.label}>止损触发价</span>
+                  <input
+                    className={styles.input}
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={formValues.stopPrice}
+                    onChange={handleChange('stopPrice')}
+                  />
+                </label>
+              ) : null}
+              <label className={styles.field}>
+                <span className={styles.label}>有效期限</span>
+                <select className={styles.select} value={formValues.timeInForce} onChange={handleChange('timeInForce')}>
+                  <option value="DAY">当日有效</option>
+                  <option value="GTC">GTC</option>
+                  <option value="FOK">FOK</option>
+                  <option value="IOC">IOC</option>
+                </select>
+              </label>
+              <label className={styles.field}>
+                <span className={styles.label}>路由</span>
+                <input
+                  className={styles.input}
+                  type="text"
+                  value={formValues.destination}
+                  onChange={handleChange('destination')}
+                  placeholder="默认 SMART"
+                />
+              </label>
+            </div>
+            <div className={styles.sectionHeader}>
+              <span className={styles.sectionTitle}>备注与标签</span>
+              <span className={styles.sectionSubtitle}>记录策略来源、风控备注等信息</span>
+            </div>
+            <div className={styles.formGrid}>
+              <label className={styles.field}>
+                <span className={styles.label}>标签</span>
+                <input
+                  className={styles.input}
+                  type="text"
+                  value={formValues.tag}
+                  onChange={handleChange('tag')}
+                  placeholder="如：DOM Breakout"
+                />
+              </label>
+              <label className={styles.field}>
+                <span className={styles.label}>备注</span>
+                <textarea
+                  className={styles.textarea}
+                  value={formValues.comment}
+                  onChange={handleChange('comment')}
+                  placeholder="记录下单背景或风险注意事项"
+                />
+              </label>
+            </div>
+            <label className={styles.checkboxRow}>
+              <input
+                type="checkbox"
+                checked={formValues.transmit}
+                onChange={handleChange('transmit')}
+              />
+              <span className={styles.checkboxLabel}>立即传输至交易柜台（取消勾选可仅保存草稿）</span>
+            </label>
+          </div>
+          <aside className={styles.summarySection}>
+            <div className={styles.summaryCard}>
+              <div className={styles.summaryTitle}>订单概览</div>
+              <div className={styles.metaList}>
+                <div>
+                  <div className={styles.metaLabel}>合约</div>
+                  <div className={styles.metaValue}>{selectedSymbolLabel || '—'}</div>
+                </div>
+                <div>
+                  <div className={styles.metaLabel}>方向</div>
+                  <div className={styles.metaValue}>{formValues.side === 'buy' ? '买入' : '卖出'}</div>
+                </div>
+                <div>
+                  <div className={styles.metaLabel}>订单类型</div>
+                  <div className={styles.metaValue}>
+                    {formValues.type === 'market'
+                      ? '市价单'
+                      : formValues.type === 'limit'
+                        ? '限价单'
+                        : '止损单'}
+                  </div>
+                </div>
+              </div>
+              <div className={styles.summaryRow}>
+                <span>下单数量</span>
+                <span className={styles.summaryValueNeutral}>{quantityNumber || '—'}</span>
+              </div>
+              <div className={styles.summaryRow}>
+                <span>委托价格</span>
+                <span className={styles.summaryValueNeutral}>
+                  {formValues.type === 'market' ? '按市价成交' : formatNumber(limitPriceNumber)}
+                </span>
+              </div>
+              <div className={styles.summaryRow}>
+                <span>预估名义价值</span>
+                <span className={styles.summaryValueNeutral}>{formatNumber(notional)}</span>
+              </div>
+              {formValues.type === 'stop' ? (
+                <div className={styles.summaryRow}>
+                  <span>止损触发价</span>
+                  <span className={styles.summaryValueNeutral}>{formatNumber(stopPriceNumber)}</span>
+                </div>
+              ) : null}
+              {estimatedRisk !== null ? (
+                <div className={styles.summaryRow}>
+                  <span>价差风险</span>
+                  <span className={estimatedRisk <= 0 ? styles.summaryValueNeutral : styles.summaryValuePositive}>
+                    {formatNumber(Math.abs(estimatedRisk))}
+                  </span>
+                </div>
+              ) : null}
+              <div className={styles.hintRow}>
+                <span className={styles.hintBadge}>提示</span>
+                <span className={styles.summaryHint}>
+                  下单后可在订单列表实时查看执行进度，若触发风控限制则自动标记失败。
+                </span>
+              </div>
+            </div>
+          </aside>
+        </div>
+        {validationError ? <div className={styles.validationError}>{validationError}</div> : null}
+        {error ? <div className={styles.submitError}>{error}</div> : null}
+        <div className={styles.footer}>
+          <div className={styles.footerMeta}>确保已检查资金占用与风险规则后再提交订单。</div>
+          <div className={styles.footerActions}>
+            <button type="button" className={styles.secondaryButton} onClick={onClose} disabled={submitting}>
+              取消
+            </button>
+            <button type="submit" className={styles.primaryButton} disabled={!formValid || submitting}>
+              {submitting ? '提交中…' : '提交订单'}
+            </button>
+          </div>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+export default OrderEntryModal;

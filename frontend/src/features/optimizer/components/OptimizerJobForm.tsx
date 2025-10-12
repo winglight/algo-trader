@@ -98,11 +98,7 @@ function OptimizerJobForm({ submissionStatus, submissionError, onSubmit }: Optim
   const isSubmitting = submissionStatus === 'loading';
 
   return (
-    <PanelCard
-      title="提交新任务"
-      subtitle="配置策略、目标与参数空间后提交优化请求"
-      actions={[]}
-    >
+    <PanelCard title="提交新任务">
       <form className={styles.form} onSubmit={handleSubmit}>
         <div className={styles.fieldGroup}>
           <label htmlFor="optimizer-strategy" className={styles.label}>

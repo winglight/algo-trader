@@ -1,5 +1,5 @@
 import type { RequestStatus } from '@store/slices/notificationsSlice';
-import PanelCard from './PanelCard';
+import PanelCard, { PanelAction } from './PanelCard';
 import styles from './NotificationFeed.module.css';
 import { NotificationItem } from '../types';
 
@@ -37,7 +37,7 @@ function NotificationFeed({
   const isEmpty = !notifications.length && !isLoading && !hasError;
   const formattedTimestamp = lastFetchedAt ? new Date(lastFetchedAt).toLocaleTimeString() : undefined;
 
-  const headerActions: { label: string; onClick?: () => void }[] = [];
+  const headerActions: PanelAction[] = [];
 
   if (onRefresh) {
     headerActions.push({
@@ -62,13 +62,12 @@ function NotificationFeed({
   }
 
   return (
-    <PanelCard
-      title="通知中心"
-      subtitle="风险告警与系统通知"
-      actions={headerActions.length ? headerActions : undefined}
-      badges={[{ label: `未读 ${unreadCount}` }, { label: `总计 ${total}` }]}
-    >
+    <PanelCard title="通知中心" actions={headerActions.length ? headerActions : undefined}>
       <div className={styles.container}>
+        <div className={styles.summaryRow}>
+          <span>未读：{unreadCount}</span>
+          <span>总计：{total}</span>
+        </div>
         {hasError ? (
           <div className={styles.statusMessage}>
             <span>{error}</span>

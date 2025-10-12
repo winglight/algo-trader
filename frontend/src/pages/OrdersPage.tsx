@@ -1,10 +1,12 @@
 import { type ChangeEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import type { OrderItem } from '@features/dashboard/types';
+import OrderDetailModal from '@components/modals/OrderDetailModal';
+import OrderEntryModal from '@components/modals/OrderEntryModal';
 import PageHeader from './components/PageHeader';
 import layoutStyles from './PageLayout.module.css';
 import styles from './OrdersPage.module.css';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
-import { cancelAllOrders, cancelOrderById, fetchOrders } from '@store/thunks/orders';
+import { cancelAllOrders, cancelOrderById, fetchOrders, submitOrder } from '@store/thunks/orders';
 import {
   resetFilters,
   setIncludeDeleted,
@@ -12,8 +14,10 @@ import {
   setPageSize,
   setSourceFilter,
   setStatusFilter,
-  setSymbolFilter
+  setSymbolFilter,
+  resetOrderCreation
 } from '@store/slices/ordersSlice';
+import type { CreateOrderArgs } from '@store/thunks/orders';
 
 const statusOptions: Array<{ value: 'all' | OrderItem['status']; label: string }> = [
   { value: 'all', label: '全部状态' },
@@ -59,8 +63,13 @@ const formatTimestamp = (value: string | undefined): string => {
 function OrdersPage() {
   const dispatch = useAppDispatch();
   const ordersState = useAppSelector((state) => state.orders);
+  const symbols = useAppSelector((state) => state.market.symbols);
+  const selectedSymbol = useAppSelector((state) => state.market.selectedSymbol);
   const [symbolInput, setSymbolInput] = useState(ordersState.filters.symbol);
   const [sourceInput, setSourceInput] = useState(ordersState.filters.source);
+  const [orderEntryOpen, setOrderEntryOpen] = useState(false);
+  const [orderEntrySymbol, setOrderEntrySymbol] = useState('');
+  const [inspectedOrder, setInspectedOrder] = useState<OrderItem | null>(null);
 
   useEffect(() => {
     if (ordersState.status === 'idle') {
@@ -75,6 +84,18 @@ function OrdersPage() {
   useEffect(() => {
     setSourceInput(ordersState.filters.source);
   }, [ordersState.filters.source]);
+
+  useEffect(() => {
+    if (!orderEntryOpen) {
+      return;
+    }
+    if (ordersState.createStatus === 'succeeded') {
+      setOrderEntryOpen(false);
+      setOrderEntrySymbol('');
+      dispatch(resetOrderCreation());
+      void dispatch(fetchOrders({ page: ordersState.page }));
+    }
+  }, [dispatch, orderEntryOpen, ordersState.createStatus, ordersState.page]);
 
   const totalPages = useMemo(() => {
     if (ordersState.pageSize <= 0) {
@@ -162,8 +183,29 @@ function OrdersPage() {
       });
   }, [dispatch]);
 
+  const handleOpenOrderEntry = useCallback(() => {
+    dispatch(resetOrderCreation());
+    const fallbackSymbol = selectedSymbol ?? symbols[0]?.symbol ?? '';
+    setOrderEntrySymbol(fallbackSymbol);
+    setOrderEntryOpen(true);
+  }, [dispatch, selectedSymbol, symbols]);
+
+  const handleCloseOrderEntry = useCallback(() => {
+    setOrderEntryOpen(false);
+    setOrderEntrySymbol('');
+    dispatch(resetOrderCreation());
+  }, [dispatch]);
+
+  const handleSubmitOrder = useCallback(
+    (payload: CreateOrderArgs) => {
+      void dispatch(submitOrder(payload));
+    },
+    [dispatch]
+  );
+
   const appliedStatus = ordersState.filters.status.length ? ordersState.filters.status[0] : 'all';
   const isLoading = ordersState.status === 'loading';
+  const orderCreationError = ordersState.createError ?? null;
 
   return (
     <div className={layoutStyles.page}>
@@ -171,6 +213,11 @@ function OrdersPage() {
         title="订单管理"
         description="查看并管理实时委托，支持过滤、批量撤单与状态监控。"
         actions={[
+          {
+            label: '下单',
+            variant: 'primary',
+            onClick: handleOpenOrderEntry
+          },
           {
             label: '刷新数据',
             variant: 'outline',
@@ -284,6 +331,7 @@ function OrdersPage() {
         {ordersState.bulkCancelStatus === 'failed' && ordersState.bulkCancelError ? (
           <div className={styles.errorBanner}>{ordersState.bulkCancelError}</div>
         ) : null}
+        {orderCreationError ? <div className={styles.errorBanner}>{orderCreationError}</div> : null}
 
         <div className={styles.tableWrapper}>
           <table className={styles.table}>
@@ -339,7 +387,7 @@ function OrdersPage() {
                         <button
                           type="button"
                           className={`${styles.button} ${styles.ghostButton}`}
-                          disabled
+                          onClick={() => setInspectedOrder(order)}
                         >
                           详情
                         </button>
@@ -360,7 +408,7 @@ function OrdersPage() {
           </table>
         </div>
 
-        <div className={styles.pagination}> 
+        <div className={styles.pagination}>
           <div className={styles.paginationInfo}>第 {ordersState.page} / {totalPages} 页</div>
           <div className={styles.paginationControls}>
             <button
@@ -394,6 +442,20 @@ function OrdersPage() {
           </div>
         </div>
       </div>
+      <OrderEntryModal
+        open={orderEntryOpen}
+        symbols={symbols}
+        defaultSymbol={orderEntrySymbol || selectedSymbol || symbols[0]?.symbol}
+        submitting={ordersState.createStatus === 'loading'}
+        error={orderCreationError}
+        onSubmit={handleSubmitOrder}
+        onClose={handleCloseOrderEntry}
+      />
+      <OrderDetailModal
+        open={Boolean(inspectedOrder)}
+        order={inspectedOrder}
+        onClose={() => setInspectedOrder(null)}
+      />
     </div>
   );
 }

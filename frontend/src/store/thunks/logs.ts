@@ -78,6 +78,9 @@ export const pollLogs = createAsyncThunk<
     }
   },
   {
-    condition: (_, { getState }) => getState().logs.page === 1,
+    condition: (_, { getState }) => {
+      const state = getState().logs;
+      return state.page === 1 && state.autoTail;
+    },
   }
 );

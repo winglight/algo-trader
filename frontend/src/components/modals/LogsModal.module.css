@@ -1,13 +1,23 @@
 .container {
   display: flex;
   flex-direction: column;
-  gap: 1.25rem;
+  gap: 1.5rem;
 }
 
-.toolbar {
+.controlSection {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  padding: 1rem 1.25rem;
+  border-radius: 16px;
+  background: linear-gradient(135deg, rgba(35, 47, 95, 0.65), rgba(19, 26, 52, 0.85));
+  border: 1px solid rgba(122, 152, 255, 0.25);
+}
+
+.controlRow {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 0.75rem;
+  gap: 0.85rem;
 }
 
 .field {
@@ -17,136 +27,209 @@
 }
 
 .label {
-  font-size: 0.8rem;
-  color: rgba(233, 236, 255, 0.7);
-}
-
-.input,
-.select {
-  background: rgba(14, 18, 32, 0.85);
-  border: 1px solid rgba(122, 152, 255, 0.24);
-  border-radius: 8px;
-  color: inherit;
-  padding: 0.4rem 0.6rem;
-  font-size: 0.85rem;
-}
-
-.levels {
-  display: flex;
-  gap: 0.5rem;
-  flex-wrap: wrap;
-}
-
-.levelChip {
-  border: 1px solid rgba(122, 152, 255, 0.28);
-  border-radius: 999px;
-  padding: 0.35rem 0.75rem;
   font-size: 0.75rem;
-  cursor: pointer;
-  background: rgba(10, 14, 26, 0.75);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: rgba(233, 236, 255, 0.65);
 }
 
-.levelChipActive {
-  background: rgba(255, 179, 71, 0.22);
-  border-color: rgba(255, 179, 71, 0.45);
-}
-
-.actions {
-  display: flex;
-  gap: 0.75rem;
-  flex-wrap: wrap;
-}
-
-.actionButton {
+.select,
+.input {
+  background: rgba(12, 16, 32, 0.85);
   border: 1px solid rgba(122, 152, 255, 0.3);
-  background: rgba(10, 16, 32, 0.6);
-  color: inherit;
   border-radius: 10px;
-  padding: 0.45rem 0.85rem;
-  cursor: pointer;
+  color: inherit;
+  padding: 0.45rem 0.6rem;
   font-size: 0.85rem;
 }
 
-.tableWrapper {
-  max-height: 420px;
-  overflow: auto;
-  border-radius: 12px;
-  border: 1px solid rgba(122, 152, 255, 0.18);
+.actionsRow {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.75rem;
 }
 
-.table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.8rem;
+.primaryButton,
+.secondaryButton {
+  border-radius: 10px;
+  padding: 0.5rem 1.25rem;
+  font-size: 0.85rem;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
 }
 
-.table thead {
-  position: sticky;
-  top: 0;
-  background: rgba(12, 16, 28, 0.95);
+.primaryButton {
+  background: linear-gradient(120deg, rgba(102, 126, 234, 0.88), rgba(129, 140, 248, 0.7));
+  border-color: rgba(122, 152, 255, 0.55);
+  box-shadow: 0 6px 16px rgba(102, 126, 234, 0.25);
 }
 
-.table th,
-.table td {
-  padding: 0.55rem 0.8rem;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
-  text-align: left;
+.secondaryButton {
+  background: rgba(14, 18, 32, 0.7);
+  border-color: rgba(122, 152, 255, 0.35);
 }
 
-.levelBadge {
-  display: inline-flex;
+.primaryButton:hover,
+.secondaryButton:hover {
+  transform: translateY(-1px);
+}
+
+.secondaryBar {
+  display: flex;
   align-items: center;
-  justify-content: center;
-  min-width: 46px;
-  padding: 0.2rem 0.45rem;
-  border-radius: 6px;
-  font-weight: 600;
-}
-
-.levelInfo {
-  background: rgba(102, 126, 234, 0.18);
-  color: rgba(199, 210, 255, 0.96);
-}
-
-.levelWarning {
-  background: rgba(255, 179, 71, 0.2);
-  color: rgba(255, 214, 153, 0.95);
-}
-
-.levelError {
-  background: rgba(239, 68, 68, 0.25);
-  color: rgba(254, 205, 211, 0.95);
-}
-
-.levelDebug {
-  background: rgba(59, 130, 246, 0.22);
-  color: rgba(191, 219, 254, 0.95);
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0 0.25rem;
 }
 
 .pagination {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 0.75rem;
-}
-
-.pageControls {
   display: flex;
   gap: 0.5rem;
 }
 
 .pageButton {
-  border: 1px solid rgba(122, 152, 255, 0.24);
-  background: rgba(14, 18, 32, 0.8);
+  border: 1px solid rgba(122, 152, 255, 0.3);
+  background: rgba(12, 16, 32, 0.85);
   color: inherit;
   border-radius: 8px;
-  padding: 0.35rem 0.75rem;
+  padding: 0.35rem 0.85rem;
+  font-size: 0.8rem;
   cursor: pointer;
+}
+
+.tailToggle {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+}
+
+.tailToggle input {
+  width: 18px;
+  height: 18px;
+}
+
+.tailLabel {
+  color: rgba(233, 236, 255, 0.75);
+}
+
+.status {
+  font-size: 0.85rem;
+  color: rgba(233, 236, 255, 0.7);
+}
+
+.logStream {
+  background: rgba(10, 14, 28, 0.9);
+  border: 1px solid rgba(122, 152, 255, 0.22);
+  border-radius: 14px;
+  padding: 1rem 1.25rem;
+  max-height: 420px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Monaco, Consolas, 'Liberation Mono', 'Courier New',
+    monospace;
   font-size: 0.8rem;
 }
 
-.empty {
-  padding: 2rem 1rem;
+.logLine {
+  display: flex;
+  gap: 0.75rem;
+  align-items: flex-start;
+  padding: 0.35rem 0.45rem;
+  border-radius: 8px;
+  background: rgba(20, 26, 48, 0.6);
+}
+
+.time {
+  width: 150px;
+  color: rgba(233, 236, 255, 0.65);
+  flex-shrink: 0;
+}
+
+.level {
+  width: 64px;
   text-align: center;
-  color: rgba(233, 236, 255, 0.6);
+  border-radius: 6px;
+  padding: 0.1rem 0.35rem;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.logger {
+  min-width: 160px;
+  color: rgba(199, 210, 254, 0.88);
+}
+
+.request {
+  color: rgba(129, 230, 217, 0.85);
+  font-weight: 600;
+}
+
+.message {
+  flex: 1;
+  white-space: pre-wrap;
+  color: rgba(233, 236, 255, 0.92);
+}
+
+.logLine.level-info {
+  border-left: 3px solid rgba(102, 126, 234, 0.6);
+}
+
+.logLine.level-info .level {
+  background: rgba(102, 126, 234, 0.22);
+  color: rgba(199, 210, 254, 0.95);
+}
+
+.logLine.level-warning {
+  border-left: 3px solid rgba(255, 179, 71, 0.6);
+}
+
+.logLine.level-warning .level {
+  background: rgba(255, 179, 71, 0.24);
+  color: rgba(255, 214, 153, 0.95);
+}
+
+.logLine.level-error,
+.logLine.level-critical {
+  border-left: 3px solid rgba(239, 68, 68, 0.65);
+}
+
+.logLine.level-error .level,
+.logLine.level-critical .level {
+  background: rgba(239, 68, 68, 0.28);
+  color: rgba(254, 205, 211, 0.95);
+}
+
+.logLine.level-debug {
+  border-left: 3px solid rgba(59, 130, 246, 0.55);
+}
+
+.logLine.level-debug .level {
+  background: rgba(59, 130, 246, 0.24);
+  color: rgba(191, 219, 254, 0.95);
+}
+
+.empty,
+.loading {
+  text-align: center;
+  padding: 1.5rem 0;
+  color: rgba(233, 236, 255, 0.65);
+}
+
+.metaRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  font-size: 0.8rem;
+  color: rgba(233, 236, 255, 0.7);
+}
+
+.metaDetails {
+  display: flex;
+  gap: 1rem;
+  flex-wrap: wrap;
 }

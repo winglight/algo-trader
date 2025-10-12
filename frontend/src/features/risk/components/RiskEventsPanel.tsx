@@ -20,8 +20,9 @@ const levelClass = (level: string): string => {
 
 function RiskEventsPanel({ events }: RiskEventsPanelProps) {
   return (
-    <PanelCard title="风险告警" subtitle="最近 30 条事件记录">
+    <PanelCard title="风险告警">
       <div className={styles.list}>
+        <div className={styles.summary}>最近 30 条事件记录</div>
         {events.length === 0 ? (
           <div className={styles.empty}>暂无风险事件</div>
         ) : (

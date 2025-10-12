@@ -4,6 +4,13 @@
   gap: 12px;
 }
 
+.summaryRow {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: rgba(226, 232, 240, 0.7);
+}
+
 .list {
   display: flex;
   flex-direction: column;
