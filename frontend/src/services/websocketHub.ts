@@ -1,0 +1,258 @@
+import { resolveWsUrl } from './config.js';
+
+type MessageHandler = (data: string) => void;
+
+type EventHandler = (event: Event) => void;
+
+type CloseHandler = (event: CloseEvent) => void;
+
+type TokenProvider = () => string | null;
+
+interface SubscriberHandlers {
+  tokenProvider: TokenProvider;
+  onOpen?: EventHandler;
+  onMessage?: MessageHandler;
+  onError?: EventHandler;
+  onClose?: CloseHandler;
+}
+
+interface SubscribeOptions extends Omit<SubscriberHandlers, 'tokenProvider'> {
+  name: string;
+  path?: string;
+  tokenProvider: TokenProvider;
+}
+
+export interface WebSocketSubscription {
+  send: (message: unknown) => boolean;
+  isOpen: () => boolean;
+  dispose: () => void;
+}
+
+interface ManagedSubscriber extends SubscriberHandlers {
+  id: number;
+}
+
+class ManagedWebSocket {
+  private readonly name: string;
+
+  private readonly path: string;
+
+  private socket: WebSocket | null = null;
+
+  private subscribers = new Map<number, ManagedSubscriber>();
+
+  private nextSubscriberId = 1;
+
+  private reconnectTimer: number | null = null;
+
+  private readonly reconnectDelay = 5000;
+
+  constructor(name: string, path: string) {
+    this.name = name;
+    this.path = path;
+  }
+
+  subscribe(handlers: SubscriberHandlers): WebSocketSubscription {
+    const id = this.nextSubscriberId++;
+    const managed: ManagedSubscriber = { id, ...handlers };
+    this.subscribers.set(id, managed);
+    this.ensureConnection();
+    if (this.isOpen()) {
+      const invoke = () => {
+        const subscriber = this.subscribers.get(id);
+        if (subscriber?.onOpen) {
+          subscriber.onOpen(new Event('open'));
+        }
+      };
+      if (typeof queueMicrotask === 'function') {
+        queueMicrotask(invoke);
+      } else {
+        globalThis.setTimeout(invoke, 0);
+      }
+    }
+    return {
+      send: (message: unknown) => this.send(message),
+      isOpen: () => this.isOpen(),
+      dispose: () => {
+        this.removeSubscriber(id);
+      }
+    };
+  }
+
+  private ensureConnection() {
+    if (this.socket && (this.socket.readyState === WebSocket.OPEN || this.socket.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+    this.open();
+  }
+
+  private open() {
+    if (this.socket) {
+      return;
+    }
+    const resolved = resolveWsUrl(this.path);
+    const socket = new WebSocket(resolved);
+    this.socket = socket;
+    socket.addEventListener('open', this.handleOpen);
+    socket.addEventListener('message', this.handleMessage);
+    socket.addEventListener('error', this.handleError);
+    socket.addEventListener('close', this.handleClose);
+  }
+
+  private handleOpen = (event: Event) => {
+    this.authenticate();
+    this.subscribers.forEach((subscriber) => {
+      subscriber.onOpen?.(event);
+    });
+  };
+
+  private handleMessage = (event: MessageEvent<string>) => {
+    const data = typeof event.data === 'string' ? event.data : String(event.data ?? '');
+    this.subscribers.forEach((subscriber) => {
+      subscriber.onMessage?.(data);
+    });
+  };
+
+  private handleError = (event: Event) => {
+    this.subscribers.forEach((subscriber) => {
+      subscriber.onError?.(event);
+    });
+  };
+
+  private handleClose = (event: CloseEvent) => {
+    this.socket = null;
+    this.subscribers.forEach((subscriber) => {
+      subscriber.onClose?.(event);
+    });
+    if (this.subscribers.size) {
+      this.scheduleReconnect();
+    }
+  };
+
+  private scheduleReconnect() {
+    if (this.reconnectTimer !== null) {
+      return;
+    }
+    this.reconnectTimer = globalThis.setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.subscribers.size && !this.socket) {
+        this.open();
+      }
+    }, this.reconnectDelay);
+  }
+
+  private authenticate() {
+    const token = this.resolveToken();
+    if (!token) {
+      return;
+    }
+    try {
+      this.socket?.send(
+        JSON.stringify({
+          action: 'authenticate',
+          token
+        })
+      );
+    } catch (error) {
+      console.warn('Failed to authenticate WebSocket connection:', error);
+    }
+  }
+
+  private resolveToken(): string | null {
+    for (const subscriber of this.subscribers.values()) {
+      const token = subscriber.tokenProvider();
+      if (token) {
+        return token;
+      }
+    }
+    return null;
+  }
+
+  private teardown() {
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.socket) {
+      this.socket.removeEventListener('open', this.handleOpen);
+      this.socket.removeEventListener('message', this.handleMessage);
+      this.socket.removeEventListener('error', this.handleError);
+      this.socket.removeEventListener('close', this.handleClose);
+      this.socket.close();
+      this.socket = null;
+    }
+  }
+
+  private removeSubscriber(id: number) {
+    this.subscribers.delete(id);
+    if (!this.subscribers.size) {
+      this.teardown();
+    }
+  }
+
+  private send(message: unknown): boolean {
+    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    try {
+      if (typeof message === 'string') {
+        this.socket.send(message);
+      } else {
+        this.socket.send(JSON.stringify(message));
+      }
+      return true;
+    } catch (error) {
+      console.warn('Failed to send WebSocket message on', this.name, error);
+      return false;
+    }
+  }
+
+  private isOpen(): boolean {
+    return Boolean(this.socket && this.socket.readyState === WebSocket.OPEN);
+  }
+
+  hasSubscribers(): boolean {
+    return this.subscribers.size > 0;
+  }
+}
+
+class WebSocketHub {
+  private readonly connections = new Map<string, ManagedWebSocket>();
+
+  subscribe(options: SubscribeOptions): WebSocketSubscription {
+    const path = options.path ?? '/ws/events';
+    const name = options.name || 'ws';
+    let connection = this.connections.get(name);
+    if (!connection) {
+      connection = new ManagedWebSocket(name, path);
+      this.connections.set(name, connection);
+    }
+    const subscription = connection.subscribe({
+      tokenProvider: options.tokenProvider,
+      onOpen: options.onOpen,
+      onMessage: options.onMessage,
+      onError: options.onError,
+      onClose: (event) => {
+        options.onClose?.(event);
+        if (!connection?.hasSubscribers()) {
+          this.connections.delete(name);
+        }
+      }
+    });
+    return {
+      send: subscription.send,
+      isOpen: subscription.isOpen,
+      dispose: () => {
+        subscription.dispose();
+        if (!connection?.hasSubscribers()) {
+          this.connections.delete(name);
+        }
+      }
+    };
+  }
+}
+
+const hub = new WebSocketHub();
+
+export const subscribeWebSocket = (options: SubscribeOptions): WebSocketSubscription => hub.subscribe(options);
+
