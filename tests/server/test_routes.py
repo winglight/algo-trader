@@ -1522,8 +1522,10 @@ def test_account_proxy_error_response() -> None:
         headers = {"Authorization": f"Bearer {token}"}
 
         response = client.get("/api/account/summary", headers=headers)
-        assert response.status_code == 503
-        assert response.json()["detail"] == "Account unavailable"
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["account"] == "DEMO"
+        assert response.headers["X-Account-Service-Status"] == "Account unavailable"
 
 
 def test_account_proxy_unavailable() -> None:
@@ -1541,8 +1543,10 @@ def test_account_proxy_unavailable() -> None:
         headers = {"Authorization": f"Bearer {token}"}
 
     response = client.get("/api/account/summary", headers=headers)
-    assert response.status_code == 503
-    assert response.json()["detail"] == "Account service request failed"
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["account"] == "DEMO"
+    assert response.headers["X-Account-Service-Status"] == "Account service request failed"
 
 
 def test_account_proxy_uses_service_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1633,8 +1637,13 @@ def test_account_proxy_service_discovery_missing() -> None:
         token = _login_token(client)
         headers = {"Authorization": f"Bearer {token}"}
         response = client.get("/api/account/summary", headers=headers)
-    assert response.status_code == 503
-    assert "endpoint is not registered" in response.json()["detail"]
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["account"] == "DEMO"
+        assert (
+            response.headers["X-Account-Service-Status"]
+            == "Account service endpoint is not registered"
+        )
 
 
 def test_account_proxy_service_discovery_error() -> None:
@@ -1649,8 +1658,28 @@ def test_account_proxy_service_discovery_error() -> None:
         token = _login_token(client)
         headers = {"Authorization": f"Bearer {token}"}
         response = client.get("/api/account/summary", headers=headers)
-    assert response.status_code == 503
-    assert "Account service discovery failed" in response.json()["detail"]
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["account"] == "DEMO"
+        assert response.headers["X-Account-Service-Status"].startswith(
+            "Account service discovery failed"
+        )
+
+
+def test_account_proxy_without_discovery() -> None:
+    settings = AppSettings(account_service_url=None)
+    application = create_app(settings=settings, resources=AppResources())
+    with TestClient(application) as client:
+        token = _login_token(client)
+        headers = {"Authorization": f"Bearer {token}"}
+        response = client.get("/api/account/summary", headers=headers)
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["account"] == "DEMO"
+        assert (
+            response.headers["X-Account-Service-Status"]
+            == "Account service client is not configured"
+        )
 
 
 def test_orders_proxy_routes() -> None:

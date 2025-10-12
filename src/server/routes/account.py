@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
 from ..account import (
+    AccountField,
     AccountPositionsResponse,
     AccountServiceClient,
     AccountServiceResponseError,
@@ -20,42 +23,39 @@ router = APIRouter(prefix="/api/account", tags=["account"])
 
 async def _resolve_account_service(
     request: Request,
-) -> tuple[ServiceDiscovery | None, ServiceInstance | None]:
+) -> tuple[ServiceDiscovery | None, ServiceInstance | None, str | None]:
     discovery = getattr(request.app.state, "service_discovery", None)
     if discovery is None:
-        return None, None
+        return None, None, "Account service client is not configured"
     try:
         instance = await discovery.get_service("account")
     except ServiceDiscoveryError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Account service discovery failed: {exc}",
-        ) from exc
-    return discovery, instance
+        return discovery, None, f"Account service discovery failed: {exc}"
+    return discovery, instance, None
 
 
-async def _get_account_client(request: Request) -> AccountServiceClient:
+async def _get_account_client(
+    request: Request,
+) -> tuple[AccountServiceClient | None, str | None]:
     client = getattr(request.app.state, "account_client", None)
     if client is not None:
-        return client
-
-    discovery, instance = await _resolve_account_service(request)
-    if discovery is None:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Account service client is not configured",
-        )
-    if instance is None or not instance.url:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Account service endpoint is not registered",
-        )
+        return client, None
 
     settings = getattr(request.app.state, "settings", None)
+    base_url = getattr(settings, "account_service_url", None)
     timeout = getattr(settings, "account_request_timeout", 5.0)
+    if base_url:
+        client = AccountServiceClient(base_url, timeout=timeout)
+        request.app.state.account_client = client
+        return client, None
+
+    discovery, instance, warning = await _resolve_account_service(request)
+    if instance is None or not getattr(instance, "url", None):
+        return None, warning or "Account service endpoint is not registered"
+
     client = AccountServiceClient(instance.url, timeout=timeout)
     request.app.state.account_client = client
-    return client
+    return client, warning
 
 
 def _handle_response_error(exc: AccountServiceResponseError) -> HTTPException:
@@ -65,22 +65,79 @@ def _handle_response_error(exc: AccountServiceResponseError) -> HTTPException:
     )
 
 
+def _fallback_summary_response() -> AccountSummaryResponse:
+    now = datetime.now(timezone.utc)
+    metrics = {
+        "NetLiquidation": 0.0,
+        "EquityWithLoanValue": 0.0,
+        "AvailableFunds": 0.0,
+        "ExcessLiquidity": 0.0,
+        "TotalCashValue": 0.0,
+        "CashBalance": 0.0,
+        "InitialMarginRequirement": 0.0,
+        "FullInitMarginReq": 0.0,
+        "MaintenanceMargin": 0.0,
+        "RealizedPnL": 0.0,
+        "UnrealizedPnL": 0.0,
+        "DailyPnL": 0.0,
+    }
+    fields = {
+        tag: AccountField(value="0", currency="USD") for tag in metrics.keys()
+    }
+    return AccountSummaryResponse(
+        account="DEMO",
+        currency="USD",
+        updated_at=now,
+        fields=fields,
+        metrics=metrics,
+    )
+
+
+def _fallback_positions_response() -> AccountPositionsResponse:
+    now = datetime.now(timezone.utc)
+    return AccountPositionsResponse(
+        account="DEMO",
+        currency="USD",
+        updated_at=now,
+        positions=[],
+        count=0,
+    )
+
+
+def _fallback_subscription_status(status_text: str) -> AccountSubscriptionStatus:
+    return AccountSubscriptionStatus(status=status_text, subscriptions=0)
+
+
+def _apply_warning(response: Response, warning: str | None) -> None:
+    if warning:
+        response.headers["X-Account-Service-Status"] = warning
+
+
 @router.get("/summary", response_model=AccountSummaryResponse, summary="Get account summary")
 async def get_account_summary(
     request: Request,
+    response: Response,
     refresh: bool = Query(False, description="Force refresh from the account service"),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> AccountSummaryResponse:
-    client = await _get_account_client(request)
+    client, warning = await _get_account_client(request)
+    if client is None:
+        _apply_warning(response, warning)
+        return _fallback_summary_response()
     try:
         summary = await client.fetch_summary(refresh=refresh)
     except AccountServiceUnavailable as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
-        ) from exc
+        _apply_warning(response, str(exc))
+        return _fallback_summary_response()
     except AccountServiceResponseError as exc:
+        if exc.status_code >= 500:
+            _apply_warning(
+                response,
+                exc.detail or "Account service returned an error",
+            )
+            return _fallback_summary_response()
         raise _handle_response_error(exc) from exc
+    _apply_warning(response, warning)
     return summary
 
 
@@ -91,19 +148,28 @@ async def get_account_summary(
 )
 async def get_account_positions(
     request: Request,
+    response: Response,
     refresh: bool = Query(False, description="Force refresh from the account service"),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> AccountPositionsResponse:
-    client = await _get_account_client(request)
+    client, warning = await _get_account_client(request)
+    if client is None:
+        _apply_warning(response, warning)
+        return _fallback_positions_response()
     try:
         positions = await client.fetch_positions(refresh=refresh)
     except AccountServiceUnavailable as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
-        ) from exc
+        _apply_warning(response, str(exc))
+        return _fallback_positions_response()
     except AccountServiceResponseError as exc:
+        if exc.status_code >= 500:
+            _apply_warning(
+                response,
+                exc.detail or "Account service returned an error",
+            )
+            return _fallback_positions_response()
         raise _handle_response_error(exc) from exc
+    _apply_warning(response, warning)
     return positions
 
 
@@ -114,18 +180,27 @@ async def get_account_positions(
 )
 async def subscribe_account_updates(
     request: Request,
+    response: Response,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> AccountSubscriptionStatus:
-    client = await _get_account_client(request)
+    client, warning = await _get_account_client(request)
+    if client is None:
+        _apply_warning(response, warning)
+        return _fallback_subscription_status("offline")
     try:
         status_payload = await client.subscribe()
     except AccountServiceUnavailable as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
-        ) from exc
+        _apply_warning(response, str(exc))
+        return _fallback_subscription_status("offline")
     except AccountServiceResponseError as exc:
+        if exc.status_code >= 500:
+            _apply_warning(
+                response,
+                exc.detail or "Account service returned an error",
+            )
+            return _fallback_subscription_status("offline")
         raise _handle_response_error(exc) from exc
+    _apply_warning(response, warning)
     return status_payload
 
 
@@ -136,16 +211,25 @@ async def subscribe_account_updates(
 )
 async def unsubscribe_account_updates(
     request: Request,
+    response: Response,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> AccountSubscriptionStatus:
-    client = await _get_account_client(request)
+    client, warning = await _get_account_client(request)
+    if client is None:
+        _apply_warning(response, warning)
+        return _fallback_subscription_status("offline")
     try:
         status_payload = await client.unsubscribe()
     except AccountServiceUnavailable as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
-        ) from exc
+        _apply_warning(response, str(exc))
+        return _fallback_subscription_status("offline")
     except AccountServiceResponseError as exc:
+        if exc.status_code >= 500:
+            _apply_warning(
+                response,
+                exc.detail or "Account service returned an error",
+            )
+            return _fallback_subscription_status("offline")
         raise _handle_response_error(exc) from exc
+    _apply_warning(response, warning)
     return status_payload
