@@ -10,7 +10,7 @@
 
 .table {
   width: 100%;
-  min-width: 720px;
+  min-width: 820px;
   border-collapse: collapse;
   font-size: 0.82rem;
 }
@@ -66,4 +66,21 @@
 .pnlNegative {
   color: #f87171;
   font-weight: 600;
+}
+
+.riskButton {
+  border: 1px solid rgba(94, 234, 212, 0.45);
+  background: rgba(20, 184, 166, 0.15);
+  color: #5eead4;
+  border-radius: 999px;
+  padding: 0.25rem 0.85rem;
+  font-size: 0.72rem;
+  cursor: pointer;
+  transition: background 0.2s ease, transform 0.15s ease;
+}
+
+.riskButton:hover,
+.riskButton:focus {
+  background: rgba(20, 184, 166, 0.25);
+  transform: translateY(-1px);
 }
