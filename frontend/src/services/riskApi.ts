@@ -4,7 +4,7 @@ import type {
   RiskRuleMetrics,
   RiskMetricsSummary
 } from '@features/risk/types';
-import { resolveApiUrl } from './config.js';
+import { resolveRequestUrl } from './config.js';
 
 export interface RiskRulePayload {
   rule_id: string;
@@ -76,24 +76,12 @@ export class RiskApiError extends Error {
   }
 }
 
-const absoluteUrl = (path: string): string => {
-  const resolved = resolveApiUrl(path);
-  if (resolved.startsWith('http://') || resolved.startsWith('https://')) {
-    return resolved;
-  }
-  if (typeof window !== 'undefined' && window.location) {
-    const prefix = resolved.startsWith('/') ? '' : '/';
-    return `${window.location.origin}${prefix}${resolved}`;
-  }
-  return resolved;
-};
-
 const fetchJson = async <T>(
   path: string,
   token: string,
   options: RequestInit = {}
 ): Promise<T> => {
-  const url = absoluteUrl(path);
+  const url = resolveRequestUrl(path);
   const headers: HeadersInit = {
     Accept: 'application/json',
     Authorization: `Bearer ${token}`,
@@ -240,9 +228,11 @@ export const fetchRiskEvents = async (
   token: string,
   { limit = 20 }: { limit?: number } = {}
 ): Promise<RiskEventsResponse> => {
-  const url = new URL(absoluteUrl('/api/risk/events'));
+  const searchParams = new URLSearchParams();
   if (limit) {
-    url.searchParams.set('limit', limit.toString());
+    searchParams.set('limit', limit.toString());
   }
-  return fetchJson<RiskEventsResponse>(url.toString(), token, { method: 'GET' });
+  const query = searchParams.toString();
+  const endpoint = query ? `/api/risk/events?${query}` : '/api/risk/events';
+  return fetchJson<RiskEventsResponse>(endpoint, token, { method: 'GET' });
 };

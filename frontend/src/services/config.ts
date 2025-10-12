@@ -18,8 +18,7 @@ const readMetaEnv = (): EnvRecord => {
 
 const metaEnv = readMetaEnv();
 
-const DEFAULT_API_BASE_URL = 'http://localhost:8000';
-const API_BASE_URL = (metaEnv.VITE_API_BASE_URL ?? DEFAULT_API_BASE_URL).trim();
+const API_BASE_URL = (metaEnv.VITE_API_BASE_URL ?? '').trim();
 const WS_BASE_URL = (metaEnv.VITE_WS_URL ?? '').trim();
 
 const normalizeBase = (base: string): string => {
@@ -27,6 +26,18 @@ const normalizeBase = (base: string): string => {
     return '';
   }
   return base.endsWith('/') ? base.slice(0, -1) : base;
+};
+
+const ABSOLUTE_URL_PATTERN = /^[a-z][a-z0-9+.-]*:\/\//i;
+
+export const isAbsoluteUrl = (value: string): boolean =>
+  Boolean(value) && (ABSOLUTE_URL_PATTERN.test(value) || value.startsWith('//'));
+
+export const ensureLeadingSlash = (path: string): string => {
+  if (!path) {
+    return path;
+  }
+  return path.startsWith('/') ? path : `/${path}`;
 };
 
 const joinPath = (basePath: string, path: string): string => {
@@ -38,11 +49,26 @@ const joinPath = (basePath: string, path: string): string => {
 export const getApiBaseUrl = (): string => normalizeBase(API_BASE_URL);
 
 export const resolveApiUrl = (path: string): string => {
+  const trimmed = path.trim();
+  if (!trimmed) {
+    return trimmed;
+  }
+  if (isAbsoluteUrl(trimmed)) {
+    return trimmed;
+  }
   const base = getApiBaseUrl();
   if (!base) {
-    return path;
+    return ensureLeadingSlash(trimmed);
   }
-  return joinPath(base, path);
+  return joinPath(base, trimmed);
+};
+
+export const resolveRequestUrl = (path: string): string => {
+  const resolved = resolveApiUrl(path);
+  if (isAbsoluteUrl(resolved)) {
+    return resolved;
+  }
+  return ensureLeadingSlash(resolved);
 };
 
 const getWsBaseUrl = (): string => normalizeBase(WS_BASE_URL);

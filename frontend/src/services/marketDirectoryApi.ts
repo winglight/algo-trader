@@ -1,5 +1,5 @@
 import type { SymbolInfo, TimeframeOption } from '@features/dashboard/types';
-import { resolveApiUrl } from './config.js';
+import { resolveRequestUrl } from './config.js';
 
 export interface MarketCatalogEntryPayload {
   symbol?: string;
@@ -30,21 +30,8 @@ export class MarketDirectoryError extends Error {
   }
 }
 
-const absoluteUrl = (path: string): string => {
-  const resolved = resolveApiUrl(path);
-  if (resolved.startsWith('http://') || resolved.startsWith('https://')) {
-    return resolved;
-  }
-  if (typeof window !== 'undefined' && window.location) {
-    const prefix = resolved.startsWith('/') ? '' : '/';
-    return `${window.location.origin}${prefix}${resolved}`;
-  }
-  return resolved;
-};
-
 const requestJson = async <T>(path: string, token: string): Promise<T> => {
-  const url = absoluteUrl(path);
-  const response = await fetch(url, {
+  const response = await fetch(resolveRequestUrl(path), {
     method: 'GET',
     headers: {
       Accept: 'application/json',

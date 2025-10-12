@@ -1,4 +1,4 @@
-import { resolveApiUrl } from './config.js';
+import { resolveRequestUrl } from './config.js';
 
 export class LogsApiError extends Error {
   constructor(message: string, public readonly status?: number) {
@@ -7,20 +7,8 @@ export class LogsApiError extends Error {
   }
 }
 
-const absoluteUrl = (path: string): string => {
-  const resolved = resolveApiUrl(path);
-  if (resolved.startsWith('http://') || resolved.startsWith('https://')) {
-    return resolved;
-  }
-  if (typeof window !== 'undefined' && window.location) {
-    const prefix = resolved.startsWith('/') ? '' : '/';
-    return `${window.location.origin}${prefix}${resolved}`;
-  }
-  return resolved;
-};
-
 const requestJson = async <T>(path: string): Promise<T> => {
-  const url = absoluteUrl(path);
+  const url = resolveRequestUrl(path);
   const response = await fetch(url, {
     headers: {
       Accept: 'application/json'
@@ -251,7 +239,7 @@ export const fetchLogs = async (params: LogQueryParams = {}): Promise<LogQueryRe
 
 export const buildLogsDownloadUrl = (params: LogQueryParams = {}): string => {
   const query = buildQuery(params);
-  return absoluteUrl(`/system/logs${query}`);
+  return resolveRequestUrl(`/system/logs${query}`);
 };
 
 const buildStreamQuery = (params: LogStreamParams): string => {
