@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from pathlib import Path
 from typing import Iterator, Tuple
 
 import pytest
@@ -15,6 +16,24 @@ from src.risk_service.config import RiskServiceSettings
 from src.risk_service.resources import RiskServiceResources
 from src.risk_service.service import RiskService
 from tests.risk.conftest import DummyPublisher
+
+
+def test_risk_service_app_configures_logging(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LOG_DIR", str(tmp_path))
+    monkeypatch.setenv("LOG_FORMAT", "%(message)s")
+    monkeypatch.setenv("LOG_JSON", "0")
+
+    app = create_app(settings=RiskServiceSettings())
+
+    resources = app.state.resources
+    assert resources.logging_config is not None
+
+    config = resources.logging_config
+    assert config.module_name == "risk_service"
+    assert Path(config.log_dir) == tmp_path / "risk_service"
+    assert config.formatter_kwargs == {"fmt": "%(message)s"}
 
 
 @pytest.fixture

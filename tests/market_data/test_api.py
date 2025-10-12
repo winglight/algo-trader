@@ -18,6 +18,7 @@ from src.market_data import (
 )
 
 pytest.importorskip("pyarrow")
+pytest.importorskip("fastapi")
 
 
 def _generate_bars(start: datetime, count: int) -> list[HistoricalBar]:

@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from ..app_logging.environment import build_logging_config
 from ..app_logging.setup import setup_logging
 from ..server.middleware import RequestIdMiddleware
 from .config import MarketDataApiSettings
@@ -43,7 +44,15 @@ def create_app(
     """Create and configure the Market Data API FastAPI application."""
 
     settings = settings or MarketDataApiSettings()
+    provided_resources = resources
     resources = resources or MarketDataApiResources()
+
+    if provided_resources is None and resources.logging_config is None:
+        resources.logging_config = build_logging_config(
+            module_name="market_data_service",
+            app_name=settings.app_name,
+            fallback_module_name="market_data_service",
+        )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -84,6 +93,9 @@ def create_app(
         openapi_url=settings.openapi_url,
         lifespan=lifespan,
     )
+
+    app.state.settings = settings
+    app.state.resources = resources
 
     app.add_middleware(RequestIdMiddleware, header_name=settings.request_id_header)
 
