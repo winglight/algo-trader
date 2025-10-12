@@ -13,6 +13,7 @@ from .metrics import (
     StrategyPerformanceService,
 )
 from .registry import StrategyRegistry
+from .repository import StrategyRepository
 from .runner import StrategyRunner
 from .base import StrategyManager, StrategyRegistrationError
 from .templates import DomMomentumStrategy, MeanReversionStrategy
@@ -30,6 +31,7 @@ class StrategyServiceResources:
     metrics_scheduler: StrategyMetricsScheduler | None = None
     runner_factory: Callable[[StrategyManager], StrategyRunner] | None = None
     shared_dependencies: dict[str, Any] = field(default_factory=dict)
+    repository: StrategyRepository | None = None
 
     def initialise(self) -> None:
         if self.performance_service is None:
@@ -73,6 +75,27 @@ class StrategyServiceResources:
             return
         self.shared_dependencies.update(updates)
         self.manager.set_shared_dependencies(**self.shared_dependencies)
+
+    async def load_persisted_strategies(self) -> list[str]:
+        """Load strategy configurations from the repository and register them."""
+
+        if self.repository is None:
+            return []
+
+        loaded: list[str] = []
+        records = await self.repository.list()
+        for record in records:
+            config = record.to_config()
+            try:
+                strategy = self.registry.create_instance(config)
+            except StrategyRegistrationError:
+                continue
+            try:
+                self.manager.register(strategy, auto_start=False)
+            except StrategyRegistrationError:
+                continue
+            loaded.append(strategy.name)
+        return loaded
 
     async def _default_order_handler(
         self, strategy, orders: list[Mapping[str, Any]]
