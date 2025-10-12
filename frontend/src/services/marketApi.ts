@@ -114,7 +114,7 @@ export const fetchMarketHistorical = async (
     searchParams.set('end', params.end);
   }
   const query = searchParams.toString();
-  const endpoint = query ? `/api/market/historical?${query}` : '/api/market/historical';
+  const endpoint = query ? `/market/historical?${query}` : '/market/historical';
   return fetchJson<MarketDataRangeResponsePayload>(endpoint, token, { method: 'GET' });
 };
 
@@ -139,7 +139,7 @@ export const fetchMarketKline = async (
     searchParams.set('end', params.end);
   }
   const query = searchParams.toString();
-  const endpoint = query ? `/api/market/kline?${query}` : '/api/market/kline';
+  const endpoint = query ? `/market/kline?${query}` : '/market/kline';
   return fetchJson<MarketDataKlineResponsePayload>(endpoint, token, { method: 'GET' });
 };
 
@@ -156,7 +156,7 @@ export const fetchMarketAvailability = async (
     searchParams.set('refresh', 'true');
   }
   const query = searchParams.toString();
-  const endpoint = query ? `/api/market/availability?${query}` : '/api/market/availability';
+  const endpoint = query ? `/market/availability?${query}` : '/market/availability';
   return fetchJson<MarketDataAvailabilityPayload>(endpoint, token, { method: 'GET' });
 };
 

@@ -1,5 +1,10 @@
 type EnvRecord = Record<string, string | undefined>;
 
+interface RuntimeConfig {
+  apiBaseUrl?: string;
+  wsBaseUrl?: string;
+}
+
 const readMetaEnv = (): EnvRecord => {
   const metaEnv = (import.meta as unknown as { env?: EnvRecord })?.env;
   if (metaEnv) {
@@ -16,16 +21,79 @@ const readMetaEnv = (): EnvRecord => {
   return {};
 };
 
-const metaEnv = readMetaEnv();
+const readRuntimeConfig = (): RuntimeConfig => {
+  const globalConfig = (globalThis as { __ALGOTRADER_RUNTIME_CONFIG__?: RuntimeConfig })
+    .__ALGOTRADER_RUNTIME_CONFIG__;
+  const runtimeConfig: RuntimeConfig = { ...globalConfig };
 
-const API_BASE_URL = (metaEnv.VITE_API_BASE_URL ?? '').trim();
-const WS_BASE_URL = (metaEnv.VITE_WS_URL ?? '').trim();
+  if (typeof document !== 'undefined') {
+    const readMetaTag = (name: string): string => {
+      const element = document.querySelector(`meta[name="${name}"]`);
+      const content = element?.getAttribute('content');
+      return content ? content.trim() : '';
+    };
+
+    if (!runtimeConfig.apiBaseUrl) {
+      const metaValue = readMetaTag('algo-trader:api-base-url');
+      if (metaValue) {
+        runtimeConfig.apiBaseUrl = metaValue;
+      }
+    }
+
+    if (!runtimeConfig.wsBaseUrl) {
+      const metaValue = readMetaTag('algo-trader:ws-base-url');
+      if (metaValue) {
+        runtimeConfig.wsBaseUrl = metaValue;
+      }
+    }
+  }
+
+  return runtimeConfig;
+};
+
+const metaEnv = readMetaEnv();
 
 const normalizeBase = (base: string): string => {
   if (!base) {
     return '';
   }
   return base.endsWith('/') ? base.slice(0, -1) : base;
+};
+
+const pickConfiguredBaseUrl = (primary?: string, fallback?: string): string => {
+  return normalizeBase((primary ?? fallback ?? '').trim());
+};
+
+const resolveConfiguredApiBaseUrl = (): string => {
+  const runtimeConfig = readRuntimeConfig();
+  return pickConfiguredBaseUrl(runtimeConfig.apiBaseUrl, metaEnv.VITE_API_BASE_URL);
+};
+
+const resolveConfiguredWsBaseUrl = (): string => {
+  const runtimeConfig = readRuntimeConfig();
+  return pickConfiguredBaseUrl(runtimeConfig.wsBaseUrl, metaEnv.VITE_WS_URL);
+};
+
+const inferLocalBackendBaseUrl = (): string => {
+  if (typeof window === 'undefined' || !window.location) {
+    return '';
+  }
+  const { protocol, hostname, port, origin } = window.location;
+  if (
+    (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '0.0.0.0') &&
+    (port === '5173' || port === '4173')
+  ) {
+    const preferredProtocol = protocol === 'https:' ? 'https:' : 'http:';
+    return `${preferredProtocol}//${hostname}:8000`;
+  }
+  if (origin) {
+    return origin;
+  }
+  const defaultPort =
+    !port || (protocol === 'http:' && port === '80') || (protocol === 'https:' && port === '443')
+      ? ''
+      : `:${port}`;
+  return `${protocol}//${hostname}${defaultPort}`;
 };
 
 const ABSOLUTE_URL_PATTERN = /^[a-z][a-z0-9+.-]*:\/\//i;
@@ -46,7 +114,13 @@ const joinPath = (basePath: string, path: string): string => {
   return `${normalizedBase}${normalizedPath}`;
 };
 
-export const getApiBaseUrl = (): string => normalizeBase(API_BASE_URL);
+export const getApiBaseUrl = (): string => {
+  const configured = resolveConfiguredApiBaseUrl();
+  if (configured) {
+    return configured;
+  }
+  return normalizeBase(inferLocalBackendBaseUrl());
+};
 
 export const resolveApiUrl = (path: string): string => {
   const trimmed = path.trim();
@@ -71,7 +145,7 @@ export const resolveRequestUrl = (path: string): string => {
   return ensureLeadingSlash(resolved);
 };
 
-const getWsBaseUrl = (): string => normalizeBase(WS_BASE_URL);
+const getWsBaseUrl = (): string => resolveConfiguredWsBaseUrl();
 
 export const resolveWsUrl = (path: string): string => {
   const configured = getWsBaseUrl();
