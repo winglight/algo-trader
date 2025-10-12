@@ -10,7 +10,7 @@ npm install
 npm run dev
 ```
 
-开发服务器默认运行在 `http://localhost:5173`，并与主程序后端通过 REST 与 WebSocket 交互（待后续联调）。
+开发服务器默认运行在 `http://localhost:5173`，并与主程序后端通过 REST 与 WebSocket 交互（待后续联调）。若未显式配置 `VITE_API_BASE_URL`，前端会默认使用 `http://localhost:8000` 作为后端接口基地址。
 
 也可以使用仓库根目录提供的辅助脚本：
 

@@ -1,7 +1,6 @@
 import { createAsyncThunk } from '@reduxjs/toolkit';
 import type { DashboardData, DepthSnapshot, SymbolInfo, TimeframeOption } from '@features/dashboard/types';
-import { getDefaultCredentials } from '@services/config';
-import { login, fetchCurrentUser, SessionUser } from '@services/authApi';
+import { fetchCurrentUser, SessionUser } from '@services/authApi';
 import {
   fetchAccountPositions,
   fetchAccountSummary,
@@ -22,7 +21,6 @@ import {
 } from '@services/riskApi';
 import { listStrategiesMapped } from '@services/strategyApi';
 import { setAccountSummary, setPositions } from '@store/slices/accountSlice';
-import { setToken } from '@store/slices/authSlice';
 import type { RootState } from '@store/index';
 import { setRiskEvents, setRiskMetrics } from '@store/slices/riskSlice';
 
@@ -70,14 +68,7 @@ export const initializeDashboard = createAsyncThunk<DashboardInitializationPaylo
     let token = state.auth.token;
 
     if (!token) {
-      const credentials = getDefaultCredentials();
-      const response = await login(credentials.username, credentials.password);
-      token = response.accessToken;
-      thunkAPI.dispatch(setToken(token));
-    }
-
-    if (!token) {
-      throw new Error('无法获取访问令牌');
+      throw new Error('未找到有效的访问令牌，请先登录。');
     }
 
     const [user, summaryPayload, positionsPayload] = await Promise.all([
