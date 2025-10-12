@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from 'react-redux';
 import AccountSummaryCard from '@features/dashboard/components/AccountSummaryCard';
+import type { PositionItem, RiskRuleItem } from '@features/dashboard/types';
 import PositionsPanel from '@features/dashboard/components/PositionsPanel';
 import OrdersPanel from '@features/dashboard/components/OrdersPanel';
 import RiskRulesPanel from '@features/dashboard/components/RiskRulesPanel';
