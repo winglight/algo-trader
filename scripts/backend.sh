@@ -309,7 +309,7 @@ wait_for_pid_exit() {
 stop_services_from_file() {
   if [ ! -f "$PID_FILE" ]; then
     info "No running backend services found"
-    return 0
+    return 1
   fi
 
   local line
@@ -323,7 +323,7 @@ stop_services_from_file() {
   if [ "${#entries[@]}" -eq 0 ]; then
     info "No running backend services found"
     remove_pid_file
-    return 0
+    return 1
   fi
 
   local entry
@@ -340,6 +340,7 @@ stop_services_from_file() {
     fi
   done
 
+  local status=1
   if [ "$any_active" -eq 1 ]; then
     for entry in "${entries[@]}"; do
       local pid="${entry%%:*}"
@@ -349,11 +350,58 @@ stop_services_from_file() {
       wait_for_pid_exit "$pid" || true
     done
     info "All backend services stopped"
+    status=0
   else
     info "No backend service processes are currently running"
   fi
 
   remove_pid_file
+  return "$status"
+}
+
+stop_services_by_port() {
+  if ! command -v lsof >/dev/null 2>&1; then
+    warn "lsof command not found; cannot scan for occupied backend ports"
+    return 1
+  fi
+
+  local stopped_any=0
+  local service
+  for service in "${SERVICE_ORDER[@]}"; do
+    local port
+    port="$(get_service_port "$service" 2>/dev/null || true)"
+    if [ -z "$port" ]; then
+      continue
+    fi
+
+    local -a port_pids=()
+    while IFS= read -r pid; do
+      [ -z "$pid" ] && continue
+      port_pids+=("$pid")
+    done < <(lsof -ti :"$port" 2>/dev/null || true)
+
+    if [ "${#port_pids[@]}" -eq 0 ]; then
+      continue
+    fi
+
+    local pid
+    for pid in "${port_pids[@]}"; do
+      if ! [[ "$pid" =~ ^[0-9]+$ ]]; then
+        continue
+      fi
+      stopped_any=1
+      info "Force stopping process on port $port (PID $pid)"
+      kill -9 "$pid" >/dev/null 2>&1 || true
+    done
+  done
+
+  if [ "$stopped_any" -eq 1 ]; then
+    info "Backend service ports have been cleared"
+    return 0
+  fi
+
+  info "No backend service processes were detected on the expected ports"
+  return 1
 }
 
 run_service() {
@@ -570,13 +618,15 @@ fi
 command="$(normalise_service_name "$command")"
 
 if [ "$command" = "stop" ]; then
-  stop_services_from_file
+  stop_services_from_file || true
+  stop_services_by_port || true
   exit 0
 fi
 
 if [ "$command" = "reload" ]; then
   info "Reloading all backend services"
-  stop_services_from_file
+  stop_services_from_file || true
+  stop_services_by_port || true
   command="start"
 fi
 

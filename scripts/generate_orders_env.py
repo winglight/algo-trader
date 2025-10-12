@@ -22,6 +22,7 @@ def _default_content() -> str:
     orders_settings = OrdersServiceSettings()
 
     shared_env = load_shared_env_values()
+    shared_env_with_quotes = load_shared_env_values(("MARIADB_URL",), keep_quotes=True)
 
     base_ib = IBGatewaySettings()
     ib_host = shared_env["IB_GATEWAY_HOST"] or base_ib.host
@@ -79,7 +80,7 @@ def _default_content() -> str:
             REDIS_URL={shared_env["REDIS_URL"]}
 
             # MariaDB connection (inherits values from the root `.env`)
-            MARIADB_URL={shared_env["MARIADB_URL"]}
+            MARIADB_URL={shared_env_with_quotes["MARIADB_URL"]}
 
             # IB Gateway connection (see docs/ib_connection_manager.md for details)
             IB_GATEWAY_HOST={ib_settings.host}

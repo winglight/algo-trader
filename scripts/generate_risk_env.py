@@ -39,8 +39,9 @@ def _default_content() -> str:
     engine_settings = load_risk_settings(env)
 
     shared_env = load_shared_env_values()
+    shared_env_with_quotes = load_shared_env_values(("MARIADB_URL",), keep_quotes=True)
     redis_url = shared_env["REDIS_URL"]
-    mariadb_url = env.get("MARIADB_URL") or shared_env["MARIADB_URL"]
+    mariadb_url = env.get("MARIADB_URL") or shared_env_with_quotes["MARIADB_URL"]
     mariadb_pool_size = env.get("MARIADB_POOL_SIZE", "5")
     mariadb_max_overflow = env.get("MARIADB_MAX_OVERFLOW", "10")
     mariadb_pool_recycle = env.get("MARIADB_POOL_RECYCLE", "1800")

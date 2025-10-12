@@ -16,7 +16,53 @@ _SHARED_DEFAULTS: dict[str, str] = {
 }
 
 
-def _parse_env_file(path: Path) -> dict[str, str]:
+def _strip_inline_comment(value: str) -> str:
+    """Remove inline ``#`` comments while keeping literal hashes inside values."""
+
+    if "#" not in value:
+        return value
+
+    result: list[str] = []
+    quote: str | None = None
+    escaped = False
+    prev_char: str | None = None
+
+    for char in value:
+        if escaped:
+            result.append(char)
+            escaped = False
+            prev_char = char
+            continue
+
+        if char == "\\" and quote is not None:
+            result.append(char)
+            escaped = True
+            prev_char = char
+            continue
+
+        if char in {"'", '"'}:
+            if quote == char:
+                quote = None
+            elif quote is None:
+                quote = char
+            result.append(char)
+            prev_char = char
+            continue
+
+        if (
+            char == "#"
+            and quote is None
+            and (prev_char is None or prev_char.isspace())
+        ):
+            break
+
+        result.append(char)
+        prev_char = char
+
+    return "".join(result).rstrip()
+
+
+def _parse_env_file(path: Path, *, keep_quotes: bool = False) -> dict[str, str]:
     values: dict[str, str] = {}
     for raw_line in path.read_text(encoding="utf-8").splitlines():
         line = raw_line.strip()
@@ -30,29 +76,50 @@ def _parse_env_file(path: Path) -> dict[str, str]:
         key = key.strip().lstrip("\ufeff")
         if key.lower().startswith("export "):
             key = key[7:].strip()
-        value = value.strip()
+        value = _strip_inline_comment(value).strip()
         if not key:
             continue
-        if value and value[0] == value[-1] and value[0] in {"\"", "'"}:
+        if (
+            not keep_quotes
+            and value
+            and value[0] == value[-1]
+            and value[0] in {"\"", "'"}
+        ):
             value = value[1:-1]
         values[key] = value
     return values
 
 
-def _load_candidate_envs() -> list[dict[str, str]]:
+def _load_candidate_envs(*, keep_quotes: bool = False) -> list[dict[str, str]]:
     candidates: list[dict[str, str]] = []
     for name in (".env", ".env.example"):
         path = ROOT_DIR / name
         if path.exists():
-            candidates.append(_parse_env_file(path))
+            candidates.append(_parse_env_file(path, keep_quotes=keep_quotes))
     return candidates
 
 
-def load_shared_env_values(keys: Iterable[str] | None = None) -> dict[str, str]:
-    """Load selected values from the root ``.env`` file or fall back to defaults."""
+def load_shared_env_values(
+    keys: Iterable[str] | None = None,
+    *,
+    keep_quotes: bool = False,
+) -> dict[str, str]:
+    """Load selected values from the root ``.env`` file or fall back to defaults.
+
+    Parameters
+    ----------
+    keys:
+        Optional subset of keys to resolve. When omitted the shared defaults are
+        used.
+    keep_quotes:
+        When ``True`` the helper preserves surrounding single or double quotes
+        found in ``.env`` files. This is useful for values such as URLs that may
+        contain ``&`` or other shell-sensitive characters and need to remain
+        quoted verbatim in generated environment files.
+    """
 
     keys = tuple(keys) if keys is not None else tuple(_SHARED_DEFAULTS.keys())
-    env_sources = _load_candidate_envs()
+    env_sources = _load_candidate_envs(keep_quotes=keep_quotes)
     resolved: dict[str, str] = {}
 
     for key in keys:
