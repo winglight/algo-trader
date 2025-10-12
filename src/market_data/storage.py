@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable, Mapping, Sequence
 from uuid import uuid4
@@ -263,25 +264,50 @@ class LocalDataIndexer:
         data_type: str,
         *,
         refresh: bool = False,
-    ) -> dict[str, object] | None:
+    ) -> dict[str, object]:
         """Summarise overall availability for ``symbol``."""
 
-        entries = await self.get_ranges(symbol, data_type, refresh=refresh)
+        normalised_type = _normalise_timeframe(data_type)
+        entries = await self.get_ranges(symbol, normalised_type, refresh=refresh)
+        base_payload: dict[str, object] = {
+            "symbol": symbol,
+            "data_type": normalised_type,
+            "file_count": len(entries),
+            "total_size": 0,
+            "start": None,
+            "end": None,
+            "status": "missing",
+            "suggested_start": None,
+            "suggested_end": None,
+            "pending_backfill": False,
+            "backfill_job_id": None,
+        }
+
         if not entries:
-            return None
+            window = _suggest_backfill_window(normalised_type)
+            now = datetime.now(UTC)
+            suggested_start = now - window
+            base_payload.update(
+                {
+                    "suggested_start": suggested_start.isoformat(),
+                    "suggested_end": now.isoformat(),
+                }
+            )
+            return base_payload
 
         starts = [entry.start for entry in entries if entry.start is not None]
         ends = [entry.end for entry in entries if entry.end is not None]
         total_size = sum(entry.size_bytes for entry in entries)
 
-        return {
-            "symbol": symbol,
-            "data_type": data_type,
-            "file_count": len(entries),
-            "total_size": total_size,
-            "start": min(starts).isoformat() if starts else None,
-            "end": max(ends).isoformat() if ends else None,
-        }
+        base_payload.update(
+            {
+                "total_size": total_size,
+                "start": min(starts).isoformat() if starts else None,
+                "end": max(ends).isoformat() if ends else None,
+                "status": "ready",
+            }
+        )
+        return base_payload
 
     async def invalidate(self, data_type: str, *, symbol: str | None = None) -> None:
         """Invalidate cached metadata for ``data_type``."""
@@ -554,13 +580,44 @@ def _read_filtered_records(
     return filtered
 
 
+_TIMEFRAME_PATTERN = re.compile(r"^(?:bar_)?(?P<value>\d+)(?P<unit>[smhdw])s?$", re.IGNORECASE)
+
+
 def _normalise_timeframe(timeframe: str) -> str:
     timeframe = timeframe.strip()
     if timeframe.startswith("bar_"):
+        match = _TIMEFRAME_PATTERN.match(timeframe)
+        if match:
+            value = match.group("value")
+            unit = match.group("unit").lower()
+            return f"bar_{value}{unit}"
         return timeframe
-    if timeframe.endswith("s"):
+
+    match = _TIMEFRAME_PATTERN.match(timeframe)
+    if not match:
         return f"bar_{timeframe}"
-    return f"bar_{timeframe}s"
+
+    value = match.group("value")
+    unit = match.group("unit").lower()
+    return f"bar_{value}{unit}"
+
+
+def _suggest_backfill_window(data_type: str) -> timedelta:
+    """Return a conservative backfill window for ``data_type``."""
+
+    match = _TIMEFRAME_PATTERN.match(data_type)
+    if not match:
+        return timedelta(days=7)
+
+    unit = match.group("unit").lower()
+    unit_windows: dict[str, timedelta] = {
+        "s": timedelta(hours=6),
+        "m": timedelta(days=2),
+        "h": timedelta(days=14),
+        "d": timedelta(days=90),
+        "w": timedelta(days=180),
+    }
+    return unit_windows.get(unit, timedelta(days=7))
 
 
 def _floor_timestamp(value: datetime, bucket_seconds: int) -> datetime:

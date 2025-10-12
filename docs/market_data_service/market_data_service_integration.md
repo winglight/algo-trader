@@ -9,7 +9,7 @@
 - `server.market_data.MarketDataServiceClient` 基于 `httpx.AsyncClient` 封装：
   - `fetch_historical()`：代理 `/market/historical`，支持 `symbol/timeframe/start/end` 参数，返回 `MarketDataRangeResponse`。
   - `fetch_kline()`：代理 `/market/kline`，封装聚合区间、时长与可选 `end`。
-  - `fetch_availability()`：代理 `/market/availability`，可通过 `refresh` 强制索引刷新。
+  - `fetch_availability()`：代理 `/market/availability`，可通过 `refresh` 强制索引刷新，并在缺失数据时返回建议回补区间，结构详见《[接口设计说明](./market_data_service_availability.md)》。
 - 对下游响应统一做 JSON 校验并转换为 Pydantic 模型，异常时抛出 `MarketDataServiceResponseError`/`MarketDataServiceUnavailable`，便于路由层处理。
 
 ## 3. 主程序路由
@@ -32,7 +32,7 @@
 ## 6. 测试覆盖
 - `tests/server/test_routes.py` 新增端到端代理用例：
   - 验证历史、聚合、可用性接口会携带鉴权头并正确转发查询参数。
-  - 校验当下游返回 404 时主程序也保留相同状态码与 `detail`。
+- 校验当下游返回缺失状态时主程序能够透传 `status=missing`、`suggested_*` 字段，并在 `refresh=true` 时回传自动回补任务标识。
   - 检查默认 WebSocket 频道与文档聚合行为。
 
 ## 7. 后续工作
