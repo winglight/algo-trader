@@ -1,4 +1,9 @@
-import type { MarketBar, MarketKlineSnapshot, MarketTickerSnapshot } from '@features/dashboard/types';
+import type {
+  MarketAvailability,
+  MarketBar,
+  MarketKlineSnapshot,
+  MarketTickerSnapshot
+} from '@features/dashboard/types';
 import { resolveRequestUrl } from './config.js';
 
 export interface MarketDataBarPayload {
@@ -26,6 +31,15 @@ export interface MarketDataKlineResponsePayload {
   duration_seconds: number;
   count: number;
   items: MarketDataBarPayload[];
+  end?: string | null;
+}
+
+export interface MarketDataAvailabilityPayload {
+  symbol: string;
+  data_type: string;
+  file_count: number;
+  total_size: number;
+  start?: string | null;
   end?: string | null;
 }
 
@@ -129,6 +143,23 @@ export const fetchMarketKline = async (
   return fetchJson<MarketDataKlineResponsePayload>(endpoint, token, { method: 'GET' });
 };
 
+export const fetchMarketAvailability = async (
+  token: string,
+  params: { symbol: string; timeframe?: string | null; refresh?: boolean }
+): Promise<MarketDataAvailabilityPayload> => {
+  const searchParams = new URLSearchParams();
+  searchParams.set('symbol', params.symbol);
+  if (params.timeframe) {
+    searchParams.set('timeframe', params.timeframe);
+  }
+  if (params.refresh) {
+    searchParams.set('refresh', 'true');
+  }
+  const query = searchParams.toString();
+  const endpoint = query ? `/market/availability?${query}` : '/market/availability';
+  return fetchJson<MarketDataAvailabilityPayload>(endpoint, token, { method: 'GET' });
+};
+
 const mapBar = (payload: MarketDataBarPayload): MarketBar => ({
   timestamp: payload.timestamp,
   open: Number(payload.open ?? 0),
@@ -145,6 +176,19 @@ export const mapMarketKline = (payload: MarketDataKlineResponsePayload): MarketK
   durationSeconds: payload.duration_seconds,
   bars: (payload.items ?? []).map(mapBar),
   end: payload.end ?? null
+});
+
+export const mapMarketAvailability = (
+  payload: MarketDataAvailabilityPayload,
+  refreshedAt: Date
+): MarketAvailability => ({
+  symbol: payload.symbol,
+  timeframe: payload.data_type,
+  fileCount: payload.file_count,
+  totalSize: payload.total_size,
+  start: payload.start ?? null,
+  end: payload.end ?? null,
+  refreshedAt: refreshedAt.toISOString()
 });
 
 export const deriveTickerFromKline = (
@@ -171,6 +215,7 @@ export const deriveTickerFromKline = (
 
 export interface MarketSnapshotResult {
   kline: MarketKlineSnapshot | null;
+  availability: MarketAvailability | null;
   ticker: MarketTickerSnapshot | null;
 }
 
@@ -199,20 +244,40 @@ export const loadMarketSnapshot = async (
     timeframe?: string | null;
     intervalSeconds?: number;
     durationSeconds?: number;
+    refreshAvailability?: boolean;
   }
 ): Promise<MarketSnapshotResult> => {
   const window = resolveAggregationWindow(params.timeframe ?? null);
   const intervalSeconds = params.intervalSeconds ?? window.intervalSeconds;
   const durationSeconds = params.durationSeconds ?? window.durationSeconds;
 
-  const klinePayload = await fetchMarketKline(token, {
-    symbol: params.symbol,
-    intervalSeconds,
-    durationSeconds,
-    timeframe: params.timeframe ?? null
-  });
+  const [klinePayload, availabilityPayload] = await Promise.all([
+    fetchMarketKline(token, {
+      symbol: params.symbol,
+      intervalSeconds,
+      durationSeconds,
+      timeframe: params.timeframe ?? null
+    }),
+    (async () => {
+      try {
+        return await fetchMarketAvailability(token, {
+          symbol: params.symbol,
+          timeframe: params.timeframe ?? null,
+          refresh: params.refreshAvailability ?? false
+        });
+      } catch (error) {
+        if (error instanceof MarketApiError && error.status === 404) {
+          return null;
+        }
+        throw error;
+      }
+    })()
+  ]);
 
   const kline = mapMarketKline(klinePayload);
+  const availability = availabilityPayload
+    ? mapMarketAvailability(availabilityPayload, new Date())
+    : null;
   const ticker = deriveTickerFromKline(kline);
-  return { kline, ticker };
+  return { kline, availability, ticker };
 };

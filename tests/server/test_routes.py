@@ -182,6 +182,19 @@ def market_app() -> Iterator[TestClient]:
                 "end": KLINE_END.isoformat(),
             }
             return httpx.Response(200, json=payload)
+        if request.url.path == "/market/availability":
+            if params.get("symbol") == "UNKNOWN":
+                return httpx.Response(404, json={"detail": "not found"})
+            assert params.get("refresh") == "true"
+            payload = {
+                "symbol": "ES",
+                "data_type": "bar_1s",
+                "file_count": 2,
+                "total_size": 1024,
+                "start": HISTORICAL_START.isoformat(),
+                "end": HISTORICAL_END.isoformat(),
+            }
+            return httpx.Response(200, json=payload)
         raise AssertionError(f"unexpected request path: {request.url.path}")
 
     transport = httpx.MockTransport(handler)
@@ -540,6 +553,25 @@ def test_market_data_proxy_routes(market_app: TestClient) -> None:
         kline_payload = kline.json()
         assert kline_payload["interval_seconds"] == 60
         assert kline_payload["count"] == 2
+
+        availability = market_app.get(
+            f"{base}/availability",
+            params={"symbol": "ES", "refresh": True},
+            headers=headers,
+        )
+        assert availability.status_code == 200
+        availability_payload = availability.json()
+        assert availability_payload["file_count"] == 2
+
+    for prefix in ("", "/api"):
+        base = f"{prefix}/market" if prefix else "/market"
+        missing = market_app.get(
+            f"{base}/availability",
+            params={"symbol": "UNKNOWN"},
+            headers=headers,
+        )
+        assert missing.status_code == 404
+        assert missing.json()["detail"] == "not found"
 
 
 def test_risk_proxy_routes(risk_app: TestClient) -> None:
