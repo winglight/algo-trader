@@ -187,6 +187,66 @@ def _redis_settings_from_url(url: str) -> RedisSettings:
     return settings
 
 
+def _queue_settings_from_env(name: str, env: Mapping[str, str]) -> QueueSettings:
+    """Build :class:`QueueSettings` for ``name`` using environment overrides."""
+
+    defaults = QueueSettings(name=name)
+    retry_defaults = defaults.retry_policy
+
+    normalized = name.upper().replace(" ", "_").replace("-", "_")
+    prefix = f"{normalized}_QUEUE_"
+
+    def _env_value(*keys: str) -> str | None:
+        for key in keys:
+            value = env.get(key)
+            if value is not None and value != "":
+                return value
+        return None
+
+    max_size = _parse_int(_env_value(f"{prefix}MAX_SIZE", "QUEUE_MAX_SIZE"))
+    visibility_seconds = _parse_float(
+        _env_value(f"{prefix}VISIBILITY_TIMEOUT", "QUEUE_VISIBILITY_TIMEOUT")
+    )
+    retry_max_attempts = _parse_int(
+        _env_value(f"{prefix}MAX_ATTEMPTS", "QUEUE_MAX_ATTEMPTS")
+    )
+    retry_base_delay = _parse_float(
+        _env_value(f"{prefix}BASE_DELAY", "QUEUE_BASE_DELAY")
+    )
+    retry_multiplier = _parse_float(
+        _env_value(f"{prefix}BACKOFF_MULTIPLIER", "QUEUE_BACKOFF_MULTIPLIER")
+    )
+    retry_max_delay = _parse_float(
+        _env_value(f"{prefix}MAX_DELAY", "QUEUE_MAX_DELAY")
+    )
+
+    visibility_timeout = defaults.visibility_timeout
+    if visibility_seconds is not None:
+        visibility_timeout = timedelta(seconds=max(visibility_seconds, 0.1))
+
+    retry_policy = RetryPolicy(
+        max_attempts=max(0, retry_max_attempts)
+        if retry_max_attempts is not None
+        else retry_defaults.max_attempts,
+        base_delay=max(0.0, retry_base_delay)
+        if retry_base_delay is not None
+        else retry_defaults.base_delay,
+        multiplier=max(1.0, retry_multiplier)
+        if retry_multiplier is not None
+        else retry_defaults.multiplier,
+        max_delay=max(0.0, retry_max_delay)
+        if retry_max_delay is not None
+        else retry_defaults.max_delay,
+    )
+
+    return QueueSettings(
+        name=name,
+        max_size=max_size if max_size is not None else defaults.max_size,
+        visibility_timeout=visibility_timeout,
+        retry_policy=retry_policy,
+    )
+
+
 def _auto_configure_redis_manager(resources: AppResources, env: Mapping[str, str]) -> None:
     """Populate ``resources.redis_manager`` from ``REDIS_URL`` when possible."""
 
