@@ -67,6 +67,20 @@ class _SubscriptionHandle:
     last_dom_monotonic: float = 0.0
     last_ticker_monotonic: float = 0.0
 
+    async def ensure_contract(self) -> Any:
+        """Ensure a valid contract is available for streaming."""
+
+        if self.contract is not None:
+            return self.contract
+
+        LOGGER.warning(
+            "Subscription %s lost contract reference; re-resolving",
+            self.config.subscription_id,
+        )
+        contract = await self.service._resolve_contract(self.config)
+        self.contract = contract
+        return contract
+
     async def start(self) -> None:
         if self.config.enable_bars:
             self.bar_task = asyncio.create_task(
@@ -97,9 +111,10 @@ class _SubscriptionHandle:
         while True:
             client = await self.service._ensure_ib_client()
             try:
+                contract = await self.ensure_contract()
                 async with aclosing(
                     client.stream_historical_bars(
-                        self.contract,
+                        contract,
                         end_datetime="",
                         duration=self.config.resolved_bar_duration(self.service.settings),
                         bar_size=self.config.resolved_bar_size(self.service.settings),
@@ -129,8 +144,9 @@ class _SubscriptionHandle:
         while True:
             client = await self.service._ensure_ib_client()
             try:
+                contract = await self.ensure_contract()
                 async with aclosing(
-                    client.stream_market_depth(self.contract, depth=depth)
+                    client.stream_market_depth(contract, depth=depth)
                 ) as stream:
                     async for snapshot in stream:
                         await self.service._handle_dom_snapshot(self, snapshot)
@@ -152,8 +168,9 @@ class _SubscriptionHandle:
         while True:
             client = await self.service._ensure_ib_client()
             try:
+                contract = await self.ensure_contract()
                 async with aclosing(
-                    client.stream_real_time_price(self.contract, snapshot=snapshot_flag)
+                    client.stream_real_time_price(contract, snapshot=snapshot_flag)
                 ) as stream:
                     async for tick in stream:
                         await self.service._handle_price_tick(self, tick)
@@ -436,8 +453,9 @@ class MarketDataService:
 
         client = await self._ensure_ib_client()
         try:
+            contract = await handle.ensure_contract()
             bars = await client.get_historical_data(
-                handle.contract,
+                contract,
                 end_datetime="",
                 duration=handle.config.resolved_bar_duration(self.settings),
                 bar_size=handle.config.resolved_bar_size(self.settings),
