@@ -697,6 +697,9 @@ class MarketLatestTickerResponse(BaseModel):
 class MarketDataSubscriptionStartRequest(BaseModel):
     """Request payload for creating or updating a streaming subscription."""
 
+    subscription_id: str | None = Field(
+        None, min_length=1, description="Existing subscription identifier"
+    )
     symbol: str = Field(..., min_length=1, description="Instrument symbol")
     sec_type: str | None = Field(None, description="Security type")
     exchange: str | None = Field(None, description="Exchange code")
