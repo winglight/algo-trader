@@ -221,7 +221,12 @@ class StrategyRepository(BaseRepository):
     @staticmethod
     def _row_to_record(row: Any) -> StrategyRecord:
         if isinstance(row, Mapping):
-            data = row
+            data = dict(row)
+        elif hasattr(row, "_mapping"):
+            data = dict(row._mapping)  # SQLAlchemy Row exposes mapping via _mapping
+        elif hasattr(row, "keys") and callable(row.keys):
+            keys = row.keys()
+            data = {key: row[key] for key in keys}
         else:
             data = dict(row)
         created_at = _deserialize_datetime(data.get("created_at"))
