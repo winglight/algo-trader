@@ -24,6 +24,7 @@ else:  # pragma: no cover - fallback when executed as part of the src package
 if TYPE_CHECKING:  # pragma: no cover - used for type hints only
     from .websocket import WebSocketHub
     from .notifications import NotificationManager
+    from .notification_settings import NotificationDispatcher, NotificationSettingsManager
     from .services import ServiceController, ServiceHealthChecker, ServiceRegistry
     from .discovery import ServiceDiscovery
     from .market_data import (
@@ -59,6 +60,8 @@ class AppResources:
     queues: Mapping[str, TaskQueue] = field(default_factory=dict)
     websocket_hub: "WebSocketHub | None" = None
     notification_manager: "NotificationManager | None" = None
+    notification_settings_manager: "NotificationSettingsManager | None" = None
+    notification_dispatcher: "NotificationDispatcher | None" = None
     service_registry: "ServiceRegistry | None" = None
     service_health_checker: "ServiceHealthChecker | None" = None
     service_controller: "ServiceController | None" = None
