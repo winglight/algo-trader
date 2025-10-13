@@ -152,6 +152,40 @@ class FakeIBClient:
         await self.bar_streams[contract].put(_STOP)
 
 
+def test_default_contract_factory_routes_futures_through_primary_exchange() -> None:
+    settings = MarketDataServiceSettings(default_future_exchange="GLOBEX")
+    service = MarketDataService(settings)
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="SMART",
+        currency="USD",
+    )
+
+    contract = service._default_contract_factory(config)
+
+    assert contract.exchange == "GLOBEX"
+    assert contract.primaryExchange == "SMART"
+
+
+def test_default_contract_factory_respects_existing_primary_exchange() -> None:
+    settings = MarketDataServiceSettings(default_future_exchange="GLOBEX")
+    service = MarketDataService(settings)
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="SMART",
+        currency="USD",
+        metadata={"primary_exchange": "CME"},
+    )
+
+    contract = service._default_contract_factory(config)
+
+    assert contract.exchange == "GLOBEX"
+    # metadata should win so we keep CME instead of overriding with SMART
+    assert contract.primaryExchange == "CME"
+
+
 @pytest.mark.anyio
 async def test_market_data_service_publishes_depth_and_price() -> None:
     settings = MarketDataServiceSettings(
