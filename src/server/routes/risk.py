@@ -11,6 +11,7 @@ from ..risk import (
     PositionEvaluationResponse,
     RiskEventsResponse,
     RiskPerformanceSummary,
+    RiskRuleCreatePayload,
     RiskRuleListResponse,
     RiskRulePayload,
     RiskRuleResponse,
@@ -89,7 +90,7 @@ async def get_risk_rule(
     summary="Create a new risk rule",
 )
 async def create_risk_rule(
-    payload: RiskRulePayload,
+    payload: RiskRuleCreatePayload,
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> RiskRuleResponse:
