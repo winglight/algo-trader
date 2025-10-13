@@ -40,6 +40,12 @@ class FakeIBClient:
         self.price_ready: dict[object, asyncio.Event] = {}
         self.bar_ready: dict[object, asyncio.Event] = {}
         self.historical_data: dict[object, list[HistoricalBar]] = {}
+        self.stream_market_depth_calls: list[tuple[object, int | None]] = []
+        self.stream_real_time_price_calls: list[tuple[object, bool]] = []
+        self.stream_historical_bars_calls: list[tuple[object, str, str, str, bool, bool]] = []
+        self.get_historical_data_calls: list[
+            tuple[object, str, str, str, str, bool]
+        ] = []
 
     async def connect(self) -> None:
         self.connected = True
@@ -48,6 +54,7 @@ class FakeIBClient:
         self.connected = False
 
     async def stream_market_depth(self, contract: object, *, depth: int | None = None):
+        self.stream_market_depth_calls.append((contract, depth))
         queue = self.depth_streams.setdefault(contract, asyncio.Queue())
         self.depth_ready.setdefault(contract, asyncio.Event()).set()
         while True:
@@ -57,6 +64,7 @@ class FakeIBClient:
             yield item
 
     async def stream_real_time_price(self, contract: object, *, snapshot: bool = False):
+        self.stream_real_time_price_calls.append((contract, snapshot))
         queue = self.price_streams.setdefault(contract, asyncio.Queue())
         self.price_ready.setdefault(contract, asyncio.Event()).set()
         while True:
@@ -77,6 +85,16 @@ class FakeIBClient:
         keep_up_to_date: bool = True,
         emit_history: bool = False,
     ):
+        self.stream_historical_bars_calls.append(
+            (
+                contract,
+                end_datetime,
+                duration,
+                bar_size,
+                what_to_show,
+                use_rth,
+            )
+        )
         queue = self.bar_streams.setdefault(contract, asyncio.Queue())
         self.bar_ready.setdefault(contract, asyncio.Event()).set()
         if emit_history:
@@ -98,6 +116,9 @@ class FakeIBClient:
         what_to_show: str = "TRADES",
         use_rth: bool = True,
     ) -> list[HistoricalBar]:
+        self.get_historical_data_calls.append(
+            (contract, end_datetime, duration, bar_size, what_to_show, use_rth)
+        )
         return list(self.historical_data.get(contract, []))
 
     async def push_depth(self, contract: object, snapshot: DOMSnapshot) -> None:
@@ -391,6 +412,170 @@ async def test_market_data_service_streams_bars() -> None:
     assert latest_bar["timestamp"].startswith("2024-05-21T00:02:00")
 
     await fake_ib.stop_bars(contract_id)
+    await service.shutdown()
+
+
+@pytest.mark.anyio
+async def test_get_latest_ticker_snapshot_without_active_subscription() -> None:
+    settings = MarketDataServiceSettings(auto_restart=False)
+    fake_ib = FakeIBClient()
+    service = MarketDataService(
+        settings,
+        ib_client_factory=lambda: fake_ib,
+        contract_resolver=lambda config: f"{config.symbol.upper()}-CONTRACT",
+    )
+
+    fetch_task = asyncio.create_task(
+        service.get_latest_ticker_by_symbol(
+            "AAPL",
+            sec_type="STK",
+            exchange="NASDAQ",
+            ensure_snapshot=True,
+            snapshot=True,
+        )
+    )
+
+    await fake_ib.wait_for_price("AAPL-CONTRACT")
+    tick = RealTimePrice(
+        symbol="AAPL",
+        bid=101.0,
+        ask=101.2,
+        last=101.1,
+        last_size=5,
+        close=100.5,
+        timestamp=datetime(2024, 5, 21, 12, 0, tzinfo=timezone.utc),
+        bid_size=10,
+        ask_size=12,
+        open=100.0,
+        high=102.0,
+        low=99.5,
+        volume=1000,
+    )
+    await fake_ib.push_price("AAPL-CONTRACT", tick)
+
+    result = await fetch_task
+    assert result is not None
+    assert result["bid"] == pytest.approx(101.0)
+    assert result["ask"] == pytest.approx(101.2)
+    assert fake_ib.stream_real_time_price_calls == [("AAPL-CONTRACT", True)]
+
+    cached = await service.get_latest_ticker_by_symbol(
+        "AAPL",
+        sec_type="STK",
+        exchange="NASDAQ",
+        ensure_snapshot=False,
+    )
+    assert cached == result
+
+    await service.shutdown()
+
+
+@pytest.mark.anyio
+async def test_get_latest_dom_snapshot_without_active_subscription() -> None:
+    settings = MarketDataServiceSettings(auto_restart=False, default_depth_rows=5)
+    fake_ib = FakeIBClient()
+    service = MarketDataService(
+        settings,
+        ib_client_factory=lambda: fake_ib,
+        contract_resolver=lambda config: f"{config.symbol.upper()}-CONTRACT",
+    )
+
+    fetch_task = asyncio.create_task(
+        service.get_latest_dom_by_symbol(
+            "ES",
+            sec_type="FUT",
+            exchange="CME",
+            ensure_snapshot=True,
+            depth_rows=5,
+        )
+    )
+
+    await fake_ib.wait_for_depth("ES-CONTRACT")
+    snapshot = DOMSnapshot(
+        bids=(DOMLevel(price=4520.25, size=3.0, market_maker="MM1", position=0),),
+        asks=(DOMLevel(price=4520.75, size=2.0, market_maker="MM2", position=0),),
+        timestamp=datetime(2024, 5, 21, 12, 0, tzinfo=timezone.utc),
+    )
+    await fake_ib.push_depth("ES-CONTRACT", snapshot)
+
+    result = await fetch_task
+    assert result is not None
+    assert result["best_bid"]["price"] == pytest.approx(4520.25)
+    assert result["best_ask"]["price"] == pytest.approx(4520.75)
+    assert fake_ib.stream_market_depth_calls == [("ES-CONTRACT", 5)]
+
+    cached = await service.get_latest_dom_by_symbol(
+        "ES",
+        sec_type="FUT",
+        exchange="CME",
+        ensure_snapshot=False,
+    )
+    assert cached == result
+
+    await service.shutdown()
+
+
+@pytest.mark.anyio
+async def test_get_latest_bar_snapshot_without_active_subscription() -> None:
+    settings = MarketDataServiceSettings(auto_restart=False)
+    fake_ib = FakeIBClient()
+    service = MarketDataService(
+        settings,
+        ib_client_factory=lambda: fake_ib,
+        contract_resolver=lambda config: f"{config.symbol.upper()}-CONTRACT",
+    )
+
+    contract_id = "CL-CONTRACT"
+    fake_ib.historical_data[contract_id] = [
+        HistoricalBar(
+            time=datetime(2024, 5, 21, 0, 0, tzinfo=timezone.utc),
+            open=70.0,
+            high=71.0,
+            low=69.5,
+            close=70.5,
+            volume=1000,
+            wap=70.2,
+            count=10,
+        ),
+        HistoricalBar(
+            time=datetime(2024, 5, 21, 0, 1, tzinfo=timezone.utc),
+            open=70.5,
+            high=71.5,
+            low=70.25,
+            close=71.5,
+            volume=1200,
+            wap=70.8,
+            count=12,
+        ),
+    ]
+
+    result = await service.get_latest_bar_by_symbol(
+        "CL",
+        sec_type="FUT",
+        exchange="NYMEX",
+        currency="USD",
+        ensure_snapshot=True,
+    )
+
+    assert result is not None
+    assert result["close"] == pytest.approx(71.5)
+    assert fake_ib.get_historical_data_calls == [
+        (
+            contract_id,
+            "",
+            settings.default_bar_duration,
+            settings.default_bar_size,
+            settings.default_bar_what_to_show,
+            settings.default_bar_use_rth,
+        )
+    ]
+
+    subscription_id = "CL|FUT|NYMEX|USD"
+    history = await service.get_historical_bars(subscription_id)
+    assert history is not None
+    assert len(history) == 2
+    assert history[0]["open"] == pytest.approx(70.0)
+
     await service.shutdown()
 
 
