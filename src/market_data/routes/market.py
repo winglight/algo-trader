@@ -7,7 +7,11 @@ from typing import Any, Mapping
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from ..query import MarketDataQueryError, MarketDataQueryService
-from ..service import MarketDataService, MarketDataServiceError
+from ..service import (
+    MarketDataService,
+    MarketDataServiceError,
+    SymbolSubscriptionError,
+)
 
 router = APIRouter(prefix="/market", tags=["market-data"])
 
@@ -64,6 +68,9 @@ async def _fetch_ib_bars(
             end=end,
         )
     except MarketDataServiceError as exc:
+        cause = exc.__cause__
+        if isinstance(cause, SymbolSubscriptionError):
+            return []
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),
