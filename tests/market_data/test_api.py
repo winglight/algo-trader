@@ -55,6 +55,7 @@ class StubMarketDataService:
         self.latest_bar: dict[str, dict[str, Any]] = {}
         self.latest_dom: dict[str, dict[str, Any]] = {}
         self.latest_ticker: dict[str, dict[str, Any]] = {}
+        self.direct_bars_payload: list[dict[str, Any]] = []
 
     async def startup(self) -> None:  # pragma: no cover - stub
         return None
@@ -121,6 +122,20 @@ class StubMarketDataService:
         self, subscription_id: str, *, force_refresh: bool = False, snapshot: bool | None = None
     ) -> dict[str, Any] | None:
         return self.latest_ticker.get(subscription_id)
+
+    async def fetch_direct_bars(
+        self,
+        symbol: str,
+        *,
+        timeframe: str,
+        start: datetime | None = None,
+        end: datetime | None = None,
+        sec_type: str | None = None,
+        exchange: str | None = None,
+        currency: str | None = None,
+        local_symbol: str | None = None,
+    ) -> list[dict[str, Any]]:
+        return [dict(bar) for bar in self.direct_bars_payload]
 
     async def resolve_active_subscription(
         self,
@@ -284,6 +299,49 @@ def test_fetch_historical_range(tmp_path) -> None:
         assert payload["items"][0]["open"] == pytest.approx(bars[1].open)
 
 
+def test_fetch_historical_range_uses_ib_fallback_when_cache_empty(tmp_path) -> None:
+    stub_service = StubMarketDataService()
+    base = datetime(2024, 4, 1, tzinfo=UTC)
+    stub_service.direct_bars_payload = [
+        {
+            "symbol": "MNQ",
+            "timestamp": base.isoformat(),
+            "open": 15000.0,
+            "high": 15010.0,
+            "low": 14990.0,
+            "close": 15005.0,
+            "volume": 100.0,
+        },
+        {
+            "symbol": "MNQ",
+            "timestamp": (base + timedelta(minutes=5)).isoformat(),
+            "open": 15005.0,
+            "high": 15015.0,
+            "low": 14995.0,
+            "close": 15010.0,
+            "volume": 120.0,
+        },
+    ]
+    client, _ = _create_application(tmp_path, service=stub_service)
+
+    with client:
+        response = client.get(
+            "/market/historical",
+            params={
+                "symbol": "MNQ",
+                "timeframe": "bar_5m",
+                "start": base.isoformat(),
+                "end": (base + timedelta(minutes=5)).isoformat(),
+            },
+        )
+
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["count"] == len(stub_service.direct_bars_payload)
+        assert payload["items"][0]["timestamp"] == base.isoformat()
+        assert payload["items"][0]["close"] == pytest.approx(15005.0)
+
+
 def test_fetch_kline_aggregation(tmp_path) -> None:
     client, provider = _create_application(tmp_path)
 
@@ -310,6 +368,44 @@ def test_fetch_kline_aggregation(tmp_path) -> None:
         first = payload["items"][0]
         assert first["timestamp"] == start.isoformat()
         assert first["high"] == pytest.approx(max(bar.high for bar in bars[:2]))
+
+
+def test_fetch_kline_uses_ib_fallback_when_cache_empty(tmp_path) -> None:
+    stub_service = StubMarketDataService()
+    base = datetime(2024, 4, 2, tzinfo=UTC)
+    stub_service.direct_bars_payload = [
+        {
+            "symbol": "MNQ",
+            "timestamp": (base + timedelta(minutes=offset)).isoformat(),
+            "open": 15000.0 + offset,
+            "high": 15005.0 + offset,
+            "low": 14995.0 + offset,
+            "close": 15002.5 + offset,
+            "volume": 50.0 + offset,
+        }
+        for offset in (0, 5, 10)
+    ]
+    client, _ = _create_application(tmp_path, service=stub_service)
+
+    end_time = base + timedelta(minutes=10)
+
+    with client:
+        response = client.get(
+            "/market/kline",
+            params={
+                "symbol": "MNQ",
+                "timeframe": "bar_5m",
+                "interval_seconds": 300,
+                "duration_seconds": 900,
+                "end": end_time.isoformat(),
+            },
+        )
+
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["count"] == 3
+        assert payload["items"][0]["timestamp"] == base.isoformat()
+        assert payload["items"][0]["open"] == pytest.approx(15000.0)
 
 
 def test_get_availability(tmp_path) -> None:
