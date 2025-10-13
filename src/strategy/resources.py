@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, TYPE_CHECKING
 
+from .discovery import discover_strategy_templates
 from .metrics import (
     FillEvent,
     InMemoryMetricsStore,
@@ -21,6 +23,12 @@ from .templates import DomMomentumStrategy, MeanReversionStrategy
 __all__ = ["StrategyServiceResources"]
 
 
+LOGGER = logging.getLogger(__name__)
+
+if TYPE_CHECKING:  # pragma: no cover - import only for typing
+    from src.strategy_service.config import StrategyServiceSettings
+
+
 @dataclass(slots=True)
 class StrategyServiceResources:
     """Collection of components required by the strategy service."""
@@ -32,8 +40,18 @@ class StrategyServiceResources:
     runner_factory: Callable[[StrategyManager], StrategyRunner] | None = None
     shared_dependencies: dict[str, Any] = field(default_factory=dict)
     repository: StrategyRepository | None = None
+    _settings: "StrategyServiceSettings | None" = field(
+        default=None, init=False, repr=False
+    )
 
-    def initialise(self) -> None:
+    def initialise(self, settings: "StrategyServiceSettings | None" = None) -> None:
+        if settings is not None:
+            self._settings = settings
+        elif self._settings is None:
+            from src.strategy_service.config import StrategyServiceSettings
+
+            self._settings = StrategyServiceSettings()
+
         if self.performance_service is None:
             store = InMemoryMetricsStore()
             self.performance_service = StrategyPerformanceService(store)
@@ -48,12 +66,13 @@ class StrategyServiceResources:
                 self.registry.register(template)
             except StrategyRegistrationError:  # pragma: no cover - already registered
                 continue
+        self.refresh_templates()
         if self.shared_dependencies:
             self.manager.set_shared_dependencies(**self.shared_dependencies)
 
     def create_runner(self) -> StrategyRunner:
         if self.runner_factory is None:
-            self.initialise()
+            self.initialise(self._settings)
             assert self.runner_factory is not None
         runner = self.runner_factory(self.manager)
         self.shared_dependencies["event_dispatcher"] = runner.dispatch_market_event
@@ -96,6 +115,25 @@ class StrategyServiceResources:
                 continue
             loaded.append(strategy.name)
         return loaded
+
+    def refresh_templates(self) -> None:
+        """Discover and register strategy templates from the configured package."""
+
+        settings = self._settings
+        if settings is None:
+            from src.strategy_service.config import StrategyServiceSettings
+
+            settings = StrategyServiceSettings()
+            self._settings = settings
+
+        package = getattr(settings, "strategy_package", "src.strategies")
+        for template in discover_strategy_templates(package):
+            try:
+                self.registry.register(template)
+            except StrategyRegistrationError:
+                continue
+            except Exception as exc:  # pragma: no cover - defensive logging
+                LOGGER.exception("Failed to register strategy template %s: %s", template, exc)
 
     async def _default_order_handler(
         self, strategy, orders: list[Mapping[str, Any]]

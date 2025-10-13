@@ -90,6 +90,60 @@ export class RiskApiError extends Error {
   }
 }
 
+const extractErrorMessage = (bodyText: string, status: number): string | null => {
+  if (!bodyText) {
+    return null;
+  }
+  try {
+    const payload = JSON.parse(bodyText) as unknown;
+    if (typeof payload === 'string' && payload.trim()) {
+      return payload;
+    }
+    if (payload && typeof payload === 'object') {
+      const data = payload as { detail?: unknown; message?: unknown };
+      if (typeof data.message === 'string' && data.message.trim()) {
+        return data.message;
+      }
+      const detail = data.detail;
+      if (typeof detail === 'string' && detail.trim()) {
+        return detail;
+      }
+      if (Array.isArray(detail)) {
+        const messages = detail
+          .map((item) => {
+            if (typeof item === 'string') {
+              return item;
+            }
+            if (item && typeof item === 'object') {
+              const record = item as { msg?: unknown; loc?: unknown };
+              const location = Array.isArray(record.loc)
+                ? record.loc.filter((part) => typeof part === 'string').join('.')
+                : undefined;
+              const message = typeof record.msg === 'string' ? record.msg : undefined;
+              if (message && location) {
+                return `${location}: ${message}`;
+              }
+              if (message) {
+                return message;
+              }
+            }
+            return null;
+          })
+          .filter((value): value is string => Boolean(value && value.trim()));
+        if (messages.length > 0) {
+          return messages.join('；');
+        }
+      }
+    }
+  } catch (error) {
+    console.warn('Failed to parse risk API error payload:', error);
+  }
+  if (status === 422) {
+    return '请求参数校验失败 (422)';
+  }
+  return null;
+};
+
 const fetchJson = async <T>(
   path: string,
   token: string,
@@ -113,11 +167,11 @@ const fetchJson = async <T>(
   if (response.status === 401) {
     throw new RiskApiError('风控接口认证失败');
   }
-  if (!response.ok) {
-    throw new RiskApiError(`请求风控接口失败 (${response.status})`);
-  }
-
   const text = await response.text();
+  if (!response.ok) {
+    const detailMessage = extractErrorMessage(text, response.status);
+    throw new RiskApiError(detailMessage ?? `请求风控接口失败 (${response.status})`);
+  }
   if (!text) {
     return JSON.parse('{}') as T;
   }
@@ -338,7 +392,7 @@ const serializeRiskRuleRequest = (input: UpsertRiskRuleInput): RiskRulePayload =
   })();
 
   return {
-    rule_id: input.ruleId,
+    rule_id: input.ruleId ?? null,
     symbol: input.symbol ?? null,
     enabled: input.enabled,
     position_limit: positionLimit,
