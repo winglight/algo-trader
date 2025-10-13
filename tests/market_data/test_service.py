@@ -191,6 +191,22 @@ def test_default_contract_factory_respects_existing_primary_exchange() -> None:
     assert contract.primaryExchange == "CME"
 
 
+def test_default_contract_factory_ignores_root_local_symbol_for_futures() -> None:
+    settings = MarketDataServiceSettings(default_future_exchange="GLOBEX")
+    service = MarketDataService(settings)
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="GLOBEX",
+        currency="USD",
+        local_symbol="mnq",  # user provided root symbol instead of month code
+    )
+
+    contract = service._default_contract_factory(config)
+
+    assert getattr(contract, "localSymbol", "") in {"", None}
+
+
 @pytest.mark.anyio
 async def test_market_data_service_publishes_depth_and_price() -> None:
     settings = MarketDataServiceSettings(
