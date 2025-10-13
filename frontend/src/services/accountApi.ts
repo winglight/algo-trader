@@ -22,6 +22,15 @@ export interface AccountPositionsPayload {
     currency: string | null;
     position: number;
     avg_cost: number;
+    market_price?: number | null;
+    marketPrice?: number | null;
+    market?: number | null;
+    last_price?: number | null;
+    lastPrice?: number | null;
+    mark_price?: number | null;
+    markPrice?: number | null;
+    unrealized_pnl?: number | null;
+    unrealizedPnL?: number | null;
   }>;
   count: number;
 }
@@ -103,21 +112,50 @@ export const mapAccountSummary = (payload: AccountSummaryPayload): AccountSummar
   };
 };
 
+const parseNumber = (value: unknown): number | null => {
+  if (value == null) {
+    return null;
+  }
+  const numeric = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(numeric)) {
+    return null;
+  }
+  return numeric;
+};
+
 export const mapAccountPositions = (payload: AccountPositionsPayload): PositionItem[] => {
   return payload.positions.map((position) => {
     const size = Number(position.position ?? 0);
-    const avgCost = Number(position.avg_cost ?? 0);
     const direction = size >= 0 ? 'long' : 'short';
     const quantity = Math.abs(size);
+    const avgCost = parseNumber(position.avg_cost) ?? 0;
+
+    const markPriceCandidate =
+      parseNumber(position.market_price) ??
+      parseNumber(position.marketPrice) ??
+      parseNumber(position.mark_price) ??
+      parseNumber(position.markPrice) ??
+      parseNumber(position.market) ??
+      parseNumber(position.last_price) ??
+      parseNumber(position.lastPrice);
+
+    const unrealized =
+      parseNumber(position.unrealized_pnl) ?? parseNumber(position.unrealizedPnL);
+
+    const markPrice = markPriceCandidate ?? null;
+    const pnl = unrealized ??
+      (markPrice != null
+        ? (markPrice - avgCost) * quantity * (direction === 'long' ? 1 : -1)
+        : 0);
 
     return {
       id: position.contract_id?.toString() ?? `${position.account}:${position.symbol ?? 'UNKNOWN'}`,
       symbol: position.symbol ?? '—',
       direction,
       quantity,
-      avgPrice: Number.isFinite(avgCost) ? avgCost : 0,
-      markPrice: Number.isFinite(avgCost) ? avgCost : 0,
-      pnl: 0
+      avgPrice: avgCost,
+      markPrice,
+      pnl
     };
   });
 };
