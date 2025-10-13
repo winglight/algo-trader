@@ -34,6 +34,14 @@ const resolveWithExtension = (filePath) => {
 };
 
 export async function resolve(specifier, context, defaultResolve) {
+  if (specifier.endsWith('.css')) {
+    const stubPath = pathToFileURL(path.join(projectRoot, 'tests', 'css-stub.mjs'));
+    return defaultResolve(stubPath.href, context);
+  }
+  if (specifier === '@reduxjs/toolkit') {
+    const shimPath = pathToFileURL(path.join(projectRoot, 'tests', 'rtk-shim.mjs'));
+    return defaultResolve(shimPath.href, context);
+  }
   if (specifier.startsWith('./') || specifier.startsWith('../')) {
     if (!context.parentURL) {
       return defaultResolve(specifier, context);

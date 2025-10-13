@@ -5,11 +5,20 @@ import { loadStoredSession, loginWithCredentials, persistAccessToken } from '@st
 import { closeLoginDialog, openLoginDialog } from '@store/slices/authSlice';
 import LoginDialog from './LoginDialog';
 
+const shouldSkipAuthOverlay = (): boolean => {
+  const globalFlags = globalThis as typeof globalThis & { __ALGOTRADER_SKIP_AUTH__?: boolean };
+  return globalFlags.__ALGOTRADER_SKIP_AUTH__ === true;
+};
+
 function AuthOverlay() {
   const dispatch = useAppDispatch();
   const { showLoginDialog, status, error, token } = useAppSelector((state) => state.auth);
+  const skipAuthOverlay = shouldSkipAuthOverlay();
 
   useEffect(() => {
+    if (skipAuthOverlay) {
+      return;
+    }
     if (typeof window === 'undefined') {
       dispatch(openLoginDialog());
       return;
@@ -20,7 +29,7 @@ function AuthOverlay() {
         await dispatch(initializeDashboard());
       }
     })();
-  }, [dispatch]);
+  }, [dispatch, skipAuthOverlay]);
 
   const previousTokenRef = useRef<string | null>(null);
 
@@ -41,6 +50,10 @@ function AuthOverlay() {
       }
     })();
   };
+
+  if (skipAuthOverlay) {
+    return null;
+  }
 
   return (
     <LoginDialog open={showLoginDialog} loading={status === 'loading'} error={error} onSubmit={handleSubmit} />

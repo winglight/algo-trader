@@ -6,7 +6,13 @@ import pytest
 from src.database.engine import create_async_engine, create_session_factory
 from src.database.settings import DatabaseSettings
 from src.strategy.registry import StrategyConfigModel, StrategyScheduleModel, TimeWindowModel
-from src.strategy.repository import STRATEGIES_SCHEMA, StrategyRepository
+from src.strategy.repository import (
+    STRATEGIES_SCHEMA,
+    STRATEGY_RISK_SETTINGS_SCHEMA,
+    StrategyRepository,
+    StrategyRiskSettingsModel,
+    StrategyRiskSettingsRepository,
+)
 
 
 @pytest.mark.anyio
@@ -18,6 +24,7 @@ async def test_strategy_repository_persistence_roundtrip(anyio_backend: str) -> 
 
     async with session_factory() as session:
         await session.execute(STRATEGIES_SCHEMA)
+        await session.execute(STRATEGY_RISK_SETTINGS_SCHEMA)
 
     repository = StrategyRepository(session_factory)
 
@@ -25,30 +32,48 @@ async def test_strategy_repository_persistence_roundtrip(anyio_backend: str) -> 
         skip_weekends=False,
         windows=[TimeWindowModel(start="09:30:00", end="16:00:00")],
     )
+    last_triggered = datetime(2024, 4, 1, tzinfo=timezone.utc)
     config = StrategyConfigModel(
         strategy_id="alpha",
         strategy_type="dom_momentum",
+        strategy_origin="external",
         title="Alpha DOM",
         description="DOM strategy",
         enabled=True,
         parameters={"pressure_threshold": 120.0, "order_quantity": 2.0},
         schedule=schedule,
+        primary_symbol="MNQ",
+        data_source="md-feed",
+        trigger_count=5,
+        last_triggered_at=last_triggered,
     )
 
     record = await repository.save(config)
     assert record.strategy_id == "alpha"
     assert record.schedule is not None
     assert record.parameters["pressure_threshold"] == 120.0
+    assert record.strategy_origin == "external"
+    assert record.primary_symbol == "MNQ"
+    assert record.data_source == "md-feed"
+    assert record.trigger_count == 5
+    assert record.last_triggered_at == last_triggered
 
     fetched = await repository.get("alpha")
     assert fetched is not None
     assert fetched.schedule is not None
     assert fetched.schedule.windows[0].start == "09:30:00"
+    assert fetched.primary_symbol == "MNQ"
+    assert fetched.strategy_origin == "external"
 
     updated = fetched.model_copy(
         update={
             "enabled": False,
             "parameters": {"pressure_threshold": 150.0, "order_quantity": 3.0},
+            "strategy_origin": "internal",
+            "primary_symbol": "ES",
+            "data_source": "alt-feed",
+            "trigger_count": 12,
+            "last_triggered_at": datetime(2024, 5, 1, tzinfo=timezone.utc),
         }
     )
     await repository.save(updated)
@@ -57,6 +82,11 @@ async def test_strategy_repository_persistence_roundtrip(anyio_backend: str) -> 
     assert refreshed is not None
     assert refreshed.enabled is False
     assert refreshed.parameters["order_quantity"] == 3.0
+    assert refreshed.strategy_origin == "internal"
+    assert refreshed.primary_symbol == "ES"
+    assert refreshed.data_source == "alt-feed"
+    assert refreshed.trigger_count == 12
+    assert refreshed.last_triggered_at == datetime(2024, 5, 1, tzinfo=timezone.utc)
 
     records = await repository.list()
     assert len(records) == 1
@@ -87,11 +117,16 @@ def test_row_to_record_handles_sqlalchemy_style_rows() -> None:
         {
             "strategy_id": "gamma",
             "strategy_type": "dom_momentum",
+            "strategy_origin": "internal",
             "title": "Gamma",
             "description": None,
             "enabled": 1,
             "parameters": json.dumps({"threshold": 1}),
             "schedule": json.dumps(schedule_payload),
+            "primary_symbol": "GC",
+            "data_source": "historical",
+            "trigger_count": 7,
+            "last_triggered_at": datetime(2024, 2, 2, tzinfo=timezone.utc),
             "created_at": datetime(2024, 1, 1, tzinfo=timezone.utc),
             "updated_at": datetime(2024, 1, 2, tzinfo=timezone.utc),
         }
@@ -103,3 +138,72 @@ def test_row_to_record_handles_sqlalchemy_style_rows() -> None:
     assert record.enabled is True
     assert record.schedule is not None
     assert record.schedule.windows[0].start == "09:00:00"
+    assert record.primary_symbol == "GC"
+    assert record.data_source == "historical"
+    assert record.trigger_count == 7
+    assert record.last_triggered_at == datetime(2024, 2, 2, tzinfo=timezone.utc)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("anyio_backend", ["asyncio"])
+async def test_strategy_risk_settings_repository_roundtrip(anyio_backend: str) -> None:
+    settings = DatabaseSettings(dsn="sqlite+memory://")
+    engine = create_async_engine(settings)
+    session_factory = create_session_factory(engine)
+
+    async with session_factory() as session:
+        await session.execute(STRATEGY_RISK_SETTINGS_SCHEMA)
+
+    repository = StrategyRiskSettingsRepository(session_factory)
+
+    settings_model = StrategyRiskSettingsModel(
+        strategy_id="risk-alpha",
+        max_position=10,
+        forbid_pyramiding=True,
+        loss_threshold=2500.5,
+        loss_duration_minutes=30,
+        notify_on_breach=False,
+    )
+
+    saved = await repository.save(settings_model)
+    assert saved.max_position == 10
+    assert saved.forbid_pyramiding is True
+    assert saved.loss_threshold == 2500.5
+    assert saved.loss_duration_minutes == 30
+    assert saved.notify_on_breach is False
+
+    fetched = await repository.get("risk-alpha")
+    assert fetched is not None
+    assert fetched.max_position == 10
+    assert fetched.forbid_pyramiding is True
+    assert fetched.loss_threshold == 2500.5
+    assert fetched.loss_duration_minutes == 30
+    assert fetched.notify_on_breach is False
+    assert fetched.created_at is not None
+    assert fetched.updated_at is not None
+
+    updated_model = settings_model.model_copy(
+        update={
+            "max_position": None,
+            "forbid_pyramiding": False,
+            "loss_threshold": 1000.0,
+            "loss_duration_minutes": None,
+            "notify_on_breach": True,
+        }
+    )
+
+    await repository.save(updated_model)
+
+    refreshed = await repository.get("risk-alpha")
+    assert refreshed is not None
+    assert refreshed.max_position is None
+    assert refreshed.forbid_pyramiding is False
+    assert refreshed.loss_threshold == 1000.0
+    assert refreshed.loss_duration_minutes is None
+    assert refreshed.notify_on_breach is True
+
+    removed = await repository.delete("risk-alpha")
+    assert removed is True
+    assert await repository.get("risk-alpha") is None
+
+    await engine.dispose()

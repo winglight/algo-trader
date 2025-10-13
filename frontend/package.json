@@ -8,7 +8,8 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "lint": "eslint \"src/**/*.{ts,tsx}\" --max-warnings 0",
-    "test": "rm -rf .tests-dist && tsc -p tsconfig.tests.json && node --experimental-specifier-resolution=node --loader ./tests/path-loader.mjs .tests-dist/services/ordersApi.test.js && node --experimental-specifier-resolution=node --loader ./tests/path-loader.mjs .tests-dist/services/marketRealtime.test.js",
+    "test": "rm -rf .tests-dist && tsc -p tsconfig.tests.json && node --experimental-specifier-resolution=node --loader ./tests/path-loader.mjs .tests-dist/services/ordersApi.test.js && node --experimental-specifier-resolution=node --loader ./tests/path-loader.mjs .tests-dist/services/marketRealtime.test.js && node --experimental-specifier-resolution=node --loader ./tests/path-loader.mjs .tests-dist/services/strategyRealtime.integration.test.js && node --experimental-specifier-resolution=node --loader ./tests/path-loader.mjs .tests-dist/features/strategies/components/StrategyDetailPanel.integration.test.js && node --experimental-specifier-resolution=node --loader ./tests/path-loader.mjs .tests-dist/features/strategies/components/visualUtils.test.js && node --experimental-specifier-resolution=node --loader ./tests/path-loader.mjs .tests-dist/store/slices/strategiesSlice.detail.test.js",
+    "test:e2e": "playwright test",
     "check": "npm run lint && npm run build && npm run test"
   },
   "dependencies": {
@@ -23,6 +24,7 @@
   "devDependencies": {
     "@types/react": "^18.2.46",
     "@types/react-dom": "^18.2.18",
+    "@playwright/test": "^1.44.0",
     "@typescript-eslint/eslint-plugin": "^6.21.0",
     "@typescript-eslint/parser": "^6.21.0",
     "eslint": "^8.56.0",

@@ -6,7 +6,11 @@ import type {
   StrategyPerformanceSnapshot,
   StrategyParameterConfig,
   StrategyScheduleWindow,
-  StrategyTemplateItem
+  StrategyTemplateItem,
+  StrategyDetailSummary,
+  StrategyRiskSettings,
+  StrategyRuntimeDetail,
+  StrategyCandlesSnapshot
 } from '@features/dashboard/types';
 import type { RootState } from '@store/index';
 import {
@@ -25,7 +29,17 @@ import {
   type StrategyStartParams,
   type StrategyStopParams,
   type StrategyRecordPayload,
-  type StrategyMutationPayload
+  type StrategyMutationPayload,
+  getStrategyDetailSnapshot,
+  getStrategyRuntimeSnapshot,
+  updateStrategySummary,
+  getStrategyRiskSettings,
+  saveStrategyRiskSettingsRequest,
+  type StrategyRuntimeParams,
+  type StrategySummaryUpdateParams,
+  type StrategyRiskSettingsMutation,
+  getStrategyCandlesSnapshot,
+  type StrategyCandlesParams
 } from '@services/strategyApi';
 
 export const loadStrategies = createAsyncThunk<StrategyItem[], void, { state: RootState }>(
@@ -50,6 +64,32 @@ export const loadStrategyPerformance = createAsyncThunk<
   }
   const { performance, metrics } = await getStrategyPerformanceSnapshot(token, params);
   return { id: params.strategyId, performance, metrics };
+});
+
+export const loadStrategyDetail = createAsyncThunk<
+  { id: string; detail: StrategyDetailSummary; runtime: StrategyRuntimeDetail; risk: StrategyRiskSettings },
+  { strategyId: string },
+  { state: RootState }
+>('strategies/loadDetail', async ({ strategyId }, thunkAPI) => {
+  const token = thunkAPI.getState().auth.token;
+  if (!token) {
+    throw new Error('缺少访问令牌，无法加载策略详情');
+  }
+  const snapshot = await getStrategyDetailSnapshot(token, strategyId);
+  return { id: strategyId, detail: snapshot.detail, runtime: snapshot.runtime, risk: snapshot.risk };
+});
+
+export const loadStrategyRuntime = createAsyncThunk<
+  { id: string; runtime: StrategyRuntimeDetail },
+  StrategyRuntimeParams,
+  { state: RootState }
+>('strategies/loadRuntime', async (params, thunkAPI) => {
+  const token = thunkAPI.getState().auth.token;
+  if (!token) {
+    throw new Error('缺少访问令牌，无法刷新运行时指标');
+  }
+  const runtime = await getStrategyRuntimeSnapshot(token, params);
+  return { id: params.strategyId, runtime };
 });
 
 export const loadStrategyMetrics = createAsyncThunk<
@@ -87,6 +127,58 @@ export const loadStrategyFiles = createAsyncThunk<
     throw new Error('缺少访问令牌，无法获取策略文件列表');
   }
   return listStrategyFilesMapped(token);
+});
+
+export const updateStrategySummarySettings = createAsyncThunk<
+  { id: string; detail: StrategyDetailSummary },
+  StrategySummaryUpdateParams,
+  { state: RootState }
+>('strategies/updateSummary', async (params, thunkAPI) => {
+  const token = thunkAPI.getState().auth.token;
+  if (!token) {
+    throw new Error('缺少访问令牌，无法更新策略摘要');
+  }
+  const detail = await updateStrategySummary(token, params);
+  return { id: params.strategyId, detail };
+});
+
+export const loadStrategyRiskSettings = createAsyncThunk<
+  { id: string; risk: StrategyRiskSettings },
+  { strategyId: string },
+  { state: RootState }
+>('strategies/loadRiskSettings', async ({ strategyId }, thunkAPI) => {
+  const token = thunkAPI.getState().auth.token;
+  if (!token) {
+    throw new Error('缺少访问令牌，无法加载风险设置');
+  }
+  const risk = await getStrategyRiskSettings(token, strategyId);
+  return { id: strategyId, risk };
+});
+
+export const saveStrategyRiskSettings = createAsyncThunk<
+  { id: string; risk: StrategyRiskSettings },
+  StrategyRiskSettingsMutation,
+  { state: RootState }
+>('strategies/saveRiskSettings', async (params, thunkAPI) => {
+  const token = thunkAPI.getState().auth.token;
+  if (!token) {
+    throw new Error('缺少访问令牌，无法保存风险设置');
+  }
+  const risk = await saveStrategyRiskSettingsRequest(token, params);
+  return { id: params.strategyId, risk };
+});
+
+export const loadStrategyCandles = createAsyncThunk<
+  { id: string; candles: StrategyCandlesSnapshot },
+  StrategyCandlesParams,
+  { state: RootState }
+>('strategies/loadCandles', async (params, thunkAPI) => {
+  const token = thunkAPI.getState().auth.token;
+  if (!token) {
+    throw new Error('缺少访问令牌，无法获取策略蜡烛图数据');
+  }
+  const candles = await getStrategyCandlesSnapshot(token, params);
+  return { id: params.strategyId, candles };
 });
 
 const mapRecordToItem = (record: StrategyRecordPayload): StrategyItem => {
