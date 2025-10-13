@@ -573,6 +573,10 @@ class IBAsyncClient:
     async def _submit_order(self, contract: Any, order: Any) -> OrderResult:
         try:
             return await self._run_with_ib(lambda ib: self._place_order(ib, contract, order))
+        except IBConnectionError:
+            # Propagate connectivity issues so callers can distinguish
+            # infrastructure outages from user input errors.
+            raise
         except ValueError as exc:
             raise IBOrderError(str(exc)) from exc
         except Exception as exc:  # pragma: no cover - runtime failure

@@ -14,6 +14,7 @@ from ..service import (
     BulkCancelResult,
     OrderExecutionError,
     OrderExecutionService,
+    OrderGatewayUnavailableError,
     OrderNotFoundError,
     OrderSubmission,
 )
@@ -174,6 +175,8 @@ async def submit_order(request: Request, payload: OrderSubmissionPayload) -> dic
     service = _get_service(request)
     try:
         record = await service.submit_order(payload.to_submission())
+    except OrderGatewayUnavailableError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
     except OrderExecutionError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return {"order": record.as_dict()}

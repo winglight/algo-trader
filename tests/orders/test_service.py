@@ -5,11 +5,12 @@ import pytest
 
 from src.database.engine import create_async_engine, create_session_factory
 from src.database.settings import DatabaseSettings
-from src.ib.exceptions import IBOrderError
+from src.ib.exceptions import IBConnectionError, IBOrderError
 from src.ib.orders import OrderResult
 from src.orders import (
     OrderExecutionError,
     OrderExecutionService,
+    OrderGatewayUnavailableError,
     OrderQuery,
     OrderSide,
     OrderSource,
@@ -165,6 +166,41 @@ async def test_submit_order_rejects_non_positive_quantity():
     records = await repository.list(OrderQuery(symbol="AAPL"))
     assert records == []
     assert ib_client.stock_requests == []
+
+    await service.shutdown()
+    await engine.dispose()
+
+
+async def test_submit_order_raises_gateway_unavailable_error_when_connection_fails():
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+
+    class FailingIBClient(DummyIBClient):
+        async def place_stock_order(self, request):  # type: ignore[override]
+            raise IBConnectionError("Unable to connect to IB gateway")
+
+    ib_client = FailingIBClient()
+    settings = OrdersServiceSettings()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=lambda: ib_client,
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    submission = OrderSubmission(
+        symbol="AAPL",
+        side=OrderSide.BUY,
+        quantity=1,
+        order_type=OrderType.MARKET,
+    )
+
+    with pytest.raises(OrderGatewayUnavailableError) as excinfo:
+        await service.submit_order(submission)
+
+    assert "Unable to connect" in str(excinfo.value)
+    total = await repository.count(OrderQuery(symbol="AAPL"))
+    assert total == 0
 
     await service.shutdown()
     await engine.dispose()

@@ -10,7 +10,7 @@ from typing import Any, Callable, Mapping
 from uuid import uuid4
 
 from ..ib.client import IBAsyncClient
-from ..ib.exceptions import IBOrderError
+from ..ib.exceptions import IBConnectionError, IBOrderError
 from ..ib.orders import FutureOrderRequest, OrderResult, StockOrderRequest
 from ..redis_client.pubsub import PubSubChannel
 from .config import OrdersServiceSettings
@@ -22,6 +22,7 @@ LOGGER = logging.getLogger(__name__)
 __all__ = [
     "OrderExecutionError",
     "OrderNotFoundError",
+    "OrderGatewayUnavailableError",
     "OrderSubmission",
     "TradeUpdate",
     "BulkCancelResult",
@@ -35,6 +36,10 @@ class OrderExecutionError(RuntimeError):
 
 class OrderNotFoundError(OrderExecutionError):
     """Raised when an update event cannot be matched to a persisted order."""
+
+
+class OrderGatewayUnavailableError(OrderExecutionError):
+    """Raised when the upstream IB gateway is unreachable."""
 
 
 @dataclass(slots=True)
@@ -153,42 +158,47 @@ class OrderExecutionService:
         client = await self._ensure_ib_client()
         tif = submission.tif or self._settings.default_time_in_force
 
-        if submission.sec_type.upper() == "FUT":
-            request = FutureOrderRequest(
-                symbol=submission.symbol,
-                side=submission.side.value,
-                quantity=submission.quantity,
-                order_type=submission.order_type.value,
-                limit_price=submission.limit_price,
-                last_trade_date=submission.last_trade_date or "",
-                exchange=submission.exchange or self._settings.default_future_exchange,
-                currency=submission.currency or self._settings.default_future_currency,
-                multiplier=submission.multiplier,
-                local_symbol=submission.local_symbol,
-                trading_class=submission.trading_class,
-                tif=tif,
-                account=submission.account,
-            )
-            result = await client.place_future_order(request)
-            sec_type = "FUT"
-            exchange = request.exchange
-            currency = request.currency
-        else:
-            request = StockOrderRequest(
-                symbol=submission.symbol,
-                side=submission.side.value,
-                quantity=submission.quantity,
-                order_type=submission.order_type.value,
-                limit_price=submission.limit_price,
-                exchange=submission.exchange or self._settings.default_stock_exchange,
-                currency=submission.currency or self._settings.default_stock_currency,
-                tif=tif,
-                account=submission.account,
-            )
-            result = await client.place_stock_order(request)
-            sec_type = "STK"
-            exchange = request.exchange
-            currency = request.currency
+        try:
+            if submission.sec_type.upper() == "FUT":
+                request = FutureOrderRequest(
+                    symbol=submission.symbol,
+                    side=submission.side.value,
+                    quantity=submission.quantity,
+                    order_type=submission.order_type.value,
+                    limit_price=submission.limit_price,
+                    last_trade_date=submission.last_trade_date or "",
+                    exchange=submission.exchange or self._settings.default_future_exchange,
+                    currency=submission.currency or self._settings.default_future_currency,
+                    multiplier=submission.multiplier,
+                    local_symbol=submission.local_symbol,
+                    trading_class=submission.trading_class,
+                    tif=tif,
+                    account=submission.account,
+                )
+                result = await client.place_future_order(request)
+                sec_type = "FUT"
+                exchange = request.exchange
+                currency = request.currency
+            else:
+                request = StockOrderRequest(
+                    symbol=submission.symbol,
+                    side=submission.side.value,
+                    quantity=submission.quantity,
+                    order_type=submission.order_type.value,
+                    limit_price=submission.limit_price,
+                    exchange=submission.exchange or self._settings.default_stock_exchange,
+                    currency=submission.currency or self._settings.default_stock_currency,
+                    tif=tif,
+                    account=submission.account,
+                )
+                result = await client.place_stock_order(request)
+                sec_type = "STK"
+                exchange = request.exchange
+                currency = request.currency
+        except IBConnectionError as exc:
+            raise OrderGatewayUnavailableError(str(exc)) from exc
+        except IBOrderError as exc:
+            raise OrderExecutionError(str(exc)) from exc
 
         return await self._persist_submission(submission, result, sec_type, exchange, currency, tif)
 
