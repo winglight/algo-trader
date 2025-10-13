@@ -881,8 +881,24 @@ class MarketDataService:
         contract.secType = config.sec_type
 
         exchange = config.exchange or self._default_exchange_for(config.sec_type)
+        default_future_exchange = self._default_exchange_for("FUT") if config.sec_type == "FUT" else None
         if exchange:
-            contract.exchange = exchange
+            exchange = exchange.upper()
+            if (
+                config.sec_type == "FUT"
+                and exchange == "SMART"
+                and default_future_exchange
+                and default_future_exchange.upper() != "SMART"
+            ):
+                # IB rejects historical and streaming requests for futures when the
+                # routing exchange is SMART. Route the data request through the
+                # configured futures exchange while keeping the user's preference as
+                # the primary exchange so order routing is unaffected.
+                contract.exchange = default_future_exchange.upper()
+                if not getattr(contract, "primaryExchange", None):
+                    contract.primaryExchange = exchange
+            else:
+                contract.exchange = exchange
         currency = config.currency or self._default_currency_for(config.sec_type)
         if currency:
             contract.currency = currency
