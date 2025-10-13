@@ -38,6 +38,13 @@ class StrategyCreateRequest(BaseModel):
     strategy_type: str = Field(..., description="Registered strategy template identifier")
     title: str = Field(..., description="Human readable strategy name")
     description: str | None = Field(None, description="Optional description for the strategy")
+    symbol: str | None = Field(
+        None, description="Primary trading contract or symbol associated with the strategy"
+    )
+    instrument: str | None = Field(
+        None,
+        description="Optional instrument identifier forwarded to downstream services",
+    )
     enabled: bool = Field(True, description="Whether the strategy should start enabled")
     parameters: dict[str, Any] = Field(
         default_factory=dict,
@@ -59,6 +66,8 @@ class StrategyCreateRequest(BaseModel):
             "strategy_type": self.strategy_type,
             "title": self.title,
             "description": self.description,
+            "symbol": self.symbol,
+            "instrument": self.instrument,
             "enabled": self.enabled,
             "parameters": self.parameters,
             "auto_start": self.auto_start,
@@ -216,6 +225,30 @@ async def create_strategy(
     client = _get_strategy_client(request)
     try:
         record = await client.create_strategy(payload.to_payload())
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    return StrategyDetailResponse(strategy=record)
+
+
+@router.put(
+    "/{strategy_id}",
+    response_model=StrategyDetailResponse,
+    summary="Update an existing strategy",
+)
+async def update_strategy(
+    strategy_id: str,
+    request: Request,
+    payload: StrategyCreateRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> StrategyDetailResponse:
+    client = _get_strategy_client(request)
+    try:
+        record = await client.update_strategy(strategy_id, payload.to_payload())
     except StrategyServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

@@ -285,6 +285,19 @@ class StrategyServiceClient:
             )
         return StrategyRecordPayload.model_validate(record)
 
+    async def update_strategy(
+        self, strategy_id: str, body: Mapping[str, Any]
+    ) -> StrategyRecordPayload:
+        payload = await self._request(
+            "PUT", f"/strategies/{strategy_id}", json=dict(body)
+        )
+        record = payload.get("strategy") if isinstance(payload, Mapping) else None
+        if not isinstance(record, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return StrategyRecordPayload.model_validate(record)
+
     async def start_strategy(
         self, strategy_id: str, *, ignore_schedule: bool = False
     ) -> StrategyRecordPayload:

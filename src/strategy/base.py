@@ -226,6 +226,8 @@ class BaseStrategy:
             "skip_weekends": schedule.skip_weekends,
             "windows": schedule.describe(),
             "parameters": self.describe_parameters(),
+            "symbol": getattr(self, "symbol", None),
+            "instrument": getattr(self, "instrument", None),
         }
 
 
