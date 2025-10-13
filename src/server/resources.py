@@ -32,6 +32,7 @@ if TYPE_CHECKING:  # pragma: no cover - used for type hints only
         MarketDataCatalog,
         MarketDataServiceClient,
     )
+    from .backfill_worker import MarketDataBackfillWorker
     from .account import AccountServiceClient
     from .orders import OrderServiceClient
     from .optimizer import OptimizerServiceClient
@@ -68,6 +69,7 @@ class AppResources:
     service_discovery: "ServiceDiscovery | None" = None
     market_data_catalog: "MarketDataCatalog | None" = None
     backfill_manager: "BackfillManager | None" = None
+    backfill_worker: "MarketDataBackfillWorker | None" = None
     account_client: "AccountServiceClient | None" = None
     orders_client: "OrderServiceClient | None" = None
     market_data_client: "MarketDataServiceClient | None" = None
