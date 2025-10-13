@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -597,7 +598,19 @@ class IBAsyncClient:
         # Execute blocking ib_async calls in a background thread so that any
         # nested event loops (``IB._run``) do not interfere with the currently
         # running asyncio loop.
-        return await asyncio.to_thread(func, ib)
+        def invoke() -> T:
+            loop = asyncio.new_event_loop()
+            try:
+                asyncio.set_event_loop(loop)
+                return func(ib)
+            finally:
+                with contextlib.suppress(Exception):
+                    if not loop.is_closed():
+                        loop.run_until_complete(loop.shutdown_asyncgens())
+                asyncio.set_event_loop(None)
+                loop.close()
+
+        return await asyncio.to_thread(invoke)
 
     async def _run_with_ib_async(self, func: Callable[[IB], Awaitable[T]]) -> T:
         ib = await self.ensure_connected()
