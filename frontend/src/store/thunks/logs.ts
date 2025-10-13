@@ -27,7 +27,7 @@ export const fetchLogs = createAsyncThunk<
     start: params?.start ?? current.filters.start,
     end: params?.end ?? current.filters.end,
     search: params?.search ?? (current.filters.search || undefined),
-    module: params?.module ?? 'all'
+    module: params?.module ?? current.filters.module ?? 'all'
   };
 
   // Strip empty arrays to avoid sending redundant params
@@ -68,7 +68,7 @@ export const pollLogs = createAsyncThunk<
       start: state.filters.start ?? undefined,
       end: state.filters.end ?? undefined,
       search: state.filters.search ? state.filters.search : undefined,
-      module: 'all'
+      module: state.filters.module ?? 'all'
     };
 
     if (state.latestSequence !== null && Number.isFinite(state.latestSequence)) {

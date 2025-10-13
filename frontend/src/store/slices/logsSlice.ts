@@ -43,7 +43,7 @@ const createDefaultFilters = (): LogsFiltersState => {
     start: startOfDay.toISOString(),
     end: null,
     search: '',
-    module: 'internal_strategy,queue_manager',
+    module: 'all',
     requestId: '',
     range: 'today'
   };
