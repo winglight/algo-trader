@@ -81,6 +81,16 @@ def create_app(
             logger_handle = setup_logging(resources.logging_config)
             app.state.logger = logger_handle
 
+        LOGGER.info(
+            "Starting Market Data service",
+            extra={
+                "app_name": settings.app_name,
+                "base_path": str(resources.base_path),
+                "redis_enabled": resources.redis_manager is not None,
+                "service_registry_enabled": settings.service_registry_enabled,
+            },
+        )
+
         redis_client = None
         registrar: ServiceRegistrar | None = None
         if resources.redis_manager is not None:
@@ -146,6 +156,8 @@ def create_app(
                 close = getattr(logger_handle, "close", None)
                 if callable(close):
                     close()
+
+            LOGGER.info("Market Data service shutdown complete")
 
     app = FastAPI(
         title=settings.app_name,
