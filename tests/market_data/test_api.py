@@ -62,7 +62,19 @@ class StubMarketDataService:
     async def shutdown(self) -> None:  # pragma: no cover - stub
         return None
 
-    async def upsert_subscription(self, config: MarketDataSubscription) -> str:
+    async def upsert_subscription(
+        self,
+        config: MarketDataSubscription,
+        *,
+        replace_subscription_id: str | None = None,
+    ) -> str:
+        if replace_subscription_id:
+            self.configs.pop(replace_subscription_id, None)
+            self.historical.pop(replace_subscription_id, None)
+            self.latest_bar.pop(replace_subscription_id, None)
+            self.latest_dom.pop(replace_subscription_id, None)
+            self.latest_ticker.pop(replace_subscription_id, None)
+
         self.configs[config.subscription_id] = config
         snapshot = {
             "timestamp": datetime(2024, 1, 1, tzinfo=UTC).isoformat(),
@@ -388,6 +400,49 @@ def test_subscription_routes_use_stub_service(tmp_path) -> None:
             },
         )
         assert missing.status_code == 404
+
+
+def test_subscription_start_allows_replacing_existing_subscription(tmp_path) -> None:
+    stub_service = StubMarketDataService()
+    client, _ = _create_application(tmp_path, service=stub_service)
+
+    with client:
+        initial = client.post(
+            "/market/subscription/start",
+            json={
+                "symbol": "ES",
+                "sec_type": "FUT",
+                "exchange": "SMART",
+                "enable_dom": False,
+                "enable_ticker": False,
+                "enable_bars": True,
+            },
+        )
+        assert initial.status_code == 200
+        initial_id = initial.json()["subscription_id"]
+        assert initial_id.endswith("SMART")
+
+        updated = client.post(
+            "/market/subscription/start",
+            json={
+                "subscription_id": initial_id,
+                "symbol": "ES",
+                "sec_type": "FUT",
+                "exchange": "CME",
+                "enable_dom": False,
+                "enable_ticker": False,
+                "enable_bars": True,
+            },
+        )
+        assert updated.status_code == 200
+        updated_id = updated.json()["subscription_id"]
+        assert updated_id.endswith("CME")
+
+        listing = client.get("/market/subscription")
+        assert listing.status_code == 200
+        payload = listing.json()
+        assert [item["subscription_id"] for item in payload] == [updated_id]
+        assert payload[0]["exchange"] == "CME"
 
 
 @pytest.mark.parametrize(
