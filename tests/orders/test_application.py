@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from src.database.engine import create_async_engine
 from src.database.settings import DatabaseSettings
+from src.ib.exceptions import IBOrderError
 from src.ib.orders import OrderResult
 from src.orders import (
     OrderSide,
@@ -137,7 +138,9 @@ class DummyRedisManager:
 
 
 def _create_test_application(
-    *, redis_manager: DummyRedisManager | None = None
+    *,
+    ib_client: DummyIBClient | None = None,
+    redis_manager: DummyRedisManager | None = None,
 ) -> tuple[TestClient, DummyIBClient, DummyPublisher, object]:
     settings = DatabaseSettings(dsn="sqlite+memory://")
     engine = create_async_engine(settings)
@@ -148,7 +151,7 @@ def _create_test_application(
 
     asyncio.run(setup_schema())
 
-    ib_client = DummyIBClient()
+    ib_client = ib_client or DummyIBClient()
     publisher = DummyPublisher()
 
     resources = OrdersServiceResources(
@@ -230,6 +233,30 @@ def test_submit_order_with_unsupported_type_returns_400():
         assert response.json()["detail"].startswith("unsupported order type")
 
     assert ib_client.stock_requests == []
+    asyncio.run(engine.dispose())
+
+
+def test_submit_order_returns_400_when_ib_rejects():
+    class RejectingIBClient(DummyIBClient):
+        async def place_stock_order(self, request):  # type: ignore[override]
+            raise IBOrderError("insufficient margin")
+
+    rejecting_client = RejectingIBClient()
+    client, _, _, engine = _create_test_application(ib_client=rejecting_client)
+
+    with client:
+        response = client.post(
+            "/orders",
+            json={
+                "symbol": "AAPL",
+                "side": OrderSide.BUY.value,
+                "quantity": 1,
+                "order_type": OrderType.MARKET.value,
+            },
+        )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "insufficient margin"
     asyncio.run(engine.dispose())
 
 
