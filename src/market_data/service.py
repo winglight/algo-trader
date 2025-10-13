@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Iterable, Mapping
 
+from ib_async import Contract
+
 from ..ib.client import IBAsyncClient
 from ..ib.market_data import DOMLevel, DOMSnapshot, HistoricalBar, RealTimePrice
 from ..redis_client.pubsub import PubSubChannel
@@ -22,6 +24,9 @@ LOGGER = logging.getLogger(__name__)
 __all__ = [
     "MarketDataServiceError",
     "SubscriptionNotFoundError",
+    "SymbolSubscriptionError",
+    "SymbolSubscriptionNotFoundError",
+    "SymbolSubscriptionAmbiguousError",
     "MarketDataService",
 ]
 
@@ -32,6 +37,18 @@ class MarketDataServiceError(RuntimeError):
 
 class SubscriptionNotFoundError(MarketDataServiceError):
     """Raised when attempting to manage a subscription that is not registered."""
+
+
+class SymbolSubscriptionError(MarketDataServiceError):
+    """Base class for symbol-based subscription lookup errors."""
+
+
+class SymbolSubscriptionNotFoundError(SymbolSubscriptionError):
+    """Raised when no matching subscription (active or cached) is found for a symbol."""
+
+
+class SymbolSubscriptionAmbiguousError(SymbolSubscriptionError):
+    """Raised when multiple subscriptions match a symbol lookup request."""
 
 
 @dataclass(slots=True)
@@ -157,7 +174,7 @@ class MarketDataService:
         self._ib_client_factory = ib_client_factory
         self._publisher = publisher
         self._persistence = persistence
-        self._contract_resolver = contract_resolver
+        self._contract_resolver = contract_resolver or self._default_contract_factory
         self._ib_client: Any | None = None
         self._ib_lock = asyncio.Lock()
         self._subscriptions: dict[str, _SubscriptionHandle] = {}
@@ -167,6 +184,7 @@ class MarketDataService:
         self._latest_price: dict[str, Mapping[str, Any]] = {}
         self._latest_bar: dict[str, Mapping[str, Any]] = {}
         self._historical_bars: dict[str, list[Mapping[str, Any]]] = {}
+        self._passive_configs: dict[str, MarketDataSubscription] = {}
 
     async def startup(self) -> None:
         """Optionally warm up the IB connection."""
@@ -208,6 +226,7 @@ class MarketDataService:
         async with self._subscriptions_lock:
             previous = self._subscriptions.get(subscription_id)
             self._subscriptions[subscription_id] = handle
+            self._passive_configs.pop(subscription_id, None)
 
         if previous is not None:
             await previous.stop()
@@ -221,6 +240,8 @@ class MarketDataService:
 
         async with self._subscriptions_lock:
             handle = self._subscriptions.pop(subscription_id, None)
+            if handle is not None:
+                self._passive_configs[subscription_id] = handle.config
         if handle is None:
             raise SubscriptionNotFoundError(f"subscription {subscription_id} not found")
         await handle.stop()
@@ -247,9 +268,152 @@ class MarketDataService:
             history = self._historical_bars.get(subscription_id)
             return list(history) if history is not None else None
 
+    async def get_latest_bar_by_symbol(
+        self,
+        symbol: str,
+        *,
+        sec_type: str | None = None,
+        exchange: str | None = None,
+        currency: str | None = None,
+        local_symbol: str | None = None,
+        ensure_snapshot: bool = True,
+    ) -> Mapping[str, Any] | None:
+        config: MarketDataSubscription | None = None
+        is_active = False
+        try:
+            config, is_active = await self._resolve_subscription(
+                symbol,
+                sec_type=sec_type,
+                exchange=exchange,
+                currency=currency,
+                local_symbol=local_symbol,
+                require_active=False,
+            )
+        except SymbolSubscriptionNotFoundError:
+            pass
+
+        if config is not None:
+            latest = await self.get_latest_bar(config.subscription_id)
+            if latest is not None:
+                return latest
+        if not ensure_snapshot:
+            return None
+        return await self._fetch_bar_snapshot(
+            config=config,
+            is_active=is_active,
+            symbol=symbol,
+            sec_type=sec_type,
+            exchange=exchange,
+            currency=currency,
+            local_symbol=local_symbol,
+        )
+
+    async def get_latest_dom_by_symbol(
+        self,
+        symbol: str,
+        *,
+        sec_type: str | None = None,
+        exchange: str | None = None,
+        currency: str | None = None,
+        local_symbol: str | None = None,
+        ensure_snapshot: bool = True,
+        depth_rows: int | None = None,
+    ) -> Mapping[str, Any] | None:
+        config: MarketDataSubscription | None = None
+        is_active = False
+        try:
+            config, is_active = await self._resolve_subscription(
+                symbol,
+                sec_type=sec_type,
+                exchange=exchange,
+                currency=currency,
+                local_symbol=local_symbol,
+                require_active=False,
+            )
+        except SymbolSubscriptionNotFoundError:
+            pass
+
+        if config is not None:
+            latest = await self.get_latest_dom(config.subscription_id)
+            if latest is not None:
+                return latest
+        if not ensure_snapshot:
+            return None
+        return await self._fetch_dom_snapshot(
+            config=config,
+            is_active=is_active,
+            symbol=symbol,
+            sec_type=sec_type,
+            exchange=exchange,
+            currency=currency,
+            local_symbol=local_symbol,
+            depth_rows=depth_rows,
+        )
+
+    async def get_latest_ticker_by_symbol(
+        self,
+        symbol: str,
+        *,
+        sec_type: str | None = None,
+        exchange: str | None = None,
+        currency: str | None = None,
+        local_symbol: str | None = None,
+        ensure_snapshot: bool = True,
+        snapshot: bool = True,
+    ) -> Mapping[str, Any] | None:
+        config: MarketDataSubscription | None = None
+        is_active = False
+        try:
+            config, is_active = await self._resolve_subscription(
+                symbol,
+                sec_type=sec_type,
+                exchange=exchange,
+                currency=currency,
+                local_symbol=local_symbol,
+                require_active=False,
+            )
+        except SymbolSubscriptionNotFoundError:
+            pass
+
+        if config is not None:
+            latest = await self.get_latest_price(config.subscription_id)
+            if latest is not None:
+                return latest
+        if not ensure_snapshot:
+            return None
+        return await self._fetch_ticker_snapshot(
+            config=config,
+            is_active=is_active,
+            symbol=symbol,
+            sec_type=sec_type,
+            exchange=exchange,
+            currency=currency,
+            local_symbol=local_symbol,
+            snapshot=snapshot,
+        )
+
     async def list_active(self) -> list[MarketDataSubscription]:
         async with self._subscriptions_lock:
             return [handle.config for handle in self._subscriptions.values()]
+
+    async def resolve_active_subscription(
+        self,
+        symbol: str,
+        *,
+        sec_type: str | None = None,
+        exchange: str | None = None,
+        currency: str | None = None,
+        local_symbol: str | None = None,
+    ) -> MarketDataSubscription:
+        config, _ = await self._resolve_subscription(
+            symbol,
+            sec_type=sec_type,
+            exchange=exchange,
+            currency=currency,
+            local_symbol=local_symbol,
+            require_active=True,
+        )
+        return config
 
     async def _bootstrap_subscription(self, handle: _SubscriptionHandle) -> None:
         if not handle.config.enable_bars:
@@ -311,10 +475,6 @@ class MarketDataService:
     async def _resolve_contract(self, config: MarketDataSubscription) -> Any:
         if config.contract is not None:
             return config.contract
-        if self._contract_resolver is None:
-            raise MarketDataServiceError(
-                f"contract_resolver is required for subscription {config.subscription_id}"
-            )
         result = self._contract_resolver(config)
         if inspect.isawaitable(result):
             return await result  # type: ignore[return-value]
@@ -351,6 +511,324 @@ class MarketDataService:
         async with self._state_lock:
             self._latest_price[handle.config.subscription_id] = payload
         await self._publish(handle.config.ticker_channel_name(self.settings), payload)
+
+    async def _resolve_subscription(
+        self,
+        symbol: str,
+        *,
+        sec_type: str | None = None,
+        exchange: str | None = None,
+        currency: str | None = None,
+        local_symbol: str | None = None,
+        require_active: bool,
+    ) -> tuple[MarketDataSubscription, bool]:
+        symbol_key = symbol.strip().upper()
+        if not symbol_key:
+            raise SymbolSubscriptionNotFoundError("symbol must not be empty")
+        sec_type_key = sec_type.upper() if sec_type else None
+        exchange_key = exchange.upper() if exchange else None
+        currency_key = currency.upper() if currency else None
+        local_symbol_key = local_symbol.upper() if local_symbol else None
+
+        async with self._subscriptions_lock:
+            active_matches: list[MarketDataSubscription] = []
+            for handle in self._subscriptions.values():
+                config = handle.config
+                if _config_matches(
+                    config,
+                    symbol_key,
+                    sec_type_key,
+                    exchange_key,
+                    currency_key,
+                    local_symbol_key,
+                ):
+                    active_matches.append(config)
+
+            if require_active:
+                matches = active_matches
+                active_flags = [True] * len(matches)
+            else:
+                passive_matches: list[MarketDataSubscription] = []
+                for config in self._passive_configs.values():
+                    if config.subscription_id in {cfg.subscription_id for cfg in active_matches}:
+                        continue
+                    if _config_matches(
+                        config,
+                        symbol_key,
+                        sec_type_key,
+                        exchange_key,
+                        currency_key,
+                        local_symbol_key,
+                    ):
+                        passive_matches.append(config)
+                matches = [*active_matches, *passive_matches]
+                active_flags = [True] * len(active_matches) + [False] * len(passive_matches)
+
+        if not matches:
+            raise SymbolSubscriptionNotFoundError(
+                _format_not_found_message(
+                    symbol_key,
+                    sec_type_key,
+                    exchange_key,
+                    currency_key,
+                    local_symbol_key,
+                )
+            )
+        if len(matches) > 1:
+            raise SymbolSubscriptionAmbiguousError(
+                _format_ambiguous_message(
+                    symbol_key,
+                    sec_type_key,
+                    exchange_key,
+                    currency_key,
+                    local_symbol_key,
+                    [cfg.subscription_id for cfg in matches],
+                )
+            )
+        return matches[0], active_flags[0]
+
+    async def _fetch_bar_snapshot(
+        self,
+        *,
+        config: MarketDataSubscription | None,
+        is_active: bool,
+        symbol: str,
+        sec_type: str | None,
+        exchange: str | None,
+        currency: str | None,
+        local_symbol: str | None,
+    ) -> Mapping[str, Any] | None:
+        snapshot_config = config or MarketDataSubscription(
+            symbol=symbol,
+            sec_type=sec_type or "STK",
+            exchange=exchange,
+            currency=currency,
+            local_symbol=local_symbol,
+            enable_bars=True,
+            enable_dom=False,
+            enable_ticker=False,
+            keep_up_to_date=False,
+        )
+        contract = await self._resolve_contract(snapshot_config)
+        client = await self._ensure_ib_client()
+        try:
+            bars = await client.get_historical_data(
+                contract,
+                end_datetime="",
+                duration=snapshot_config.resolved_bar_duration(self.settings),
+                bar_size=snapshot_config.resolved_bar_size(self.settings),
+                what_to_show=snapshot_config.resolved_bar_what_to_show(self.settings),
+                use_rth=snapshot_config.resolved_bar_use_rth(self.settings),
+            )
+        except Exception:
+            LOGGER.exception(
+                "Failed to fetch historical bars for symbol lookup: %s",
+                snapshot_config.subscription_id,
+            )
+            bars = []
+
+        bar_dicts = [_bar_to_dict(bar) for bar in bars]
+        latest = bar_dicts[-1] if bar_dicts else None
+        async with self._state_lock:
+            self._historical_bars[snapshot_config.subscription_id] = list(bar_dicts)
+            if latest is not None:
+                self._latest_bar[snapshot_config.subscription_id] = latest
+        if not is_active:
+            await self._store_passive_config(snapshot_config)
+        return latest
+
+    async def _fetch_dom_snapshot(
+        self,
+        *,
+        config: MarketDataSubscription | None,
+        is_active: bool,
+        symbol: str,
+        sec_type: str | None,
+        exchange: str | None,
+        currency: str | None,
+        local_symbol: str | None,
+        depth_rows: int | None,
+    ) -> Mapping[str, Any] | None:
+        snapshot_config = config or MarketDataSubscription(
+            symbol=symbol,
+            sec_type=sec_type or "STK",
+            exchange=exchange,
+            currency=currency,
+            local_symbol=local_symbol,
+            enable_dom=True,
+            enable_ticker=False,
+            enable_bars=False,
+            depth_rows=depth_rows,
+        )
+        if depth_rows is not None and snapshot_config.depth_rows != depth_rows:
+            snapshot_config.depth_rows = depth_rows
+        contract = await self._resolve_contract(snapshot_config)
+        client = await self._ensure_ib_client()
+        stream = client.stream_market_depth(
+            contract,
+            depth=snapshot_config.depth_rows or self.settings.default_depth_rows,
+        )
+        try:
+            snapshot = await stream.__anext__()
+        except StopAsyncIteration:
+            snapshot = None
+        except Exception:
+            LOGGER.exception(
+                "Failed to fetch DOM snapshot for symbol lookup: %s",
+                snapshot_config.subscription_id,
+            )
+            snapshot = None
+        finally:
+            close = getattr(stream, "aclose", None)
+            if callable(close):
+                with suppress(Exception):
+                    await close()
+
+        if snapshot is None:
+            return None
+
+        payload = self._serialize_dom_snapshot(
+            _SubscriptionHandle(self, snapshot_config, contract),
+            snapshot,
+        )
+        async with self._state_lock:
+            self._latest_dom[snapshot_config.subscription_id] = payload
+        if not is_active:
+            await self._store_passive_config(snapshot_config)
+        return payload
+
+    async def _fetch_ticker_snapshot(
+        self,
+        *,
+        config: MarketDataSubscription | None,
+        is_active: bool,
+        symbol: str,
+        sec_type: str | None,
+        exchange: str | None,
+        currency: str | None,
+        local_symbol: str | None,
+        snapshot: bool,
+    ) -> Mapping[str, Any] | None:
+        snapshot_config = config or MarketDataSubscription(
+            symbol=symbol,
+            sec_type=sec_type or "STK",
+            exchange=exchange,
+            currency=currency,
+            local_symbol=local_symbol,
+            enable_ticker=True,
+            enable_dom=False,
+            enable_bars=False,
+            ticker_snapshot=snapshot,
+        )
+        if snapshot is not None:
+            snapshot_config.ticker_snapshot = snapshot
+        contract = await self._resolve_contract(snapshot_config)
+        client = await self._ensure_ib_client()
+        stream = client.stream_real_time_price(
+            contract,
+            snapshot=snapshot_config.ticker_snapshot,
+        )
+        try:
+            tick = await stream.__anext__()
+        except StopAsyncIteration:
+            tick = None
+        except Exception:
+            LOGGER.exception(
+                "Failed to fetch ticker snapshot for symbol lookup: %s",
+                snapshot_config.subscription_id,
+            )
+            tick = None
+        finally:
+            close = getattr(stream, "aclose", None)
+            if callable(close):
+                with suppress(Exception):
+                    await close()
+
+        if tick is None:
+            return None
+
+        payload = self._serialize_price_tick(
+            _SubscriptionHandle(self, snapshot_config, contract),
+            tick,
+        )
+        async with self._state_lock:
+            self._latest_price[snapshot_config.subscription_id] = payload
+        if not is_active:
+            await self._store_passive_config(snapshot_config)
+        return payload
+
+    async def _store_passive_config(self, config: MarketDataSubscription) -> None:
+        async with self._subscriptions_lock:
+            if config.subscription_id in self._subscriptions:
+                return
+            self._passive_configs[config.subscription_id] = config
+
+    def _default_contract_factory(self, config: MarketDataSubscription) -> Any:
+        if config.contract is not None:
+            return config.contract
+
+        contract = Contract()
+        contract.symbol = config.symbol.upper()
+        contract.secType = config.sec_type
+
+        exchange = config.exchange or self._default_exchange_for(config.sec_type)
+        if exchange:
+            contract.exchange = exchange
+        currency = config.currency or self._default_currency_for(config.sec_type)
+        if currency:
+            contract.currency = currency
+        if config.local_symbol:
+            contract.localSymbol = config.local_symbol.upper()
+
+        metadata = config.metadata or {}
+        primary_exchange = metadata.get("primary_exchange") or metadata.get("primaryExchange")
+        if primary_exchange:
+            contract.primaryExchange = str(primary_exchange).upper()
+
+        expiry = (
+            metadata.get("expiry")
+            or metadata.get("last_trade_date")
+            or metadata.get("lastTradeDate")
+            or metadata.get("contract_month")
+            or metadata.get("contractMonth")
+        )
+        if expiry:
+            contract.lastTradeDateOrContractMonth = str(expiry)
+
+        multiplier = metadata.get("multiplier")
+        if multiplier:
+            contract.multiplier = str(multiplier)
+
+        trading_class = metadata.get("trading_class") or metadata.get("tradingClass")
+        if trading_class:
+            contract.tradingClass = str(trading_class).upper()
+
+        return contract
+
+    def _default_exchange_for(self, sec_type: str) -> str | None:
+        sec_type_upper = sec_type.upper()
+        if sec_type_upper == "STK":
+            return self.settings.default_stock_exchange
+        if sec_type_upper == "FUT":
+            return self.settings.default_future_exchange or self.settings.default_stock_exchange
+        if sec_type_upper in {"IND", "INDEX"}:
+            return self.settings.default_index_exchange or self.settings.default_stock_exchange
+        if sec_type_upper in {"CASH", "FX"}:
+            return self.settings.default_forex_exchange
+        return self.settings.default_stock_exchange
+
+    def _default_currency_for(self, sec_type: str) -> str | None:
+        sec_type_upper = sec_type.upper()
+        if sec_type_upper == "STK":
+            return self.settings.default_stock_currency
+        if sec_type_upper == "FUT":
+            return self.settings.default_future_currency or self.settings.default_stock_currency
+        if sec_type_upper in {"IND", "INDEX"}:
+            return self.settings.default_index_currency or self.settings.default_stock_currency
+        if sec_type_upper in {"CASH", "FX"}:
+            return self.settings.default_forex_currency
+        return self.settings.default_stock_currency
+
 
     async def _persist_bars(
         self, handle: _SubscriptionHandle, bars: Iterable[Mapping[str, Any]]
@@ -563,3 +1041,80 @@ def _bar_to_dict(bar: HistoricalBar) -> dict[str, Any]:
         "wap": float(bar.wap) if bar.wap is not None else None,
         "count": int(bar.count) if bar.count is not None else None,
     }
+
+
+def _config_matches(
+    config: MarketDataSubscription,
+    symbol: str,
+    sec_type: str | None,
+    exchange: str | None,
+    currency: str | None,
+    local_symbol: str | None,
+) -> bool:
+    if config.symbol.upper() != symbol:
+        return False
+    if sec_type is not None and config.sec_type != sec_type:
+        return False
+    if exchange is not None and (config.exchange or None) != exchange:
+        return False
+    if currency is not None and (config.currency or None) != currency:
+        return False
+    if local_symbol is not None and (config.local_symbol.upper() if config.local_symbol else None) != local_symbol:
+        return False
+    return True
+
+
+def _format_not_found_message(
+    symbol: str,
+    sec_type: str | None,
+    exchange: str | None,
+    currency: str | None,
+    local_symbol: str | None,
+) -> str:
+    qualifiers = _format_qualifiers(sec_type, exchange, currency, local_symbol)
+    if qualifiers:
+        return f"No subscription matches symbol {symbol}{qualifiers}"
+    return f"No subscription matches symbol {symbol}"
+
+
+def _format_ambiguous_message(
+    symbol: str,
+    sec_type: str | None,
+    exchange: str | None,
+    currency: str | None,
+    local_symbol: str | None,
+    matches: list[str],
+) -> str:
+    qualifiers = _format_qualifiers(sec_type, exchange, currency, local_symbol)
+    hint = ", ".join(sorted(matches))
+    if qualifiers:
+        return (
+            f"Multiple subscriptions match symbol {symbol}{qualifiers}; "
+            "please specify exchange/currency/local_symbol. Matches: "
+            f"{hint}"
+        )
+    return (
+        f"Multiple subscriptions match symbol {symbol}; "
+        "please specify exchange/currency/local_symbol. Matches: "
+        f"{hint}"
+    )
+
+
+def _format_qualifiers(
+    sec_type: str | None,
+    exchange: str | None,
+    currency: str | None,
+    local_symbol: str | None,
+) -> str:
+    parts: list[str] = []
+    if sec_type:
+        parts.append(f"sec_type={sec_type}")
+    if exchange:
+        parts.append(f"exchange={exchange}")
+    if currency:
+        parts.append(f"currency={currency}")
+    if local_symbol:
+        parts.append(f"local_symbol={local_symbol}")
+    if not parts:
+        return ""
+    return " (" + ", ".join(parts) + ")"

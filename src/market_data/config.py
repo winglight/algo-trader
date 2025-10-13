@@ -99,6 +99,14 @@ class MarketDataServiceSettings:
     default_bar_duration: str = "1 D"
     default_bar_what_to_show: str = "TRADES"
     default_bar_use_rth: bool = True
+    default_stock_exchange: str = "SMART"
+    default_stock_currency: str = "USD"
+    default_forex_exchange: str = "IDEALPRO"
+    default_forex_currency: str = "USD"
+    default_future_exchange: str = "GLOBEX"
+    default_future_currency: str = "USD"
+    default_index_exchange: str = "CBOE"
+    default_index_currency: str = "USD"
     persistence: MarketDataPersistenceSettings = field(
         default_factory=MarketDataPersistenceSettings
     )
@@ -265,6 +273,31 @@ def load_market_data_settings(env: Mapping[str, str] | None = None) -> MarketDat
         default=defaults.default_bar_use_rth,
     )
 
+    default_stock_exchange = env.get(
+        "MARKET_DATA_DEFAULT_STOCK_EXCHANGE", defaults.default_stock_exchange
+    )
+    default_stock_currency = env.get(
+        "MARKET_DATA_DEFAULT_STOCK_CURRENCY", defaults.default_stock_currency
+    )
+    default_forex_exchange = env.get(
+        "MARKET_DATA_DEFAULT_FOREX_EXCHANGE", defaults.default_forex_exchange
+    )
+    default_forex_currency = env.get(
+        "MARKET_DATA_DEFAULT_FOREX_CURRENCY", defaults.default_forex_currency
+    )
+    default_future_exchange = env.get(
+        "MARKET_DATA_DEFAULT_FUTURE_EXCHANGE", defaults.default_future_exchange
+    )
+    default_future_currency = env.get(
+        "MARKET_DATA_DEFAULT_FUTURE_CURRENCY", defaults.default_future_currency
+    )
+    default_index_exchange = env.get(
+        "MARKET_DATA_DEFAULT_INDEX_EXCHANGE", defaults.default_index_exchange
+    )
+    default_index_currency = env.get(
+        "MARKET_DATA_DEFAULT_INDEX_CURRENCY", defaults.default_index_currency
+    )
+
     persistence_defaults = defaults.persistence
     persistence_enabled = _coerce_bool(
         env.get("MARKET_DATA_PERSISTENCE_ENABLED"), default=persistence_defaults.enabled
@@ -318,6 +351,14 @@ def load_market_data_settings(env: Mapping[str, str] | None = None) -> MarketDat
         default_bar_duration=default_bar_duration,
         default_bar_what_to_show=default_bar_what_to_show,
         default_bar_use_rth=default_bar_use_rth,
+        default_stock_exchange=default_stock_exchange,
+        default_stock_currency=default_stock_currency,
+        default_forex_exchange=default_forex_exchange,
+        default_forex_currency=default_forex_currency,
+        default_future_exchange=default_future_exchange,
+        default_future_currency=default_future_currency,
+        default_index_exchange=default_index_exchange,
+        default_index_currency=default_index_currency,
         persistence=persistence_settings,
     )
 
