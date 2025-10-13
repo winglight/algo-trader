@@ -60,8 +60,23 @@ class ManagedWebSocket {
   private nextSubscriberId = 1;
 
   private reconnectTimer: number | null = null;
+  private readonly baseReconnectDelay = 5000;
 
-  private readonly reconnectDelay = 5000;
+  private reconnectDelayMs = this.baseReconnectDelay;
+
+  private readonly maxReconnectDelay = 60000;
+
+  private readonly failureCooldownMs = 60000;
+
+  private consecutiveFailures = 0;
+
+  private hadSuccessfulOpen = false;
+
+  private failureCooldownTimer: number | null = null;
+
+  private lastResolvedToken: string | null = null;
+
+  private inFailureCooldown = false;
 
   private heartbeatTimer: number | null = null;
 
@@ -109,7 +124,7 @@ class ManagedWebSocket {
   }
 
   private open() {
-    if (this.socket) {
+    if (this.socket || this.inFailureCooldown || !this.shouldReconnect) {
       return;
     }
 
@@ -120,9 +135,15 @@ class ManagedWebSocket {
       return;
     }
 
+    if (this.lastResolvedToken !== token) {
+      this.resetFailureState();
+      this.lastResolvedToken = token;
+    }
+
     const resolved = this.resolveSocketUrl(token);
     const socket = new WebSocket(resolved);
     this.socket = socket;
+    this.hadSuccessfulOpen = false;
     socket.addEventListener('open', this.handleOpen);
     socket.addEventListener('message', this.handleMessage);
     socket.addEventListener('error', this.handleError);
@@ -130,6 +151,10 @@ class ManagedWebSocket {
   }
 
   private handleOpen = (event: Event) => {
+    this.hadSuccessfulOpen = true;
+    this.consecutiveFailures = 0;
+    this.reconnectDelayMs = this.baseReconnectDelay;
+    this.clearFailureCooldown();
     this.subscribers.forEach((subscriber) => {
       subscriber.onOpen?.(event);
     });
@@ -153,34 +178,46 @@ class ManagedWebSocket {
     this.socket = null;
     this.stopHeartbeat();
     const fatal = isAuthenticationFailureCloseEvent(event);
+    const closedBeforeOpen = !this.hadSuccessfulOpen;
+    this.hadSuccessfulOpen = false;
     if (fatal) {
       this.shouldReconnect = false;
       if (this.reconnectTimer !== null) {
         window.clearTimeout(this.reconnectTimer);
         this.reconnectTimer = null;
       }
+      this.clearFailureCooldown();
+      this.consecutiveFailures = 0;
+      this.reconnectDelayMs = this.baseReconnectDelay;
     }
     this.subscribers.forEach((subscriber) => {
       subscriber.onClose?.(event);
     });
     if (this.subscribers.size && !fatal) {
+      if (closedBeforeOpen) {
+        this.handleEarlyFailure();
+      } else {
+        this.consecutiveFailures = 0;
+        this.reconnectDelayMs = this.baseReconnectDelay;
+      }
       this.scheduleReconnect();
     }
   };
 
   private scheduleReconnect() {
-    if (!this.shouldReconnect) {
+    if (!this.shouldReconnect || this.inFailureCooldown) {
       return;
     }
     if (this.reconnectTimer !== null) {
       return;
     }
+    const delay = this.reconnectDelayMs;
     this.reconnectTimer = globalThis.setTimeout(() => {
       this.reconnectTimer = null;
       if (this.subscribers.size && !this.socket) {
         this.open();
       }
-    }, this.reconnectDelay);
+    }, delay);
   }
 
   private resolveToken(): string | null {
@@ -215,6 +252,7 @@ class ManagedWebSocket {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    this.clearFailureCooldown();
     if (this.socket) {
       this.socket.removeEventListener('open', this.handleOpen);
       this.socket.removeEventListener('message', this.handleMessage);
@@ -279,6 +317,51 @@ class ManagedWebSocket {
       window.clearTimeout(this.heartbeatTimer);
       this.heartbeatTimer = null;
     }
+  }
+
+  private handleEarlyFailure() {
+    this.consecutiveFailures += 1;
+    this.reconnectDelayMs = Math.min(this.reconnectDelayMs * 2, this.maxReconnectDelay);
+    if (this.consecutiveFailures >= 3) {
+      this.beginFailureCooldown();
+    }
+  }
+
+  private beginFailureCooldown() {
+    if (this.inFailureCooldown) {
+      return;
+    }
+    this.inFailureCooldown = true;
+    this.shouldReconnect = false;
+    console.warn(
+      `WebSocket "${this.name}" failed to establish a connection multiple times. Switching to polling mode temporarily.`
+    );
+    this.failureCooldownTimer = window.setTimeout(() => {
+      this.failureCooldownTimer = null;
+      this.inFailureCooldown = false;
+      this.shouldReconnect = true;
+      this.consecutiveFailures = 0;
+      this.reconnectDelayMs = this.baseReconnectDelay;
+      if (this.subscribers.size && !this.socket) {
+        this.ensureConnection();
+      }
+    }, this.failureCooldownMs);
+  }
+
+  private clearFailureCooldown() {
+    if (this.failureCooldownTimer !== null) {
+      window.clearTimeout(this.failureCooldownTimer);
+      this.failureCooldownTimer = null;
+    }
+    this.inFailureCooldown = false;
+  }
+
+  private resetFailureState() {
+    this.clearFailureCooldown();
+    this.consecutiveFailures = 0;
+    this.reconnectDelayMs = this.baseReconnectDelay;
+    this.hadSuccessfulOpen = false;
+    this.shouldReconnect = true;
   }
 }
 
