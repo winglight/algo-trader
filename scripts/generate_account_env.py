@@ -86,6 +86,16 @@ def _default_content() -> str:
         # Request correlation
         ACCOUNT_REQUEST_ID_HEADER="{account_settings.request_id_header}"
 
+        # Service discovery registration
+        ACCOUNT_SERVICE_REGISTRY_ENABLED={str(account_settings.service_registry_enabled).lower()}
+        ACCOUNT_SERVICE_REGISTRY_NAME="{account_settings.service_registry_name}"
+        ACCOUNT_SERVICE_REGISTRY_SCHEME="{account_settings.service_registry_scheme}"
+        ACCOUNT_SERVICE_REGISTRY_HOST="{account_settings.service_registry_host}"
+        ACCOUNT_SERVICE_REGISTRY_PORT={account_settings.service_registry_port}
+        ACCOUNT_SERVICE_REGISTRY_URL="{account_settings.service_registry_url or ''}"
+        ACCOUNT_SERVICE_REGISTRY_KEY="{account_settings.service_registry_key}"
+        ACCOUNT_SERVICE_REGISTRY_HEARTBEAT={account_settings.service_registry_heartbeat}
+
         # Automatic IB client setup (1 to enable, 0 to disable)
         ACCOUNT_AUTO_CONFIGURE_IB=1
 
