@@ -1,9 +1,14 @@
 import type { AppDispatch } from '@store/index';
 import { setConnectionStatus, setHeartbeat } from '@store/slices/realtimeSlice';
+import { logout } from '@store/slices/authSlice';
 import { pushNotification } from '@store/slices/notificationsSlice';
 import { fetchNotifications } from '@store/thunks/notifications';
 import { mapNotificationRecord, type NotificationRecordPayload } from './notificationsApi';
-import { subscribeWebSocket, type WebSocketSubscription } from './websocketHub';
+import {
+  isAuthenticationFailureCloseEvent,
+  subscribeWebSocket,
+  type WebSocketSubscription
+} from './websocketHub';
 
 interface NotificationsRealtimeClientOptions {
   dispatch: AppDispatch;
@@ -88,7 +93,11 @@ export class NotificationsRealtimeClient {
       onError: () => {
         this.dispatch(setConnectionStatus({ channel: 'notifications', status: 'connecting' }));
       },
-      onClose: () => {
+      onClose: (event) => {
+        if (isAuthenticationFailureCloseEvent(event)) {
+          this.dispatch(logout());
+          return;
+        }
         this.dispatch(setConnectionStatus({ channel: 'notifications', status: 'disconnected' }));
         if (this.started) {
           this.startPolling();

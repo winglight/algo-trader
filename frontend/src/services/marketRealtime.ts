@@ -7,11 +7,7 @@ import {
   updateDepthSnapshot,
   upsertMarketBar
 } from '@store/slices/marketSlice';
-import type {
-  DepthSnapshot,
-  MarketKlineSnapshot,
-  MarketTickerSnapshot
-} from '@features/dashboard/types';
+import { logout } from '@store/slices/authSlice';
 import {
   normalizeBarEventPayload,
   normalizeDepthPayload,
@@ -20,7 +16,11 @@ import {
   type NormalizedBarEvent
 } from './marketNormalization';
 import { loadMarketSnapshot, resolveAggregationWindow } from './marketApi';
-import { subscribeWebSocket, type WebSocketSubscription } from './websocketHub';
+import {
+  isAuthenticationFailureCloseEvent,
+  subscribeWebSocket,
+  type WebSocketSubscription
+} from './websocketHub';
 
 export {
   normalizeBarEventPayload,
@@ -110,7 +110,11 @@ export class MarketRealtimeClient {
         this.dispatch(setFallbackMode('http-polling'));
         this.startPolling();
       },
-      onClose: () => {
+      onClose: (event) => {
+        if (isAuthenticationFailureCloseEvent(event)) {
+          this.dispatch(logout());
+          return;
+        }
         this.dispatch(setFallbackMode('http-polling'));
         if (this.started) {
           this.startPolling();
