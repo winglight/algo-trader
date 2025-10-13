@@ -11,7 +11,20 @@ const SettingsPage = lazy(() => import('@pages/SettingsPage'));
 const LogsPage = lazy(() => import('@pages/LogsPage'));
 const DocumentationPage = lazy(() => import('@pages/DocumentationPage'));
 
-const routes: RouteObject[] = [
+const enableTestRoutes = import.meta.env.DEV || import.meta.env.VITE_ENABLE_TEST_ROUTES === 'true';
+
+const testRoutes: RouteObject[] = [];
+
+if (enableTestRoutes) {
+  const StrategyDetailE2EPage = lazy(() => import('@pages/__tests__/StrategyDetailE2EPage'));
+  testRoutes.push({
+    path: '/__test__/strategy-detail',
+    element: <StrategyDetailE2EPage />,
+    errorElement: <RouteError />
+  });
+}
+
+const baseRoutes: RouteObject[] = [
   {
     path: '/',
     element: <DashboardPage />,
@@ -51,7 +64,12 @@ const routes: RouteObject[] = [
     path: '/docs',
     element: <DocumentationPage />,
     errorElement: <RouteError />
-  },
+  }
+];
+
+const routes: RouteObject[] = [
+  ...baseRoutes,
+  ...testRoutes,
   {
     path: '*',
     element: <RouteError status={404} message="未找到页面" />
