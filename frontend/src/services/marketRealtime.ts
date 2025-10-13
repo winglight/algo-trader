@@ -58,6 +58,8 @@ export class MarketRealtimeClient {
   private pollTimer: number | null = null;
   private pollingPromise: Promise<void> | null = null;
   private started = false;
+  private lastSubscribedSymbol: string | null = null;
+  private lastSubscribedTimeframe: string | null = null;
 
   constructor(options: MarketRealtimeClientOptions) {
     this.dispatch = options.dispatch;
@@ -80,6 +82,8 @@ export class MarketRealtimeClient {
     this.stopPolling();
     this.socketHandle?.dispose();
     this.socketHandle = null;
+    this.lastSubscribedSymbol = null;
+    this.lastSubscribedTimeframe = null;
   }
 
   private openSocket() {
@@ -98,10 +102,7 @@ export class MarketRealtimeClient {
       onOpen: () => {
         this.dispatch(setFallbackMode('websocket'));
         this.stopPolling();
-        const topics = Array.from(
-          new Set(['market.dom', 'market.depth', 'market.ticker', 'market.bar'])
-        );
-        this.send({ action: 'subscribe', topics });
+        this.subscribeToTopics({ force: true });
       },
       onMessage: (data) => {
         this.handleMessage(data);
@@ -121,6 +122,10 @@ export class MarketRealtimeClient {
         }
       }
     });
+  }
+
+  refreshSubscription() {
+    this.subscribeToTopics({ force: false });
   }
 
   private startPolling() {
@@ -253,5 +258,51 @@ export class MarketRealtimeClient {
 
   private send(message: Record<string, unknown>) {
     this.socketHandle?.send(message);
+  }
+
+  private subscribeToTopics({ force }: { force: boolean }) {
+    const handle = this.socketHandle;
+    if (!handle?.isOpen()) {
+      return;
+    }
+
+    const topics = Array.from(
+      new Set(['market.dom', 'market.depth', 'market.ticker', 'market.bar'])
+    );
+    if (!topics.length) {
+      return;
+    }
+
+    const rawSymbol = this.symbolProvider();
+    const symbol = typeof rawSymbol === 'string' ? rawSymbol.trim() : '';
+    const normalizedSymbol = symbol || null;
+    const rawTimeframe = this.timeframeProvider();
+    const timeframe = typeof rawTimeframe === 'string' ? rawTimeframe.trim() : '';
+    const normalizedTimeframe = timeframe || null;
+
+    if (
+      !force &&
+      normalizedSymbol === this.lastSubscribedSymbol &&
+      normalizedTimeframe === this.lastSubscribedTimeframe
+    ) {
+      return;
+    }
+
+    const payload: Record<string, unknown> = {
+      action: 'subscribe',
+      topics
+    };
+    if (normalizedSymbol) {
+      payload.symbol = normalizedSymbol;
+    }
+    if (normalizedTimeframe) {
+      payload.timeframe = normalizedTimeframe;
+    }
+
+    const sent = handle.send(payload);
+    if (sent) {
+      this.lastSubscribedSymbol = normalizedSymbol;
+      this.lastSubscribedTimeframe = normalizedTimeframe;
+    }
   }
 }
