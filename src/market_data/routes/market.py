@@ -41,12 +41,20 @@ async def get_historical(
             detail="end must be greater than or equal to start",
         )
 
-    items = await service.fetch_range(
-        symbol,
-        timeframe=timeframe or default_timeframe,
-        start=start,
-        end=end,
-    )
+    try:
+        items = await service.fetch_range(
+            symbol,
+            timeframe=timeframe or default_timeframe,
+            start=start,
+            end=end,
+        )
+    except MarketDataQueryError as exc:
+        detail: dict[str, object] = {"message": str(exc)}
+        if exc.reason:
+            detail["reason"] = exc.reason
+        if exc.hint:
+            detail["hint"] = exc.hint
+        raise HTTPException(status_code=exc.status_code, detail=detail) from exc
     return {
         "symbol": symbol,
         "timeframe": timeframe or default_timeframe,
@@ -85,10 +93,12 @@ async def get_kline(
             end=end,
         )
     except MarketDataQueryError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
-        ) from exc
+        detail: dict[str, object] = {"message": str(exc)}
+        if exc.reason:
+            detail["reason"] = exc.reason
+        if exc.hint:
+            detail["hint"] = exc.hint
+        raise HTTPException(status_code=exc.status_code, detail=detail) from exc
 
     return {
         "symbol": symbol,

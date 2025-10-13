@@ -33,6 +33,7 @@ __all__ = [
     "LocalDataIndexer",
     "BackfillRequest",
     "BackfillScheduler",
+    "DataUnavailableError",
 ]
 
 
@@ -60,6 +61,15 @@ class HistoricalBar:
             "close": float(self.close),
             "volume": float(self.volume),
         }
+
+
+class DataUnavailableError(LookupError):
+    """Raised when cached market data cannot be located on disk."""
+
+    def __init__(self, message: str, *, reason: str, hint: str | None = None) -> None:
+        super().__init__(message)
+        self.reason = reason
+        self.hint = hint
 
 
 class HistoricalDataProvider:
@@ -136,6 +146,46 @@ class HistoricalDataProvider:
         else:
             entries = await _scan_symbol_directory(self._base_path, data_type, symbol)
 
+        if not entries:
+            dataset_dir = self._resolve_dataset_dir(data_type, symbol)
+            hint = (
+                f"Expected cached parquet files under {dataset_dir}. "
+                "Run the backfill or live capture service to populate data."
+            )
+            if not dataset_dir.exists():
+                raise DataUnavailableError(
+                    (
+                        f"No cached data for symbol '{symbol}' using timeframe "
+                        f"'{data_type}' (directory {dataset_dir} is missing)."
+                    ),
+                    reason="dataset_missing",
+                    hint=hint,
+                )
+
+            parquet_files = list(dataset_dir.glob("*.parquet"))
+            if not parquet_files:
+                raise DataUnavailableError(
+                    (
+                        f"No cached data for symbol '{symbol}' using timeframe "
+                        f"'{data_type}' (directory {dataset_dir} contains no parquet files)."
+                    ),
+                    reason="dataset_empty",
+                    hint=hint,
+                )
+
+            raise DataUnavailableError(
+                (
+                    f"No cached data for symbol '{symbol}' using timeframe "
+                    f"'{data_type}' (index contains no files but {len(parquet_files)} parquet"
+                    " file(s) exist)."
+                ),
+                reason="index_out_of_date",
+                hint=(
+                    "Refresh the availability index or restart the market data service "
+                    "so it rescans the dataset directory."
+                ),
+            )
+
         records: list[dict[str, object]] = []
         for entry in entries:
             if start_utc and entry.end and entry.end < start_utc:
@@ -157,6 +207,26 @@ class HistoricalDataProvider:
                 if (start_utc is None or record["timestamp"] >= start_utc)
                 and (end_utc is None or record["timestamp"] <= end_utc)
             ]
+
+        if not records:
+            window_message = "requested window"
+            if start_utc and end_utc:
+                window_message = (
+                    f"range {start_utc.isoformat()} - {end_utc.isoformat()}"
+                )
+            elif start_utc:
+                window_message = f"start {start_utc.isoformat()}"
+            elif end_utc:
+                window_message = f"end {end_utc.isoformat()}"
+
+            raise DataUnavailableError(
+                (
+                    f"No cached bars for symbol '{symbol}' using timeframe '{data_type}' "
+                    f"within the {window_message}."
+                ),
+                reason="window_empty",
+                hint="Call /market/availability to inspect the cached time ranges and adjust the query window.",
+            )
 
         records.sort(key=lambda item: item["timestamp"])
         return records
@@ -585,17 +655,17 @@ _TIMEFRAME_PATTERN = re.compile(r"^(?:bar_)?(?P<value>\d+)(?P<unit>[smhdw])s?$",
 
 def _normalise_timeframe(timeframe: str) -> str:
     timeframe = timeframe.strip()
-    if timeframe.startswith("bar_"):
-        match = _TIMEFRAME_PATTERN.match(timeframe)
-        if match:
-            value = match.group("value")
-            unit = match.group("unit").lower()
-            return f"bar_{value}{unit}"
-        return timeframe
+    if not timeframe:
+        raise ValueError("timeframe must be a non-empty string")
 
     match = _TIMEFRAME_PATTERN.match(timeframe)
     if not match:
-        return f"bar_{timeframe}"
+        raise ValueError(
+            (
+                f"Unsupported timeframe '{timeframe}'. Use compact tokens such as "
+                "'1s', '5m', '1h', or include the 'bar_' prefix (e.g. 'bar_1m')."
+            )
+        )
 
     value = match.group("value")
     unit = match.group("unit").lower()
