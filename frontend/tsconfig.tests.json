@@ -12,6 +12,10 @@
   "include": [
     "src/services/ordersApi.test.ts",
     "src/services/marketRealtime.test.ts",
+    "src/services/strategyRealtime.integration.test.ts",
+    "src/store/slices/strategiesSlice.detail.test.ts",
+    "src/features/strategies/components/StrategyDetailPanel.integration.test.tsx",
+    "src/features/strategies/components/visualUtils.test.ts",
     "types/**/*.d.ts"
   ],
   "exclude": []

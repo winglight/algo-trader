@@ -159,6 +159,65 @@ export interface StrategyPerformanceSnapshot {
   realtime?: Record<string, number | string | null> | null;
   updatedAt?: string | null;
   period: string;
+  charts?: StrategyPerformanceCharts | null;
+  calendar?: StrategyPnLCalendar | null;
+}
+
+export interface StrategyPerformancePoint {
+  timestamp: string;
+  value: number;
+}
+
+export interface StrategyDistributionPoint {
+  bucket: string;
+  value: number;
+}
+
+export interface StrategyPerformanceCharts {
+  cumulativePnl: StrategyPerformancePoint[];
+  drawdown: StrategyPerformancePoint[];
+  distribution: StrategyDistributionPoint[];
+  winLoss: StrategyDistributionPoint[];
+}
+
+export interface StrategyPnLCalendarDay {
+  date: string;
+  pnl: number;
+}
+
+export interface StrategyPnLCalendarMonth {
+  month: string;
+  days: StrategyPnLCalendarDay[];
+}
+
+export interface StrategyPnLCalendar {
+  months: StrategyPnLCalendarMonth[];
+  start?: string | null;
+  end?: string | null;
+}
+
+export interface StrategyCandlePoint {
+  timestamp: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
+export interface StrategyCandleSignal {
+  timestamp: string;
+  side: string;
+  price: number;
+  pnl?: number | null;
+}
+
+export interface StrategyCandlesSnapshot {
+  interval: string;
+  candles: StrategyCandlePoint[];
+  signals: StrategyCandleSignal[];
+  trend?: StrategyPerformancePoint[];
+  dom?: Array<Record<string, unknown>>;
 }
 
 export interface StrategyItem {
@@ -179,6 +238,51 @@ export interface StrategyItem {
   enabled?: boolean;
   active?: boolean;
   tags?: string[] | null;
+  dataSource?: string | null;
+  strategyOrigin?: string | null;
+  triggerCount?: number | null;
+  lastTriggeredAt?: string | null;
+}
+
+export interface StrategyRuntimeSnapshotData {
+  summary: Record<string, number | string | null>;
+  refreshedAt?: string | null;
+  [key: string]: unknown;
+}
+
+export interface StrategyRuntimeDetail {
+  strategyId: string;
+  status: { active: boolean; enabled: boolean };
+  snapshot: StrategyRuntimeSnapshotData;
+  triggerCount?: number | null;
+  lastTriggeredAt?: string | null;
+}
+
+export interface StrategyDetailSummary {
+  id: string;
+  name: string;
+  description?: string | null;
+  strategyType?: string | null;
+  primarySymbol?: string | null;
+  dataSource?: string | null;
+  strategyOrigin?: string | null;
+  triggerCount?: number | null;
+  lastTriggeredAt?: string | null;
+  schedule?: StrategyScheduleConfig | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+  parameters?: Record<string, unknown> | null;
+}
+
+export interface StrategyRiskSettings {
+  strategyId: string;
+  maxPosition?: number | null;
+  forbidPyramiding: boolean;
+  lossThreshold?: number | null;
+  lossDurationMinutes?: number | null;
+  notifyOnBreach: boolean;
+  createdAt?: string | null;
+  updatedAt?: string | null;
 }
 
 export interface NotificationItem {

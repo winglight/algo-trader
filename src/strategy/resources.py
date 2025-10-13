@@ -15,7 +15,7 @@ from .metrics import (
     StrategyPerformanceService,
 )
 from .registry import StrategyRegistry
-from .repository import StrategyRepository
+from .repository import StrategyRepository, StrategyRiskSettingsRepository
 from .runner import StrategyRunner
 from .base import StrategyManager, StrategyRegistrationError
 from .templates import DomMomentumStrategy, MeanReversionStrategy
@@ -40,6 +40,7 @@ class StrategyServiceResources:
     runner_factory: Callable[[StrategyManager], StrategyRunner] | None = None
     shared_dependencies: dict[str, Any] = field(default_factory=dict)
     repository: StrategyRepository | None = None
+    risk_repository: StrategyRiskSettingsRepository | None = None
     _settings: "StrategyServiceSettings | None" = field(
         default=None, init=False, repr=False
     )
@@ -57,6 +58,10 @@ class StrategyServiceResources:
             self.performance_service = StrategyPerformanceService(store)
         if self.metrics_scheduler is None:
             self.metrics_scheduler = StrategyMetricsScheduler(self.performance_service)
+        if self.repository is not None and self.risk_repository is None:
+            self.risk_repository = StrategyRiskSettingsRepository(
+                self.repository.session_factory
+            )
         if self.runner_factory is None:
             self.runner_factory = lambda manager: StrategyRunner(
                 manager, order_handler=self._default_order_handler
