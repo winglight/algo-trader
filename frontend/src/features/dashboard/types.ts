@@ -113,6 +113,24 @@ export interface StrategyFileItem {
   path: string;
   name: string;
   module: string;
+  metadata?: StrategyFileMetadata | null;
+}
+
+export interface StrategyFileMetadata {
+  className?: string | null;
+  qualifiedName?: string | null;
+  baseClass?: string | null;
+  baseClassPath?: string | null;
+  strategyType?: string | null;
+  strategyName?: string | null;
+  filePath?: string | null;
+  description?: string | null;
+  parameters?: StrategyParameterConfig[] | null;
+  schedule?: {
+    skipWeekends?: boolean | null;
+    windows?: StrategyScheduleWindow[] | null;
+  } | null;
+  summaryPoints?: string[] | null;
 }
 
 export interface StrategyMetricsSnapshot {
