@@ -473,12 +473,45 @@ class MarketDataService:
         return client
 
     async def _resolve_contract(self, config: MarketDataSubscription) -> Any:
-        if config.contract is not None:
-            return config.contract
+        contract = config.contract
+        if contract is not None and getattr(contract, "conId", None):
+            return contract
+
         result = self._contract_resolver(config)
         if inspect.isawaitable(result):
-            return await result  # type: ignore[return-value]
-        return result
+            contract = await result  # type: ignore[assignment]
+        else:
+            contract = result
+
+        if contract is None:
+            raise MarketDataServiceError(
+                f"Contract resolver returned None for {config.subscription_id}"
+            )
+
+        needs_qualification = hasattr(contract, "conId") and not getattr(
+            contract, "conId", None
+        )
+        if needs_qualification:
+            client = await self._ensure_ib_client()
+            qualifier = getattr(client, "qualify_contract", None)
+            if qualifier is None:
+                LOGGER.debug(
+                    "IB client does not expose qualify_contract; using contract as-is for %s",
+                    config.subscription_id,
+                )
+            else:
+                try:
+                    contract = await qualifier(contract)
+                except Exception as exc:
+                    LOGGER.exception(
+                        "Failed to qualify contract for %s", config.subscription_id
+                    )
+                    raise MarketDataServiceError(
+                        f"Unable to qualify contract for {config.subscription_id}: {exc}"
+                    ) from exc
+
+        config.contract = contract
+        return contract
 
     async def _handle_bar_update(self, handle: _SubscriptionHandle, bar: HistoricalBar) -> None:
         throttle = handle.config.bar_throttle(self.settings)

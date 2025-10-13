@@ -428,6 +428,22 @@ class IBAsyncClient:
                 ticker.updateEvent -= handle_update  # type: ignore[attr-defined]
             await self._run_with_ib(lambda client: client.cancelMktData(contract))
 
+    async def qualify_contract(self, contract: Any) -> Any:
+        """Populate missing identifiers by qualifying a contract with IB."""
+
+        async def qualify(ib: IB) -> Any:
+            qualified = await ib.qualifyContractsAsync(contract)
+            if not qualified:
+                raise IBMarketDataError("Contract qualification returned no results")
+            return qualified[0]
+
+        try:
+            return await self._run_with_ib_async(qualify)
+        except IBMarketDataError:
+            raise
+        except Exception as exc:  # pragma: no cover - network failure
+            raise IBMarketDataError("Failed to qualify contract") from exc
+
     async def _submit_order(self, contract: Any, order: Any) -> OrderResult:
         try:
             return await self._run_with_ib(lambda ib: self._place_order(ib, contract, order))
