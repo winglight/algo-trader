@@ -2,6 +2,16 @@
 
 当访问 `/market/kline`（例如：`/market/kline?symbol=MNQ&interval_seconds=300&duration_seconds=40000`）返回 `count: 0` 且 `items: []` 时，通常意味着聚合阶段在本地缓存中没有找到可用的 1 秒级别原始数据。可以按以下步骤排查：
 
+## 0. 检查 Market Data 服务与数据目录
+
+在排查任何前端症状之前，先确认后台的 Market Data 服务已经成功启动，并且正在写入配置的本地目录：
+
+- 通过 `docker compose ps market-data-service` 或 `scripts/backend.sh market-data status` 查看进程是否在运行，并关注日志里是否包含
+  `Started Market Data Service` 或订阅成功的提示。
+- 核对 `.env.market_data`（或部署所用的环境文件）中的 `MARKET_DATA_PATH`，默认值为 `data/market_data`。如果目录不存在，说明服务
+  尚未落盘任何行情；可检查 IB 连接、Redis 推送或启动参数是否正确。
+- 手动 `ls data/market_data` 或 `ls $MARKET_DATA_PATH`，确认目录已被创建。若目录缺失，请先修复数据服务，再重新加载仪表盘。
+
 ## 1. 确认聚合依赖的时间范围
 `src/market_data/routes/market.py` 中的接口会把 `interval_seconds`、`duration_seconds` 转换成 `timedelta` 并传递给 `MarketDataQueryService.aggregate()`【F:src/market_data/routes/market.py†L34-L75】。在服务端，`HistoricalDataProvider.aggregate_bars()` 会以 `duration_seconds` 决定回溯的时间窗口，默认以当前时间或显式传入的 `end` 为止向前取数据【F:src/market_data/storage.py†L123-L172】。
 
