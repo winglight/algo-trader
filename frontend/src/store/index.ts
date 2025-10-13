@@ -3,6 +3,7 @@ import accountReducer from './slices/accountSlice';
 import authReducer from './slices/authSlice';
 import marketReducer from './slices/marketSlice';
 import notificationsReducer from './slices/notificationsSlice';
+import notificationSettingsReducer from './slices/notificationSettingsSlice';
 import ordersReducer from './slices/ordersSlice';
 import realtimeReducer from './slices/realtimeSlice';
 import riskReducer from './slices/riskSlice';
@@ -23,6 +24,7 @@ export const store = configureStore({
     risk: riskReducer,
     strategies: strategiesReducer,
     notifications: notificationsReducer,
+    notificationSettings: notificationSettingsReducer,
     market: marketReducer,
     realtime: realtimeReducer,
     optimizer: optimizerReducer,
