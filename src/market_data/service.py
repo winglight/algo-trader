@@ -8,7 +8,7 @@ import inspect
 from collections.abc import Awaitable, Callable
 from contextlib import suppress, aclosing
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 import math
 import re
 from typing import Any, Iterable, Mapping
@@ -48,6 +48,23 @@ _INDEX_FUTURE_SYMBOLS: frozenset[str] = frozenset(
     }
 )
 
+_CONTRACT_MONTH_CODES: dict[str, int] = {
+    "F": 1,
+    "G": 2,
+    "H": 3,
+    "J": 4,
+    "K": 5,
+    "M": 6,
+    "N": 7,
+    "Q": 8,
+    "U": 9,
+    "V": 10,
+    "X": 11,
+    "Z": 12,
+}
+
+_QUARTERLY_CONTRACT_MONTHS: tuple[int, ...] = (3, 6, 9, 12)
+
 
 def _normalise_index_future_exchange(symbol: str, exchange: str | None) -> str:
     """Return the appropriate exchange for well-known equity index futures."""
@@ -57,6 +74,112 @@ def _normalise_index_future_exchange(symbol: str, exchange: str | None) -> str:
         if normalised_exchange in {"", "SMART", "CME"}:
             return "GLOBEX"
     return normalised_exchange
+
+
+def _third_friday(year: int, month: int) -> date:
+    """Return the third Friday for the given month."""
+
+    first_day = date(year, month, 1)
+    # weekday(): Monday == 0, Friday == 4
+    days_until_friday = (4 - first_day.weekday()) % 7
+    first_friday = first_day + timedelta(days=days_until_friday)
+    return first_friday + timedelta(days=14)
+
+
+def _resolve_year_from_suffix(year_code: str, *, today: date | None = None) -> int | None:
+    """Resolve a year from a suffix embedded within a local symbol."""
+
+    if not year_code or not year_code.isdigit():
+        return None
+
+    digits = len(year_code)
+    suffix = int(year_code)
+    if today is None:
+        today = date.today()
+
+    if digits >= 4:
+        return suffix
+
+    current_year = today.year
+    base = current_year - (current_year % (10**digits))
+    year = base + suffix
+
+    # Ensure the inferred year is not unreasonably in the past. Allow a one-year
+    # lag so that recently expired contracts can still be referenced.
+    while year < current_year - 1:
+        year += 10**digits
+
+    return year
+
+
+def _expiry_from_local_symbol(local_symbol: str, *, today: date | None = None) -> str | None:
+    """Attempt to infer an expiry from an IB local symbol."""
+
+    simplified = re.sub(r"\s+", "", local_symbol or "").upper()
+    if not simplified:
+        return None
+
+    match = re.match(r"^[A-Z]+([FGHJKMNQUVXZ])(\d{1,4})$", simplified)
+    if not match:
+        return None
+
+    month_code, year_code = match.groups()
+    month = _CONTRACT_MONTH_CODES.get(month_code)
+    if month is None:
+        return None
+
+    year = _resolve_year_from_suffix(year_code, today=today)
+    if year is None:
+        return None
+
+    expiry = _third_friday(year, month)
+    return expiry.strftime("%Y%m%d")
+
+
+def _nearest_quarterly_expiry(*, today: date | None = None, offset: int = 0) -> str:
+    """Return the next quarterly equity index future expiry date."""
+
+    if today is None:
+        today = date.today()
+
+    quarter_offset = max(0, int(offset))
+    year = today.year
+    while True:
+        for month in _QUARTERLY_CONTRACT_MONTHS:
+            expiry = _third_friday(year, month)
+            if expiry < today:
+                continue
+            if quarter_offset:
+                quarter_offset -= 1
+                continue
+            return expiry.strftime("%Y%m%d")
+        year += 1
+
+
+def _infer_future_expiry(
+    symbol: str,
+    metadata: Mapping[str, Any],
+    *,
+    local_symbol: str | None = None,
+    today: date | None = None,
+) -> str:
+    """Infer a future contract expiry when one is not provided."""
+
+    if local_symbol:
+        inferred = _expiry_from_local_symbol(local_symbol, today=today)
+        if inferred:
+            return inferred
+
+    offset_value = metadata.get("expiry_offset") or metadata.get("front_month_offset")
+    try:
+        quarter_offset = int(offset_value) if offset_value is not None else 0
+    except (TypeError, ValueError):
+        quarter_offset = 0
+
+    if symbol.upper() in _INDEX_FUTURE_SYMBOLS:
+        return _nearest_quarterly_expiry(today=today, offset=quarter_offset)
+
+    return ""
 
 __all__ = [
     "MarketDataServiceError",
@@ -1153,6 +1276,13 @@ class MarketDataService:
             "contractMonth",
         )
         expiry = str(expiry) if expiry is not None else ""
+
+        if sec_type == "FUT" and not expiry:
+            expiry = _infer_future_expiry(
+                symbol,
+                metadata,
+                local_symbol=local_symbol,
+            )
 
         strike_value = metadata_value("strike")
         try:
