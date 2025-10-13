@@ -84,6 +84,7 @@ async def start_market_subscription(
 @router.post(
     "/subscription/stop",
     response_model=MarketDataSubscriptionStopResponse,
+    status_code=status.HTTP_202_ACCEPTED,
     summary="Stop an existing streaming subscription",
 )
 async def stop_market_subscription(

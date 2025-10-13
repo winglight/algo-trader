@@ -296,7 +296,9 @@ def market_app() -> Iterator[TestClient]:
         if request.url.path == "/market/subscription/stop":
             body = json.loads(request.content.decode())
             assert body["subscription_id"] == "sub-es"
-            return httpx.Response(200, json={"subscription_id": body["subscription_id"]})
+            return httpx.Response(
+                202, json={"subscription_id": body["subscription_id"]}
+            )
         if request.url.path == "/market/subscription":
             return httpx.Response(200, json=subscription_list_payload)
         if request.url.path == "/market/ticker/latest":
@@ -435,7 +437,9 @@ async def test_market_data_client_subscription_methods() -> None:
         if path == "/market/subscription/stop":
             body = json.loads(request.content.decode())
             assert body["subscription_id"] == "sub-es"
-            return httpx.Response(200, json={"subscription_id": body["subscription_id"]})
+            return httpx.Response(
+                202, json={"subscription_id": body["subscription_id"]}
+            )
         if path == "/market/subscription":
             return httpx.Response(
                 200,
@@ -977,7 +981,7 @@ def test_market_subscription_routes(market_app: TestClient) -> None:
             json={"subscription_id": subscription_id},
             headers=headers,
         )
-        assert stop.status_code == 200
+        assert stop.status_code == 202
         assert stop.json()["subscription_id"] == subscription_id
 
 
