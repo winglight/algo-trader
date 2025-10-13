@@ -101,6 +101,35 @@ def test_create_app_initializes_resources() -> None:
     assert payload == {"redis": True, "database": True, "queues": True}
 
 
+def test_create_app_auto_configures_redis_from_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SERVER_AUTO_CONFIGURE_REDIS", "1")
+    monkeypatch.setenv(
+        "REDIS_URL",
+        "rediss://user:secret@redis.internal:6385/4?ssl=false&decode_responses=1&"
+        "socket_timeout=1.5&health_check_interval=7.5",
+    )
+
+    app = create_app(settings=AppSettings(), resources=AppResources())
+
+    resources = app.state.resources
+    manager = resources.redis_manager
+    assert manager is not None
+
+    settings = getattr(manager, "_settings", None)
+    assert settings is not None
+    assert settings.host == "redis.internal"
+    assert settings.port == 6385
+    assert settings.db == 4
+    assert settings.password == "secret"
+    assert settings.use_ssl is False  # overridden via query parameters
+    assert settings.decode_responses is True
+    assert settings.socket_timeout == 1.5
+    assert settings.health_check_interval == 7.5
+    assert settings.extra_options.get("username") == "user"
+
+
 def test_create_app_configures_logging_from_environment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
