@@ -62,10 +62,16 @@ interface FormState {
 
 const createId = (): string => Math.random().toString(36).slice(2, 10);
 
-const createWindowDraft = (window?: StrategyScheduleWindow): WindowDraft => ({
+const DEFAULT_WINDOW: StrategyScheduleWindow = { start: '00:00', end: '23:59' };
+const EMPTY_WINDOW: StrategyScheduleWindow = { start: '', end: '' };
+
+const createWindowDraft = (
+  window?: StrategyScheduleWindow | null,
+  fallback: StrategyScheduleWindow = EMPTY_WINDOW
+): WindowDraft => ({
   id: createId(),
-  start: window?.start ?? '',
-  end: window?.end ?? ''
+  start: window?.start ?? fallback.start,
+  end: window?.end ?? fallback.end
 });
 
 const toParameterDraft = (parameter: StrategyParameterConfig): ParameterDraft => ({
@@ -146,7 +152,7 @@ const defaultFormState: FormState = {
   templateId: '',
   description: '',
   skipWeekends: true,
-  windows: [createWindowDraft()],
+  windows: [createWindowDraft(null, DEFAULT_WINDOW)],
   parameters: [],
   enabled: true,
   active: false,
@@ -157,6 +163,124 @@ const defaultFormState: FormState = {
 };
 
 const STRATEGY_FILE_BASE = 'src/strategies';
+const CANDLE_BASE_TEMPLATE_ID = 'src.strategies.candle.CandleSubscriptionStrategy';
+const DOM_BASE_TEMPLATE_ID = 'src.strategies.dom.DOMSubscriptionStrategy';
+
+const BASE_TEMPLATE_OPTIONS: StrategyTemplateItem[] = [
+  {
+    id: CANDLE_BASE_TEMPLATE_ID,
+    name: 'CandleSubscriptionStrategy',
+    description: '基于K线数据的策略基类',
+    parameters: null
+  },
+  {
+    id: DOM_BASE_TEMPLATE_ID,
+    name: 'DOMSubscriptionStrategy',
+    description: '基于DOM盘口数据的策略基类',
+    parameters: null
+  }
+];
+
+const resolveTemplateIdFromMetadata = (
+  metadata: StrategyFileItem['metadata'] | null | undefined
+): string | null => {
+  if (!metadata) {
+    return null;
+  }
+  if (metadata.baseClassPath) {
+    return metadata.baseClassPath;
+  }
+  if (metadata.baseClass === 'CandleSubscriptionStrategy') {
+    return CANDLE_BASE_TEMPLATE_ID;
+  }
+  if (metadata.baseClass === 'DOMSubscriptionStrategy') {
+    return DOM_BASE_TEMPLATE_ID;
+  }
+  return null;
+};
+
+const createWindowDraftsFromMetadata = (
+  metadata: StrategyFileItem['metadata'] | null | undefined
+): WindowDraft[] => {
+  if (!metadata?.schedule) {
+    return [createWindowDraft(null, DEFAULT_WINDOW)];
+  }
+  const windowsSource = metadata.schedule.windows?.length
+    ? metadata.schedule.windows
+    : [DEFAULT_WINDOW];
+  return windowsSource.map((window) => {
+    if (!window) {
+      return createWindowDraft(null, DEFAULT_WINDOW);
+    }
+    const start =
+      typeof window.start === 'string' ? window.start : window.start != null ? String(window.start) : '';
+    const end = typeof window.end === 'string' ? window.end : window.end != null ? String(window.end) : '';
+    const normalized: StrategyScheduleWindow = {
+      start: start || DEFAULT_WINDOW.start,
+      end: end || DEFAULT_WINDOW.end
+    };
+    return createWindowDraft(normalized, DEFAULT_WINDOW);
+  });
+};
+
+const applyMetadataToFormState = (
+  previous: FormState,
+  metadata: StrategyFileItem['metadata'] | null | undefined,
+  options: { forceName?: boolean } = {}
+): FormState => {
+  if (!metadata) {
+    return previous;
+  }
+
+  const templateId = resolveTemplateIdFromMetadata(metadata);
+  const parametersDraft = Array.isArray(metadata.parameters)
+    ? metadata.parameters.map((parameter) => toParameterDraft(parameter))
+    : metadata.parameters === null
+      ? []
+      : previous.parameters;
+  const windows = createWindowDraftsFromMetadata(metadata);
+
+  const nextState: FormState = {
+    ...previous,
+    templateId: templateId ?? previous.templateId,
+    description: metadata.description ?? previous.description,
+    parameters: parametersDraft,
+    skipWeekends:
+      typeof metadata.schedule?.skipWeekends === 'boolean'
+        ? metadata.schedule.skipWeekends
+        : previous.skipWeekends,
+    windows
+  };
+
+  if (metadata.strategyName) {
+    const trimmed = metadata.strategyName.trim();
+    if (
+      options.forceName ||
+      !previous.name.trim() ||
+      (previous.strategyFile && previous.name === toStrategyNameFromFile(previous.strategyFile))
+    ) {
+      nextState.name = trimmed;
+    }
+  }
+
+  if (Array.isArray(metadata.parameters)) {
+    const symbolParameter = metadata.parameters.find((parameter) => parameter.name === 'symbol');
+    if (symbolParameter && symbolParameter.value !== undefined && symbolParameter.value !== null) {
+      const rawValue = symbolParameter.value;
+      if (typeof rawValue === 'string') {
+        nextState.symbol = rawValue;
+      } else if (typeof rawValue === 'number') {
+        nextState.symbol = String(rawValue);
+      } else if (typeof rawValue === 'boolean') {
+        nextState.symbol = rawValue ? 'true' : 'false';
+      } else {
+        nextState.symbol = String(rawValue);
+      }
+    }
+  }
+
+  return nextState;
+};
 
 const toSnakeCase = (value: string): string => {
   const trimmed = value.trim();
@@ -227,17 +351,66 @@ function StrategyEditorModal({
 }: StrategyEditorModalProps) {
   const [formState, setFormState] = useState<FormState>(defaultFormState);
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [metadataAppliedFor, setMetadataAppliedFor] = useState<string | null>(null);
+
+  const availableTemplates = useMemo(() => {
+    const map = new Map<string, StrategyTemplateItem>();
+    for (const template of BASE_TEMPLATE_OPTIONS) {
+      map.set(template.id, { ...template });
+    }
+
+    templates.forEach((template) => {
+      if (!template?.id) {
+        return;
+      }
+      const existing = map.get(template.id);
+      if (existing) {
+        map.set(template.id, {
+          ...existing,
+          description: template.description ?? existing.description ?? null,
+          parameters: template.parameters ?? existing.parameters ?? null
+        });
+        return;
+      }
+      map.set(template.id, template);
+    });
+
+    files.forEach((file) => {
+      const metadata = file.metadata ?? null;
+      if (!metadata) {
+        return;
+      }
+      const baseId = resolveTemplateIdFromMetadata(metadata);
+      if (!baseId) {
+        return;
+      }
+      const existing = map.get(baseId);
+      const name =
+        metadata.baseClass ?? existing?.name ?? (baseId.includes('.') ? baseId.split('.').pop() ?? baseId : baseId);
+      const parameters = metadata.parameters?.length ? metadata.parameters : existing?.parameters ?? null;
+      const description = existing?.description ?? null;
+      map.set(baseId, {
+        id: baseId,
+        name,
+        description,
+        parameters
+      });
+    });
+
+    return Array.from(map.values());
+  }, [files, templates]);
 
   useEffect(() => {
     if (!open) {
       setFormState(defaultFormState);
       setValidationError(null);
+      setMetadataAppliedFor(null);
       return;
     }
 
     const scheduleWindows = strategy?.schedule?.windows?.length
-      ? strategy.schedule.windows.map((window) => createWindowDraft(window))
-      : [createWindowDraft()];
+      ? strategy.schedule.windows.map((window) => createWindowDraft(window, EMPTY_WINDOW))
+      : [createWindowDraft(null, DEFAULT_WINDOW)];
 
     const parameters = strategy?.parameters?.length
       ? strategy.parameters.map((parameter) => toParameterDraft(parameter))
@@ -267,12 +440,49 @@ function StrategyEditorModal({
       autoGenerateFile: !normalizedExistingFilePath
     });
     setValidationError(null);
+    setMetadataAppliedFor(null);
   }, [open, strategy]);
 
   const selectedTemplate = useMemo(
-    () => templates.find((template) => template.id === formState.templateId) ?? null,
-    [templates, formState.templateId]
+    () => availableTemplates.find((template) => template.id === formState.templateId) ?? null,
+    [availableTemplates, formState.templateId]
   );
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    if (formState.templateId || !availableTemplates.length) {
+      return;
+    }
+    setFormState((previous) => {
+      if (previous.templateId || !availableTemplates.length) {
+        return previous;
+      }
+      return { ...previous, templateId: availableTemplates[0].id };
+    });
+  }, [open, availableTemplates, formState.templateId]);
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    if (formState.fileMode !== 'existing') {
+      return;
+    }
+    if (!formState.strategyFile) {
+      return;
+    }
+    if (metadataAppliedFor === formState.strategyFile) {
+      return;
+    }
+    const metadata = files.find((file) => file.path === formState.strategyFile)?.metadata ?? null;
+    if (!metadata) {
+      return;
+    }
+    setFormState((previous) => applyMetadataToFormState(previous, metadata));
+    setMetadataAppliedFor(formState.strategyFile);
+  }, [open, formState.strategyFile, formState.fileMode, files, metadataAppliedFor]);
 
   const resolvedStrategyFile = useMemo(() => {
     if (formState.fileMode === 'existing') {
@@ -315,15 +525,17 @@ function StrategyEditorModal({
 
   const handleTemplateChange = (event: ChangeEvent<HTMLSelectElement>) => {
     const templateId = event.target.value;
-    setFormState((previous) => ({
-      ...previous,
-      templateId,
-      parameters:
-        templateId && templates.length
-          ? (templates.find((template) => template.id === templateId)?.parameters ?? [])
-              .map((parameter) => toParameterDraft(parameter))
-          : previous.parameters
-    }));
+    setFormState((previous) => {
+      const template = availableTemplates.find((item) => item.id === templateId) ?? null;
+      const parameters = templateId
+        ? template?.parameters?.map((parameter) => toParameterDraft(parameter)) ?? []
+        : previous.parameters;
+      return {
+        ...previous,
+        templateId,
+        parameters
+      };
+    });
   };
 
   const handleFileSelectChange = (event: ChangeEvent<HTMLSelectElement>) => {
@@ -333,8 +545,10 @@ function StrategyEditorModal({
         ...previous,
         fileMode: 'new',
         autoGenerateFile: true,
-        strategyFile: previous.name ? toFileName(previous.name) : ''
+        strategyFile: previous.name ? toFileName(previous.name) : '',
+        windows: previous.windows.length ? previous.windows : [createWindowDraft(null, DEFAULT_WINDOW)]
       }));
+      setMetadataAppliedFor(null);
       return;
     }
     setFormState((previous) => {
@@ -342,14 +556,21 @@ function StrategyEditorModal({
       const derivedName = matching
         ? toStrategyNameFromFile(matching.path)
         : toStrategyNameFromFile(fileValue);
-      return {
+      let nextState: FormState = {
         ...previous,
         fileMode: 'existing',
         autoGenerateFile: false,
         strategyFile: fileValue,
         name: derivedName
       };
+      if (matching?.metadata) {
+        nextState = applyMetadataToFormState(nextState, matching.metadata, { forceName: true });
+      } else if (!nextState.windows.length) {
+        nextState.windows = [createWindowDraft(null, DEFAULT_WINDOW)];
+      }
+      return nextState;
     });
+    setMetadataAppliedFor(fileValue);
   };
 
   const handleWindowChange = (id: string, field: keyof StrategyScheduleWindow) => (
@@ -372,7 +593,7 @@ function StrategyEditorModal({
   const handleAddWindow = () => {
     setFormState((previous) => ({
       ...previous,
-      windows: [...previous.windows, createWindowDraft()]
+      windows: [...previous.windows, createWindowDraft(null, EMPTY_WINDOW)]
     }));
   };
 
@@ -518,7 +739,7 @@ function StrategyEditorModal({
                   onChange={handleTemplateChange}
                 >
                   <option value="">手动配置</option>
-                  {templates.map((template) => (
+                  {availableTemplates.map((template) => (
                     <option key={template.id} value={template.id}>
                       {template.name}
                     </option>
