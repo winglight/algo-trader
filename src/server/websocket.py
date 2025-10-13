@@ -25,11 +25,48 @@ __all__ = ["WebSocketHub", "forward_redis_events", "authenticate_websocket"]
 class WebSocketHub:
     """Manage WebSocket clients, subscriptions and event fan-out."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, allowed_topics: Iterable[str] | None = None) -> None:
         self._clients: MutableMapping[str, WebSocket] = {}
         self._metadata: MutableMapping[str, dict[str, Any]] = {}
         self._subscriptions: MutableMapping[str, set[str]] = defaultdict(set)
         self._lock = asyncio.Lock()
+        self._allowed_topics = self._normalize_allowed_topics(allowed_topics)
+
+    @staticmethod
+    def _normalize_allowed_topics(
+        topics: Iterable[str] | None,
+    ) -> frozenset[str] | None:
+        if topics is None:
+            return None
+        normalized: set[str] = set()
+        for topic in topics:
+            if not isinstance(topic, str):
+                continue
+            candidate = topic.strip()
+            if candidate:
+                normalized.add(candidate)
+        return frozenset(normalized)
+
+    def set_allowed_topics(self, topics: Iterable[str] | None) -> None:
+        """Update the collection of topics clients are allowed to subscribe to."""
+
+        self._allowed_topics = self._normalize_allowed_topics(topics)
+
+    def _filter_topics(self, topics: Any) -> tuple[list[str], list[str]]:
+        normalized = _normalize_topics(topics)
+        if not normalized:
+            return [], []
+        allowed = self._allowed_topics
+        if allowed is None:
+            return normalized, []
+        valid: list[str] = []
+        rejected: list[str] = []
+        for topic in normalized:
+            if topic in allowed:
+                valid.append(topic)
+            else:
+                rejected.append(topic)
+        return valid, rejected
 
     async def register_client(
         self, client_id: str, websocket: WebSocket, *, user: Mapping[str, Any] | None = None
@@ -81,7 +118,7 @@ class WebSocketHub:
     async def subscribe(self, client_id: str, topics: Iterable[str]) -> list[str]:
         """Subscribe the client to a collection of topics."""
 
-        normalized = _normalize_topics(topics)
+        normalized, _ = self._filter_topics(topics)
         async with self._lock:
             for topic in normalized:
                 self._subscriptions.setdefault(topic, set()).add(client_id)
@@ -95,7 +132,7 @@ class WebSocketHub:
                 removed = list(self._collect_and_remove(client_id))
             return removed
 
-        normalized = _normalize_topics(topics)
+        normalized, _ = self._filter_topics(topics)
         async with self._lock:
             for topic in normalized:
                 subscribers = self._subscriptions.get(topic)
@@ -178,14 +215,39 @@ class WebSocketHub:
         action = action.lower()
         if action == "subscribe":
             topics = payload.get("topics") or payload.get("topic")
-            normalized = _normalize_topics(topics)
+            normalized, rejected = self._filter_topics(topics)
+            if rejected:
+                LOGGER.warning(
+                    "Client %s attempted to subscribe to invalid topics: %s",
+                    client_id,
+                    ", ".join(sorted(rejected)),
+                )
+                return {
+                    "type": "error",
+                    "message": "Invalid topics requested: " + ", ".join(sorted(rejected)),
+                }
             if not normalized:
                 return {"type": "error", "message": "No topics provided"}
             subscribed = await self.subscribe(client_id, normalized)
             return {"type": "ack", "action": "subscribe", "topics": subscribed}
         if action == "unsubscribe":
             topics = payload.get("topics") or payload.get("topic")
-            normalized = _normalize_topics(topics) if topics is not None else None
+            if topics is None:
+                normalized = None
+            else:
+                normalized, rejected = self._filter_topics(topics)
+                if rejected:
+                    LOGGER.warning(
+                        "Client %s attempted to unsubscribe from invalid topics: %s",
+                        client_id,
+                        ", ".join(sorted(rejected)),
+                    )
+                    return {
+                        "type": "error",
+                        "message": "Invalid topics requested: " + ", ".join(sorted(rejected)),
+                    }
+                if not normalized:
+                    return {"type": "error", "message": "No topics provided"}
             removed = await self.unsubscribe(client_id, normalized)
             return {"type": "ack", "action": "unsubscribe", "topics": removed}
         if action == "list":
