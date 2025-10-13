@@ -61,6 +61,7 @@ except Exception:  # pragma: no cover - database optional
 from .notifications import NotificationManager, NotificationRepository
 from .notification_settings import NotificationDispatcher, NotificationSettingsManager
 from .market_data import BackfillManager, MarketDataCatalog, MarketDataServiceClient
+from .market_subscriptions import MarketSubscriptionCoordinator
 from .backfill_worker import MarketDataBackfillWorker
 from .resources import AppResources
 from .docs_ui import configure_docs_ui
@@ -514,6 +515,11 @@ def create_app(
             timeout=settings.market_data_request_timeout,
         )
     app.state.market_data_client = market_data_client
+
+    subscription_coordinator = resources.market_subscription_coordinator
+    if subscription_coordinator is None and market_data_client is not None:
+        subscription_coordinator = MarketSubscriptionCoordinator(market_data_client)
+    app.state.market_subscription_coordinator = subscription_coordinator
 
     backfill_worker = resources.backfill_worker
     if (

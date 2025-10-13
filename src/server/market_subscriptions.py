@@ -1,0 +1,505 @@
+"""Market data subscription coordination for WebSocket clients."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections import defaultdict
+from dataclasses import dataclass, field
+from typing import Any, Iterable, Mapping, MutableMapping, Sequence
+
+from .market_data import (
+    MarketDataServiceClient,
+    MarketDataServiceError,
+    MarketDataSubscriptionConfig,
+    MarketDataSubscriptionResponse,
+    MarketDataSubscriptionStartRequest,
+)
+
+LOGGER = logging.getLogger(__name__)
+
+
+_RELEVANT_TOPICS = {
+    "market.dom",
+    "market.depth",
+    "market.ticker",
+    "market.bar",
+}
+
+_TOPIC_FEATURE = {
+    "market.dom": "dom",
+    "market.depth": "dom",
+    "market.ticker": "ticker",
+    "market.bar": "bars",
+}
+
+
+@dataclass(slots=True, frozen=True)
+class SubscriptionKey:
+    """Grouping key for downstream market data subscriptions."""
+
+    symbol: str
+    timeframe: str | None
+
+
+@dataclass(slots=True)
+class SubscriptionRecord:
+    """State associated with an active downstream subscription."""
+
+    subscription_id: str
+    symbol: str
+    timeframe: str | None
+    enable_dom: bool
+    enable_ticker: bool
+    enable_bars: bool
+    sec_type: str | None
+    exchange: str | None
+    currency: str | None
+    local_symbol: str | None
+    metadata: dict[str, Any] = field(default_factory=dict)
+    ref_count: int = 0
+    latest_dom: Mapping[str, Any] | None = None
+    latest_ticker: Mapping[str, Any] | None = None
+    latest_bar: Mapping[str, Any] | None = None
+    historical_bars: Sequence[Mapping[str, Any]] | None = None
+
+    def to_payload(self) -> dict[str, Any]:
+        """Serialize the record for acknowledgements."""
+
+        payload: dict[str, Any] = {
+            "subscription_id": self.subscription_id,
+            "symbol": self.symbol,
+            "enable_dom": self.enable_dom,
+            "enable_ticker": self.enable_ticker,
+            "enable_bars": self.enable_bars,
+            "metadata": dict(self.metadata),
+        }
+        if self.timeframe is not None:
+            payload["timeframe"] = self.timeframe
+        return payload
+
+
+@dataclass(slots=True)
+class SubscriptionDetails:
+    """Information returned to WebSocket clients when subscribing."""
+
+    record: SubscriptionRecord
+    topics: set[str]
+    snapshots: dict[str, Any]
+
+
+class MarketSubscriptionCoordinator:
+    """Coordinate downstream market data subscriptions for WebSocket clients."""
+
+    def __init__(
+        self,
+        client: MarketDataServiceClient,
+        *,
+        default_contracts: Mapping[str, Mapping[str, Any]] | None = None,
+    ) -> None:
+        self._client = client
+        self._default_contracts = {
+            symbol.upper(): dict(config)
+            for symbol, config in (default_contracts or {}).items()
+        }
+        self._lock = asyncio.Lock()
+        self._records: MutableMapping[SubscriptionKey, SubscriptionRecord] = {}
+        self._client_topics: MutableMapping[
+            str, MutableMapping[str, set[SubscriptionKey]]
+        ] = defaultdict(lambda: defaultdict(set))
+        self._client_keys: MutableMapping[str, set[SubscriptionKey]] = defaultdict(set)
+        self._templates: MutableMapping[str, MarketDataSubscriptionConfig] = {}
+        self._templates_ready = asyncio.Event()
+        self._templates_lock = asyncio.Lock()
+
+    async def ensure_templates_loaded(self) -> None:
+        """Fetch existing subscription templates from the market data service."""
+
+        if self._templates_ready.is_set():
+            return
+        async with self._templates_lock:
+            if self._templates_ready.is_set():
+                return
+            try:
+                templates = await self._client.list_subscriptions()
+            except MarketDataServiceError as exc:
+                LOGGER.warning(
+                    "Unable to preload market data subscriptions: %s", exc
+                )
+                self._templates_ready.set()
+                return
+            for config in templates:
+                symbol = (config.symbol or "").strip()
+                if not symbol:
+                    continue
+                key = symbol.upper()
+                existing = self._templates.get(key)
+                if existing is None:
+                    self._templates[key] = config
+                    continue
+                if (
+                    not isinstance(existing.metadata, Mapping)
+                    and isinstance(config.metadata, Mapping)
+                ):
+                    self._templates[key] = config
+            self._templates_ready.set()
+
+    async def subscribe(
+        self,
+        client_id: str,
+        *,
+        symbol: str,
+        timeframe: str | None,
+        topics: Iterable[str],
+    ) -> SubscriptionDetails | None:
+        """Start or reuse a downstream subscription for the requested topics."""
+
+        normalized_topics = {
+            topic for topic in topics if topic in _RELEVANT_TOPICS
+        }
+        if not normalized_topics:
+            return None
+
+        await self.ensure_templates_loaded()
+
+        key = SubscriptionKey(symbol=symbol, timeframe=timeframe)
+        requested_features = {
+            feature
+            for topic in normalized_topics
+            if (feature := _TOPIC_FEATURE.get(topic)) is not None
+        }
+
+        update_response: MarketDataSubscriptionResponse | None = None
+        created = False
+        snapshots: dict[str, Any] = {}
+
+        async with self._lock:
+            record = self._records.get(key)
+            if record is None:
+                template = self._find_template_for_symbol(symbol)
+                metadata = self._build_metadata(template, timeframe)
+                request = MarketDataSubscriptionStartRequest(
+                    symbol=symbol,
+                    sec_type=_get_optional_field(template, "sec_type")
+                    or self._get_default_field(symbol, "sec_type"),
+                    exchange=_get_optional_field(template, "exchange")
+                    or self._get_default_field(symbol, "exchange"),
+                    currency=_get_optional_field(template, "currency")
+                    or self._get_default_field(symbol, "currency"),
+                    local_symbol=_get_optional_field(template, "local_symbol")
+                    or self._get_default_field(symbol, "local_symbol"),
+                    enable_dom="dom" in requested_features,
+                    enable_ticker="ticker" in requested_features,
+                    enable_bars="bars" in requested_features,
+                    metadata=metadata or None,
+                )
+                update_response = await self._client.start_subscription(request)
+                record = SubscriptionRecord(
+                    subscription_id=update_response.subscription_id,
+                    symbol=symbol,
+                    timeframe=timeframe,
+                    enable_dom=request.enable_dom,
+                    enable_ticker=request.enable_ticker,
+                    enable_bars=request.enable_bars,
+                    sec_type=request.sec_type,
+                    exchange=request.exchange,
+                    currency=request.currency,
+                    local_symbol=request.local_symbol,
+                    metadata=dict(metadata),
+                    ref_count=0,
+                )
+                self._records[key] = record
+                self._store_template(symbol, record)
+                created = True
+            else:
+                metadata = dict(record.metadata)
+                if timeframe and metadata.get("timeframe") != timeframe:
+                    metadata["timeframe"] = timeframe
+                new_dom = record.enable_dom or ("dom" in requested_features)
+                new_ticker = record.enable_ticker or ("ticker" in requested_features)
+                new_bars = record.enable_bars or ("bars" in requested_features)
+
+                requires_update = (
+                    new_dom != record.enable_dom
+                    or new_ticker != record.enable_ticker
+                    or new_bars != record.enable_bars
+                    or metadata != record.metadata
+                )
+
+                if requires_update:
+                    request = MarketDataSubscriptionStartRequest(
+                        subscription_id=record.subscription_id,
+                        symbol=record.symbol,
+                        sec_type=record.sec_type,
+                        exchange=record.exchange,
+                        currency=record.currency,
+                        local_symbol=record.local_symbol,
+                        enable_dom=new_dom,
+                        enable_ticker=new_ticker,
+                        enable_bars=new_bars,
+                        metadata=metadata or None,
+                    )
+                    update_response = await self._client.start_subscription(request)
+                    record.enable_dom = request.enable_dom
+                    record.enable_ticker = request.enable_ticker
+                    record.enable_bars = request.enable_bars
+                    record.metadata = metadata
+                    if timeframe and record.timeframe != timeframe:
+                        record.timeframe = timeframe
+                    self._store_template(record.symbol, record)
+
+            self._register_client_topics(client_id, key, normalized_topics)
+            record.ref_count += self._register_client_key(client_id, key)
+
+            if update_response is not None:
+                self._apply_response_snapshots(record, update_response)
+
+            snapshots = self._collect_snapshots(record, requested_features)
+
+        missing_features = {
+            feature for feature, value in snapshots.items() if value is None
+        }
+
+        if missing_features:
+            fetched = await self._fetch_missing_snapshots(record, missing_features)
+            async with self._lock:
+                record = self._records[key]
+                snapshots.update(fetched)
+                self._update_record_snapshots(record, fetched)
+
+        if created:
+            LOGGER.info(
+                "Started market data subscription %s for %s (timeframe=%s)",
+                record.subscription_id,
+                record.symbol,
+                record.timeframe,
+            )
+        else:
+            LOGGER.debug(
+                "Reused market data subscription %s for %s (timeframe=%s)",
+                record.subscription_id,
+                record.symbol,
+                record.timeframe,
+            )
+
+        return SubscriptionDetails(record=record, topics=normalized_topics, snapshots=snapshots)
+
+    async def unsubscribe(self, client_id: str, topics: Iterable[str]) -> list[str]:
+        """Release subscriptions when the client unsubscribes from topics."""
+
+        normalized_topics = {topic for topic in topics if topic in _RELEVANT_TOPICS}
+        if not normalized_topics:
+            return []
+
+        to_stop: list[str] = []
+        async with self._lock:
+            topic_map = self._client_topics.get(client_id)
+            if not topic_map:
+                return []
+
+            impacted_keys: set[SubscriptionKey] = set()
+            for topic in normalized_topics:
+                keys = topic_map.pop(topic, None)
+                if not keys:
+                    continue
+                impacted_keys.update(keys)
+
+            if not topic_map:
+                self._client_topics.pop(client_id, None)
+
+            client_keys = self._client_keys.get(client_id)
+            if client_keys is None:
+                return []
+
+            for key in impacted_keys:
+                if key not in client_keys:
+                    continue
+                still_has_topic = any(
+                    key in keys for keys in topic_map.values()
+                )
+                if still_has_topic:
+                    continue
+                client_keys.discard(key)
+                record = self._records.get(key)
+                if record is None:
+                    continue
+                if record.ref_count > 0:
+                    record.ref_count -= 1
+                if record.ref_count <= 0:
+                    self._records.pop(key, None)
+                    to_stop.append(record.subscription_id)
+
+            if not client_keys:
+                self._client_keys.pop(client_id, None)
+
+        await self._stop_subscriptions(to_stop)
+        return to_stop
+
+    async def release_client(self, client_id: str) -> None:
+        """Release all subscriptions associated with a disconnected client."""
+
+        to_stop: list[str] = []
+        async with self._lock:
+            keys = self._client_keys.pop(client_id, set())
+            self._client_topics.pop(client_id, None)
+            for key in keys:
+                record = self._records.get(key)
+                if record is None:
+                    continue
+                if record.ref_count > 0:
+                    record.ref_count -= 1
+                if record.ref_count <= 0:
+                    self._records.pop(key, None)
+                    to_stop.append(record.subscription_id)
+
+        await self._stop_subscriptions(to_stop)
+
+    def _register_client_topics(
+        self,
+        client_id: str,
+        key: SubscriptionKey,
+        topics: set[str],
+    ) -> None:
+        topic_map = self._client_topics[client_id]
+        for topic in topics:
+            topic_map[topic].add(key)
+
+    def _register_client_key(self, client_id: str, key: SubscriptionKey) -> int:
+        keys = self._client_keys[client_id]
+        if key in keys:
+            return 0
+        keys.add(key)
+        return 1
+
+    async def _stop_subscriptions(self, subscription_ids: Sequence[str]) -> None:
+        for subscription_id in subscription_ids:
+            try:
+                await self._client.stop_subscription(subscription_id)
+                LOGGER.info("Stopped market data subscription %s", subscription_id)
+            except MarketDataServiceError as exc:
+                LOGGER.warning(
+                    "Failed to stop market data subscription %s: %s",
+                    subscription_id,
+                    exc,
+                )
+
+    def _collect_snapshots(
+        self,
+        record: SubscriptionRecord,
+        requested_features: set[str],
+    ) -> dict[str, Any]:
+        snapshots: dict[str, Any] = {feature: None for feature in requested_features}
+        if "dom" in requested_features and record.latest_dom is not None:
+            snapshots["dom"] = dict(record.latest_dom)
+        if "ticker" in requested_features and record.latest_ticker is not None:
+            snapshots["ticker"] = dict(record.latest_ticker)
+        if "bars" in requested_features:
+            if record.latest_bar is not None:
+                snapshots["bars"] = dict(record.latest_bar)
+            if record.historical_bars is not None:
+                snapshots["historical_bars"] = [
+                    dict(item) for item in record.historical_bars
+                ]
+        return snapshots
+
+    async def _fetch_missing_snapshots(
+        self,
+        record: SubscriptionRecord,
+        missing_features: set[str],
+    ) -> dict[str, Any]:
+        results: dict[str, Any] = {}
+        subscription_id = record.subscription_id
+        try:
+            if "dom" in missing_features:
+                dom = await self._client.fetch_latest_dom(subscription_id)
+                results["dom"] = dom.model_dump()
+            if "ticker" in missing_features:
+                ticker = await self._client.fetch_latest_ticker(subscription_id)
+                results["ticker"] = ticker.model_dump()
+            if "bars" in missing_features:
+                bar = await self._client.fetch_latest_bar(subscription_id)
+                results["bars"] = bar.model_dump()
+        except MarketDataServiceError as exc:
+            LOGGER.debug(
+                "Failed to fetch snapshot for subscription %s: %s",
+                subscription_id,
+                exc,
+            )
+        return results
+
+    def _apply_response_snapshots(
+        self,
+        record: SubscriptionRecord,
+        response: MarketDataSubscriptionResponse,
+    ) -> None:
+        if response.latest_dom is not None:
+            record.latest_dom = dict(response.latest_dom)
+        if response.latest_ticker is not None:
+            record.latest_ticker = dict(response.latest_ticker)
+        if response.latest_bar is not None:
+            record.latest_bar = dict(response.latest_bar)
+        if response.historical_bars:
+            record.historical_bars = [dict(item) for item in response.historical_bars]
+
+    def _update_record_snapshots(
+        self,
+        record: SubscriptionRecord,
+        snapshots: Mapping[str, Any],
+    ) -> None:
+        if "dom" in snapshots:
+            record.latest_dom = dict(snapshots["dom"])
+        if "ticker" in snapshots:
+            record.latest_ticker = dict(snapshots["ticker"])
+        if "bars" in snapshots:
+            record.latest_bar = dict(snapshots["bars"])
+
+    def _find_template_for_symbol(
+        self, symbol: str
+    ) -> MarketDataSubscriptionConfig | None:
+        return self._templates.get(symbol.upper())
+
+    def _store_template(self, symbol: str, record: SubscriptionRecord) -> None:
+        try:
+            template = MarketDataSubscriptionConfig(
+                subscription_id=record.subscription_id,
+                symbol=record.symbol,
+                sec_type=record.sec_type,
+                exchange=record.exchange,
+                currency=record.currency,
+                enable_dom=record.enable_dom,
+                enable_ticker=record.enable_ticker,
+                enable_bars=record.enable_bars,
+                metadata=dict(record.metadata),
+            )
+        except Exception:  # pragma: no cover - defensive, pydantic may raise
+            return
+        self._templates[symbol.upper()] = template
+
+    def _build_metadata(
+        self,
+        template: MarketDataSubscriptionConfig | None,
+        timeframe: str | None,
+    ) -> dict[str, Any]:
+        metadata: dict[str, Any] = {}
+        if template and isinstance(template.metadata, Mapping):
+            metadata.update(template.metadata)
+        if timeframe:
+            metadata.setdefault("timeframe", timeframe)
+        return metadata
+
+    def _get_default_field(self, symbol: str, field: str) -> Any:
+        defaults = self._default_contracts.get(symbol.upper())
+        if defaults is None:
+            return None
+        return defaults.get(field)
+
+
+def _get_optional_field(
+    config: MarketDataSubscriptionConfig | None, field: str
+) -> Any:
+    if config is None:
+        return None
+    value = getattr(config, field, None)
+    if value is None and isinstance(config.metadata, Mapping):
+        return config.metadata.get(field)
+    return value
