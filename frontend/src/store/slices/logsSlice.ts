@@ -26,6 +26,7 @@ export interface LogsState {
   filters: LogsFiltersState;
   error: string | null;
   sourcePath: string | null;
+  sourcePaths: string[];
   sourceUpdatedAt: string | null;
   generatedAt: string | null;
   latestSequence: number | null;
@@ -34,15 +35,21 @@ export interface LogsState {
   autoTail: boolean;
 }
 
-const initialFilters: LogsFiltersState = {
-  levels: [],
-  start: null,
-  end: null,
-  search: '',
-  module: 'internal_strategy,queue_manager',
-  requestId: '',
-  range: 'today'
+const createDefaultFilters = (): LogsFiltersState => {
+  const startOfDay = new Date();
+  startOfDay.setHours(0, 0, 0, 0);
+  return {
+    levels: [],
+    start: startOfDay.toISOString(),
+    end: null,
+    search: '',
+    module: 'internal_strategy,queue_manager',
+    requestId: '',
+    range: 'today'
+  };
 };
+
+const initialFilters: LogsFiltersState = createDefaultFilters();
 
 const initialState: LogsState = {
   status: 'idle',
@@ -55,6 +62,7 @@ const initialState: LogsState = {
   filters: initialFilters,
   error: null,
   sourcePath: null,
+  sourcePaths: [],
   sourceUpdatedAt: null,
   generatedAt: null,
   latestSequence: null,
@@ -96,7 +104,7 @@ const logsSlice = createSlice({
       state.autoTail = action.payload;
     },
     resetFilters(state) {
-      state.filters = { ...initialFilters };
+      state.filters = createDefaultFilters();
       state.page = 1;
     }
   },
@@ -107,6 +115,7 @@ const logsSlice = createSlice({
         state.error = null;
         state.streamStatus = 'idle';
         state.streamError = null;
+        state.sourcePaths = [];
       })
       .addCase(fetchLogs.fulfilled, (state, action: PayloadAction<LogQueryResult>) => {
         state.status = 'succeeded';
@@ -124,6 +133,7 @@ const logsSlice = createSlice({
           search: action.payload.filters.search
         };
         state.sourcePath = action.payload.sourcePath;
+        state.sourcePaths = action.payload.sourcePaths;
         state.sourceUpdatedAt = action.payload.sourceUpdatedAt;
         state.generatedAt = action.payload.generatedAt;
         state.latestSequence = action.payload.latestSequence;
@@ -135,6 +145,7 @@ const logsSlice = createSlice({
         state.error = (action.payload as string) ?? action.error.message ?? '加载日志失败';
         state.streamStatus = 'failed';
         state.streamError = state.error;
+        state.sourcePaths = [];
       })
       .addCase(pollLogs.pending, (state) => {
         state.streamStatus = 'polling';
@@ -147,6 +158,14 @@ const logsSlice = createSlice({
 
         if (action.payload.availableLevels.length > 0) {
           state.availableLevels = action.payload.availableLevels;
+        }
+
+        if (action.payload.sourcePath) {
+          state.sourcePath = action.payload.sourcePath;
+        }
+
+        if (action.payload.sourcePaths.length > 0) {
+          state.sourcePaths = action.payload.sourcePaths;
         }
 
         if (action.payload.sourceUpdatedAt) {
