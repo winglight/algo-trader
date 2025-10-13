@@ -7,8 +7,8 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Mapping
 
-from queue_manager.queue import QueueMessage, TaskQueue
-from queue_manager.worker import QueueWorker
+from src.queue_manager.queue import QueueMessage, TaskQueue
+from src.queue_manager.worker import QueueWorker
 
 from .market_data import (
     BackfillJob,
