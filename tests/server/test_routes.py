@@ -1696,6 +1696,42 @@ def test_websocket_rejects_invalid_topics(app: TestClient) -> None:
         assert "Invalid topics" in response["message"]
 
 
+def test_websocket_market_subscription_ack(market_app: TestClient) -> None:
+    token = _login_token(market_app)
+
+    with market_app.websocket_connect(f"/ws/events?token={token}") as websocket:
+        welcome = websocket.receive_json()
+        assert welcome["type"] == "welcome"
+
+        websocket.send_json(
+            {
+                "action": "subscribe",
+                "topics": ["market.ticker", "market.bar"],
+                "symbol": "ES",
+                "timeframe": "1m",
+            }
+        )
+        ack = websocket.receive_json()
+
+        assert ack["type"] == "ack"
+        assert ack["action"] == "subscribe"
+        assert ack["subscription_id"] == "sub-es"
+        assert ack["symbol"] == "ES"
+        assert ack["timeframe"] == "1m"
+        assert ack["capabilities"]["enable_ticker"] is True
+        assert ack["capabilities"]["enable_bars"] is True
+        assert ack["capabilities"]["enable_dom"] is False
+        assert ack["topics"] == ["market.ticker", "market.bar"]
+
+        snapshots = ack.get("snapshots", {})
+        assert "market.ticker" in snapshots
+        assert snapshots["market.ticker"]["subscription_id"] == "sub-es"
+        assert "market.bar" in snapshots
+        assert snapshots["market.bar"]["close"] == pytest.approx(101.25)
+        assert "historical_bars" in snapshots
+        assert snapshots["historical_bars"][0]["close"] == pytest.approx(100.5)
+
+
 def test_notification_crud_and_listing(app: TestClient) -> None:
     token = _login_token(app)
     headers = {"Authorization": f"Bearer {token}"}
