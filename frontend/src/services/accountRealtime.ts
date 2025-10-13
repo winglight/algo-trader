@@ -1,6 +1,7 @@
 import type { AppDispatch } from '@store/index';
 import { setConnectionStatus, setHeartbeat, setSubscriptions } from '@store/slices/realtimeSlice';
 import { setAccountSummary, setPositions } from '@store/slices/accountSlice';
+import { logout } from '@store/slices/authSlice';
 import {
   mapAccountSummary,
   mapAccountPositions,
@@ -11,7 +12,11 @@ import {
   type AccountSummaryPayload,
   type AccountPositionsPayload
 } from './accountApi';
-import { subscribeWebSocket, type WebSocketSubscription } from './websocketHub';
+import {
+  isAuthenticationFailureCloseEvent,
+  subscribeWebSocket,
+  type WebSocketSubscription
+} from './websocketHub';
 
 interface AccountRealtimeClientOptions {
   dispatch: AppDispatch;
@@ -120,7 +125,11 @@ export class AccountRealtimeClient {
       onError: () => {
         this.dispatch(setConnectionStatus({ channel: 'account', status: 'connecting' }));
       },
-      onClose: () => {
+      onClose: (event) => {
+        if (isAuthenticationFailureCloseEvent(event)) {
+          this.dispatch(logout());
+          return;
+        }
         this.dispatch(setConnectionStatus({ channel: 'account', status: 'disconnected' }));
         if (this.started) {
           this.startPolling();
