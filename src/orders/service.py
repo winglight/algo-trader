@@ -150,47 +150,79 @@ class OrderExecutionService:
                 f"unsupported order type for submission: {submission.order_type.value}"
             )
 
-        client = await self._ensure_ib_client()
         tif = submission.tif or self._settings.default_time_in_force
-
-        if submission.sec_type.upper() == "FUT":
-            request = FutureOrderRequest(
-                symbol=submission.symbol,
-                side=submission.side.value,
-                quantity=submission.quantity,
-                order_type=submission.order_type.value,
-                limit_price=submission.limit_price,
-                last_trade_date=submission.last_trade_date or "",
-                exchange=submission.exchange or self._settings.default_future_exchange,
-                currency=submission.currency or self._settings.default_future_currency,
-                multiplier=submission.multiplier,
-                local_symbol=submission.local_symbol,
-                trading_class=submission.trading_class,
-                tif=tif,
-                account=submission.account,
-            )
-            result = await client.place_future_order(request)
+        normalized_sec_type = (submission.sec_type or "STK").upper()
+        if normalized_sec_type == "FUT":
             sec_type = "FUT"
-            exchange = request.exchange
-            currency = request.currency
+            exchange = submission.exchange or self._settings.default_future_exchange
+            currency = submission.currency or self._settings.default_future_currency
         else:
-            request = StockOrderRequest(
-                symbol=submission.symbol,
-                side=submission.side.value,
-                quantity=submission.quantity,
-                order_type=submission.order_type.value,
-                limit_price=submission.limit_price,
-                exchange=submission.exchange or self._settings.default_stock_exchange,
-                currency=submission.currency or self._settings.default_stock_currency,
-                tif=tif,
-                account=submission.account,
-            )
-            result = await client.place_stock_order(request)
             sec_type = "STK"
-            exchange = request.exchange
-            currency = request.currency
+            exchange = submission.exchange or self._settings.default_stock_exchange
+            currency = submission.currency or self._settings.default_stock_currency
 
-        return await self._persist_submission(submission, result, sec_type, exchange, currency, tif)
+        command_id = submission.command_id or str(uuid4())
+        now = datetime.now(timezone.utc)
+        try:
+            pending_record = await self._create_pending_record(
+                submission,
+                command_id,
+                sec_type,
+                exchange,
+                tif,
+                now,
+            )
+        except Exception as exc:
+            raise OrderExecutionError("failed to persist order before submission") from exc
+
+        client = await self._ensure_ib_client()
+
+        try:
+            if sec_type == "FUT":
+                request = FutureOrderRequest(
+                    symbol=submission.symbol,
+                    side=submission.side.value,
+                    quantity=submission.quantity,
+                    order_type=submission.order_type.value,
+                    limit_price=submission.limit_price,
+                    last_trade_date=submission.last_trade_date or "",
+                    exchange=exchange,
+                    currency=currency,
+                    multiplier=submission.multiplier,
+                    local_symbol=submission.local_symbol,
+                    trading_class=submission.trading_class,
+                    tif=tif,
+                    account=submission.account,
+                )
+                result = await client.place_future_order(request)
+            else:
+                request = StockOrderRequest(
+                    symbol=submission.symbol,
+                    side=submission.side.value,
+                    quantity=submission.quantity,
+                    order_type=submission.order_type.value,
+                    limit_price=submission.limit_price,
+                    exchange=exchange,
+                    currency=currency,
+                    tif=tif,
+                    account=submission.account,
+                )
+                result = await client.place_stock_order(request)
+        except IBOrderError as exc:
+            await self._mark_submission_failed(pending_record, exc)
+            raise OrderExecutionError(str(exc)) from exc
+        except Exception as exc:
+            await self._mark_submission_failed(pending_record, exc)
+            raise
+
+        return await self._finalise_submission(
+            pending_record,
+            submission,
+            result,
+            sec_type,
+            exchange,
+            tif,
+        )
 
     async def cancel_order(self, order_id: int, *, reason: str | None = None) -> OrderRecord:
         """Cancel a persisted order by its identifier."""
@@ -291,29 +323,22 @@ class OrderExecutionService:
 
         return updated
 
-    async def _persist_submission(
+    async def _create_pending_record(
         self,
         submission: OrderSubmission,
-        result: OrderResult,
+        command_id: str,
         sec_type: str,
         exchange: str,
-        currency: str,
         tif: str,
+        now: datetime,
     ) -> OrderRecord:
-        now = datetime.now(timezone.utc)
-        ib_order_id = str(result.order_id) if result.order_id else None
-        status = self._coerce_status(result.status) or OrderStatus.SUBMITTED
-        command_id = submission.command_id or str(uuid4())
-
         payload = dict(submission.raw_payload or {})
-        payload["ib_contract"] = dict(result.contract)
         payload["tif"] = tif
 
         record = OrderRecord(
             command_id=command_id,
             order_id=submission.order_id,
             client_order_id=submission.client_order_id,
-            ib_order_id=ib_order_id,
             symbol=submission.symbol,
             action=submission.side.value,
             side=submission.side,
@@ -322,12 +347,8 @@ class OrderExecutionService:
             price=submission.limit_price,
             limit_price=submission.limit_price,
             stop_price=submission.stop_price,
-            status=status,
+            status=OrderStatus.PENDING_SUBMIT,
             order_timestamp=now,
-            filled_quantity=result.filled if result.filled is not None else None,
-            remaining_quantity=result.remaining if result.remaining is not None else None,
-            avg_fill_price=result.avg_fill_price,
-            fill_price=result.avg_fill_price,
             order_source=submission.order_source,
             strategy=submission.strategy,
             strategy_name=submission.strategy_name,
@@ -336,8 +357,6 @@ class OrderExecutionService:
             exchange=exchange,
             sec_type=sec_type,
             notes=submission.notes,
-            commission=None,
-            pnl=None,
             account=submission.account,
             invoker=submission.invoker,
             invoker_type=submission.invoker_type,
@@ -345,18 +364,99 @@ class OrderExecutionService:
             raw_payload=payload,
         )
 
-        created = await self._repository.create(record)
+        return await self._repository.create(record)
 
-        await self._maybe_publish_status(created, now, True, None)
-        if (created.filled_quantity or 0.0) > 0.0:
-            await self._maybe_publish_fill(
-                created,
-                now,
-                created.filled_quantity or 0.0,
-                None,
+    async def _finalise_submission(
+        self,
+        order: OrderRecord,
+        submission: OrderSubmission,
+        result: OrderResult,
+        sec_type: str,
+        exchange: str,
+        tif: str,
+    ) -> OrderRecord:
+        if order.id is None:
+            raise OrderExecutionError("order is missing a primary key identifier")
+
+        event_time = datetime.now(timezone.utc)
+        ib_order_id = str(result.order_id) if result.order_id else None
+        status = self._coerce_status(result.status) or OrderStatus.SUBMITTED
+        filled = result.filled if result.filled is not None else None
+        remaining = result.remaining if result.remaining is not None else None
+        avg_fill_price = result.avg_fill_price
+
+        payload = dict(order.raw_payload or {})
+        if result.contract:
+            payload["ib_contract"] = dict(result.contract)
+        payload["tif"] = tif
+
+        updates: dict[str, Any] = {
+            "status": status,
+            "ib_order_id": ib_order_id,
+            "exchange": exchange,
+            "sec_type": sec_type,
+            "raw_payload": payload,
+        }
+
+        if submission.client_order_id and submission.client_order_id != order.client_order_id:
+            updates["client_order_id"] = submission.client_order_id
+        if submission.order_id and submission.order_id != order.order_id:
+            updates["order_id"] = submission.order_id
+        if filled is not None:
+            updates["filled_quantity"] = filled
+        if remaining is not None:
+            updates["remaining_quantity"] = remaining
+        if avg_fill_price is not None:
+            updates["avg_fill_price"] = avg_fill_price
+            updates["fill_price"] = avg_fill_price
+        if filled and filled > 0 and order.executed_at is None:
+            updates["executed_at"] = event_time
+
+        updated = await self._repository.update_fields(order.id, updates)
+        if updated is None:
+            raise OrderNotFoundError("failed to update order after IB submission")
+
+        status_changed = updated.status != order.status
+        await self._maybe_publish_status(updated, event_time, status_changed, None)
+
+        previous_filled = order.filled_quantity or 0.0
+        current_filled = updated.filled_quantity or 0.0
+        fill_delta = max(current_filled - previous_filled, 0.0)
+        if fill_delta > 0:
+            await self._maybe_publish_fill(updated, event_time, fill_delta, None)
+
+        return updated
+
+    async def _mark_submission_failed(self, order: OrderRecord, error: Exception) -> None:
+        if order.id is None:
+            return
+
+        event_time = datetime.now(timezone.utc)
+        payload = dict(order.raw_payload or {})
+        payload.setdefault("submission_error", {})
+        payload["submission_error"] = {
+            "message": str(error),
+            "timestamp": event_time.isoformat(),
+        }
+
+        try:
+            updated = await self._repository.update_fields(
+                order.id,
+                {
+                    "status": OrderStatus.REJECTED,
+                    "raw_payload": payload,
+                },
             )
+        except Exception:  # pragma: no cover - defensive logging
+            LOGGER.exception(
+                "Failed to persist rejection state after order submission error",
+                extra={"order_id": order.id, "ib_order_id": order.ib_order_id},
+            )
+            return
 
-        return created
+        if updated is not None:
+            status_changed = updated.status != order.status
+            await self._maybe_publish_status(updated, event_time, status_changed, None)
 
     async def _locate_order(self, update: TradeUpdate) -> OrderRecord | None:
         record = None
