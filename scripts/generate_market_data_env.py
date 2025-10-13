@@ -116,6 +116,16 @@ def _default_content() -> str:
             MARKET_DATA_PERSISTENCE_MAX_BATCH_SIZE={service_settings.persistence.max_batch_size}
             MARKET_DATA_PERSISTENCE_MAX_QUEUE_SIZE={service_settings.persistence.max_queue_size}
 
+            # Service discovery registration
+            MARKET_DATA_SERVICE_REGISTRY_ENABLED={str(api_settings.service_registry_enabled).lower()}
+            MARKET_DATA_SERVICE_REGISTRY_NAME="{api_settings.service_registry_name}"
+            MARKET_DATA_SERVICE_REGISTRY_SCHEME="{api_settings.service_registry_scheme}"
+            MARKET_DATA_SERVICE_REGISTRY_HOST="{api_settings.service_registry_host}"
+            MARKET_DATA_SERVICE_REGISTRY_PORT={api_settings.service_registry_port}
+            MARKET_DATA_SERVICE_REGISTRY_URL="{api_settings.service_registry_url or ''}"
+            MARKET_DATA_SERVICE_REGISTRY_KEY="{api_settings.service_registry_key}"
+            MARKET_DATA_SERVICE_REGISTRY_HEARTBEAT={api_settings.service_registry_heartbeat}
+
             # Logging configuration
             LOG_DIR={log_dir}
             LOG_LEVEL={log_level}

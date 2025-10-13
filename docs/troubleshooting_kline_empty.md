@@ -11,6 +11,9 @@
 - 核对 `.env.market_data`（或部署所用的环境文件）中的 `MARKET_DATA_PATH`，默认值为 `data/market_data`。如果目录不存在，说明服务
   尚未落盘任何行情；可检查 IB 连接、Redis 推送或启动参数是否正确。
 - 手动 `ls data/market_data` 或 `ls $MARKET_DATA_PATH`，确认目录已被创建。若目录缺失，请先修复数据服务，再重新加载仪表盘。
+- 若目录长期为空且存在大量待处理的回补任务，检查主程序 `.env` 是否配置了 `BACKFILL_QUEUE_NAME` 以及 `MARKET_DATA_SERVICE_URL`。
+  启动后端时日志中应出现 `MarketDataBackfillWorker` 的启动提示；如未出现，可通过 `uvicorn` 日志或 `/system/logs` 接口确认队列是否
+  正在消费。
 
 ## 1. 确认聚合依赖的时间范围
 `src/market_data/routes/market.py` 中的接口会把 `interval_seconds`、`duration_seconds` 转换成 `timedelta` 并传递给 `MarketDataQueryService.aggregate()`【F:src/market_data/routes/market.py†L34-L75】。在服务端，`HistoricalDataProvider.aggregate_bars()` 会以 `duration_seconds` 决定回溯的时间窗口，默认以当前时间或显式传入的 `end` 为止向前取数据【F:src/market_data/storage.py†L123-L172】。
