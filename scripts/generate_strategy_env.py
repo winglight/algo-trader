@@ -17,6 +17,8 @@ from _env_shared import load_shared_env_values
 from src.ib.config import IBGatewaySettings
 from src.strategy_service.config import load_strategy_service_settings
 
+from scripts.pubsub_channels import resolve_market_data_channels
+
 
 def _serialise_cors(values: tuple[str, ...]) -> str:
     if not values:
@@ -34,6 +36,7 @@ def _default_content() -> str:
     env = dict(os.environ)
 
     service_settings = load_strategy_service_settings(env)
+    market_channels = resolve_market_data_channels(env)
 
     shared_env = load_shared_env_values()
     shared_env_with_quotes = load_shared_env_values(
@@ -95,6 +98,12 @@ def _default_content() -> str:
             STRATEGY_METRICS_CHANNEL="{service_settings.metrics_channel}"
             STRATEGY_PUBLISH_STATUS_EVENTS={str(service_settings.publish_status_events).lower()}
             STRATEGY_PUBLISH_METRIC_EVENTS={str(service_settings.publish_metric_events).lower()}
+
+            # Market data subscription channels (shared with market_data & risk services)
+            MARKET_DATA_REDIS_CHANNEL_PREFIX="{market_channels['MARKET_DATA_REDIS_CHANNEL_PREFIX']}"
+            MARKET_DATA_REDIS_DOM_CHANNEL="{market_channels['MARKET_DATA_REDIS_DOM_CHANNEL']}"
+            MARKET_DATA_REDIS_TICKER_CHANNEL="{market_channels['MARKET_DATA_REDIS_TICKER_CHANNEL']}"
+            MARKET_DATA_REDIS_BAR_CHANNEL="{market_channels['MARKET_DATA_REDIS_BAR_CHANNEL']}"
 
             # Metrics scheduling
             STRATEGY_METRICS_REFRESH_INTERVAL={service_settings.metrics_refresh_interval}

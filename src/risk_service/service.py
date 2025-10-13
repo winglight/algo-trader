@@ -6,7 +6,7 @@ import asyncio
 from collections import Counter, deque
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Iterable, Mapping, MutableMapping, Protocol, Sequence
+from typing import Iterable, Mapping, MutableMapping, Protocol, Sequence, TYPE_CHECKING
 
 from ..risk.engine import (
     OrderEvaluationContext,
@@ -17,6 +17,9 @@ from ..risk.engine import (
 from ..risk.models import RiskActionType, RiskEvent, RiskEventLevel, RiskRule
 from ..risk.repository import RiskRuleRepository
 from .config import RiskServiceSettings
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from .state import RiskStateStore
 
 __all__ = ["RiskService", "RiskPerformanceSnapshot", "RulePerformance"]
 
@@ -127,11 +130,13 @@ class RiskService:
         engine: RiskEngine | None = None,
         publisher: Publisher | None = None,
         repository: RiskRuleRepository | None = None,
+        state_store: "RiskStateStore" | None = None,
     ) -> None:
         self.settings = settings or RiskServiceSettings()
         self.engine = engine or RiskEngine()
         self._publisher = publisher
         self._repository = repository
+        self._state_store = state_store
         self._tracker = RiskPerformanceTracker(
             history_limit=self.settings.event_history_limit,
             tracked_metrics=self.settings.performance_metric_keys,
@@ -143,6 +148,9 @@ class RiskService:
 
     def set_repository(self, repository: RiskRuleRepository | None) -> None:
         self._repository = repository
+
+    def set_state_store(self, store: "RiskStateStore" | None) -> None:
+        self._state_store = store
 
     async def startup(self) -> None:
         async with self._lock:
@@ -181,6 +189,24 @@ class RiskService:
             if not decision.permitted and decision.events:
                 await self._handle_events(decision.events)
             return decision
+
+    async def resolve_current_position(self, symbol: str) -> float | None:
+        store = self._state_store
+        if store is None:
+            return None
+        position = await store.get_position(symbol)
+        if position is None:
+            return None
+        return position.quantity
+
+    async def resolve_market_price(self, symbol: str) -> float | None:
+        store = self._state_store
+        if store is None:
+            return None
+        price = await store.get_price(symbol)
+        if price is None:
+            return None
+        return price.best_price()
 
     async def evaluate_position(self, context: PositionRiskContext) -> Sequence[RiskEvent]:
         async with self._lock:

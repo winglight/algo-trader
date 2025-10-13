@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Mapping
 
 __all__ = [
     "MarketDataApiSettings",
     "MarketDataServiceSettings",
+    "MarketDataPersistenceSettings",
     "MarketDataSubscription",
     "load_market_data_api_settings",
     "load_market_data_settings",
@@ -66,17 +67,41 @@ class MarketDataApiSettings:
 
 
 @dataclass(slots=True, frozen=True)
+class MarketDataPersistenceSettings:
+    """Configuration options controlling Parquet persistence."""
+
+    enabled: bool = False
+    base_path: str = "data/market-data"
+    bars_subdirectory: str = "bars"
+    dom_subdirectory: str = "dom"
+    flush_interval_seconds: float = 5.0
+    max_batch_size: int = 200
+    max_queue_size: int = 1000
+    bar_partition_columns: tuple[str, ...] = ("symbol", "timeframe", "date")
+    dom_partition_columns: tuple[str, ...] = ("symbol", "date")
+
+
+@dataclass(slots=True, frozen=True)
 class MarketDataServiceSettings:
     """Runtime configuration for market data subscriptions."""
 
     redis_dom_channel: str = "market.dom"
     redis_ticker_channel: str = "market.ticker"
+    redis_bar_channel: str = "market.bar"
     redis_channel_prefix: str = ""
     default_depth_rows: int = 10
     dom_throttle_seconds: float = 0.0
     price_throttle_seconds: float = 0.0
+    bar_throttle_seconds: float = 0.0
     auto_restart: bool = True
     restart_delay_seconds: float = 3.0
+    default_bar_size: str = "1 min"
+    default_bar_duration: str = "1 D"
+    default_bar_what_to_show: str = "TRADES"
+    default_bar_use_rth: bool = True
+    persistence: MarketDataPersistenceSettings = field(
+        default_factory=MarketDataPersistenceSettings
+    )
 
     def channel_name(self, base: str) -> str:
         prefix = self.redis_channel_prefix
@@ -97,12 +122,20 @@ class MarketDataSubscription:
     contract: Any | None = None
     enable_dom: bool = True
     enable_ticker: bool = True
+    enable_bars: bool = False
     depth_rows: int | None = None
     dom_channel: str | None = None
     ticker_channel: str | None = None
+    bar_channel: str | None = None
     dom_throttle_seconds: float | None = None
     ticker_throttle_seconds: float | None = None
+    bar_throttle_seconds: float | None = None
     ticker_snapshot: bool = False
+    bar_size: str | None = None
+    bar_duration: str | None = None
+    bar_what_to_show: str | None = None
+    bar_use_rth: bool | None = None
+    keep_up_to_date: bool = True
     metadata: Mapping[str, Any] | None = None
     auto_restart: bool | None = None
     restart_delay_seconds: float | None = None
@@ -136,6 +169,10 @@ class MarketDataSubscription:
         base = self.ticker_channel or settings.redis_ticker_channel
         return settings.channel_name(base)
 
+    def bar_channel_name(self, settings: MarketDataServiceSettings) -> str:
+        base = self.bar_channel or settings.redis_bar_channel
+        return settings.channel_name(base)
+
     def dom_throttle(self, settings: MarketDataServiceSettings) -> float:
         return self.dom_throttle_seconds if self.dom_throttle_seconds is not None else settings.dom_throttle_seconds
 
@@ -144,6 +181,13 @@ class MarketDataSubscription:
             self.ticker_throttle_seconds
             if self.ticker_throttle_seconds is not None
             else settings.price_throttle_seconds
+        )
+
+    def bar_throttle(self, settings: MarketDataServiceSettings) -> float:
+        return (
+            self.bar_throttle_seconds
+            if self.bar_throttle_seconds is not None
+            else settings.bar_throttle_seconds
         )
 
     def restart_delay(self, settings: MarketDataServiceSettings) -> float:
@@ -155,6 +199,18 @@ class MarketDataSubscription:
 
     def should_auto_restart(self, settings: MarketDataServiceSettings) -> bool:
         return self.auto_restart if self.auto_restart is not None else settings.auto_restart
+
+    def resolved_bar_size(self, settings: MarketDataServiceSettings) -> str:
+        return self.bar_size or settings.default_bar_size
+
+    def resolved_bar_duration(self, settings: MarketDataServiceSettings) -> str:
+        return self.bar_duration or settings.default_bar_duration
+
+    def resolved_bar_what_to_show(self, settings: MarketDataServiceSettings) -> str:
+        return self.bar_what_to_show or settings.default_bar_what_to_show
+
+    def resolved_bar_use_rth(self, settings: MarketDataServiceSettings) -> bool:
+        return self.bar_use_rth if self.bar_use_rth is not None else settings.default_bar_use_rth
 
 
 def load_market_data_settings(env: Mapping[str, str] | None = None) -> MarketDataServiceSettings:
@@ -170,6 +226,9 @@ def load_market_data_settings(env: Mapping[str, str] | None = None) -> MarketDat
     redis_channel_prefix = env.get(
         "MARKET_DATA_REDIS_CHANNEL_PREFIX", defaults.redis_channel_prefix
     )
+    redis_bar_channel = env.get(
+        "MARKET_DATA_REDIS_BAR_CHANNEL", defaults.redis_bar_channel
+    )
     default_depth_rows = _coerce_int(
         env.get("MARKET_DATA_DEFAULT_DEPTH_ROWS"), default=defaults.default_depth_rows
     )
@@ -181,6 +240,10 @@ def load_market_data_settings(env: Mapping[str, str] | None = None) -> MarketDat
         env.get("MARKET_DATA_PRICE_THROTTLE_SECONDS"),
         default=defaults.price_throttle_seconds,
     )
+    bar_throttle_seconds = _coerce_float(
+        env.get("MARKET_DATA_BAR_THROTTLE_SECONDS"),
+        default=defaults.bar_throttle_seconds,
+    )
     auto_restart = _coerce_bool(
         env.get("MARKET_DATA_AUTO_RESTART"), default=defaults.auto_restart
     )
@@ -188,16 +251,74 @@ def load_market_data_settings(env: Mapping[str, str] | None = None) -> MarketDat
         env.get("MARKET_DATA_RESTART_DELAY_SECONDS"),
         default=defaults.restart_delay_seconds,
     )
+    default_bar_size = env.get(
+        "MARKET_DATA_DEFAULT_BAR_SIZE", defaults.default_bar_size
+    )
+    default_bar_duration = env.get(
+        "MARKET_DATA_DEFAULT_BAR_DURATION", defaults.default_bar_duration
+    )
+    default_bar_what_to_show = env.get(
+        "MARKET_DATA_DEFAULT_BAR_WHAT_TO_SHOW", defaults.default_bar_what_to_show
+    )
+    default_bar_use_rth = _coerce_bool(
+        env.get("MARKET_DATA_DEFAULT_BAR_USE_RTH"),
+        default=defaults.default_bar_use_rth,
+    )
+
+    persistence_defaults = defaults.persistence
+    persistence_enabled = _coerce_bool(
+        env.get("MARKET_DATA_PERSISTENCE_ENABLED"), default=persistence_defaults.enabled
+    )
+    persistence_base_path = env.get(
+        "MARKET_DATA_PERSISTENCE_BASE_PATH", persistence_defaults.base_path
+    )
+    persistence_bars_subdir = env.get(
+        "MARKET_DATA_PERSISTENCE_BARS_SUBDIR", persistence_defaults.bars_subdirectory
+    )
+    persistence_dom_subdir = env.get(
+        "MARKET_DATA_PERSISTENCE_DOM_SUBDIR", persistence_defaults.dom_subdirectory
+    )
+    persistence_flush = _coerce_float(
+        env.get("MARKET_DATA_PERSISTENCE_FLUSH_INTERVAL_SECONDS"),
+        default=persistence_defaults.flush_interval_seconds,
+    )
+    persistence_batch = _coerce_int(
+        env.get("MARKET_DATA_PERSISTENCE_MAX_BATCH_SIZE"),
+        default=persistence_defaults.max_batch_size,
+    )
+    persistence_queue = _coerce_int(
+        env.get("MARKET_DATA_PERSISTENCE_MAX_QUEUE_SIZE"),
+        default=persistence_defaults.max_queue_size,
+    )
+
+    persistence_settings = MarketDataPersistenceSettings(
+        enabled=persistence_enabled,
+        base_path=persistence_base_path,
+        bars_subdirectory=persistence_bars_subdir,
+        dom_subdirectory=persistence_dom_subdir,
+        flush_interval_seconds=persistence_flush,
+        max_batch_size=persistence_batch,
+        max_queue_size=persistence_queue,
+        bar_partition_columns=persistence_defaults.bar_partition_columns,
+        dom_partition_columns=persistence_defaults.dom_partition_columns,
+    )
 
     return MarketDataServiceSettings(
         redis_dom_channel=redis_dom_channel,
         redis_ticker_channel=redis_ticker_channel,
+        redis_bar_channel=redis_bar_channel,
         redis_channel_prefix=redis_channel_prefix,
         default_depth_rows=default_depth_rows,
         dom_throttle_seconds=dom_throttle_seconds,
         price_throttle_seconds=price_throttle_seconds,
+        bar_throttle_seconds=bar_throttle_seconds,
         auto_restart=auto_restart,
         restart_delay_seconds=restart_delay_seconds,
+        default_bar_size=default_bar_size,
+        default_bar_duration=default_bar_duration,
+        default_bar_what_to_show=default_bar_what_to_show,
+        default_bar_use_rth=default_bar_use_rth,
+        persistence=persistence_settings,
     )
 
 

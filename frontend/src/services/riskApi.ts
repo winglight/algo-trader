@@ -392,7 +392,7 @@ const serializeRiskRuleRequest = (input: UpsertRiskRuleInput): RiskRulePayload =
   })();
 
   return {
-    rule_id: input.ruleId ?? null,
+    rule_id: input.ruleId ?? undefined,
     symbol: input.symbol ?? null,
     enabled: input.enabled,
     position_limit: positionLimit,

@@ -3,6 +3,7 @@
 from .application import create_app
 from .cli import app as optimizer_app, main as run_optimizer_cli, parse_args as parse_optimizer_args
 from .backtest import BacktestDataset, GridSearchBacktestEngine
+from .data_loader import DOMDatasetLoader
 from .config import OptimizerServiceSettings, load_optimizer_service_settings
 from .models import (
     OptimizerJobEntity,
@@ -24,6 +25,7 @@ __all__ = [
     "OptimizerServiceResources",
     "OptimizerJobRepository",
     "BacktestDataset",
+    "DOMDatasetLoader",
     "GridSearchBacktestEngine",
     "OptimizerJobEntity",
     "OptimizerJobRequest",

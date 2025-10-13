@@ -2,6 +2,7 @@ import { createSlice, PayloadAction } from '@reduxjs/toolkit';
 import type {
   DepthSnapshot,
   MarketAvailability,
+  MarketBar,
   MarketFallbackMode,
   MarketKlineSnapshot,
   MarketTickerSnapshot,
@@ -40,6 +41,14 @@ const initialState: MarketState = {
   status: 'idle'
 };
 
+interface UpsertMarketBarPayload {
+  bar: MarketBar;
+  symbol?: string | null;
+  timeframe?: string | null;
+  intervalSeconds?: number;
+  durationSeconds?: number;
+}
+
 const marketSlice = createSlice({
   name: 'market',
   initialState,
@@ -61,6 +70,47 @@ const marketSlice = createSlice({
     },
     setTickerSnapshot(state, action: PayloadAction<MarketTickerSnapshot | null>) {
       state.ticker = action.payload;
+    },
+    upsertMarketBar(state, action: PayloadAction<UpsertMarketBarPayload>) {
+      const { bar, symbol, timeframe, intervalSeconds, durationSeconds } = action.payload;
+      if (!state.kline) {
+        state.kline = {
+          symbol: symbol ?? state.selectedSymbol ?? '',
+          timeframe: timeframe ?? state.selectedTimeframe ?? '',
+          intervalSeconds: intervalSeconds ?? 0,
+          durationSeconds: durationSeconds ?? 0,
+          bars: [],
+          end: null
+        };
+      }
+      const snapshot = state.kline;
+      if (!snapshot) {
+        return;
+      }
+      if (symbol && symbol !== snapshot.symbol) {
+        snapshot.symbol = symbol;
+      }
+      if (timeframe && timeframe !== snapshot.timeframe) {
+        snapshot.timeframe = timeframe;
+      }
+      if (intervalSeconds !== undefined) {
+        snapshot.intervalSeconds = intervalSeconds;
+      }
+      if (durationSeconds !== undefined) {
+        snapshot.durationSeconds = durationSeconds;
+      }
+      const existingIndex = snapshot.bars.findIndex((item) => item.timestamp === bar.timestamp);
+      if (existingIndex >= 0) {
+        snapshot.bars[existingIndex] = bar;
+      } else {
+        snapshot.bars.push(bar);
+        snapshot.bars.sort((left, right) => {
+          const leftTime = Date.parse(left.timestamp);
+          const rightTime = Date.parse(right.timestamp);
+          return leftTime - rightTime;
+        });
+      }
+      snapshot.end = snapshot.bars.length ? snapshot.bars[snapshot.bars.length - 1].timestamp : null;
     },
     setFallbackMode(state, action: PayloadAction<MarketFallbackMode | null>) {
       state.fallbackMode = action.payload;
@@ -115,6 +165,7 @@ export const {
   setMarketKlineSnapshot,
   setMarketAvailability,
   setTickerSnapshot,
+  upsertMarketBar,
   setFallbackMode
 } = marketSlice.actions;
 

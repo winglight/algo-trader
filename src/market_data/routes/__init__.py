@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import FastAPI
 
 from .market import router as market_router
+from .subscription import router as subscription_router
 from .system import router as system_router
 
 __all__ = ["include_routes"]
@@ -14,5 +15,6 @@ def include_routes(app: FastAPI) -> None:
     """Attach all routers to the provided FastAPI application."""
 
     app.include_router(market_router)
+    app.include_router(subscription_router)
     app.include_router(system_router)
 

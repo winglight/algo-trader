@@ -165,7 +165,7 @@ export const fetchMarketAvailability = async (
   return fetchJson<MarketDataAvailabilityPayload>(endpoint, token, { method: 'GET' });
 };
 
-const mapBar = (payload: MarketDataBarPayload): MarketBar => ({
+export const mapMarketBar = (payload: MarketDataBarPayload): MarketBar => ({
   timestamp: payload.timestamp,
   open: Number(payload.open ?? 0),
   high: Number(payload.high ?? payload.open ?? 0),
@@ -179,7 +179,7 @@ export const mapMarketKline = (payload: MarketDataKlineResponsePayload): MarketK
   timeframe: payload.timeframe,
   intervalSeconds: payload.interval_seconds,
   durationSeconds: payload.duration_seconds,
-  bars: (payload.items ?? []).map(mapBar),
+  bars: (payload.items ?? []).map(mapMarketBar),
   end: payload.end ?? null
 });
 
