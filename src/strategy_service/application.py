@@ -52,7 +52,7 @@ def create_app(
     settings = settings or load_strategy_service_settings()
     provided_resources = resources
     resources = resources or StrategyServiceResources()
-    resources.initialise()
+    resources.initialise(settings)
 
     # Ensure the metrics scheduler honours the configured refresh interval when we
     # manage the resources internally. Provided resources may already customise

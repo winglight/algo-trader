@@ -21,8 +21,9 @@ class _StubPubSub:
 
 
 def _create_app() -> tuple[TestClient, StrategyServiceResources, FastAPI]:
+    settings = StrategyServiceSettings()
     resources = StrategyServiceResources()
-    resources.initialise()
+    resources.initialise(settings)
     resources.set_market_data_dependencies(pubsub=_StubPubSub())
     app = FastAPI()
     include_routes(app)
@@ -34,7 +35,8 @@ def _create_app() -> tuple[TestClient, StrategyServiceResources, FastAPI]:
     app.state.strategy_runner = runner
     app.state.strategy_performance = resources.performance_service
     app.state.strategy_metrics_scheduler = resources.metrics_scheduler
-    app.state.strategy_settings = StrategyServiceSettings()
+    app.state.strategy_settings = settings
+    app.state.strategy_resources = resources
 
     client = TestClient(app)
     return client, resources, app
@@ -49,6 +51,7 @@ def test_strategy_routes_crud_flow():
         assert templates.status_code == 200
         template_ids = [item["identifier"] for item in templates.json()["templates"]]
         assert "dom_momentum" in template_ids
+        assert "test_dom_1" in template_ids
 
         files_response = client.get("/strategies/files")
         assert files_response.status_code == 200
@@ -58,10 +61,10 @@ def test_strategy_routes_crud_flow():
 
         create_payload = {
             "strategy_id": "strat1",
-            "strategy_type": "dom_momentum",
+            "strategy_type": "test_dom_1",
             "title": "DOM Strategy",
             "enabled": True,
-            "parameters": {"pressure_threshold": 100.0},
+            "parameters": {"trend_threshold": 0.8},
             "auto_start": True,
             "ignore_schedule": True,
         }
@@ -72,10 +75,10 @@ def test_strategy_routes_crud_flow():
 
         update = client.post(
             "/strategies/strat1/parameters",
-            json={"parameters": {"order_quantity": 2.0}},
+            json={"parameters": {"cooldown_seconds": 30.0}},
         )
         assert update.status_code == 200
-        assert update.json()["parameters"]["order_quantity"] == 2.0
+        assert update.json()["parameters"]["cooldown_seconds"] == 30.0
 
         perf = client.get("/strategies/strat1/performance")
         assert perf.status_code == 200

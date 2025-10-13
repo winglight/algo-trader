@@ -13,6 +13,7 @@ from .registry import StrategyConfigModel, StrategyRegistry, StrategyScheduleMod
 from .repository import StrategyRepository
 from .runner import StrategyRunner
 from .base import BaseStrategy, StrategyError, StrategyManager, StrategyRegistrationError
+from .resources import StrategyServiceResources
 
 __all__ = ["router", "include_routes"]
 
@@ -66,6 +67,10 @@ def _get_registry(request: Request) -> StrategyRegistry:
     if registry is None:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Strategy registry unavailable")
     return registry
+
+
+def _get_resources(request: Request) -> StrategyServiceResources | None:
+    return getattr(request.app.state, "strategy_resources", None)
 
 
 def _get_runner(request: Request) -> StrategyRunner:
@@ -158,6 +163,9 @@ def _get_scheduler(request: Request) -> StrategyMetricsScheduler:
 
 @router.get("/templates", summary="List available strategy templates")
 async def list_templates(request: Request) -> dict[str, Any]:
+    resources = _get_resources(request)
+    if resources is not None:
+        resources.refresh_templates()
     registry = _get_registry(request)
     templates = [
         {
@@ -189,7 +197,12 @@ async def list_strategies(request: Request) -> dict[str, Any]:
 @router.post("", status_code=status.HTTP_201_CREATED, summary="Create a new strategy")
 async def create_strategy(request: Request, payload: StrategyCreatePayload) -> dict[str, Any]:
     manager = _get_manager(request)
-    registry = _get_registry(request)
+    resources = _get_resources(request)
+    if resources is not None:
+        resources.refresh_templates()
+        registry = resources.registry
+    else:
+        registry = _get_registry(request)
     runner = _get_runner(request)
     scheduler = _get_scheduler(request)
     repository = _get_repository(request)
