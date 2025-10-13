@@ -222,6 +222,8 @@ class StrategyRepository(BaseRepository):
     def _row_to_record(row: Any) -> StrategyRecord:
         if isinstance(row, Mapping):
             data = row
+        elif hasattr(row, "_mapping"):
+            data = row._mapping  # SQLAlchemy Row exposes a mapping interface via _mapping
         else:
             data = dict(row)
         created_at = _deserialize_datetime(data.get("created_at"))
