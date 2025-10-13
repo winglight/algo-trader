@@ -8,7 +8,12 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
-from ..market_data import BackfillJobNotFound, BackfillManager, MarketDataCatalog
+from ..market_data import (
+    BackfillJobNotFound,
+    BackfillManager,
+    MarketDataCatalog,
+    MarketDataServiceClient,
+)
 from ..security import AuthenticatedUser, get_current_user
 
 router = APIRouter(prefix="/data/market", tags=["market-data"])
@@ -42,6 +47,16 @@ def _get_manager(request: Request) -> BackfillManager:
             detail="Backfill manager not configured",
         )
     return manager
+
+
+def _get_market_data_client(request: Request) -> MarketDataServiceClient:
+    client = getattr(request.app.state, "market_data_client", None)
+    if client is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Market data service client not configured",
+        )
+    return client
 
 
 @router.get("/ranges", summary="List available market data ranges")
@@ -139,12 +154,18 @@ async def run_backfill_job(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     manager = _get_manager(request)
+    client = _get_market_data_client(request)
     try:
-        job = await manager.run_backfill_job(job_id)
+        job = await manager.run_backfill_job_with_service(job_id, client=client)
     except BackfillJobNotFound as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Backfill job not found",
+        ) from exc
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
         ) from exc
     return job.to_dict()
 

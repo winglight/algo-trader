@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence
+from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence, TYPE_CHECKING
 from uuid import uuid4
 
 import httpx
@@ -17,6 +17,19 @@ if find_spec("queue_manager") is not None:
     from queue_manager.queue import TaskQueue
 else:  # pragma: no cover - fallback when executed as part of the src package
     from src.queue_manager.queue import TaskQueue
+
+if TYPE_CHECKING:  # pragma: no cover - used for type hints only
+    from src.market_data.storage import HistoricalDataProvider as HistoricalDataProviderType
+else:  # pragma: no cover - avoid importing heavy dependency eagerly
+    HistoricalDataProviderType = Any
+
+try:  # pragma: no cover - optional dependency at runtime
+    from market_data.storage import HistoricalDataProvider as _RuntimeHistoricalDataProvider
+except Exception:  # pragma: no cover - fallback or missing dependency
+    try:
+        from src.market_data.storage import HistoricalDataProvider as _RuntimeHistoricalDataProvider  # type: ignore
+    except Exception:  # pragma: no cover - pyarrow missing or incompatible
+        _RuntimeHistoricalDataProvider = None  # type: ignore[assignment]
 
 _SENTINEL = object()
 
@@ -419,6 +432,89 @@ class BackfillManager:
             await self._catalog.refresh_catalog()
 
         return job
+
+    async def run_backfill_job_with_service(
+        self,
+        job_id: str,
+        *,
+        client: "MarketDataServiceClient",
+        storage: "HistoricalDataProviderType | None" = None,
+    ) -> BackfillJob:
+        """Execute ``job_id`` by fetching bars from the market data service."""
+
+        catalog_base = (
+            self._catalog.base_path if self._catalog is not None else Path("data/market_data")
+        )
+
+        provider = storage
+        if provider is None:
+            if _RuntimeHistoricalDataProvider is None:
+                raise RuntimeError(
+                    "pyarrow is required to persist backfill data; install it before enabling backfill"
+                )
+            try:
+                provider = _RuntimeHistoricalDataProvider(catalog_base)
+            except Exception as exc:  # pragma: no cover - requires pyarrow at runtime
+                raise RuntimeError(
+                    "pyarrow is required to persist backfill data; install it before enabling backfill"
+                ) from exc
+
+        async def _runner(job: BackfillJob) -> dict[str, Any]:
+            await self.append_log(job.id, "Requesting historical bars from market data service")
+
+            response = await client.fetch_historical(
+                symbol=job.symbol,
+                timeframe=job.data_type,
+                start=job.start,
+                end=job.end,
+            )
+
+            bars = response.items
+            record_count = len(bars)
+            timeframe = response.timeframe or job.data_type
+            source_start = response.start.isoformat() if response.start else None
+            source_end = response.end.isoformat() if response.end else None
+
+            if not bars:
+                await self.append_log(job.id, "Downstream service returned no bars")
+                return {
+                    "file_path": None,
+                    "record_count": 0,
+                    "timeframe": timeframe,
+                    "source_start": source_start,
+                    "source_end": source_end,
+                }
+
+            payload = [
+                {
+                    "symbol": job.symbol,
+                    "timestamp": bar.timestamp,
+                    "open": bar.open,
+                    "high": bar.high,
+                    "low": bar.low,
+                    "close": bar.close,
+                    "volume": bar.volume,
+                }
+                for bar in bars
+            ]
+
+            file_path = await provider.cache_bars(job.symbol, payload, timeframe=job.data_type)
+            await self.append_log(job.id, f"Persisted {record_count} bars to {file_path}")
+
+            if source_start is None and payload:
+                source_start = payload[0]["timestamp"].isoformat()
+            if source_end is None and payload:
+                source_end = payload[-1]["timestamp"].isoformat()
+
+            return {
+                "file_path": str(file_path),
+                "record_count": record_count,
+                "timeframe": timeframe,
+                "source_start": source_start,
+                "source_end": source_end,
+            }
+
+        return await self.run_backfill_job(job_id, runner=_runner)
 
     async def append_log(self, job_id: str, message: str) -> BackfillJob:
         """Append a log message to ``job_id``."""
