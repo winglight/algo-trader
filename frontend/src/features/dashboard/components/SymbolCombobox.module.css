@@ -1,6 +1,7 @@
 .container {
   position: relative;
-  min-width: 240px;
+  min-width: 0;
+  width: max-content;
 }
 
 .inputWrapper {
@@ -19,13 +20,14 @@
 }
 
 .input {
-  flex: 1;
+  flex: 0 0 auto;
   border: none;
   background: transparent;
   color: inherit;
   padding: 0.45rem 0.75rem;
   font-size: 0.9rem;
   outline: none;
+  width: 6ch;
 }
 
 .toggleButton {
