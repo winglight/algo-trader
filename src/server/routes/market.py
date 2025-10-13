@@ -304,22 +304,29 @@ async def get_market_availability(
     except MarketDataServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
 
-    if (
-        refresh
-        and availability.status == "missing"
+    needs_backfill = (
+        availability.status == "missing"
         and availability.suggested_start is not None
         and availability.suggested_end is not None
-    ):
+    )
+    if needs_backfill:
         manager = _get_backfill_manager(request)
         if manager is not None:
             try:
-                job = await manager.enqueue_backfill(
+                job = await manager.find_job(
                     symbol,
                     availability.data_type,
                     availability.suggested_start,
                     availability.suggested_end,
-                    metadata={"source": "market-availability"},
                 )
+                if job is None:
+                    job = await manager.enqueue_backfill(
+                        symbol,
+                        availability.data_type,
+                        availability.suggested_start,
+                        availability.suggested_end,
+                        metadata={"source": "market-availability"},
+                    )
             except ValueError as exc:
                 LOGGER.warning(
                     "Failed to enqueue backfill for %s (%s): %s",
