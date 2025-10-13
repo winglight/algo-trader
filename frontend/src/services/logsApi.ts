@@ -65,7 +65,7 @@ export interface LogsResponsePayload {
   pagination?: LogsPaginationPayload | null;
   available_levels?: string[] | null;
   filters?: LogsFiltersPayload | null;
-  source?: { path?: string | null; updated_at?: string | null } | null;
+  source?: { path?: string | null; paths?: string[] | null; updated_at?: string | null } | null;
   generated_at?: string | null;
   latest_sequence?: number | null;
 }
@@ -95,6 +95,7 @@ export interface LogQueryResult {
     search: string;
   };
   sourcePath: string | null;
+  sourcePaths: string[];
   sourceUpdatedAt: string | null;
   generatedAt: string | null;
   latestSequence: number | null;
@@ -107,6 +108,7 @@ export interface LogQueryParams {
   start?: string | null;
   end?: string | null;
   search?: string | null;
+  module?: string;
 }
 
 export interface LogStreamParams {
@@ -117,6 +119,7 @@ export interface LogStreamParams {
   start?: string | null;
   end?: string | null;
   search?: string | null;
+  module?: string;
 }
 
 export interface LogStreamResult {
@@ -124,6 +127,8 @@ export interface LogStreamResult {
   latestSequence: number | null;
   hasMore: boolean;
   availableLevels: string[];
+  sourcePath: string | null;
+  sourcePaths: string[];
   sourceUpdatedAt: string | null;
   generatedAt: string | null;
 }
@@ -191,6 +196,9 @@ const buildQuery = (params: LogQueryParams): string => {
   if (params.pageSize && Number.isFinite(params.pageSize)) {
     searchParams.set('page_size', String(params.pageSize));
   }
+  if (params.module) {
+    searchParams.set('module', params.module);
+  }
   applyFilterParams(searchParams, params);
   const query = searchParams.toString();
   return query ? `?${query}` : '';
@@ -201,6 +209,11 @@ export const fetchLogs = async (params: LogQueryParams = {}): Promise<LogQueryRe
   const payload = await requestJson<LogsResponsePayload>(`/system/logs${query}`);
   const pagination = payload.pagination ?? {};
   const entries = Array.isArray(payload.entries) ? payload.entries : [];
+  const sourcePaths = Array.isArray(payload.source?.paths)
+    ? payload.source?.paths.filter(
+        (value): value is string => typeof value === 'string' && value.trim().length > 0
+      )
+    : [];
   const availableLevels = Array.isArray(payload.available_levels)
     ? payload.available_levels.map((level) => level.toUpperCase()).sort()
     : [];
@@ -231,6 +244,7 @@ export const fetchLogs = async (params: LogQueryParams = {}): Promise<LogQueryRe
       search: normalizeString(filters.search, '') ?? ''
     },
     sourcePath: normalizeString(payload.source?.path),
+    sourcePaths,
     sourceUpdatedAt: normalizeString(payload.source?.updated_at),
     generatedAt: normalizeString(payload.generated_at),
     latestSequence: computedLatestSequence
@@ -253,6 +267,9 @@ const buildStreamQuery = (params: LogStreamParams): string => {
   if (params.limit && Number.isFinite(params.limit)) {
     searchParams.set('limit', String(params.limit));
   }
+  if (params.module) {
+    searchParams.set('module', params.module);
+  }
   applyFilterParams(searchParams, params);
   const query = searchParams.toString();
   return query ? `?${query}` : '';
@@ -264,7 +281,7 @@ interface LogStreamResponsePayload {
   has_more?: boolean | null;
   available_levels?: string[] | null;
   filters?: LogsFiltersPayload | null;
-  source?: { path?: string | null; updated_at?: string | null } | null;
+  source?: { path?: string | null; paths?: string[] | null; updated_at?: string | null } | null;
   generated_at?: string | null;
 }
 
@@ -272,6 +289,11 @@ export const streamLogs = async (params: LogStreamParams = {}): Promise<LogStrea
   const query = buildStreamQuery(params);
   const payload = await requestJson<LogStreamResponsePayload>(`/system/logs/stream${query}`);
   const entries = Array.isArray(payload.entries) ? payload.entries : [];
+  const sourcePaths = Array.isArray(payload.source?.paths)
+    ? payload.source?.paths.filter(
+        (value): value is string => typeof value === 'string' && value.trim().length > 0
+      )
+    : [];
   const availableLevels = Array.isArray(payload.available_levels)
     ? payload.available_levels.map((level) => level.toUpperCase()).sort()
     : [];
@@ -285,6 +307,8 @@ export const streamLogs = async (params: LogStreamParams = {}): Promise<LogStrea
     latestSequence,
     hasMore: Boolean(payload.has_more),
     availableLevels,
+    sourcePath: normalizeString(payload.source?.path),
+    sourcePaths,
     sourceUpdatedAt: normalizeString(payload.source?.updated_at),
     generatedAt: normalizeString(payload.generated_at)
   };

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
@@ -14,6 +14,10 @@ __all__ = [
     "LogPage",
     "LogReader",
     "LogStream",
+    "AggregateLogPage",
+    "AggregateLogReader",
+    "AggregateLogStream",
+    "discover_log_files",
 ]
 
 
@@ -347,3 +351,161 @@ class LogReader:
             reverse=True,
         )
         return filtered
+
+
+def discover_log_files(base_directory: Path) -> dict[str, Path]:
+    """Return a mapping of module names to log file paths within ``base_directory``."""
+
+    discovered: dict[str, Path] = {}
+    if not base_directory.exists():
+        return discovered
+
+    for child in sorted(base_directory.iterdir()):
+        if child.is_dir():
+            module = child.name
+            candidate = child / f"{module}.log"
+            if candidate.exists():
+                discovered[module] = candidate
+                continue
+            alternatives = sorted(child.glob("*.log"))
+            if alternatives:
+                discovered[module] = alternatives[0]
+        elif child.is_file() and child.suffix == ".log":
+            discovered[child.stem] = child
+    return discovered
+
+
+class AggregateLogReader:
+    """Aggregate log entries from multiple :class:`LogReader` sources."""
+
+    def __init__(self, readers: Iterable[tuple[str, LogReader]]) -> None:
+        self._sources: tuple[tuple[str, LogReader], ...] = tuple(
+            sorted(((name, reader) for name, reader in readers), key=lambda item: item[0])
+        )
+
+    def _collect_entries(self, query: LogQuery) -> tuple[list[LogEntry], set[str], list[Path], list[datetime]]:
+        aggregated: list[LogEntry] = []
+        available_levels: set[str] = set()
+        paths: list[Path] = []
+        updated_at_values: list[datetime] = []
+
+        for index, (_, reader) in enumerate(self._sources):
+            entries = list(reader._load_entries())
+            for entry in entries:
+                if entry.level:
+                    available_levels.add(entry.level.upper())
+            filtered = reader._apply_filters(entries, query)
+            offset = index * _SEQUENCE_OFFSET
+            for entry in filtered:
+                aggregated.append(replace(entry, sequence=offset + entry.sequence))
+            paths.append(reader.path)
+            if reader.path.exists():
+                updated_at = datetime.fromtimestamp(
+                    reader.path.stat().st_mtime,
+                    tz=timezone.utc,
+                )
+                updated_at_values.append(updated_at)
+
+        aggregated.sort(
+            key=lambda entry: (
+                entry.timestamp or datetime.min,
+                entry.sequence,
+            ),
+            reverse=True,
+        )
+        return aggregated, available_levels, paths, updated_at_values
+
+    def fetch(self, query: LogQuery) -> AggregateLogPage:
+        aggregated, levels, paths, updated_at_values = self._collect_entries(query)
+
+        page = max(query.page, 1)
+        page_size = max(min(query.page_size, 500), 1)
+        offset = (page - 1) * page_size
+        paginated = tuple(aggregated[offset : offset + page_size])
+        total = len(aggregated)
+        has_next = offset + len(paginated) < total
+
+        generated_at = datetime.now(timezone.utc)
+        source_updated_at = max(updated_at_values) if updated_at_values else None
+
+        return AggregateLogPage(
+            entries=paginated,
+            total=total,
+            page=page,
+            page_size=page_size,
+            available_levels=tuple(sorted(levels)),
+            has_next=has_next,
+            generated_at=generated_at,
+            source_paths=tuple(paths),
+            source_updated_at=source_updated_at,
+        )
+
+    def tail(
+        self,
+        query: LogQuery,
+        after_sequence: int | None = None,
+        after_timestamp: datetime | None = None,
+        limit: int = 100,
+    ) -> AggregateLogStream:
+        aggregated, levels, paths, updated_at_values = self._collect_entries(query)
+        after_timestamp = LogReader._normalize_query_datetime(after_timestamp)
+
+        filtered: list[LogEntry] = []
+        for entry in aggregated:
+            if after_sequence is not None and entry.sequence <= after_sequence:
+                continue
+            if after_timestamp is not None:
+                if entry.timestamp is None:
+                    continue
+                if entry.timestamp <= after_timestamp:
+                    continue
+            filtered.append(entry)
+
+        max_limit = max(min(limit, 500), 1)
+        limited = tuple(filtered[:max_limit])
+        has_more = len(filtered) > len(limited)
+
+        generated_at = datetime.now(timezone.utc)
+        source_updated_at = max(updated_at_values) if updated_at_values else None
+
+        latest_sequence = limited[0].sequence if limited else after_sequence
+
+        return AggregateLogStream(
+            entries=limited,
+            latest_sequence=latest_sequence,
+            has_more=has_more,
+            generated_at=generated_at,
+            source_paths=tuple(paths),
+            source_updated_at=source_updated_at,
+            available_levels=tuple(sorted(levels)),
+        )
+_SEQUENCE_OFFSET = 1_000_000_000
+
+
+@dataclass(slots=True, frozen=True)
+class AggregateLogPage:
+    """Paginated log entries aggregated from multiple sources."""
+
+    entries: tuple[LogEntry, ...]
+    total: int
+    page: int
+    page_size: int
+    available_levels: tuple[str, ...]
+    has_next: bool
+    generated_at: datetime
+    source_paths: tuple[Path, ...]
+    source_updated_at: datetime | None
+
+
+@dataclass(slots=True, frozen=True)
+class AggregateLogStream:
+    """Incremental log entries aggregated from multiple sources."""
+
+    entries: tuple[LogEntry, ...]
+    latest_sequence: int | None
+    has_more: bool
+    generated_at: datetime
+    source_paths: tuple[Path, ...]
+    source_updated_at: datetime | None
+    available_levels: tuple[str, ...]
+
