@@ -86,10 +86,12 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy):
 
     # ------------------------------------------------------------------
     def _register_parameters(self) -> None:
+        symbol_default = (self.symbol or "").upper()
         definitions = {
             "symbol": {
                 "type": "str",
-                "default": self.symbol.upper(),
+                "allow_null": True,
+                "default": symbol_default,
                 "label": "Symbol",
                 "description": "订阅与交易的标的代码。",
             },
@@ -180,12 +182,13 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy):
 
     # ------------------------------------------------------------------
     def apply_parameter_updates(self, updates: Mapping[str, Any]) -> Dict[str, Any]:
+        previous_symbol = self.symbol
         applied = super().apply_parameter_updates(updates)
         if "symbol" in applied:
-            new_symbol = str(applied["symbol"]).upper()
-            if new_symbol != self.symbol:
-                self.symbol = new_symbol
-            if self.active and self._use_unified_data:
+            if "symbol" in updates:
+                applied["symbol"] = updates["symbol"]
+            new_symbol = self.symbol
+            if new_symbol != previous_symbol and self.active and self._use_unified_data:
                 try:
                     self._teardown_unified_subscription()
                     self._ensure_unified_subscription()
