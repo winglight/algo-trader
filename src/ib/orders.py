@@ -7,6 +7,28 @@ from typing import Literal, Tuple
 
 from ib_async import Future, LimitOrder, MarketOrder, Order, Stock
 
+_INDEX_FUTURE_SYMBOLS: frozenset[str] = frozenset(
+    {
+        "ES",
+        "MES",
+        "NQ",
+        "MNQ",
+        "YM",
+        "MYM",
+        "RTY",
+        "M2K",
+    }
+)
+
+
+def _normalise_future_exchange(symbol: str, exchange: str) -> str:
+    """Standardise the exchange for well-known equity index futures."""
+
+    normalised = exchange.upper()
+    if symbol.upper() in _INDEX_FUTURE_SYMBOLS and normalised in {"", "GLOBEX", "SMART"}:
+        return "CME"
+    return normalised
+
 OrderSide = Literal["BUY", "SELL"]
 OrderType = Literal["MKT", "LMT"]
 
@@ -22,13 +44,26 @@ class StockOrderRequest:
     limit_price: float | None = None
     exchange: str = "SMART"
     currency: str = "USD"
+    primary_exchange: str | None = None
+    local_symbol: str | None = None
+    trading_class: str | None = None
     tif: str = "DAY"
     account: str | None = None
 
     def build(self) -> Tuple[Stock, Order]:
         """Create the :class:`Stock` contract and :class:`Order`."""
 
-        contract = Stock(self.symbol, self.exchange, self.currency)
+        exchange = self.exchange.upper()
+        currency = self.currency.upper()
+        kwargs: dict[str, str] = {}
+        if self.primary_exchange:
+            kwargs["primaryExchange"] = self.primary_exchange.upper()
+        if self.local_symbol:
+            kwargs["localSymbol"] = self.local_symbol.upper()
+        if self.trading_class:
+            kwargs["tradingClass"] = self.trading_class.upper()
+
+        contract = Stock(self.symbol.upper(), exchange=exchange, currency=currency, **kwargs)
         order = _build_order(
             side=self.side,
             quantity=self.quantity,
@@ -53,6 +88,7 @@ class FutureOrderRequest:
     exchange: str = "GLOBEX"
     currency: str = "USD"
     multiplier: str | None = None
+    primary_exchange: str | None = None
     local_symbol: str | None = None
     trading_class: str | None = None
     tif: str = "DAY"
@@ -61,15 +97,24 @@ class FutureOrderRequest:
     def build(self) -> Tuple[Future, Order]:
         """Create the :class:`Future` contract and :class:`Order`."""
 
-        contract = Future(
-            symbol=self.symbol,
-            lastTradeDateOrContractMonth=self.last_trade_date,
-            exchange=self.exchange,
-            localSymbol=self.local_symbol or "",
-            multiplier=self.multiplier or "",
-            currency=self.currency,
-            tradingClass=self.trading_class or "",
-        )
+        symbol = self.symbol.upper()
+        exchange = _normalise_future_exchange(symbol, self.exchange)
+        currency = self.currency.upper()
+        kwargs: dict[str, str] = {
+            "lastTradeDateOrContractMonth": str(self.last_trade_date or ""),
+            "exchange": exchange,
+            "currency": currency,
+        }
+        if self.local_symbol:
+            kwargs["localSymbol"] = self.local_symbol.upper()
+        if self.multiplier:
+            kwargs["multiplier"] = str(self.multiplier)
+        if self.trading_class:
+            kwargs["tradingClass"] = self.trading_class.upper()
+        if self.primary_exchange:
+            kwargs["primaryExchange"] = self.primary_exchange.upper()
+
+        contract = Future(symbol=symbol, **kwargs)
         order = _build_order(
             side=self.side,
             quantity=self.quantity,
