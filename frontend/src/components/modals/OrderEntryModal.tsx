@@ -1,4 +1,4 @@
-import { ChangeEvent, FormEvent, useEffect, useMemo, useState } from 'react';
+import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import Modal from './Modal';
 import styles from './OrderEntryModal.module.css';
 import type { CreateOrderArgs } from '@store/thunks/orders';
@@ -44,6 +44,133 @@ const defaultState: OrderFormState = {
   transmit: true
 };
 
+const securityTypeLabels: Record<string, string> = {
+  STK: '股票 · STK',
+  FUT: '期货 · FUT',
+  OPT: '期权 · OPT',
+  CFD: '差价合约 · CFD',
+  CRYPTO: '加密货币 · CRYPTO'
+};
+
+const futuresRootSymbols = [
+  'ES',
+  'MES',
+  'NQ',
+  'MNQ',
+  'YM',
+  'MYM',
+  'RTY',
+  'M2K',
+  'CL',
+  'NG',
+  'GC',
+  'SI',
+  'HG',
+  'LE',
+  'HE',
+  'ZB',
+  'ZN',
+  'ZF',
+  'ZT',
+  '6E',
+  '6B',
+  '6A',
+  '6J',
+  '6C',
+  '6M',
+  '6N',
+  '6S',
+  'BRN',
+  'BRT',
+  'FDAX',
+  'FESX',
+  'FGBL',
+  'FGBM',
+  'FGBS'
+];
+
+const cryptoRootSymbols = ['BTC', 'ETH', 'SOL', 'DOGE', 'BNB', 'ADA', 'XRP', 'LTC'];
+
+const inferSecurityType = (symbol: string, exchange?: string): string => {
+  const normalized = symbol.trim().toUpperCase();
+  const normalizedExchange = exchange?.trim().toUpperCase() ?? '';
+
+  if (normalizedExchange.includes('FUT') || normalizedExchange.includes('CME') || normalizedExchange.includes('GLOBEX')) {
+    return 'FUT';
+  }
+  if (normalizedExchange.includes('OPT')) {
+    return 'OPT';
+  }
+  if (normalizedExchange.includes('CRYPTO') || normalizedExchange.includes('DIGITAL') || normalizedExchange.includes('COIN')) {
+    return 'CRYPTO';
+  }
+  if (normalizedExchange.includes('CFD')) {
+    return 'CFD';
+  }
+
+  if (!normalized) {
+    return 'STK';
+  }
+
+  if (normalizedExchange.includes('NASDAQ') || normalizedExchange.includes('NYSE') || normalizedExchange.includes('AMEX')) {
+    return 'STK';
+  }
+
+  if (/^[A-Z]{1,6}\d{6}[CP]\d{8}$/.test(normalized)) {
+    return 'OPT';
+  }
+
+  if (normalized.includes('-') || normalized.includes('/')) {
+    if (normalized.includes('USD') || normalized.includes('USDT')) {
+      return 'CRYPTO';
+    }
+    return 'CFD';
+  }
+
+  if (/[FGHJKMNQUVXZ]\d{1,2}$/.test(normalized)) {
+    return 'FUT';
+  }
+
+  const normalizedRoot = normalized.replace(/\d+/g, '').replace(/[FGHJKMNQUVXZ]$/, '');
+  if (futuresRootSymbols.some((root) => normalized.startsWith(root) || normalizedRoot === root)) {
+    return 'FUT';
+  }
+
+  if (cryptoRootSymbols.some((root) => normalized.startsWith(root))) {
+    return 'CRYPTO';
+  }
+
+  return 'STK';
+};
+
+const inferDestination = (secType: string, exchange?: string): string => {
+  const type = secType.trim().toUpperCase();
+  const normalizedExchange = exchange?.trim().toUpperCase() ?? '';
+
+  if (type === 'FUT') {
+    if (normalizedExchange.includes('CME')) {
+      return 'GLOBEX';
+    }
+    if (normalizedExchange.includes('ICE')) {
+      return 'ICE';
+    }
+    return 'GLOBEX';
+  }
+
+  if (type === 'CRYPTO') {
+    if (normalizedExchange) {
+      return normalizedExchange;
+    }
+    return 'CRYPTO';
+  }
+
+  if (type === 'CFD') {
+    return normalizedExchange || 'CFD';
+  }
+
+  return normalizedExchange || 'SMART';
+};
+
 const parseNumber = (value: string): number | null => {
   if (!value.trim()) {
     return null;
@@ -77,18 +204,31 @@ function OrderEntryModal({
   const [formValues, setFormValues] = useState<OrderFormState>(defaultState);
   const [validationError, setValidationError] = useState<string | null>(null);
 
+  const symbolMap = useMemo(() => {
+    const entries = new Map<string, SymbolInfo>();
+    for (const item of symbols) {
+      entries.set(item.symbol, item);
+    }
+    return entries;
+  }, [symbols]);
+
   useEffect(() => {
     if (!open) {
       setFormValues(defaultState);
       setValidationError(null);
       return;
     }
+    const initialSymbol = defaultSymbol ?? symbols[0]?.symbol ?? '';
+    const symbolInfo = symbolMap.get(initialSymbol);
+    const initialSecType = inferSecurityType(initialSymbol, symbolInfo?.exchange);
     setFormValues({
       ...defaultState,
-      symbol: defaultSymbol ?? symbols[0]?.symbol ?? ''
+      symbol: initialSymbol,
+      secType: initialSecType,
+      destination: inferDestination(initialSecType, symbolInfo?.exchange)
     });
     setValidationError(null);
-  }, [open, defaultSymbol, symbols]);
+  }, [open, defaultSymbol, symbols, symbolMap]);
 
   const symbolOptions = useMemo(() => {
     if (!symbols.length) {
@@ -99,17 +239,6 @@ function OrderEntryModal({
       label: `${item.symbol}${item.description ? ` · ${item.description}` : ''}`
     }));
   }, [symbols]);
-
-  const secTypeOptions = useMemo(
-    () => [
-      { value: 'STK', label: '股票 · STK' },
-      { value: 'FUT', label: '期货 · FUT' },
-      { value: 'OPT', label: '期权 · OPT' },
-      { value: 'CFD', label: '差价合约 · CFD' },
-      { value: 'CRYPTO', label: '加密货币 · CRYPTO' }
-    ],
-    []
-  );
 
   const quantityNumber = useMemo(() => parseNumber(formValues.quantity) ?? 0, [formValues.quantity]);
   const limitPriceNumber = useMemo(() => parseNumber(formValues.price), [formValues.price]);
@@ -141,6 +270,21 @@ function OrderEntryModal({
       [field]: value
     }));
   };
+
+  const handleSymbolChange = useCallback(
+    (event: ChangeEvent<HTMLSelectElement>) => {
+      const symbol = event.target.value;
+      const symbolInfo = symbolMap.get(symbol);
+      const nextSecType = inferSecurityType(symbol, symbolInfo?.exchange);
+      setFormValues((previous) => ({
+        ...previous,
+        symbol,
+        secType: nextSecType,
+        destination: inferDestination(nextSecType, symbolInfo?.exchange)
+      }));
+    },
+    [symbolMap]
+  );
 
   const handleTypeChange = (event: ChangeEvent<HTMLSelectElement>) => {
     const nextType = event.target.value as OrderFormState['type'];
@@ -247,26 +391,11 @@ function OrderEntryModal({
             <div className={styles.formGrid}>
               <label className={styles.field}>
                 <span className={styles.label}>合约</span>
-                <select
-                  className={styles.select}
-                  value={formValues.symbol}
-                  onChange={handleChange('symbol')}
-                  required
-                >
+                <select className={styles.select} value={formValues.symbol} onChange={handleSymbolChange} required>
                   <option value="" disabled>
                     请选择合约
                   </option>
                   {symbolOptions.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className={styles.field}>
-                <span className={styles.label}>品种类型</span>
-                <select className={styles.select} value={formValues.secType} onChange={handleChange('secType')}>
-                  {secTypeOptions.map((option) => (
                     <option key={option.value} value={option.value}>
                       {option.label}
                     </option>
@@ -325,25 +454,6 @@ function OrderEntryModal({
                   />
                 </label>
               ) : null}
-              <label className={styles.field}>
-                <span className={styles.label}>有效期限</span>
-                <select className={styles.select} value={formValues.timeInForce} onChange={handleChange('timeInForce')}>
-                  <option value="DAY">当日有效</option>
-                  <option value="GTC">GTC</option>
-                  <option value="FOK">FOK</option>
-                  <option value="IOC">IOC</option>
-                </select>
-              </label>
-              <label className={styles.field}>
-                <span className={styles.label}>路由</span>
-                <input
-                  className={styles.input}
-                  type="text"
-                  value={formValues.destination}
-                  onChange={handleChange('destination')}
-                  placeholder="默认 SMART"
-                />
-              </label>
             </div>
             <div className={styles.sectionHeader}>
               <span className={styles.sectionTitle}>备注与标签</span>
@@ -390,9 +500,7 @@ function OrderEntryModal({
                 <div>
                   <div className={styles.metaLabel}>品种类型</div>
                   <div className={styles.metaValue}>
-                    {secTypeOptions.find((option) => option.value === formValues.secType)?.label ??
-                      formValues.secType ??
-                      '—'}
+                    {securityTypeLabels[formValues.secType] ?? formValues.secType ?? '—'}
                   </div>
                 </div>
                 <div>
