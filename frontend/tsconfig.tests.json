@@ -5,10 +5,14 @@
     "rootDir": "./src",
     "noEmit": false,
     "module": "ESNext",
-    "moduleResolution": "Bundler",
+    "moduleResolution": "Node",
     "declaration": false,
     "incremental": false
   },
-  "include": ["src/services/ordersApi.test.ts", "types/**/*.d.ts"],
+  "include": [
+    "src/services/ordersApi.test.ts",
+    "src/services/marketRealtime.test.ts",
+    "types/**/*.d.ts"
+  ],
   "exclude": []
 }

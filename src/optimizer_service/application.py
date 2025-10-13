@@ -25,7 +25,9 @@ from ..redis_client.service_registry import (
 )
 from ..server.docs_ui import configure_redoc_docs
 from ..server.middleware import RequestIdMiddleware
+from .backtest import GridSearchBacktestEngine
 from .config import OptimizerServiceSettings
+from .data_loader import DOMDatasetLoader
 from .generation import StrategyGenerator
 from .plan_store import OptimizerPlanStore
 from .repository import OptimizerJobRepository
@@ -156,12 +158,20 @@ def create_app(
         queue_obj = queue or TaskQueue(settings.queue_settings)
 
         generator_obj = resources.generator or StrategyGenerator.from_settings(settings, Path(__file__).resolve().parents[2])
+        engine_obj = resources.engine
+        if engine_obj is None:
+            loader = DOMDatasetLoader(
+                base_path=Path(settings.market_data_root),
+                dom_subdirectory=settings.market_data_dom_subdirectory,
+                minimum_points=settings.market_data_min_points,
+            )
+            engine_obj = GridSearchBacktestEngine({}, loader=loader)
         plan_store = resources.plan_store or OptimizerPlanStore()
 
         service = OptimizerService(
             settings=settings,
             queue=queue_obj,
-            engine=resources.engine,
+            engine=engine_obj,
             publisher=publisher_obj,
             repository=repository_obj,
             generator=generator_obj,
@@ -178,6 +188,7 @@ def create_app(
         resources.queue = queue_obj
         resources.publisher = publisher_obj
         resources.plan_store = plan_store
+        resources.engine = engine_obj
 
         app.state.optimizer_service = service
         app.state.optimizer_worker = worker

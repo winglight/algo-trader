@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Any, Mapping
 
 
 @dataclass(slots=True)
@@ -23,6 +24,7 @@ class DOMSnapshot:
     bids: tuple[DOMLevel, ...]
     asks: tuple[DOMLevel, ...]
     timestamp: datetime
+    exchanges: tuple[Mapping[str, Any], ...] = field(default_factory=tuple)
 
 
 @dataclass(slots=True)
@@ -50,3 +52,9 @@ class RealTimePrice:
     last_size: float | None
     close: float | None
     timestamp: datetime
+    bid_size: float | None = None
+    ask_size: float | None = None
+    open: float | None = None
+    high: float | None = None
+    low: float | None = None
+    volume: float | None = None

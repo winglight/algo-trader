@@ -29,6 +29,11 @@
   - 若 `publish_metrics=True`，同步发布聚合快照至 `settings.metrics_channel`（默认 `risk.metric`）。
   - API `/risk/events` 与 `/risk/metrics` 可分别拉取最近事件与绩效摘要。【F:src/risk_service/service.py†L148-L206】【F:src/risk_service/routes/metrics.py†L19-L44】
 
+### 3.4 实时行情与仓位订阅
+- `RiskDataMonitor` 在 FastAPI 生命周期内启动，基于 `MARKET_DATA_REDIS_*` 与 `ACCOUNT_REDIS_POSITIONS_CHANNEL` 订阅行情与仓位更新，持续写入 `RiskStateStore`。【F:src/risk_service/subscribers.py†L1-L154】【F:src/risk_service/state.py†L1-L166】
+- `RiskStateStore` 暴露 `get_price()`、`get_position()` 等方法，`RiskService.evaluate_order()` / `evaluate_position()` 在调用时若请求未携带最新行情或仓位，会自动回落到缓存数据，确保固定/拖尾止损与仓位限制依赖实时信息。【F:src/risk_service/service.py†L1-L214】【F:src/risk_service/routes/evaluation.py†L20-L56】
+- 新增的集成测试验证 Redis 推送驱动的缓存更新、风控评估流程以及订阅断开后的重连逻辑，确保服务在长时间运行中能够持续消费行情事件。【F:tests/risk/test_risk_monitor.py†L1-L132】【F:tests/risk/test_state_store.py†L1-L111】
+
 ## 4. 环境变量
 | 变量 | 说明 | 默认值 |
 | --- | --- | --- |

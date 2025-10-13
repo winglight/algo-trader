@@ -106,6 +106,11 @@ def _default_content() -> str:
             # Shared directories
             DATA_DIR=data
 
+            # Market data inputs
+            OPTIMIZER_MARKET_DATA_ROOT="{service_settings.market_data_root}"
+            OPTIMIZER_MARKET_DATA_DOM_SUBDIR="{service_settings.market_data_dom_subdirectory}"
+            OPTIMIZER_MARKET_DATA_MIN_POINTS={service_settings.market_data_min_points}
+
             # Shared Redis connection
             REDIS_URL={redis_url}
 
