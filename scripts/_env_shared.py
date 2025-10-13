@@ -146,27 +146,27 @@ def load_shared_env_values(
     resolved: dict[str, str] = {}
 
     for key in keys:
-        value = os.environ.get(key)
-        default_value = _SHARED_DEFAULTS.get(key)
-        if (
-            value is not None
-            and value != ""
-            and (default_value is None or value != default_value)
-        ):
-            resolved[key] = value
+        env_value = _value_from_environ(key)
+
+        if prefer_env and env_value is not None:
+            resolved[key] = env_value
             continue
 
+        found = False
         for source in env_sources:
             candidate = source.get(key)
             if candidate is not None and candidate != "":
                 resolved[key] = candidate
+                found = True
                 break
+
+        if found:
+            continue
+
+        if not prefer_env and env_value is not None:
+            resolved[key] = env_value
         else:
-            value = _value_from_environ(key)
-            if value is not None:
-                resolved[key] = value
-            else:
-                resolved[key] = _SHARED_DEFAULTS.get(key, "")
+            resolved[key] = _SHARED_DEFAULTS.get(key, "")
 
     return resolved
 

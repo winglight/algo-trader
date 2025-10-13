@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 from collections import deque
+import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from importlib.util import find_spec
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable, Sequence, TYPE_CHECKING
 from uuid import uuid4
 
 if find_spec("database") is not None:  # pragma: no cover - optional package layout
@@ -22,6 +23,13 @@ __all__ = [
     "NotificationRepository",
     "NOTIFICATIONS_SCHEMA",
 ]
+
+
+if TYPE_CHECKING:  # pragma: no cover - used for typing only
+    from .notification_settings import NotificationDispatcher
+
+
+logger = logging.getLogger(__name__)
 
 
 NOTIFICATIONS_SCHEMA = """
@@ -279,12 +287,14 @@ class NotificationManager:
         *,
         max_size: int = 200,
         repository: NotificationRepository | None = None,
+        dispatcher: "NotificationDispatcher | None" = None,
     ) -> None:
         self._max_size = max(1, max_size)
         self._notifications: deque[Notification] = deque()
         self._lock = asyncio.Lock()
         self._repository = repository
         self._loaded = repository is None
+        self._dispatcher = dispatcher
 
     async def push(
         self,
@@ -314,6 +324,11 @@ class NotificationManager:
                 self._notifications.pop()
         if self._repository is not None:
             await self._repository.prune(self._max_size)
+        if self._dispatcher is not None:
+            try:
+                await self._dispatcher.dispatch(notification)
+            except Exception as exc:  # pragma: no cover - downstream integrations optional
+                logger.warning("Notification dispatch error: %s", exc)
         return notification
 
     async def list(

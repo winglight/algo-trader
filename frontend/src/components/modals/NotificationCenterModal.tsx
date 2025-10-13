@@ -1,5 +1,6 @@
 import { ChangeEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import Modal from './Modal';
+import NotificationSettingsModal from './NotificationSettingsModal';
 import styles from './NotificationCenterModal.module.css';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import {
@@ -85,6 +86,7 @@ function NotificationCenterModal({ open, onClose }: NotificationCenterModalProps
   const [sinceInput, setSinceInput] = useState(toInputValue(filters.since));
   const [searchInput, setSearchInput] = useState(filters.search);
   const [unreadOnly, setUnreadOnly] = useState(filters.unreadOnly);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   useEffect(() => {
     if (!open) {
@@ -257,207 +259,242 @@ function NotificationCenterModal({ open, onClose }: NotificationCenterModalProps
   };
 
   return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title="通知中心"
-      subtitle="查看系统推送的实时告警、执行结果与消息提醒"
-      size="md"
-    >
-      <div className={styles.container}>
-        <div className={styles.statsRow}>
-          <div className={styles.statCard}>
-            <span className={styles.statLabel}>全部通知</span>
-            <span className={styles.statValue}>{total}</span>
-          </div>
-          <div className={styles.statCard}>
-            <span className={styles.statLabel}>未读</span>
-            <span className={styles.statValue}>{unreadCount}</span>
-          </div>
-          <div className={styles.statCard}>
-            <span className={styles.statLabel}>筛选结果</span>
-            <span className={styles.statValue}>{filteredItems.length}</span>
-          </div>
-          <div className={styles.statCard}>
-            <span className={styles.statLabel}>筛选未读</span>
-            <span className={styles.statValue}>{filteredUnreadCount}</span>
-          </div>
-          <div className={styles.statCard}>
-            <span className={styles.statLabel}>最近刷新</span>
-            <span className={styles.statValue}>{lastFetchedAt ? formatTime(lastFetchedAt) : '—'}</span>
-          </div>
-        </div>
-        <div className={styles.toolbar}>
-          <div className={styles.severityChips}>
-            {(Object.keys(severityLabels) as Array<'all' | 'info' | 'warning' | 'error'>).map((key) => {
-              const count =
-                key === 'all'
-                  ? filteredWithoutSeverity.length
-                  : severityBreakdown[key as 'info' | 'warning' | 'error'];
-              const active = filters.severity === key;
-              return (
-                <button
-                  type="button"
-                  key={key}
-                  className={`${styles.severityChip} ${active ? styles.severityChipActive : ''}`.trim()}
-                  onClick={() => handleSeveritySelect(key)}
-                >
-                  <span>{severityLabels[key]}</span>
-                  <span className={styles.severityCount}>{count}</span>
-                </button>
-              );
-            })}
-          </div>
-          <div className={styles.actions}>
-            <button type="button" className={styles.actionButton} onClick={handleRefresh} disabled={loading}>
-              {loading ? '刷新中…' : '刷新'}
+    <>
+      <Modal
+        open={open}
+        onClose={onClose}
+        title="通知中心"
+        size="lg"
+        headerActions={
+          <div className={styles.headerButtons}>
+            <button type="button" className={styles.settingsButton} onClick={() => setSettingsOpen(true)}>
+              通知设置
             </button>
-            <button type="button" className={styles.actionButton} onClick={handleMarkAllRead} disabled={!unreadCount}>
+            <button
+              type="button"
+              className={styles.secondaryButton}
+              onClick={handleMarkAllRead}
+              disabled={!unreadCount}
+            >
               全部已读
             </button>
-          </div>
-        </div>
-        <div className={styles.filters}>
-          <div className={styles.filterField}>
-            <label className={styles.filterLabel} htmlFor="notificationStatus">
-              状态
-            </label>
-            <select
-              id="notificationStatus"
-              className={styles.select}
-              value={statusFilter}
-              onChange={(event) => setStatusFilter(event.target.value)}
+            <button
+              type="button"
+              className={styles.secondaryButton}
+              onClick={handleRefresh}
+              disabled={loading}
             >
-              {availableStatuses.map((value) => (
-                <option key={value || 'all'} value={value}>
-                  {value ? value.toUpperCase() : '全部'}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className={styles.filterField}>
-            <label className={styles.filterLabel} htmlFor="notificationChannel">
-              渠道
-            </label>
-            <select
-              id="notificationChannel"
-              className={styles.select}
-              value={channelFilter}
-              onChange={(event) => setChannelFilter(event.target.value)}
-            >
-              <option value="">全部</option>
-              {availableChannels.map((channel) => (
-                <option key={channel} value={channel}>
-                  {channel}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className={styles.filterField}>
-            <label className={styles.filterLabel} htmlFor="notificationSince">
-              起始时间
-            </label>
-            <input
-              id="notificationSince"
-              className={styles.input}
-              type="datetime-local"
-              value={sinceInput}
-              onChange={handleSinceChange}
-            />
-          </div>
-          <div className={styles.filterField}>
-            <label className={styles.filterLabel} htmlFor="notificationSearch">
-              关键字
-            </label>
-            <input
-              id="notificationSearch"
-              className={styles.input}
-              type="search"
-              placeholder="标题 / 内容 / 渠道"
-              value={searchInput}
-              onChange={(event) => setSearchInput(event.target.value)}
-            />
-          </div>
-          <div className={`${styles.filterField} ${styles.filterToggle}`}>
-            <label className={styles.filterLabel} htmlFor="notificationUnreadOnly">
-              仅显示未读
-            </label>
-            <label className={styles.switch}>
-              <input
-                id="notificationUnreadOnly"
-                type="checkbox"
-                checked={unreadOnly}
-                onChange={(event) => setUnreadOnly(event.target.checked)}
-              />
-              <span className={styles.slider} />
-            </label>
-          </div>
-          <div className={styles.filterActions}>
-            <button type="button" className={styles.filterButtonPrimary} onClick={applyFilters}>
-              应用筛选
-            </button>
-            <button type="button" className={styles.filterButtonSecondary} onClick={handleReset}>
-              重置
+              {loading ? '刷新中…' : '刷新'}
             </button>
           </div>
-        </div>
-        <div className={styles.list}>
-          {filteredItems.map((item) => {
-            const acknowledging = acknowledgingIds.includes(item.id);
-            const deleting = deletingIds.includes(item.id);
-            return (
-              <div
-                key={item.id}
-                className={`${styles.item} ${item.read ? '' : styles.itemUnread}`.trim()}
-              >
-                <div className={styles.messageGroup}>
-                  <div className={styles.messageTitle}>{item.title || '系统通知'}</div>
-                  <div className={styles.messageBody}>{item.message || '—'}</div>
-                  <div className={styles.messageMeta}>
-                    <span className={`${styles.severityBadge} ${styles[`severity-${item.severity}`]}`.trim()}>
-                      {item.severity.toUpperCase()}
-                    </span>
-                    <span>时间：{formatTime(item.timestamp)}</span>
-                    {item.channel ? <span>渠道：{item.channel}</span> : null}
-                    {item.status ? <span>状态：{item.status.toUpperCase()}</span> : null}
-                    {item.event ? <span>事件：{item.event}</span> : null}
-                    {item.acknowledgedAt ? (
-                      <span>已确认：{formatTime(item.acknowledgedAt)}</span>
-                    ) : null}
-                    {item.errorDetail ? <span className={styles.errorText}>错误：{item.errorDetail}</span> : null}
-                  </div>
-                </div>
-                <div className={styles.itemActions}>
-                  <button
-                    type="button"
-                    className={`${styles.itemButton} ${styles.itemButtonSecondary}`.trim()}
-                    onClick={() => handleDelete(item.id)}
-                    disabled={deleting}
-                  >
-                    {deleting ? '删除中…' : '删除'}
-                  </button>
-                  <button
-                    type="button"
-                    className={styles.itemButton}
-                    onClick={() => handleMarkRead(item.id)}
-                    disabled={item.read || acknowledging}
-                  >
-                    {acknowledging ? '操作中…' : item.read ? '已读' : '标记已读'}
-                  </button>
-                </div>
+        }
+      >
+        <div className={styles.layout}>
+          <div className={styles.summaryRow}>
+            <div className={styles.summaryItem}>
+              <span className={styles.summaryLabel}>全部</span>
+              <span className={styles.summaryValue}>{total}</span>
+            </div>
+            <div className={styles.summaryItem}>
+              <span className={styles.summaryLabel}>未读</span>
+              <span className={styles.summaryValue}>{unreadCount}</span>
+            </div>
+            <div className={styles.summaryItem}>
+              <span className={styles.summaryLabel}>筛选结果</span>
+              <span className={styles.summaryValue}>{filteredItems.length}</span>
+            </div>
+            <div className={styles.summaryItem}>
+              <span className={styles.summaryLabel}>筛选未读</span>
+              <span className={styles.summaryValue}>{filteredUnreadCount}</span>
+            </div>
+            <div className={styles.summaryItem}>
+              <span className={styles.summaryLabel}>最近刷新</span>
+              <span className={styles.summaryValue}>{lastFetchedAt ? formatTime(lastFetchedAt) : '—'}</span>
+            </div>
+          </div>
+          <div className={styles.filterBar}>
+            <div className={styles.filterGroup}>
+              <label htmlFor="filterSeverity">级别</label>
+              <div className={styles.severityTabs}>
+                {(Object.keys(severityLabels) as Array<'all' | 'info' | 'warning' | 'error'>).map((key) => {
+                  const count =
+                    key === 'all'
+                      ? filteredWithoutSeverity.length
+                      : severityBreakdown[key as 'info' | 'warning' | 'error'];
+                  const active = filters.severity === key;
+                  return (
+                    <button
+                      type="button"
+                      key={key}
+                      className={`${styles.severityTab} ${active ? styles.severityTabActive : ''}`.trim()}
+                      onClick={() => handleSeveritySelect(key)}
+                    >
+                      <span>{severityLabels[key]}</span>
+                      <span className={styles.severityCount}>{count}</span>
+                    </button>
+                  );
+                })}
               </div>
-            );
-          })}
-          {!items.length && !loading ? (
-            <div className={styles.emptyState}>暂无通知，系统运行正常。</div>
-          ) : null}
-          {!filteredItems.length && items.length ? (
-            <div className={styles.emptyState}>没有符合筛选条件的通知。</div>
-          ) : null}
-          {loading ? <div className={styles.loadingText}>正在同步最新通知数据...</div> : null}
+            </div>
+            <div className={styles.filterControls}>
+              <div className={styles.filterField}>
+                <label htmlFor="notificationStatus">状态</label>
+                <select
+                  id="notificationStatus"
+                  value={statusFilter}
+                  onChange={(event) => setStatusFilter(event.target.value)}
+                >
+                  {availableStatuses.map((value) => (
+                    <option key={value || 'all'} value={value}>
+                      {value ? value.toUpperCase() : '全部'}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className={styles.filterField}>
+                <label htmlFor="notificationChannel">渠道</label>
+                <select
+                  id="notificationChannel"
+                  value={channelFilter}
+                  onChange={(event) => setChannelFilter(event.target.value)}
+                >
+                  <option value="">全部</option>
+                  {availableChannels.map((channel) => (
+                    <option key={channel} value={channel}>
+                      {channel}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className={styles.filterField}>
+                <label htmlFor="notificationSince">起始时间</label>
+                <input
+                  id="notificationSince"
+                  type="datetime-local"
+                  value={sinceInput}
+                  onChange={handleSinceChange}
+                />
+              </div>
+              <div className={styles.filterField}>
+                <label htmlFor="notificationSearch">关键字</label>
+                <input
+                  id="notificationSearch"
+                  type="search"
+                  placeholder="标题 / 内容 / 渠道"
+                  value={searchInput}
+                  onChange={(event) => setSearchInput(event.target.value)}
+                />
+              </div>
+              <div className={styles.filterToggle}>
+                <label htmlFor="notificationUnreadOnly">仅未读</label>
+                <label className={styles.switch}>
+                  <input
+                    id="notificationUnreadOnly"
+                    type="checkbox"
+                    checked={unreadOnly}
+                    onChange={(event) => setUnreadOnly(event.target.checked)}
+                  />
+                  <span className={styles.slider} />
+                </label>
+              </div>
+            </div>
+            <div className={styles.filterActions}>
+              <button type="button" className={styles.primaryButton} onClick={applyFilters}>
+                应用筛选
+              </button>
+              <button type="button" className={styles.ghostButton} onClick={handleReset}>
+                重置
+              </button>
+            </div>
+          </div>
+          <div className={styles.tableWrapper}>
+            <table className={styles.table}>
+              <thead>
+                <tr>
+                  <th>时间</th>
+                  <th>渠道</th>
+                  <th>事件</th>
+                  <th>消息内容</th>
+                  <th>状态</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredItems.map((item) => {
+                  const acknowledging = acknowledgingIds.includes(item.id);
+                  const deleting = deletingIds.includes(item.id);
+                  return (
+                    <tr key={item.id} className={item.read ? '' : styles.rowUnread}>
+                      <td>{formatTime(item.timestamp)}</td>
+                      <td>
+                        <div className={styles.channelCell}>
+                          <span className={`${styles.severityBadge} ${styles[`severity-${item.severity}`]}`.trim()}>
+                            {item.severity.toUpperCase()}
+                          </span>
+                          {item.channel || '—'}
+                        </div>
+                      </td>
+                      <td>{item.event || item.title || '—'}</td>
+                      <td>
+                        <div className={styles.messageCell}>
+                          <div className={styles.messageTitle}>{item.title || '系统通知'}</div>
+                          <div className={styles.messageBody}>{item.message || '—'}</div>
+                          {item.errorDetail ? (
+                            <div className={styles.errorText}>错误：{item.errorDetail}</div>
+                          ) : null}
+                        </div>
+                      </td>
+                      <td>
+                        <div className={styles.statusCell}>
+                          <span>{item.status ? item.status.toUpperCase() : '—'}</span>
+                          {item.acknowledgedAt ? (
+                            <span className={styles.statusNote}>
+                              已确认：{formatTime(item.acknowledgedAt)}
+                            </span>
+                          ) : null}
+                        </div>
+                      </td>
+                      <td>
+                        <div className={styles.rowActions}>
+                          <button
+                            type="button"
+                            className={styles.linkButton}
+                            onClick={() => handleMarkRead(item.id)}
+                            disabled={item.read || acknowledging}
+                          >
+                            {acknowledging ? '操作中…' : item.read ? '已读' : '标记已读'}
+                          </button>
+                          <button
+                            type="button"
+                            className={styles.linkButtonDanger}
+                            onClick={() => handleDelete(item.id)}
+                            disabled={deleting}
+                          >
+                            {deleting ? '删除中…' : '删除'}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {!filteredItems.length ? (
+                  <tr>
+                    <td colSpan={6} className={styles.emptyState}>
+                      {loading
+                        ? '正在同步最新通知数据...'
+                        : items.length
+                          ? '没有符合筛选条件的通知。'
+                          : '暂无通知，系统运行正常。'}
+                    </td>
+                  </tr>
+                ) : null}
+              </tbody>
+            </table>
+          </div>
         </div>
-      </div>
-    </Modal>
+      </Modal>
+      <NotificationSettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+    </>
   );
 }
 
