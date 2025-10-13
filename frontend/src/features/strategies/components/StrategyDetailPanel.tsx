@@ -1,13 +1,30 @@
 import { useEffect, useMemo, useState } from 'react';
+import clsx from 'clsx';
 import type {
   StrategyFallbackMode,
   StrategyItem,
   StrategyMetricsSnapshot,
-  StrategyPerformanceSnapshot
+  StrategyPerformanceSnapshot,
+  StrategyDetailSummary,
+  StrategyRiskSettings,
+  StrategyRuntimeDetail,
+  StrategyPerformancePoint,
+  StrategyDistributionPoint,
+  StrategyPnLCalendar,
+  StrategyCandlesSnapshot
 } from '@features/dashboard/types';
-import { useAppDispatch } from '@store/hooks';
-import { loadStrategyPerformance } from '@store/thunks/strategies';
+import { useAppDispatch, useAppSelector } from '@store/hooks';
+import {
+  loadStrategyPerformance,
+  loadStrategyDetail,
+  loadStrategyRuntime,
+  updateStrategySummarySettings,
+  loadStrategyRiskSettings,
+  saveStrategyRiskSettings,
+  loadStrategyCandles
+} from '@store/thunks/strategies';
 import styles from './StrategyDetailPanel.module.css';
+import { buildSparklinePath, buildMonthCells } from './visualUtils';
 
 type DetailTab = 'summary' | 'risk' | 'orders' | 'visual' | 'candles' | 'calendar';
 
@@ -18,13 +35,8 @@ interface StrategyDetailPanelProps {
   metrics: StrategyMetricsSnapshot | null;
   performance: StrategyPerformanceSnapshot | null;
   fallbackMode: StrategyFallbackMode;
+  initialTab?: DetailTab;
 }
-
-const modeLabel: Record<StrategyItem['mode'], string> = {
-  live: '实盘模式',
-  paper: '模拟盘模式',
-  backtest: '回测模式'
-};
 
 const PERIOD_OPTIONS: Array<{ label: string; value: string }> = [
   { label: '1 Day', value: 'day' },
@@ -47,6 +59,25 @@ const KPI_CONFIG: Array<{
   { label: 'Sharpe', keys: ['sharpe', 'sharpe_ratio'], format: 'number' },
   { label: 'Trades', keys: ['trade_count', 'trades'], format: 'number' },
   { label: 'Avg Duration', keys: ['avg_trade_duration', 'avg_duration_seconds'], format: 'duration' }
+];
+
+const DATA_SOURCE_OPTIONS: Array<{ label: string; value: string }> = [
+  { label: 'Market Data Feed', value: 'market-data' },
+  { label: 'Historical Cache', value: 'historical-cache' },
+  { label: 'Simulated Feed', value: 'simulated-feed' },
+  { label: 'External Provider', value: 'external-provider' }
+];
+
+const STRATEGY_ORIGIN_OPTIONS: Array<{ label: string; value: string }> = [
+  { label: '内部策略', value: 'internal' },
+  { label: '外部接入', value: 'external' }
+];
+
+const CANDLE_INTERVAL_OPTIONS: Array<{ label: string; value: string }> = [
+  { label: '1 Min', value: '1m' },
+  { label: '5 Min', value: '5m' },
+  { label: '15 Min', value: '15m' },
+  { label: '1 Hour', value: '1h' }
 ];
 
 const formatNumber = (value: MetricValue, fractionDigits = 2): string => {
@@ -159,26 +190,224 @@ const resolveMetricValue = (
   return null;
 };
 
-const statusBadge = (status: StrategyItem['status']) => {
-  switch (status) {
-    case 'running':
-      return <span className={`${styles.badge} ${styles.statusRunning}`}>运行中</span>;
-    case 'error':
-      return <span className={`${styles.badge} ${styles.statusError}`}>异常</span>;
-    case 'starting':
-      return <span className={`${styles.badge} ${styles.statusStarting}`}>启动中</span>;
-    case 'stopped':
-    default:
-      return <span className={`${styles.badge} ${styles.statusStopped}`}>已停止</span>;
+const parseDataSourceValue = (
+  value: string | null | undefined
+): { source: string; push: boolean } => {
+  if (!value) {
+    return { source: '', push: true };
   }
+  const [rawSource, rawMode] = value.split(':', 2);
+  const source = rawSource?.trim() ?? '';
+  const mode = rawMode?.trim().toLowerCase() ?? '';
+  const push = mode ? !['poll', 'polling', 'http', 'rest'].includes(mode) : true;
+  return { source, push };
+};
+
+const buildDataSourceValue = (source: string, push: boolean): string | null => {
+  const trimmed = source.trim();
+  if (!trimmed) {
+    return null;
+  }
+  if (push) {
+    return trimmed;
+  }
+  return `${trimmed}:poll`;
+};
+
+const SparklineChart = ({
+  data,
+  color = '#2f80ed',
+  height = 120
+}: {
+  data: StrategyPerformancePoint[];
+  color?: string;
+  height?: number;
+}) => {
+  if (!data.length) {
+    return <div className={styles.chartPlaceholder}>暂无数据</div>;
+  }
+  const path = buildSparklinePath(data);
+  return (
+    <svg className={styles.chartCanvas} viewBox="0 0 100 100" preserveAspectRatio="none" style={{ height }}>
+      <path d={path} fill="none" stroke={color} strokeWidth={1.5} />
+    </svg>
+  );
+};
+
+const DistributionChart = ({
+  data,
+  positiveColor = '#27ae60',
+  negativeColor = '#eb5757'
+}: {
+  data: StrategyDistributionPoint[];
+  positiveColor?: string;
+  negativeColor?: string;
+}) => {
+  if (!data.length) {
+    return <div className={styles.chartPlaceholder}>暂无数据</div>;
+  }
+  const maxValue = Math.max(...data.map((entry) => entry.value || 0), 1);
+  return (
+    <div className={styles.barChart}>
+      {data.map((entry) => {
+        const heightPercent = Math.max(4, (entry.value / maxValue) * 100);
+        const color = entry.bucket.startsWith('-') ? negativeColor : positiveColor;
+        return (
+          <div key={entry.bucket} className={styles.barChartColumn}>
+            <div
+              className={styles.barChartBar}
+              style={{ height: `${heightPercent}%`, backgroundColor: color }}
+            />
+            <div className={styles.barChartLabel}>{entry.bucket}</div>
+          </div>
+        );
+      })}
+    </div>
+  );
+};
+
+const WinLossSummary = ({ data }: { data: StrategyDistributionPoint[] }) => {
+  const wins = data.find((entry) => entry.bucket.toLowerCase().includes('win') || entry.bucket === 'win');
+  const losses = data.find((entry) => entry.bucket.toLowerCase().includes('loss') || entry.bucket === 'loss');
+  const total = (wins?.value ?? 0) + (losses?.value ?? 0);
+  const winRate = total > 0 ? ((wins?.value ?? 0) / total) * 100 : 0;
+  return (
+    <div className={styles.winLossSummary}>
+      <div>
+        <span className={styles.winIndicator}>胜</span>
+        <strong>{wins?.value ?? 0}</strong>
+      </div>
+      <div>
+        <span className={styles.lossIndicator}>负</span>
+        <strong>{losses?.value ?? 0}</strong>
+      </div>
+      <div className={styles.winRate}>胜率 {winRate.toFixed(1)}%</div>
+    </div>
+  );
+};
+
+const CandlestickChart = ({ snapshot }: { snapshot: StrategyCandlesSnapshot | null }) => {
+  if (!snapshot?.candles.length) {
+    return <div className={styles.chartPlaceholderLarge}>暂无蜡烛数据。</div>;
+  }
+  const candles = snapshot.candles;
+  const highs = candles.map((candle) => candle.high);
+  const lows = candles.map((candle) => candle.low);
+  const maxHigh = Math.max(...highs);
+  const minLow = Math.min(...lows);
+  const range = maxHigh - minLow || 1;
+  const width = 100;
+  const height = 100;
+  const barWidth = Math.max(0.4, 60 / candles.length);
+
+  return (
+    <svg className={styles.candlestickChart} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none">
+      {candles.map((candle, index) => {
+        const x = (index / candles.length) * width + barWidth / 2;
+        const highY = height - ((candle.high - minLow) / range) * height;
+        const lowY = height - ((candle.low - minLow) / range) * height;
+        const openY = height - ((candle.open - minLow) / range) * height;
+        const closeY = height - ((candle.close - minLow) / range) * height;
+        const bullish = candle.close >= candle.open;
+        const color = bullish ? '#2f80ed' : '#eb5757';
+        const bodyTop = Math.min(openY, closeY);
+        const bodyHeight = Math.max(Math.abs(closeY - openY), 0.5);
+        return (
+          <g key={`${candle.timestamp}-${index}`}>
+            <line x1={x} x2={x} y1={highY} y2={lowY} stroke={color} strokeWidth={0.8} />
+            <rect
+              x={x - barWidth / 2}
+              y={bodyTop}
+              width={barWidth}
+              height={bodyHeight}
+              fill={color}
+              opacity={0.8}
+            />
+          </g>
+        );
+      })}
+    </svg>
+  );
+};
+
+const CalendarView = ({ calendar }: { calendar: StrategyPnLCalendar | null }) => {
+  if (!calendar || !calendar.months.length) {
+    return <div className={styles.calendarPlaceholder}>暂无日历数据。</div>;
+  }
+  return (
+    <div className={styles.calendarGrid}>
+      {calendar.months.map((month) => {
+        const cells = buildMonthCells(month);
+        return (
+          <div key={month.month} className={styles.calendarMonth}>
+            <div className={styles.calendarMonthHeader}>{month.month}</div>
+            <div className={styles.calendarWeekdays}>
+              {['日', '一', '二', '三', '四', '五', '六'].map((day) => (
+                <span key={day}>{day}</span>
+              ))}
+            </div>
+            <div className={styles.calendarDays}>
+              {cells.map((cell, index) => {
+                if (cell.type === 'empty') {
+                  return <span key={`empty-${month.month}-${index}`} className={styles.calendarDayEmpty} />;
+                }
+                const positive = (cell.pnl ?? 0) > 0;
+                const negative = (cell.pnl ?? 0) < 0;
+                return (
+                  <span
+                    key={`day-${month.month}-${cell.day}`}
+                    className={clsx(
+                      styles.calendarDay,
+                      positive && styles.calendarDayPositive,
+                      negative && styles.calendarDayNegative
+                    )}
+                  >
+                    <strong>{cell.day}</strong>
+                    <em>{cell.pnl === null ? '—' : cell.pnl.toFixed(0)}</em>
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+};
+
+const parseNumericInput = (value: string): number | null => {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed)) {
+    return null;
+  }
+  return parsed;
 };
 
 const useMergedRuntimeMetrics = (
   metrics: StrategyMetricsSnapshot | null,
-  performance: StrategyPerformanceSnapshot | null
+  performance: StrategyPerformanceSnapshot | null,
+  runtime: StrategyRuntimeDetail | null
 ): Array<[string, MetricValue]> => {
   return useMemo(() => {
     const merged: Record<string, MetricValue> = {};
+    if (runtime?.snapshot) {
+      const summary = runtime.snapshot.summary ?? {};
+      for (const [key, value] of Object.entries(summary)) {
+        merged[key] = value;
+      }
+      for (const [key, value] of Object.entries(runtime.snapshot)) {
+        if (key === 'summary' || key === 'refreshedAt') {
+          continue;
+        }
+        if (typeof value === 'number' || typeof value === 'string') {
+          merged[key] = value;
+        }
+      }
+    }
     if (performance?.realtime) {
       for (const [key, value] of Object.entries(performance.realtime)) {
         merged[key] = value;
@@ -190,18 +419,215 @@ const useMergedRuntimeMetrics = (
       }
     }
     return Object.entries(merged).sort(([a], [b]) => a.localeCompare(b));
-  }, [metrics, performance]);
+  }, [metrics, performance, runtime]);
 };
 
-function StrategyDetailPanel({ strategy, metrics, performance, fallbackMode }: StrategyDetailPanelProps) {
+function StrategyDetailPanel({
+  strategy,
+  metrics,
+  performance,
+  fallbackMode,
+  initialTab = 'summary'
+}: StrategyDetailPanelProps) {
   const dispatch = useAppDispatch();
-  const [activeTab, setActiveTab] = useState<DetailTab>('summary');
+  const [activeTab, setActiveTab] = useState<DetailTab>(initialTab);
   const [selectedPeriod, setSelectedPeriod] = useState<string>('day');
+  const [candlesInterval, setCandlesInterval] = useState<string>('5m');
+  const [candlesIncludeDom, setCandlesIncludeDom] = useState<boolean>(false);
+  const [candlesIncludeTrend, setCandlesIncludeTrend] = useState<boolean>(true);
+
+  const detail: StrategyDetailSummary | null = useAppSelector((state) =>
+    strategy?.id ? state.strategies.details[strategy.id] ?? null : null
+  );
+  const detailStatus = useAppSelector((state) =>
+    strategy?.id ? state.strategies.detailStatus[strategy.id] ?? 'idle' : 'idle'
+  );
+  const detailError = useAppSelector((state) =>
+    strategy?.id ? state.strategies.detailError[strategy.id] : undefined
+  );
+  const runtimeDetail: StrategyRuntimeDetail | null = useAppSelector((state) =>
+    strategy?.id ? state.strategies.runtime[strategy.id] ?? null : null
+  );
+  const runtimeStatus = useAppSelector((state) =>
+    strategy?.id ? state.strategies.runtimeStatus[strategy.id] ?? 'idle' : 'idle'
+  );
+  const runtimeError = useAppSelector((state) =>
+    strategy?.id ? state.strategies.runtimeError[strategy.id] : undefined
+  );
+  const riskSettings: StrategyRiskSettings | null = useAppSelector((state) =>
+    strategy?.id ? state.strategies.risk[strategy.id] ?? null : null
+  );
+  const riskStatus = useAppSelector((state) =>
+    strategy?.id ? state.strategies.riskStatus[strategy.id] ?? 'idle' : 'idle'
+  );
+  const riskError = useAppSelector((state) =>
+    strategy?.id ? state.strategies.riskError[strategy.id] : undefined
+  );
+  const summaryStatus = useAppSelector((state) =>
+    strategy?.id ? state.strategies.summaryStatus[strategy.id] ?? 'idle' : 'idle'
+  );
+  const summaryError = useAppSelector((state) =>
+    strategy?.id ? state.strategies.summaryError[strategy.id] : undefined
+  );
+  const riskSaveStatus = useAppSelector((state) =>
+    strategy?.id ? state.strategies.riskSaveStatus[strategy.id] ?? 'idle' : 'idle'
+  );
+  const riskSaveError = useAppSelector((state) =>
+    strategy?.id ? state.strategies.riskSaveError[strategy.id] : undefined
+  );
+  const candlesSnapshot: StrategyCandlesSnapshot | null = useAppSelector((state) =>
+    strategy?.id ? state.strategies.candles[strategy.id] ?? null : null
+  );
+  const candlesStatus = useAppSelector((state) =>
+    strategy?.id ? state.strategies.candlesStatus[strategy.id] ?? 'idle' : 'idle'
+  );
+  const candlesError = useAppSelector((state) =>
+    strategy?.id ? state.strategies.candlesError[strategy.id] : undefined
+  );
+
+  const [summarySymbol, setSummarySymbol] = useState<string>('');
+  const [summaryDataSource, setSummaryDataSource] = useState<string>('');
+  const [summaryPushEnabled, setSummaryPushEnabled] = useState<boolean>(true);
+  const [summaryOrigin, setSummaryOrigin] = useState<string>('internal');
+
+  const [riskMaxPosition, setRiskMaxPosition] = useState<string>('');
+  const [riskLossThreshold, setRiskLossThreshold] = useState<string>('');
+  const [riskLossDuration, setRiskLossDuration] = useState<string>('');
+  const [riskForbidPyramiding, setRiskForbidPyramiding] = useState<boolean>(false);
+  const [riskNotifyOnBreach, setRiskNotifyOnBreach] = useState<boolean>(true);
+
+  const baselineSummary = useMemo(() => {
+    if (!strategy?.id) {
+      return { symbol: '', source: '', push: true, origin: 'internal' };
+    }
+    const symbol = detail?.primarySymbol ?? strategy.symbol ?? '';
+    const dataSourceRaw = detail?.dataSource ?? strategy.dataSource ?? null;
+    const parsed = parseDataSourceValue(dataSourceRaw);
+    const origin = (detail?.strategyOrigin ?? strategy.strategyOrigin ?? 'internal').toLowerCase();
+    return {
+      symbol,
+      source: parsed.source,
+      push: parsed.push,
+      origin: origin || 'internal'
+    };
+  }, [strategy?.id, detail?.primarySymbol, detail?.dataSource, detail?.strategyOrigin, strategy?.symbol, strategy?.dataSource, strategy?.strategyOrigin]);
+
+  useEffect(() => {
+    if (!strategy?.id) {
+      setSummarySymbol('');
+      setSummaryDataSource('');
+      setSummaryPushEnabled(true);
+      setSummaryOrigin('internal');
+      return;
+    }
+    setSummarySymbol(baselineSummary.symbol);
+    setSummaryDataSource(baselineSummary.source);
+    setSummaryPushEnabled(baselineSummary.push);
+    setSummaryOrigin(baselineSummary.origin);
+  }, [strategy?.id, baselineSummary.symbol, baselineSummary.source, baselineSummary.push, baselineSummary.origin]);
+
+  const baselineRisk = useMemo(() => {
+    const settings = riskSettings ?? null;
+    const maxPosition = settings?.maxPosition;
+    const lossThreshold = settings?.lossThreshold;
+    const lossDuration = settings?.lossDurationMinutes;
+    return {
+      maxPosition: typeof maxPosition === 'number' && Number.isFinite(maxPosition) ? String(maxPosition) : '',
+      lossThreshold: typeof lossThreshold === 'number' && Number.isFinite(lossThreshold) ? String(lossThreshold) : '',
+      lossDuration: typeof lossDuration === 'number' && Number.isFinite(lossDuration) ? String(lossDuration) : '',
+      forbidPyramiding: settings?.forbidPyramiding ?? false,
+      notifyOnBreach: settings?.notifyOnBreach ?? true
+    };
+  }, [riskSettings]);
+
+  useEffect(() => {
+    if (!strategy?.id) {
+      setRiskMaxPosition('');
+      setRiskLossThreshold('');
+      setRiskLossDuration('');
+      setRiskForbidPyramiding(false);
+      setRiskNotifyOnBreach(true);
+      return;
+    }
+    setRiskMaxPosition(baselineRisk.maxPosition);
+    setRiskLossThreshold(baselineRisk.lossThreshold);
+    setRiskLossDuration(baselineRisk.lossDuration);
+    setRiskForbidPyramiding(baselineRisk.forbidPyramiding);
+    setRiskNotifyOnBreach(baselineRisk.notifyOnBreach);
+  }, [
+    strategy?.id,
+    baselineRisk.maxPosition,
+    baselineRisk.lossThreshold,
+    baselineRisk.lossDuration,
+    baselineRisk.forbidPyramiding,
+    baselineRisk.notifyOnBreach
+  ]);
+
+  const summaryDirty = useMemo(() => {
+    if (!strategy?.id) {
+      return false;
+    }
+    const normalizedSymbol = summarySymbol.trim();
+    const normalizedBaselineSymbol = baselineSummary.symbol.trim();
+    const normalizedOrigin = (summaryOrigin || 'internal').toLowerCase();
+    return (
+      normalizedSymbol !== normalizedBaselineSymbol ||
+      summaryDataSource !== baselineSummary.source ||
+      summaryPushEnabled !== baselineSummary.push ||
+      normalizedOrigin !== (baselineSummary.origin || 'internal')
+    );
+  }, [
+    strategy?.id,
+    summarySymbol,
+    summaryDataSource,
+    summaryPushEnabled,
+    summaryOrigin,
+    baselineSummary.symbol,
+    baselineSummary.source,
+    baselineSummary.push,
+    baselineSummary.origin
+  ]);
+
+  const riskDirty = useMemo(() => {
+    if (!strategy?.id) {
+      return false;
+    }
+    return (
+      riskMaxPosition.trim() !== baselineRisk.maxPosition.trim() ||
+      riskLossThreshold.trim() !== baselineRisk.lossThreshold.trim() ||
+      riskLossDuration.trim() !== baselineRisk.lossDuration.trim() ||
+      riskForbidPyramiding !== baselineRisk.forbidPyramiding ||
+      riskNotifyOnBreach !== baselineRisk.notifyOnBreach
+    );
+  }, [
+    strategy?.id,
+    riskMaxPosition,
+    riskLossThreshold,
+    riskLossDuration,
+    riskForbidPyramiding,
+    riskNotifyOnBreach,
+    baselineRisk.maxPosition,
+    baselineRisk.lossThreshold,
+    baselineRisk.lossDuration,
+    baselineRisk.forbidPyramiding,
+    baselineRisk.notifyOnBreach
+  ]);
 
   useEffect(() => {
     setSelectedPeriod('day');
     setActiveTab('summary');
+    setCandlesInterval('5m');
+    setCandlesIncludeDom(false);
+    setCandlesIncludeTrend(true);
   }, [strategy?.id]);
+
+  useEffect(() => {
+    if (!strategy?.id) {
+      return;
+    }
+    void dispatch(loadStrategyDetail({ strategyId: strategy.id }));
+    void dispatch(loadStrategyRiskSettings({ strategyId: strategy.id }));
+  }, [dispatch, strategy?.id]);
 
   useEffect(() => {
     if (!strategy?.id) {
@@ -217,19 +643,115 @@ function StrategyDetailPanel({ strategy, metrics, performance, fallbackMode }: S
     );
   }, [dispatch, strategy?.id, selectedPeriod]);
 
-  const runtimeMetrics = useMergedRuntimeMetrics(metrics, performance);
+  useEffect(() => {
+    if (!strategy?.id || activeTab !== 'candles') {
+      return;
+    }
+    void dispatch(
+      loadStrategyCandles({
+        strategyId: strategy.id,
+        interval: candlesInterval,
+        dom: candlesIncludeDom,
+        trend: candlesIncludeTrend
+      })
+    );
+  }, [
+    dispatch,
+    strategy?.id,
+    activeTab,
+    candlesInterval,
+    candlesIncludeDom,
+    candlesIncludeTrend
+  ]);
+
+  const runtimeMetrics = useMergedRuntimeMetrics(metrics, performance, runtimeDetail);
 
   const performanceSummary = useMemo(
     () => performance?.summary ?? {},
     [performance?.summary]
   );
+  const performanceCharts = performance?.charts ?? null;
+  const calendarData = performance?.calendar ?? null;
+
+  const totalTriggers = useMemo(() => {
+    if (runtimeDetail?.triggerCount != null) {
+      return runtimeDetail.triggerCount;
+    }
+    if (detail?.triggerCount != null) {
+      return detail.triggerCount;
+    }
+    return strategy?.triggerCount ?? null;
+  }, [runtimeDetail?.triggerCount, detail?.triggerCount, strategy?.triggerCount]);
 
   const lastTriggered = useMemo(() => {
-    if (!performance?.orders?.length) {
-      return strategy?.lastUpdatedAt ?? null;
+    if (runtimeDetail?.lastTriggeredAt) {
+      return runtimeDetail.lastTriggeredAt;
     }
-    return performance.orders[0]?.timestamp ?? strategy?.lastUpdatedAt ?? null;
-  }, [performance, strategy?.lastUpdatedAt]);
+    if (detail?.lastTriggeredAt) {
+      return detail.lastTriggeredAt;
+    }
+    if (strategy?.lastTriggeredAt) {
+      return strategy.lastTriggeredAt;
+    }
+    if (performance?.orders?.length) {
+      return performance.orders[0]?.timestamp ?? strategy?.lastUpdatedAt ?? null;
+    }
+    return strategy?.lastUpdatedAt ?? null;
+  }, [runtimeDetail?.lastTriggeredAt, detail?.lastTriggeredAt, strategy?.lastTriggeredAt, performance, strategy?.lastUpdatedAt]);
+
+  const summarySaving = summaryStatus === 'loading';
+  const summarySucceeded = summaryStatus === 'succeeded';
+  const summaryFailed = summaryStatus === 'failed';
+  const summaryDisabled = summarySaving || detailStatus === 'loading';
+  const runtimeLoading = runtimeStatus === 'loading';
+  const riskLoading = riskStatus === 'loading' && !riskSettings;
+  const riskSaving = riskSaveStatus === 'loading';
+  const riskSaveSucceeded = riskSaveStatus === 'succeeded';
+  const riskSaveFailed = riskSaveStatus === 'failed';
+  const runtimeRefreshedAt = runtimeDetail?.snapshot?.refreshedAt ?? null;
+  const runtimeStatusText = runtimeDetail
+    ? runtimeDetail.status.active
+      ? '运行中'
+      : runtimeDetail.status.enabled
+        ? '待调度'
+        : '未启用'
+    : '未加载';
+
+  const summaryMessage = summarySaving
+    ? '保存中...'
+    : summaryFailed
+      ? summaryError ?? '保存摘要信息失败'
+      : detailStatus === 'loading' && !detail
+        ? '正在加载策略详情...'
+        : summarySucceeded
+          ? '摘要设置已更新'
+          : detailError
+            ? detailError
+            : '更新主符号和数据订阅后请保存。';
+
+  const riskMessage = riskSaving
+    ? '保存中...'
+    : riskSaveFailed
+      ? riskSaveError ?? '保存风险设置失败'
+      : riskSaveSucceeded
+        ? '风险设置已更新'
+        : riskError
+          ? riskError
+          : '配置策略级风险阈值以限制持仓和损失。';
+  const candlesLoading = candlesStatus === 'loading';
+  const candlesFailed = candlesStatus === 'failed';
+
+  const handleRefreshRuntime = () => {
+    if (!strategy?.id) {
+      return;
+    }
+    void dispatch(
+      loadStrategyRuntime({
+        strategyId: strategy.id,
+        refresh: true
+      })
+    );
+  };
 
   const summaryCards = useMemo(
     () =>
@@ -257,8 +779,9 @@ function StrategyDetailPanel({ strategy, metrics, performance, fallbackMode }: S
     );
   }
 
-  const scheduleWindows = strategy.schedule?.windows ?? [];
-  const scheduleTimezone = strategy.schedule?.timezone ?? '本地时区';
+  const scheduleConfig = detail?.schedule ?? strategy?.schedule ?? null;
+  const scheduleWindows = scheduleConfig?.windows ?? [];
+  const scheduleTimezone = scheduleConfig?.timezone ?? '本地时区';
 
   const parameterList = strategy.parameters ?? [];
 
@@ -271,13 +794,23 @@ function StrategyDetailPanel({ strategy, metrics, performance, fallbackMode }: S
           </h2>
           <div className={styles.metaGrid}>
             <div className={styles.metaItem}>
-              <span className={styles.metaLabel}>Type</span>
+              <span className={styles.metaLabel}>Template</span>
               <span className={styles.metaValue}>{strategy.templateId ?? '—'}</span>
+            </div>
+            <div className={styles.metaItem}>
+              <span className={styles.metaLabel}>Origin</span>
+              <span className={styles.metaValue}>{detail?.strategyOrigin ?? strategy.strategyOrigin ?? '—'}</span>
+            </div>
+            <div className={styles.metaItem}>
+              <span className={styles.metaLabel}>Data Source</span>
+              <span className={styles.metaValue}>{detail?.dataSource ?? strategy.dataSource ?? '—'}</span>
             </div>
             <div className={styles.metaItem}>
               <span className={styles.metaLabel}>Total Triggers</span>
               <span className={styles.metaValue}>
-                {formatNumber(resolveMetricValue(performanceSummary, ['trigger_count', 'total_triggers']), 0)}
+                {totalTriggers !== null && totalTriggers !== undefined
+                  ? formatNumber(totalTriggers, 0)
+                  : formatNumber(resolveMetricValue(performanceSummary, ['trigger_count', 'total_triggers']), 0)}
               </span>
             </div>
             <div className={styles.metaItem}>
@@ -377,7 +910,7 @@ function StrategyDetailPanel({ strategy, metrics, performance, fallbackMode }: S
                 <div className={styles.detailGrid}>
                   <div>
                     <div className={styles.detailLabel}>Primary Symbol</div>
-                    <div className={styles.detailValue}>{strategy.symbol}</div>
+                    <div className={styles.detailValue}>{detail?.primarySymbol ?? strategy.symbol}</div>
                   </div>
                   <div>
                     <div className={styles.detailLabel}>Schedule</div>
@@ -393,7 +926,7 @@ function StrategyDetailPanel({ strategy, metrics, performance, fallbackMode }: S
                   </div>
                   <div>
                     <div className={styles.detailLabel}>Key Behaviors</div>
-                    <div className={styles.detailValue}>{strategy.description ?? '暂无描述'}</div>
+                    <div className={styles.detailValue}>{detail?.description ?? strategy.description ?? '暂无描述'}</div>
                   </div>
                 </div>
                 {scheduleWindows.length > 1 ? (
@@ -434,15 +967,97 @@ function StrategyDetailPanel({ strategy, metrics, performance, fallbackMode }: S
 
               <div className={styles.sectionCard}>
                 <div className={styles.sectionHeader}>Data Subscription</div>
-                <div className={styles.detailGrid}>
-                  <div>
-                    <div className={styles.detailLabel}>Source</div>
-                    <div className={styles.detailValue}>{strategy.templateId ?? '—'}</div>
-                  </div>
-                  <div>
-                    <div className={styles.detailLabel}>Push Mode</div>
-                    <div className={styles.detailValue}>实时推送</div>
-                  </div>
+                <div className={styles.formRow}>
+                  <label htmlFor="summary-primary-symbol">Primary Symbol</label>
+                  <input
+                    id="summary-primary-symbol"
+                    type="text"
+                    value={summarySymbol}
+                    onChange={(event) => setSummarySymbol(event.target.value)}
+                    disabled={summaryDisabled || !strategy.id}
+                  />
+                </div>
+                <div className={styles.formRow}>
+                  <label htmlFor="summary-data-source">Data Source</label>
+                  <select
+                    id="summary-data-source"
+                    value={summaryDataSource}
+                    onChange={(event) => setSummaryDataSource(event.target.value)}
+                    disabled={summaryDisabled || !strategy.id}
+                  >
+                    <option value="">请选择</option>
+                    {DATA_SOURCE_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className={styles.toggleRow}>
+                  <input
+                    id="summary-push-enabled"
+                    type="checkbox"
+                    checked={summaryPushEnabled}
+                    onChange={(event) => setSummaryPushEnabled(event.target.checked)}
+                    disabled={summaryDisabled || !strategy.id}
+                  />
+                  <label htmlFor="summary-push-enabled">启用实时推送</label>
+                </div>
+                <div className={styles.formRow}>
+                  <label htmlFor="summary-origin">Strategy Origin</label>
+                  <select
+                    id="summary-origin"
+                    value={summaryOrigin}
+                    onChange={(event) => setSummaryOrigin(event.target.value)}
+                    disabled={summaryDisabled || !strategy.id}
+                  >
+                    {STRATEGY_ORIGIN_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className={styles.formActions}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSummarySymbol(baselineSummary.symbol);
+                      setSummaryDataSource(baselineSummary.source);
+                      setSummaryPushEnabled(baselineSummary.push);
+                      setSummaryOrigin(baselineSummary.origin);
+                    }}
+                    disabled={!summaryDirty || summaryDisabled}
+                  >
+                    Reset
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!strategy?.id) {
+                        return;
+                      }
+                      const payload = {
+                        strategyId: strategy.id,
+                        primarySymbol: summarySymbol.trim() || null,
+                        dataSource: buildDataSourceValue(summaryDataSource, summaryPushEnabled),
+                        strategyOrigin: summaryOrigin || 'internal'
+                      };
+                      void dispatch(updateStrategySummarySettings(payload));
+                    }}
+                    disabled={!summaryDirty || summaryDisabled || !strategy.id}
+                  >
+                    Save Changes
+                  </button>
+                </div>
+                <div
+                  className={clsx(
+                    styles.statusMessage,
+                    summarySucceeded && styles.statusSuccess,
+                    (summaryFailed || detailError) && styles.statusError
+                  )}
+                >
+                  {summaryMessage}
                 </div>
               </div>
 
@@ -465,10 +1080,24 @@ function StrategyDetailPanel({ strategy, metrics, performance, fallbackMode }: S
                 <div>
                   <div className={styles.sectionHeader}>Runtime Metrics</div>
                   <div className={styles.runtimeSubtext}>
-                    接收中：{formatNumber(resolveMetricValue(performanceSummary, ['receiving', 'status_receiving']), 0)}
+                    状态：{runtimeStatusText} · 上次刷新：{formatTimestamp(runtimeRefreshedAt)}
                   </div>
                 </div>
+                <div className={styles.runtimeActions}>
+                  <button
+                    type="button"
+                    className={styles.refreshButton}
+                    onClick={handleRefreshRuntime}
+                    disabled={runtimeLoading || !strategy.id}
+                  >
+                    {runtimeLoading ? '刷新中...' : 'Refresh'}
+                  </button>
+                </div>
               </div>
+              {runtimeError ? (
+                <div className={clsx(styles.statusMessage, styles.statusError)}>{runtimeError}</div>
+              ) : null}
+              {runtimeLoading ? <div className={styles.formHint}>刷新中，指标可能延迟。</div> : null}
               <div className={styles.runtimeList}>
                 {runtimeMetrics.length ? (
                   runtimeMetrics.map(([key, value]) => (
@@ -487,35 +1116,110 @@ function StrategyDetailPanel({ strategy, metrics, performance, fallbackMode }: S
 
         {activeTab === 'risk' ? (
           <div className={styles.formGrid}>
+            {riskLoading ? (
+              <div className={styles.formHint}>风险配置加载中...</div>
+            ) : null}
             <div className={styles.formRow}>
               <label htmlFor="risk-max-position">Max Position Count</label>
-              <input id="risk-max-position" type="number" placeholder="Unlimited" disabled />
-              <span className={styles.formHint}>当前版本暂未开放风险控制设置。</span>
+              <input
+                id="risk-max-position"
+                type="number"
+                value={riskMaxPosition}
+                onChange={(event) => setRiskMaxPosition(event.target.value)}
+                disabled={riskLoading || riskSaving || !strategy.id}
+                placeholder="Unlimited"
+              />
+              <span className={styles.formHint}>留空表示不限制持仓数量。</span>
             </div>
             <div className={styles.formRow}>
-              <label htmlFor="risk-loss-time">Unrealized loss duration threshold (seconds)</label>
-              <input id="risk-loss-time" type="number" placeholder="e.g., 300" disabled />
+              <label htmlFor="risk-loss-time">Unrealized loss duration threshold (minutes)</label>
+              <input
+                id="risk-loss-time"
+                type="number"
+                value={riskLossDuration}
+                onChange={(event) => setRiskLossDuration(event.target.value)}
+                disabled={riskLoading || riskSaving || !strategy.id}
+                placeholder="e.g., 15"
+              />
             </div>
             <div className={styles.formRow}>
               <label htmlFor="risk-loss-threshold">Unrealized loss threshold</label>
-              <input id="risk-loss-threshold" type="number" placeholder="<= 0" disabled />
+              <input
+                id="risk-loss-threshold"
+                type="number"
+                value={riskLossThreshold}
+                onChange={(event) => setRiskLossThreshold(event.target.value)}
+                disabled={riskLoading || riskSaving || !strategy.id}
+                placeholder="<= 0"
+              />
             </div>
             <div className={styles.formRow}>
-              <label>Notifications</label>
+              <label>Controls</label>
               <div className={styles.toggleRow}>
-                <input id="risk-notify" type="checkbox" disabled />
-                <label htmlFor="risk-notify">Send alerts for critical risk signals</label>
+                <input
+                  id="risk-forbid"
+                  type="checkbox"
+                  checked={riskForbidPyramiding}
+                  onChange={(event) => setRiskForbidPyramiding(event.target.checked)}
+                  disabled={riskLoading || riskSaving || !strategy.id}
+                />
+                <label htmlFor="risk-forbid">禁止加仓</label>
+              </div>
+              <div className={styles.toggleRow}>
+                <input
+                  id="risk-notify"
+                  type="checkbox"
+                  checked={riskNotifyOnBreach}
+                  onChange={(event) => setRiskNotifyOnBreach(event.target.checked)}
+                  disabled={riskLoading || riskSaving || !strategy.id}
+                />
+                <label htmlFor="risk-notify">触发阈值时发送通知</label>
               </div>
             </div>
             <div className={styles.formActions}>
-              <button type="button" disabled>
+              <button
+                type="button"
+                onClick={() => {
+                  setRiskMaxPosition(baselineRisk.maxPosition);
+                  setRiskLossThreshold(baselineRisk.lossThreshold);
+                  setRiskLossDuration(baselineRisk.lossDuration);
+                  setRiskForbidPyramiding(baselineRisk.forbidPyramiding);
+                  setRiskNotifyOnBreach(baselineRisk.notifyOnBreach);
+                }}
+                disabled={!riskDirty || riskLoading || riskSaving}
+              >
                 Reset
               </button>
-              <button type="button" disabled>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!strategy?.id) {
+                    return;
+                  }
+                  const payload = {
+                    strategyId: strategy.id,
+                    maxPosition: parseNumericInput(riskMaxPosition),
+                    lossThreshold: parseNumericInput(riskLossThreshold),
+                    lossDurationMinutes: parseNumericInput(riskLossDuration),
+                    forbidPyramiding: riskForbidPyramiding,
+                    notifyOnBreach: riskNotifyOnBreach
+                  };
+                  void dispatch(saveStrategyRiskSettings(payload));
+                }}
+                disabled={!riskDirty || riskSaving || !strategy.id}
+              >
                 Save Settings
               </button>
             </div>
-            <div className={styles.formHint}>风险设置将在后续迭代中支持策略级自定义。</div>
+            <div
+              className={clsx(
+                styles.statusMessage,
+                riskSaveSucceeded && styles.statusSuccess,
+                (riskSaveFailed || riskError) && styles.statusError
+              )}
+            >
+              {riskMessage}
+            </div>
           </div>
         ) : null}
 
@@ -581,12 +1285,26 @@ function StrategyDetailPanel({ strategy, metrics, performance, fallbackMode }: S
 
         {activeTab === 'visual' ? (
           <div className={styles.chartGrid}>
-            {['Cumulative PnL', 'Drawdown', 'PnL Distribution', 'Win/Loss Ratio'].map((title) => (
-              <div key={title} className={styles.chartCard}>
-                <div className={styles.chartHeader}>{title}</div>
-                <div className={styles.chartPlaceholder}>图表功能开发中。</div>
-              </div>
-            ))}
+            <div className={styles.chartCard}>
+              <div className={styles.chartHeader}>Cumulative PnL</div>
+              <SparklineChart data={performanceCharts?.cumulativePnl ?? []} color="#2f80ed" />
+            </div>
+            <div className={styles.chartCard}>
+              <div className={styles.chartHeader}>Drawdown</div>
+              <SparklineChart data={performanceCharts?.drawdown ?? []} color="#eb5757" />
+            </div>
+            <div className={styles.chartCard}>
+              <div className={styles.chartHeader}>PnL Distribution</div>
+              <DistributionChart data={performanceCharts?.distribution ?? []} />
+            </div>
+            <div className={styles.chartCard}>
+              <div className={styles.chartHeader}>Win/Loss Ratio</div>
+              {performanceCharts?.winLoss?.length ? (
+                <WinLossSummary data={performanceCharts.winLoss} />
+              ) : (
+                <div className={styles.chartPlaceholder}>暂无数据</div>
+              )}
+            </div>
           </div>
         ) : null}
 
@@ -594,24 +1312,70 @@ function StrategyDetailPanel({ strategy, metrics, performance, fallbackMode }: S
           <div className={styles.candlesSection}>
             <div className={styles.candlesControls}>
               <label htmlFor="candles-interval">Interval</label>
-              <select id="candles-interval" disabled>
-                <option>5 minutes</option>
+              <select
+                id="candles-interval"
+                value={candlesInterval}
+                onChange={(event) => setCandlesInterval(event.target.value)}
+                disabled={!strategy?.id}
+              >
+                {CANDLE_INTERVAL_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
               </select>
               <div className={styles.toggleRow}>
-                <input id="candles-dom" type="checkbox" checked disabled />
+                <input
+                  id="candles-dom"
+                  type="checkbox"
+                  checked={candlesIncludeDom}
+                  onChange={(event) => setCandlesIncludeDom(event.target.checked)}
+                  disabled={!strategy?.id}
+                />
                 <label htmlFor="candles-dom">DOM</label>
               </div>
               <div className={styles.toggleRow}>
-                <input id="candles-trend" type="checkbox" checked disabled />
-                <label htmlFor="candles-trend">Trend Scope</label>
+                <input
+                  id="candles-trend"
+                  type="checkbox"
+                  checked={candlesIncludeTrend}
+                  onChange={(event) => setCandlesIncludeTrend(event.target.checked)}
+                  disabled={!strategy?.id}
+                />
+                <label htmlFor="candles-trend">Trend</label>
               </div>
             </div>
-            <div className={styles.chartPlaceholderLarge}>策略蜡烛图展示将在后续版本上线。</div>
+            {candlesLoading ? (
+              <div className={styles.chartPlaceholderLarge}>蜡烛图加载中...</div>
+            ) : candlesFailed ? (
+              <div className={clsx(styles.chartPlaceholderLarge, styles.statusError)}>
+                {candlesError ?? '加载蜡烛图失败'}
+              </div>
+            ) : (
+              <>
+                <CandlestickChart snapshot={candlesSnapshot} />
+                {candlesSnapshot?.signals?.length ? (
+                  <div className={styles.candleSignals}>
+                    <div className={styles.sectionHeader}>Latest Signals</div>
+                    <ul>
+                      {candlesSnapshot.signals.slice(-5).map((signal, index) => (
+                        <li key={`${signal.timestamp}-${index}`}>
+                          <span>{new Date(signal.timestamp).toLocaleString('zh-CN', { hour12: false })}</span>
+                          <span>{signal.side}</span>
+                          <span>{formatNumber(signal.price, 2)}</span>
+                          <span>{signal.pnl == null ? '—' : formatCurrency(signal.pnl)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+              </>
+            )}
           </div>
         ) : null}
 
         {activeTab === 'calendar' ? (
-          <div className={styles.calendarPlaceholder}>PnL Calendar 功能即将上线，敬请期待。</div>
+          <CalendarView calendar={calendarData} />
         ) : null}
       </section>
     </div>
