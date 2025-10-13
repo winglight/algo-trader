@@ -4,13 +4,18 @@ import {
   setOptimizerJobs,
   updateOptimizerJob
 } from '@store/slices/optimizerSlice';
+import { logout } from '@store/slices/authSlice';
 import type { OptimizerJobItem, OptimizerJobStatus } from '@features/optimizer/types';
 import {
   listOptimizerJobs,
   mapOptimizerJobResultPayload,
   type OptimizerJobResultPayload
 } from './optimizerApi';
-import { subscribeWebSocket, type WebSocketSubscription } from './websocketHub';
+import {
+  isAuthenticationFailureCloseEvent,
+  subscribeWebSocket,
+  type WebSocketSubscription
+} from './websocketHub';
 
 interface OptimizerRealtimeClientOptions {
   dispatch: AppDispatch;
@@ -149,7 +154,11 @@ export class OptimizerRealtimeClient {
       onError: () => {
         this.dispatch(setOptimizerFallbackMode('http-polling'));
       },
-      onClose: () => {
+      onClose: (event) => {
+        if (isAuthenticationFailureCloseEvent(event)) {
+          this.dispatch(logout());
+          return;
+        }
         this.dispatch(setOptimizerFallbackMode('http-polling'));
         if (this.started) {
           this.startPolling();
