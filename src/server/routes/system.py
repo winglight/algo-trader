@@ -4,14 +4,71 @@ from __future__ import annotations
 
 from dataclasses import asdict
 from datetime import datetime, timezone
+from pathlib import Path
 
 from anyio import to_thread
 from fastapi import APIRouter, HTTPException, Query, Request, status
 
 from ..documentation import ServiceDocsAggregator
-from ..logs import LogQuery, LogReader
+from ..logs import (
+    AggregateLogReader,
+    LogQuery,
+    LogReader,
+    discover_log_files,
+)
 
 router = APIRouter(prefix="/system", tags=["system"])
+
+
+def _normalize_module_param(value: str | None) -> list[str] | None:
+    if value is None:
+        return None
+    tokens = [token.strip() for token in value.split(",") if token.strip()]
+    if not tokens:
+        return None
+    lowered = [token.lower() for token in tokens]
+    if any(token == "all" for token in lowered):
+        return ["all"]
+    return lowered
+
+
+def _prepare_log_readers(logging_config, module_param: str | None) -> list[tuple[str, LogReader]]:
+    log_path = logging_config.resolve_log_path()
+    log_dir = Path(logging_config.log_dir)
+    base_dir = log_dir.parent
+    discovered = discover_log_files(base_dir)
+    discovered.setdefault(logging_config.module_name, log_path)
+
+    normalized = _normalize_module_param(module_param)
+    if normalized is None:
+        return [(logging_config.module_name, LogReader(log_path))]
+
+    if normalized == ["all"]:
+        selected = sorted(discovered.items())
+        if not selected:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="No log files available",
+            )
+    else:
+        selected: list[tuple[str, Path]] = []
+        for token in normalized:
+            matched = next(
+                (
+                    (name, path)
+                    for name, path in discovered.items()
+                    if name.lower() == token
+                ),
+                None,
+            )
+            if matched is not None:
+                selected.append(matched)
+        if not selected:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Requested log module not found",
+            )
+    return [(name, LogReader(path)) for name, path in selected]
 
 
 @router.get("/info", summary="Return application metadata")
@@ -59,6 +116,7 @@ async def read_logs(
     start: datetime | None = Query(None),
     end: datetime | None = Query(None),
     search: str | None = Query(None, min_length=1, max_length=200),
+    module: str | None = Query(None, description="Log module name or 'all' for aggregation"),
 ) -> dict:
     resources = getattr(request.app.state, "resources", None)
     logging_config = getattr(resources, "logging_config", None)
@@ -71,8 +129,7 @@ async def read_logs(
     if start and end and end < start:
         start, end = end, start
 
-    log_path = logging_config.resolve_log_path()
-    reader = LogReader(log_path)
+    readers = _prepare_log_readers(logging_config, module)
     query = LogQuery(
         page=page,
         page_size=page_size,
@@ -81,9 +138,30 @@ async def read_logs(
         end=end,
         search=search,
     )
-    result = await to_thread.run_sync(reader.fetch, query)
-    entries = [entry.to_dict() for entry in result.entries]
-    latest_sequence = result.entries[0].sequence if result.entries else None
+    if len(readers) == 1:
+        reader = readers[0][1]
+        result = await to_thread.run_sync(reader.fetch, query)
+        entries = [entry.to_dict() for entry in result.entries]
+        latest_sequence = result.entries[0].sequence if result.entries else None
+        source_path = str(result.source_path)
+        updated_at = (
+            result.source_updated_at.isoformat() if result.source_updated_at else None
+        )
+        source_payload = {"path": source_path, "updated_at": updated_at}
+    else:
+        aggregate = AggregateLogReader(readers)
+        result = await to_thread.run_sync(aggregate.fetch, query)
+        entries = [entry.to_dict() for entry in result.entries]
+        latest_sequence = result.entries[0].sequence if result.entries else None
+        source_paths = [str(path) for path in result.source_paths]
+        updated_at = (
+            result.source_updated_at.isoformat() if result.source_updated_at else None
+        )
+        source_payload = {
+            "path": "multiple",
+            "paths": source_paths,
+            "updated_at": updated_at,
+        }
 
     return {
         "entries": entries,
@@ -100,12 +178,7 @@ async def read_logs(
             "end": end.isoformat() if end else None,
             "search": search.strip() if search else None,
         },
-        "source": {
-            "path": str(result.source_path),
-            "updated_at": result.source_updated_at.isoformat()
-            if result.source_updated_at
-            else None,
-        },
+        "source": source_payload,
         "generated_at": result.generated_at.isoformat(),
         "latest_sequence": latest_sequence,
     }
@@ -121,6 +194,7 @@ async def stream_logs(
     start: datetime | None = Query(None),
     end: datetime | None = Query(None),
     search: str | None = Query(None, min_length=1, max_length=200),
+    module: str | None = Query(None, description="Log module name or 'all' for aggregation"),
 ) -> dict:
     resources = getattr(request.app.state, "resources", None)
     logging_config = getattr(resources, "logging_config", None)
@@ -133,8 +207,7 @@ async def stream_logs(
     if start and end and end < start:
         start, end = end, start
 
-    log_path = logging_config.resolve_log_path()
-    reader = LogReader(log_path)
+    readers = _prepare_log_readers(logging_config, module)
     query = LogQuery(
         page=1,
         page_size=limit,
@@ -144,30 +217,60 @@ async def stream_logs(
         search=search,
     )
 
-    result = await to_thread.run_sync(
-        reader.tail,
-        query,
-        after_sequence,
-        after,
-        limit,
-    )
+    if len(readers) == 1:
+        reader = readers[0][1]
+        result = await to_thread.run_sync(
+            reader.tail,
+            query,
+            after_sequence,
+            after,
+            limit,
+        )
+        source_path = str(result.source_path)
+        updated_at = (
+            result.source_updated_at.isoformat() if result.source_updated_at else None
+        )
+        source_payload = {"path": source_path, "updated_at": updated_at}
+        entries = [entry.to_dict() for entry in result.entries]
+        latest_sequence = result.latest_sequence
+        has_more = result.has_more
+        available_levels = list(result.available_levels)
+        generated_at = result.generated_at.isoformat()
+    else:
+        aggregate = AggregateLogReader(readers)
+        result = await to_thread.run_sync(
+            aggregate.tail,
+            query,
+            after_sequence,
+            after,
+            limit,
+        )
+        source_paths = [str(path) for path in result.source_paths]
+        updated_at = (
+            result.source_updated_at.isoformat() if result.source_updated_at else None
+        )
+        source_payload = {
+            "path": "multiple",
+            "paths": source_paths,
+            "updated_at": updated_at,
+        }
+        entries = [entry.to_dict() for entry in result.entries]
+        latest_sequence = result.latest_sequence
+        has_more = result.has_more
+        available_levels = list(result.available_levels)
+        generated_at = result.generated_at.isoformat()
 
     return {
-        "entries": [entry.to_dict() for entry in result.entries],
-        "latest_sequence": result.latest_sequence,
-        "has_more": result.has_more,
-        "available_levels": list(result.available_levels),
+        "entries": entries,
+        "latest_sequence": latest_sequence,
+        "has_more": has_more,
+        "available_levels": available_levels,
         "filters": {
             "levels": [level.upper() for level in levels],
             "start": start.isoformat() if start else None,
             "end": end.isoformat() if end else None,
             "search": search.strip() if search else None,
         },
-        "source": {
-            "path": str(result.source_path),
-            "updated_at": result.source_updated_at.isoformat()
-            if result.source_updated_at
-            else None,
-        },
-        "generated_at": result.generated_at.isoformat(),
+        "source": source_payload,
+        "generated_at": generated_at,
     }
