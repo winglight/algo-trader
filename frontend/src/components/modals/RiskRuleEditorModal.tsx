@@ -4,6 +4,7 @@ import Modal from './Modal';
 import styles from './RiskRuleEditorModal.module.css';
 import type { RiskRuleItem } from '@features/dashboard/types';
 import type { UpsertRiskRuleInput } from '@services/riskApi';
+import { formatPriceWithTick } from '@features/dashboard/utils/priceFormatting';
 import { computeExpectedPnl } from '../../utils/riskDefaults';
 
 export interface RiskRuleRecommendations {
@@ -103,14 +104,22 @@ const formatCurrency = (value: number | null): string => {
   return `${sign}$${Math.abs(value).toFixed(2)}`;
 };
 
-const formatPriceValue = (value: number | null): string => {
+const formatOffsetInputValue = (value: number | string | null | undefined): string => {
+  if (value == null || value === '') {
+    return '';
+  }
+  const numeric = typeof value === 'string' ? Number(value) : value;
+  if (!Number.isFinite(numeric)) {
+    return '';
+  }
+  return numeric.toFixed(2);
+};
+
+const formatPriceValue = (value: number | null, symbol: string | null | undefined): string => {
   if (value == null || Number.isNaN(value)) {
     return '—';
   }
-  return value.toLocaleString('en-US', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 4
-  });
+  return formatPriceWithTick(value, symbol);
 };
 
 const formatSignedOffset = (value: number | null | undefined): string | null => {
@@ -149,15 +158,15 @@ const createInitialState = (
   type: rule?.type ?? defaults?.type ?? 'fixed',
   stopLossOffset:
     rule?.stopLossOffset != null
-      ? String(rule.stopLossOffset)
+      ? formatOffsetInputValue(rule.stopLossOffset)
       : defaults?.stopLossOffset != null
-        ? String(defaults.stopLossOffset)
+        ? formatOffsetInputValue(defaults.stopLossOffset)
         : '',
   takeProfitOffset:
     rule?.takeProfitOffset != null
-      ? String(rule.takeProfitOffset)
+      ? formatOffsetInputValue(rule.takeProfitOffset)
       : defaults?.takeProfitOffset != null
-        ? String(defaults.takeProfitOffset)
+        ? formatOffsetInputValue(defaults.takeProfitOffset)
         : '',
   trailingDistance:
     rule?.trailingDistance != null
@@ -276,6 +285,8 @@ function RiskRuleEditorModal({
   const direction = context?.direction ?? null;
   const leverageLabel = formatLeverage(context?.leverage);
   const recommended = context?.recommended ?? null;
+  const effectiveSymbol =
+    form.symbol.trim() || defaults?.symbol || rule?.symbol || context?.symbol || null;
   const recommendedStopLossPrice = recommended?.stopLossPrice ?? null;
   const recommendedTakeProfitPrice = recommended?.takeProfitPrice ?? null;
   const recommendedStopLossOffset = recommended?.stopLossOffset ?? null;
@@ -286,7 +297,7 @@ function RiskRuleEditorModal({
   const referenceChips = useMemo(() => {
     const chips: string[] = [];
     if (basePrice != null && !Number.isNaN(basePrice)) {
-      chips.push(`基准价 ${formatPriceValue(basePrice)}`);
+      chips.push(`基准价 ${formatPriceValue(basePrice, effectiveSymbol)}`);
     }
     if (quantity != null && !Number.isNaN(quantity)) {
       const directionLabel =
@@ -298,7 +309,7 @@ function RiskRuleEditorModal({
       chips.push(`杠杆 ${leverageLabel}`);
     }
     return chips;
-  }, [basePrice, direction, leverageLabel, quantity]);
+  }, [basePrice, direction, effectiveSymbol, leverageLabel, quantity]);
 
   const stopLossOffsetValue = useMemo(() => {
     if (form.type !== 'fixed') {
@@ -515,7 +526,7 @@ function RiskRuleEditorModal({
                     负值表示亏损金额
                     {recommendedStopLossPrice != null ? (
                       <>
-                        {' · '}建议：{formatPriceValue(recommendedStopLossPrice)}
+                        {' · '}建议：{formatPriceValue(recommendedStopLossPrice, effectiveSymbol)}
                         {recommendedStopLossOffset != null
                           ? ` (${formatSignedOffset(recommendedStopLossOffset)})`
                           : null}
@@ -544,7 +555,7 @@ function RiskRuleEditorModal({
                     正值表示盈利目标
                     {recommendedTakeProfitPrice != null ? (
                       <>
-                        {' · '}建议：{formatPriceValue(recommendedTakeProfitPrice)}
+                        {' · '}建议：{formatPriceValue(recommendedTakeProfitPrice, effectiveSymbol)}
                         {recommendedTakeProfitOffset != null
                           ? ` (${formatSignedOffset(recommendedTakeProfitOffset)})`
                           : null}
@@ -586,11 +597,15 @@ function RiskRuleEditorModal({
               <div className={styles.pricePreviewRow}>
                 <div className={styles.pricePreviewCard}>
                   <span className={styles.previewLabel}>预期止损价</span>
-                  <span className={styles.previewValue}>{formatPriceValue(stopLossPricePreview)}</span>
+                  <span className={styles.previewValue}>
+                    {formatPriceValue(stopLossPricePreview, effectiveSymbol)}
+                  </span>
                 </div>
                 <div className={styles.pricePreviewCard}>
                   <span className={styles.previewLabel}>预期止盈价</span>
-                  <span className={styles.previewValue}>{formatPriceValue(takeProfitPricePreview)}</span>
+                  <span className={styles.previewValue}>
+                    {formatPriceValue(takeProfitPricePreview, effectiveSymbol)}
+                  </span>
                 </div>
               </div>
             </>
