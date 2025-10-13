@@ -7,6 +7,8 @@ from typing import Any
 
 import pytest
 
+from ib_async import Contract
+
 from src.market_data import MarketDataService, MarketDataServiceSettings, MarketDataSubscription
 from src.ib.market_data import DOMLevel, DOMSnapshot, HistoricalBar, RealTimePrice
 
@@ -390,3 +392,52 @@ async def test_market_data_service_streams_bars() -> None:
 
     await fake_ib.stop_bars(contract_id)
     await service.shutdown()
+
+
+@pytest.mark.anyio
+async def test_default_contract_factory_uses_service_defaults() -> None:
+    settings = MarketDataServiceSettings()
+    fake_ib = FakeIBClient()
+    service = MarketDataService(settings, ib_client_factory=lambda: fake_ib)
+
+    config = MarketDataSubscription(symbol="aapl", enable_dom=False, enable_bars=False)
+
+    contract = service._default_contract_factory(config)
+
+    assert isinstance(contract, Contract)
+    assert contract.symbol == "AAPL"
+    assert contract.secType == "STK"
+    assert contract.exchange == settings.default_stock_exchange
+    assert contract.currency == settings.default_stock_currency
+
+
+@pytest.mark.anyio
+async def test_default_contract_factory_applies_future_defaults_and_metadata() -> None:
+    settings = MarketDataServiceSettings(
+        default_future_exchange="CME",
+        default_future_currency="USD",
+    )
+    fake_ib = FakeIBClient()
+    service = MarketDataService(settings, ib_client_factory=lambda: fake_ib)
+
+    config = MarketDataSubscription(
+        symbol="ES",
+        sec_type="FUT",
+        enable_dom=False,
+        enable_bars=False,
+        metadata={
+            "expiry": "202412",
+            "multiplier": 50,
+            "trading_class": "ES",
+        },
+    )
+
+    contract = service._default_contract_factory(config)
+
+    assert isinstance(contract, Contract)
+    assert contract.secType == "FUT"
+    assert contract.exchange == "CME"
+    assert contract.currency == "USD"
+    assert contract.lastTradeDateOrContractMonth == "202412"
+    assert contract.multiplier == "50"
+    assert contract.tradingClass == "ES"
