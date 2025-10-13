@@ -71,8 +71,11 @@ def _normalise_index_future_exchange(symbol: str, exchange: str | None) -> str:
 
     normalised_exchange = (exchange or "").upper()
     if symbol.upper() in _INDEX_FUTURE_SYMBOLS:
-        if normalised_exchange in {"", "SMART", "CME"}:
-            return "CME"
+        if normalised_exchange in {"", "SMART", "CME", "GLOBEX"}:
+            # Interactive Brokers requires GLOBEX for equity index futures even
+            # when the venue is the CME. Normalise to GLOBEX whenever the
+            # configured exchange is unset or references the parent exchange.
+            return "GLOBEX"
     return normalised_exchange
 
 
@@ -1319,7 +1322,9 @@ class MarketDataService:
             if primary_exchange is None:
                 primary_exchange = exchange
         if sec_type == "FUT":
-            builder_exchange = _normalise_index_future_exchange(symbol, builder_exchange)
+            normalised_exchange = _normalise_index_future_exchange(symbol, builder_exchange)
+            if primary_exchange is None or normalised_exchange == builder_exchange:
+                builder_exchange = normalised_exchange
 
         builder_kwargs: dict[str, Any] = {}
         if currency:
