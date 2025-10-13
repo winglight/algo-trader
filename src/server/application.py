@@ -45,6 +45,7 @@ except Exception:  # pragma: no cover - database optional
     create_session_factory = None  # type: ignore[assignment]
 
 from .notifications import NotificationManager, NotificationRepository
+from .notification_settings import NotificationDispatcher, NotificationSettingsManager
 from .market_data import BackfillManager, MarketDataCatalog, MarketDataServiceClient
 from .resources import AppResources
 from .docs_ui import configure_docs_ui
@@ -117,6 +118,7 @@ def create_app(
                     app.state.notifications = NotificationManager(
                         max_size=max_size,
                         repository=notification_repository,
+                        dispatcher=getattr(app.state, "notification_dispatcher", None),
                     )
 
         if resources.redis_manager is not None and settings.websocket_channels:
@@ -170,6 +172,9 @@ def create_app(
                 redis_forward_stop.set()
             if redis_forward_task is not None:
                 await redis_forward_task
+            dispatcher = getattr(app.state, "notification_dispatcher", None)
+            if dispatcher is not None:
+                await dispatcher.aclose()
 
     app = FastAPI(
         title=settings.app_name,
@@ -187,7 +192,18 @@ def create_app(
     hub = resources.websocket_hub or WebSocketHub()
     app.state.websocket_hub = hub
 
-    notifications = resources.notification_manager or NotificationManager()
+    notification_settings_manager = (
+        resources.notification_settings_manager or NotificationSettingsManager()
+    )
+    app.state.notification_settings = notification_settings_manager
+    notification_dispatcher = resources.notification_dispatcher or NotificationDispatcher(
+        notification_settings_manager,
+    )
+    app.state.notification_dispatcher = notification_dispatcher
+
+    notifications = resources.notification_manager or NotificationManager(
+        dispatcher=notification_dispatcher,
+    )
     app.state.notifications = notifications
     app.state.notification_repository = None
 

@@ -4,7 +4,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-from src.server.logs import LogQuery, LogReader
+from src.server.logs import AggregateLogReader, LogQuery, LogReader, discover_log_files
 
 
 def _write_log_lines(path: Path, payloads: list[dict[str, object]]) -> None:
@@ -84,3 +84,157 @@ def test_log_reader_tail_respects_timestamp_filter(tmp_path: Path) -> None:
     assert stream.has_more is False
     assert stream.available_levels == ("DEBUG", "INFO")
     assert stream.latest_sequence == stream.entries[0].sequence == 2
+
+
+def test_aggregate_log_reader_combines_multiple_sources(tmp_path: Path) -> None:
+    base_dir = tmp_path
+    server_dir = base_dir / "server"
+    account_dir = base_dir / "account_service"
+    server_dir.mkdir(parents=True)
+    account_dir.mkdir(parents=True)
+
+    server_log = server_dir / "server.log"
+    account_log = account_dir / "account_service.log"
+
+    _write_log_lines(
+        server_log,
+        [
+            {
+                "timestamp": "2024-05-01T10:05:00Z",
+                "level": "info",
+                "message": "server ready",
+                "logger": "server",
+            },
+            {
+                "timestamp": "2024-05-01T10:00:00Z",
+                "level": "warning",
+                "message": "server start",
+                "logger": "server",
+            },
+        ],
+    )
+
+    _write_log_lines(
+        account_log,
+        [
+            {
+                "timestamp": "2024-05-01T10:06:00Z",
+                "level": "info",
+                "message": "account sync",
+                "logger": "account",
+            },
+            {
+                "timestamp": "2024-05-01T10:02:00Z",
+                "level": "debug",
+                "message": "account start",
+                "logger": "account",
+            },
+        ],
+    )
+
+    aggregator = AggregateLogReader(
+        (
+            ("server", LogReader(server_log)),
+            ("account_service", LogReader(account_log)),
+        )
+    )
+
+    page = aggregator.fetch(LogQuery(page=1, page_size=10))
+
+    assert page.total == 4
+    assert [entry.message for entry in page.entries] == [
+        "account sync",
+        "server ready",
+        "account start",
+        "server start",
+    ]
+    assert len({entry.sequence for entry in page.entries}) == len(page.entries)
+    assert tuple(sorted(level.upper() for level in page.available_levels)) == (
+        "DEBUG",
+        "INFO",
+        "WARNING",
+    )
+    assert set(page.source_paths) == {server_log, account_log}
+
+
+def test_aggregate_log_reader_tail_filters_across_sources(tmp_path: Path) -> None:
+    base_dir = tmp_path
+    first_dir = base_dir / "service_a"
+    second_dir = base_dir / "service_b"
+    first_dir.mkdir(parents=True)
+    second_dir.mkdir(parents=True)
+
+    first_log = first_dir / "service_a.log"
+    second_log = second_dir / "service_b.log"
+
+    _write_log_lines(
+        first_log,
+        [
+            {
+                "timestamp": "2024-05-10T08:00:00Z",
+                "level": "info",
+                "message": "a-start",
+                "logger": "svc_a",
+            },
+            {
+                "timestamp": "2024-05-10T08:01:00Z",
+                "level": "info",
+                "message": "a-ready",
+                "logger": "svc_a",
+            },
+        ],
+    )
+
+    _write_log_lines(
+        second_log,
+        [
+            {
+                "timestamp": "2024-05-10T08:02:00Z",
+                "level": "info",
+                "message": "b-start",
+                "logger": "svc_b",
+            },
+        ],
+    )
+
+    aggregator = AggregateLogReader(
+        (
+            ("service_a", LogReader(first_log)),
+            ("service_b", LogReader(second_log)),
+        )
+    )
+
+    initial_stream = aggregator.tail(LogQuery(page_size=10), limit=10)
+    assert [entry.message for entry in initial_stream.entries] == [
+        "b-start",
+        "a-ready",
+        "a-start",
+    ]
+
+    after_sequence = next(
+        entry.sequence for entry in initial_stream.entries if entry.message == "a-ready"
+    )
+    follow_up = aggregator.tail(LogQuery(page_size=10), after_sequence=after_sequence, limit=10)
+
+    assert [entry.message for entry in follow_up.entries] == ["b-start"]
+    assert follow_up.latest_sequence == follow_up.entries[0].sequence
+
+
+def test_discover_log_files(tmp_path: Path) -> None:
+    base_dir = tmp_path
+    server_dir = base_dir / "server"
+    server_dir.mkdir()
+    (server_dir / "server.log").write_text("", encoding="utf-8")
+
+    alt_dir = base_dir / "account"
+    alt_dir.mkdir()
+    (alt_dir / "account_2024.log").write_text("", encoding="utf-8")
+
+    loose_log = base_dir / "gateway.log"
+    loose_log.write_text("", encoding="utf-8")
+
+    mapping = discover_log_files(base_dir)
+
+    assert mapping["server"] == server_dir / "server.log"
+    assert mapping["account"] == alt_dir / "account_2024.log"
+    assert mapping["gateway"] == loose_log

@@ -17,11 +17,21 @@ export interface ModalProps {
   onClose: () => void;
   actions?: ModalAction[];
   size?: 'default' | 'md' | 'lg';
+  headerActions?: ReactNode;
 }
 
 const modalRoot = typeof document !== 'undefined' ? document.body : null;
 
-function Modal({ open, title, subtitle, children, onClose, actions, size = 'default' }: ModalProps) {
+function Modal({
+  open,
+  title,
+  subtitle,
+  children,
+  onClose,
+  actions,
+  size = 'default',
+  headerActions
+}: ModalProps) {
   useEffect(() => {
     if (!modalRoot) {
       return;
@@ -66,9 +76,12 @@ function Modal({ open, title, subtitle, children, onClose, actions, size = 'defa
               </p>
             ) : null}
           </div>
-          <button type="button" className={styles.closeButton} onClick={onClose} aria-label="关闭">
-            ×
-          </button>
+          <div className={styles.headerControls}>
+            {headerActions ? <div className={styles.headerActions}>{headerActions}</div> : null}
+            <button type="button" className={styles.closeButton} onClick={onClose} aria-label="关闭">
+              ×
+            </button>
+          </div>
         </div>
         <div className={styles.content}>{children}</div>
         {actions?.length ? (
