@@ -297,23 +297,30 @@ class MarketDataService:
         contract = await self._resolve_contract(config)
         handle = _SubscriptionHandle(self, config, contract)
 
-        previous: _SubscriptionHandle | None = None
         replaced_subscription_id: str | None = None
+        handles_to_stop: list[_SubscriptionHandle] = []
 
         async with self._subscriptions_lock:
             if replace_subscription_id and replace_subscription_id != subscription_id:
                 replaced_subscription_id = replace_subscription_id
                 previous = self._subscriptions.pop(replace_subscription_id, None)
+                if previous is not None:
+                    handles_to_stop.append(previous)
+                existing = self._subscriptions.pop(subscription_id, None)
+                if existing is not None:
+                    handles_to_stop.append(existing)
             else:
-                previous = self._subscriptions.get(subscription_id)
+                previous = self._subscriptions.pop(subscription_id, None)
+                if previous is not None:
+                    handles_to_stop.append(previous)
 
             self._subscriptions[subscription_id] = handle
             self._passive_configs.pop(subscription_id, None)
             if replaced_subscription_id:
                 self._passive_configs.pop(replaced_subscription_id, None)
 
-        if previous is not None:
-            await previous.stop()
+        for previous_handle in handles_to_stop:
+            await previous_handle.stop()
 
         if replaced_subscription_id and replaced_subscription_id != subscription_id:
             async with self._state_lock:
