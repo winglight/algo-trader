@@ -1124,7 +1124,16 @@ class MarketDataService:
         currency = currency.upper() if isinstance(currency, str) else ""
 
         local_symbol = config.local_symbol or metadata_value("local_symbol", "localSymbol")
-        local_symbol = local_symbol.upper() if isinstance(local_symbol, str) else None
+        if isinstance(local_symbol, str):
+            local_symbol = local_symbol.upper()
+        else:
+            local_symbol = None
+
+        if sec_type == "FUT" and local_symbol:
+            simplified_local = re.sub(r"\s+", "", local_symbol)
+            simplified_symbol = re.sub(r"\s+", "", symbol)
+            if simplified_local == simplified_symbol or not any(char.isdigit() for char in simplified_local):
+                local_symbol = None
 
         primary_exchange = metadata_value("primary_exchange", "primaryExchange")
         primary_exchange = primary_exchange.upper() if isinstance(primary_exchange, str) else None
