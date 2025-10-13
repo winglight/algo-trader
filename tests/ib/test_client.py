@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -11,7 +12,11 @@ from src.ib import (
     StockOrderRequest,
 )
 from src.ib.client import AccountSummaryItem, PositionItem
-from src.ib.market_data import DOMLevel
+from src.ib.market_data import (
+    DOMLevel,
+    HistoricalTickBidAsk,
+    TickByTickBidAsk,
+)
 
 
 class DummyEvent:
@@ -51,6 +56,7 @@ class DummyTicker:
         self.high = None
         self.low = None
         self.volume = None
+        self.tickByTicks: list = []
 
     def push_dom(self, bids, asks):
         self.domBids = bids
@@ -60,6 +66,12 @@ class DummyTicker:
     def push_price(self, **kwargs):
         for key, value in kwargs.items():
             setattr(self, key, value)
+        self.updateEvent.emit()
+        if self._pending_event is not None:
+            self._pending_event.emit([self])
+
+    def push_tick_by_tick(self, tick):
+        self.tickByTicks = [tick]
         self.updateEvent.emit()
         if self._pending_event is not None:
             self._pending_event.emit([self])
@@ -77,10 +89,14 @@ class FakeIB:
         self.market_data_requests: list = []
         self.cancel_depth: list = []
         self.cancel_market_data: list = []
+        self.tick_by_tick_requests: list = []
+        self.cancel_tick_by_tick: list = []
         self.last_depth_ticker: DummyTicker | None = None
         self.last_market_ticker: DummyTicker | None = None
+        self.last_tick_ticker: DummyTicker | None = None
         self.depth_event = asyncio.Event()
         self.market_event = asyncio.Event()
+        self.tick_event = asyncio.Event()
         self.next_order_id = 9001
         self.account_id = "DU123"
         self.pendingTickersEvent = DummyEvent()
@@ -96,6 +112,8 @@ class FakeIB:
             )
         ]
         self._tickers_by_id: dict[int, DummyTicker] = {}
+        self.historical_ticks: list = []
+        self.historical_tick_requests: list = []
 
     async def connectAsync(self, host, port, clientId, timeout, readonly):
         self.connect_calls.append((host, port, clientId, timeout, readonly))
@@ -152,6 +170,17 @@ class FakeIB:
     def ticker(self, contract):
         return self._tickers_by_id.get(id(contract))
 
+    def reqTickByTickData(self, contract, tickType, numberOfTicks, ignoreSize):
+        ticker = DummyTicker(contract, pending_event=self.pendingTickersEvent)
+        self.tick_by_tick_requests.append((contract, tickType, numberOfTicks, ignoreSize))
+        self.last_tick_ticker = ticker
+        self.tick_event.set()
+        self._tickers_by_id[id(contract)] = ticker
+        return ticker
+
+    def cancelTickByTickData(self, contract, tickType):
+        self.cancel_tick_by_tick.append((contract, tickType))
+
     def placeOrder(self, contract, order):
         order.orderId = self.next_order_id
         self.next_order_id += 1
@@ -164,6 +193,30 @@ class FakeIB:
         trade = SimpleNamespace(contract=contract, order=order, orderStatus=status)
         self.orders.append(trade)
         return trade
+
+    async def reqHistoricalTicksAsync(
+        self,
+        contract,
+        startDateTime,
+        endDateTime,
+        numberOfTicks,
+        whatToShow,
+        useRth=False,
+        ignoreSize=False,
+        miscOptions=None,
+    ):
+        self.historical_tick_requests.append(
+            (
+                contract,
+                startDateTime,
+                endDateTime,
+                numberOfTicks,
+                whatToShow,
+                useRth,
+                ignoreSize,
+            )
+        )
+        return list(self.historical_ticks)
 
 
 async def instant_runner(func, ib):
@@ -375,5 +428,71 @@ def test_stream_market_depth():
         )
         await agen.aclose()
         assert fake_ib.cancel_depth
+
+    asyncio.run(main())
+
+
+def test_stream_tick_by_tick_data():
+    async def main():
+        settings = IBGatewaySettings(market_data_queue_size=2)
+        fake_ib = FakeIB()
+        client = IBAsyncClient(settings, ib_factory=lambda: fake_ib, call_runner=instant_runner)
+        await client.connect()
+
+        stream = client.stream_tick_by_tick_data(SimpleNamespace(symbol="EURUSD"))
+        agen = stream.__aiter__()
+        task = asyncio.create_task(agen.__anext__())
+
+        await fake_ib.tick_event.wait()
+        fake_ib.tick_event.clear()
+        ticker = fake_ib.last_tick_ticker
+        assert ticker is not None
+        attrib = SimpleNamespace(bidPastLow=True, askPastHigh=False)
+        tick = SimpleNamespace(
+            time=datetime(2024, 5, 1, 12, 0, tzinfo=timezone.utc),
+            bidPrice=1.1,
+            askPrice=1.2,
+            bidSize=1_000_000,
+            askSize=2_000_000,
+            tickAttribBidAsk=attrib,
+        )
+        ticker.push_tick_by_tick(tick)
+
+        payload = await asyncio.wait_for(task, 0.2)
+        assert isinstance(payload, TickByTickBidAsk)
+        assert payload.bid_price == 1.1
+        assert payload.bid_past_low is True
+        await agen.aclose()
+        assert fake_ib.cancel_tick_by_tick
+        contract, tick_type = fake_ib.cancel_tick_by_tick[0]
+        assert getattr(contract, "symbol", None) == "EURUSD"
+        assert tick_type == "BidAsk"
+
+    asyncio.run(main())
+
+
+def test_get_historical_ticks():
+    async def main():
+        settings = IBGatewaySettings()
+        fake_ib = FakeIB()
+        fake_ib.historical_ticks = [
+            SimpleNamespace(
+                time=datetime(2024, 5, 1, 12, 0, tzinfo=timezone.utc),
+                priceBid=1.1,
+                priceAsk=1.2,
+                sizeBid=1_000_000,
+                sizeAsk=2_000_000,
+                tickAttribBidAsk=SimpleNamespace(bidPastLow=False, askPastHigh=True),
+            )
+        ]
+
+        client = IBAsyncClient(settings, ib_factory=lambda: fake_ib, call_runner=instant_runner)
+        await client.connect()
+
+        ticks = await client.get_historical_ticks(SimpleNamespace(symbol="EURUSD"), what_to_show="BID_ASK")
+        assert len(ticks) == 1
+        assert isinstance(ticks[0], HistoricalTickBidAsk)
+        assert ticks[0].ask_past_high is True
+        assert fake_ib.historical_tick_requests[0][4] == "BID_ASK"
 
     asyncio.run(main())
