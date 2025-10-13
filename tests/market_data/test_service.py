@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from typing import Any
 
@@ -15,6 +15,7 @@ from src.market_data import (
     MarketDataSubscription,
     RealTimeDataUnavailableError,
 )
+from src.market_data.service import _infer_future_expiry
 from src.ib.market_data import DOMLevel, DOMSnapshot, HistoricalBar, RealTimePrice
 
 
@@ -205,6 +206,59 @@ def test_default_contract_factory_ignores_root_local_symbol_for_futures() -> Non
     contract = service._default_contract_factory(config)
 
     assert getattr(contract, "localSymbol", "") in {"", None}
+
+
+def test_default_contract_factory_infers_future_expiry(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = MarketDataServiceSettings(default_future_exchange="GLOBEX")
+    service = MarketDataService(settings)
+
+    inferred_expiry = "20251219"
+    calls: dict[str, Any] = {}
+
+    def fake_infer(symbol: str, metadata: dict[str, Any], *, local_symbol: str | None = None):
+        calls["symbol"] = symbol
+        calls["local_symbol"] = local_symbol
+        calls["metadata"] = metadata
+        return inferred_expiry
+
+    monkeypatch.setattr("src.market_data.service._infer_future_expiry", fake_infer)
+
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="GLOBEX",
+        currency="USD",
+    )
+
+    contract = service._default_contract_factory(config)
+
+    assert contract.lastTradeDateOrContractMonth == inferred_expiry
+    assert calls["symbol"] == "MNQ"
+    assert calls["local_symbol"] is None
+    assert calls["metadata"] == {}
+
+
+def test_infer_future_expiry_uses_quarterly_schedule() -> None:
+    metadata: dict[str, Any] = {}
+    expiry = _infer_future_expiry("MNQ", metadata, today=date(2024, 5, 1))
+    assert expiry == "20240621"
+
+
+def test_infer_future_expiry_respects_offset() -> None:
+    metadata: dict[str, Any] = {"expiry_offset": 1}
+    expiry = _infer_future_expiry("MNQ", metadata, today=date(2024, 5, 1))
+    assert expiry == "20240920"
+
+
+def test_infer_future_expiry_from_local_symbol() -> None:
+    metadata: dict[str, Any] = {}
+    expiry = _infer_future_expiry(
+        "MNQ",
+        metadata,
+        local_symbol="MNQZ5",
+        today=date(2024, 5, 1),
+    )
+    assert expiry == "20251219"
 
 
 @pytest.mark.anyio
@@ -762,7 +816,7 @@ async def test_default_contract_factory_applies_future_defaults_and_metadata() -
 
     assert isinstance(contract, Contract)
     assert contract.secType == "FUT"
-    assert contract.exchange == "CME"
+    assert contract.exchange == "GLOBEX"
     assert contract.currency == "USD"
     assert contract.lastTradeDateOrContractMonth == "202412"
     assert contract.multiplier == "50"
