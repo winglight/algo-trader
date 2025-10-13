@@ -323,7 +323,24 @@ function LogsPage() {
           <div className={styles.metaGrid}>
             <div className={styles.metaCard}>
               <span className={styles.metaLabel}>日志文件</span>
-              <span className={styles.metaValue}>{logsState.sourcePath ?? '未配置'}</span>
+              <span
+                className={styles.metaValue}
+                title={logsState.sourcePaths.length > 0 ? logsState.sourcePaths.join('\n') : undefined}
+              >
+                {logsState.sourcePaths.length > 0
+                  ? `${logsState.sourcePaths.length} 个文件`
+                  : logsState.sourcePath ?? '未配置'}
+              </span>
+              {logsState.sourcePaths.length > 0 ? (
+                <span className={styles.metaHint}>
+                  {logsState.sourcePaths
+                    .map((path) => {
+                      const parts = path.split(/[\\/]/);
+                      return parts[parts.length - 1] || path;
+                    })
+                    .join(' / ')}
+                </span>
+              ) : null}
             </div>
             <div className={styles.metaCard}>
               <span className={styles.metaLabel}>文件更新时间</span>
