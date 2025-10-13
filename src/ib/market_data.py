@@ -58,3 +58,63 @@ class RealTimePrice:
     high: float | None = None
     low: float | None = None
     volume: float | None = None
+
+
+@dataclass(slots=True)
+class TickByTickBidAsk:
+    """Bid/ask tick-by-tick update."""
+
+    time: datetime
+    bid_price: float
+    ask_price: float
+    bid_size: float
+    ask_size: float
+    bid_past_low: bool | None = None
+    ask_past_high: bool | None = None
+
+
+@dataclass(slots=True)
+class TickByTickLast:
+    """Last trade tick-by-tick update."""
+
+    time: datetime
+    price: float
+    size: float
+    exchange: str | None = None
+    special_conditions: str | None = None
+    past_limit: bool | None = None
+    unreported: bool | None = None
+
+
+@dataclass(slots=True)
+class TickByTickMidPoint:
+    """Midpoint tick-by-tick update."""
+
+    time: datetime
+    mid_price: float
+
+
+@dataclass(slots=True)
+class HistoricalTickBidAsk:
+    """Historical bid/ask tick."""
+
+    time: datetime
+    bid_price: float
+    ask_price: float
+    bid_size: float
+    ask_size: float
+    bid_past_low: bool | None = None
+    ask_past_high: bool | None = None
+
+
+@dataclass(slots=True)
+class HistoricalTickLast:
+    """Historical last trade tick."""
+
+    time: datetime
+    price: float
+    size: float
+    exchange: str | None = None
+    special_conditions: str | None = None
+    past_limit: bool | None = None
+    unreported: bool | None = None
