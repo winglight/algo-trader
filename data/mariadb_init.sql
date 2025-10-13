@@ -128,14 +128,30 @@ CREATE INDEX idx_notifications_is_read ON notifications (is_read);
 CREATE TABLE IF NOT EXISTS strategies (
     strategy_id VARCHAR(191) NOT NULL PRIMARY KEY,
     strategy_type VARCHAR(191) NOT NULL,
+    strategy_origin VARCHAR(32) NOT NULL DEFAULT 'internal',
     title VARCHAR(191) NOT NULL,
     description TEXT NULL,
     enabled TINYINT(1) NOT NULL DEFAULT 1,
     parameters JSON NULL,
     schedule JSON NULL,
+    primary_symbol VARCHAR(191) NULL,
+    data_source VARCHAR(191) NULL,
+    trigger_count INT NOT NULL DEFAULT 0,
+    last_triggered_at DATETIME NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 );
 
 CREATE INDEX idx_strategies_enabled ON strategies (enabled);
 CREATE INDEX idx_strategies_updated_at ON strategies (updated_at);
+
+CREATE TABLE IF NOT EXISTS strategy_risk_settings (
+    strategy_id VARCHAR(191) NOT NULL PRIMARY KEY,
+    max_position INT NULL,
+    forbid_pyramiding TINYINT(1) NOT NULL DEFAULT 0,
+    loss_threshold DOUBLE NULL,
+    loss_duration_minutes INT NULL,
+    notify_on_breach TINYINT(1) NOT NULL DEFAULT 1,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+);
