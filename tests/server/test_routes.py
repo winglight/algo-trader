@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterator, Tuple
+from typing import Any, Iterable, Iterator, Tuple
 from urllib.error import URLError
 from urllib.request import Request
 
@@ -33,7 +33,12 @@ from server.account import (
     AccountSummaryResponse,
 )
 from server.market_data import (
+    BackfillManager,
+    BackfillJob,
+    MarketDataBarPayload,
+    MarketDataCatalog,
     MarketDataPriceResponse,
+    MarketDataRangeResponse,
     MarketDataServiceClient,
     MarketDataSubscriptionStartRequest,
     MarketDataSubscriptionStopRequest,
@@ -61,6 +66,91 @@ def app() -> TestClient:
         yield client
 
 
+class _StubBackfillWorker:
+    async def start(self) -> None:  # pragma: no cover - trivial stub
+        return
+
+    async def stop(self) -> None:  # pragma: no cover - trivial stub
+        return
+
+
+class _StubMarketDataClient:
+    async def fetch_historical(
+        self,
+        *,
+        symbol: str,
+        timeframe: str | None = None,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> MarketDataRangeResponse:
+        start_dt = start or datetime(2024, 1, 1, tzinfo=timezone.utc)
+        bars = [
+            MarketDataBarPayload(
+                timestamp=start_dt + timedelta(minutes=index),
+                open=100.0 + index,
+                high=101.0 + index,
+                low=99.5 + index,
+                close=100.5 + index,
+                volume=10.0 + index,
+            )
+            for index in range(3)
+        ]
+        end_dt = end or bars[-1].timestamp
+        return MarketDataRangeResponse(
+            symbol=symbol,
+            timeframe=timeframe or "bar_1m",
+            count=len(bars),
+            items=bars,
+            start=start_dt,
+            end=end_dt,
+        )
+
+    async def aclose(self) -> None:  # pragma: no cover - trivial stub
+        return
+
+
+class _StubHistoricalStorage:
+    def __init__(self, base_dir: Path) -> None:
+        self._base_dir = Path(base_dir)
+
+    async def cache_bars(
+        self,
+        symbol: str,
+        bars: Iterable[dict[str, object]],
+        *,
+        timeframe: str = "bar_1m",
+    ) -> Path:
+        dataset_dir = self._base_dir / timeframe / f"symbol={symbol}"
+        dataset_dir.mkdir(parents=True, exist_ok=True)
+        file_path = dataset_dir / "stub.parquet"
+        file_path.write_text("stub", encoding="utf-8")
+        return file_path
+
+
+class _StubBackfillManager(BackfillManager):
+    def __init__(
+        self,
+        queue: TaskQueue,
+        catalog: MarketDataCatalog,
+        storage: _StubHistoricalStorage,
+    ) -> None:
+        super().__init__(queue, catalog=catalog)
+        self._storage = storage
+
+    async def run_backfill_job_with_service(
+        self,
+        job_id: str,
+        *,
+        client: MarketDataServiceClient,
+        storage: _StubHistoricalStorage | None = None,
+    ) -> BackfillJob:
+        return await super().run_backfill_job_with_service(
+            job_id,
+            client=client,
+            storage=self._storage,
+        )
+
+
 @pytest.fixture()
 def data_app(tmp_path) -> Iterator[Tuple[TestClient, TaskQueue]]:
     market_root = tmp_path / "market_data"
@@ -71,12 +161,20 @@ def data_app(tmp_path) -> Iterator[Tuple[TestClient, TaskQueue]]:
     (market_root / "quotes" / "MSFT" / "MSFT_2024-03-01.parquet").write_text("data")
 
     queue = TaskQueue(QueueSettings(name="backfill"))
+    catalog = MarketDataCatalog(base_path=market_root)
+    storage = _StubHistoricalStorage(market_root)
+    manager = _StubBackfillManager(queue, catalog, storage)
+
     settings = AppSettings(
         market_data_path=str(market_root),
         backfill_queue_name="backfill",
     )
     resources = AppResources(
         queues={"backfill": queue},
+        market_data_catalog=catalog,
+        backfill_manager=manager,
+        market_data_client=_StubMarketDataClient(),
+        backfill_worker=_StubBackfillWorker(),
     )
     application = create_app(settings=settings, resources=resources)
     with TestClient(application) as client:
@@ -1769,6 +1867,8 @@ def test_backfill_job_lifecycle(data_app: Tuple[TestClient, TaskQueue]) -> None:
     run_payload = run.json()
     assert run_payload["status"] == "completed"
     assert run_payload["attempts"] == 1
+    assert run_payload["metadata"]["record_count"] == 3
+    assert run_payload["metadata"]["file_path"].endswith("stub.parquet")
 
     detail = client.get(f"/data/market/backfill/{job['id']}", headers=headers)
     assert detail.status_code == 200
