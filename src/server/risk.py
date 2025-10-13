@@ -14,6 +14,7 @@ __all__ = [
     "LossLimitPayload",
     "TrailingStopPayload",
     "RiskRulePayload",
+    "RiskRuleCreatePayload",
     "RiskRuleResponse",
     "RiskRuleListResponse",
     "RiskActionPayload",
@@ -116,6 +117,15 @@ class RiskRulePayload(BaseModel):
     )
     rule_type: str = Field("fixed", description="Rule family, e.g. fixed or trailing")
     notes: str | None = Field(None, description="Free-form notes about the rule")
+
+
+class RiskRuleCreatePayload(RiskRulePayload):
+    """Payload used when creating a new risk rule."""
+
+    rule_id: str | None = Field(
+        None,
+        description="Optional identifier supplied by the client; generated when omitted",
+    )
 
 
 class RiskRuleResponse(BaseModel):
@@ -285,11 +295,13 @@ class RiskServiceClient:
         payload = await self._request("GET", f"/risk/rules/{rule_id}")
         return RiskRuleResponse.model_validate(payload or {})
 
-    async def create_rule(self, rule: RiskRulePayload) -> RiskRuleResponse:
+    async def create_rule(
+        self, rule: RiskRuleCreatePayload | RiskRulePayload
+    ) -> RiskRuleResponse:
         payload = await self._request(
             "POST",
             "/risk/rules",
-            json=rule.model_dump(mode="json"),
+            json=rule.model_dump(mode="json", exclude_none=True),
         )
         return RiskRuleResponse.model_validate(payload or {})
 
