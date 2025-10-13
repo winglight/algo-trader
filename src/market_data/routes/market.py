@@ -83,6 +83,103 @@ def _should_use_ib_fallback(exc: MarketDataQueryError) -> bool:
     return exc.status_code == status.HTTP_404_NOT_FOUND and exc.reason in _FALLBACK_REASONS
 
 
+def _build_historical_response(
+    *,
+    symbol: str,
+    timeframe: str,
+    items: list[Mapping[str, Any]],
+    start: datetime | None,
+    end: datetime | None,
+) -> dict[str, object]:
+    return {
+        "symbol": symbol,
+        "timeframe": timeframe,
+        "count": len(items),
+        "items": items,
+        "start": start.isoformat() if start else None,
+        "end": end.isoformat() if end else None,
+    }
+
+
+async def _historical_ib_fallback(
+    request: Request,
+    *,
+    symbol: str,
+    timeframe: str,
+    start: datetime | None,
+    end: datetime | None,
+) -> dict[str, object]:
+    fallback_items = await _fetch_ib_bars(
+        request,
+        symbol=symbol,
+        timeframe=timeframe,
+        start=start,
+        end=end,
+    )
+    return _build_historical_response(
+        symbol=symbol,
+        timeframe=timeframe,
+        items=fallback_items,
+        start=start,
+        end=end,
+    )
+
+
+def _build_kline_response(
+    *,
+    symbol: str,
+    timeframe: str,
+    interval_seconds: int,
+    duration_seconds: int,
+    items: list[Mapping[str, Any]],
+    end: datetime | None,
+) -> dict[str, object]:
+    return {
+        "symbol": symbol,
+        "timeframe": timeframe,
+        "interval_seconds": interval_seconds,
+        "duration_seconds": duration_seconds,
+        "count": len(items),
+        "items": items,
+        "end": end.isoformat() if end else None,
+    }
+
+
+async def _kline_ib_fallback(
+    request: Request,
+    *,
+    symbol: str,
+    timeframe: str,
+    interval_seconds: int,
+    duration_seconds: int,
+    end: datetime | None,
+) -> dict[str, object]:
+    end_point = _ensure_utc_datetime(end) or datetime.now(UTC)
+    start_point = end_point - timedelta(seconds=duration_seconds)
+    fallback_items = await _fetch_ib_bars(
+        request,
+        symbol=symbol,
+        timeframe=timeframe,
+        start=start_point,
+        end=end_point,
+    )
+    aggregated_items = _aggregate_fallback_records(
+        fallback_items,
+        interval_seconds=interval_seconds,
+        start=start_point,
+        end=end_point,
+        symbol=symbol,
+    )
+    return _build_kline_response(
+        symbol=symbol,
+        timeframe=timeframe,
+        interval_seconds=interval_seconds,
+        duration_seconds=duration_seconds,
+        items=aggregated_items,
+        end=end_point,
+    )
+
+
 def _parse_record_timestamp(record: Mapping[str, Any]) -> datetime | None:
     timestamp = record.get("timestamp")
     if not isinstance(timestamp, str):
@@ -183,21 +280,13 @@ async def get_historical(
         )
     except MarketDataQueryError as exc:
         if _should_use_ib_fallback(exc):
-            fallback_items = await _fetch_ib_bars(
+            return await _historical_ib_fallback(
                 request,
                 symbol=symbol,
                 timeframe=timeframe_value,
                 start=start,
                 end=end,
             )
-            return {
-                "symbol": symbol,
-                "timeframe": timeframe_value,
-                "count": len(fallback_items),
-                "items": fallback_items,
-                "start": start.isoformat() if start else None,
-                "end": end.isoformat() if end else None,
-            }
 
         detail: dict[str, object] = {"message": str(exc)}
         if exc.reason:
@@ -205,14 +294,21 @@ async def get_historical(
         if exc.hint:
             detail["hint"] = exc.hint
         raise HTTPException(status_code=exc.status_code, detail=detail) from exc
-    return {
-        "symbol": symbol,
-        "timeframe": timeframe_value,
-        "count": len(items),
-        "items": items,
-        "start": start.isoformat() if start else None,
-        "end": end.isoformat() if end else None,
-    }
+    if not items:
+        return await _historical_ib_fallback(
+            request,
+            symbol=symbol,
+            timeframe=timeframe_value,
+            start=start,
+            end=end,
+        )
+    return _build_historical_response(
+        symbol=symbol,
+        timeframe=timeframe_value,
+        items=items,
+        start=start,
+        end=end,
+    )
 
 
 @router.get("/kline", summary="Aggregate historical bars into higher intervals")
@@ -247,31 +343,14 @@ async def get_kline(
         )
     except MarketDataQueryError as exc:
         if _should_use_ib_fallback(exc):
-            end_point = _ensure_utc_datetime(end) or datetime.now(UTC)
-            start_point = end_point - duration
-            fallback_items = await _fetch_ib_bars(
+            return await _kline_ib_fallback(
                 request,
                 symbol=symbol,
                 timeframe=timeframe_value,
-                start=start_point,
-                end=end_point,
-            )
-            aggregated_items = _aggregate_fallback_records(
-                fallback_items,
                 interval_seconds=interval_seconds,
-                start=start_point,
-                end=end_point,
-                symbol=symbol,
+                duration_seconds=duration_seconds,
+                end=end,
             )
-            return {
-                "symbol": symbol,
-                "timeframe": timeframe_value,
-                "interval_seconds": interval_seconds,
-                "duration_seconds": duration_seconds,
-                "count": len(aggregated_items),
-                "items": aggregated_items,
-                "end": end_point.isoformat(),
-            }
 
         detail: dict[str, object] = {"message": str(exc)}
         if exc.reason:
@@ -280,15 +359,24 @@ async def get_kline(
             detail["hint"] = exc.hint
         raise HTTPException(status_code=exc.status_code, detail=detail) from exc
 
-    return {
-        "symbol": symbol,
-        "timeframe": timeframe_value,
-        "interval_seconds": interval_seconds,
-        "duration_seconds": duration_seconds,
-        "count": len(items),
-        "items": items,
-        "end": end.isoformat() if end else None,
-    }
+    if not items:
+        return await _kline_ib_fallback(
+            request,
+            symbol=symbol,
+            timeframe=timeframe_value,
+            interval_seconds=interval_seconds,
+            duration_seconds=duration_seconds,
+            end=end,
+        )
+
+    return _build_kline_response(
+        symbol=symbol,
+        timeframe=timeframe_value,
+        interval_seconds=interval_seconds,
+        duration_seconds=duration_seconds,
+        items=items,
+        end=end,
+    )
 
 
 @router.get("/availability", summary="Return cached data availability for a symbol")
