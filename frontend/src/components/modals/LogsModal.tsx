@@ -21,8 +21,8 @@ interface LogsModalProps {
 }
 
 const MODULE_OPTIONS: Array<{ value: string; label: string }> = [
-  { value: 'internal_strategy,queue_manager', label: 'Strategy signal pipeline' },
   { value: 'all', label: 'All Modules' },
+  { value: 'internal_strategy,queue_manager', label: 'Strategy signal pipeline' },
   { value: 'internal_strategy', label: 'Internal strategy' },
   { value: 'queue_manager', label: 'Queue manager' },
   { value: 'external_strategy', label: 'External strategy' },
@@ -278,7 +278,7 @@ function LogsModal({ open, onClose }: LogsModalProps) {
   const handleReset = () => {
     dispatch(resetFilters());
     dispatch(setAutoTail(true));
-    setModuleSelect('internal_strategy,queue_manager');
+    setModuleSelect('all');
     setRangeSelect('today');
     setLevelSelect('all');
     setRequestInput('');
