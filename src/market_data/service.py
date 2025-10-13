@@ -450,6 +450,7 @@ class MarketDataService:
         client = await self._ensure_ib_client()
         contract = await handle.ensure_contract()
         try:
+            contract = await handle.ensure_contract()
             bars = await client.get_historical_data(
                 contract,
                 end_datetime="",

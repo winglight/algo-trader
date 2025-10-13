@@ -71,10 +71,12 @@ async def _fetch_ib_bars(
         cause = exc.__cause__
         if isinstance(cause, SymbolSubscriptionError):
             return []
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
-        ) from exc
+        # Falling back to Interactive Brokers is a best-effort attempt. When the
+        # upstream request fails we should not surface a 503 response to the
+        # client because the cached data pipeline can still return an empty
+        # result set. Returning an empty list keeps the response successful and
+        # allows the UI to render without blocking on IB availability.
+        return []
 
 
 def _should_use_ib_fallback(exc: MarketDataQueryError) -> bool:
