@@ -344,18 +344,19 @@ class IBAsyncClient:
         await self.ensure_connected()
         loop = self._loop or asyncio.get_running_loop()
 
-        try:
-            bars = await self._run_with_ib(
-                lambda client: client.reqHistoricalData(
-                    contract,
-                    endDateTime=end_datetime,
-                    durationStr=duration,
-                    barSizeSetting=bar_size,
-                    whatToShow=what_to_show,
-                    useRTH=use_rth,
-                    keepUpToDate=keep_up_to_date,
-                )
+        async def subscribe(ib: IB) -> Any:
+            return await ib.reqHistoricalDataAsync(
+                contract,
+                endDateTime=end_datetime,
+                durationStr=duration,
+                barSizeSetting=bar_size,
+                whatToShow=what_to_show,
+                useRTH=use_rth,
+                keepUpToDate=keep_up_to_date,
             )
+
+        try:
+            bars = await self._run_with_ib_async(subscribe)
         except Exception as exc:  # pragma: no cover - network failure
             raise IBMarketDataError("Failed to subscribe to historical bars") from exc
 
