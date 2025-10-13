@@ -182,6 +182,13 @@ function DashboardPage() {
   }, [dispatch, marketStatus, monitorActive, store, token]);
 
   useEffect(() => {
+    if (!monitorActive || !selectedSymbol || !selectedTimeframe) {
+      return;
+    }
+    marketRealtimeRef.current?.refreshSubscription();
+  }, [monitorActive, selectedSymbol, selectedTimeframe]);
+
+  useEffect(() => {
     if (accountStatus !== 'succeeded' || !token) {
       return;
     }
