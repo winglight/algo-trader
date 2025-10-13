@@ -251,20 +251,42 @@ class MarketDataService:
             except Exception:  # pragma: no cover - defensive cleanup
                 LOGGER.exception("Failed to shut down market data persistence worker")
 
-    async def upsert_subscription(self, config: MarketDataSubscription) -> str:
+    async def upsert_subscription(
+        self,
+        config: MarketDataSubscription,
+        *,
+        replace_subscription_id: str | None = None,
+    ) -> str:
         """Create or update a subscription and start corresponding streams."""
 
         subscription_id = config.subscription_id
         contract = await self._resolve_contract(config)
         handle = _SubscriptionHandle(self, config, contract)
 
+        previous: _SubscriptionHandle | None = None
+        replaced_subscription_id: str | None = None
+
         async with self._subscriptions_lock:
-            previous = self._subscriptions.get(subscription_id)
+            if replace_subscription_id and replace_subscription_id != subscription_id:
+                replaced_subscription_id = replace_subscription_id
+                previous = self._subscriptions.pop(replace_subscription_id, None)
+            else:
+                previous = self._subscriptions.get(subscription_id)
+
             self._subscriptions[subscription_id] = handle
             self._passive_configs.pop(subscription_id, None)
+            if replaced_subscription_id:
+                self._passive_configs.pop(replaced_subscription_id, None)
 
         if previous is not None:
             await previous.stop()
+
+        if replaced_subscription_id and replaced_subscription_id != subscription_id:
+            async with self._state_lock:
+                self._latest_dom.pop(replaced_subscription_id, None)
+                self._latest_price.pop(replaced_subscription_id, None)
+                self._latest_bar.pop(replaced_subscription_id, None)
+                self._historical_bars.pop(replaced_subscription_id, None)
 
         await self._bootstrap_subscription(handle)
         await handle.start()
