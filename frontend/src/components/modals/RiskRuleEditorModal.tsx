@@ -84,6 +84,23 @@ const DEFAULT_ATR_CONFIG: AtrConfigState = {
   deltaThreshold: '0.25'
 };
 
+const DEFAULT_FIXED_STOP_LOSS_OFFSET = -5;
+const DEFAULT_FIXED_TAKE_PROFIT_OFFSET = 10;
+const DEFAULT_TRAILING_DISTANCE = '5';
+const DEFAULT_TRAILING_PERCENT = '0.02';
+const DEFAULT_MAX_TIME_SPAN = '0';
+
+const DEFAULT_POSITION_LIMIT: NumericGroupState = {
+  maxNet: '0',
+  maxLong: '0',
+  maxShort: '0'
+};
+
+const DEFAULT_LOSS_LIMIT: LossLimitState = {
+  maxUnrealized: '0',
+  maxUnrealizedPct: '0.02'
+};
+
 const parseNullableNumber = (value: string): number | null => {
   const trimmed = value.trim();
   if (!trimmed) {
@@ -161,45 +178,45 @@ const createInitialState = (
       ? formatOffsetInputValue(rule.stopLossOffset)
       : defaults?.stopLossOffset != null
         ? formatOffsetInputValue(defaults.stopLossOffset)
-        : '',
+        : formatOffsetInputValue(DEFAULT_FIXED_STOP_LOSS_OFFSET),
   takeProfitOffset:
     rule?.takeProfitOffset != null
       ? formatOffsetInputValue(rule.takeProfitOffset)
       : defaults?.takeProfitOffset != null
         ? formatOffsetInputValue(defaults.takeProfitOffset)
-        : '',
+        : formatOffsetInputValue(DEFAULT_FIXED_TAKE_PROFIT_OFFSET),
   trailingDistance:
     rule?.trailingDistance != null
       ? String(rule.trailingDistance)
       : defaults?.trailingDistance != null
         ? String(defaults.trailingDistance)
-        : '',
+        : DEFAULT_TRAILING_DISTANCE,
   trailingPercent:
     rule?.trailingPercent != null
       ? String(rule.trailingPercent)
       : defaults?.trailingPercent != null
         ? String(defaults.trailingPercent)
-        : '',
-  maxTimeSpan: rule?.maxTimeSpan ?? defaults?.maxTimeSpan ?? '',
+        : DEFAULT_TRAILING_PERCENT,
+  maxTimeSpan: rule?.maxTimeSpan ?? defaults?.maxTimeSpan ?? DEFAULT_MAX_TIME_SPAN,
   positionLimit: {
     maxNet:
       rule?.positionLimit?.maxNet != null
         ? String(rule.positionLimit.maxNet)
         : defaults?.positionLimit?.maxNet != null
           ? String(defaults.positionLimit.maxNet)
-          : '',
+          : DEFAULT_POSITION_LIMIT.maxNet,
     maxLong:
       rule?.positionLimit?.maxLong != null
         ? String(rule.positionLimit.maxLong)
         : defaults?.positionLimit?.maxLong != null
           ? String(defaults.positionLimit.maxLong)
-          : '',
+          : DEFAULT_POSITION_LIMIT.maxLong,
     maxShort:
       rule?.positionLimit?.maxShort != null
         ? String(rule.positionLimit.maxShort)
         : defaults?.positionLimit?.maxShort != null
           ? String(defaults.positionLimit.maxShort)
-          : ''
+          : DEFAULT_POSITION_LIMIT.maxShort
   },
   lossLimit: {
     maxUnrealized:
@@ -207,13 +224,13 @@ const createInitialState = (
         ? String(rule.lossLimit.maxUnrealized)
         : defaults?.lossLimit?.maxUnrealized != null
           ? String(defaults.lossLimit.maxUnrealized)
-          : '',
+          : DEFAULT_LOSS_LIMIT.maxUnrealized,
     maxUnrealizedPct:
       rule?.lossLimit?.maxUnrealizedPct != null
         ? String(rule.lossLimit.maxUnrealizedPct)
         : defaults?.lossLimit?.maxUnrealizedPct != null
           ? String(defaults.lossLimit.maxUnrealizedPct)
-          : ''
+          : DEFAULT_LOSS_LIMIT.maxUnrealizedPct
   },
   atrConfig: {
     lookback:

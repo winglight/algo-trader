@@ -374,6 +374,8 @@ class MarketDataService:
         self._contract_resolver = contract_resolver or self._default_contract_factory
         self._ib_client: Any | None = None
         self._ib_lock = asyncio.Lock()
+        self._persistence_started = False
+        self._persistence_lock = asyncio.Lock()
         self._subscriptions: dict[str, _SubscriptionHandle] = {}
         self._subscriptions_lock = asyncio.Lock()
         self._state_lock = asyncio.Lock()
@@ -386,11 +388,10 @@ class MarketDataService:
     async def startup(self) -> None:
         """Optionally warm up the IB connection."""
 
+        await self._ensure_persistence_started()
         if self._ib_client_factory is None:
             return
         await self._ensure_ib_client()
-        if self._persistence is not None:
-            await self._persistence.start()
 
     async def shutdown(self) -> None:
         """Terminate streams and release resources."""
@@ -412,6 +413,8 @@ class MarketDataService:
                 await self._persistence.shutdown()
             except Exception:  # pragma: no cover - defensive cleanup
                 LOGGER.exception("Failed to shut down market data persistence worker")
+            finally:
+                self._persistence_started = False
 
     async def upsert_subscription(
         self,
@@ -1451,6 +1454,7 @@ class MarketDataService:
     ) -> None:
         if self._persistence is None:
             return
+        await self._ensure_persistence_started()
         timeframe = handle.config.resolved_bar_size(self.settings)
         try:
             await self._persistence.enqueue_bars(handle.config, bars, timeframe=timeframe)
@@ -1465,6 +1469,7 @@ class MarketDataService:
     ) -> None:
         if self._persistence is None:
             return
+        await self._ensure_persistence_started()
         try:
             await self._persistence.enqueue_dom(handle.config, payload)
         except Exception:
@@ -1472,6 +1477,17 @@ class MarketDataService:
                 "Failed to enqueue DOM snapshot for persistence on %s",
                 handle.config.subscription_id,
             )
+
+    async def _ensure_persistence_started(self) -> None:
+        worker = self._persistence
+        if worker is None or self._persistence_started:
+            return
+        async with self._persistence_lock:
+            worker = self._persistence
+            if worker is None or self._persistence_started:
+                return
+            await worker.start()
+            self._persistence_started = True
 
     async def _publish(self, channel: str, payload: Mapping[str, Any]) -> None:
         if self._publisher is None:
