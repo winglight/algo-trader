@@ -37,6 +37,7 @@ class DOMSubscriptionStrategy(BaseStrategy):
     parameter_definitions: ClassVar[Mapping[str, Mapping[str, Any]]] = {
         "symbol": {
             "type": "str",
+            "allow_null": True,
             "default": "",
             "description": "Symbol used when filtering incoming DOM snapshots.",
         },
@@ -85,6 +86,16 @@ class DOMSubscriptionStrategy(BaseStrategy):
             self.symbol = self.symbol.upper()
         if not self.subscription_id and self.symbol:
             self.subscription_id = self.symbol
+
+    # ------------------------------------------------------------------
+    def _normalise_parameter_value(self, name: str, value: Any) -> Any:
+        if name == "symbol":
+            if value is None:
+                return ""
+            if isinstance(value, str):
+                return value.strip().upper()
+            return str(value).upper()
+        return super()._normalise_parameter_value(name, value)
 
     # ------------------------------------------------------------------
     def set_dependencies(
