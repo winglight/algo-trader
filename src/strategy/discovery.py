@@ -1,0 +1,72 @@
+"""Utilities for discovering strategy templates from Python packages."""
+
+from __future__ import annotations
+
+import importlib
+import inspect
+import logging
+import pkgutil
+from types import ModuleType
+from typing import Iterable, Type
+
+from .base import BaseStrategy
+
+LOGGER = logging.getLogger(__name__)
+
+__all__ = ["discover_strategy_templates"]
+
+
+def _iter_modules(package: str) -> Iterable[ModuleType]:
+    """Yield all modules contained within ``package``.
+
+    The function attempts to import ``package`` and walk through any nested
+    submodules.  Import errors are logged and skipped so a single faulty module
+    does not prevent other templates from being discovered.
+    """
+
+    try:
+        root = importlib.import_module(package)
+    except ModuleNotFoundError:
+        LOGGER.warning("Strategy template package '%s' was not found", package)
+        return
+    except Exception as exc:  # pragma: no cover - defensive logging
+        LOGGER.exception("Failed to import strategy package '%s': %s", package, exc)
+        return
+
+    yield root
+
+    package_path = getattr(root, "__path__", None)
+    if package_path is None:
+        return
+
+    prefix = package.rstrip(".") + "."
+    for module_info in pkgutil.walk_packages(package_path, prefix):
+        try:
+            module = importlib.import_module(module_info.name)
+        except Exception as exc:  # pragma: no cover - defensive logging
+            LOGGER.exception("Failed to import strategy module '%s': %s", module_info.name, exc)
+            continue
+        yield module
+
+
+def discover_strategy_templates(package: str) -> list[Type[BaseStrategy]]:
+    """Return concrete strategy template classes available in ``package``.
+
+    A template class is defined as any subclass of :class:`BaseStrategy` that
+    exposes a non-empty ``strategy_type`` attribute.  This matches the contract
+    implemented by ``StrategyTemplate`` and generated optimiser strategies.
+    """
+
+    discovered: list[Type[BaseStrategy]] = []
+    for module in _iter_modules(package):
+        for _, candidate in inspect.getmembers(module, inspect.isclass):
+            if not issubclass(candidate, BaseStrategy):
+                continue
+            if candidate is BaseStrategy:
+                continue
+            identifier = getattr(candidate, "strategy_type", "") or ""
+            if not identifier:
+                continue
+            discovered.append(candidate)
+    return discovered
+
