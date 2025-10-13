@@ -59,7 +59,7 @@ class _SubscriptionHandle:
 
     service: "MarketDataService"
     config: MarketDataSubscription
-    contract: Any
+    contract: Any | None
     bar_task: asyncio.Task[None] | None = None
     dom_task: asyncio.Task[None] | None = None
     ticker_task: asyncio.Task[None] | None = None
@@ -68,17 +68,13 @@ class _SubscriptionHandle:
     last_ticker_monotonic: float = 0.0
 
     async def ensure_contract(self) -> Any:
-        """Ensure a valid contract is available for streaming."""
+        """Ensure a resolved contract is available for streaming."""
 
-        if self.contract is not None:
-            return self.contract
-
-        LOGGER.warning(
-            "Subscription %s lost contract reference; re-resolving",
-            self.config.subscription_id,
-        )
-        contract = await self.service._resolve_contract(self.config)
+        contract = self.contract or self.config.contract
+        if contract is None:
+            contract = await self.service._resolve_contract(self.config)
         self.contract = contract
+        self.config.contract = contract
         return contract
 
     async def start(self) -> None:
@@ -452,6 +448,7 @@ class MarketDataService:
             return
 
         client = await self._ensure_ib_client()
+        contract = await handle.ensure_contract()
         try:
             contract = await handle.ensure_contract()
             bars = await client.get_historical_data(
