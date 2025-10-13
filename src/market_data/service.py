@@ -1317,10 +1317,12 @@ class MarketDataService:
             sec_type == "FUT"
             and exchange == "SMART"
             and default_future_exchange
-            and default_future_exchange.upper() != "SMART"
         ):
             builder_exchange = default_future_exchange.upper()
-            if primary_exchange is None:
+            if (
+                primary_exchange is None
+                and builder_exchange.upper() == exchange
+            ):
                 primary_exchange = exchange
         if sec_type == "FUT":
             normalised_exchange = _normalise_index_future_exchange(symbol, builder_exchange)
