@@ -70,7 +70,7 @@ class MarketDataApiSettings:
 class MarketDataPersistenceSettings:
     """Configuration options controlling Parquet persistence."""
 
-    enabled: bool = False
+    enabled: bool = True
     base_path: str = "data/market-data"
     bars_subdirectory: str = "bars"
     dom_subdirectory: str = "dom"

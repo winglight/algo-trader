@@ -25,6 +25,13 @@
 
 若目标不存在，接口仍返回 `200`，状态字段会标记为 `missing` 并附带建议的回补区间。
 
+> 📌 **关于 `suggested_start` / `suggested_end` 与回补任务时间窗**
+>
+> - 当检测到数据缺口且配置允许自动回补时，主程序会直接使用推荐的 `suggested_start` 与 `suggested_end` 作为回补任务的 `start`、`end` 字段，因此在 `/data/market/backfill/{job_id}` 的响应里会看到与建议时间完全一致的区间。这表示“需要补齐的时间段”，而不是“任务已经完成”。
+> - `start`、`end` 都是 **UTC 时区** 的 `datetime` 字符串，`end` 通常大于 `start`；若两个时间完全相同，意味着只需补齐一个时间点（例如 1 个 `tick` 或单根 K 线）。
+> - 回补任务初始状态为 `pending`，只有当 `MarketDataBackfillWorker`（或手动调用 `/data/market/backfill/{job_id}/run`）实际写入文件后，状态才会更新为 `running`/`completed` 并刷新索引。
+> - 如发现状态长时间停留在 `pending`，请确认队列配置 `BACKFILL_QUEUE_NAME` 是否启用、回补 Worker 是否启动，并检查 `logs/market_data/*.log` 里的消费记录。
+
 ## 3. 参数说明
 - `symbol` *(必填)*：标的代码。
 - `timeframe` *(选填)*：指定周期，不填则为默认周期。
