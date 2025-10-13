@@ -110,7 +110,10 @@ export class MockRealtimeClient {
       const markDrift = randomBetween(-0.6, 0.9);
       const updatedPosition: PositionItem = {
         ...position,
-        markPrice: Number((position.markPrice + markDrift).toFixed(2)),
+        markPrice:
+          position.markPrice == null
+            ? null
+            : Number((position.markPrice + markDrift).toFixed(2)),
         pnl: Number((position.pnl + markDrift * position.quantity).toFixed(2))
       };
       this.dispatch(upsertPosition(updatedPosition));
