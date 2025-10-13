@@ -161,8 +161,9 @@ class BaseStrategy:
                 raise StrategyError(f"Parameter '{key}' is not configurable for {self.name}")
             definition = definitions[key]
             coerced = self._coerce_parameter_value(key, raw_value, definition)
-            setattr(self, key, coerced)
-            applied[key] = coerced
+            normalised = self._normalise_parameter_value(key, coerced)
+            setattr(self, key, normalised)
+            applied[key] = normalised
         return applied
 
     # ------------------------------------------------------------------
@@ -219,6 +220,12 @@ class BaseStrategy:
             )
 
         return coerced
+
+    # ------------------------------------------------------------------
+    def _normalise_parameter_value(self, name: str, value: Any) -> Any:
+        """Hook for subclasses to post-process coerced parameter values."""
+
+        return value
 
     # ------------------------------------------------------------------
     def describe(self) -> Dict[str, Any]:
@@ -289,6 +296,25 @@ class StrategyManager:
     # ------------------------------------------------------------------
     def start(self, name: str, *, ignore_schedule: bool = False) -> bool:
         strategy = self.get(name)
+        if hasattr(strategy, "symbol"):
+            symbol = getattr(strategy, "symbol")
+            symbol_missing = symbol is None
+            if isinstance(symbol, str):
+                symbol_missing = not symbol.strip()
+            if symbol_missing:
+                fallback_identifier = getattr(strategy, "subscription_id", None)
+                if isinstance(fallback_identifier, str):
+                    if fallback_identifier.strip():
+                        symbol_missing = False
+                elif fallback_identifier:
+                    symbol_missing = False
+            if symbol_missing:
+                if strategy.active:
+                    strategy.stop()
+                self._logger.warning(
+                    "Cannot start '%s': symbol is not configured", name
+                )
+                return False
         if not ignore_schedule and not strategy.runtime_config.is_available(self._clock()):
             self._logger.info("Skip starting '%s': outside schedule", name)
             return False

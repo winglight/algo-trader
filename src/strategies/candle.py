@@ -147,6 +147,16 @@ class CandleSubscriptionStrategy(BaseStrategy):
         self._candles = deque(maxlen=max(1, int(self.history_limit)))
 
     # ------------------------------------------------------------------
+    def _normalise_parameter_value(self, name: str, value: Any) -> Any:
+        if name == "symbol":
+            if value is None:
+                return ""
+            if isinstance(value, str):
+                return value.strip().upper()
+            return str(value).upper()
+        return super()._normalise_parameter_value(name, value)
+
+    # ------------------------------------------------------------------
     def set_dependencies(
         self,
         *,
