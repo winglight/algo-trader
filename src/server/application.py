@@ -322,6 +322,21 @@ def create_app(
     app.state.resources = resources
 
     hub = resources.websocket_hub or WebSocketHub()
+    allowed_topics: set[str] = set()
+    prefix = settings.websocket_channel_prefix or ""
+    for channel in settings.websocket_channels:
+        if not channel:
+            continue
+        allowed_topics.add(channel)
+        if prefix and channel.startswith(prefix):
+            candidate = channel[len(prefix) :]
+            if candidate:
+                allowed_topics.add(candidate)
+    for mapping in settings.websocket_channel_mappings:
+        if mapping.target:
+            allowed_topics.add(mapping.target)
+    allowed_topics.add("notifications")
+    hub.set_allowed_topics(allowed_topics or None)
     app.state.websocket_hub = hub
 
     notification_settings_manager = (
