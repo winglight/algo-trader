@@ -26,7 +26,8 @@ export const fetchLogs = createAsyncThunk<
     levels: params?.levels ?? current.filters.levels,
     start: params?.start ?? current.filters.start,
     end: params?.end ?? current.filters.end,
-    search: params?.search ?? (current.filters.search || undefined)
+    search: params?.search ?? (current.filters.search || undefined),
+    module: params?.module ?? 'all'
   };
 
   // Strip empty arrays to avoid sending redundant params
@@ -35,6 +36,11 @@ export const fetchLogs = createAsyncThunk<
   }
   if (!query.search) {
     delete query.search;
+  }
+  if (!query.start) {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    query.start = today.toISOString();
   }
 
   try {
@@ -62,6 +68,7 @@ export const pollLogs = createAsyncThunk<
       start: state.filters.start ?? undefined,
       end: state.filters.end ?? undefined,
       search: state.filters.search ? state.filters.search : undefined,
+      module: 'all'
     };
 
     if (state.latestSequence !== null && Number.isFinite(state.latestSequence)) {
