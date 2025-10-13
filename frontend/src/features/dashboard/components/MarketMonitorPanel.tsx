@@ -683,6 +683,22 @@ function MarketMonitorPanel({
           <div className={styles.troubleshootCard}>
             <div className={styles.troubleshootTitle}>数据排查提示</div>
             <div className={styles.troubleshootSection}>
+              <div className={styles.troubleshootSubtitle}>服务健康检查</div>
+              <ol className={styles.troubleshootList}>
+                <li>
+                  在后台执行 <code>docker compose ps market-data-service</code> 或
+                  <code>scripts/backend.sh market-data status</code>，确认 Market Data 服务进程正在运行并持续订阅行情。
+                </li>
+                <li>
+                  校验部署环境中的 <code>MARKET_DATA_PATH</code>（默认为 <code>data/market_data</code>）。若目录不存在，说明服务尚未写入
+                  本地缓存，需要先修复数据采集链路。
+                </li>
+                <li>
+                  通过 <code>ls $MARKET_DATA_PATH</code> 快速检查目录是否已经生成，避免因为路径配置错误导致前端看不到数据。
+                </li>
+              </ol>
+            </div>
+            <div className={styles.troubleshootSection}>
               <div className={styles.troubleshootSubtitle}>DOM 实时推送</div>
               <ol className={styles.troubleshootList}>
                 <li>
