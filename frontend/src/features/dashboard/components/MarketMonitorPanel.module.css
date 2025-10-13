@@ -150,10 +150,11 @@
   color: rgba(148, 163, 184, 0.85);
 }
 
-.statusBar {
+.summaryGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: repeat(4, minmax(200px, 1fr));
   gap: 1rem;
+  align-items: stretch;
 }
 
 .statusCard,
@@ -286,13 +287,6 @@
   font-weight: 600;
 }
 
-.pnlRiskRow {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
-  gap: 1rem;
-  align-items: stretch;
-}
-
 .pnlCard {
   background: rgba(15, 23, 42, 0.8);
   border: 1px solid rgba(59, 130, 246, 0.18);
@@ -329,6 +323,60 @@
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
+}
+
+.troubleshootCard {
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 14px;
+  padding: 1rem 1.15rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  font-size: 0.85rem;
+  color: rgba(226, 232, 240, 0.92);
+}
+
+.troubleshootTitle {
+  font-weight: 600;
+  font-size: 0.95rem;
+}
+
+.troubleshootSection {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.troubleshootSubtitle {
+  font-weight: 600;
+  font-size: 0.82rem;
+  color: rgba(165, 180, 252, 0.95);
+}
+
+.troubleshootList {
+  margin: 0;
+  padding-left: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  color: rgba(148, 163, 184, 0.88);
+}
+
+.troubleshootList code {
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 6px;
+  padding: 0.1rem 0.35rem;
+  font-family: 'JetBrains Mono', 'Fira Code', monospace;
+  font-size: 0.78rem;
+  color: rgba(226, 232, 240, 0.95);
+}
+
+.troubleshootHint {
+  font-size: 0.78rem;
+  color: rgba(148, 163, 184, 0.78);
+  line-height: 1.4;
 }
 
 .riskHeader {
@@ -664,11 +712,13 @@
   color: #e2e8f0;
 }
 
-@media (max-width: 1080px) {
-  .pnlRiskRow {
-    grid-template-columns: 1fr;
+@media (max-width: 1280px) {
+  .summaryGrid {
+    grid-template-columns: repeat(2, minmax(220px, 1fr));
   }
+}
 
+@media (max-width: 1080px) {
   .domSection {
     grid-template-columns: 1fr;
   }
@@ -694,7 +744,7 @@
     width: 100%;
   }
 
-  .statusBar {
+  .summaryGrid {
     grid-template-columns: 1fr;
   }
 }
