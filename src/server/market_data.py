@@ -1073,5 +1073,9 @@ class MarketDataServiceClient:
             detail = payload.get("detail")
             if isinstance(detail, str):
                 return detail
+            if isinstance(detail, Mapping):
+                message = detail.get("message")
+                if isinstance(message, str):
+                    return message
         return response.text or None
 

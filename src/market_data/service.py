@@ -29,6 +29,7 @@ __all__ = [
     "SymbolSubscriptionError",
     "SymbolSubscriptionNotFoundError",
     "SymbolSubscriptionAmbiguousError",
+    "RealTimeDataUnavailableError",
     "MarketDataService",
 ]
 
@@ -51,6 +52,14 @@ class SymbolSubscriptionNotFoundError(SymbolSubscriptionError):
 
 class SymbolSubscriptionAmbiguousError(SymbolSubscriptionError):
     """Raised when multiple subscriptions match a symbol lookup request."""
+
+
+class RealTimeDataUnavailableError(MarketDataServiceError):
+    """Raised when a real-time snapshot cannot be produced."""
+
+    def __init__(self, message: str, *, reason: str | None = None) -> None:
+        super().__init__(message)
+        self.reason = reason
 
 
 @dataclass(slots=True)
@@ -277,22 +286,109 @@ class MarketDataService:
             self._latest_bar.pop(subscription_id, None)
             self._historical_bars.pop(subscription_id, None)
 
-    async def get_latest_dom(self, subscription_id: str) -> Mapping[str, Any] | None:
-        async with self._state_lock:
-            return self._latest_dom.get(subscription_id)
+    async def get_latest_dom(
+        self,
+        subscription_id: str,
+        *,
+        force_refresh: bool = False,
+        depth_rows: int | None = None,
+    ) -> Mapping[str, Any] | None:
+        if not force_refresh:
+            async with self._state_lock:
+                return self._latest_dom.get(subscription_id)
 
-    async def get_latest_price(self, subscription_id: str) -> Mapping[str, Any] | None:
-        async with self._state_lock:
-            return self._latest_price.get(subscription_id)
+        config, is_active = await self._get_subscription_config(subscription_id)
+        if config is None or not config.symbol:
+            raise RealTimeDataUnavailableError(
+                f"Subscription {subscription_id} is not registered",
+                reason="subscription_missing",
+            )
 
-    async def get_latest_bar(self, subscription_id: str) -> Mapping[str, Any] | None:
-        async with self._state_lock:
-            return self._latest_bar.get(subscription_id)
+        depth_override = depth_rows if depth_rows is not None else config.depth_rows
+        return await self._fetch_dom_snapshot(
+            config=config,
+            is_active=is_active,
+            symbol=config.symbol,
+            sec_type=config.sec_type,
+            exchange=config.exchange,
+            currency=config.currency,
+            local_symbol=config.local_symbol,
+            depth_rows=depth_override,
+        )
+
+    async def get_latest_price(
+        self,
+        subscription_id: str,
+        *,
+        force_refresh: bool = False,
+        snapshot: bool | None = None,
+    ) -> Mapping[str, Any] | None:
+        if not force_refresh:
+            async with self._state_lock:
+                return self._latest_price.get(subscription_id)
+
+        config, is_active = await self._get_subscription_config(subscription_id)
+        if config is None or not config.symbol:
+            raise RealTimeDataUnavailableError(
+                f"Subscription {subscription_id} is not registered",
+                reason="subscription_missing",
+            )
+
+        snapshot_flag = snapshot if snapshot is not None else config.ticker_snapshot
+        return await self._fetch_ticker_snapshot(
+            config=config,
+            is_active=is_active,
+            symbol=config.symbol,
+            sec_type=config.sec_type,
+            exchange=config.exchange,
+            currency=config.currency,
+            local_symbol=config.local_symbol,
+            snapshot=snapshot_flag,
+        )
+
+    async def get_latest_bar(
+        self,
+        subscription_id: str,
+        *,
+        force_refresh: bool = False,
+    ) -> Mapping[str, Any] | None:
+        if not force_refresh:
+            async with self._state_lock:
+                return self._latest_bar.get(subscription_id)
+
+        config, is_active = await self._get_subscription_config(subscription_id)
+        if config is None or not config.symbol:
+            raise RealTimeDataUnavailableError(
+                f"Subscription {subscription_id} is not registered",
+                reason="subscription_missing",
+            )
+
+        return await self._fetch_bar_snapshot(
+            config=config,
+            is_active=is_active,
+            symbol=config.symbol,
+            sec_type=config.sec_type,
+            exchange=config.exchange,
+            currency=config.currency,
+            local_symbol=config.local_symbol,
+        )
 
     async def get_historical_bars(self, subscription_id: str) -> list[Mapping[str, Any]] | None:
         async with self._state_lock:
             history = self._historical_bars.get(subscription_id)
             return list(history) if history is not None else None
+
+    async def _get_subscription_config(
+        self, subscription_id: str
+    ) -> tuple[MarketDataSubscription | None, bool]:
+        async with self._subscriptions_lock:
+            handle = self._subscriptions.get(subscription_id)
+            if handle is not None:
+                return handle.config, True
+            config = self._passive_configs.get(subscription_id)
+            if config is not None:
+                return config, False
+        return None, False
 
     async def get_latest_bar_by_symbol(
         self,
@@ -318,12 +414,17 @@ class MarketDataService:
         except SymbolSubscriptionNotFoundError:
             pass
 
-        if config is not None:
-            latest = await self.get_latest_bar(config.subscription_id)
-            if latest is not None:
-                return latest
+        if config is not None and not ensure_snapshot:
+            return await self.get_latest_bar(
+                config.subscription_id, force_refresh=False
+            )
         if not ensure_snapshot:
             return None
+        if not symbol:
+            raise RealTimeDataUnavailableError(
+                "Symbol is required to fetch real-time bar data",
+                reason="symbol_missing",
+            )
         return await self._fetch_bar_snapshot(
             config=config,
             is_active=is_active,
@@ -359,12 +460,19 @@ class MarketDataService:
         except SymbolSubscriptionNotFoundError:
             pass
 
-        if config is not None:
-            latest = await self.get_latest_dom(config.subscription_id)
-            if latest is not None:
-                return latest
+        if config is not None and not ensure_snapshot:
+            return await self.get_latest_dom(
+                config.subscription_id,
+                force_refresh=False,
+                depth_rows=depth_rows,
+            )
         if not ensure_snapshot:
             return None
+        if not symbol:
+            raise RealTimeDataUnavailableError(
+                "Symbol is required to fetch real-time DOM data",
+                reason="symbol_missing",
+            )
         return await self._fetch_dom_snapshot(
             config=config,
             is_active=is_active,
@@ -401,12 +509,19 @@ class MarketDataService:
         except SymbolSubscriptionNotFoundError:
             pass
 
-        if config is not None:
-            latest = await self.get_latest_price(config.subscription_id)
-            if latest is not None:
-                return latest
+        if config is not None and not ensure_snapshot:
+            return await self.get_latest_price(
+                config.subscription_id,
+                force_refresh=False,
+                snapshot=snapshot,
+            )
         if not ensure_snapshot:
             return None
+        if not symbol:
+            raise RealTimeDataUnavailableError(
+                "Symbol is required to fetch real-time ticker data",
+                reason="symbol_missing",
+            )
         return await self._fetch_ticker_snapshot(
             config=config,
             is_active=is_active,
@@ -681,19 +796,30 @@ class MarketDataService:
                 what_to_show=snapshot_config.resolved_bar_what_to_show(self.settings),
                 use_rth=snapshot_config.resolved_bar_use_rth(self.settings),
             )
-        except Exception:
+        except Exception as exc:
             LOGGER.exception(
                 "Failed to fetch historical bars for symbol lookup: %s",
                 snapshot_config.subscription_id,
             )
-            bars = []
+            raise RealTimeDataUnavailableError(
+                (
+                    "Failed to fetch real-time bars from IB for "
+                    f"{snapshot_config.symbol}"
+                ),
+                reason="ib_request_failed",
+            ) from exc
+
+        if not bars:
+            raise RealTimeDataUnavailableError(
+                f"IB returned no bar data for {snapshot_config.symbol}",
+                reason="ib_no_data",
+            )
 
         bar_dicts = [_bar_to_dict(bar) for bar in bars]
-        latest = bar_dicts[-1] if bar_dicts else None
+        latest = bar_dicts[-1]
         async with self._state_lock:
             self._historical_bars[snapshot_config.subscription_id] = list(bar_dicts)
-            if latest is not None:
-                self._latest_bar[snapshot_config.subscription_id] = latest
+            self._latest_bar[snapshot_config.subscription_id] = latest
         if not is_active:
             await self._store_passive_config(snapshot_config)
         return latest
@@ -802,17 +928,26 @@ class MarketDataService:
         ) as stream:
             try:
                 snapshot = await stream.__anext__()
-            except StopAsyncIteration:
-                snapshot = None
-            except Exception:
+            except StopAsyncIteration as exc:
+                raise RealTimeDataUnavailableError(
+                    f"IB returned no DOM data for {snapshot_config.symbol}",
+                    reason="ib_no_data",
+                ) from exc
+            except Exception as exc:
                 LOGGER.exception(
                     "Failed to fetch DOM snapshot for symbol lookup: %s",
                     snapshot_config.subscription_id,
                 )
-                snapshot = None
+                raise RealTimeDataUnavailableError(
+                    f"Failed to fetch DOM snapshot from IB for {snapshot_config.symbol}",
+                    reason="ib_request_failed",
+                ) from exc
 
         if snapshot is None:
-            return None
+            raise RealTimeDataUnavailableError(
+                f"IB returned no DOM data for {snapshot_config.symbol}",
+                reason="ib_no_data",
+            )
 
         payload = self._serialize_dom_snapshot(
             _SubscriptionHandle(self, snapshot_config, contract),
@@ -859,17 +994,26 @@ class MarketDataService:
         ) as stream:
             try:
                 tick = await stream.__anext__()
-            except StopAsyncIteration:
-                tick = None
-            except Exception:
+            except StopAsyncIteration as exc:
+                raise RealTimeDataUnavailableError(
+                    f"IB returned no ticker data for {snapshot_config.symbol}",
+                    reason="ib_no_data",
+                ) from exc
+            except Exception as exc:
                 LOGGER.exception(
                     "Failed to fetch ticker snapshot for symbol lookup: %s",
                     snapshot_config.subscription_id,
                 )
-                tick = None
+                raise RealTimeDataUnavailableError(
+                    f"Failed to fetch ticker snapshot from IB for {snapshot_config.symbol}",
+                    reason="ib_request_failed",
+                ) from exc
 
         if tick is None:
-            return None
+            raise RealTimeDataUnavailableError(
+                f"IB returned no ticker data for {snapshot_config.symbol}",
+                reason="ib_no_data",
+            )
 
         payload = self._serialize_price_tick(
             _SubscriptionHandle(self, snapshot_config, contract),

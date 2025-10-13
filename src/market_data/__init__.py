@@ -11,7 +11,12 @@ from .config import (
 )
 from .query import MarketDataQueryService
 from .resources import MarketDataApiResources
-from .service import MarketDataService, MarketDataServiceError, SubscriptionNotFoundError
+from .service import (
+    MarketDataService,
+    MarketDataServiceError,
+    RealTimeDataUnavailableError,
+    SubscriptionNotFoundError,
+)
 from .persistence import ParquetPersistenceWorker
 from .storage import (
     BackfillRequest,
@@ -26,6 +31,7 @@ __all__ = [
     "create_app",
     "MarketDataService",
     "MarketDataServiceError",
+    "RealTimeDataUnavailableError",
     "SubscriptionNotFoundError",
     "MarketDataApiSettings",
     "MarketDataApiResources",
