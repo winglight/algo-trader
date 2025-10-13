@@ -169,7 +169,7 @@ def test_default_contract_factory_routes_futures_through_primary_exchange() -> N
 
     contract = service._default_contract_factory(config)
 
-    assert contract.exchange == "GLOBEX"
+    assert contract.exchange == "CME"
     assert contract.primaryExchange == "SMART"
 
 
@@ -186,7 +186,7 @@ def test_default_contract_factory_respects_existing_primary_exchange() -> None:
 
     contract = service._default_contract_factory(config)
 
-    assert contract.exchange == "GLOBEX"
+    assert contract.exchange == "CME"
     # metadata should win so we keep CME instead of overriding with SMART
     assert contract.primaryExchange == "CME"
 
