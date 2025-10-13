@@ -22,6 +22,24 @@ export interface StrategyFilePayload {
   path: string;
   name: string;
   module: string;
+  metadata?: StrategyFileMetadataPayload | null;
+}
+
+export interface StrategyFileMetadataPayload {
+  class_name?: string | null;
+  qualified_name?: string | null;
+  base_class?: string | null;
+  base_class_path?: string | null;
+  strategy_type?: string | null;
+  strategy_name?: string | null;
+  file_path?: string | null;
+  description?: string | null;
+  parameters?: StrategyParameterConfig[] | null;
+  schedule?: {
+    skip_weekends?: boolean | null;
+    windows?: StrategyScheduleWindow[] | null;
+  } | null;
+  summary_points?: string[] | null;
 }
 
 export interface StrategyMutationPayload {
@@ -526,10 +544,61 @@ const mapStrategyTemplate = (payload: StrategyTemplatePayload): StrategyTemplate
   };
 };
 
+const mapStrategyFileMetadata = (
+  metadata: StrategyFileMetadataPayload | null | undefined
+): StrategyFileItem['metadata'] => {
+  if (!metadata) {
+    return null;
+  }
+  const schedulePayload = metadata.schedule ?? null;
+  const windows = Array.isArray(schedulePayload?.windows)
+    ? schedulePayload!.windows!
+        .map((window) => {
+          if (!window) {
+            return null;
+          }
+          const startRaw = window.start ?? null;
+          const endRaw = window.end ?? null;
+          const start = typeof startRaw === 'string' ? startRaw : startRaw != null ? String(startRaw) : '';
+          const end = typeof endRaw === 'string' ? endRaw : endRaw != null ? String(endRaw) : '';
+          if (!start || !end) {
+            return null;
+          }
+          return { start, end } as StrategyScheduleWindow;
+        })
+        .filter((entry): entry is StrategyScheduleWindow => Boolean(entry))
+    : null;
+
+  return {
+    className: metadata.class_name ?? null,
+    qualifiedName: metadata.qualified_name ?? null,
+    baseClass: metadata.base_class ?? null,
+    baseClassPath: metadata.base_class_path ?? null,
+    strategyType: metadata.strategy_type ?? null,
+    strategyName: metadata.strategy_name ?? null,
+    filePath: metadata.file_path ?? null,
+    description: metadata.description ?? null,
+    parameters: metadata.parameters ?? null,
+    schedule: schedulePayload
+      ? {
+          skipWeekends:
+            typeof schedulePayload.skip_weekends === 'boolean'
+              ? schedulePayload.skip_weekends
+              : schedulePayload.skip_weekends == null
+                ? null
+                : Boolean(schedulePayload.skip_weekends),
+          windows
+        }
+      : null,
+    summaryPoints: metadata.summary_points ?? null
+  };
+};
+
 const mapStrategyFile = (payload: StrategyFilePayload): StrategyFileItem => ({
   path: payload.path,
   name: payload.name,
-  module: payload.module
+  module: payload.module,
+  metadata: mapStrategyFileMetadata(payload.metadata ?? null)
 });
 
 export const mapStrategyPerformance = (
