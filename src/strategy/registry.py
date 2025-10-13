@@ -104,11 +104,14 @@ class StrategyRegistry:
 
     @staticmethod
     def _build_schedule(model: StrategyScheduleModel | None) -> StrategySchedule:
-        schedule = StrategySchedule()
         if model is None:
-            return schedule
+            return StrategySchedule()
+
         windows = [window.as_tuple() for window in model.windows]
-        schedule.update(windows=windows, skip_weekends=model.skip_weekends)
-        return schedule
+
+        return StrategySchedule(
+            windows=windows,
+            skip_weekends=model.skip_weekends,
+        )
 
 
