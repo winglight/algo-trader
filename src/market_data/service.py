@@ -6,7 +6,7 @@ import asyncio
 import logging
 import inspect
 from collections.abc import Awaitable, Callable
-from contextlib import suppress
+from contextlib import suppress, aclosing
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Iterable, Mapping
@@ -71,7 +71,9 @@ class _SubscriptionHandle:
                 self._run_bar_stream(), name=f"md-bar-{self.config.subscription_id}"
             )
         if self.config.enable_dom:
-            self.dom_task = asyncio.create_task(self._run_dom_stream(), name=f"md-dom-{self.config.subscription_id}")
+            self.dom_task = asyncio.create_task(
+                self._run_dom_stream(), name=f"md-dom-{self.config.subscription_id}"
+            )
         if self.config.enable_ticker:
             self.ticker_task = asyncio.create_task(
                 self._run_price_stream(), name=f"md-price-{self.config.subscription_id}"
@@ -93,17 +95,20 @@ class _SubscriptionHandle:
         while True:
             client = await self.service._ensure_ib_client()
             try:
-                async for bar in client.stream_historical_bars(
-                    self.contract,
-                    end_datetime="",
-                    duration=self.config.resolved_bar_duration(self.service.settings),
-                    bar_size=self.config.resolved_bar_size(self.service.settings),
-                    what_to_show=self.config.resolved_bar_what_to_show(self.service.settings),
-                    use_rth=self.config.resolved_bar_use_rth(self.service.settings),
-                    keep_up_to_date=self.config.keep_up_to_date,
-                    emit_history=False,
-                ):
-                    await self.service._handle_bar_update(self, bar)
+                async with aclosing(
+                    client.stream_historical_bars(
+                        self.contract,
+                        end_datetime="",
+                        duration=self.config.resolved_bar_duration(self.service.settings),
+                        bar_size=self.config.resolved_bar_size(self.service.settings),
+                        what_to_show=self.config.resolved_bar_what_to_show(self.service.settings),
+                        use_rth=self.config.resolved_bar_use_rth(self.service.settings),
+                        keep_up_to_date=self.config.keep_up_to_date,
+                        emit_history=False,
+                    )
+                ) as stream:
+                    async for bar in stream:
+                        await self.service._handle_bar_update(self, bar)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -122,8 +127,11 @@ class _SubscriptionHandle:
         while True:
             client = await self.service._ensure_ib_client()
             try:
-                async for snapshot in client.stream_market_depth(self.contract, depth=depth):
-                    await self.service._handle_dom_snapshot(self, snapshot)
+                async with aclosing(
+                    client.stream_market_depth(self.contract, depth=depth)
+                ) as stream:
+                    async for snapshot in stream:
+                        await self.service._handle_dom_snapshot(self, snapshot)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -138,12 +146,15 @@ class _SubscriptionHandle:
                 await asyncio.sleep(max(0.1, self.config.restart_delay(self.service.settings)))
 
     async def _run_price_stream(self) -> None:
-        snapshot_flag = self.config.ticker_snapshot
+        snapshot_flag = False
         while True:
             client = await self.service._ensure_ib_client()
             try:
-                async for tick in client.stream_real_time_price(self.contract, snapshot=snapshot_flag):
-                    await self.service._handle_price_tick(self, tick)
+                async with aclosing(
+                    client.stream_real_time_price(self.contract, snapshot=snapshot_flag)
+                ) as stream:
+                    async for tick in stream:
+                        await self.service._handle_price_tick(self, tick)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -664,25 +675,22 @@ class MarketDataService:
             snapshot_config.depth_rows = depth_rows
         contract = await self._resolve_contract(snapshot_config)
         client = await self._ensure_ib_client()
-        stream = client.stream_market_depth(
-            contract,
-            depth=snapshot_config.depth_rows or self.settings.default_depth_rows,
-        )
-        try:
-            snapshot = await stream.__anext__()
-        except StopAsyncIteration:
-            snapshot = None
-        except Exception:
-            LOGGER.exception(
-                "Failed to fetch DOM snapshot for symbol lookup: %s",
-                snapshot_config.subscription_id,
+        async with aclosing(
+            client.stream_market_depth(
+                contract,
+                depth=snapshot_config.depth_rows or self.settings.default_depth_rows,
             )
-            snapshot = None
-        finally:
-            close = getattr(stream, "aclose", None)
-            if callable(close):
-                with suppress(Exception):
-                    await close()
+        ) as stream:
+            try:
+                snapshot = await stream.__anext__()
+            except StopAsyncIteration:
+                snapshot = None
+            except Exception:
+                LOGGER.exception(
+                    "Failed to fetch DOM snapshot for symbol lookup: %s",
+                    snapshot_config.subscription_id,
+                )
+                snapshot = None
 
         if snapshot is None:
             return None
@@ -724,25 +732,22 @@ class MarketDataService:
             snapshot_config.ticker_snapshot = snapshot
         contract = await self._resolve_contract(snapshot_config)
         client = await self._ensure_ib_client()
-        stream = client.stream_real_time_price(
-            contract,
-            snapshot=snapshot_config.ticker_snapshot,
-        )
-        try:
-            tick = await stream.__anext__()
-        except StopAsyncIteration:
-            tick = None
-        except Exception:
-            LOGGER.exception(
-                "Failed to fetch ticker snapshot for symbol lookup: %s",
-                snapshot_config.subscription_id,
+        async with aclosing(
+            client.stream_real_time_price(
+                contract,
+                snapshot=snapshot_config.ticker_snapshot,
             )
-            tick = None
-        finally:
-            close = getattr(stream, "aclose", None)
-            if callable(close):
-                with suppress(Exception):
-                    await close()
+        ) as stream:
+            try:
+                tick = await stream.__anext__()
+            except StopAsyncIteration:
+                tick = None
+            except Exception:
+                LOGGER.exception(
+                    "Failed to fetch ticker snapshot for symbol lookup: %s",
+                    snapshot_config.subscription_id,
+                )
+                tick = None
 
         if tick is None:
             return None
