@@ -7,21 +7,50 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
+from pydantic import BaseModel, Field
+
 from ..database import BaseRepository
 from .registry import StrategyConfigModel, StrategyScheduleModel, TimeWindowModel
 
-__all__ = ["StrategyRepository", "STRATEGIES_SCHEMA", "StrategyRecord"]
+__all__ = [
+    "StrategyRepository",
+    "StrategyRiskSettingsRepository",
+    "STRATEGIES_SCHEMA",
+    "STRATEGY_RISK_SETTINGS_SCHEMA",
+    "StrategyRecord",
+    "StrategyRiskSettingsRecord",
+    "StrategyRiskSettingsModel",
+]
 
 
 STRATEGIES_SCHEMA = """
 CREATE TABLE IF NOT EXISTS strategies (
     strategy_id VARCHAR(191) NOT NULL PRIMARY KEY,
     strategy_type VARCHAR(191) NOT NULL,
+    strategy_origin VARCHAR(32) NOT NULL DEFAULT 'internal',
     title VARCHAR(191) NOT NULL,
     description TEXT NULL,
     enabled TINYINT(1) NOT NULL DEFAULT 1,
     parameters TEXT NULL,
     schedule TEXT NULL,
+    primary_symbol VARCHAR(191) NULL,
+    data_source VARCHAR(191) NULL,
+    trigger_count INTEGER NOT NULL DEFAULT 0,
+    last_triggered_at DATETIME NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+"""
+
+
+STRATEGY_RISK_SETTINGS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS strategy_risk_settings (
+    strategy_id VARCHAR(191) NOT NULL PRIMARY KEY,
+    max_position INTEGER NULL,
+    forbid_pyramiding TINYINT(1) NOT NULL DEFAULT 0,
+    loss_threshold DOUBLE NULL,
+    loss_duration_minutes INTEGER NULL,
+    notify_on_breach TINYINT(1) NOT NULL DEFAULT 1,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -34,11 +63,16 @@ class StrategyRecord:
 
     strategy_id: str
     strategy_type: str
+    strategy_origin: str
     title: str
     description: str | None
     enabled: bool
     parameters: dict[str, Any]
     schedule: StrategyScheduleModel | None
+    primary_symbol: str | None
+    data_source: str | None
+    trigger_count: int
+    last_triggered_at: datetime | None
     created_at: datetime
     updated_at: datetime
 
@@ -46,21 +80,82 @@ class StrategyRecord:
         return StrategyConfigModel(
             strategy_id=self.strategy_id,
             strategy_type=self.strategy_type,
+            strategy_origin=self.strategy_origin,
             title=self.title,
             description=self.description,
             enabled=self.enabled,
             parameters=dict(self.parameters),
             schedule=self.schedule,
+            primary_symbol=self.primary_symbol,
+            data_source=self.data_source,
+            trigger_count=self.trigger_count,
+            last_triggered_at=self.last_triggered_at,
         )
+
+
+class StrategyRiskSettingsModel(BaseModel):
+    strategy_id: str
+    max_position: int | None = Field(None, description="Maximum concurrent positions")
+    forbid_pyramiding: bool = Field(
+        False, description="Whether adding to losing positions is disallowed",
+    )
+    loss_threshold: float | None = Field(
+        None, description="Floating loss threshold that triggers enforcement",
+    )
+    loss_duration_minutes: int | None = Field(
+        None, description="Duration in minutes before the floating loss rule triggers",
+    )
+    notify_on_breach: bool = Field(
+        True, description="Whether to raise notifications when a rule triggers",
+    )
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+@dataclass(slots=True)
+class StrategyRiskSettingsRecord:
+    strategy_id: str
+    max_position: int | None
+    forbid_pyramiding: bool
+    loss_threshold: float | None
+    loss_duration_minutes: int | None
+    notify_on_breach: bool
+    created_at: datetime
+    updated_at: datetime
+
+    def to_model(self) -> StrategyRiskSettingsModel:
+        return StrategyRiskSettingsModel(
+            strategy_id=self.strategy_id,
+            max_position=self.max_position,
+            forbid_pyramiding=self.forbid_pyramiding,
+            loss_threshold=self.loss_threshold,
+            loss_duration_minutes=self.loss_duration_minutes,
+            notify_on_breach=self.notify_on_breach,
+            created_at=self.created_at,
+            updated_at=self.updated_at,
+        )
+
+
+def _normalize_datetime(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _format_datetime(value: datetime) -> str:
+    normalised = _normalize_datetime(value)
+    return normalised.replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _serialize_datetime(value: datetime | None) -> str:
     value = value or datetime.now(timezone.utc)
-    if value.tzinfo is None:
-        dt = value.replace(tzinfo=timezone.utc)
-    else:
-        dt = value.astimezone(timezone.utc)
-    return dt.replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+    return _format_datetime(value)
+
+
+def _serialize_optional_datetime(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    return _format_datetime(value)
 
 
 def _serialize_parameters(parameters: Mapping[str, Any]) -> str:
@@ -137,6 +232,62 @@ def _deserialize_datetime(raw: Any) -> datetime:
     return parsed
 
 
+def _deserialize_optional_datetime(raw: Any) -> datetime | None:
+    if raw in (None, "", b""):
+        return None
+    return _deserialize_datetime(raw)
+
+
+def _normalize_optional_str(value: Any) -> str | None:
+    if value in (None, "", b""):
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _coerce_optional_int(value: Any) -> int | None:
+    if value in (None, "", b""):
+        return None
+    if isinstance(value, bool):
+        return int(value)
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        try:
+            return int(float(value))
+        except (TypeError, ValueError):
+            return None
+
+
+def _coerce_int_default(value: Any, *, default: int = 0) -> int:
+    coerced = _coerce_optional_int(value)
+    return coerced if coerced is not None else default
+
+
+def _coerce_optional_float(value: Any) -> float | None:
+    if value in (None, "", b""):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _coerce_bool(value: Any, *, default: bool) -> bool:
+    if value in (None, "", b""):
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in {"true", "1", "yes", "on"}:
+        return True
+    if text in {"false", "0", "no", "off"}:
+        return False
+    return default
+
+
 class StrategyRepository(BaseRepository):
     """CRUD operations for persisted strategy configurations."""
 
@@ -147,20 +298,36 @@ class StrategyRepository(BaseRepository):
         params_json = _serialize_parameters(config.parameters)
         schedule_json = _serialize_schedule(config.schedule)
         updated_at = _serialize_datetime(now)
+        origin = (config.strategy_origin or "internal").strip() or "internal"
+        primary_symbol_value: Any = config.primary_symbol
+        if not primary_symbol_value:
+            candidate = config.parameters.get("symbol") if isinstance(config.parameters, Mapping) else None
+            if isinstance(candidate, str) and candidate.strip():
+                primary_symbol_value = candidate
+        primary_symbol = (str(primary_symbol_value).strip() if primary_symbol_value else "") or None
+        data_source = (config.data_source or "").strip() or None
+        trigger_count = int(config.trigger_count or 0)
+        last_triggered_at = _serialize_optional_datetime(config.last_triggered_at)
         result = await self.execute(
             (
                 "UPDATE strategies SET "
-                "strategy_type = ?, title = ?, description = ?, enabled = ?, "
-                "parameters = ?, schedule = ?, updated_at = ? "
+                "strategy_type = ?, strategy_origin = ?, title = ?, description = ?, enabled = ?, "
+                "parameters = ?, schedule = ?, primary_symbol = ?, data_source = ?, "
+                "trigger_count = ?, last_triggered_at = ?, updated_at = ? "
                 "WHERE strategy_id = ?"
             ),
             [
                 config.strategy_type,
+                origin,
                 config.title,
                 config.description,
                 int(config.enabled),
                 params_json,
                 schedule_json,
+                primary_symbol,
+                data_source,
+                trigger_count,
+                last_triggered_at,
                 updated_at,
                 config.strategy_id,
             ],
@@ -169,18 +336,24 @@ class StrategyRepository(BaseRepository):
             created_at = _serialize_datetime(now)
             await self.execute(
                 (
-                    "INSERT INTO strategies (strategy_id, strategy_type, title, description, "
-                    "enabled, parameters, schedule, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                    "INSERT INTO strategies (strategy_id, strategy_type, strategy_origin, title, description, "
+                    "enabled, parameters, schedule, primary_symbol, data_source, trigger_count, "
+                    "last_triggered_at, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                 ),
                 [
                     config.strategy_id,
                     config.strategy_type,
+                    origin,
                     config.title,
                     config.description,
                     int(config.enabled),
                     params_json,
                     schedule_json,
+                    primary_symbol,
+                    data_source,
+                    trigger_count,
+                    last_triggered_at,
                     created_at,
                     updated_at,
                 ],
@@ -234,14 +407,135 @@ class StrategyRepository(BaseRepository):
         schedule = _deserialize_schedule(data.get("schedule"))
         parameters = _deserialize_parameters(data.get("parameters"))
         description = data.get("description")
+        strategy_origin = _normalize_optional_str(data.get("strategy_origin")) or "internal"
+        primary_symbol = _normalize_optional_str(data.get("primary_symbol"))
+        data_source = _normalize_optional_str(data.get("data_source"))
+        trigger_count = _coerce_int_default(data.get("trigger_count"), default=0)
+        last_triggered_at = _deserialize_optional_datetime(data.get("last_triggered_at"))
         return StrategyRecord(
             strategy_id=str(data.get("strategy_id")),
             strategy_type=str(data.get("strategy_type")),
+            strategy_origin=strategy_origin,
             title=str(data.get("title", "")),
             description=str(description) if description is not None else None,
             enabled=bool(data.get("enabled", 0)),
             parameters=parameters,
             schedule=schedule,
+            primary_symbol=primary_symbol,
+            data_source=data_source,
+            trigger_count=trigger_count,
+            last_triggered_at=last_triggered_at,
+            created_at=created_at,
+            updated_at=updated_at,
+        )
+
+
+class StrategyRiskSettingsRepository(BaseRepository):
+    """CRUD access for per-strategy risk controls."""
+
+    async def save(self, settings: StrategyRiskSettingsModel) -> StrategyRiskSettingsRecord:
+        now = datetime.now(timezone.utc)
+        updated_at = _serialize_datetime(now)
+        max_position = _coerce_optional_int(settings.max_position)
+        loss_threshold = (
+            float(settings.loss_threshold)
+            if settings.loss_threshold is not None
+            else None
+        )
+        loss_duration = _coerce_optional_int(settings.loss_duration_minutes)
+        forbid = int(bool(settings.forbid_pyramiding))
+        notify = int(bool(settings.notify_on_breach))
+        result = await self.execute(
+            (
+                "UPDATE strategy_risk_settings SET "
+                "max_position = ?, forbid_pyramiding = ?, loss_threshold = ?, "
+                "loss_duration_minutes = ?, notify_on_breach = ?, updated_at = ? "
+                "WHERE strategy_id = ?"
+            ),
+            [
+                max_position,
+                forbid,
+                loss_threshold,
+                loss_duration,
+                notify,
+                updated_at,
+                settings.strategy_id,
+            ],
+        )
+        if result.rowcount == 0:
+            created_at = _serialize_datetime(now)
+            await self.execute(
+                (
+                    "INSERT INTO strategy_risk_settings (strategy_id, max_position, "
+                    "forbid_pyramiding, loss_threshold, loss_duration_minutes, "
+                    "notify_on_breach, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+                ),
+                [
+                    settings.strategy_id,
+                    max_position,
+                    forbid,
+                    loss_threshold,
+                    loss_duration,
+                    notify,
+                    created_at,
+                    updated_at,
+                ],
+            )
+        record = await self.get_record(settings.strategy_id)
+        if record is None:  # pragma: no cover - defensive
+            raise RuntimeError(
+                f"Risk settings for strategy {settings.strategy_id} were not persisted"
+            )
+        return record
+
+    async def get(self, strategy_id: str) -> StrategyRiskSettingsModel | None:
+        record = await self.get_record(strategy_id)
+        if record is None:
+            return None
+        return record.to_model()
+
+    async def get_record(self, strategy_id: str) -> StrategyRiskSettingsRecord | None:
+        row = await self.fetch_one(
+            "SELECT * FROM strategy_risk_settings WHERE strategy_id = ?",
+            (strategy_id,),
+        )
+        if row is None:
+            return None
+        return self._row_to_record(row)
+
+    async def delete(self, strategy_id: str) -> bool:
+        result = await self.execute(
+            "DELETE FROM strategy_risk_settings WHERE strategy_id = ?",
+            (strategy_id,),
+        )
+        return result.rowcount > 0
+
+    @staticmethod
+    def _row_to_record(row: Any) -> StrategyRiskSettingsRecord:
+        if isinstance(row, Mapping):
+            data = dict(row)
+        elif hasattr(row, "_mapping"):
+            data = dict(row._mapping)
+        elif hasattr(row, "keys") and callable(row.keys):
+            keys = row.keys()
+            data = {key: row[key] for key in keys}
+        else:
+            data = dict(row)
+        created_at = _deserialize_datetime(data.get("created_at"))
+        updated_at = _deserialize_datetime(data.get("updated_at"))
+        max_position = _coerce_optional_int(data.get("max_position"))
+        loss_threshold = _coerce_optional_float(data.get("loss_threshold"))
+        loss_duration = _coerce_optional_int(data.get("loss_duration_minutes"))
+        forbid = _coerce_bool(data.get("forbid_pyramiding"), default=False)
+        notify = _coerce_bool(data.get("notify_on_breach"), default=True)
+        return StrategyRiskSettingsRecord(
+            strategy_id=str(data.get("strategy_id")),
+            max_position=max_position,
+            forbid_pyramiding=forbid,
+            loss_threshold=loss_threshold,
+            loss_duration_minutes=loss_duration,
+            notify_on_breach=notify,
             created_at=created_at,
             updated_at=updated_at,
         )

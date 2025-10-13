@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import time
+from datetime import datetime, time
 from typing import Any, Dict, Mapping, Type
 
 from pydantic import BaseModel, Field
@@ -39,6 +39,19 @@ class StrategyConfigModel(BaseModel):
     enabled: bool = True
     parameters: dict[str, Any] = Field(default_factory=dict)
     schedule: StrategyScheduleModel | None = None
+    strategy_origin: str = Field(
+        "internal", description="Indicates whether the strategy is internal or external",
+    )
+    primary_symbol: str | None = Field(
+        None, description="Primary trading symbol associated with the strategy",
+    )
+    data_source: str | None = Field(
+        None, description="External market data source configured for the strategy",
+    )
+    trigger_count: int = Field(0, description="Number of times the strategy has been triggered")
+    last_triggered_at: datetime | None = Field(
+        None, description="Timestamp of the last time the strategy triggered",
+    )
 
 
 @dataclass(slots=True)
