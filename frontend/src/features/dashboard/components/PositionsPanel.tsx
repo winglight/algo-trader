@@ -15,58 +15,69 @@ function PositionsPanel({ positions, onSelectSymbol, onConfigureRiskRule, onRefr
 
   return (
     <PanelCard title="持仓信息" actions={actions} className={styles.card}>
-      <div className={styles.tableScroller}>
-        <table className={styles.table}>
-          <thead>
-            <tr>
-              <th>合约</th>
-              <th>方向</th>
-              <th>数量</th>
-              <th>均价</th>
-              <th>最新价</th>
-              <th>浮动盈亏</th>
-              <th>风控</th>
-            </tr>
-          </thead>
-          <tbody>
-            {positions.map((position) => (
-              <tr key={position.id}>
-                <td>
-                  <button
-                    type="button"
-                    className={styles.symbolButton}
-                    onClick={() => onSelectSymbol(position.symbol)}
-                  >
-                    {position.symbol}
-                  </button>
-                </td>
-                <td>
-                  <span className={position.direction === 'long' ? styles.directionLong : styles.directionShort}>
-                    {position.direction === 'long' ? '多' : '空'}
+      {positions.length === 0 ? (
+        <div className={styles.emptyState}>暂无持仓记录</div>
+      ) : (
+        <div className={styles.cardsList}>
+          {positions.map((position) => (
+            <article key={position.id} className={styles.positionCard}>
+              <div className={styles.positionHeader}>
+                <button
+                  type="button"
+                  className={styles.symbolButton}
+                  onClick={() => onSelectSymbol(position.symbol)}
+                >
+                  {position.symbol}
+                </button>
+                <span
+                  className={`${styles.directionTag} ${
+                    position.direction === 'long' ? styles.directionLong : styles.directionShort
+                  }`}
+                >
+                  {position.direction === 'long' ? '多头' : '空头'}
+                </span>
+              </div>
+              <div className={styles.positionDetails}>
+                <div className={styles.detailItem}>
+                  <span className={styles.detailLabel}>数量</span>
+                  <span className={styles.detailValue}>{position.quantity.toLocaleString()}</span>
+                </div>
+                <div className={styles.detailItem}>
+                  <span className={styles.detailLabel}>均价</span>
+                  <span className={styles.detailValue}>
+                    {formatPriceWithTick(position.avgPrice, position.symbol)}
                   </span>
-                </td>
-                <td>{position.quantity.toLocaleString()}</td>
-                <td>{formatPriceWithTick(position.avgPrice, position.symbol)}</td>
-                <td>{formatPriceWithTick(position.markPrice, position.symbol)}</td>
-                <td>
-                  <span className={position.pnl >= 0 ? styles.pnlPositive : styles.pnlNegative}>
+                </div>
+                <div className={styles.detailItem}>
+                  <span className={styles.detailLabel}>最新价</span>
+                  <span className={styles.detailValue}>
+                    {formatPriceWithTick(position.markPrice, position.symbol)}
+                  </span>
+                </div>
+                <div className={`${styles.detailItem} ${styles.pnlItem}`}>
+                  <span className={styles.detailLabel}>浮动盈亏</span>
+                  <span
+                    className={`${styles.detailValue} ${
+                      position.pnl >= 0 ? styles.pnlPositive : styles.pnlNegative
+                    }`}
+                  >
                     {position.pnl.toFixed(2)}
                   </span>
-                </td>
-                <td>
-                  <button
-                    type="button"
-                    className={styles.riskButton}
-                    onClick={() => onConfigureRiskRule(position)}
-                  >
-                    设置风控
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+                </div>
+              </div>
+              <div className={styles.cardFooter}>
+                <button
+                  type="button"
+                  className={styles.riskButton}
+                  onClick={() => onConfigureRiskRule(position)}
+                >
+                  设置风控
+                </button>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
     </PanelCard>
   );
 }
