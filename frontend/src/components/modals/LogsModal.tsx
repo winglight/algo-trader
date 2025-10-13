@@ -488,7 +488,13 @@ function LogsModal({ open, onClose }: LogsModalProps) {
             第 {logsState.page} / {totalPages} 页
           </div>
           <div className={styles.metaDetails}>
-            {logsState.sourcePath ? <span>源：{logsState.sourcePath}</span> : null}
+            {logsState.sourcePaths.length > 0 ? (
+              <span title={logsState.sourcePaths.join('\n')}>
+                源文件：{logsState.sourcePaths.length} 个
+              </span>
+            ) : logsState.sourcePath ? (
+              <span>源：{logsState.sourcePath}</span>
+            ) : null}
             {logsState.sourceUpdatedAt ? (
               <span>更新：{formatTimestamp(logsState.sourceUpdatedAt)}</span>
             ) : null}
