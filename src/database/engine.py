@@ -35,6 +35,10 @@ class AsyncCursorResult:
     def rowcount(self) -> int:
         return self._cursor.rowcount
 
+    @property
+    def description(self):
+        return self._cursor.description
+
 
 class AsyncSession:
     def __init__(self, engine: "AsyncEngine") -> None:
@@ -135,6 +139,9 @@ if SQLALCHEMY_AVAILABLE:
         @property
         def rowcount(self):
             return self._result.rowcount
+
+        def mappings(self):
+            return self._result.mappings()
     
     
     class SQLAlchemyAsyncSessionWrapper:
