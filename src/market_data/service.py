@@ -72,9 +72,10 @@ def _normalise_index_future_exchange(symbol: str, exchange: str | None) -> str:
     normalised_exchange = (exchange or "").upper()
     if symbol.upper() in _INDEX_FUTURE_SYMBOLS:
         if normalised_exchange in {"", "SMART", "CME", "GLOBEX"}:
-            # Interactive Brokers requires GLOBEX for equity index futures even
-            # when the venue is the CME. Normalise to GLOBEX whenever the
-            # configured exchange is unset or references the parent exchange.
+            # Interactive Brokers expects the CME venue for equity index
+            # futures even though they route through GLOBEX. Normalise to the
+            # exchange code traders configure (CME) so downstream routing can
+            # remain explicit when required.
             return "CME"
     return normalised_exchange
 

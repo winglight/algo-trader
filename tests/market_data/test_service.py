@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from ib_async import Contract
+from ib_async import Contract, Future
 
 from src.market_data import (
     MarketDataService,
@@ -821,3 +821,28 @@ async def test_default_contract_factory_applies_future_defaults_and_metadata() -
     assert contract.lastTradeDateOrContractMonth == "202412"
     assert contract.multiplier == "50"
     assert contract.tradingClass == "ES"
+
+
+@pytest.mark.anyio
+async def test_default_contract_factory_normalises_index_future_routing() -> None:
+    settings = MarketDataServiceSettings(default_future_exchange="CME")
+    fake_ib = FakeIBClient()
+    service = MarketDataService(settings, ib_client_factory=lambda: fake_ib)
+
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="SMART",
+        enable_dom=False,
+        enable_bars=False,
+        metadata={
+            "lastTradeDateOrContractMonth": "20251219",
+        },
+    )
+
+    contract = service._default_contract_factory(config)
+
+    assert isinstance(contract, Future)
+    assert contract.exchange == "CME"
+    assert getattr(contract, "primaryExchange", "") == "SMART"
+    assert contract.lastTradeDateOrContractMonth == "20251219"
