@@ -6,8 +6,26 @@ interface RouteErrorProps {
   message?: string;
 }
 
+type RouterError = { status?: number; statusText?: string; message?: string } | undefined;
+
+function useOptionalRouteError(): RouterError {
+  try {
+    return useRouteError() as RouterError;
+  } catch (routeHookError) {
+    if (
+      import.meta.env.DEV &&
+      routeHookError instanceof Error &&
+      routeHookError.message.includes('useRouteError must be used within a data router')
+    ) {
+      console.warn('RouteError 渲染在非 data router 环境中，退回到 props 提供的错误信息。');
+    }
+
+    return undefined;
+  }
+}
+
 function RouteError({ status, message }: RouteErrorProps) {
-  const error = useRouteError() as { status?: number; statusText?: string; message?: string } | undefined;
+  const error = useOptionalRouteError();
   const effectiveStatus = status ?? error?.status ?? 500;
   const effectiveMessage =
     message ?? error?.statusText ?? error?.message ?? '页面加载失败，请稍后再试。';
