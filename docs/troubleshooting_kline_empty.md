@@ -2,6 +2,16 @@
 
 当访问 `/market/kline`（例如：`/market/kline?symbol=MNQ&interval_seconds=300&duration_seconds=40000`）返回 `count: 0` 且 `items: []` 时，通常意味着聚合阶段在本地缓存中没有找到可用的 1 秒级别原始数据。可以按以下步骤排查：
 
+## 0. 检查 Market Data 服务与数据目录
+
+在排查任何前端症状之前，先确认后台的 Market Data 服务已经成功启动，并且正在写入配置的本地目录：
+
+- 通过 `docker compose ps market-data-service` 或 `scripts/backend.sh market-data status` 查看进程是否在运行，并关注日志里是否包含
+  `Started Market Data Service` 或订阅成功的提示。
+- 核对 `.env.market_data`（或部署所用的环境文件）中的 `MARKET_DATA_PATH`，默认值为 `data/market_data`。如果目录不存在，说明服务
+  尚未落盘任何行情；可检查 IB 连接、Redis 推送或启动参数是否正确。
+- 手动 `ls data/market_data` 或 `ls $MARKET_DATA_PATH`，确认目录已被创建。若目录缺失，请先修复数据服务，再重新加载仪表盘。
+
 ## 1. 确认聚合依赖的时间范围
 `src/market_data/routes/market.py` 中的接口会把 `interval_seconds`、`duration_seconds` 转换成 `timedelta` 并传递给 `MarketDataQueryService.aggregate()`【F:src/market_data/routes/market.py†L34-L75】。在服务端，`HistoricalDataProvider.aggregate_bars()` 会以 `duration_seconds` 决定回溯的时间窗口，默认以当前时间或显式传入的 `end` 为止向前取数据【F:src/market_data/storage.py†L123-L172】。
 
@@ -33,3 +43,14 @@
 - 配置 FastAPI 应用时，可在 `MarketDataApiSettings` 中开启 `debug=True` 以获得更多日志输出。
 
 通过以上步骤逐项确认，通常可以定位到是数据缺失、时间窗口不匹配，还是参数传递问题，从而解决 `/market/kline` 返回空集合的情况。
+
+## DOM 推送为空的排查步骤
+
+当仪表盘的 DOM 趋势与盘口表格都长时间不更新时，可按以下顺序检查：
+
+1. **确认前端订阅状态**：行情面板右上角会显示当前模式（WebSocket 或 HTTP 轮询）。该提示来自 `MarketRealtimeClient`，如果鉴权失败或连接报错会自动回退到轮询模式【F:frontend/src/services/marketRealtime.ts†L132-L214】。若显示为 HTTP 轮询，请先排查访问令牌、网络或反向代理配置。
+2. **查看浏览器控制台**：前端在解析 WebSocket 消息失败或轮询异常时会输出 `console.warn` 日志，可通过 `market.depth` 关键字筛选定位【F:frontend/src/services/marketRealtime.ts†L208-L264】。在排查阶段可以手动点击“刷新”按钮触发 `fetchMarketSnapshot`，验证是否能恢复。
+3. **检查后端推送**：主服务会在启动时将 `market.depth`、`market.ticker` 加入事件转发列表【F:src/server/config.py†L176-L205】。使用 `docker compose logs market-data-service | grep market.depth` 或 `redis-cli monitor` 确认 Market Data 服务是否持续向通道推送深度快照。
+4. **验证 IB 订阅链路**：若服务端日志显示未能成功订阅，可结合 DOM 相关的单元测试（例如 `tests/market_data/test_service.py::test_market_data_service_publishes_depth_and_price`）比对预期行为，进一步定位是数据源还是管道问题。
+
+排查完成后刷新仪表盘，若 DOM 推送恢复，仪表盘会重新绘制趋势曲线并在“信号快照”中追加新事件。【F:frontend/src/features/dashboard/components/MarketMonitorPanel.tsx†L684-L779】

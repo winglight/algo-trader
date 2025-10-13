@@ -378,7 +378,7 @@ function MarketMonitorPanel({
       });
     }
     return next;
-  }, [fixedRule, lastPrice, position, stopLossPrice, takeProfitPrice]);
+  }, [effectiveLastPrice, fixedRule, position, stopLossPrice, takeProfitPrice]);
 
   const domSummary = useMemo(() => {
     if (domSeries.length === 0) {
@@ -547,7 +547,7 @@ function MarketMonitorPanel({
             当前监控已暂停，点击“监控”按钮将重新请求 DOM 指标与 K 线数据并恢复实时订阅。
           </div>
         ) : null}
-        <div className={styles.statusBar}>
+        <div className={styles.summaryGrid}>
           <div className={`${styles.statusCard} ${styles.summaryCard}`}>
             <div className={styles.summaryHeader}>
               <span className={styles.statusLabel}>Today&apos;s change</span>
@@ -588,8 +588,6 @@ function MarketMonitorPanel({
               </div>
             </div>
           </div>
-        </div>
-        <div className={styles.pnlRiskRow}>
           <div className={styles.pnlCard}>
             <span className={styles.statusLabel}>Live PnL</span>
             <span
@@ -681,6 +679,64 @@ function MarketMonitorPanel({
             </div>
           </div>
         </div>
+        {monitorActive && bars.length === 0 && domSeries.length === 0 ? (
+          <div className={styles.troubleshootCard}>
+            <div className={styles.troubleshootTitle}>数据排查提示</div>
+            <div className={styles.troubleshootSection}>
+              <div className={styles.troubleshootSubtitle}>服务健康检查</div>
+              <ol className={styles.troubleshootList}>
+                <li>
+                  在后台执行 <code>docker compose ps market-data-service</code> 或
+                  <code>scripts/backend.sh market-data status</code>，确认 Market Data 服务进程正在运行并持续订阅行情。
+                </li>
+                <li>
+                  校验部署环境中的 <code>MARKET_DATA_PATH</code>（默认为 <code>data/market_data</code>）。若目录不存在，说明服务尚未写入
+                  本地缓存，需要先修复数据采集链路。
+                </li>
+                <li>
+                  通过 <code>ls $MARKET_DATA_PATH</code> 快速检查目录是否已经生成，避免因为路径配置错误导致前端看不到数据。
+                </li>
+              </ol>
+            </div>
+            <div className={styles.troubleshootSection}>
+              <div className={styles.troubleshootSubtitle}>DOM 实时推送</div>
+              <ol className={styles.troubleshootList}>
+                <li>
+                  确认面板右上角显示“实时模式：WebSocket”。若提示已回退到 HTTP 轮询，优先检查访问令牌或
+                  WebSocket 连接状态。
+                </li>
+                <li>
+                  打开浏览器控制台，过滤 <code>market.depth</code> / <code>market.ticker</code> 消息，查看是否出现
+                  <code>MarketRealtimeClient</code> 的警告。若持续未收到消息，可点击“刷新”强制重新订阅。
+                </li>
+                <li>
+                  在后台执行 <code>docker compose logs market-data-service | grep market.depth</code>，确认服务端确实在推送
+                  DOM 数据。
+                </li>
+              </ol>
+            </div>
+            <div className={styles.troubleshootSection}>
+              <div className={styles.troubleshootSubtitle}>历史 K 线</div>
+              <ol className={styles.troubleshootList}>
+                <li>在网络面板确认 <code>/api/market/kline</code> 请求是否成功返回 200 状态。</li>
+                <li>
+                  若响应为空，可使用 <code>curl</code> 复现：
+                  <code>
+                    curl -H &quot;Authorization: Bearer &lt;TOKEN&gt;&quot;
+                    &quot;http://localhost:8000/api/market/kline?symbol=MNQ&amp;interval_seconds=300&amp;duration_seconds=40000&quot;
+                  </code>
+                  ，核对接口是否返回 <code>items</code> 数据。
+                </li>
+                <li>
+                  确认 <code>data/market_data/bar_1s/&lt;symbol&gt;</code> 目录存在原始数据文件，必要时执行回补任务后再刷新页面。
+                </li>
+              </ol>
+            </div>
+            <div className={styles.troubleshootHint}>
+              更多排查细节可参考仓库文档 <code>docs/troubleshooting_kline_empty.md</code>。
+            </div>
+          </div>
+        ) : null}
         <div className={styles.domSection}>
           <div className={styles.domChartBlock}>
             <div className={styles.sectionTitle}>
