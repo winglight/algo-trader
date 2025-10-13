@@ -1,0 +1,34 @@
+from __future__ import annotations
+
+from src.risk_service.config import load_risk_service_settings
+
+
+def test_risk_settings_include_market_channels() -> None:
+    settings = load_risk_service_settings({"PLACEHOLDER": "1"})
+
+    assert settings.market_data_channel_prefix == ""
+    assert settings.market_data_dom_channel == "market.dom"
+    assert settings.market_data_ticker_channel == "market.ticker"
+    assert settings.market_data_bar_channel == "market.bar"
+    assert settings.account_channel_prefix == ""
+    assert settings.account_positions_channel == "account.positions"
+
+
+def test_risk_settings_respect_market_channel_overrides() -> None:
+    env = {
+        "MARKET_DATA_REDIS_CHANNEL_PREFIX": "qa.",
+        "MARKET_DATA_REDIS_DOM_CHANNEL": "qa.market.dom",
+        "MARKET_DATA_REDIS_TICKER_CHANNEL": "qa.market.ticker",
+        "MARKET_DATA_REDIS_BAR_CHANNEL": "qa.market.bar",
+        "ACCOUNT_REDIS_CHANNEL_PREFIX": "qa.",
+        "ACCOUNT_REDIS_POSITIONS_CHANNEL": "qa.account.positions",
+    }
+
+    settings = load_risk_service_settings(env)
+
+    assert settings.market_data_channel_prefix == "qa."
+    assert settings.market_data_dom_channel == "qa.market.dom"
+    assert settings.market_data_ticker_channel == "qa.market.ticker"
+    assert settings.market_data_bar_channel == "qa.market.bar"
+    assert settings.account_channel_prefix == "qa."
+    assert settings.account_positions_channel == "qa.account.positions"

@@ -158,11 +158,20 @@ class OrderEvaluationPayload(BaseModel):
     symbol: str
     side: OrderSide
     quantity: float
-    current_position: float = 0.0
+    current_position: float | None = None
     account_equity: float | None = None
 
-    def to_context(self) -> OrderEvaluationContext:
-        return OrderEvaluationContext(**self.model_dump())
+    def to_context(self, *, fallback_position: float | None = None) -> OrderEvaluationContext:
+        current_position = self.current_position
+        if current_position is None:
+            current_position = fallback_position if fallback_position is not None else 0.0
+        return OrderEvaluationContext(
+            symbol=self.symbol,
+            side=self.side,
+            quantity=self.quantity,
+            current_position=current_position,
+            account_equity=self.account_equity,
+        )
 
 
 class RiskActionModel(BaseModel):
@@ -228,8 +237,27 @@ class PositionEvaluationPayload(BaseModel):
     realized_pnl: float | None = None
     account_equity: float | None = None
 
-    def to_context(self) -> PositionRiskContext:
-        return PositionRiskContext(**self.model_dump())
+    def to_context(
+        self,
+        *,
+        fallback_price: float | None = None,
+        fallback_unrealized: float | None = None,
+    ) -> PositionRiskContext:
+        market_price = self.market_price
+        if market_price is None:
+            market_price = fallback_price
+        unrealized = self.unrealized_pnl
+        if unrealized is None:
+            unrealized = fallback_unrealized
+        return PositionRiskContext(
+            symbol=self.symbol,
+            quantity=self.quantity,
+            avg_cost=self.avg_cost,
+            market_price=market_price,
+            unrealized_pnl=unrealized,
+            realized_pnl=self.realized_pnl,
+            account_equity=self.account_equity,
+        )
 
 
 class RiskPerformanceSummary(BaseModel):

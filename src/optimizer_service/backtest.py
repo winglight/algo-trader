@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
 import statistics
 from dataclasses import dataclass
+from datetime import date, datetime
 from itertools import product
-from typing import Iterable, Mapping, MutableMapping, Sequence
+from typing import Iterable, Mapping, MutableMapping, Sequence, TYPE_CHECKING
 
 from .models import OptimizerJobResult, OptimizerTaskDefinition
 
@@ -15,6 +17,10 @@ __all__ = [
     "BacktestRun",
     "GridSearchBacktestEngine",
 ]
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from .data_loader import DOMDatasetLoader
+    from .service import ProgressReporter
 
 
 @dataclass(slots=True, frozen=True)
@@ -167,23 +173,34 @@ class GridSearchBacktestEngine:
 
     def __init__(
         self,
-        datasets: Mapping[str, BacktestDataset],
+        datasets: Mapping[str, BacktestDataset] | None = None,
         simulators: Mapping[str, _StrategySimulator] | None = None,
+        *,
+        loader: "DOMDatasetLoader | None" = None,
     ) -> None:
-        if not datasets:
-            raise ValueError("at least one dataset must be provided")
+        datasets = datasets or {}
+        if not datasets and loader is None:
+            raise ValueError("at least one dataset or a DOM loader must be provided")
         self._datasets = dict(datasets)
         self._simulators = dict(simulators or {
             "mean-reversion": _MeanReversionSimulator(),
             "momentum": _MomentumSimulator(),
         })
+        self._loader = loader
+        self._strategy_bindings: dict[str, str] = {}
+        for strategy_id in self._datasets:
+            self._strategy_bindings[strategy_id] = strategy_id
 
     async def evaluate(
         self,
         task: OptimizerTaskDefinition,
         reporter: "ProgressReporter | None" = None,
     ) -> OptimizerJobResult:
-        dataset = self._datasets.get(task.strategy_id)
+        await self._ensure_dataset(task)
+        dataset_key = self._strategy_bindings.get(task.strategy_id)
+        if dataset_key is None:
+            raise ValueError(f"missing dataset for strategy {task.strategy_id}")
+        dataset = self._datasets.get(dataset_key)
         if dataset is None:
             raise ValueError(f"missing dataset for strategy {task.strategy_id}")
         simulator = self._simulators.get(task.strategy_id)
@@ -242,13 +259,84 @@ class GridSearchBacktestEngine:
         )
 
     def run_backtest(self, strategy_id: str, parameters: Mapping[str, object]) -> BacktestRun:
-        dataset = self._datasets.get(strategy_id)
+        dataset_key = self._strategy_bindings.get(strategy_id, strategy_id)
+        dataset = self._datasets.get(dataset_key)
         if dataset is None:
             raise ValueError(f"missing dataset for strategy {strategy_id}")
         simulator = self._simulators.get(strategy_id)
         if simulator is None:
             raise ValueError(f"no simulator registered for {strategy_id}")
         return simulator.run(dataset, parameters)
+
+    async def _ensure_dataset(self, task: OptimizerTaskDefinition) -> None:
+        dataset_key = self._strategy_bindings.get(task.strategy_id)
+        if dataset_key is not None and dataset_key in self._datasets:
+            return
+        if self._loader is None:
+            raise ValueError(f"missing dataset for strategy {task.strategy_id}")
+        metadata = self._extract_dataset_metadata(task)
+        symbol = metadata.get("symbol")
+        if not symbol:
+            raise ValueError(
+                "optimizer task metadata must include 'symbol' to load DOM datasets",
+            )
+        start = metadata.get("start")
+        end = metadata.get("end")
+        frequency = metadata.get("frequency")
+        limit_value = metadata.get("limit")
+        if isinstance(limit_value, str) and limit_value.strip().isdigit():
+            limit_value = int(limit_value)
+        limit = limit_value if isinstance(limit_value, int) else None
+        dataset = await asyncio.to_thread(
+            self._loader.load,
+            str(symbol),
+            start=start,
+            end=end,
+            frequency=str(frequency) if frequency is not None else None,
+            limit=limit,
+        )
+        key = self._build_dataset_key(task, metadata)
+        self._datasets[key] = dataset
+        self._strategy_bindings[task.strategy_id] = key
+
+    @staticmethod
+    def _extract_dataset_metadata(task: OptimizerTaskDefinition) -> Mapping[str, object]:
+        metadata = task.metadata or {}
+        if not isinstance(metadata, Mapping):
+            return {}
+        dataset_meta = metadata.get("dataset")
+        if isinstance(dataset_meta, Mapping):
+            merged: dict[str, object] = dict(dataset_meta)
+            fallback_symbol = metadata.get("symbol")
+            if fallback_symbol and "symbol" not in merged:
+                merged["symbol"] = fallback_symbol
+            return merged
+        return dict(metadata)
+
+    @staticmethod
+    def _build_dataset_key(
+        task: OptimizerTaskDefinition, metadata: Mapping[str, object]
+    ) -> str:
+        parts: list[str] = [task.strategy_id]
+        symbol = metadata.get("symbol")
+        if symbol:
+            parts.append(str(symbol).upper())
+        for field in ("start", "end", "frequency"):
+            value = metadata.get(field)
+            if value is None:
+                continue
+            if isinstance(value, datetime):
+                serialised = value.isoformat()
+            elif isinstance(value, date):
+                serialised = value.isoformat()
+            else:
+                serialised = str(value)
+            if serialised:
+                parts.append(f"{field}={serialised}")
+        limit = metadata.get("limit")
+        if isinstance(limit, int) and limit > 0:
+            parts.append(f"limit={limit}")
+        return "|".join(parts)
 
     @staticmethod
     def _expand(parameter_space: Mapping[str, Sequence[object]]) -> Iterable[dict[str, object]]:
@@ -281,9 +369,3 @@ class GridSearchBacktestEngine:
             return score < best_score
         return score > best_score
 
-
-# Avoid circular import during runtime type checking.
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:  # pragma: no cover - typing only
-    from .service import ProgressReporter

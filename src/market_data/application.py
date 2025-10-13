@@ -10,17 +10,21 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from ..app_logging.environment import build_logging_config
 from ..app_logging.setup import setup_logging
+from ..ib import IBAsyncClient, IBGatewaySettings
 from ..redis_client.manager import RedisDependencyError
 from ..redis_client.service_registry import (
     ServiceRegistrar,
     ServiceRegistrationConfig,
     ServiceRegistrationError,
 )
+from ..redis_client.pubsub import PubSubChannel
 from ..server.docs_ui import configure_redoc_docs
 from ..server.middleware import RequestIdMiddleware
-from .config import MarketDataApiSettings
+from .config import MarketDataApiSettings, load_market_data_settings
+from .persistence import ParquetPersistenceWorker
 from .query import MarketDataQueryService
 from .resources import MarketDataApiResources
+from .service import MarketDataService
 from .routes import include_routes
 from .storage import HistoricalDataProvider, LocalDataIndexer
 
@@ -134,6 +138,32 @@ def create_app(
         app.state.resources = resources
         app.state.settings = settings
 
+        market_settings = resources.market_data_service_settings or load_market_data_settings()
+        ib_settings = resources.ib_gateway_settings or IBGatewaySettings.from_env()
+        publisher = resources.redis_pubsub
+        if publisher is None and resources.redis_manager is not None:
+            publisher = PubSubChannel(resources.redis_manager)
+        ib_factory = resources.ib_client_factory or (lambda: IBAsyncClient(ib_settings))
+        persistence_worker = resources.persistence_worker
+        if persistence_worker is None and market_settings.persistence.enabled:
+            persistence_worker = ParquetPersistenceWorker(market_settings.persistence)
+        resources.persistence_worker = persistence_worker
+
+        market_service = resources.market_data_service or MarketDataService(
+            market_settings,
+            ib_client_factory=ib_factory,
+            publisher=publisher,
+            persistence=persistence_worker,
+        )
+        resources.market_data_service = market_service
+        app.state.market_data_service = market_service
+
+        if resources.auto_start_market_data_service:
+            try:
+                await market_service.startup()
+            except Exception:
+                LOGGER.exception("Failed to start market data streaming service")
+
         if registrar is not None:
             try:
                 await registrar.start()
@@ -150,6 +180,11 @@ def create_app(
                     await registrar.stop()
                 except ServiceRegistrationError:
                     LOGGER.exception("Failed to unregister market data service from Redis")
+            if resources.market_data_service is not None:
+                try:
+                    await resources.market_data_service.shutdown()
+                except Exception:  # pragma: no cover - defensive cleanup
+                    LOGGER.exception("Failed to shut down market data streaming service")
             if resources.redis_manager is not None:
                 await resources.redis_manager.close()
             if logger_handle is not None:

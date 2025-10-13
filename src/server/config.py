@@ -181,10 +181,13 @@ class AppSettings:
                     docs.append(
                         ServiceDocConfig(name="market-data", openapi_url=openapi_url)
                     )
-        websocket_channels.update({"market.ticker", "market.dom", "market.depth"})
+        websocket_channels.update(
+            {"market.ticker", "market.dom", "market.depth", "market.bar"}
+        )
         channel_mappings.setdefault("market.ticker", "market.ticker")
         channel_mappings.setdefault("market.dom", "market.dom")
         channel_mappings.setdefault("market.depth", "market.depth")
+        channel_mappings.setdefault("market.bar", "market.bar")
 
         if self.risk_service_url:
             base_url = self.risk_service_url.rstrip("/")

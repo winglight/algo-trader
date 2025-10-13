@@ -4,17 +4,30 @@ import {
   setMarketAvailability,
   setMarketKlineSnapshot,
   setTickerSnapshot,
-  updateDepthSnapshot
+  updateDepthSnapshot,
+  upsertMarketBar
 } from '@store/slices/marketSlice';
 import type {
-  DepthEntry,
   DepthSnapshot,
+  MarketKlineSnapshot,
   MarketTickerSnapshot
 } from '@features/dashboard/types';
-import { loadMarketSnapshot } from './marketApi';
+import {
+  normalizeBarEventPayload,
+  normalizeDepthPayload,
+  normalizeTickerPayload,
+  type NormalizeBarEventContext,
+  type NormalizedBarEvent
+} from './marketNormalization';
+import { loadMarketSnapshot, resolveAggregationWindow } from './marketApi';
 import { subscribeWebSocket, type WebSocketSubscription } from './websocketHub';
 
-type NullableNumber = number | null | undefined;
+export {
+  normalizeBarEventPayload,
+  normalizeDepthPayload,
+  normalizeTickerPayload
+};
+export type { NormalizeBarEventContext, NormalizedBarEvent };
 
 interface MarketRealtimeClientOptions {
   dispatch: AppDispatch;
@@ -33,62 +46,7 @@ interface WebSocketEventPayload {
   action?: string;
 }
 
-interface DepthPayloadLevel {
-  price?: NullableNumber;
-  size?: NullableNumber;
-}
-
-interface DepthEventPayload {
-  symbol?: string;
-  bids?: DepthPayloadLevel[];
-  asks?: DepthPayloadLevel[];
-  mid_price?: NullableNumber;
-  spread?: NullableNumber;
-  timestamp?: string;
-}
-
-interface TickerEventPayload {
-  symbol?: string;
-  bid?: NullableNumber;
-  ask?: NullableNumber;
-  last?: NullableNumber;
-  last_size?: NullableNumber;
-  close?: NullableNumber;
-  mid_price?: NullableNumber;
-  spread?: NullableNumber;
-  timestamp?: string;
-}
-
 const DEFAULT_POLL_INTERVAL = 20000;
-
-const toNumber = (value: NullableNumber): number | null => {
-  if (typeof value !== 'number') {
-    return null;
-  }
-  if (!Number.isFinite(value)) {
-    return null;
-  }
-  return value;
-};
-
-const toDepthEntries = (levels?: DepthPayloadLevel[]): DepthEntry[] => {
-  if (!Array.isArray(levels)) {
-    return [];
-  }
-  const result: DepthEntry[] = [];
-  for (const level of levels) {
-    if (!level || typeof level !== 'object') {
-      continue;
-    }
-    const price = toNumber(level.price);
-    const size = toNumber(level.size);
-    if (price === null || size === null) {
-      continue;
-    }
-    result.push({ price, size });
-  }
-  return result;
-};
 
 export class MarketRealtimeClient {
   private readonly dispatch: AppDispatch;
@@ -140,7 +98,10 @@ export class MarketRealtimeClient {
       onOpen: () => {
         this.dispatch(setFallbackMode('websocket'));
         this.stopPolling();
-        this.send({ action: 'subscribe', topics: ['market.depth', 'market.ticker'] });
+        const topics = Array.from(
+          new Set(['market.dom', 'market.depth', 'market.ticker', 'market.bar'])
+        );
+        this.send({ action: 'subscribe', topics });
       },
       onMessage: (data) => {
         this.handleMessage(data);
@@ -227,10 +188,14 @@ export class MarketRealtimeClient {
     }
     switch (payload.event) {
       case 'market.depth':
+      case 'market.dom':
         this.handleDepthUpdate(payload.payload);
         break;
       case 'market.ticker':
         this.handleTickerUpdate(payload.payload);
+        break;
+      case 'market.bar':
+        this.handleBarUpdate(payload.payload);
         break;
       default:
         break;
@@ -238,59 +203,48 @@ export class MarketRealtimeClient {
   }
 
   private handleDepthUpdate(data: unknown) {
-    if (!data || typeof data !== 'object') {
-      return;
-    }
-    const payload = data as DepthEventPayload;
     const targetSymbol = this.symbolProvider();
-    if (targetSymbol && payload.symbol && payload.symbol !== targetSymbol) {
-      return;
+    const snapshot = normalizeDepthPayload(data, targetSymbol);
+    if (snapshot) {
+      this.dispatch(updateDepthSnapshot(snapshot));
     }
-    const bids = toDepthEntries(payload.bids).slice(0, 5);
-    const asks = toDepthEntries(payload.asks).slice(0, 5);
-    if (!bids.length && !asks.length) {
-      return;
-    }
-    const snapshot: DepthSnapshot = {
-      bids,
-      asks,
-      midPrice: toNumber(payload.mid_price),
-      spread: toNumber(payload.spread),
-      symbol: payload.symbol ?? targetSymbol ?? undefined,
-      updatedAt: payload.timestamp ?? new Date().toISOString()
-    };
-    this.dispatch(updateDepthSnapshot(snapshot));
   }
 
   private handleTickerUpdate(data: unknown) {
-    if (!data || typeof data !== 'object') {
-      return;
-    }
-    const payload = data as TickerEventPayload;
     const targetSymbol = this.symbolProvider();
-    if (targetSymbol && payload.symbol && payload.symbol !== targetSymbol) {
+    const ticker = normalizeTickerPayload(data, targetSymbol);
+    if (ticker) {
+      this.dispatch(setTickerSnapshot(ticker));
+    }
+  }
+
+  private handleBarUpdate(data: unknown) {
+    const symbol = this.symbolProvider();
+    const timeframe = this.timeframeProvider();
+    const window = resolveAggregationWindow(timeframe ?? null);
+    const normalized = normalizeBarEventPayload(data, {
+      symbol,
+      timeframe,
+      intervalSeconds: window.intervalSeconds,
+      durationSeconds: window.durationSeconds
+    });
+    if (!normalized) {
       return;
     }
-    const bid = toNumber(payload.bid);
-    const ask = toNumber(payload.ask);
-    const last = toNumber(payload.last);
-    const close = toNumber(payload.close);
-    const change = last !== null && close !== null ? last - close : null;
-    const changePercent = change !== null && close ? (change / close) * 100 : null;
-    const ticker: MarketTickerSnapshot = {
-      symbol: payload.symbol ?? targetSymbol ?? '',
-      bid,
-      ask,
-      last,
-      lastSize: toNumber(payload.last_size),
-      close,
-      midPrice: toNumber(payload.mid_price),
-      spread: toNumber(payload.spread),
-      change,
-      changePercent,
-      updatedAt: payload.timestamp ?? new Date().toISOString()
-    };
-    this.dispatch(setTickerSnapshot(ticker));
+    if (normalized.snapshot) {
+      this.dispatch(setMarketKlineSnapshot(normalized.snapshot));
+    }
+    if (normalized.bar) {
+      this.dispatch(
+        upsertMarketBar({
+          bar: normalized.bar,
+          symbol: normalized.symbol ?? symbol,
+          timeframe: normalized.timeframe ?? timeframe,
+          intervalSeconds: normalized.intervalSeconds,
+          durationSeconds: normalized.durationSeconds
+        })
+      );
+    }
   }
 
   private send(message: Record<string, unknown>) {

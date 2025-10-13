@@ -18,6 +18,7 @@
 - **任务队列**：`OPTIMIZER_QUEUE_NAME`、`OPTIMIZER_QUEUE_VISIBILITY_TIMEOUT`、`OPTIMIZER_QUEUE_MAX_ATTEMPTS` 等定义优化任务的排队与重试策略，可结合 `QUEUE_*` 全局变量统一调整。
 - **进度推送**：`OPTIMIZER_PROGRESS_CHANNEL`、`OPTIMIZER_RESULT_CHANNEL`、`OPTIMIZER_PUBLISH_PROGRESS`、`OPTIMIZER_PUBLISH_RESULTS` 控制 Redis 推送频道与是否发布进度/结果，需与主程序及前端保持一致。
 - **工作线程**：`OPTIMIZER_WORKER_CONCURRENCY`、`OPTIMIZER_WORKER_POLL_INTERVAL` 决定后台消费并发与轮询间隔，可根据 CPU/任务规模调优。
+- **行情数据源**：`OPTIMIZER_MARKET_DATA_ROOT` 指向 Parquet 行情目录根路径，`OPTIMIZER_MARKET_DATA_DOM_SUBDIR` 指定 DOM 数据子目录名称，`OPTIMIZER_MARKET_DATA_MIN_POINTS` 控制加载回测数据时的最小样本数，需与市场数据服务落盘路径保持一致。
 - **共享配置**：`REDIS_URL` 提供队列与推送所需的 Redis 入口；脚本同时写入 `IB_*` 字段，便于后续在优化策略中需要直接访问 IB 网关时复用连接信息（详见《IB Connection Manager 指引》《IB 服务客户端模板说明》）。
 
 ## 4. 部署建议

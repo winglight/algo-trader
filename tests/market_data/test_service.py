@@ -3,10 +3,12 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 
+from typing import Any
+
 import pytest
 
 from src.market_data import MarketDataService, MarketDataServiceSettings, MarketDataSubscription
-from src.ib.market_data import DOMLevel, DOMSnapshot, RealTimePrice
+from src.ib.market_data import DOMLevel, DOMSnapshot, HistoricalBar, RealTimePrice
 
 
 @pytest.fixture
@@ -16,9 +18,9 @@ def anyio_backend() -> str:
 
 class RecordingPublisher:
     def __init__(self) -> None:
-        self.messages: list[tuple[str, dict]] = []
+        self.messages: list[tuple[str, dict[str, Any]]] = []
 
-    async def publish(self, channel: str, message: dict) -> int:
+    async def publish(self, channel: str, message: dict[str, Any]) -> int:
         self.messages.append((channel, message))
         return 1
 
@@ -31,8 +33,11 @@ class FakeIBClient:
         self.connected = False
         self.depth_streams: dict[object, asyncio.Queue] = {}
         self.price_streams: dict[object, asyncio.Queue] = {}
+        self.bar_streams: dict[object, asyncio.Queue] = {}
         self.depth_ready: dict[object, asyncio.Event] = {}
         self.price_ready: dict[object, asyncio.Event] = {}
+        self.bar_ready: dict[object, asyncio.Event] = {}
+        self.historical_data: dict[object, list[HistoricalBar]] = {}
 
     async def connect(self) -> None:
         self.connected = True
@@ -58,11 +63,49 @@ class FakeIBClient:
                 break
             yield item
 
+    async def stream_historical_bars(
+        self,
+        contract: object,
+        *,
+        end_datetime: str = "",
+        duration: str = "1 D",
+        bar_size: str = "1 min",
+        what_to_show: str = "TRADES",
+        use_rth: bool = True,
+        keep_up_to_date: bool = True,
+        emit_history: bool = False,
+    ):
+        queue = self.bar_streams.setdefault(contract, asyncio.Queue())
+        self.bar_ready.setdefault(contract, asyncio.Event()).set()
+        if emit_history:
+            for bar in self.historical_data.get(contract, []):
+                await queue.put(bar)
+        while True:
+            item = await queue.get()
+            if item is _STOP:
+                break
+            yield item
+
+    async def get_historical_data(
+        self,
+        contract: object,
+        *,
+        end_datetime: str = "",
+        duration: str = "1 D",
+        bar_size: str = "1 min",
+        what_to_show: str = "TRADES",
+        use_rth: bool = True,
+    ) -> list[HistoricalBar]:
+        return list(self.historical_data.get(contract, []))
+
     async def push_depth(self, contract: object, snapshot: DOMSnapshot) -> None:
         await self.depth_streams[contract].put(snapshot)
 
     async def push_price(self, contract: object, tick: RealTimePrice) -> None:
         await self.price_streams[contract].put(tick)
+
+    async def push_bar(self, contract: object, bar: HistoricalBar) -> None:
+        await self.bar_streams[contract].put(bar)
 
     async def wait_for_depth(self, contract: object) -> None:
         event = self.depth_ready.setdefault(contract, asyncio.Event())
@@ -72,11 +115,18 @@ class FakeIBClient:
         event = self.price_ready.setdefault(contract, asyncio.Event())
         await event.wait()
 
+    async def wait_for_bars(self, contract: object) -> None:
+        event = self.bar_ready.setdefault(contract, asyncio.Event())
+        await event.wait()
+
     async def stop_depth(self, contract: object) -> None:
         await self.depth_streams[contract].put(_STOP)
 
     async def stop_price(self, contract: object) -> None:
         await self.price_streams[contract].put(_STOP)
+
+    async def stop_bars(self, contract: object) -> None:
+        await self.bar_streams[contract].put(_STOP)
 
 
 @pytest.mark.anyio
@@ -145,6 +195,12 @@ async def test_market_data_service_publishes_depth_and_price() -> None:
         last_size=50,
         close=189.5,
         timestamp=datetime(2024, 5, 21, 12, 30, tzinfo=timezone.utc),
+        bid_size=80,
+        ask_size=120,
+        open=188.0,
+        high=191.0,
+        low=187.5,
+        volume=12345,
     )
     await fake_ib.push_price("AAPL-CONTRACT", price_tick)
 
@@ -160,6 +216,7 @@ async def test_market_data_service_publishes_depth_and_price() -> None:
     assert dom_payload["mid_price"] == pytest.approx((4520.25 + 4520.75) / 2)
     assert dom_payload["total_bid_size"] == pytest.approx(5)
     assert dom_payload["metadata"]["venue"] == "CME"
+    assert dom_payload["exchanges"] == []
 
     price_channel, price_payload = publisher.messages[1]
     assert price_channel == "md.market.ticker"
@@ -167,6 +224,8 @@ async def test_market_data_service_publishes_depth_and_price() -> None:
     assert price_payload["symbol"] == "AAPL"
     assert price_payload["mid_price"] == pytest.approx((190.1 + 190.2) / 2)
     assert price_payload["spread"] == pytest.approx(0.10000000000002274)
+    assert price_payload["bid_size"] == 80
+    assert price_payload["volume"] == 12345
     assert price_payload["metadata"]["venue"] == "NASDAQ"
 
     latest_dom = await service.get_latest_dom(dom_id)
@@ -230,8 +289,104 @@ async def test_throttle_controls_publish_frequency() -> None:
     second_payload = publisher.messages[1][1]
     assert first_payload["timestamp"] == snapshot1.timestamp.isoformat()
     assert second_payload["timestamp"] == snapshot3.timestamp.isoformat()
+    assert first_payload["exchanges"] == []
+    assert second_payload["exchanges"] == []
 
     latest_dom = await service.get_latest_dom(sub_id)
     assert latest_dom == second_payload
 
+    await service.shutdown()
+
+
+@pytest.mark.anyio
+async def test_market_data_service_streams_bars() -> None:
+    settings = MarketDataServiceSettings(
+        redis_bar_channel="market.bar",
+        redis_channel_prefix="md.",
+        bar_throttle_seconds=0.0,
+        auto_restart=False,
+    )
+    publisher = RecordingPublisher()
+    fake_ib = FakeIBClient()
+    service = MarketDataService(
+        settings,
+        ib_client_factory=lambda: fake_ib,
+        publisher=publisher,
+    )
+
+    contract_id = "CL-CONTRACT"
+    historical = [
+        HistoricalBar(
+            time=datetime(2024, 5, 21, 0, 0, tzinfo=timezone.utc),
+            open=70.0,
+            high=71.0,
+            low=69.5,
+            close=70.5,
+            volume=1000,
+            wap=70.2,
+            count=10,
+        ),
+        HistoricalBar(
+            time=datetime(2024, 5, 21, 0, 1, tzinfo=timezone.utc),
+            open=70.5,
+            high=71.5,
+            low=70.25,
+            close=71.0,
+            volume=1200,
+            wap=70.8,
+            count=12,
+        ),
+    ]
+    fake_ib.historical_data[contract_id] = historical
+
+    subscription = MarketDataSubscription(
+        symbol="CL",
+        sec_type="FUT",
+        exchange="NYMEX",
+        contract=contract_id,
+        enable_dom=False,
+        enable_ticker=False,
+        enable_bars=True,
+        metadata={"venue": "NYMEX"},
+        bar_size="1 min",
+        bar_duration="1 D",
+    )
+
+    sub_id = await service.upsert_subscription(subscription)
+    history = await service.get_historical_bars(sub_id)
+    assert history is not None
+    assert len(history) == 2
+    assert history[0]["open"] == pytest.approx(70.0)
+
+    await fake_ib.wait_for_bars(contract_id)
+
+    live_bar = HistoricalBar(
+        time=datetime(2024, 5, 21, 0, 2, tzinfo=timezone.utc),
+        open=71.0,
+        high=71.75,
+        low=70.9,
+        close=71.5,
+        volume=1500,
+        wap=71.2,
+        count=14,
+    )
+    await fake_ib.push_bar(contract_id, live_bar)
+
+    await asyncio.sleep(0.05)
+
+    assert len(publisher.messages) >= 2
+    snapshot_channel, snapshot_payload = publisher.messages[0]
+    assert snapshot_channel == "md.market.bar"
+    assert snapshot_payload["is_snapshot"] is True
+    assert len(snapshot_payload["bars"]) == 2
+
+    update_channel, update_payload = publisher.messages[-1]
+    assert update_channel == "md.market.bar"
+    assert update_payload["is_snapshot"] is False
+    assert update_payload["bar"]["close"] == pytest.approx(71.5)
+    latest_bar = await service.get_latest_bar(sub_id)
+    assert latest_bar is not None
+    assert latest_bar["timestamp"].startswith("2024-05-21T00:02:00")
+
+    await fake_ib.stop_bars(contract_id)
     await service.shutdown()

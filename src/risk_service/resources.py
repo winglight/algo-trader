@@ -13,6 +13,8 @@ from ..risk.repository import RiskRuleRepository
 if TYPE_CHECKING:  # pragma: no cover - for typing only
     from ..database.engine import AsyncEngine
     from ..redis_client.pubsub import PubSubChannel
+    from .state import RiskStateStore
+    from .subscribers import RiskDataMonitor
 
 __all__ = ["RiskServiceResources"]
 
@@ -27,3 +29,5 @@ class RiskServiceResources:
     publisher: "PubSubChannel" | None = None
     database_factory: Callable[[], "AsyncEngine"] | None = None
     repository: RiskRuleRepository | None = None
+    state_store: "RiskStateStore" | None = None
+    monitor: "RiskDataMonitor" | None = None
