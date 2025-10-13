@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping as MappingABC, Sequence
+from typing import Any
 
 from .engine import AsyncCursorResult, AsyncSession
 from .settings import RetryPolicy
@@ -35,11 +36,61 @@ class BaseRepository:
 
     async def fetch_all(self, sql: str, parameters: Sequence | None = None) -> list:
         result = await self._run(sql, parameters, commit=False)
-        return result.fetchall()
+        rows = await self._consume(result, many=True)
+        return rows
 
     async def fetch_one(self, sql: str, parameters: Sequence | None = None):
         result = await self._run(sql, parameters, commit=False)
-        return result.fetchone()
+        rows = await self._consume(result, many=False)
+        if not rows:
+            return None
+        return rows[0]
+
+    async def _consume(self, result, *, many: bool) -> list[MappingABC[str, Any]]:
+        """Normalize DB-API rows to plain mappings."""
+
+        if hasattr(result, "mappings"):
+            mapping_result = result.mappings()
+            if many:
+                rows = await mapping_result.all()
+            else:
+                first = await mapping_result.first()
+                rows = [] if first is None else [first]
+            return [dict(row) for row in rows]
+
+        fetch = result.fetchall if many else result.fetchone
+        if many:
+            raw_rows = fetch()
+        else:
+            single = fetch()
+            raw_rows = [] if single is None else [single]
+
+        if not raw_rows:
+            return []
+
+        description = getattr(result, "description", None)
+        column_names = [col[0] for col in description or [] if col]
+
+        normalized: list[MappingABC[str, Any]] = []
+        for raw in raw_rows:
+            if raw is None:
+                continue
+            if isinstance(raw, MappingABC):
+                normalized.append(dict(raw))
+                continue
+            if hasattr(raw, "_mapping"):
+                normalized.append(dict(raw._mapping))
+                continue
+            if hasattr(raw, "keys") and callable(getattr(raw, "keys")):
+                keys = list(raw.keys())
+                normalized.append({key: raw[key] for key in keys})
+                continue
+            if column_names:
+                normalized.append({column_names[idx]: value for idx, value in enumerate(raw)})
+                continue
+            normalized.append({str(idx): value for idx, value in enumerate(raw)})
+
+        return normalized
 
     async def _run(
         self,
