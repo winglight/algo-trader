@@ -261,13 +261,25 @@ export const loadMarketSnapshot = async (
   const intervalSeconds = params.intervalSeconds ?? window.intervalSeconds;
   const durationSeconds = params.durationSeconds ?? window.durationSeconds;
 
+  let datasetMissing = false;
+
   const [klinePayload, availabilityPayload] = await Promise.all([
-    fetchMarketKline(token, {
-      symbol: params.symbol,
-      intervalSeconds,
-      durationSeconds,
-      timeframe: params.timeframe ?? null
-    }),
+    (async () => {
+      try {
+        return await fetchMarketKline(token, {
+          symbol: params.symbol,
+          intervalSeconds,
+          durationSeconds,
+          timeframe: params.timeframe ?? null
+        });
+      } catch (error) {
+        if (error instanceof MarketApiError && error.status === 404) {
+          datasetMissing = true;
+          return null;
+        }
+        throw error;
+      }
+    })(),
     (async () => {
       try {
         return await fetchMarketAvailability(token, {
@@ -277,6 +289,7 @@ export const loadMarketSnapshot = async (
         });
       } catch (error) {
         if (error instanceof MarketApiError && error.status === 404) {
+          datasetMissing = true;
           return null;
         }
         throw error;
@@ -284,10 +297,26 @@ export const loadMarketSnapshot = async (
     })()
   ]);
 
-  const kline = mapMarketKline(klinePayload);
+  const kline = klinePayload ? mapMarketKline(klinePayload) : null;
+  const now = new Date();
   const availability = availabilityPayload
-    ? mapMarketAvailability(availabilityPayload, new Date())
-    : null;
-  const ticker = deriveTickerFromKline(kline);
+    ? mapMarketAvailability(availabilityPayload, now)
+    : datasetMissing
+      ? {
+          symbol: params.symbol,
+          timeframe: params.timeframe ?? (kline?.timeframe ?? 'unknown'),
+          fileCount: 0,
+          totalSize: 0,
+          start: null,
+          end: null,
+          refreshedAt: now.toISOString(),
+          status: 'missing' as const,
+          suggestedStart: null,
+          suggestedEnd: null,
+          pendingBackfill: false,
+          backfillJobId: null
+        }
+      : null;
+  const ticker = kline ? deriveTickerFromKline(kline) : null;
   return { kline, availability, ticker };
 };
