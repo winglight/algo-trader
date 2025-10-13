@@ -6,6 +6,7 @@ import {
   setStrategyPerformance,
   updateStrategyStatus
 } from '@store/slices/strategiesSlice';
+import { logout } from '@store/slices/authSlice';
 import type { StrategyItem } from '@features/dashboard/types';
 import {
   getStrategyMetricsSnapshot,
@@ -16,7 +17,11 @@ import {
   type StrategyRecordPayload,
   type StrategyMetricsResponse
 } from './strategyApi';
-import { subscribeWebSocket, type WebSocketSubscription } from './websocketHub';
+import {
+  isAuthenticationFailureCloseEvent,
+  subscribeWebSocket,
+  type WebSocketSubscription
+} from './websocketHub';
 
 interface StrategyRealtimeClientOptions {
   dispatch: AppDispatch;
@@ -122,7 +127,11 @@ export class StrategyRealtimeClient {
       onError: () => {
         this.dispatch(setStrategyFallbackMode('http-polling'));
       },
-      onClose: () => {
+      onClose: (event) => {
+        if (isAuthenticationFailureCloseEvent(event)) {
+          this.dispatch(logout());
+          return;
+        }
         this.dispatch(setStrategyFallbackMode('http-polling'));
         if (this.started) {
           this.startPolling();

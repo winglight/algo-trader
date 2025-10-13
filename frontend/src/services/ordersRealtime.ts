@@ -1,9 +1,14 @@
 import type { AppDispatch } from '@store/index';
 import { setConnectionStatus, setHeartbeat } from '@store/slices/realtimeSlice';
+import { logout } from '@store/slices/authSlice';
 import { upsertOrder, updateOrder } from '@store/slices/ordersSlice';
 import { fetchOrders } from '@store/thunks/orders';
 import { mapOrderEventToChanges, mapOrderRecord, type OrderEventPayload } from './ordersApi';
-import { subscribeWebSocket, type WebSocketSubscription } from './websocketHub';
+import {
+  isAuthenticationFailureCloseEvent,
+  subscribeWebSocket,
+  type WebSocketSubscription
+} from './websocketHub';
 
 interface OrdersRealtimeClientOptions {
   dispatch: AppDispatch;
@@ -85,7 +90,11 @@ export class OrdersRealtimeClient {
       onError: () => {
         this.dispatch(setConnectionStatus({ channel: 'orders', status: 'connecting' }));
       },
-      onClose: () => {
+      onClose: (event) => {
+        if (isAuthenticationFailureCloseEvent(event)) {
+          this.dispatch(logout());
+          return;
+        }
         this.dispatch(setConnectionStatus({ channel: 'orders', status: 'disconnected' }));
         if (this.started) {
           this.startPolling();
