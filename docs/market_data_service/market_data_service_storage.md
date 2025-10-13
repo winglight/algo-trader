@@ -24,6 +24,8 @@
 ### 2.4 `BackfillScheduler`
 - 结合 `LocalDataIndexer` 的索引信息识别缺失区间（`detect_missing`），并将补数任务（`BackfillRequest`）投递至注入的 `TaskQueue`。
 - 任务载荷包含 `symbol`、`data_type`、缺失时间范围与元数据，方便独立 Worker 消费后触发 IB 历史数据请求或其他补数流程。
+- 主程序的 `MarketDataBackfillWorker` 会订阅同名队列，根据 `.env` 中的 `BACKFILL_QUEUE_NAME` 将任务交给 Market Data 服务执行并将结果写入
+  `data/market_data`，随后刷新目录索引。
 
 - 实时订阅写入：`data/market-data/<data_type>/symbol=<symbol>/`，其中 `<data_type>` 为 `bars` 或 `dom`。
 - 文件命名：`<start>-<end>.parquet`，其中 `<start>`、`<end>` 使用 UTC，格式 `YYYYmmddTHHMMSS`。

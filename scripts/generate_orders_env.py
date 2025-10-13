@@ -74,6 +74,16 @@ def _default_content() -> str:
             ORDERS_ENABLE_STATUS_EVENTS={str(orders_settings.enable_status_events).lower()}
             ORDERS_ENABLE_FILL_EVENTS={str(orders_settings.enable_fill_events).lower()}
 
+            # Service discovery registration
+            ORDERS_SERVICE_REGISTRY_ENABLED={str(orders_settings.service_registry_enabled).lower()}
+            ORDERS_SERVICE_REGISTRY_NAME="{orders_settings.service_registry_name}"
+            ORDERS_SERVICE_REGISTRY_SCHEME="{orders_settings.service_registry_scheme}"
+            ORDERS_SERVICE_REGISTRY_HOST="{orders_settings.service_registry_host}"
+            ORDERS_SERVICE_REGISTRY_PORT={orders_settings.service_registry_port}
+            ORDERS_SERVICE_REGISTRY_URL="{orders_settings.service_registry_url or ''}"
+            ORDERS_SERVICE_REGISTRY_KEY="{orders_settings.service_registry_key}"
+            ORDERS_SERVICE_REGISTRY_HEARTBEAT={orders_settings.service_registry_heartbeat}
+
             # Automatic IB client setup (1 to enable, 0 to disable)
             ORDERS_AUTO_CONFIGURE_IB=1
 
