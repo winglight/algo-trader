@@ -50,6 +50,9 @@ class OptimizerServiceSettings:
     service_registry_url: str | None = None
     service_registry_key: str = "services:registry"
     service_registry_heartbeat: float = 30.0
+    market_data_root: str = "data/market-data"
+    market_data_dom_subdirectory: str = "dom"
+    market_data_min_points: int = 10
 
 
 def _split_env_list(value: str | None) -> tuple[str, ...]:
@@ -192,6 +195,17 @@ def load_optimizer_service_settings(
         "OPTIMIZER_UI_STATIC_MOUNT", defaults.ui_static_mount
     ) or defaults.ui_static_mount
 
+    market_data_root = env.get(
+        "OPTIMIZER_MARKET_DATA_ROOT", defaults.market_data_root
+    ) or defaults.market_data_root
+    market_data_dom_subdirectory = env.get(
+        "OPTIMIZER_MARKET_DATA_DOM_SUBDIR", defaults.market_data_dom_subdirectory
+    ) or defaults.market_data_dom_subdirectory
+    market_data_min_points = _coerce_int(
+        env.get("OPTIMIZER_MARKET_DATA_MIN_POINTS"),
+        default=defaults.market_data_min_points,
+    )
+
     return OptimizerServiceSettings(
         app_name=app_name,
         version=version,
@@ -249,4 +263,7 @@ def load_optimizer_service_settings(
             env.get("OPTIMIZER_SERVICE_REGISTRY_HEARTBEAT"),
             default=defaults.service_registry_heartbeat,
         ),
+        market_data_root=market_data_root,
+        market_data_dom_subdirectory=market_data_dom_subdirectory,
+        market_data_min_points=max(3, market_data_min_points),
     )

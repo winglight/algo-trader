@@ -21,6 +21,8 @@ from src.market_data.config import (
     load_market_data_settings,
 )
 
+from scripts.pubsub_channels import resolve_market_data_channels
+
 
 def _serialise_cors(values: tuple[str, ...]) -> str:
     if not values:
@@ -33,6 +35,7 @@ def _default_content() -> str:
 
     api_settings = load_market_data_api_settings(env)
     service_settings = load_market_data_settings(env)
+    market_channels = resolve_market_data_channels(env)
 
     shared_env = load_shared_env_values()
     redis_url = shared_env["REDIS_URL"]
@@ -77,16 +80,31 @@ def _default_content() -> str:
             MARKET_DATA_CORS_ALLOW_HEADERS={_serialise_cors(api_settings.cors_allow_headers)}
 
             # Redis publish/subscribe channels
-            MARKET_DATA_REDIS_CHANNEL_PREFIX="{service_settings.redis_channel_prefix}"
-            MARKET_DATA_REDIS_DOM_CHANNEL="{service_settings.redis_dom_channel}"
-            MARKET_DATA_REDIS_TICKER_CHANNEL="{service_settings.redis_ticker_channel}"
+            MARKET_DATA_REDIS_CHANNEL_PREFIX="{market_channels['MARKET_DATA_REDIS_CHANNEL_PREFIX']}"
+            MARKET_DATA_REDIS_DOM_CHANNEL="{market_channels['MARKET_DATA_REDIS_DOM_CHANNEL']}"
+            MARKET_DATA_REDIS_TICKER_CHANNEL="{market_channels['MARKET_DATA_REDIS_TICKER_CHANNEL']}"
+            MARKET_DATA_REDIS_BAR_CHANNEL="{market_channels['MARKET_DATA_REDIS_BAR_CHANNEL']}"
 
             # Subscription defaults
             MARKET_DATA_DEFAULT_DEPTH_ROWS={service_settings.default_depth_rows}
             MARKET_DATA_DOM_THROTTLE_SECONDS={service_settings.dom_throttle_seconds}
             MARKET_DATA_PRICE_THROTTLE_SECONDS={service_settings.price_throttle_seconds}
+            MARKET_DATA_BAR_THROTTLE_SECONDS={service_settings.bar_throttle_seconds}
             MARKET_DATA_AUTO_RESTART={str(service_settings.auto_restart).lower()}
             MARKET_DATA_RESTART_DELAY_SECONDS={service_settings.restart_delay_seconds}
+            MARKET_DATA_DEFAULT_BAR_SIZE="{service_settings.default_bar_size}"
+            MARKET_DATA_DEFAULT_BAR_DURATION="{service_settings.default_bar_duration}"
+            MARKET_DATA_DEFAULT_BAR_WHAT_TO_SHOW="{service_settings.default_bar_what_to_show}"
+            MARKET_DATA_DEFAULT_BAR_USE_RTH={str(service_settings.default_bar_use_rth).lower()}
+
+            # Local persistence configuration
+            MARKET_DATA_PERSISTENCE_ENABLED={str(service_settings.persistence.enabled).lower()}
+            MARKET_DATA_PERSISTENCE_BASE_PATH="{service_settings.persistence.base_path}"
+            MARKET_DATA_PERSISTENCE_BARS_SUBDIR="{service_settings.persistence.bars_subdirectory}"
+            MARKET_DATA_PERSISTENCE_DOM_SUBDIR="{service_settings.persistence.dom_subdirectory}"
+            MARKET_DATA_PERSISTENCE_FLUSH_INTERVAL_SECONDS={service_settings.persistence.flush_interval_seconds}
+            MARKET_DATA_PERSISTENCE_MAX_BATCH_SIZE={service_settings.persistence.max_batch_size}
+            MARKET_DATA_PERSISTENCE_MAX_QUEUE_SIZE={service_settings.persistence.max_queue_size}
 
             # Logging configuration
             LOG_DIR={log_dir}

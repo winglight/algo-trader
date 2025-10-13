@@ -15,27 +15,29 @@ from src.ib.market_data import DOMLevel
 
 
 class DummyEvent:
-    def __init__(self, ticker):
-        self._ticker = ticker
-        self._handlers: list = []
+    def __init__(self, value=None):
+        self._value = value
+        self.handlers: list = []
 
     def __iadd__(self, handler):
-        self._handlers.append(handler)
+        self.handlers.append(handler)
         return self
 
     def __isub__(self, handler):
-        self._handlers.remove(handler)
+        self.handlers.remove(handler)
         return self
 
-    def emit(self):
-        for handler in list(self._handlers):
-            handler(self._ticker)
+    def emit(self, value=None):
+        payload = self._value if value is None else value
+        for handler in list(self.handlers):
+            handler(payload)
 
 
 class DummyTicker:
-    def __init__(self, contract=None):
+    def __init__(self, contract=None, pending_event: DummyEvent | None = None):
         self.contract = contract
         self.updateEvent = DummyEvent(self)
+        self._pending_event = pending_event
         self.domBids: list = []
         self.domAsks: list = []
         self.bid = None
@@ -43,6 +45,12 @@ class DummyTicker:
         self.last = None
         self.lastSize = None
         self.close = None
+        self.bidSize = None
+        self.askSize = None
+        self.open = None
+        self.high = None
+        self.low = None
+        self.volume = None
 
     def push_dom(self, bids, asks):
         self.domBids = bids
@@ -53,6 +61,8 @@ class DummyTicker:
         for key, value in kwargs.items():
             setattr(self, key, value)
         self.updateEvent.emit()
+        if self._pending_event is not None:
+            self._pending_event.emit([self])
 
 
 class FakeIB:
@@ -73,6 +83,19 @@ class FakeIB:
         self.market_event = asyncio.Event()
         self.next_order_id = 9001
         self.account_id = "DU123"
+        self.pendingTickersEvent = DummyEvent()
+        self.depth_exchange_calls = 0
+        self.depth_exchanges = [
+            SimpleNamespace(
+                exchange="CME",
+                secType="FUT",
+                listingExchange="GLOBEX",
+                description="CME Futures",
+                dataType="DEEP",
+                aggGroup=2,
+            )
+        ]
+        self._tickers_by_id: dict[int, DummyTicker] = {}
 
     async def connectAsync(self, host, port, clientId, timeout, readonly):
         self.connect_calls.append((host, port, clientId, timeout, readonly))
@@ -102,7 +125,7 @@ class FakeIB:
         return list(self.historical_data)
 
     def reqMktDepth(self, contract, numRows):
-        ticker = DummyTicker(contract)
+        ticker = DummyTicker(contract, pending_event=None)
         self.depth_requests.append((contract, numRows))
         self.last_depth_ticker = ticker
         self.depth_event.set()
@@ -111,15 +134,23 @@ class FakeIB:
     def cancelMktDepth(self, contract):
         self.cancel_depth.append(contract)
 
+    def reqMktDepthExchanges(self):
+        self.depth_exchange_calls += 1
+        return list(self.depth_exchanges)
+
     def reqMktData(self, contract, genericTickList, snapshot, regulatorySnapshot):
-        ticker = DummyTicker(contract)
+        ticker = DummyTicker(contract, pending_event=self.pendingTickersEvent)
         self.market_data_requests.append((contract, genericTickList, snapshot, regulatorySnapshot))
         self.last_market_ticker = ticker
         self.market_event.set()
+        self._tickers_by_id[id(contract)] = ticker
         return ticker
 
     def cancelMktData(self, contract):
         self.cancel_market_data.append(contract)
+
+    def ticker(self, contract):
+        return self._tickers_by_id.get(id(contract))
 
     def placeOrder(self, contract, order):
         order.orderId = self.next_order_id
@@ -282,12 +313,29 @@ def test_stream_real_time_price():
         fake_ib.market_event.clear()
         ticker = fake_ib.last_market_ticker
         assert ticker is not None
-        ticker.push_price(bid=101.0, ask=101.5, last=101.2, lastSize=3, close=100.5)
+        await asyncio.sleep(0)
+        assert len(fake_ib.pendingTickersEvent.handlers) == 1
+        ticker.push_price(
+            bid=101.0,
+            ask=101.5,
+            last=101.2,
+            lastSize=3,
+            close=100.5,
+            bidSize=10,
+            askSize=12,
+            open=99.5,
+            high=102.0,
+            low=98.75,
+            volume=5000,
+        )
 
         tick = await asyncio.wait_for(task, 0.2)
         assert tick.bid == 101.0
+        assert tick.bid_size == 10
+        assert tick.volume == 5000
         await agen.aclose()
         assert fake_ib.cancel_market_data
+        assert len(fake_ib.pendingTickersEvent.handlers) == 0
 
     asyncio.run(main())
 
@@ -307,12 +355,24 @@ def test_stream_market_depth():
         fake_ib.depth_event.clear()
         ticker = fake_ib.last_depth_ticker
         assert ticker is not None
+        await asyncio.sleep(0)
+        assert fake_ib.depth_exchange_calls == 1
         bids = [SimpleNamespace(price=100.0, size=1.0, marketMaker="MM1", position=0)]
         asks = [SimpleNamespace(price=101.0, size=2.0, marketMaker="MM2", position=0)]
         ticker.push_dom(bids, asks)
 
         snapshot = await asyncio.wait_for(task, 0.2)
         assert snapshot.bids[0] == DOMLevel(price=100.0, size=1.0, market_maker="MM1", position=0)
+        assert snapshot.exchanges == (
+            {
+                "exchange": "CME",
+                "secType": "FUT",
+                "listingExchange": "GLOBEX",
+                "description": "CME Futures",
+                "dataType": "DEEP",
+                "aggGroup": 2,
+            },
+        )
         await agen.aclose()
         assert fake_ib.cancel_depth
 

@@ -28,6 +28,8 @@ from .config import RiskServiceSettings
 from .resources import RiskServiceResources
 from .routes import include_routes
 from .service import RiskService
+from .state import RiskStateStore
+from .subscribers import RiskDataMonitor
 
 __all__ = ["create_app"]
 
@@ -97,6 +99,7 @@ def create_app(
         engine=resources.engine,
         publisher=resources.publisher,
         repository=resources.repository,
+        state_store=resources.state_store,
     )
 
     @asynccontextmanager
@@ -109,6 +112,8 @@ def create_app(
 
         redis_client = None
         registrar: ServiceRegistrar | None = None
+        monitor: RiskDataMonitor | None = resources.monitor
+        pubsub_channel: PubSubChannel | None = resources.publisher
         if resources.redis_manager is not None:
             try:
                 redis_client = await resources.redis_manager.init_pool()
@@ -117,10 +122,10 @@ def create_app(
                     "Redis support is required but the dependency is not available."
                 ) from exc
             app.state.redis_client = redis_client
-            if resources.publisher is None:
-                risk_service.set_publisher(PubSubChannel(resources.redis_manager))
-            else:
-                risk_service.set_publisher(resources.publisher)
+            if pubsub_channel is None:
+                pubsub_channel = PubSubChannel(resources.redis_manager)
+                resources.publisher = pubsub_channel
+            risk_service.set_publisher(pubsub_channel)
             if settings.service_registry_enabled:
                 if hasattr(resources.redis_manager, "get_client"):
                     registration = ServiceRegistrationConfig(
@@ -155,10 +160,25 @@ def create_app(
         risk_service.set_repository(repository)
         resources.repository = repository
 
+        state_store = resources.state_store
+        if state_store is None:
+            state_store = RiskStateStore()
+            resources.state_store = state_store
+        risk_service.set_state_store(state_store)
+
+        if monitor is None and pubsub_channel is not None:
+            monitor = RiskDataMonitor(settings, risk_service, pubsub_channel, state_store)
+            resources.monitor = monitor
+
         app.state.risk_service = risk_service
         app.state.risk_repository = repository
+        app.state.risk_state_store = state_store
+        if monitor is not None:
+            app.state.risk_monitor = monitor
 
         await risk_service.startup()
+        if monitor is not None:
+            await monitor.start()
 
         if registrar is not None:
             try:
@@ -171,6 +191,11 @@ def create_app(
         try:
             yield
         finally:
+            if monitor is not None:
+                try:
+                    await monitor.stop()
+                except Exception:  # pragma: no cover - defensive cleanup
+                    LOGGER.exception("Failed to stop risk data monitor during shutdown")
             await risk_service.shutdown()
             if registrar is not None:
                 try:

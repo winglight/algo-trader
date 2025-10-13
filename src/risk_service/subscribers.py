@@ -1,0 +1,157 @@
+"""Background subscribers that hydrate risk state from Redis channels."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Mapping, Sequence
+
+from ..redis_client.pubsub import PubSubChannel
+from ..risk.engine import PositionRiskContext
+from ..risk.models import RiskRule
+from .config import RiskServiceSettings
+from .service import RiskService
+from .state import PositionState, PriceState, RiskStateStore, compute_unrealized_pnl
+
+__all__ = ["RiskDataMonitor"]
+
+LOGGER = logging.getLogger(__name__)
+
+
+class RiskDataMonitor:
+    """Subscribe to account positions and market prices to trigger risk checks."""
+
+    def __init__(
+        self,
+        settings: RiskServiceSettings,
+        service: RiskService,
+        pubsub: PubSubChannel,
+        state_store: RiskStateStore,
+    ) -> None:
+        self._settings = settings
+        self._service = service
+        self._pubsub = pubsub
+        self._state = state_store
+        self._tasks: list[asyncio.Task[None]] = []
+        self._shutdown = asyncio.Event()
+
+    async def start(self) -> None:
+        if self._tasks:
+            return
+        self._shutdown.clear()
+        ticker_channel = _full_channel(
+            self._settings.market_data_channel_prefix,
+            self._settings.market_data_ticker_channel,
+        )
+        positions_channel = _full_channel(
+            self._settings.account_channel_prefix,
+            self._settings.account_positions_channel,
+        )
+        if ticker_channel:
+            self._tasks.append(
+                asyncio.create_task(
+                    self._consume_prices(ticker_channel), name="risk-price-subscriber"
+                )
+            )
+        if positions_channel:
+            self._tasks.append(
+                asyncio.create_task(
+                    self._consume_positions(positions_channel),
+                    name="risk-positions-subscriber",
+                )
+            )
+
+    async def stop(self) -> None:
+        if not self._tasks:
+            return
+        for task in list(self._tasks):
+            task.cancel()
+        for task in list(self._tasks):
+            try:
+                await task
+            except asyncio.CancelledError:
+                continue
+            except Exception:  # pragma: no cover - defensive cleanup
+                LOGGER.exception("Risk data monitor task failed during shutdown")
+        self._tasks.clear()
+        self._shutdown.set()
+
+    async def _consume_prices(self, channel: str) -> None:
+        try:
+            async for payload in await self._pubsub.listen(channel):
+                if not isinstance(payload, Mapping):
+                    LOGGER.debug("Ignoring non-mapping price payload: %s", payload)
+                    continue
+                try:
+                    price = await self._state.update_price(payload)
+                except Exception:  # pragma: no cover - defensive logging
+                    LOGGER.exception("Failed to update price cache for payload: %s", payload)
+                    continue
+                if price is None:
+                    continue
+                await self._evaluate_price(price)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # pragma: no cover - unexpected runtime failure
+            LOGGER.exception("Price subscription task failed for channel %s", channel)
+
+    async def _consume_positions(self, channel: str) -> None:
+        try:
+            async for payload in await self._pubsub.listen(channel):
+                if not isinstance(payload, Mapping):
+                    LOGGER.debug("Ignoring non-mapping position payload: %s", payload)
+                    continue
+                try:
+                    positions = await self._state.update_positions(payload)
+                except Exception:  # pragma: no cover - defensive logging
+                    LOGGER.exception("Failed to update position cache for payload: %s", payload)
+                    continue
+                if not positions:
+                    continue
+                await self._evaluate_positions(positions)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # pragma: no cover - unexpected runtime failure
+            LOGGER.exception("Position subscription task failed for channel %s", channel)
+
+    async def _evaluate_price(self, price: PriceState) -> None:
+        position = await self._state.get_position(price.symbol)
+        if position is None:
+            return
+        await self._evaluate_position(position, price)
+
+    async def _evaluate_positions(self, positions: Sequence[PositionState]) -> None:
+        for position in positions:
+            if abs(position.quantity) < 1e-9:
+                continue
+            price = await self._state.get_price(position.symbol)
+            await self._evaluate_position(position, price)
+
+    async def _evaluate_position(
+        self, position: PositionState, price: PriceState | None
+    ) -> None:
+        market_price = price.best_price() if price else None
+        unrealized = compute_unrealized_pnl(position.quantity, position.avg_cost, market_price)
+        context = PositionRiskContext(
+            symbol=position.symbol,
+            quantity=position.quantity,
+            avg_cost=position.avg_cost,
+            market_price=market_price,
+            unrealized_pnl=unrealized,
+        )
+        try:
+            await self._service.evaluate_position(context)
+        except Exception:  # pragma: no cover - defensive logging
+            LOGGER.exception("Risk evaluation failed for position %s", position.symbol)
+
+    async def wait_stopped(self) -> None:
+        await self._shutdown.wait()
+
+    def tracked_rules(self) -> Sequence[RiskRule]:
+        """Expose currently managed rules for diagnostics."""
+
+        return self._service.engine.list_rules()
+
+
+def _full_channel(prefix: str, name: str) -> str:
+    return f"{prefix or ''}{name}" if name else ""

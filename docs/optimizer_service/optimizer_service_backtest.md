@@ -9,7 +9,7 @@
   - 对每个参数组合输出收益率、年化收益、平均收益、波动率、Sharpe、最大回撤、胜率与成交次数，最终挑选满足目标函数（`sharpe`、`return`、`max_drawdown` 等）的最佳组合。 【F:src/optimizer_service/backtest.py†L1-L219】
   - 在执行过程中调用服务注入的 `ProgressReporter`，上报当前组合序号、得分与累计进度，服务层会持久化并广播进度。 【F:src/optimizer_service/backtest.py†L130-L173】【F:src/optimizer_service/service.py†L78-L164】
 
-- 数据集由 `BacktestDataset` 封装，校验历史价格点位数量与正值约束，后续可替换为实际的行情回放数据源。 【F:src/optimizer_service/backtest.py†L11-L61】
+- 数据集由 `BacktestDataset` 封装，校验历史价格点位数量与正值约束。新增的 `DOMDatasetLoader` 会从 `data/market-data/dom` 目录读取 Parquet 持久化的盘口快照，自动聚合 `mid_price`/买卖价推导出价格序列并缓存，供 `GridSearchBacktestEngine` 按 `metadata.symbol` 等字段加载。 【F:src/optimizer_service/backtest.py†L1-L219】【F:src/optimizer_service/data_loader.py†L1-L147】
 
 ## 2. 服务层能力增强
 
@@ -33,7 +33,7 @@
 
 ## 4. 后续扩展建议
 
-1. 将 `BacktestDataset` 的价格源对接 Market Data 服务的历史行情查询，支撑真实策略验证。
+1. 在现有 DOM Parquet 数据的基础上扩展对 K 线、成交明细等更多行情快照的加载策略，为不同类型策略提供更丰富的回测样本。
 2. 在 `GridSearchBacktestEngine` 中增加自定义目标函数与更多策略模拟器（如多因子、风险平价）。
 3. 将评估结果推送到 Redis 事件流或对象存储，便于长周期任务下载完整明细。
 4. 为大规模参数网格引入分批提交与批量持久化，避免单次任务数据量过大。

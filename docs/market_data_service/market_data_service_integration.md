@@ -10,6 +10,8 @@
   - `fetch_historical()`：代理 `/market/historical`，支持 `symbol/timeframe/start/end` 参数，返回 `MarketDataRangeResponse`。
   - `fetch_kline()`：代理 `/market/kline`，封装聚合区间、时长与可选 `end`。
   - `fetch_availability()`：代理 `/market/availability`，可通过 `refresh` 强制索引刷新，并在缺失数据时返回建议回补区间，结构详见《[接口设计说明](./market_data_service_availability.md)》。
+  - `start_subscription()`/`stop_subscription()`/`list_subscriptions()`：代理 `/market/subscription/*` 控制订阅生命周期，透出 `MarketDataSubscriptionConfig`、`MarketDataSubscriptionResponse`、`MarketDataSubscriptionStopResponse`。
+  - `fetch_latest_bar()`/`fetch_latest_ticker()`/`fetch_latest_dom()`/`fetch_latest_price()`：代理实时快照接口，提供最新 K 线、盘口、Ticker 以及派生价格视图。
 - 对下游响应统一做 JSON 校验并转换为 Pydantic 模型，异常时抛出 `MarketDataServiceResponseError`/`MarketDataServiceUnavailable`，便于路由层处理。
 
 ## 3. 主程序路由
@@ -17,6 +19,13 @@
   - `GET /api/market/historical` → `MarketDataRangeResponse`
   - `GET /api/market/kline` → `MarketDataKlineResponse`
   - `GET /api/market/availability` → `MarketDataAvailability`
+  - `POST /api/market/subscription/start` → `MarketDataSubscriptionResponse`
+  - `POST /api/market/subscription/stop` → `MarketDataSubscriptionStopResponse`
+  - `GET /api/market/subscription` → `list[MarketDataSubscriptionConfig]`
+  - `GET /api/market/bar/latest` → `MarketLatestBarResponse`
+  - `GET /api/market/ticker/latest` → `MarketLatestTickerResponse`
+  - `GET /api/market/dom/latest` → `MarketLatestDOMResponse`
+  - `GET /api/market/price` → `MarketDataPriceResponse`
 - 路由在 `src/server/routes/__init__.py` 中注册，确保与系统、订单等模块一致地出现在主程序 OpenAPI。
 
 ## 4. 配置与生命周期
@@ -26,15 +35,15 @@
 - `create_app()` 根据配置或 `AppResources` 自动构建 `MarketDataServiceClient`，并在应用关闭时释放 HTTP 客户端。
 
 ## 5. WebSocket 转发
-- 当 `APP_WS_CHANNELS` 未显式配置时，`AppSettings` 默认包含上述三个行情频道。
-- `forward_redis_events` 会读取 `websocket_channel_mappings`，将 Redis 消息透传到前端订阅的 `market.ticker`/`market.dom`/`market.depth` 事件。
+- 当 `APP_WS_CHANNELS` 未显式配置时，`AppSettings` 默认包含 `market.ticker`、`market.dom`、`market.depth` 与新增的 `market.bar` 行情频道。
+- `forward_redis_events` 会读取 `websocket_channel_mappings`，将 Redis 消息透传到前端订阅的 `market.ticker`/`market.dom`/`market.depth`/`market.bar` 事件。
 
 ## 6. 测试覆盖
 - `tests/server/test_routes.py` 新增端到端代理用例：
   - 验证历史、聚合、可用性接口会携带鉴权头并正确转发查询参数。
+  - 覆盖订阅启停、订阅列表与实时快照代理路径，确保请求体/查询参数与响应模型符合预期。
 - 校验当下游返回缺失状态时主程序能够透传 `status=missing`、`suggested_*` 字段，并在 `refresh=true` 时回传自动回补任务标识。
   - 检查默认 WebSocket 频道与文档聚合行为。
 
 ## 7. 后续工作
-- 与 Market Data 服务订阅推送打通后，可在主程序内增加 `/api/market/subscribe` 等控制接口。
-- 按需扩展客户端以覆盖实时快照 REST 查询或补数触发操作。
+- 后续可在主程序中根据策略或用户分组扩展订阅模板管理、批量启停等高级能力，并结合前端订阅配置面板提供可视化控制。

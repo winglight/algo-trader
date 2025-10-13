@@ -15,9 +15,12 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from _env_shared import load_shared_env_values
+from src.account.config import load_account_settings
 from src.ib.config import IBGatewaySettings
 from src.risk.config import load_risk_settings
 from src.risk_service.config import load_risk_service_settings
+
+from scripts.pubsub_channels import resolve_market_data_channels
 
 
 def _serialise_cors(values: tuple[str, ...]) -> str:
@@ -37,6 +40,8 @@ def _default_content() -> str:
 
     service_settings = load_risk_service_settings(env)
     engine_settings = load_risk_settings(env)
+    market_channels = resolve_market_data_channels(env)
+    account_settings = load_account_settings(env)
 
     shared_env = load_shared_env_values()
     shared_env_with_quotes = load_shared_env_values(
@@ -98,6 +103,16 @@ def _default_content() -> str:
             RISK_PUBLISH_METRICS={str(service_settings.publish_metrics).lower()}
             RISK_EVENT_HISTORY_LIMIT={service_settings.event_history_limit}
             RISK_PERFORMANCE_METRICS="{performance_metrics}"
+
+            # Market data subscription channels (shared with strategy & market_data services)
+            MARKET_DATA_REDIS_CHANNEL_PREFIX="{market_channels['MARKET_DATA_REDIS_CHANNEL_PREFIX']}"
+            MARKET_DATA_REDIS_DOM_CHANNEL="{market_channels['MARKET_DATA_REDIS_DOM_CHANNEL']}"
+            MARKET_DATA_REDIS_TICKER_CHANNEL="{market_channels['MARKET_DATA_REDIS_TICKER_CHANNEL']}"
+            MARKET_DATA_REDIS_BAR_CHANNEL="{market_channels['MARKET_DATA_REDIS_BAR_CHANNEL']}"
+
+            # Account position subscription channel
+            ACCOUNT_REDIS_CHANNEL_PREFIX="{account_settings.redis_channel_prefix}"
+            ACCOUNT_REDIS_POSITIONS_CHANNEL="{account_settings.redis_positions_channel}"
 
             # Risk engine tuning
             RISK_TRAILING_COOLDOWN={engine_settings.trailing_cooldown_seconds}

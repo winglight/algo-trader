@@ -265,21 +265,73 @@ class IBAsyncClient:
             )
             result: list[HistoricalBar] = []
             for bar in bars:
-                result.append(
-                    HistoricalBar(
-                        time=_parse_ib_datetime(getattr(bar, "date", datetime.now(timezone.utc))),
-                        open=float(getattr(bar, "open", 0.0) or 0.0),
-                        high=float(getattr(bar, "high", 0.0) or 0.0),
-                        low=float(getattr(bar, "low", 0.0) or 0.0),
-                        close=float(getattr(bar, "close", 0.0) or 0.0),
-                        volume=float(getattr(bar, "volume", 0.0) or 0.0),
-                        wap=_optional_float(getattr(bar, "wap", None)),
-                        count=_optional_int(getattr(bar, "barCount", None)),
-                    )
-                )
+                result.append(_build_historical_bar(bar))
             return result
 
         return await self._run_with_ib_async(fetch)
+
+    async def stream_historical_bars(
+        self,
+        contract: Any,
+        *,
+        end_datetime: str = "",
+        duration: str = "1 D",
+        bar_size: str = "1 min",
+        what_to_show: str = "TRADES",
+        use_rth: bool = True,
+        keep_up_to_date: bool = True,
+        emit_history: bool = False,
+    ) -> AsyncIterator[HistoricalBar]:
+        """Yield historical bars followed by incremental updates."""
+
+        queue: asyncio.Queue[HistoricalBar] = asyncio.Queue(
+            self._settings.market_data_queue_size
+        )
+        await self.ensure_connected()
+        loop = self._loop or asyncio.get_running_loop()
+
+        try:
+            bars = await self._run_with_ib(
+                lambda client: client.reqHistoricalData(
+                    contract,
+                    endDateTime=end_datetime,
+                    durationStr=duration,
+                    barSizeSetting=bar_size,
+                    whatToShow=what_to_show,
+                    useRTH=use_rth,
+                    keepUpToDate=keep_up_to_date,
+                )
+            )
+        except Exception as exc:  # pragma: no cover - network failure
+            raise IBMarketDataError("Failed to subscribe to historical bars") from exc
+
+        if emit_history:
+            for bar in list(bars):
+                loop.call_soon_threadsafe(_queue_offer, queue, _build_historical_bar(bar))
+
+        def handle(updated_bars: Any, has_new_bar: bool | None = None) -> None:
+            try:
+                if not updated_bars:
+                    return
+                latest = updated_bars[-1]
+            except Exception:  # pragma: no cover - defensive
+                latest = getattr(bars, "last", None) or getattr(updated_bars, "last", None)
+            if latest is None:
+                return
+            loop.call_soon_threadsafe(
+                _queue_offer,
+                queue,
+                _build_historical_bar(latest),
+            )
+
+        bars.updateEvent += handle  # type: ignore[attr-defined]
+
+        try:
+            while True:
+                yield await queue.get()
+        finally:
+            bars.updateEvent -= handle  # type: ignore[attr-defined]
+            await self._run_with_ib(lambda client: client.cancelHistoricalData(bars))
 
     async def stream_market_depth(
         self,
@@ -294,13 +346,21 @@ class IBAsyncClient:
         loop = self._loop or asyncio.get_running_loop()
         depth_rows = depth or self._settings.market_data_depth_rows
 
+        exchanges: tuple[dict[str, Any], ...] = ()
+        try:
+            raw_exchanges = await self._run_with_ib(lambda client: client.reqMktDepthExchanges())
+        except Exception:  # pragma: no cover - best effort metadata fetch
+            LOGGER.debug("Failed to fetch market depth exchanges metadata", exc_info=True)
+        else:
+            exchanges = _build_depth_exchanges(raw_exchanges, contract)
+
         try:
             ticker = await self._run_with_ib(lambda client: client.reqMktDepth(contract, numRows=depth_rows))
         except Exception as exc:  # pragma: no cover - network failure
             raise IBMarketDataError("Failed to subscribe to market depth") from exc
 
         def handle(_ticker: Any) -> None:
-            snapshot = _build_dom_snapshot(ticker)
+            snapshot = _build_dom_snapshot(ticker, exchanges)
             loop.call_soon_threadsafe(_queue_offer, queue, snapshot)
 
         ticker.updateEvent += handle  # type: ignore[attr-defined]
@@ -321,7 +381,7 @@ class IBAsyncClient:
         """Yield real-time price ticks."""
 
         queue: asyncio.Queue[RealTimePrice] = asyncio.Queue(self._settings.market_data_queue_size)
-        await self.ensure_connected()
+        ib = await self.ensure_connected()
         loop = self._loop or asyncio.get_running_loop()
 
         try:
@@ -331,17 +391,41 @@ class IBAsyncClient:
         except Exception as exc:  # pragma: no cover - network failure
             raise IBMarketDataError("Failed to subscribe to real-time prices") from exc
 
-        def handle(_ticker: Any) -> None:
-            tick = _build_realtime_price(ticker)
-            loop.call_soon_threadsafe(_queue_offer, queue, tick)
+        reference_ticker = _resolve_reference_ticker(ib, contract, ticker)
+        pending_event = getattr(ib, "pendingTickersEvent", None)
 
-        ticker.updateEvent += handle  # type: ignore[attr-defined]
+        def handle_pending(pending: Any) -> None:
+            for candidate in _iter_tickers(pending):
+                if _tickers_match(candidate, reference_ticker):
+                    loop.call_soon_threadsafe(
+                        _queue_offer,
+                        queue,
+                        _build_realtime_price(candidate),
+                    )
+                    break
+
+        def handle_update(_ticker: Any) -> None:
+            loop.call_soon_threadsafe(
+                _queue_offer,
+                queue,
+                _build_realtime_price(_ticker),
+            )
+
+        use_pending = pending_event is not None
+        if use_pending:
+            pending_event += handle_pending  # type: ignore[attr-defined]
+        else:  # pragma: no cover - fallback when pending event unavailable
+            LOGGER.debug("pendingTickersEvent unavailable; falling back to per-ticker updates")
+            ticker.updateEvent += handle_update  # type: ignore[attr-defined]
 
         try:
             while True:
                 yield await queue.get()
         finally:
-            ticker.updateEvent -= handle  # type: ignore[attr-defined]
+            if use_pending:
+                pending_event -= handle_pending  # type: ignore[attr-defined]
+            else:  # pragma: no cover - fallback when pending event unavailable
+                ticker.updateEvent -= handle_update  # type: ignore[attr-defined]
             await self._run_with_ib(lambda client: client.cancelMktData(contract))
 
     async def _submit_order(self, contract: Any, order: Any) -> OrderResult:
@@ -454,7 +538,22 @@ def _queue_offer(queue: "asyncio.Queue[T]", item: T) -> None:
             pass
 
 
-def _build_dom_snapshot(ticker: Any) -> DOMSnapshot:
+def _build_historical_bar(bar: Any) -> HistoricalBar:
+    return HistoricalBar(
+        time=_parse_ib_datetime(getattr(bar, "date", datetime.now(timezone.utc))),
+        open=float(getattr(bar, "open", 0.0) or 0.0),
+        high=float(getattr(bar, "high", 0.0) or 0.0),
+        low=float(getattr(bar, "low", 0.0) or 0.0),
+        close=float(getattr(bar, "close", 0.0) or 0.0),
+        volume=float(getattr(bar, "volume", 0.0) or 0.0),
+        wap=_optional_float(getattr(bar, "wap", None)),
+        count=_optional_int(getattr(bar, "barCount", None)),
+    )
+
+
+def _build_dom_snapshot(
+    ticker: Any, exchanges: tuple[dict[str, Any], ...] | None = None
+) -> DOMSnapshot:
     bids = tuple(
         DOMLevel(
             price=float(getattr(level, "price", 0.0) or 0.0),
@@ -473,7 +572,92 @@ def _build_dom_snapshot(ticker: Any) -> DOMSnapshot:
         )
         for level in getattr(ticker, "domAsks", [])
     )
-    return DOMSnapshot(bids=bids, asks=asks, timestamp=datetime.now(timezone.utc))
+    return DOMSnapshot(
+        bids=bids,
+        asks=asks,
+        timestamp=datetime.now(timezone.utc),
+        exchanges=tuple(exchanges or ()),
+    )
+
+
+def _resolve_reference_ticker(ib: Any, contract: Any, fallback: Any) -> Any:
+    ticker_func = getattr(ib, "ticker", None)
+    if callable(ticker_func):
+        try:
+            reference = ticker_func(contract)
+        except Exception:  # pragma: no cover - defensive
+            LOGGER.debug("Failed to resolve ticker() reference", exc_info=True)
+        else:
+            if reference is not None:
+                return reference
+    return fallback
+
+
+def _iter_tickers(container: Any) -> tuple[Any, ...]:
+    if container is None:
+        return ()
+    if isinstance(container, tuple):
+        return container
+    if isinstance(container, list):
+        return tuple(container)
+    if isinstance(container, set):
+        return tuple(container)
+    return (container,)
+
+
+def _tickers_match(left: Any, right: Any) -> bool:
+    if left is right:
+        return True
+    left_contract = getattr(left, "contract", None)
+    right_contract = getattr(right, "contract", None)
+    if left_contract is right_contract and left_contract is not None:
+        return True
+    left_id = _optional_int(getattr(left_contract, "conId", None))
+    right_id = _optional_int(getattr(right_contract, "conId", None))
+    if left_id is not None and right_id is not None and left_id == right_id:
+        return True
+    left_symbol = getattr(left_contract, "symbol", None)
+    right_symbol = getattr(right_contract, "symbol", None)
+    left_sec_type = getattr(left_contract, "secType", None)
+    right_sec_type = getattr(right_contract, "secType", None)
+    left_exchange = getattr(left_contract, "exchange", None)
+    right_exchange = getattr(right_contract, "exchange", None)
+    if left_symbol and right_symbol and left_symbol == right_symbol:
+        if not left_sec_type or not right_sec_type or left_sec_type == right_sec_type:
+            if not left_exchange or not right_exchange or left_exchange == right_exchange:
+                return True
+    return False
+
+
+def _build_depth_exchanges(raw: Any, contract: Any) -> tuple[dict[str, Any], ...]:
+    result: list[dict[str, Any]] = []
+    iterable = raw if isinstance(raw, (list, tuple)) else list(raw or [])
+    for entry in iterable:
+        payload: dict[str, Any] = {}
+        for attr in (
+            "exchange",
+            "secType",
+            "listingExchange",
+            "description",
+            "dataType",
+        ):
+            value = getattr(entry, attr, None)
+            if value not in (None, ""):
+                payload[attr] = value
+        agg_group = _optional_int(getattr(entry, "aggGroup", None))
+        if agg_group is not None:
+            payload["aggGroup"] = agg_group
+        if not payload:
+            continue
+        result.append(payload)
+    if not result:
+        return tuple()
+    contract_exchange = getattr(contract, "exchange", None)
+    if contract_exchange:
+        filtered = [item for item in result if item.get("exchange") in (contract_exchange, None)]
+        if filtered:
+            result = filtered
+    return tuple(result)
 
 
 def _build_realtime_price(ticker: Any) -> RealTimePrice:
@@ -487,6 +671,12 @@ def _build_realtime_price(ticker: Any) -> RealTimePrice:
         last_size=_optional_float(getattr(ticker, "lastSize", None)),
         close=_optional_float(getattr(ticker, "close", None)),
         timestamp=datetime.now(timezone.utc),
+        bid_size=_optional_float(getattr(ticker, "bidSize", None)),
+        ask_size=_optional_float(getattr(ticker, "askSize", None)),
+        open=_optional_float(getattr(ticker, "open", None)),
+        high=_optional_float(getattr(ticker, "high", None)),
+        low=_optional_float(getattr(ticker, "low", None)),
+        volume=_optional_float(getattr(ticker, "volume", None)),
     )
 
 

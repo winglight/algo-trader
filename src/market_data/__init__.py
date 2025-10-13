@@ -3,6 +3,7 @@
 from .application import create_app
 from .config import (
     MarketDataApiSettings,
+    MarketDataPersistenceSettings,
     MarketDataServiceSettings,
     MarketDataSubscription,
     load_market_data_api_settings,
@@ -11,6 +12,7 @@ from .config import (
 from .query import MarketDataQueryService
 from .resources import MarketDataApiResources
 from .service import MarketDataService, MarketDataServiceError, SubscriptionNotFoundError
+from .persistence import ParquetPersistenceWorker
 from .storage import (
     BackfillRequest,
     BackfillScheduler,
@@ -28,10 +30,12 @@ __all__ = [
     "MarketDataApiSettings",
     "MarketDataApiResources",
     "MarketDataServiceSettings",
+    "MarketDataPersistenceSettings",
     "MarketDataSubscription",
     "MarketDataQueryService",
     "load_market_data_api_settings",
     "load_market_data_settings",
+    "ParquetPersistenceWorker",
     "HistoricalBar",
     "HistoricalDataProvider",
     "IndexedFile",

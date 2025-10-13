@@ -37,6 +37,12 @@ class RiskServiceSettings:
     service_registry_url: str | None = None
     service_registry_key: str = "services:registry"
     service_registry_heartbeat: float = 30.0
+    market_data_channel_prefix: str = ""
+    market_data_dom_channel: str = "market.dom"
+    market_data_ticker_channel: str = "market.ticker"
+    market_data_bar_channel: str = "market.bar"
+    account_channel_prefix: str = ""
+    account_positions_channel: str = "account.positions"
 
 
 def _split_env_list(value: str | None) -> tuple[str, ...]:
@@ -89,6 +95,24 @@ def load_risk_service_settings(env: dict[str, str] | None = None) -> RiskService
     performance_metric_keys = tuple(
         key for key in _split_env_list(env.get("RISK_PERFORMANCE_METRICS")) or defaults.performance_metric_keys
     )
+    market_data_channel_prefix = env.get(
+        "MARKET_DATA_REDIS_CHANNEL_PREFIX", defaults.market_data_channel_prefix
+    )
+    market_data_dom_channel = env.get(
+        "MARKET_DATA_REDIS_DOM_CHANNEL", defaults.market_data_dom_channel
+    )
+    market_data_ticker_channel = env.get(
+        "MARKET_DATA_REDIS_TICKER_CHANNEL", defaults.market_data_ticker_channel
+    )
+    market_data_bar_channel = env.get(
+        "MARKET_DATA_REDIS_BAR_CHANNEL", defaults.market_data_bar_channel
+    )
+    account_channel_prefix = env.get(
+        "ACCOUNT_REDIS_CHANNEL_PREFIX", defaults.account_channel_prefix
+    )
+    account_positions_channel = env.get(
+        "ACCOUNT_REDIS_POSITIONS_CHANNEL", defaults.account_positions_channel
+    )
 
     return RiskServiceSettings(
         app_name=app_name,
@@ -107,6 +131,12 @@ def load_risk_service_settings(env: dict[str, str] | None = None) -> RiskService
         publish_metrics=publish_metrics,
         event_history_limit=history_limit,
         performance_metric_keys=performance_metric_keys or defaults.performance_metric_keys,
+        market_data_channel_prefix=market_data_channel_prefix,
+        market_data_dom_channel=market_data_dom_channel,
+        market_data_ticker_channel=market_data_ticker_channel,
+        market_data_bar_channel=market_data_bar_channel,
+        account_channel_prefix=account_channel_prefix,
+        account_positions_channel=account_positions_channel,
         service_registry_enabled=_coerce_bool(
             env.get("RISK_SERVICE_REGISTRY_ENABLED"),
             default=defaults.service_registry_enabled,

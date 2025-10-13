@@ -11,10 +11,19 @@ from ..market_data import (
     BackfillManager,
     MarketDataAvailability,
     MarketDataKlineResponse,
+    MarketDataPriceResponse,
     MarketDataRangeResponse,
     MarketDataServiceClient,
     MarketDataServiceResponseError,
     MarketDataServiceUnavailable,
+    MarketDataSubscriptionConfig,
+    MarketDataSubscriptionResponse,
+    MarketDataSubscriptionStartRequest,
+    MarketDataSubscriptionStopRequest,
+    MarketDataSubscriptionStopResponse,
+    MarketLatestBarResponse,
+    MarketLatestDOMResponse,
+    MarketLatestTickerResponse,
 )
 from ..security import AuthenticatedUser, get_current_user
 
@@ -48,6 +57,159 @@ def _get_backfill_manager(request: Request) -> BackfillManager | None:
     if isinstance(manager, BackfillManager):
         return manager
     return None
+
+
+@router.post(
+    "/subscription/start",
+    response_model=MarketDataSubscriptionResponse,
+    summary="Start or update a streaming market data subscription",
+)
+async def start_market_subscription(
+    request: Request,
+    payload: MarketDataSubscriptionStartRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> MarketDataSubscriptionResponse:
+    client = _get_market_client(request)
+    try:
+        return await client.start_subscription(payload)
+    except MarketDataServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except MarketDataServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.post(
+    "/subscription/stop",
+    response_model=MarketDataSubscriptionStopResponse,
+    summary="Stop an existing streaming subscription",
+)
+async def stop_market_subscription(
+    request: Request,
+    payload: MarketDataSubscriptionStopRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> MarketDataSubscriptionStopResponse:
+    client = _get_market_client(request)
+    try:
+        return await client.stop_subscription(payload)
+    except MarketDataServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except MarketDataServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get(
+    "/subscription",
+    response_model=list[MarketDataSubscriptionConfig],
+    summary="List active streaming subscriptions",
+)
+async def list_market_subscriptions(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> list[MarketDataSubscriptionConfig]:
+    client = _get_market_client(request)
+    try:
+        return await client.list_subscriptions()
+    except MarketDataServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except MarketDataServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get(
+    "/bar/latest",
+    response_model=MarketLatestBarResponse,
+    summary="Fetch the most recent bar for a subscription",
+)
+async def get_latest_bar(
+    request: Request,
+    subscription_id: str = Query(..., min_length=1),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> MarketLatestBarResponse:
+    client = _get_market_client(request)
+    try:
+        return await client.fetch_latest_bar(subscription_id)
+    except MarketDataServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except MarketDataServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get(
+    "/ticker/latest",
+    response_model=MarketLatestTickerResponse,
+    summary="Fetch the most recent ticker snapshot for a subscription",
+)
+async def get_latest_ticker(
+    request: Request,
+    subscription_id: str = Query(..., min_length=1),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> MarketLatestTickerResponse:
+    client = _get_market_client(request)
+    try:
+        return await client.fetch_latest_ticker(subscription_id)
+    except MarketDataServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except MarketDataServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get(
+    "/dom/latest",
+    response_model=MarketLatestDOMResponse,
+    summary="Fetch the most recent DOM snapshot for a subscription",
+)
+async def get_latest_dom(
+    request: Request,
+    subscription_id: str = Query(..., min_length=1),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> MarketLatestDOMResponse:
+    client = _get_market_client(request)
+    try:
+        return await client.fetch_latest_dom(subscription_id)
+    except MarketDataServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except MarketDataServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get(
+    "/price",
+    response_model=MarketDataPriceResponse,
+    summary="Return a simplified price snapshot derived from the latest ticker",
+)
+async def get_latest_price(
+    request: Request,
+    subscription_id: str = Query(..., min_length=1),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> MarketDataPriceResponse:
+    client = _get_market_client(request)
+    try:
+        return await client.fetch_latest_price(subscription_id)
+    except MarketDataServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except MarketDataServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
 
 
 @router.get(

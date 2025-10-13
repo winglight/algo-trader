@@ -71,3 +71,51 @@ async def test_grid_search_engine_supports_minimization_objective(dataset: Backt
     assert result.best_parameters == best_run.parameters
     assert pytest.approx(result.metrics["best_score"], rel=1e-6) == best_score
     assert result.metrics["objective"] == "max_drawdown"
+
+
+class _StubLoader:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def load(
+        self,
+        symbol: str,
+        *,
+        start=None,
+        end=None,
+        frequency: str | None = None,
+        limit: int | None = None,
+    ) -> BacktestDataset:
+        self.calls += 1
+        prices = [100.0, 100.5, 101.0, 102.0]
+        return BacktestDataset(symbol=symbol, prices=prices, frequency=frequency or "dom")
+
+
+@pytest.mark.anyio
+async def test_grid_search_engine_loads_dataset_via_loader() -> None:
+    loader = _StubLoader()
+    engine = GridSearchBacktestEngine(loader=loader)
+    parameter_space = {"window": [2], "threshold": [0.01]}
+    task = OptimizerTaskDefinition(
+        job_id="job-loader-1",
+        strategy_id="mean-reversion",
+        objective="sharpe",
+        metadata={"symbol": "ES", "frequency": "dom"},
+        parameter_space=parameter_space,
+    )
+
+    result = await engine.evaluate(task)
+
+    assert loader.calls == 1
+    assert result.samples == 1
+
+    task_repeat = OptimizerTaskDefinition(
+        job_id="job-loader-2",
+        strategy_id="mean-reversion",
+        objective="sharpe",
+        metadata={"symbol": "ES", "frequency": "dom"},
+        parameter_space=parameter_space,
+    )
+
+    await engine.evaluate(task_repeat)
+    assert loader.calls == 1  # dataset cached per strategy
