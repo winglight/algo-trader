@@ -228,7 +228,7 @@ def _build_positions(account: str) -> list[PositionItem]:
             contract_id=1,
             symbol="ES",
             sec_type="FUT",
-            exchange="GLOBEX",
+            exchange="CME",
             currency="USD",
             position=2.0,
             avg_cost=4200.5,

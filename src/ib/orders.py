@@ -86,7 +86,7 @@ class FutureOrderRequest:
     order_type: OrderType
     limit_price: float | None = None
     last_trade_date: str = ""
-    exchange: str = "GLOBEX"
+    exchange: str = "CME"
     currency: str = "USD"
     multiplier: str | None = None
     primary_exchange: str | None = None

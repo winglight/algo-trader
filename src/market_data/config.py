@@ -103,7 +103,7 @@ class MarketDataServiceSettings:
     default_stock_currency: str = "USD"
     default_forex_exchange: str = "IDEALPRO"
     default_forex_currency: str = "USD"
-    default_future_exchange: str = "GLOBEX"
+    default_future_exchange: str = "CME"
     default_future_currency: str = "USD"
     default_index_exchange: str = "CBOE"
     default_index_currency: str = "USD"

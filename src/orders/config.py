@@ -24,7 +24,7 @@ class OrdersServiceSettings:
     redis_channel_prefix: str = ""
     default_stock_exchange: str = "SMART"
     default_stock_currency: str = "USD"
-    default_future_exchange: str = "GLOBEX"
+    default_future_exchange: str = "CME"
     default_future_currency: str = "USD"
     default_time_in_force: str = "DAY"
     enable_status_events: bool = True

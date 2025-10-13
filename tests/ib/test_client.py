@@ -105,7 +105,7 @@ class FakeIB:
             SimpleNamespace(
                 exchange="CME",
                 secType="FUT",
-                listingExchange="GLOBEX",
+                listingExchange="CME",
                 description="CME Futures",
                 dataType="DEEP",
                 aggGroup=2,
@@ -424,7 +424,7 @@ def test_stream_market_depth():
             {
                 "exchange": "CME",
                 "secType": "FUT",
-                "listingExchange": "GLOBEX",
+                "listingExchange": "CME",
                 "description": "CME Futures",
                 "dataType": "DEEP",
                 "aggGroup": 2,

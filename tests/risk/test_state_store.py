@@ -22,7 +22,7 @@ async def test_state_store_updates_positions_and_prices() -> None:
                 "avg_cost": 4100.5,
                 "account": "DU12345",
                 "sec_type": "FUT",
-                "exchange": "GLOBEX",
+                "exchange": "CME",
                 "currency": "USD",
             },
             {

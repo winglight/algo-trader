@@ -28,7 +28,7 @@ def test_dom_dataset_loader_reads_mid_prices(tmp_path) -> None:
         {
             "subscription_id": "ES-TEST",
             "symbol": "ES",
-            "exchange": "GLOBEX",
+            "exchange": "CME",
             "currency": "USD",
             "timestamp": ts,
             "mid_price": 4200.0 + idx,
@@ -68,7 +68,7 @@ def test_dom_dataset_loader_uses_best_prices_when_mid_missing(tmp_path) -> None:
         {
             "subscription_id": "ES-TEST",
             "symbol": "ES",
-            "exchange": "GLOBEX",
+            "exchange": "CME",
             "currency": "USD",
             "timestamp": timestamps[0],
             "mid_price": None,
@@ -79,7 +79,7 @@ def test_dom_dataset_loader_uses_best_prices_when_mid_missing(tmp_path) -> None:
         {
             "subscription_id": "ES-TEST",
             "symbol": "ES",
-            "exchange": "GLOBEX",
+            "exchange": "CME",
             "currency": "USD",
             "timestamp": timestamps[1],
             "mid_price": None,
@@ -90,7 +90,7 @@ def test_dom_dataset_loader_uses_best_prices_when_mid_missing(tmp_path) -> None:
         {
             "subscription_id": "ES-TEST",
             "symbol": "ES",
-            "exchange": "GLOBEX",
+            "exchange": "CME",
             "currency": "USD",
             "timestamp": timestamps[2],
             "mid_price": None,
@@ -119,7 +119,7 @@ def test_dom_dataset_loader_errors_when_insufficient_data(tmp_path) -> None:
         {
             "subscription_id": "ES-TEST",
             "symbol": "ES",
-            "exchange": "GLOBEX",
+            "exchange": "CME",
             "currency": "USD",
             "timestamp": ts,
             "mid_price": 4200.0,
