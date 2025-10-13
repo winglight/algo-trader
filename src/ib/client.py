@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
+import sys
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -597,25 +597,41 @@ class IBAsyncClient:
             return await self._call_runner(func, ib)
         # Execute blocking ib_async calls in a background thread so that any
         # nested event loops (``IB._run``) do not interfere with the currently
-        # running asyncio loop.
-        def invoke() -> T:
-            loop = asyncio.new_event_loop()
-            try:
-                asyncio.set_event_loop(loop)
-                return func(ib)
-            finally:
-                with contextlib.suppress(Exception):
-                    if not loop.is_closed():
-                        loop.run_until_complete(loop.shutdown_asyncgens())
-                asyncio.set_event_loop(None)
-                loop.close()
-
-        return await asyncio.to_thread(invoke)
+        # running asyncio loop. The synchronous ``ib_async`` helpers expect an
+        # event loop to be present in the executing thread. ``asyncio.to_thread``
+        # runs the callable in a worker thread that lacks a loop by default,
+        # which leads to ``RuntimeError: There is no current event loop`` when
+        # ``ib_async.util.run`` internally calls ``asyncio.ensure_future``.
+        #
+        # To keep the behaviour thread-safe we spin up a dedicated event loop
+        # for the worker thread, invoke the callable, and then tear the loop
+        # down again. This mirrors the expectations of the ``ib_async`` sync
+        # APIs without blocking the main asyncio loop.
+        return await asyncio.to_thread(_run_with_new_event_loop, func, ib)
 
     async def _run_with_ib_async(self, func: Callable[[IB], Awaitable[T]]) -> T:
         ib = await self.ensure_connected()
         # For async functions, we can call them directly since we're already in an async context
         return await func(ib)
+
+
+def _run_with_new_event_loop(func: Callable[[IB], T], ib: IB) -> T:
+    loop = asyncio.new_event_loop()
+    try:
+        asyncio.set_event_loop(loop)
+        return func(ib)
+    finally:
+        try:
+            if sys.version_info >= (3, 7):
+                # Best-effort cleanup for asynchronous generators that might
+                # have been scheduled by ``ib_async`` helpers.
+                loop.run_until_complete(loop.shutdown_asyncgens())
+        except RuntimeError:
+            # The loop may already be closed or not running; ignore cleanup
+            # failures so the original result bubbles up unchanged.
+            pass
+        asyncio.set_event_loop(None)
+        loop.close()
 
 
 def _safe_get(obj: Any, attr: str) -> Any:
