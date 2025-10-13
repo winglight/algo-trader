@@ -47,6 +47,10 @@ class ManagedWebSocket {
 
   private readonly reconnectDelay = 5000;
 
+  private heartbeatTimer: number | null = null;
+
+  private readonly heartbeatInterval = 30000;
+
   constructor(name: string, path: string) {
     this.name = name;
     this.path = path;
@@ -110,6 +114,7 @@ class ManagedWebSocket {
     this.subscribers.forEach((subscriber) => {
       subscriber.onOpen?.(event);
     });
+    this.startHeartbeat();
   };
 
   private handleMessage = (event: MessageEvent<string>) => {
@@ -127,6 +132,7 @@ class ManagedWebSocket {
 
   private handleClose = (event: CloseEvent) => {
     this.socket = null;
+    this.stopHeartbeat();
     this.subscribers.forEach((subscriber) => {
       subscriber.onClose?.(event);
     });
@@ -174,6 +180,7 @@ class ManagedWebSocket {
   }
 
   private teardown() {
+    this.stopHeartbeat();
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -218,6 +225,30 @@ class ManagedWebSocket {
 
   hasSubscribers(): boolean {
     return this.subscribers.size > 0;
+  }
+
+  private startHeartbeat() {
+    this.stopHeartbeat();
+    const sendPing = () => {
+      if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
+        return;
+      }
+      try {
+        this.socket.send(JSON.stringify({ action: 'ping' }));
+      } catch (error) {
+        console.warn('Failed to send WebSocket heartbeat on', this.name, error);
+        return;
+      }
+      this.heartbeatTimer = window.setTimeout(sendPing, this.heartbeatInterval);
+    };
+    sendPing();
+  }
+
+  private stopHeartbeat() {
+    if (this.heartbeatTimer !== null) {
+      window.clearTimeout(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
   }
 }
 
