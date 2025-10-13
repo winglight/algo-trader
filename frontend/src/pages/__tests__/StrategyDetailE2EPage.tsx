@@ -1,10 +1,10 @@
 import { useEffect, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import StrategyDetailPanel from '@features/strategies/components/StrategyDetailPanel';
-import type { StrategyItem } from '@features/dashboard/types';
+import type { StrategyFallbackMode, StrategyItem } from '@features/dashboard/types';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import { setToken } from '@store/slices/authSlice';
-import { selectStrategy, setStrategies, type StrategyFallbackMode } from '@store/slices/strategiesSlice';
+import { selectStrategy, setStrategies } from '@store/slices/strategiesSlice';
 
 type StrategyDetailTab = 'summary' | 'risk' | 'orders' | 'visual' | 'candles' | 'calendar';
 
