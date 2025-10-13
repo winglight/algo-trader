@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date, timedelta
 from typing import Literal, Tuple
 
 from ib_async import Future, LimitOrder, MarketOrder, Order, Stock
@@ -100,8 +101,13 @@ class FutureOrderRequest:
         symbol = self.symbol.upper()
         exchange = _normalise_future_exchange(symbol, self.exchange)
         currency = self.currency.upper()
+        explicit_last_trade_date = str(self.last_trade_date or "").strip()
+        inferred_last_trade_date = ""
+        if not explicit_last_trade_date:
+            inferred_last_trade_date = _nearest_future_expiry(symbol)
+
         kwargs: dict[str, str] = {
-            "lastTradeDateOrContractMonth": str(self.last_trade_date or ""),
+            "lastTradeDateOrContractMonth": (explicit_last_trade_date or inferred_last_trade_date),
             "exchange": exchange,
             "currency": currency,
         }
@@ -161,3 +167,35 @@ def _build_order(
     if account:
         order.account = account
     return order
+
+
+_QUARTERLY_CONTRACT_MONTHS: tuple[int, ...] = (3, 6, 9, 12)
+
+
+def _third_friday(year: int, month: int) -> date:
+    """Return the third Friday for the given month."""
+
+    first_day = date(year, month, 1)
+    # weekday(): Monday == 0, Friday == 4
+    days_until_friday = (4 - first_day.weekday()) % 7
+    first_friday = first_day + timedelta(days=days_until_friday)
+    return first_friday + timedelta(days=14)
+
+
+def _nearest_future_expiry(symbol: str, today: date | None = None) -> str:
+    """Infer the nearest expiry for well-known futures contracts."""
+
+    if today is None:
+        today = date.today()
+
+    upper_symbol = symbol.upper()
+    if upper_symbol in _INDEX_FUTURE_SYMBOLS:
+        year = today.year
+        while True:
+            for month in _QUARTERLY_CONTRACT_MONTHS:
+                expiry = _third_friday(year, month)
+                if expiry >= today:
+                    return expiry.strftime("%Y%m%d")
+            year += 1
+
+    return ""
