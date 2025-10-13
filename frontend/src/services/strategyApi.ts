@@ -7,7 +7,17 @@ import type {
   StrategyParameterConfig,
   StrategyScheduleConfig,
   StrategyScheduleWindow,
-  StrategyTemplateItem
+  StrategyTemplateItem,
+  StrategyDetailSummary,
+  StrategyRiskSettings,
+  StrategyRuntimeDetail,
+  StrategyRuntimeSnapshotData,
+  StrategyPerformanceCharts,
+  StrategyPnLCalendar,
+  StrategyCandlesSnapshot,
+  StrategyCandleSignal,
+  StrategyPerformancePoint,
+  StrategyDistributionPoint
 } from '@features/dashboard/types';
 import { resolveRequestUrl } from './config.js';
 
@@ -84,6 +94,11 @@ export interface StrategyRecordPayload {
   updated_at?: string | null;
   metrics?: Record<string, unknown> | null;
   metrics_updated_at?: string | null;
+  primary_symbol?: string | null;
+  data_source?: string | null;
+  strategy_origin?: string | null;
+  trigger_count?: number | string | null;
+  last_triggered_at?: string | null;
 }
 
 export interface StrategyListResponse {
@@ -112,6 +127,8 @@ export interface StrategyPerformanceResponse {
   } | null;
   realtime?: Record<string, unknown> | null;
   updated_at?: string | null;
+  charts?: Record<string, unknown> | null;
+  calendar?: Record<string, unknown> | null;
 }
 
 export interface StrategyMetricsResponse {
@@ -129,6 +146,106 @@ export interface StrategyPerformanceParams {
 
 export interface StrategyMetricsParams {
   strategyId: string;
+}
+
+export interface StrategyCandlesParams {
+  strategyId: string;
+  interval?: string;
+  dom?: boolean;
+  trend?: boolean;
+}
+
+export interface StrategyConfigResponsePayload {
+  strategy_id: string;
+  strategy_type?: string | null;
+  title?: string | null;
+  description?: string | null;
+  enabled?: boolean;
+  parameters?: Record<string, unknown> | null;
+  schedule?: {
+    skip_weekends?: boolean | null;
+    windows?: Array<Record<string, unknown>> | null;
+  } | null;
+  strategy_origin?: string | null;
+  primary_symbol?: string | null;
+  data_source?: string | null;
+  trigger_count?: number | null;
+  last_triggered_at?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface StrategyRuntimePayload {
+  strategy_id?: string | null;
+  status?: { active?: boolean; enabled?: boolean } | null;
+  snapshot?: Record<string, unknown> | null;
+  trigger_count?: number | null;
+  last_triggered_at?: string | null;
+}
+
+export interface StrategyRiskSettingsPayload {
+  strategy_id?: string | null;
+  max_position?: number | string | null;
+  forbid_pyramiding?: boolean | null;
+  loss_threshold?: number | string | null;
+  loss_duration_minutes?: number | string | null;
+  notify_on_breach?: boolean | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface StrategyDetailResponsePayload {
+  strategy?: Record<string, unknown> | null;
+  config?: StrategyConfigResponsePayload | null;
+  runtime?: StrategyRuntimePayload | null;
+  risk?: StrategyRiskSettingsPayload | null;
+}
+
+export interface StrategyRuntimeResponsePayload {
+  strategy_id?: string | null;
+  status?: { active?: boolean; enabled?: boolean } | null;
+  snapshot?: Record<string, unknown> | null;
+  trigger_count?: number | null;
+  last_triggered_at?: string | null;
+}
+
+export interface StrategyCandlesResponse {
+  interval?: string | null;
+  candles?: Array<Record<string, unknown>> | null;
+  signals?: Array<Record<string, unknown>> | null;
+  trend?: Array<Record<string, unknown>> | null;
+  dom?: Array<Record<string, unknown>> | null;
+}
+
+export interface StrategySummaryUpdateResponse {
+  summary?: StrategyConfigResponsePayload | null;
+}
+
+export interface StrategyRiskSettingsResponse {
+  risk_settings?: StrategyRiskSettingsPayload | null;
+}
+
+export interface StrategyRuntimeParams {
+  strategyId: string;
+  refresh?: boolean;
+}
+
+export interface StrategySummaryUpdateParams {
+  strategyId: string;
+  primarySymbol?: string | null;
+  dataSource?: string | null;
+  triggerCount?: number | null;
+  lastTriggeredAt?: string | null;
+  strategyOrigin?: string | null;
+}
+
+export interface StrategyRiskSettingsMutation {
+  strategyId: string;
+  maxPosition?: number | null;
+  forbidPyramiding?: boolean | null;
+  lossThreshold?: number | null;
+  lossDurationMinutes?: number | null;
+  notifyOnBreach?: boolean | null;
 }
 
 export interface StrategyStartParams {
@@ -263,6 +380,31 @@ const toNumber = (value: unknown): number | null => {
     }
   }
   return null;
+};
+
+const toBoolean = (value: unknown, fallback: boolean): boolean => {
+  if (typeof value === 'boolean') {
+    return value;
+  }
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (!normalized) {
+      return fallback;
+    }
+    if (['true', '1', 'yes', 'on', 'enabled'].includes(normalized)) {
+      return true;
+    }
+    if (['false', '0', 'no', 'off', 'disabled'].includes(normalized)) {
+      return false;
+    }
+  }
+  if (typeof value === 'number') {
+    if (Number.isNaN(value)) {
+      return fallback;
+    }
+    return value !== 0;
+  }
+  return fallback;
 };
 
 const mapParameter = (payload: Record<string, unknown>): StrategyParameterConfig => {
@@ -496,6 +638,303 @@ const mapPerformanceSummary = (
   return summary;
 };
 
+const mapPerformancePoint = (entry: unknown): StrategyPerformancePoint | null => {
+  if (!entry || typeof entry !== 'object') {
+    return null;
+  }
+  const payload = entry as Record<string, unknown>;
+  const timestampRaw = payload.timestamp ?? payload.time ?? payload.t;
+  const value = toNumber(payload.value ?? payload.y ?? payload.pnl ?? payload.amount);
+  if (typeof timestampRaw !== 'string' || value === null) {
+    return null;
+  }
+  return { timestamp: timestampRaw, value };
+};
+
+const mapDistributionPoint = (entry: unknown): StrategyDistributionPoint | null => {
+  if (!entry || typeof entry !== 'object') {
+    return null;
+  }
+  const payload = entry as Record<string, unknown>;
+  const bucketRaw = payload.bucket ?? payload.label ?? payload.range;
+  const value = toNumber(payload.value ?? payload.count ?? payload.total ?? 0) ?? 0;
+  if (bucketRaw === undefined || bucketRaw === null) {
+    return null;
+  }
+  return { bucket: String(bucketRaw), value };
+};
+
+const mapPerformanceCharts = (
+  payload?: Record<string, unknown> | null
+): StrategyPerformanceCharts | null => {
+  if (!payload) {
+    return null;
+  }
+  const cumulativeSource = Array.isArray(payload.cumulative_pnl)
+    ? payload.cumulative_pnl
+    : Array.isArray(payload.cumulativePnl)
+      ? payload.cumulativePnl
+      : [];
+  const drawdownSource = Array.isArray(payload.drawdown) ? payload.drawdown : [];
+  const distributionSource = Array.isArray(payload.distribution) ? payload.distribution : [];
+  const winLossSource = Array.isArray(payload.win_loss)
+    ? payload.win_loss
+    : Array.isArray(payload.winLoss)
+      ? payload.winLoss
+      : [];
+
+  const cumulative = cumulativeSource
+    .map((item) => mapPerformancePoint(item))
+    .filter((item): item is StrategyPerformancePoint => Boolean(item));
+  const drawdown = drawdownSource
+    .map((item) => mapPerformancePoint(item))
+    .filter((item): item is StrategyPerformancePoint => Boolean(item));
+  const distribution = distributionSource
+    .map((item) => mapDistributionPoint(item))
+    .filter((item): item is StrategyDistributionPoint => Boolean(item));
+  const winLoss = winLossSource
+    .map((item) => mapDistributionPoint(item))
+    .filter((item): item is StrategyDistributionPoint => Boolean(item));
+
+  return {
+    cumulativePnl: cumulative,
+    drawdown,
+    distribution,
+    winLoss
+  };
+};
+
+const mapPnLCalendar = (payload?: Record<string, unknown> | null): StrategyPnLCalendar | null => {
+  if (!payload) {
+    return null;
+  }
+  const monthsRaw = Array.isArray(payload.months) ? payload.months : [];
+  const months = monthsRaw
+    .map((monthEntry) => {
+      if (!monthEntry || typeof monthEntry !== 'object') {
+        return null;
+      }
+      const monthPayload = monthEntry as Record<string, unknown>;
+      const monthLabelRaw = monthPayload.month ?? monthPayload.label ?? null;
+      const daysRaw = Array.isArray(monthPayload.days) ? monthPayload.days : [];
+      const days = daysRaw
+        .map((dayEntry) => {
+          if (!dayEntry || typeof dayEntry !== 'object') {
+            return null;
+          }
+          const dayPayload = dayEntry as Record<string, unknown>;
+          const dateRaw = dayPayload.date ?? dayPayload.day ?? null;
+          const pnl = toNumber(dayPayload.pnl ?? dayPayload.value ?? dayPayload.total);
+          if (typeof dateRaw !== 'string' || pnl === null) {
+            return null;
+          }
+          return { date: dateRaw, pnl };
+        })
+        .filter((day): day is { date: string; pnl: number } => Boolean(day));
+      if (typeof monthLabelRaw !== 'string') {
+        return null;
+      }
+      return { month: monthLabelRaw, days };
+    })
+    .filter((month): month is { month: string; days: { date: string; pnl: number }[] } => Boolean(month));
+
+  return {
+    months,
+    start: typeof payload.start === 'string' ? payload.start : null,
+    end: typeof payload.end === 'string' ? payload.end : null
+  };
+};
+
+const mapCandlesSnapshot = (payload: StrategyCandlesResponse): StrategyCandlesSnapshot => {
+  const interval = typeof payload.interval === 'string' ? payload.interval : '5m';
+  const candlesSource = Array.isArray(payload.candles) ? payload.candles : [];
+  const candles: StrategyCandlesSnapshot['candles'] = [];
+  for (const entry of candlesSource) {
+    if (!entry || typeof entry !== 'object') {
+      continue;
+    }
+    const candle = entry as Record<string, unknown>;
+    const timestamp = typeof candle.timestamp === 'string' ? candle.timestamp : null;
+    const open = toNumber(candle.open);
+    const high = toNumber(candle.high);
+    const low = toNumber(candle.low);
+    const close = toNumber(candle.close);
+    const volume = toNumber(candle.volume);
+    if (!timestamp || open === null || high === null || low === null || close === null || volume === null) {
+      continue;
+    }
+    candles.push({ timestamp, open, high, low, close, volume });
+  }
+
+  const signals: StrategyCandlesSnapshot['signals'] = [];
+  const signalsSource = Array.isArray(payload.signals) ? payload.signals : [];
+  for (const entry of signalsSource) {
+    if (!entry || typeof entry !== 'object') {
+      continue;
+    }
+    const signal = entry as Record<string, unknown>;
+    const timestamp = typeof signal.timestamp === 'string' ? signal.timestamp : null;
+    const price = toNumber(signal.price ?? signal.value ?? signal.level);
+    const sideRaw = signal.side ?? signal.type ?? null;
+    const pnl = toNumber(signal.pnl ?? signal.delta ?? null);
+    if (!timestamp || price === null) {
+      continue;
+    }
+    const formatted: StrategyCandleSignal = {
+      timestamp,
+      price,
+      side: typeof sideRaw === 'string' ? sideRaw : 'UNKNOWN'
+    };
+    if (pnl !== null) {
+      formatted.pnl = pnl;
+    }
+    signals.push(formatted);
+  }
+
+  const trendSource = Array.isArray(payload.trend) ? payload.trend : [];
+  const trend = trendSource
+    .map((entry) => mapPerformancePoint(entry))
+    .filter((entry): entry is StrategyPerformancePoint => Boolean(entry));
+
+  return {
+    interval,
+    candles,
+    signals,
+    trend: trend.length ? trend : undefined,
+    dom: Array.isArray(payload.dom) ? payload.dom : undefined
+  };
+};
+
+const mapScheduleFromConfig = (
+  payload?: StrategyConfigResponsePayload | null
+): StrategyScheduleConfig | null => {
+  if (!payload?.schedule) {
+    return null;
+  }
+  const schedulePayload = payload.schedule;
+  const skipWeekends =
+    typeof schedulePayload.skip_weekends === 'boolean'
+      ? schedulePayload.skip_weekends
+      : schedulePayload.skip_weekends == null
+        ? true
+        : Boolean(schedulePayload.skip_weekends);
+  const windowsPayload = Array.isArray(schedulePayload.windows)
+    ? schedulePayload.windows
+    : [];
+  const windows: StrategyScheduleWindow[] = windowsPayload
+    .map((entry) => {
+      if (!entry) {
+        return null;
+      }
+      const startRaw = (entry.start ?? entry.begin ?? entry.from) as string | undefined;
+      const endRaw = (entry.end ?? entry.finish ?? entry.to) as string | undefined;
+      if (!startRaw || !endRaw) {
+        return null;
+      }
+      return { start: String(startRaw), end: String(endRaw) };
+    })
+    .filter((window): window is StrategyScheduleWindow => Boolean(window));
+  return {
+    skipWeekends,
+    windows,
+    timezone: null
+  };
+};
+
+const mapStrategyDetailSummary = (
+  payload: StrategyConfigResponsePayload
+): StrategyDetailSummary => {
+  const primarySymbol =
+    typeof payload.primary_symbol === 'string' && payload.primary_symbol.trim()
+      ? payload.primary_symbol.trim()
+      : null;
+  const dataSource =
+    typeof payload.data_source === 'string' && payload.data_source.trim()
+      ? payload.data_source.trim()
+      : null;
+  const strategyOrigin =
+    typeof payload.strategy_origin === 'string' && payload.strategy_origin.trim()
+      ? payload.strategy_origin.trim()
+      : null;
+  const triggerCount = toNumber(payload.trigger_count);
+  const summary: StrategyDetailSummary = {
+    id: payload.strategy_id,
+    name: typeof payload.title === 'string' && payload.title.trim() ? payload.title : payload.strategy_id,
+    description: typeof payload.description === 'string' ? payload.description : null,
+    strategyType: typeof payload.strategy_type === 'string' ? payload.strategy_type : null,
+    primarySymbol,
+    dataSource,
+    strategyOrigin,
+    triggerCount,
+    lastTriggeredAt: typeof payload.last_triggered_at === 'string' ? payload.last_triggered_at : null,
+    schedule: mapScheduleFromConfig(payload),
+    createdAt: typeof payload.created_at === 'string' ? payload.created_at : null,
+    updatedAt: typeof payload.updated_at === 'string' ? payload.updated_at : null,
+    parameters: payload.parameters ?? null
+  };
+  return summary;
+};
+
+const mapRuntimeSnapshot = (
+  payload: Record<string, unknown> | null | undefined
+): StrategyRuntimeSnapshotData => {
+  const summaryPayload = (payload?.summary ?? null) as Record<string, unknown> | null;
+  const summary = mapPerformanceSummary(summaryPayload);
+  const snapshot: StrategyRuntimeSnapshotData = {
+    summary,
+    refreshedAt:
+      typeof payload?.refreshed_at === 'string'
+        ? payload.refreshed_at
+        : typeof payload?.updated_at === 'string'
+          ? payload.updated_at
+          : null
+  };
+  if (payload) {
+    for (const [key, value] of Object.entries(payload)) {
+      if (key === 'summary' || key === 'refreshed_at' || key === 'updated_at') {
+        continue;
+      }
+      snapshot[key] = value;
+    }
+  }
+  return snapshot;
+};
+
+const mapRuntimeDetailFromPayload = (
+  strategyId: string,
+  payload?: StrategyRuntimePayload | StrategyRuntimeResponsePayload | null
+): StrategyRuntimeDetail => {
+  const statusPayload = payload?.status ?? {};
+  const triggerCount = toNumber(payload?.trigger_count);
+  const snapshotPayload = (payload?.snapshot ?? null) as Record<string, unknown> | null;
+  return {
+    strategyId,
+    status: {
+      active: toBoolean(statusPayload?.active, false),
+      enabled: toBoolean(statusPayload?.enabled, false)
+    },
+    snapshot: mapRuntimeSnapshot(snapshotPayload),
+    triggerCount,
+    lastTriggeredAt: typeof payload?.last_triggered_at === 'string' ? payload.last_triggered_at : null
+  };
+};
+
+const mapRiskSettingsRecord = (
+  strategyId: string,
+  payload?: StrategyRiskSettingsPayload | null
+): StrategyRiskSettings => {
+  return {
+    strategyId,
+    maxPosition: toNumber(payload?.max_position),
+    forbidPyramiding: toBoolean(payload?.forbid_pyramiding, false),
+    lossThreshold: toNumber(payload?.loss_threshold),
+    lossDurationMinutes: toNumber(payload?.loss_duration_minutes),
+    notifyOnBreach: toBoolean(payload?.notify_on_breach, true),
+    createdAt: typeof payload?.created_at === 'string' ? payload.created_at : null,
+    updatedAt: typeof payload?.updated_at === 'string' ? payload.updated_at : null
+  };
+};
+
 export const mapStrategyRecord = (payload: StrategyRecordPayload): StrategyItem => {
   const schedule = toStrategySchedule(payload);
   const parameters = Array.isArray(payload.parameters)
@@ -522,7 +961,22 @@ export const mapStrategyRecord = (payload: StrategyRecordPayload): StrategyItem 
     active: typeof payload.active === 'boolean' ? payload.active : undefined,
     tags: Array.isArray(payload.tags)
       ? payload.tags.filter((tag): tag is string => typeof tag === 'string')
-      : null
+      : null,
+    dataSource:
+      typeof payload.data_source === 'string' && payload.data_source.trim()
+        ? payload.data_source.trim()
+        : null,
+    strategyOrigin:
+      typeof payload.strategy_origin === 'string' && payload.strategy_origin.trim()
+        ? payload.strategy_origin.trim()
+        : null,
+    triggerCount: toNumber(payload.trigger_count),
+    lastTriggeredAt:
+      typeof payload.last_triggered_at === 'string'
+        ? payload.last_triggered_at
+        : typeof payload.updated_at === 'string'
+          ? payload.updated_at
+          : null
   };
 };
 
@@ -612,6 +1066,8 @@ export const mapStrategyPerformance = (
   );
   const summary = mapPerformanceSummary(payload.summary ?? null);
   const realtime = payload.realtime ? mapPerformanceSummary(payload.realtime) : null;
+  const charts = mapPerformanceCharts(payload.charts ?? null);
+  const calendar = mapPnLCalendar(payload.calendar ?? null);
   return {
     summary,
     orders,
@@ -621,7 +1077,9 @@ export const mapStrategyPerformance = (
     hasNext: Boolean(payload.orders?.has_next),
     realtime,
     updatedAt: payload.updated_at ?? null,
-    period
+    period,
+    charts: charts ?? null,
+    calendar: calendar ?? null
   };
 };
 
@@ -661,11 +1119,117 @@ export const fetchStrategyPerformance = async (
   return requestJson<StrategyPerformanceResponse>(endpoint, token);
 };
 
+export const fetchStrategyCandles = async (
+  token: string,
+  params: StrategyCandlesParams
+): Promise<StrategyCandlesResponse> => {
+  const searchParams = new URLSearchParams();
+  if (params.interval) {
+    searchParams.set('interval', params.interval);
+  }
+  if (params.dom) {
+    searchParams.set('dom', 'true');
+  }
+  if (params.trend) {
+    searchParams.set('trend', 'true');
+  }
+  const query = searchParams.toString();
+  const endpoint = `/strategy/${params.strategyId}/candles${query ? `?${query}` : ''}`;
+  return requestJson<StrategyCandlesResponse>(endpoint, token);
+};
+
 export const fetchStrategyMetrics = async (
   token: string,
   params: StrategyMetricsParams
 ): Promise<StrategyMetricsResponse> => {
   return requestJson<StrategyMetricsResponse>(`/strategy/${params.strategyId}/metrics`, token);
+};
+
+export const fetchStrategyDetail = async (
+  token: string,
+  strategyId: string
+): Promise<StrategyDetailResponsePayload> => {
+  return requestJson<StrategyDetailResponsePayload>(`/strategies/${strategyId}`, token);
+};
+
+export const fetchStrategyRuntimeDetail = async (
+  token: string,
+  params: StrategyRuntimeParams
+): Promise<StrategyRuntimeResponsePayload> => {
+  const searchParams = new URLSearchParams();
+  if (params.refresh) {
+    searchParams.set('refresh', 'true');
+  }
+  const query = searchParams.toString();
+  const endpoint = `/strategies/${params.strategyId}/runtime${query ? `?${query}` : ''}`;
+  return requestJson<StrategyRuntimeResponsePayload>(endpoint, token);
+};
+
+export const fetchStrategyRiskSettingsDetail = async (
+  token: string,
+  strategyId: string
+): Promise<StrategyRiskSettingsResponse> => {
+  return requestJson<StrategyRiskSettingsResponse>(`/strategies/${strategyId}/risk-settings`, token);
+};
+
+export const postStrategySummaryUpdate = async (
+  token: string,
+  params: StrategySummaryUpdateParams
+): Promise<StrategySummaryUpdateResponse> => {
+  const body: Record<string, unknown> = {};
+  if (params.primarySymbol !== undefined) {
+    body.primary_symbol = params.primarySymbol;
+  }
+  if (params.dataSource !== undefined) {
+    body.data_source = params.dataSource;
+  }
+  if (params.triggerCount !== undefined) {
+    body.trigger_count = params.triggerCount;
+  }
+  if (params.lastTriggeredAt !== undefined) {
+    body.last_triggered_at = params.lastTriggeredAt;
+  }
+  if (params.strategyOrigin !== undefined) {
+    body.strategy_origin = params.strategyOrigin;
+  }
+  return requestJson<StrategySummaryUpdateResponse>(
+    `/strategies/${params.strategyId}/summary`,
+    token,
+    {
+      method: 'POST',
+      body: JSON.stringify(body)
+    }
+  );
+};
+
+export const postStrategyRiskSettings = async (
+  token: string,
+  params: StrategyRiskSettingsMutation
+): Promise<StrategyRiskSettingsResponse> => {
+  const body: Record<string, unknown> = {};
+  if (params.maxPosition !== undefined) {
+    body.max_position = params.maxPosition;
+  }
+  if (params.forbidPyramiding !== undefined) {
+    body.forbid_pyramiding = params.forbidPyramiding;
+  }
+  if (params.lossThreshold !== undefined) {
+    body.loss_threshold = params.lossThreshold;
+  }
+  if (params.lossDurationMinutes !== undefined) {
+    body.loss_duration_minutes = params.lossDurationMinutes;
+  }
+  if (params.notifyOnBreach !== undefined) {
+    body.notify_on_breach = params.notifyOnBreach;
+  }
+  return requestJson<StrategyRiskSettingsResponse>(
+    `/strategies/${params.strategyId}/risk-settings`,
+    token,
+    {
+      method: 'POST',
+      body: JSON.stringify(body)
+    }
+  );
 };
 
 const normalizeParameterValue = (value: unknown): unknown => {
@@ -847,6 +1411,14 @@ export const getStrategyMetricsSnapshot = async (
   return mapStrategyMetrics(payload, payload.period ?? undefined);
 };
 
+export const getStrategyCandlesSnapshot = async (
+  token: string,
+  params: StrategyCandlesParams
+): Promise<StrategyCandlesSnapshot> => {
+  const payload = await fetchStrategyCandles(token, params);
+  return mapCandlesSnapshot(payload);
+};
+
 export const createStrategyRequest = async (
   token: string,
   payload: StrategyMutationPayload
@@ -873,4 +1445,109 @@ export const updateStrategyRequest = async (
     }
   );
   return response.strategy;
+};
+
+export const getStrategyDetailSnapshot = async (
+  token: string,
+  strategyId: string
+): Promise<{ detail: StrategyDetailSummary; runtime: StrategyRuntimeDetail; risk: StrategyRiskSettings }> => {
+  const payload = await fetchStrategyDetail(token, strategyId);
+  const configPayload = payload.config ?? null;
+
+  let detail: StrategyDetailSummary;
+  if (configPayload) {
+    detail = mapStrategyDetailSummary(configPayload);
+  } else if (payload.strategy) {
+    const record = mapStrategyRecord(payload.strategy as unknown as StrategyRecordPayload);
+    detail = {
+      id: record.id,
+      name: record.name,
+      description: record.description ?? null,
+      strategyType: record.templateId ?? null,
+      primarySymbol: record.symbol,
+      dataSource: record.dataSource ?? null,
+      strategyOrigin: record.strategyOrigin ?? null,
+      triggerCount: record.triggerCount ?? null,
+      lastTriggeredAt: record.lastTriggeredAt ?? record.lastUpdatedAt ?? null,
+      schedule: record.schedule ?? null,
+      createdAt: record.lastUpdatedAt ?? null,
+      updatedAt: record.lastUpdatedAt ?? null,
+      parameters: record.parameters
+        ? record.parameters.reduce<Record<string, unknown>>((accumulator, parameter) => {
+            accumulator[parameter.name] = parameter.value ?? parameter.defaultValue ?? null;
+            return accumulator;
+          }, {})
+        : null
+    };
+  } else {
+    detail = {
+      id: strategyId,
+      name: strategyId,
+      description: null,
+      strategyType: null,
+      primarySymbol: null,
+      dataSource: null,
+      strategyOrigin: null,
+      triggerCount: null,
+      lastTriggeredAt: null,
+      schedule: null,
+      createdAt: null,
+      updatedAt: null,
+      parameters: null
+    };
+  }
+
+  const runtime = mapRuntimeDetailFromPayload(strategyId, payload.runtime ?? null);
+  const risk = mapRiskSettingsRecord(strategyId, payload.risk ?? null);
+
+  return { detail, runtime, risk };
+};
+
+export const getStrategyRuntimeSnapshot = async (
+  token: string,
+  params: StrategyRuntimeParams
+): Promise<StrategyRuntimeDetail> => {
+  const payload = await fetchStrategyRuntimeDetail(token, params);
+  return mapRuntimeDetailFromPayload(params.strategyId, payload);
+};
+
+export const updateStrategySummary = async (
+  token: string,
+  params: StrategySummaryUpdateParams
+): Promise<StrategyDetailSummary> => {
+  const response = await postStrategySummaryUpdate(token, params);
+  if (response.summary) {
+    return mapStrategyDetailSummary(response.summary);
+  }
+  return {
+    id: params.strategyId,
+    name: params.strategyId,
+    description: null,
+    strategyType: null,
+    primarySymbol: params.primarySymbol ?? null,
+    dataSource: params.dataSource ?? null,
+    strategyOrigin: params.strategyOrigin ?? null,
+    triggerCount: params.triggerCount ?? null,
+    lastTriggeredAt: params.lastTriggeredAt ?? null,
+    schedule: null,
+    createdAt: null,
+    updatedAt: null,
+    parameters: null
+  };
+};
+
+export const getStrategyRiskSettings = async (
+  token: string,
+  strategyId: string
+): Promise<StrategyRiskSettings> => {
+  const payload = await fetchStrategyRiskSettingsDetail(token, strategyId);
+  return mapRiskSettingsRecord(strategyId, payload.risk_settings ?? null);
+};
+
+export const saveStrategyRiskSettingsRequest = async (
+  token: string,
+  params: StrategyRiskSettingsMutation
+): Promise<StrategyRiskSettings> => {
+  const payload = await postStrategyRiskSettings(token, params);
+  return mapRiskSettingsRecord(params.strategyId, payload.risk_settings ?? null);
 };

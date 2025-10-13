@@ -4,6 +4,7 @@ import {
   setStrategyFallbackMode,
   setStrategyMetrics,
   setStrategyPerformance,
+  setStrategyCandles,
   updateStrategyStatus
 } from '@store/slices/strategiesSlice';
 import { logout } from '@store/slices/authSlice';
@@ -11,6 +12,7 @@ import type { StrategyItem } from '@features/dashboard/types';
 import {
   getStrategyMetricsSnapshot,
   getStrategyPerformanceSnapshot,
+  getStrategyCandlesSnapshot,
   listStrategiesMapped,
   mapStrategyRecord,
   mapStrategyMetrics,
@@ -28,6 +30,15 @@ interface StrategyRealtimeClientOptions {
   tokenProvider: () => string | null;
   stateProvider: () => RootState;
   pollIntervalMs?: number;
+  dependencies?: Partial<StrategyRealtimeClientDependencies>;
+}
+
+interface StrategyRealtimeClientDependencies {
+  subscribeWebSocket: typeof subscribeWebSocket;
+  listStrategiesMapped: typeof listStrategiesMapped;
+  getStrategyMetricsSnapshot: typeof getStrategyMetricsSnapshot;
+  getStrategyPerformanceSnapshot: typeof getStrategyPerformanceSnapshot;
+  getStrategyCandlesSnapshot: typeof getStrategyCandlesSnapshot;
 }
 
 interface WebSocketEnvelope {
@@ -73,21 +84,34 @@ interface StrategyMetricEventPayload {
 
 const DEFAULT_POLL_INTERVAL = 20000;
 
+const timerHost: Pick<typeof globalThis, 'setInterval' | 'clearInterval'> =
+  typeof window !== 'undefined' ? window : globalThis;
+
 export class StrategyRealtimeClient {
   private readonly dispatch: AppDispatch;
   private readonly tokenProvider: () => string | null;
   private readonly stateProvider: () => RootState;
   private readonly pollIntervalMs: number;
+  private readonly dependencies: StrategyRealtimeClientDependencies;
   private socketHandle: WebSocketSubscription | null = null;
-  private pollTimer: number | null = null;
+  private pollTimer: ReturnType<typeof setInterval> | null = null;
   private pollingPromise: Promise<void> | null = null;
   private started = false;
+  private detailRefreshPromises = new Map<string, Promise<void>>();
 
   constructor(options: StrategyRealtimeClientOptions) {
     this.dispatch = options.dispatch;
     this.tokenProvider = options.tokenProvider;
     this.stateProvider = options.stateProvider;
     this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL;
+    const defaultDependencies: StrategyRealtimeClientDependencies = {
+      subscribeWebSocket,
+      listStrategiesMapped,
+      getStrategyMetricsSnapshot,
+      getStrategyPerformanceSnapshot,
+      getStrategyCandlesSnapshot
+    };
+    this.dependencies = { ...defaultDependencies, ...options.dependencies };
   }
 
   async connect() {
@@ -103,6 +127,7 @@ export class StrategyRealtimeClient {
     this.stopPolling();
     this.socketHandle?.dispose();
     this.socketHandle = null;
+    this.detailRefreshPromises.clear();
   }
 
   private openSocket() {
@@ -113,7 +138,7 @@ export class StrategyRealtimeClient {
       return;
     }
     this.socketHandle?.dispose();
-    this.socketHandle = subscribeWebSocket({
+    this.socketHandle = this.dependencies.subscribeWebSocket({
       name: 'ws',
       tokenProvider: this.tokenProvider,
       onOpen: () => {
@@ -276,6 +301,7 @@ export class StrategyRealtimeClient {
     if (mapped.metricsSnapshot) {
       this.dispatch(setStrategyMetrics({ id, metrics: mapped.metricsSnapshot }));
     }
+    this.queueDetailRefresh(id);
   }
 
   private handleMetric(payload: StrategyMetricEventPayload | undefined) {
@@ -295,6 +321,7 @@ export class StrategyRealtimeClient {
     if (metrics) {
       this.dispatch(setStrategyMetrics({ id, metrics }));
     }
+    this.queueDetailRefresh(id);
   }
 
   private startPolling() {
@@ -302,7 +329,7 @@ export class StrategyRealtimeClient {
       return;
     }
     this.dispatch(setStrategyFallbackMode('http-polling'));
-    this.pollTimer = window.setInterval(() => {
+    this.pollTimer = timerHost.setInterval(() => {
       if (!this.pollingPromise) {
         this.pollingPromise = this.pollOnce().finally(() => {
           this.pollingPromise = null;
@@ -314,7 +341,7 @@ export class StrategyRealtimeClient {
 
   private stopPolling() {
     if (this.pollTimer) {
-      window.clearInterval(this.pollTimer);
+      timerHost.clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
   }
@@ -325,13 +352,13 @@ export class StrategyRealtimeClient {
       return;
     }
     try {
-      const strategies = await listStrategiesMapped(token);
+      const strategies = await this.dependencies.listStrategiesMapped(token);
       this.dispatch(setStrategies(strategies));
       const ids = strategies.map((strategy) => strategy.id);
       await Promise.all(
         ids.map(async (id) => {
           try {
-            const metrics = await getStrategyMetricsSnapshot(token, { strategyId: id });
+            const metrics = await this.dependencies.getStrategyMetricsSnapshot(token, { strategyId: id });
             if (metrics) {
               this.dispatch(setStrategyMetrics({ id, metrics }));
             }
@@ -340,14 +367,19 @@ export class StrategyRealtimeClient {
           }
         })
       );
-      const selectedId = this.stateProvider().strategies.selectedId;
+      const state = this.stateProvider();
+      const selectedId = state.strategies.selectedId;
       if (selectedId) {
         try {
-          const { performance, metrics } = await getStrategyPerformanceSnapshot(token, {
+          const selectedPerformance = state.strategies.performance[selectedId];
+          const period = selectedPerformance?.period ?? 'day';
+          const page = selectedPerformance?.page ?? 1;
+          const pageSize = selectedPerformance?.pageSize ?? 50;
+          const { performance, metrics } = await this.dependencies.getStrategyPerformanceSnapshot(token, {
             strategyId: selectedId,
-            period: 'day',
-            page: 1,
-            pageSize: 50
+            period,
+            page,
+            pageSize
           });
           this.dispatch(setStrategyPerformance({ id: selectedId, performance }));
           if (metrics) {
@@ -356,9 +388,98 @@ export class StrategyRealtimeClient {
         } catch (error) {
           console.warn('获取策略绩效失败：', selectedId, error);
         }
+        const refreshedState = this.stateProvider();
+        const candlesRequest = refreshedState.strategies.candlesRequest[selectedId];
+        if (candlesRequest) {
+          try {
+            const candles = await this.dependencies.getStrategyCandlesSnapshot(token, {
+              strategyId: selectedId,
+              interval: candlesRequest.interval,
+              dom: candlesRequest.dom,
+              trend: candlesRequest.trend
+            });
+            this.dispatch(
+              setStrategyCandles({
+                id: selectedId,
+                candles,
+                request: candlesRequest
+              })
+            );
+          } catch (error) {
+            console.warn('获取策略蜡烛失败：', selectedId, error);
+          }
+        }
       }
     } catch (error) {
       console.warn('轮询策略列表失败：', error);
+    }
+  }
+
+  private queueDetailRefresh(id: string) {
+    if (!this.started) {
+      return;
+    }
+    if (this.detailRefreshPromises.has(id)) {
+      return;
+    }
+    const refreshPromise = this.refreshDetailStreams(id).finally(() => {
+      this.detailRefreshPromises.delete(id);
+    });
+    this.detailRefreshPromises.set(id, refreshPromise);
+  }
+
+  private async refreshDetailStreams(id: string) {
+    if (!this.started) {
+      return;
+    }
+    const token = this.tokenProvider();
+    if (!token) {
+      return;
+    }
+    const state = this.stateProvider();
+    if (state.strategies.selectedId !== id) {
+      return;
+    }
+    const currentPerformance = state.strategies.performance[id];
+    const period = currentPerformance?.period ?? 'day';
+    const page = currentPerformance?.page ?? 1;
+    const pageSize = currentPerformance?.pageSize ?? 50;
+    try {
+      const { performance, metrics } = await this.dependencies.getStrategyPerformanceSnapshot(token, {
+        strategyId: id,
+        period,
+        page,
+        pageSize
+      });
+      this.dispatch(setStrategyPerformance({ id, performance }));
+      if (metrics) {
+        this.dispatch(setStrategyMetrics({ id, metrics }));
+      }
+    } catch (error) {
+      console.warn('刷新策略绩效快照失败：', id, error);
+    }
+
+    const refreshedState = this.stateProvider();
+    const candlesRequest = refreshedState.strategies.candlesRequest[id];
+    if (!candlesRequest) {
+      return;
+    }
+    try {
+      const candles = await this.dependencies.getStrategyCandlesSnapshot(token, {
+        strategyId: id,
+        interval: candlesRequest.interval,
+        dom: candlesRequest.dom,
+        trend: candlesRequest.trend
+      });
+      this.dispatch(
+        setStrategyCandles({
+          id,
+          candles,
+          request: candlesRequest
+        })
+      );
+    } catch (error) {
+      console.warn('刷新策略蜡烛数据失败：', id, error);
     }
   }
 

@@ -5,7 +5,11 @@ import type {
   StrategyItem,
   StrategyMetricsSnapshot,
   StrategyPerformanceSnapshot,
-  StrategyTemplateItem
+  StrategyTemplateItem,
+  StrategyDetailSummary,
+  StrategyRiskSettings,
+  StrategyRuntimeDetail,
+  StrategyCandlesSnapshot
 } from '@features/dashboard/types';
 import { initializeDashboard } from '@store/thunks/initializeDashboard';
 import {
@@ -17,10 +21,22 @@ import {
   startStrategy,
   stopStrategy,
   createStrategy,
-  updateStrategy
+  updateStrategy,
+  loadStrategyDetail,
+  loadStrategyRuntime,
+  updateStrategySummarySettings,
+  loadStrategyRiskSettings,
+  saveStrategyRiskSettings,
+  loadStrategyCandles
 } from '@store/thunks/strategies';
 
 export type RequestStatus = 'idle' | 'loading' | 'succeeded' | 'failed';
+
+interface StrategyCandlesRequestState {
+  interval: string;
+  dom: boolean;
+  trend: boolean;
+}
 
 interface StrategiesState {
   items: StrategyItem[];
@@ -39,6 +55,23 @@ interface StrategiesState {
   filesError?: string;
   saveStatus: RequestStatus;
   saveError?: string | null;
+  details: Record<string, StrategyDetailSummary | null>;
+  detailStatus: Record<string, RequestStatus>;
+  detailError: Record<string, string | undefined>;
+  runtime: Record<string, StrategyRuntimeDetail | null>;
+  runtimeStatus: Record<string, RequestStatus>;
+  runtimeError: Record<string, string | undefined>;
+  risk: Record<string, StrategyRiskSettings | null>;
+  riskStatus: Record<string, RequestStatus>;
+  riskError: Record<string, string | undefined>;
+  summaryStatus: Record<string, RequestStatus>;
+  summaryError: Record<string, string | undefined>;
+  riskSaveStatus: Record<string, RequestStatus>;
+  riskSaveError: Record<string, string | undefined>;
+  candles: Record<string, StrategyCandlesSnapshot | null>;
+  candlesStatus: Record<string, RequestStatus>;
+  candlesError: Record<string, string | undefined>;
+  candlesRequest: Record<string, StrategyCandlesRequestState | undefined>;
 }
 
 const createStrategyItem = (
@@ -60,7 +93,11 @@ const createStrategyItem = (
   lastUpdatedAt: partial.lastUpdatedAt ?? null,
   enabled: typeof partial.enabled === 'boolean' ? partial.enabled : partial.status !== 'stopped',
   active: typeof partial.active === 'boolean' ? partial.active : partial.status === 'running',
-  tags: partial.tags ?? null
+  tags: partial.tags ?? null,
+  dataSource: partial.dataSource ?? null,
+  strategyOrigin: partial.strategyOrigin ?? null,
+  triggerCount: typeof partial.triggerCount === 'number' ? partial.triggerCount : null,
+  lastTriggeredAt: partial.lastTriggeredAt ?? null
 });
 
 const mergeStrategyItem = (
@@ -86,7 +123,24 @@ const initialState: StrategiesState = {
   files: [],
   filesStatus: 'idle',
   saveStatus: 'idle',
-  saveError: null
+  saveError: null,
+  details: {},
+  detailStatus: {},
+  detailError: {},
+  runtime: {},
+  runtimeStatus: {},
+  runtimeError: {},
+  risk: {},
+  riskStatus: {},
+  riskError: {},
+  summaryStatus: {},
+  summaryError: {},
+  riskSaveStatus: {},
+  riskSaveError: {},
+  candles: {},
+  candlesStatus: {},
+  candlesError: {},
+  candlesRequest: {}
 };
 
 const strategiesSlice = createSlice({
@@ -132,8 +186,40 @@ const strategiesSlice = createSlice({
       delete state.metrics[action.payload];
       delete state.performance[action.payload];
       delete state.operations[action.payload];
+      delete state.details[action.payload];
+      delete state.detailStatus[action.payload];
+      delete state.detailError[action.payload];
+      delete state.runtime[action.payload];
+      delete state.runtimeStatus[action.payload];
+      delete state.runtimeError[action.payload];
+      delete state.risk[action.payload];
+      delete state.riskStatus[action.payload];
+      delete state.riskError[action.payload];
+      delete state.summaryStatus[action.payload];
+      delete state.summaryError[action.payload];
+      delete state.riskSaveStatus[action.payload];
+      delete state.riskSaveError[action.payload];
+      delete state.candles[action.payload];
+      delete state.candlesStatus[action.payload];
+      delete state.candlesError[action.payload];
+      delete state.candlesRequest[action.payload];
       if (state.selectedId === action.payload) {
         state.selectedId = state.items[0]?.id ?? null;
+      }
+    },
+    setStrategyCandles(
+      state,
+      action: PayloadAction<{
+        id: string;
+        candles: StrategyCandlesSnapshot | null;
+        request?: StrategyCandlesRequestState | null;
+      }>
+    ) {
+      state.candles[action.payload.id] = action.payload.candles ?? null;
+      state.candlesStatus[action.payload.id] = 'succeeded';
+      state.candlesError[action.payload.id] = undefined;
+      if (action.payload.request) {
+        state.candlesRequest[action.payload.id] = action.payload.request;
       }
     },
     setStrategyMetrics(
@@ -235,6 +321,172 @@ const strategiesSlice = createSlice({
       .addCase(loadStrategyFiles.rejected, (state, action) => {
         state.filesStatus = 'failed';
         state.filesError = action.error.message;
+      })
+      .addCase(loadStrategyDetail.pending, (state, action) => {
+        const id = action.meta.arg.strategyId;
+        state.details[id] = state.details[id] ?? null;
+        state.detailStatus[id] = 'loading';
+        state.detailError[id] = undefined;
+      })
+      .addCase(loadStrategyDetail.fulfilled, (state, action) => {
+        const { id, detail, runtime, risk } = action.payload;
+        state.details[id] = detail;
+        state.detailStatus[id] = 'succeeded';
+        state.detailError[id] = undefined;
+        state.runtime[id] = runtime;
+        state.runtimeStatus[id] = 'succeeded';
+        state.runtimeError[id] = undefined;
+        state.risk[id] = risk;
+        state.riskStatus[id] = 'succeeded';
+        state.riskError[id] = undefined;
+        state.summaryStatus[id] = 'idle';
+        state.summaryError[id] = undefined;
+        state.riskSaveStatus[id] = 'idle';
+        state.riskSaveError[id] = undefined;
+        const index = state.items.findIndex((strategy) => strategy.id === id);
+        if (index !== -1) {
+          state.items[index] = mergeStrategyItem(state.items[index], {
+            id,
+            symbol: detail.primarySymbol ?? state.items[index].symbol,
+            description: detail.description ?? state.items[index].description ?? null,
+            templateId: detail.strategyType ?? state.items[index].templateId ?? null,
+            lastUpdatedAt: detail.updatedAt ?? state.items[index].lastUpdatedAt ?? null,
+            dataSource: detail.dataSource ?? state.items[index].dataSource ?? null,
+            strategyOrigin: detail.strategyOrigin ?? state.items[index].strategyOrigin ?? null,
+            triggerCount: detail.triggerCount ?? runtime.triggerCount ?? state.items[index].triggerCount ?? null,
+            lastTriggeredAt:
+              runtime.lastTriggeredAt ?? detail.lastTriggeredAt ?? state.items[index].lastTriggeredAt ?? null
+          });
+        }
+      })
+      .addCase(loadStrategyDetail.rejected, (state, action) => {
+        const id = action.meta.arg.strategyId;
+        state.detailStatus[id] = 'failed';
+        state.detailError[id] = action.error.message;
+      })
+      .addCase(loadStrategyRuntime.pending, (state, action) => {
+        const id = action.meta.arg.strategyId;
+        state.runtimeStatus[id] = 'loading';
+        state.runtimeError[id] = undefined;
+      })
+      .addCase(loadStrategyRuntime.fulfilled, (state, action) => {
+        const { id, runtime } = action.payload;
+        state.runtime[id] = runtime;
+        state.runtimeStatus[id] = 'succeeded';
+        state.runtimeError[id] = undefined;
+        const detail = state.details[id];
+        if (detail) {
+          state.details[id] = {
+            ...detail,
+            triggerCount: runtime.triggerCount ?? detail.triggerCount ?? null,
+            lastTriggeredAt: runtime.lastTriggeredAt ?? detail.lastTriggeredAt ?? null,
+            updatedAt: detail.updatedAt ?? runtime.snapshot.refreshedAt ?? null
+          };
+        }
+        const index = state.items.findIndex((strategy) => strategy.id === id);
+        if (index !== -1) {
+          state.items[index] = mergeStrategyItem(state.items[index], {
+            id,
+            triggerCount: runtime.triggerCount ?? state.items[index].triggerCount ?? null,
+            lastTriggeredAt: runtime.lastTriggeredAt ?? state.items[index].lastTriggeredAt ?? null
+          });
+        }
+      })
+      .addCase(loadStrategyRuntime.rejected, (state, action) => {
+        const id = action.meta.arg.strategyId;
+        state.runtimeStatus[id] = 'failed';
+        state.runtimeError[id] = action.error.message;
+      })
+      .addCase(updateStrategySummarySettings.pending, (state, action) => {
+        const id = action.meta.arg.strategyId;
+        state.summaryStatus[id] = 'loading';
+        state.summaryError[id] = undefined;
+      })
+      .addCase(updateStrategySummarySettings.fulfilled, (state, action) => {
+        const { id, detail } = action.payload;
+        state.summaryStatus[id] = 'succeeded';
+        state.summaryError[id] = undefined;
+        const existing = state.details[id];
+        state.details[id] = existing ? { ...existing, ...detail } : detail;
+        const index = state.items.findIndex((strategy) => strategy.id === id);
+        if (index !== -1) {
+          state.items[index] = mergeStrategyItem(state.items[index], {
+            id,
+            symbol: detail.primarySymbol ?? state.items[index].symbol,
+            description: detail.description ?? state.items[index].description ?? null,
+            templateId: detail.strategyType ?? state.items[index].templateId ?? null,
+            dataSource: detail.dataSource ?? state.items[index].dataSource ?? null,
+            strategyOrigin: detail.strategyOrigin ?? state.items[index].strategyOrigin ?? null,
+            triggerCount: detail.triggerCount ?? state.items[index].triggerCount ?? null,
+            lastTriggeredAt: detail.lastTriggeredAt ?? state.items[index].lastTriggeredAt ?? null,
+            lastUpdatedAt: detail.updatedAt ?? state.items[index].lastUpdatedAt ?? null
+          });
+        }
+      })
+      .addCase(updateStrategySummarySettings.rejected, (state, action) => {
+        const id = action.meta.arg.strategyId;
+        state.summaryStatus[id] = 'failed';
+        state.summaryError[id] = action.error.message;
+      })
+      .addCase(loadStrategyRiskSettings.pending, (state, action) => {
+        const id = action.meta.arg.strategyId;
+        state.riskStatus[id] = 'loading';
+        state.riskError[id] = undefined;
+      })
+      .addCase(loadStrategyRiskSettings.fulfilled, (state, action) => {
+        const { id, risk } = action.payload;
+        state.risk[id] = risk;
+        state.riskStatus[id] = 'succeeded';
+        state.riskError[id] = undefined;
+      })
+      .addCase(loadStrategyRiskSettings.rejected, (state, action) => {
+        const id = action.meta.arg.strategyId;
+        state.riskStatus[id] = 'failed';
+        state.riskError[id] = action.error.message;
+      })
+      .addCase(saveStrategyRiskSettings.pending, (state, action) => {
+        const id = action.meta.arg.strategyId;
+        state.riskSaveStatus[id] = 'loading';
+        state.riskSaveError[id] = undefined;
+      })
+      .addCase(saveStrategyRiskSettings.fulfilled, (state, action) => {
+        const { id, risk } = action.payload;
+        state.risk[id] = risk;
+        state.riskSaveStatus[id] = 'succeeded';
+        state.riskSaveError[id] = undefined;
+        state.riskStatus[id] = 'succeeded';
+      })
+      .addCase(saveStrategyRiskSettings.rejected, (state, action) => {
+        const id = action.meta.arg.strategyId;
+        state.riskSaveStatus[id] = 'failed';
+        state.riskSaveError[id] = action.error.message;
+      })
+      .addCase(loadStrategyCandles.pending, (state, action) => {
+        const id = action.meta.arg.strategyId;
+        state.candlesStatus[id] = 'loading';
+        state.candlesError[id] = undefined;
+        state.candlesRequest[id] = {
+          interval: action.meta.arg.interval ?? '5m',
+          dom: Boolean(action.meta.arg.dom),
+          trend: Boolean(action.meta.arg.trend)
+        };
+      })
+      .addCase(loadStrategyCandles.fulfilled, (state, action) => {
+        const { id, candles } = action.payload;
+        state.candles[id] = candles;
+        state.candlesStatus[id] = 'succeeded';
+        state.candlesError[id] = undefined;
+        const request = action.meta.arg;
+        state.candlesRequest[id] = {
+          interval: request.interval ?? '5m',
+          dom: Boolean(request.dom),
+          trend: Boolean(request.trend)
+        };
+      })
+      .addCase(loadStrategyCandles.rejected, (state, action) => {
+        const id = action.meta.arg.strategyId;
+        state.candlesStatus[id] = 'failed';
+        state.candlesError[id] = action.error.message;
       })
       .addCase(loadStrategyPerformance.fulfilled, (state, action) => {
         state.performance[action.payload.id] = action.payload.performance;
@@ -367,6 +619,7 @@ export const {
   removeStrategy,
   setStrategyMetrics,
   setStrategyPerformance,
+  setStrategyCandles,
   setStrategyFallbackMode,
   setStrategyOperationStatus,
   resetStrategySave
