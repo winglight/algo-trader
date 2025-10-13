@@ -240,6 +240,25 @@ def test_default_contract_factory_infers_future_expiry(monkeypatch: pytest.Monke
     assert calls["metadata"] == {}
 
 
+def test_default_contract_factory_promotes_index_future_symbol() -> None:
+    settings = MarketDataServiceSettings(default_future_exchange="CME")
+    service = MarketDataService(settings)
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        exchange="SMART",
+        currency=None,
+    )
+
+    contract = service._default_contract_factory(config)
+
+    assert isinstance(contract, Future)
+    assert config.sec_type == "FUT"
+    assert contract.exchange == "CME"
+    assert config.exchange == "CME"
+    assert config.currency == "USD"
+    assert contract.lastTradeDateOrContractMonth
+
+
 def test_infer_future_expiry_uses_quarterly_schedule() -> None:
     metadata: dict[str, Any] = {}
     expiry = _infer_future_expiry("MNQ", metadata, today=date(2024, 5, 1))
@@ -261,6 +280,35 @@ def test_infer_future_expiry_from_local_symbol() -> None:
         today=date(2024, 5, 1),
     )
     assert expiry == "20251219"
+
+
+@pytest.mark.anyio
+async def test_upsert_subscription_infers_future_identifier() -> None:
+    settings = MarketDataServiceSettings(auto_restart=False)
+    fake_ib = FakeIBClient()
+    service = MarketDataService(
+        settings,
+        ib_client_factory=lambda: fake_ib,
+    )
+
+    subscription = MarketDataSubscription(
+        symbol="MNQ",
+        exchange="SMART",
+        enable_dom=False,
+        enable_ticker=False,
+    )
+
+    sub_id = await service.upsert_subscription(subscription)
+
+    assert sub_id == "MNQ|FUT|CME|USD"
+    assert subscription.sec_type == "FUT"
+    assert subscription.exchange == "CME"
+    assert subscription.currency == "USD"
+    assert isinstance(subscription.contract, Future)
+
+    assert subscription.contract is not None
+
+    await service.shutdown()
 
 
 @pytest.mark.anyio

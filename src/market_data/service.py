@@ -48,6 +48,81 @@ _INDEX_FUTURE_SYMBOLS: frozenset[str] = frozenset(
     }
 )
 
+_FUTURE_SYMBOL_CODE_PATTERN = re.compile(r"^[A-Z]{1,3}[FGHJKMNQUVXZ]\d{1,4}$")
+
+
+def _normalise_string(value: Any) -> str | None:
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped:
+            return stripped
+    return None
+
+
+def _string_upper(value: Any) -> str | None:
+    normalised = _normalise_string(value)
+    return normalised.upper() if normalised else None
+
+
+def _extract_metadata_sec_type(metadata: Mapping[str, Any]) -> str | None:
+    for key in (
+        "sec_type",
+        "sectype",
+        "secType",
+        "security_type",
+        "securityType",
+        "instrument_type",
+        "instrumentType",
+        "type",
+    ):
+        candidate = _string_upper(metadata.get(key))
+        if candidate:
+            return candidate
+    instrument = metadata.get("instrument")
+    if isinstance(instrument, str):
+        parts = [part.strip() for part in instrument.split("|")]
+        if len(parts) > 1 and parts[1]:
+            return parts[1].upper()
+    return None
+
+
+def _extract_local_symbol(metadata: Mapping[str, Any]) -> str | None:
+    for key in ("local_symbol", "localSymbol", "ib_local_symbol", "ibLocalSymbol"):
+        value = metadata.get(key)
+        normalised = _normalise_string(value)
+        if normalised:
+            simplified = re.sub(r"\s+", "", normalised).upper()
+            if simplified:
+                return simplified
+    return None
+
+
+def _infer_security_type(
+    symbol: str, sec_type: str | None, metadata: Mapping[str, Any]
+) -> str:
+    metadata_type = _extract_metadata_sec_type(metadata)
+    initial = _string_upper(sec_type) or metadata_type or "STK"
+
+    if metadata_type and metadata_type != "STK":
+        return metadata_type
+
+    if initial and initial != "STK":
+        return initial
+
+    symbol_key = _string_upper(symbol) or ""
+    if _FUTURE_SYMBOL_CODE_PATTERN.match(symbol_key):
+        return "FUT"
+
+    # Limit implicit promotion to longer index future roots to avoid clashes with stocks
+    if len(symbol_key) >= 3 and symbol_key in _INDEX_FUTURE_SYMBOLS:
+        return "FUT"
+
+    local_symbol = _extract_local_symbol(metadata)
+    if local_symbol and _FUTURE_SYMBOL_CODE_PATTERN.match(local_symbol):
+        return "FUT"
+
+    return "STK"
+
 _CONTRACT_MONTH_CODES: dict[str, int] = {
     "F": 1,
     "G": 2,
@@ -424,8 +499,8 @@ class MarketDataService:
     ) -> str:
         """Create or update a subscription and start corresponding streams."""
 
-        subscription_id = config.subscription_id
         contract = await self._resolve_contract(config)
+        subscription_id = config.subscription_id
         handle = _SubscriptionHandle(self, config, contract)
 
         replaced_subscription_id: str | None = None
@@ -1229,7 +1304,12 @@ class MarketDataService:
         if config.contract is not None:
             return config.contract
 
-        metadata = config.metadata or {}
+        metadata_input = config.metadata or {}
+        metadata = metadata_input if isinstance(metadata_input, Mapping) else {}
+
+        symbol = (config.symbol or "").upper()
+        inferred_sec_type = _infer_security_type(symbol, config.sec_type, metadata)
+        config.sec_type = inferred_sec_type
 
         def metadata_value(*keys: str) -> Any | None:
             for key in keys:
@@ -1237,8 +1317,7 @@ class MarketDataService:
                     return metadata[key]
             return None
 
-        sec_type = (config.sec_type or "STK").upper()
-        symbol = (config.symbol or "").upper()
+        sec_type = inferred_sec_type
 
         con_id = metadata_value("con_id", "conId")
         if con_id:
@@ -1247,11 +1326,19 @@ class MarketDataService:
             except (TypeError, ValueError):
                 return Contract(conId=con_id)
 
-        exchange = config.exchange or metadata_value("exchange") or self._default_exchange_for(sec_type)
-        exchange = exchange.upper() if isinstance(exchange, str) else ""
+        exchange_value = (
+            config.exchange
+            or metadata_value("exchange")
+            or self._default_exchange_for(sec_type)
+        )
+        exchange = _string_upper(exchange_value) or ""
 
-        currency = config.currency or metadata_value("currency") or self._default_currency_for(sec_type)
-        currency = currency.upper() if isinstance(currency, str) else ""
+        currency_value = (
+            config.currency
+            or metadata_value("currency")
+            or self._default_currency_for(sec_type)
+        )
+        currency = _string_upper(currency_value) or ""
 
         local_symbol = config.local_symbol or metadata_value("local_symbol", "localSymbol")
         if isinstance(local_symbol, str):
@@ -1331,6 +1418,10 @@ class MarketDataService:
             normalised_exchange = _normalise_index_future_exchange(symbol, builder_exchange)
             if primary_exchange is None or normalised_exchange == builder_exchange:
                 builder_exchange = normalised_exchange
+
+        config.exchange = builder_exchange or None
+        config.currency = currency or None
+        config.local_symbol = local_symbol or None
 
         builder_kwargs: dict[str, Any] = {}
         if currency:
