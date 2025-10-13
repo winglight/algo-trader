@@ -566,8 +566,8 @@ def risk_app() -> Iterator[TestClient]:
             return httpx.Response(200, json={"items": [rule_payload]})
         if request.url.path == "/risk/rules" and request.method == "POST":
             body = json.loads(request.content.decode())
-            assert body["rule_id"] == "max-position"
-            return httpx.Response(201, json={"rule": rule_payload})
+            body.setdefault("rule_id", rule_payload["rule_id"])
+            return httpx.Response(201, json={"rule": {**rule_payload, **body}})
         if request.url.path == "/risk/rules/max-position" and request.method == "GET":
             return httpx.Response(200, json={"rule": rule_payload})
         if request.url.path == "/risk/rules/max-position" and request.method == "PUT":
@@ -1019,6 +1019,16 @@ def test_risk_proxy_routes(risk_app: TestClient) -> None:
         headers=headers,
     )
     assert create_response.status_code == 201
+
+    create_without_id = risk_app.post(
+        "/risk/rules",
+        json={
+            "symbol": "AAPL",
+            "position_limit": {"max_net": 10},
+        },
+        headers=headers,
+    )
+    assert create_without_id.status_code == 201
 
     update_payload = {
         "rule_id": "max-position",
