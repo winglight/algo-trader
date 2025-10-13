@@ -21,7 +21,10 @@ from src.market_data.config import (
     load_market_data_settings,
 )
 
-from scripts.pubsub_channels import resolve_market_data_channels
+from scripts.pubsub_channels import (
+    MARKET_CHANNEL_ENV_VARS,
+    resolve_market_data_channels,
+)
 
 
 def _serialise_cors(values: tuple[str, ...]) -> str:
@@ -32,10 +35,17 @@ def _serialise_cors(values: tuple[str, ...]) -> str:
 
 def _default_content() -> str:
     env = dict(os.environ)
+    shared_market_env = load_shared_env_values(
+        (*MARKET_CHANNEL_ENV_VARS, "MARKET_DATA_PATH"), prefer_env=False
+    )
+    for key, value in shared_market_env.items():
+        if value and key not in env:
+            env[key] = value
 
     api_settings = load_market_data_api_settings(env)
-    service_settings = load_market_data_settings(env)
     market_channels = resolve_market_data_channels(env)
+    env.update(market_channels)
+    service_settings = load_market_data_settings(env)
 
     shared_env = load_shared_env_values()
     redis_url = shared_env["REDIS_URL"]
