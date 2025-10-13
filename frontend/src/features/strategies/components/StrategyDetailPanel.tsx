@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type {
   StrategyFallbackMode,
   StrategyItem,
@@ -6,7 +6,7 @@ import type {
   StrategyPerformanceSnapshot
 } from '@features/dashboard/types';
 import { useAppDispatch } from '@store/hooks';
-import { loadStrategyMetrics, loadStrategyPerformance } from '@store/thunks/strategies';
+import { loadStrategyPerformance } from '@store/thunks/strategies';
 import styles from './StrategyDetailPanel.module.css';
 
 type DetailTab = 'summary' | 'risk' | 'orders' | 'visual' | 'candles' | 'calendar';
@@ -217,13 +217,6 @@ function StrategyDetailPanel({ strategy, metrics, performance, fallbackMode }: S
     );
   }, [dispatch, strategy?.id, selectedPeriod]);
 
-  const handleRefreshMetrics = useCallback(() => {
-    if (!strategy?.id) {
-      return;
-    }
-    void dispatch(loadStrategyMetrics({ strategyId: strategy.id }));
-  }, [dispatch, strategy?.id]);
-
   const runtimeMetrics = useMergedRuntimeMetrics(metrics, performance);
 
   const performanceSummary = useMemo(
@@ -273,13 +266,9 @@ function StrategyDetailPanel({ strategy, metrics, performance, fallbackMode }: S
     <div className={styles.panel}>
       <header className={styles.panelHeader}>
         <div className={styles.headerMeta}>
-          <div className={styles.titleRow}>
-            <h2 className={styles.panelTitle}>Strategy Details - {strategy.name}</h2>
-            <div className={styles.badgeGroup}>
-              <span className={styles.modeBadge}>{modeLabel[strategy.mode] ?? strategy.mode}</span>
-              {statusBadge(strategy.status)}
-            </div>
-          </div>
+          <h2 className={styles.panelTitle}>
+            {strategy.name} - {strategy.symbol}
+          </h2>
           <div className={styles.metaGrid}>
             <div className={styles.metaItem}>
               <span className={styles.metaLabel}>Type</span>
@@ -479,9 +468,6 @@ function StrategyDetailPanel({ strategy, metrics, performance, fallbackMode }: S
                     接收中：{formatNumber(resolveMetricValue(performanceSummary, ['receiving', 'status_receiving']), 0)}
                   </div>
                 </div>
-                <button type="button" className={styles.refreshButton} onClick={handleRefreshMetrics}>
-                  Refresh
-                </button>
               </div>
               <div className={styles.runtimeList}>
                 {runtimeMetrics.length ? (
