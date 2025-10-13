@@ -276,6 +276,14 @@ class StrategyServiceClient:
         payload = await self._request("GET", "/strategies")
         return StrategyListResponse.model_validate(payload)
 
+    async def get_strategy_detail(self, strategy_id: str) -> Mapping[str, Any]:
+        payload = await self._request("GET", f"/strategies/{strategy_id}")
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return payload
+
     async def create_strategy(self, body: Mapping[str, Any]) -> StrategyRecordPayload:
         payload = await self._request("POST", "/strategies", json=dict(body))
         record = payload.get("strategy") if isinstance(payload, Mapping) else None
@@ -375,6 +383,75 @@ class StrategyServiceClient:
             "GET", f"/strategies/{strategy_id}/metrics"
         )
         return StrategyMetricsPayload.model_validate(payload)
+
+    async def get_runtime_detail(
+        self, strategy_id: str, *, refresh: bool = False
+    ) -> Mapping[str, Any]:
+        params = {"refresh": "true"} if refresh else None
+        payload = await self._request(
+            "GET", f"/strategies/{strategy_id}/runtime", params=params
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return payload
+
+    async def update_summary(
+        self, strategy_id: str, updates: Mapping[str, Any]
+    ) -> Mapping[str, Any]:
+        payload = await self._request(
+            "POST", f"/strategies/{strategy_id}/summary", json=dict(updates)
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return payload
+
+    async def get_risk_settings(self, strategy_id: str) -> Mapping[str, Any]:
+        payload = await self._request(
+            "GET", f"/strategies/{strategy_id}/risk-settings"
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return payload
+
+    async def save_risk_settings(
+        self, strategy_id: str, updates: Mapping[str, Any]
+    ) -> Mapping[str, Any]:
+        payload = await self._request(
+            "POST", f"/strategies/{strategy_id}/risk-settings", json=dict(updates)
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return payload
+
+    async def get_candles(
+        self,
+        strategy_id: str,
+        *,
+        interval: str = "5m",
+        include_dom: bool = False,
+        include_trend: bool = False,
+    ) -> Mapping[str, Any]:
+        params: dict[str, Any] = {"interval": interval}
+        if include_dom:
+            params["dom"] = "true"
+        if include_trend:
+            params["trend"] = "true"
+        payload = await self._request(
+            "GET", f"/strategies/{strategy_id}/candles", params=params
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return payload
 
     async def _ensure_client(self) -> httpx.AsyncClient:
         if self._client is None:

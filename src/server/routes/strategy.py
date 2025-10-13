@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -24,11 +25,14 @@ from ..strategy import (
 )
 from ..strategy_files import discover_strategy_files
 
-__all__ = ["router", "compat_router"]
+__all__ = ["router", "compat_router", "legacy_router"]
 
 
 router = APIRouter(prefix="/strategy", tags=["strategy"])
 compat_router = APIRouter(prefix="/api", tags=["strategy"], include_in_schema=False)
+legacy_router = APIRouter(
+    prefix="/strategies", tags=["strategy"], include_in_schema=False
+)
 
 
 class StrategyCreateRequest(BaseModel):
@@ -112,6 +116,79 @@ class StrategyScheduleUpdateRequest(BaseModel):
             payload["skip_weekends"] = self.skip_weekends
         if self.windows is not None:
             payload["windows"] = [window.to_payload() for window in self.windows]
+        return payload
+
+
+class StrategySummaryUpdateRequest(BaseModel):
+    """Payload accepted when updating summary metadata."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    primary_symbol: str | None = Field(
+        default=None, alias="primary_symbol", description="Primary symbol override"
+    )
+    data_source: str | None = Field(
+        default=None, alias="data_source", description="Preferred market data source"
+    )
+    trigger_count: int | None = Field(
+        default=None, alias="trigger_count", description="Total trigger count"
+    )
+    last_triggered_at: datetime | str | None = Field(
+        default=None,
+        alias="last_triggered_at",
+        description="Timestamp of the latest trigger event",
+    )
+    strategy_origin: str | None = Field(
+        default=None,
+        alias="strategy_origin",
+        description="Strategy origin classification",
+    )
+
+    def to_payload(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        for name, field in self.__class__.model_fields.items():
+            if name not in self.model_fields_set:
+                continue
+            value = getattr(self, name)
+            if isinstance(value, datetime):
+                value = value.isoformat()
+            payload[field.alias or name] = value
+        return payload
+
+
+class StrategyRiskSettingsRequest(BaseModel):
+    """Payload accepted when mutating strategy risk settings."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    max_position: int | None = Field(
+        default=None, alias="max_position", description="Maximum open position size"
+    )
+    forbid_pyramiding: bool | None = Field(
+        default=None,
+        alias="forbid_pyramiding",
+        description="Whether to forbid pyramiding into positions",
+    )
+    loss_threshold: float | None = Field(
+        default=None, alias="loss_threshold", description="Loss threshold trigger"
+    )
+    loss_duration_minutes: int | None = Field(
+        default=None,
+        alias="loss_duration_minutes",
+        description="Duration in minutes the loss must persist",
+    )
+    notify_on_breach: bool | None = Field(
+        default=None,
+        alias="notify_on_breach",
+        description="Whether to notify when a breach occurs",
+    )
+
+    def to_payload(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        for name, field in self.__class__.model_fields.items():
+            if name not in self.model_fields_set:
+                continue
+            payload[field.alias or name] = getattr(self, name)
         return payload
 
 
@@ -211,6 +288,27 @@ async def list_strategies(
         raise _handle_response_error(exc) from exc
 
 
+@router.get(
+    "/{strategy_id}",
+    summary="Fetch complete strategy detail",
+)
+async def get_strategy_detail(
+    strategy_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_strategy_client(request)
+    try:
+        return await client.get_strategy_detail(strategy_id)
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
 @router.post(
     "",
     status_code=status.HTTP_201_CREATED,
@@ -257,6 +355,29 @@ async def update_strategy(
     except StrategyServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
     return StrategyDetailResponse(strategy=record)
+
+
+@router.post(
+    "/{strategy_id}/summary",
+    summary="Update strategy summary metadata",
+)
+async def update_strategy_summary(
+    strategy_id: str,
+    request: Request,
+    payload: StrategySummaryUpdateRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_strategy_client(request)
+    try:
+        body = payload.to_payload()
+        return await client.update_summary(strategy_id, body)
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
 
 
 @router.post(
@@ -385,6 +506,28 @@ async def update_strategy_schedule(
 
 
 @router.get(
+    "/{strategy_id}/runtime",
+    summary="Fetch strategy runtime snapshot",
+)
+async def get_strategy_runtime(
+    strategy_id: str,
+    request: Request,
+    refresh: bool = Query(False, description="Force refresh the runtime snapshot"),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_strategy_client(request)
+    try:
+        return await client.get_runtime_detail(strategy_id, refresh=refresh)
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get(
     "/{strategy_id}/performance",
     response_model=StrategyPerformancePayload,
     summary="Retrieve strategy performance summary",
@@ -436,4 +579,288 @@ async def get_strategy_metrics(
         raise _handle_response_error(exc) from exc
 
 
+@router.get(
+    "/{strategy_id}/risk-settings",
+    summary="Fetch strategy risk settings",
+)
+async def get_strategy_risk_settings(
+    strategy_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_strategy_client(request)
+    try:
+        return await client.get_risk_settings(strategy_id)
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.post(
+    "/{strategy_id}/risk-settings",
+    summary="Persist strategy risk settings",
+)
+async def update_strategy_risk_settings(
+    strategy_id: str,
+    request: Request,
+    payload: StrategyRiskSettingsRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_strategy_client(request)
+    try:
+        body = payload.to_payload()
+        return await client.save_risk_settings(strategy_id, body)
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get(
+    "/{strategy_id}/candles",
+    summary="Retrieve aggregated candles for visualisation",
+)
+async def get_strategy_candles(
+    strategy_id: str,
+    request: Request,
+    interval: str = Query("5m", description="Requested candle interval"),
+    dom: bool = Query(False, description="Include DOM ladder data"),
+    trend: bool = Query(False, description="Include derived trend series"),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_strategy_client(request)
+    try:
+        return await client.get_candles(
+            strategy_id,
+            interval=interval,
+            include_dom=dom,
+            include_trend=trend,
+        )
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@legacy_router.get("/templates")
+async def legacy_list_strategy_templates(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> StrategyTemplateList:
+    return await list_strategy_templates(request=request, user=user)
+
+
+@legacy_router.get("/files")
+async def legacy_list_strategy_files(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> StrategyFileList:
+    return await list_strategy_files(request=request, user=user)
+
+
+@legacy_router.get("", response_model=StrategyListResponse)
+async def legacy_list_strategies(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> StrategyListResponse:
+    return await list_strategies(request=request, user=user)
+
+
+@legacy_router.post("", status_code=status.HTTP_201_CREATED)
+async def legacy_create_strategy(
+    request: Request,
+    payload: StrategyCreateRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> StrategyDetailResponse:
+    return await create_strategy(request=request, payload=payload, user=user)
+
+
+@legacy_router.get("/{strategy_id}")
+async def legacy_get_strategy_detail(
+    strategy_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await get_strategy_detail(strategy_id=strategy_id, request=request, user=user)
+
+
+@legacy_router.put("/{strategy_id}")
+async def legacy_update_strategy(
+    strategy_id: str,
+    request: Request,
+    payload: StrategyCreateRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> StrategyDetailResponse:
+    return await update_strategy(
+        strategy_id=strategy_id, request=request, payload=payload, user=user
+    )
+
+
+@legacy_router.delete("/{strategy_id}")
+async def legacy_delete_strategy(
+    strategy_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> StrategyDeleteResponse:
+    return await delete_strategy(strategy_id=strategy_id, request=request, user=user)
+
+
+@legacy_router.post("/{strategy_id}/summary")
+async def legacy_update_strategy_summary(
+    strategy_id: str,
+    request: Request,
+    payload: StrategySummaryUpdateRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await update_strategy_summary(
+        strategy_id=strategy_id, request=request, payload=payload, user=user
+    )
+
+
+@legacy_router.post("/{strategy_id}/start")
+async def legacy_start_strategy(
+    strategy_id: str,
+    request: Request,
+    ignore_schedule: bool = Query(
+        False, description="Ignore the configured schedule when starting",
+    ),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> StrategyDetailResponse:
+    return await start_strategy(
+        strategy_id=strategy_id,
+        request=request,
+        ignore_schedule=ignore_schedule,
+        user=user,
+    )
+
+
+@legacy_router.post("/{strategy_id}/stop")
+async def legacy_stop_strategy(
+    strategy_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> StrategyDetailResponse:
+    return await stop_strategy(strategy_id=strategy_id, request=request, user=user)
+
+
+@legacy_router.post("/{strategy_id}/parameters")
+async def legacy_update_parameters(
+    strategy_id: str,
+    request: Request,
+    payload: StrategyParameterUpdateRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> StrategyParametersResponse:
+    return await update_strategy_parameters(
+        strategy_id=strategy_id, request=request, payload=payload, user=user
+    )
+
+
+@legacy_router.post("/{strategy_id}/schedule")
+async def legacy_update_schedule(
+    strategy_id: str,
+    request: Request,
+    payload: StrategyScheduleUpdateRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> StrategyDetailResponse:
+    return await update_strategy_schedule(
+        strategy_id=strategy_id, request=request, payload=payload, user=user
+    )
+
+
+@legacy_router.get("/{strategy_id}/runtime")
+async def legacy_get_runtime(
+    strategy_id: str,
+    request: Request,
+    refresh: bool = Query(False, description="Force refresh the runtime snapshot"),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await get_strategy_runtime(
+        strategy_id=strategy_id,
+        request=request,
+        refresh=refresh,
+        user=user,
+    )
+
+
+@legacy_router.get("/{strategy_id}/performance")
+async def legacy_get_performance(
+    strategy_id: str,
+    request: Request,
+    period: str = Query("day", description="Performance period to summarise"),
+    page: int = Query(1, ge=1, description="Page number for order history"),
+    page_size: int = Query(50, ge=1, le=500, description="Page size for order history"),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> StrategyPerformancePayload:
+    return await get_strategy_performance(
+        strategy_id=strategy_id,
+        request=request,
+        period=period,
+        page=page,
+        page_size=page_size,
+        user=user,
+    )
+
+
+@legacy_router.get("/{strategy_id}/metrics")
+async def legacy_get_metrics(
+    strategy_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> StrategyMetricsPayload:
+    return await get_strategy_metrics(strategy_id=strategy_id, request=request, user=user)
+
+
+@legacy_router.get("/{strategy_id}/risk-settings")
+async def legacy_get_risk_settings(
+    strategy_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await get_strategy_risk_settings(
+        strategy_id=strategy_id, request=request, user=user
+    )
+
+
+@legacy_router.post("/{strategy_id}/risk-settings")
+async def legacy_update_risk_settings(
+    strategy_id: str,
+    request: Request,
+    payload: StrategyRiskSettingsRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await update_strategy_risk_settings(
+        strategy_id=strategy_id, request=request, payload=payload, user=user
+    )
+
+
+@legacy_router.get("/{strategy_id}/candles")
+async def legacy_get_candles(
+    strategy_id: str,
+    request: Request,
+    interval: str = Query("5m", description="Requested candle interval"),
+    dom: bool = Query(False, description="Include DOM ladder data"),
+    trend: bool = Query(False, description="Include derived trend series"),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await get_strategy_candles(
+        strategy_id=strategy_id,
+        request=request,
+        interval=interval,
+        dom=dom,
+        trend=trend,
+        user=user,
+    )
+
+
 compat_router.include_router(router)
+compat_router.include_router(legacy_router)
