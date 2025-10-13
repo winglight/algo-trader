@@ -13,6 +13,7 @@ __all__ = [
     "StrategyTemplatePayload",
     "StrategyTemplateList",
     "StrategyFileEntry",
+    "StrategyFileMetadata",
     "StrategyFileList",
     "StrategyScheduleWindow",
     "StrategyScheduleConfig",
@@ -52,12 +53,55 @@ class StrategyTemplateList(BaseModel):
     )
 
 
+class StrategyFileMetadata(BaseModel):
+    """Supplementary metadata extracted from a strategy source file."""
+
+    class_name: str | None = Field(
+        None, description="Primary strategy class defined within the file"
+    )
+    qualified_name: str | None = Field(
+        None, description="Fully qualified name of the strategy class"
+    )
+    base_class: str | None = Field(
+        None, description="Name of the base template the strategy derives from"
+    )
+    base_class_path: str | None = Field(
+        None, description="Fully qualified dotted path of the base template class"
+    )
+    strategy_type: str | None = Field(
+        None, description="Strategy template identifier declared by the class"
+    )
+    strategy_name: str | None = Field(
+        None, description="Default human readable name provided by the strategy"
+    )
+    file_path: str | None = Field(
+        None, description="Absolute path stored on the strategy instance, if any"
+    )
+    description: str | None = Field(
+        None, description="Description extracted from the strategy instance"
+    )
+    parameters: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Parameter definitions returned by describe_parameters()",
+    )
+    schedule: dict[str, Any] | None = Field(
+        None,
+        description="Default schedule configuration (skip_weekends & windows)",
+    )
+    summary_points: list[str] | None = Field(
+        default=None, description="Optional highlight bullet points provided"
+    )
+
+
 class StrategyFileEntry(BaseModel):
     """Metadata describing a locally available strategy file."""
 
     path: str = Field(..., description="Path relative to the configured strategy root")
     name: str = Field(..., description="File name without extension")
     module: str = Field(..., description="Dotted module path importable by Python")
+    metadata: StrategyFileMetadata | None = Field(
+        None, description="Introspected strategy metadata where available"
+    )
 
 
 class StrategyFileList(BaseModel):
