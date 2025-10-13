@@ -18,7 +18,7 @@ export interface PositionItem {
   direction: 'long' | 'short';
   quantity: number;
   avgPrice: number;
-  markPrice: number;
+  markPrice: number | null;
   pnl: number;
 }
 
