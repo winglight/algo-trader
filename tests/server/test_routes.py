@@ -652,12 +652,16 @@ def strategy_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
             {"name": "lookback", "type": "int", "value": 5},
             {"name": "threshold", "type": "float", "value": 0.5},
         ],
+        "symbol": "MNQ",
+        "instrument": "MNQ",
     }
 
     updated_strategy_payload = {
         **strategy_payload,
         "skip_weekends": False,
         "windows": [{"start": "10:00:00", "end": "15:00:00"}],
+        "symbol": "ES",
+        "instrument": "ES",
     }
 
     performance_payload = {
@@ -704,7 +708,15 @@ def strategy_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
             assert body["strategy_id"] == "mean-reversion"
             assert body["schedule"]["skip_weekends"] is True
             assert body["schedule"]["windows"] == [{"start": "09:30:00", "end": "16:00:00"}]
+            assert body["symbol"] == "MNQ"
+            assert body["instrument"] == "MNQ"
             return httpx.Response(201, json={"strategy": strategy_payload})
+        if request.url.path == "/strategies/mean-reversion" and request.method == "PUT":
+            body = entry.get("json", {})
+            assert body["strategy_id"] == "mean-reversion"
+            assert body["symbol"] == "ES"
+            assert body["instrument"] == "ES"
+            return httpx.Response(200, json={"strategy": updated_strategy_payload})
         if request.url.path == "/strategies/mean-reversion/start":
             assert entry["params"].get("ignore_schedule") == "true"
             return httpx.Response(200, json={"strategy": {**strategy_payload, "active": True}})
@@ -1091,6 +1103,8 @@ def test_strategy_proxy_routes(
             "strategy_type": "mean-reversion",
             "title": "Mean Reversion",
             "description": "Mean reversion demo",
+            "symbol": "MNQ",
+            "instrument": "MNQ",
             "enabled": True,
             "parameters": {"threshold": 0.5},
             "schedule": {
@@ -1103,6 +1117,29 @@ def test_strategy_proxy_routes(
         headers=headers,
     )
     assert create_response.status_code == 201
+
+    update_response = client.put(
+        "/strategy/mean-reversion",
+        json={
+            "strategy_id": "mean-reversion",
+            "strategy_type": "mean-reversion",
+            "title": "Mean Reversion",
+            "description": "Updated description",
+            "symbol": "ES",
+            "instrument": "ES",
+            "enabled": True,
+            "parameters": {"threshold": 0.6},
+            "schedule": {
+                "skip_weekends": False,
+                "windows": [{"start": "10:00:00", "end": "15:00:00"}],
+            },
+            "auto_start": False,
+            "ignore_schedule": False,
+        },
+        headers=headers,
+    )
+    assert update_response.status_code == 200
+    assert update_response.json()["strategy"]["symbol"] == "ES"
 
     start_response = client.post(
         "/strategy/mean-reversion/start",
@@ -1164,7 +1201,7 @@ def test_strategy_proxy_routes(
     compat_templates = client.get("/api/strategy/templates", headers=headers)
     assert compat_templates.status_code == 200
 
-    assert len(captured) == 11
+    assert len(captured) == 12
     assert captured[0]["path"] == "/strategies/templates"
     assert captured[1]["path"] == "/strategies"
     assert captured[-1]["path"] == "/strategies/templates"
