@@ -12,7 +12,17 @@ from ib_async import IB, Order
 
 from .config import IBGatewaySettings
 from .exceptions import IBConnectionError, IBMarketDataError, IBOrderError
-from .market_data import DOMLevel, DOMSnapshot, HistoricalBar, RealTimePrice
+from .market_data import (
+    DOMLevel,
+    DOMSnapshot,
+    HistoricalBar,
+    HistoricalTickBidAsk,
+    HistoricalTickLast,
+    RealTimePrice,
+    TickByTickBidAsk,
+    TickByTickLast,
+    TickByTickMidPoint,
+)
 from .orders import FutureOrderRequest, OrderResult, StockOrderRequest
 
 T = TypeVar("T")
@@ -270,6 +280,43 @@ class IBAsyncClient:
 
         return await self._run_with_ib_async(fetch)
 
+    async def get_historical_ticks(
+        self,
+        contract: Any,
+        *,
+        start_datetime: datetime | str | None = None,
+        end_datetime: datetime | str | None = None,
+        number_of_ticks: int = 1000,
+        what_to_show: str = "MIDPOINT",
+        use_rth: bool = False,
+        ignore_size: bool = False,
+    ) -> list[HistoricalTickBidAsk | HistoricalTickLast]:
+        """Request historical tick data for ``contract``."""
+
+        async def fetch(ib: IB) -> list[HistoricalTickBidAsk | HistoricalTickLast]:
+            start_value = start_datetime or ""
+            end_value = end_datetime or ""
+            ticks = await ib.reqHistoricalTicksAsync(  # type: ignore[attr-defined]
+                contract,
+                start_value,
+                end_value,
+                number_of_ticks,
+                what_to_show,
+                useRth=use_rth,
+                ignoreSize=ignore_size,
+            )
+            result: list[HistoricalTickBidAsk | HistoricalTickLast] = []
+            for tick in ticks:
+                payload = _build_historical_tick(tick)
+                if payload is not None:
+                    result.append(payload)
+            return result
+
+        try:
+            return await self._run_with_ib_async(fetch)
+        except Exception as exc:  # pragma: no cover - network failure
+            raise IBMarketDataError("Failed to fetch historical ticks") from exc
+
     async def stream_historical_bars(
         self,
         contract: Any,
@@ -428,6 +475,71 @@ class IBAsyncClient:
                 ticker.updateEvent -= handle_update  # type: ignore[attr-defined]
             await self._run_with_ib(lambda client: client.cancelMktData(contract))
 
+    async def stream_tick_by_tick_data(
+        self,
+        contract: Any,
+        *,
+        tick_type: str = "BidAsk",
+        number_of_ticks: int = 0,
+        ignore_size: bool = False,
+    ) -> AsyncIterator[TickByTickBidAsk | TickByTickLast | TickByTickMidPoint]:
+        """Yield tick-by-tick updates for ``contract``."""
+
+        queue: asyncio.Queue[
+            TickByTickBidAsk | TickByTickLast | TickByTickMidPoint
+        ] = asyncio.Queue(self._settings.market_data_queue_size)
+        ib = await self.ensure_connected()
+        loop = self._loop or asyncio.get_running_loop()
+
+        try:
+            ticker = await self._run_with_ib(
+                lambda client: client.reqTickByTickData(
+                    contract,
+                    tick_type,
+                    number_of_ticks,
+                    ignore_size,
+                )
+            )
+        except Exception as exc:  # pragma: no cover - network failure
+            raise IBMarketDataError("Failed to subscribe to tick-by-tick data") from exc
+
+        reference_ticker = _resolve_reference_ticker(ib, contract, ticker)
+        pending_event = getattr(ib, "pendingTickersEvent", None)
+
+        def emit_from(source: Any) -> None:
+            for tick in getattr(source, "tickByTicks", []) or []:
+                payload = _build_tick_by_tick(tick)
+                if payload is not None:
+                    loop.call_soon_threadsafe(_queue_offer, queue, payload)
+
+        def handle_update(_ticker: Any) -> None:
+            emit_from(_ticker)
+
+        handle_pending = None
+        if pending_event is not None:
+
+            def _handle_pending(pending: Any) -> None:
+                for candidate in _iter_tickers(pending):
+                    if _tickers_match(candidate, reference_ticker):
+                        emit_from(candidate)
+                        break
+
+            handle_pending = _handle_pending
+            pending_event += handle_pending  # type: ignore[attr-defined]
+
+        ticker.updateEvent += handle_update  # type: ignore[attr-defined]
+
+        try:
+            while True:
+                yield await queue.get()
+        finally:
+            ticker.updateEvent -= handle_update  # type: ignore[attr-defined]
+            if handle_pending is not None and pending_event is not None:
+                pending_event -= handle_pending  # type: ignore[attr-defined]
+            await self._run_with_ib(
+                lambda client: client.cancelTickByTickData(contract, tick_type)
+            )
+
     async def qualify_contract(self, contract: Any) -> Any:
         """Populate missing identifiers by qualifying a contract with IB."""
 
@@ -552,6 +664,24 @@ def _queue_offer(queue: "asyncio.Queue[T]", item: T) -> None:
             queue.put_nowait(item)
         except asyncio.QueueFull:  # pragma: no cover - defensive
             pass
+
+
+def _optional_bool(value: Any) -> bool | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"", "none", "null"}:
+            return None
+        if lowered in {"true", "t", "yes", "y", "1"}:
+            return True
+        if lowered in {"false", "f", "no", "n", "0"}:
+            return False
+    return bool(value)
 
 
 def _build_historical_bar(bar: Any) -> HistoricalBar:
@@ -694,6 +824,69 @@ def _build_realtime_price(ticker: Any) -> RealTimePrice:
         low=_optional_float(getattr(ticker, "low", None)),
         volume=_optional_float(getattr(ticker, "volume", None)),
     )
+
+
+def _build_tick_by_tick(
+    tick: Any,
+) -> TickByTickBidAsk | TickByTickLast | TickByTickMidPoint | None:
+    timestamp = _parse_ib_datetime(getattr(tick, "time", datetime.now(timezone.utc)))
+    if hasattr(tick, "bidPrice") and hasattr(tick, "askPrice"):
+        attrib = getattr(tick, "tickAttribBidAsk", None)
+        return TickByTickBidAsk(
+            time=timestamp,
+            bid_price=float(getattr(tick, "bidPrice", 0.0) or 0.0),
+            ask_price=float(getattr(tick, "askPrice", 0.0) or 0.0),
+            bid_size=float(getattr(tick, "bidSize", 0.0) or 0.0),
+            ask_size=float(getattr(tick, "askSize", 0.0) or 0.0),
+            bid_past_low=_optional_bool(getattr(attrib, "bidPastLow", None)),
+            ask_past_high=_optional_bool(getattr(attrib, "askPastHigh", None)),
+        )
+    if hasattr(tick, "midPoint"):
+        return TickByTickMidPoint(
+            time=timestamp,
+            mid_price=float(getattr(tick, "midPoint", 0.0) or 0.0),
+        )
+    if hasattr(tick, "price"):
+        attrib = getattr(tick, "tickAttribLast", None)
+        return TickByTickLast(
+            time=timestamp,
+            price=float(getattr(tick, "price", 0.0) or 0.0),
+            size=float(getattr(tick, "size", 0.0) or 0.0),
+            exchange=getattr(tick, "exchange", None),
+            special_conditions=getattr(tick, "specialConditions", None),
+            past_limit=_optional_bool(getattr(attrib, "pastLimit", None)),
+            unreported=_optional_bool(getattr(attrib, "unreported", None)),
+        )
+    return None
+
+
+def _build_historical_tick(
+    tick: Any,
+) -> HistoricalTickBidAsk | HistoricalTickLast | None:
+    timestamp = _parse_ib_datetime(getattr(tick, "time", datetime.now(timezone.utc)))
+    if hasattr(tick, "priceBid") and hasattr(tick, "priceAsk"):
+        attrib = getattr(tick, "tickAttribBidAsk", None)
+        return HistoricalTickBidAsk(
+            time=timestamp,
+            bid_price=float(getattr(tick, "priceBid", 0.0) or 0.0),
+            ask_price=float(getattr(tick, "priceAsk", 0.0) or 0.0),
+            bid_size=float(getattr(tick, "sizeBid", 0.0) or 0.0),
+            ask_size=float(getattr(tick, "sizeAsk", 0.0) or 0.0),
+            bid_past_low=_optional_bool(getattr(attrib, "bidPastLow", None)),
+            ask_past_high=_optional_bool(getattr(attrib, "askPastHigh", None)),
+        )
+    if hasattr(tick, "price"):
+        attrib = getattr(tick, "tickAttribLast", None)
+        return HistoricalTickLast(
+            time=timestamp,
+            price=float(getattr(tick, "price", 0.0) or 0.0),
+            size=float(getattr(tick, "size", 0.0) or 0.0),
+            exchange=getattr(tick, "exchange", None),
+            special_conditions=getattr(tick, "specialConditions", None),
+            past_limit=_optional_bool(getattr(attrib, "pastLimit", None)),
+            unreported=_optional_bool(getattr(attrib, "unreported", None)),
+        )
+    return None
 
 
 __all__ = [
