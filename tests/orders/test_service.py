@@ -1,4 +1,5 @@
 import asyncio
+import types
 from datetime import datetime, timezone
 
 import pytest
@@ -283,6 +284,81 @@ async def test_submit_future_order_uses_future_defaults():
     assert record.order_source is OrderSource.STRATEGY
     assert record.strategy == "alpha"
     assert ib_client.future_requests, "future order should be dispatched"
+
+    await service.shutdown()
+    await engine.dispose()
+
+
+async def test_submit_order_surfaces_ib_errors():
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+
+    class FailingIBClient(DummyIBClient):
+        async def place_future_order(self, request):  # type: ignore[override]
+            raise IBOrderError("contract is not tradable")
+
+    ib_client = FailingIBClient()
+    settings = OrdersServiceSettings()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=lambda: ib_client,
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    submission = OrderSubmission(
+        symbol="MNQ",
+        side=OrderSide.BUY,
+        quantity=1,
+        order_type=OrderType.MARKET,
+        sec_type="FUT",
+    )
+
+    with pytest.raises(OrderExecutionError, match="contract is not tradable"):
+        await service.submit_order(submission)
+
+    records = await repository.list(OrderQuery(symbol="MNQ"))
+    assert len(records) == 1
+    assert records[0].status is OrderStatus.REJECTED
+
+    await service.shutdown()
+    await engine.dispose()
+
+
+async def test_submit_order_fails_before_ib_when_persistence_errors(monkeypatch):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    ib_client = DummyIBClient()
+    settings = OrdersServiceSettings()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=lambda: ib_client,
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    async def failing_create(self, order):
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(
+        repository,
+        "create",
+        types.MethodType(failing_create, repository),
+    )
+
+    submission = OrderSubmission(
+        symbol="AAPL",
+        side=OrderSide.BUY,
+        quantity=1,
+        order_type=OrderType.MARKET,
+    )
+
+    with pytest.raises(OrderExecutionError, match="failed to persist order"):
+        await service.submit_order(submission)
+
+    assert ib_client.stock_requests == []
+    total = await repository.count(OrderQuery(symbol="AAPL"))
+    assert total == 0
 
     await service.shutdown()
     await engine.dispose()
