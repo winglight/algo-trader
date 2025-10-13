@@ -53,8 +53,9 @@ def _normalise_index_future_exchange(symbol: str, exchange: str | None) -> str:
     """Return the appropriate exchange for well-known equity index futures."""
 
     normalised_exchange = (exchange or "").upper()
-    if symbol.upper() in _INDEX_FUTURE_SYMBOLS and normalised_exchange in {"", "GLOBEX", "SMART"}:
-        return "CME"
+    if symbol.upper() in _INDEX_FUTURE_SYMBOLS:
+        if normalised_exchange in {"", "SMART", "CME"}:
+            return "GLOBEX"
     return normalised_exchange
 
 __all__ = [
