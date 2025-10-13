@@ -32,7 +32,7 @@ def _create_dom_files(base: Path) -> None:
             {
                 "subscription_id": ["ES-TEST"],
                 "symbol": ["ES"],
-                "exchange": ["GLOBEX"],
+                "exchange": ["CME"],
                 "currency": ["USD"],
                 "timestamp": [datetime(2024, 5, 20, 9, 0, 0)],
                 "mid_price": [4200.5],

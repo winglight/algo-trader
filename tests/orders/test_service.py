@@ -54,7 +54,7 @@ class DummyIBClient:
             filled=0.0,
             remaining=0.0,
             avg_fill_price=None,
-            contract={"symbol": "ES", "secType": "FUT", "exchange": "GLOBEX"},
+            contract={"symbol": "ES", "secType": "FUT", "exchange": "CME"},
         )
         self.stock_requests = []
         self.future_requests = []
@@ -253,7 +253,7 @@ async def test_submit_future_order_uses_future_defaults():
         filled=0.0,
         remaining=1.0,
         avg_fill_price=None,
-        contract={"symbol": "ES", "secType": "FUT", "exchange": "GLOBEX"},
+        contract={"symbol": "ES", "secType": "FUT", "exchange": "CME"},
     )
     ib_client = DummyIBClient(future_result=future_result)
     settings = OrdersServiceSettings()

@@ -158,7 +158,7 @@ class FakeIBClient:
 
 
 def test_default_contract_factory_routes_futures_through_primary_exchange() -> None:
-    settings = MarketDataServiceSettings(default_future_exchange="GLOBEX")
+    settings = MarketDataServiceSettings(default_future_exchange="CME")
     service = MarketDataService(settings)
     config = MarketDataSubscription(
         symbol="MNQ",
@@ -169,12 +169,12 @@ def test_default_contract_factory_routes_futures_through_primary_exchange() -> N
 
     contract = service._default_contract_factory(config)
 
-    assert contract.exchange == "GLOBEX"
+    assert contract.exchange == "CME"
     assert contract.primaryExchange == "SMART"
 
 
 def test_default_contract_factory_respects_existing_primary_exchange() -> None:
-    settings = MarketDataServiceSettings(default_future_exchange="GLOBEX")
+    settings = MarketDataServiceSettings(default_future_exchange="CME")
     service = MarketDataService(settings)
     config = MarketDataSubscription(
         symbol="MNQ",
@@ -186,18 +186,18 @@ def test_default_contract_factory_respects_existing_primary_exchange() -> None:
 
     contract = service._default_contract_factory(config)
 
-    assert contract.exchange == "GLOBEX"
+    assert contract.exchange == "CME"
     # metadata should win so we keep CME instead of overriding with SMART
     assert contract.primaryExchange == "CME"
 
 
 def test_default_contract_factory_ignores_root_local_symbol_for_futures() -> None:
-    settings = MarketDataServiceSettings(default_future_exchange="GLOBEX")
+    settings = MarketDataServiceSettings(default_future_exchange="CME")
     service = MarketDataService(settings)
     config = MarketDataSubscription(
         symbol="MNQ",
         sec_type="FUT",
-        exchange="GLOBEX",
+        exchange="CME",
         currency="USD",
         local_symbol="mnq",  # user provided root symbol instead of month code
     )
