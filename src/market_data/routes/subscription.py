@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field, model_validator
 from ..config import MarketDataSubscription
 from ..service import (
     MarketDataService,
+    RealTimeDataUnavailableError,
     SubscriptionNotFoundError,
     SymbolSubscriptionAmbiguousError,
     SymbolSubscriptionNotFoundError,
@@ -256,6 +257,14 @@ async def get_latest_bar(
         )
     except SymbolSubscriptionAmbiguousError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except RealTimeDataUnavailableError as exc:
+        detail: dict[str, Any] = {"message": str(exc)}
+        if exc.reason:
+            detail["reason"] = exc.reason
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=detail,
+        ) from exc
     if latest is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -305,6 +314,14 @@ async def get_latest_ticker(
         )
     except SymbolSubscriptionAmbiguousError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except RealTimeDataUnavailableError as exc:
+        detail: dict[str, Any] = {"message": str(exc)}
+        if exc.reason:
+            detail["reason"] = exc.reason
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=detail,
+        ) from exc
     if latest is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -355,6 +372,14 @@ async def get_latest_dom(
         )
     except SymbolSubscriptionAmbiguousError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except RealTimeDataUnavailableError as exc:
+        detail: dict[str, Any] = {"message": str(exc)}
+        if exc.reason:
+            detail["reason"] = exc.reason
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=detail,
+        ) from exc
     if latest is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

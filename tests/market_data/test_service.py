@@ -9,7 +9,12 @@ import pytest
 
 from ib_async import Contract
 
-from src.market_data import MarketDataService, MarketDataServiceSettings, MarketDataSubscription
+from src.market_data import (
+    MarketDataService,
+    MarketDataServiceSettings,
+    MarketDataSubscription,
+    RealTimeDataUnavailableError,
+)
 from src.ib.market_data import DOMLevel, DOMSnapshot, HistoricalBar, RealTimePrice
 
 
@@ -575,6 +580,92 @@ async def test_get_latest_bar_snapshot_without_active_subscription() -> None:
     assert history is not None
     assert len(history) == 2
     assert history[0]["open"] == pytest.approx(70.0)
+
+    await service.shutdown()
+
+
+@pytest.mark.anyio
+async def test_get_latest_bar_snapshot_reports_reason_on_failure() -> None:
+    settings = MarketDataServiceSettings(auto_restart=False)
+    fake_ib = FakeIBClient()
+    service = MarketDataService(
+        settings,
+        ib_client_factory=lambda: fake_ib,
+        contract_resolver=lambda config: f"{config.symbol.upper()}-CONTRACT",
+    )
+
+    with pytest.raises(RealTimeDataUnavailableError) as excinfo:
+        await service.get_latest_bar_by_symbol(
+            "CL",
+            sec_type="FUT",
+            exchange="NYMEX",
+            currency="USD",
+            ensure_snapshot=True,
+        )
+
+    assert excinfo.value.reason == "ib_no_data"
+
+    await service.shutdown()
+
+
+@pytest.mark.anyio
+async def test_get_latest_dom_snapshot_reports_reason_on_failure() -> None:
+    settings = MarketDataServiceSettings(auto_restart=False, default_depth_rows=5)
+    fake_ib = FakeIBClient()
+    service = MarketDataService(
+        settings,
+        ib_client_factory=lambda: fake_ib,
+        contract_resolver=lambda config: f"{config.symbol.upper()}-CONTRACT",
+    )
+
+    fetch_task = asyncio.create_task(
+        service.get_latest_dom_by_symbol(
+            "ES",
+            sec_type="FUT",
+            exchange="CME",
+            ensure_snapshot=True,
+            depth_rows=5,
+        )
+    )
+
+    await fake_ib.wait_for_depth("ES-CONTRACT")
+    await fake_ib.stop_depth("ES-CONTRACT")
+
+    with pytest.raises(RealTimeDataUnavailableError) as excinfo:
+        await fetch_task
+
+    assert excinfo.value.reason == "ib_no_data"
+
+    await service.shutdown()
+
+
+@pytest.mark.anyio
+async def test_get_latest_ticker_snapshot_reports_reason_on_failure() -> None:
+    settings = MarketDataServiceSettings(auto_restart=False)
+    fake_ib = FakeIBClient()
+    service = MarketDataService(
+        settings,
+        ib_client_factory=lambda: fake_ib,
+        contract_resolver=lambda config: f"{config.symbol.upper()}-CONTRACT",
+    )
+
+    fetch_task = asyncio.create_task(
+        service.get_latest_ticker_by_symbol(
+            "AAPL",
+            sec_type="STK",
+            exchange="NASDAQ",
+            ensure_snapshot=True,
+            snapshot=True,
+        )
+    )
+
+    await fake_ib.wait_for_price("AAPL-CONTRACT")
+    await fake_ib.stop_price("AAPL-CONTRACT")
+
+    with pytest.raises(RealTimeDataUnavailableError) as excinfo:
+        await fetch_task
+
+    assert excinfo.value.reason == "ib_no_data"
 
     await service.shutdown()
 
