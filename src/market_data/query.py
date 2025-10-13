@@ -3,15 +3,29 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from http import HTTPStatus
 from typing import Any
 
-from .storage import HistoricalDataProvider, LocalDataIndexer
+from .storage import DataUnavailableError, HistoricalDataProvider, LocalDataIndexer
 
 __all__ = ["MarketDataQueryService", "MarketDataQueryError"]
 
 
 class MarketDataQueryError(RuntimeError):
     """Raised when a market data query cannot be fulfilled."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: HTTPStatus = HTTPStatus.BAD_REQUEST,
+        reason: str | None = None,
+        hint: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = int(status_code)
+        self.reason = reason
+        self.hint = hint
 
 
 class MarketDataQueryService:
@@ -43,12 +57,26 @@ class MarketDataQueryService:
         """Return raw cached bars for ``symbol`` within ``start``/``end``."""
 
         timeframe_value = timeframe or self._default_timeframe
-        records = await self._provider.fetch_bars(
-            symbol,
-            timeframe_value,
-            start=start,
-            end=end,
-        )
+        try:
+            records = await self._provider.fetch_bars(
+                symbol,
+                timeframe_value,
+                start=start,
+                end=end,
+            )
+        except ValueError as exc:
+            raise MarketDataQueryError(
+                str(exc),
+                status_code=HTTPStatus.BAD_REQUEST,
+                reason="invalid_timeframe",
+            ) from exc
+        except DataUnavailableError as exc:
+            raise MarketDataQueryError(
+                str(exc),
+                status_code=HTTPStatus.NOT_FOUND,
+                reason=exc.reason,
+                hint=exc.hint,
+            ) from exc
         return [self._serialise_record(record) for record in records]
 
     async def aggregate(
@@ -68,13 +96,27 @@ class MarketDataQueryService:
             raise MarketDataQueryError("duration must be greater than zero seconds")
 
         timeframe_value = timeframe or self._default_timeframe
-        buckets = await self._provider.aggregate_bars(
-            symbol,
-            interval,
-            duration,
-            timeframe=timeframe_value,
-            end=end,
-        )
+        try:
+            buckets = await self._provider.aggregate_bars(
+                symbol,
+                interval,
+                duration,
+                timeframe=timeframe_value,
+                end=end,
+            )
+        except ValueError as exc:
+            raise MarketDataQueryError(
+                str(exc),
+                status_code=HTTPStatus.BAD_REQUEST,
+                reason="invalid_timeframe",
+            ) from exc
+        except DataUnavailableError as exc:
+            raise MarketDataQueryError(
+                str(exc),
+                status_code=HTTPStatus.NOT_FOUND,
+                reason=exc.reason,
+                hint=exc.hint,
+            ) from exc
         return [self._serialise_record(bucket) for bucket in buckets]
 
     async def availability(
