@@ -6,6 +6,7 @@ import {
   setRiskFallbackMode,
   setRiskMetrics
 } from '@store/slices/riskSlice';
+import { logout } from '@store/slices/authSlice';
 import type { RiskEventItem } from '@features/risk/types';
 import {
   fetchRiskEvents,
@@ -14,7 +15,11 @@ import {
   mapRiskMetrics
 } from './riskApi';
 import type { RiskMetricsPayload } from './riskApi';
-import { subscribeWebSocket, type WebSocketSubscription } from './websocketHub';
+import {
+  isAuthenticationFailureCloseEvent,
+  subscribeWebSocket,
+  type WebSocketSubscription
+} from './websocketHub';
 
 interface RiskRealtimeClientOptions {
   dispatch: AppDispatch;
@@ -136,7 +141,11 @@ export class RiskRealtimeClient {
       onError: () => {
         this.dispatch(setRiskFallbackMode('http-polling'));
       },
-      onClose: () => {
+      onClose: (event) => {
+        if (isAuthenticationFailureCloseEvent(event)) {
+          this.dispatch(logout());
+          return;
+        }
         this.dispatch(setRiskFallbackMode('http-polling'));
         if (this.started) {
           this.startPolling();

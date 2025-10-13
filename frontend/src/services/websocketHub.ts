@@ -1,5 +1,21 @@
 import { resolveWsUrl } from './config.js';
 
+const AUTH_FAILURE_CLOSE_CODES = new Set([1008, 4401, 4403]);
+const AUTH_FAILURE_REASON_PATTERN = /token (?:expired|invalid)|authentication failed/i;
+
+export const isAuthenticationFailureCloseEvent = (event: CloseEvent | null | undefined): boolean => {
+  if (!event) {
+    return false;
+  }
+  if (AUTH_FAILURE_CLOSE_CODES.has(event.code)) {
+    return true;
+  }
+  if (!event.reason) {
+    return false;
+  }
+  return AUTH_FAILURE_REASON_PATTERN.test(event.reason);
+};
+
 type MessageHandler = (data: string) => void;
 
 type EventHandler = (event: Event) => void;
@@ -51,6 +67,8 @@ class ManagedWebSocket {
 
   private readonly heartbeatInterval = 30000;
 
+  private shouldReconnect = true;
+
   constructor(name: string, path: string) {
     this.name = name;
     this.path = path;
@@ -95,6 +113,7 @@ class ManagedWebSocket {
       return;
     }
 
+    this.shouldReconnect = true;
     const token = this.resolveToken();
     if (!token) {
       this.scheduleReconnect();
@@ -133,15 +152,26 @@ class ManagedWebSocket {
   private handleClose = (event: CloseEvent) => {
     this.socket = null;
     this.stopHeartbeat();
+    const fatal = isAuthenticationFailureCloseEvent(event);
+    if (fatal) {
+      this.shouldReconnect = false;
+      if (this.reconnectTimer !== null) {
+        window.clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+      }
+    }
     this.subscribers.forEach((subscriber) => {
       subscriber.onClose?.(event);
     });
-    if (this.subscribers.size) {
+    if (this.subscribers.size && !fatal) {
       this.scheduleReconnect();
     }
   };
 
   private scheduleReconnect() {
+    if (!this.shouldReconnect) {
+      return;
+    }
     if (this.reconnectTimer !== null) {
       return;
     }
