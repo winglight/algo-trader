@@ -79,6 +79,7 @@ def _resolve_symbol_params(
 
 
 class SubscriptionRequest(BaseModel):
+    subscription_id: str | None = Field(None, min_length=1)
     symbol: str = Field(..., min_length=1)
     sec_type: str | None = Field(None, description="Security type")
     exchange: str | None = None
@@ -160,7 +161,9 @@ async def start_subscription(
         metadata=payload.metadata,
     )
 
-    subscription_id = await service.upsert_subscription(config)
+    subscription_id = await service.upsert_subscription(
+        config, replace_subscription_id=payload.subscription_id
+    )
     historical = await service.get_historical_bars(subscription_id) or []
     latest_bar = await service.get_latest_bar(subscription_id)
     latest_dom = await service.get_latest_dom(subscription_id)
