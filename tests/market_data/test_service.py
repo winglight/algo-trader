@@ -171,7 +171,9 @@ def test_default_contract_factory_routes_futures_through_primary_exchange() -> N
     contract = service._default_contract_factory(config)
 
     assert contract.exchange == "CME"
-    assert contract.primaryExchange == "SMART"
+    # When we normalise futures away from SMART we should not force an invalid
+    # primary exchange; leave it unset so IB can determine the venue.
+    assert contract.primaryExchange in {"", None}
 
 
 def test_default_contract_factory_respects_existing_primary_exchange() -> None:
@@ -844,5 +846,5 @@ async def test_default_contract_factory_normalises_index_future_routing() -> Non
 
     assert isinstance(contract, Future)
     assert contract.exchange == "CME"
-    assert getattr(contract, "primaryExchange", "") == "SMART"
+    assert getattr(contract, "primaryExchange", "") in {"", None}
     assert contract.lastTradeDateOrContractMonth == "20251219"
