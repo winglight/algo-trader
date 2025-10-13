@@ -6,6 +6,7 @@ import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from importlib.util import find_spec
 from typing import Mapping
 from urllib.parse import parse_qs, urlparse
@@ -28,6 +29,13 @@ if find_spec("redis_client") is not None:
 else:  # pragma: no cover - fallback when executed as part of the src package
     from src.redis_client.manager import RedisClientManager, RedisDependencyError
     from src.redis_client.settings import RedisSettings
+
+if find_spec("queue_manager") is not None:
+    from queue_manager.queue import TaskQueue
+    from queue_manager.settings import QueueSettings, RetryPolicy
+else:  # pragma: no cover - fallback when executed as part of the src package
+    from src.queue_manager.queue import TaskQueue
+    from src.queue_manager.settings import QueueSettings, RetryPolicy
 
 from .account import AccountServiceClient
 from .orders import OrderServiceClient
@@ -53,6 +61,7 @@ except Exception:  # pragma: no cover - database optional
 from .notifications import NotificationManager, NotificationRepository
 from .notification_settings import NotificationDispatcher, NotificationSettingsManager
 from .market_data import BackfillManager, MarketDataCatalog, MarketDataServiceClient
+from .backfill_worker import MarketDataBackfillWorker
 from .resources import AppResources
 from .docs_ui import configure_docs_ui
 from .services import ServiceController, ServiceHealthChecker, ServiceRegistry
@@ -95,6 +104,24 @@ def _parse_bool(value: str | None) -> bool | None:
     if normalized in _FALSY:
         return False
     return None
+
+
+def _parse_int(value: str | None) -> int | None:
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _parse_float(value: str | None) -> float | None:
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def _redis_settings_from_url(url: str) -> RedisSettings:
@@ -199,6 +226,7 @@ def create_app(
     settings = settings or load_app_settings()
     provided_resources = resources
     resources = resources or AppResources()
+    queue_map: dict[str, TaskQueue] = dict(resources.queues)
     _auto_configure_redis_manager(resources, os.environ)
     if provided_resources is None and resources.logging_config is None:
         resources.logging_config = build_logging_config(
@@ -220,7 +248,7 @@ def create_app(
             except RedisDependencyError as exc:  # pragma: no cover - requires redis package
                 raise RuntimeError("Redis support is required but not installed") from exc
 
-        app.state.queues = dict(resources.queues)
+        app.state.queues = dict(queue_map)
 
         database_engine = None
         session_factory = None
@@ -390,7 +418,13 @@ def create_app(
 
     backfill_queue = None
     if settings.backfill_queue_name:
-        backfill_queue = resources.queues.get(settings.backfill_queue_name)
+        backfill_queue = queue_map.get(settings.backfill_queue_name)
+        if backfill_queue is None:
+            queue_settings = _queue_settings_from_env(
+                settings.backfill_queue_name, os.environ
+            )
+            backfill_queue = TaskQueue(queue_settings)
+            queue_map[settings.backfill_queue_name] = backfill_queue
     backfill_manager = resources.backfill_manager or BackfillManager(
         backfill_queue,
         catalog=catalog,
@@ -421,6 +455,29 @@ def create_app(
         )
     app.state.market_data_client = market_data_client
 
+    backfill_worker = resources.backfill_worker
+    if (
+        backfill_worker is None
+        and backfill_queue is not None
+        and market_data_client is not None
+    ):
+        try:
+            backfill_worker = MarketDataBackfillWorker(
+                backfill_manager,
+                backfill_queue,
+                catalog,
+                market_data_client=market_data_client,
+            )
+        except RuntimeError as exc:
+            LOGGER.warning("Backfill worker disabled: %s", exc)
+            backfill_worker = None
+    elif backfill_worker is None and settings.backfill_queue_name and market_data_client is None:
+        LOGGER.warning(
+            "Backfill queue '%s' configured but MARKET_DATA_SERVICE_URL is missing; backfill worker not started",
+            settings.backfill_queue_name,
+        )
+    app.state.backfill_worker = backfill_worker
+
     risk_client = resources.risk_client
     if risk_client is None and settings.risk_service_url:
         risk_client = RiskServiceClient(
@@ -444,6 +501,16 @@ def create_app(
             timeout=settings.optimizer_request_timeout,
         )
     app.state.optimizer_client = optimizer_client
+
+    if backfill_worker is not None:
+
+        @app.on_event("startup")
+        async def _start_backfill_worker() -> None:
+            await backfill_worker.start()
+
+        @app.on_event("shutdown")
+        async def _stop_backfill_worker() -> None:
+            await backfill_worker.stop()
 
     wildcard_credentials = (
         settings.cors_enabled

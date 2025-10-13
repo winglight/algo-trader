@@ -121,6 +121,16 @@ def _default_content() -> str:
             RISK_WARNING_EVENT_LEVEL="{engine_settings.warning_event_level.value}"
             RISK_INFO_EVENT_LEVEL="{engine_settings.info_event_level.value}"
 
+            # Service discovery registration
+            RISK_SERVICE_REGISTRY_ENABLED={str(service_settings.service_registry_enabled).lower()}
+            RISK_SERVICE_REGISTRY_NAME="{service_settings.service_registry_name}"
+            RISK_SERVICE_REGISTRY_SCHEME="{service_settings.service_registry_scheme}"
+            RISK_SERVICE_REGISTRY_HOST="{service_settings.service_registry_host}"
+            RISK_SERVICE_REGISTRY_PORT={service_settings.service_registry_port}
+            RISK_SERVICE_REGISTRY_URL="{service_settings.service_registry_url or ''}"
+            RISK_SERVICE_REGISTRY_KEY="{service_settings.service_registry_key}"
+            RISK_SERVICE_REGISTRY_HEARTBEAT={service_settings.service_registry_heartbeat}
+
             # Logging configuration
             LOG_DIR={log_dir}
             LOG_LEVEL={log_level}

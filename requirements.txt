@@ -7,3 +7,4 @@ sqlalchemy>=2.0,<3.0
 aiomysql>=0.2.0,<0.3.0
 asyncmy>=0.2.9,<0.3.0
 trio>=0.23,<0.25
+pyarrow>=14.0,<15.0

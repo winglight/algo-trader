@@ -32,7 +32,7 @@
 
 ## 4. 与前后端的关系
 - 后端 `MarketDataServiceClient.fetch_availability()` 透传以上参数，并统一处理异常。
-- 主程序路由 `/market/availability` 需要用户登录，保持与其他行情接口一致的鉴权逻辑；当检测到 `status=missing` 且 `refresh=true` 时，会使用推荐区间自动调用 `/data/market/backfill`，并在响应中标记 `pending_backfill` 与 `backfill_job_id`。
+- 主程序路由 `/market/availability` 需要用户登录，保持与其他行情接口一致的鉴权逻辑；当检测到 `status=missing` 且 `refresh=true` 时，会使用推荐区间自动调用 `/data/market/backfill`，并在响应中标记 `pending_backfill` 与 `backfill_job_id`。若 `.env` 启用了 `BACKFILL_QUEUE_NAME`，后台的 `MarketDataBackfillWorker` 会自动从队列消费该任务并将补数结果写入本地目录。
 - 前端 `loadMarketSnapshot()` 在拉取 K 线后同步请求可用性，Redux 中的 `marketAvailability` 字段驱动覆盖范围提示；当状态为 `missing` 时 UI 会展示自动/手动回补提示。
 
 ## 5. 典型调用流程

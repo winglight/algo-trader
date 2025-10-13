@@ -98,6 +98,16 @@ def _default_content() -> str:
             OPTIMIZER_WORKER_CONCURRENCY={service_settings.worker_concurrency}
             OPTIMIZER_WORKER_POLL_INTERVAL={service_settings.worker_poll_interval}
 
+            # Service discovery registration
+            OPTIMIZER_SERVICE_REGISTRY_ENABLED={str(service_settings.service_registry_enabled).lower()}
+            OPTIMIZER_SERVICE_REGISTRY_NAME="{service_settings.service_registry_name}"
+            OPTIMIZER_SERVICE_REGISTRY_SCHEME="{service_settings.service_registry_scheme}"
+            OPTIMIZER_SERVICE_REGISTRY_HOST="{service_settings.service_registry_host}"
+            OPTIMIZER_SERVICE_REGISTRY_PORT={service_settings.service_registry_port}
+            OPTIMIZER_SERVICE_REGISTRY_URL="{service_settings.service_registry_url or ''}"
+            OPTIMIZER_SERVICE_REGISTRY_KEY="{service_settings.service_registry_key}"
+            OPTIMIZER_SERVICE_REGISTRY_HEARTBEAT={service_settings.service_registry_heartbeat}
+
             # Logging configuration
             LOG_DIR={log_dir}
             LOG_LEVEL={log_level}
