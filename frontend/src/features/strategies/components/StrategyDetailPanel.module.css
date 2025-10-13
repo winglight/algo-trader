@@ -4,7 +4,7 @@
   gap: 24px;
   background: var(--color-surface-elevated, rgba(15, 23, 42, 0.78));
   border-radius: var(--radius-lg);
-  border: 1px solid rgba(148, 163, 184, 0.24);
+  border: none;
   padding: 24px 28px;
   height: 100%;
   overflow-y: auto;
@@ -84,20 +84,22 @@
 }
 
 .metaGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-  gap: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 28px;
+  align-items: baseline;
 }
 
 .metaItem {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 200px;
+  white-space: nowrap;
 }
 
 .metaLabel {
-  font-size: 0.75rem;
-  text-transform: uppercase;
+  font-size: 0.8rem;
   letter-spacing: 0.04em;
   color: var(--color-text-tertiary);
 }
@@ -106,6 +108,13 @@
   font-size: 1rem;
   font-weight: 600;
   color: var(--color-text-primary);
+  white-space: nowrap;
+}
+
+.metaNote {
+  margin-top: 6px;
+  font-size: 0.75rem;
+  color: var(--color-text-tertiary);
 }
 
 .rangeSelector {

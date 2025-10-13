@@ -61,17 +61,23 @@ const KPI_CONFIG: Array<{
   { label: 'Avg Duration', keys: ['avg_trade_duration', 'avg_duration_seconds'], format: 'duration' }
 ];
 
-const DATA_SOURCE_OPTIONS: Array<{ label: string; value: string }> = [
-  { label: 'Market Data Feed', value: 'market-data' },
-  { label: 'Historical Cache', value: 'historical-cache' },
-  { label: 'Simulated Feed', value: 'simulated-feed' },
-  { label: 'External Provider', value: 'external-provider' }
-];
+const DATA_SOURCE_LABELS: Record<string, string> = {
+  'market-data': 'Market Data Feed',
+  'historical-cache': 'Historical Cache',
+  'simulated-feed': 'Simulated Feed',
+  'external-provider': 'External Provider'
+};
 
-const STRATEGY_ORIGIN_OPTIONS: Array<{ label: string; value: string }> = [
-  { label: '内部策略', value: 'internal' },
-  { label: '外部接入', value: 'external' }
-];
+const getDataSourceLabel = (value: string | null | undefined): string | null => {
+  if (!value) {
+    return null;
+  }
+  const normalized = value.trim();
+  if (!normalized) {
+    return null;
+  }
+  return DATA_SOURCE_LABELS[normalized] ?? normalized;
+};
 
 const CANDLE_INTERVAL_OPTIONS: Array<{ label: string; value: string }> = [
   { label: '1 Min', value: '1m' },
@@ -190,28 +196,12 @@ const resolveMetricValue = (
   return null;
 };
 
-const parseDataSourceValue = (
-  value: string | null | undefined
-): { source: string; push: boolean } => {
+const parseDataSourceValue = (value: string | null | undefined): string => {
   if (!value) {
-    return { source: '', push: true };
+    return '';
   }
-  const [rawSource, rawMode] = value.split(':', 2);
-  const source = rawSource?.trim() ?? '';
-  const mode = rawMode?.trim().toLowerCase() ?? '';
-  const push = mode ? !['poll', 'polling', 'http', 'rest'].includes(mode) : true;
-  return { source, push };
-};
-
-const buildDataSourceValue = (source: string, push: boolean): string | null => {
-  const trimmed = source.trim();
-  if (!trimmed) {
-    return null;
-  }
-  if (push) {
-    return trimmed;
-  }
-  return `${trimmed}:poll`;
+  const [rawSource] = value.split(':', 2);
+  return rawSource?.trim() ?? '';
 };
 
 const SparklineChart = ({
@@ -486,9 +476,6 @@ function StrategyDetailPanel({
   );
 
   const [summarySymbol, setSummarySymbol] = useState<string>('');
-  const [summaryDataSource, setSummaryDataSource] = useState<string>('');
-  const [summaryPushEnabled, setSummaryPushEnabled] = useState<boolean>(true);
-  const [summaryOrigin, setSummaryOrigin] = useState<string>('internal');
 
   const [riskMaxPosition, setRiskMaxPosition] = useState<string>('');
   const [riskLossThreshold, setRiskLossThreshold] = useState<string>('');
@@ -498,33 +485,34 @@ function StrategyDetailPanel({
 
   const baselineSummary = useMemo(() => {
     if (!strategy?.id) {
-      return { symbol: '', source: '', push: true, origin: 'internal' };
+      return { symbol: '', source: '', origin: '' };
     }
     const symbol = detail?.primarySymbol ?? strategy.symbol ?? '';
     const dataSourceRaw = detail?.dataSource ?? strategy.dataSource ?? null;
-    const parsed = parseDataSourceValue(dataSourceRaw);
-    const origin = (detail?.strategyOrigin ?? strategy.strategyOrigin ?? 'internal').toLowerCase();
+    const source = parseDataSourceValue(dataSourceRaw);
+    const origin = (detail?.strategyOrigin ?? strategy.strategyOrigin ?? '').toLowerCase();
     return {
       symbol,
-      source: parsed.source,
-      push: parsed.push,
-      origin: origin || 'internal'
+      source,
+      origin: origin || ''
     };
-  }, [strategy?.id, detail?.primarySymbol, detail?.dataSource, detail?.strategyOrigin, strategy?.symbol, strategy?.dataSource, strategy?.strategyOrigin]);
+  }, [
+    strategy?.id,
+    detail?.primarySymbol,
+    detail?.dataSource,
+    detail?.strategyOrigin,
+    strategy?.symbol,
+    strategy?.dataSource,
+    strategy?.strategyOrigin
+  ]);
 
   useEffect(() => {
     if (!strategy?.id) {
       setSummarySymbol('');
-      setSummaryDataSource('');
-      setSummaryPushEnabled(true);
-      setSummaryOrigin('internal');
       return;
     }
     setSummarySymbol(baselineSummary.symbol);
-    setSummaryDataSource(baselineSummary.source);
-    setSummaryPushEnabled(baselineSummary.push);
-    setSummaryOrigin(baselineSummary.origin);
-  }, [strategy?.id, baselineSummary.symbol, baselineSummary.source, baselineSummary.push, baselineSummary.origin]);
+  }, [strategy?.id, baselineSummary.symbol]);
 
   const baselineRisk = useMemo(() => {
     const settings = riskSettings ?? null;
@@ -569,24 +557,110 @@ function StrategyDetailPanel({
     }
     const normalizedSymbol = summarySymbol.trim();
     const normalizedBaselineSymbol = baselineSummary.symbol.trim();
-    const normalizedOrigin = (summaryOrigin || 'internal').toLowerCase();
-    return (
-      normalizedSymbol !== normalizedBaselineSymbol ||
-      summaryDataSource !== baselineSummary.source ||
-      summaryPushEnabled !== baselineSummary.push ||
-      normalizedOrigin !== (baselineSummary.origin || 'internal')
-    );
-  }, [
-    strategy?.id,
-    summarySymbol,
-    summaryDataSource,
-    summaryPushEnabled,
-    summaryOrigin,
-    baselineSummary.symbol,
-    baselineSummary.source,
-    baselineSummary.push,
-    baselineSummary.origin
-  ]);
+    return normalizedSymbol !== normalizedBaselineSymbol;
+  }, [strategy?.id, summarySymbol, baselineSummary.symbol]);
+
+  const detailParameters: Record<string, unknown> | null = detail?.parameters ?? null;
+  const parameterTemplate =
+    detailParameters && typeof detailParameters['strategy_type'] === 'string'
+      ? (detailParameters['strategy_type'] as string)
+      : null;
+
+  const getParameterValue = (name: string): string | null => {
+    if (detailParameters && Object.prototype.hasOwnProperty.call(detailParameters, name)) {
+      const value = detailParameters[name];
+      if (value === null || value === undefined) {
+        return null;
+      }
+      return typeof value === 'string' ? value : String(value);
+    }
+    const parameterEntry = strategy?.parameters?.find((parameter) => parameter.name === name);
+    if (parameterEntry) {
+      const value = parameterEntry.value ?? parameterEntry.defaultValue ?? null;
+      if (value === null || value === undefined) {
+        return null;
+      }
+      return typeof value === 'string' ? value : String(value);
+    }
+    return null;
+  };
+
+  const parameterDataSource = getParameterValue('data_source');
+  const parameterDomChannel = getParameterValue('dom_channel');
+  const rawSubscriptionId = getParameterValue('subscription_id');
+  const rawRedisChannelPrefix = getParameterValue('redis_channel_prefix');
+
+  const resolvedTemplate = useMemo(() => {
+    const fromDetail = detail?.strategyType;
+    if (typeof fromDetail === 'string' && fromDetail.trim()) {
+      return fromDetail.trim();
+    }
+    const fromStrategy = strategy?.templateId;
+    if (typeof fromStrategy === 'string' && fromStrategy.trim()) {
+      return fromStrategy.trim();
+    }
+    if (typeof parameterTemplate === 'string' && parameterTemplate.trim()) {
+      return parameterTemplate.trim();
+    }
+    const fallbackName = strategy?.id ?? strategy?.name ?? null;
+    return fallbackName ?? null;
+  }, [detail?.strategyType, strategy?.templateId, strategy?.id, strategy?.name, parameterTemplate]);
+
+  const resolvedDataSourceLabel = useMemo(() => {
+    const candidate =
+      (typeof detail?.dataSource === 'string' && detail.dataSource.trim())
+        ? detail.dataSource.trim()
+        : (typeof strategy?.dataSource === 'string' && strategy.dataSource.trim())
+            ? strategy.dataSource.trim()
+            : parameterDataSource && parameterDataSource.trim()
+                ? parameterDataSource.trim()
+                : null;
+    if (candidate) {
+      return getDataSourceLabel(candidate);
+    }
+    if (resolvedTemplate) {
+      const normalized = resolvedTemplate.toLowerCase();
+      if (normalized.includes('dom')) {
+        return 'DOM Feed';
+      }
+      if (normalized.includes('candle') || normalized.includes('mean')) {
+        return 'Market Data Feed';
+      }
+    }
+    return 'Market Data Feed';
+  }, [detail?.dataSource, strategy?.dataSource, parameterDataSource, resolvedTemplate]);
+
+  const subscriptionId =
+    rawSubscriptionId && rawSubscriptionId.trim()
+      ? rawSubscriptionId.trim()
+      : detail?.primarySymbol ?? strategy?.symbol ?? strategy?.id ?? null;
+
+  const redisChannelPrefix = useMemo(() => {
+    if (rawRedisChannelPrefix && rawRedisChannelPrefix.trim()) {
+      return rawRedisChannelPrefix.trim();
+    }
+    if (parameterDomChannel && parameterDomChannel.includes('.')) {
+      const [prefix] = parameterDomChannel.split('.', 1);
+      if (prefix.trim()) {
+        return `${prefix.trim()}.`;
+      }
+    }
+    if (strategy?.id) {
+      const slug = strategy.id
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+      if (slug) {
+        return `strategy:${slug}:`;
+      }
+    }
+    return null;
+  }, [rawRedisChannelPrefix, parameterDomChannel, strategy?.id]);
+
+  const selectedPeriodLabel = useMemo(() => {
+    const option = PERIOD_OPTIONS.find((item) => item.value === selectedPeriod);
+    return option?.label ?? selectedPeriod;
+  }, [selectedPeriod]);
 
   const riskDirty = useMemo(() => {
     if (!strategy?.id) {
@@ -683,6 +757,21 @@ function StrategyDetailPanel({
     return strategy?.triggerCount ?? null;
   }, [runtimeDetail?.triggerCount, detail?.triggerCount, strategy?.triggerCount]);
 
+  const runtimeSummaryMetrics: Record<string, number | string | null> =
+    (runtimeDetail?.snapshot.summary as Record<string, number | string | null> | null) ?? {};
+  const totalTrades = useMemo<MetricValue>(() => {
+    const keys = ['trade_count', 'trades', 'total_trades', 'execution_count', 'executions'];
+    const performanceValue = resolveMetricValue(performanceSummary, keys);
+    if (performanceValue !== null && performanceValue !== undefined) {
+      return performanceValue;
+    }
+    const runtimeValue = resolveMetricValue(runtimeSummaryMetrics, keys);
+    if (runtimeValue !== null && runtimeValue !== undefined) {
+      return runtimeValue;
+    }
+    return null;
+  }, [performanceSummary, runtimeSummaryMetrics]);
+
   const lastTriggered = useMemo(() => {
     if (runtimeDetail?.lastTriggeredAt) {
       return runtimeDetail.lastTriggeredAt;
@@ -727,7 +816,7 @@ function StrategyDetailPanel({
           ? '摘要设置已更新'
           : detailError
             ? detailError
-            : '更新主符号和数据订阅后请保存。';
+            : '更新主符号后请保存。';
 
   const riskMessage = riskSaving
     ? '保存中...'
@@ -783,7 +872,26 @@ function StrategyDetailPanel({
   const scheduleWindows = scheduleConfig?.windows ?? [];
   const scheduleTimezone = scheduleConfig?.timezone ?? '本地时区';
 
-  const parameterList = strategy.parameters ?? [];
+  const parameterList = useMemo(() => {
+    if (strategy.parameters && strategy.parameters.length) {
+      return strategy.parameters;
+    }
+    if (detailParameters) {
+      return Object.entries(detailParameters).map(([name, value]) => ({
+        name,
+        label: name,
+        type: null,
+        value,
+        defaultValue: null,
+        description: null,
+        options: null,
+        min: null,
+        max: null,
+        step: null
+      }));
+    }
+    return [];
+  }, [strategy.parameters, detailParameters]);
 
   return (
     <div className={styles.panel}>
@@ -795,15 +903,15 @@ function StrategyDetailPanel({
           <div className={styles.metaGrid}>
             <div className={styles.metaItem}>
               <span className={styles.metaLabel}>Template</span>
-              <span className={styles.metaValue}>{strategy.templateId ?? '—'}</span>
+              <span className={styles.metaValue}>{resolvedTemplate ?? '—'}</span>
             </div>
             <div className={styles.metaItem}>
-              <span className={styles.metaLabel}>Origin</span>
-              <span className={styles.metaValue}>{detail?.strategyOrigin ?? strategy.strategyOrigin ?? '—'}</span>
+              <span className={styles.metaLabel}>Trades</span>
+              <span className={styles.metaValue}>{formatNumber(totalTrades, 0)}</span>
             </div>
             <div className={styles.metaItem}>
               <span className={styles.metaLabel}>Data Source</span>
-              <span className={styles.metaValue}>{detail?.dataSource ?? strategy.dataSource ?? '—'}</span>
+              <span className={styles.metaValue}>{resolvedDataSourceLabel}</span>
             </div>
             <div className={styles.metaItem}>
               <span className={styles.metaLabel}>Total Triggers</span>
@@ -818,6 +926,7 @@ function StrategyDetailPanel({
               <span className={styles.metaValue}>{formatTimestamp(lastTriggered)}</span>
             </div>
           </div>
+          <div className={styles.metaNote}>以上指标基于所选 Interval（{selectedPeriodLabel}）统计</div>
         </div>
         <div className={styles.rangeSelector}>
           <label className={styles.metaLabel} htmlFor="strategy-detail-period">
@@ -977,55 +1086,25 @@ function StrategyDetailPanel({
                     disabled={summaryDisabled || !strategy.id}
                   />
                 </div>
-                <div className={styles.formRow}>
-                  <label htmlFor="summary-data-source">Data Source</label>
-                  <select
-                    id="summary-data-source"
-                    value={summaryDataSource}
-                    onChange={(event) => setSummaryDataSource(event.target.value)}
-                    disabled={summaryDisabled || !strategy.id}
-                  >
-                    <option value="">请选择</option>
-                    {DATA_SOURCE_OPTIONS.map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className={styles.toggleRow}>
-                  <input
-                    id="summary-push-enabled"
-                    type="checkbox"
-                    checked={summaryPushEnabled}
-                    onChange={(event) => setSummaryPushEnabled(event.target.checked)}
-                    disabled={summaryDisabled || !strategy.id}
-                  />
-                  <label htmlFor="summary-push-enabled">启用实时推送</label>
-                </div>
-                <div className={styles.formRow}>
-                  <label htmlFor="summary-origin">Strategy Origin</label>
-                  <select
-                    id="summary-origin"
-                    value={summaryOrigin}
-                    onChange={(event) => setSummaryOrigin(event.target.value)}
-                    disabled={summaryDisabled || !strategy.id}
-                  >
-                    {STRATEGY_ORIGIN_OPTIONS.map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </select>
+                <div className={styles.detailGrid}>
+                  <div>
+                    <div className={styles.detailLabel}>Data Source</div>
+                    <div className={styles.detailValue}>{resolvedDataSourceLabel ?? '—'}</div>
+                  </div>
+                  <div>
+                    <div className={styles.detailLabel}>Subscription ID</div>
+                    <div className={styles.detailValue}>{subscriptionId ?? '—'}</div>
+                  </div>
+                  <div>
+                    <div className={styles.detailLabel}>Redis Channel Prefix</div>
+                    <div className={styles.detailValue}>{redisChannelPrefix ?? '—'}</div>
+                  </div>
                 </div>
                 <div className={styles.formActions}>
                   <button
                     type="button"
                     onClick={() => {
                       setSummarySymbol(baselineSummary.symbol);
-                      setSummaryDataSource(baselineSummary.source);
-                      setSummaryPushEnabled(baselineSummary.push);
-                      setSummaryOrigin(baselineSummary.origin);
                     }}
                     disabled={!summaryDirty || summaryDisabled}
                   >
@@ -1039,9 +1118,7 @@ function StrategyDetailPanel({
                       }
                       const payload = {
                         strategyId: strategy.id,
-                        primarySymbol: summarySymbol.trim() || null,
-                        dataSource: buildDataSourceValue(summaryDataSource, summaryPushEnabled),
-                        strategyOrigin: summaryOrigin || 'internal'
+                        primarySymbol: summarySymbol.trim() || null
                       };
                       void dispatch(updateStrategySummarySettings(payload));
                     }}
