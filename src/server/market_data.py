@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Iterable, Mapping
+from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence
 from uuid import uuid4
 
 import httpx
@@ -25,14 +25,24 @@ __all__ = [
     "BackfillJobNotFound",
     "BackfillManager",
     "CatalogEntry",
-    "MarketDataCatalog",
     "MarketDataAvailability",
+    "MarketDataBarPayload",
+    "MarketDataCatalog",
     "MarketDataKlineResponse",
+    "MarketDataPriceResponse",
     "MarketDataRangeResponse",
     "MarketDataServiceClient",
     "MarketDataServiceError",
     "MarketDataServiceResponseError",
     "MarketDataServiceUnavailable",
+    "MarketDataSubscriptionConfig",
+    "MarketDataSubscriptionResponse",
+    "MarketDataSubscriptionStartRequest",
+    "MarketDataSubscriptionStopRequest",
+    "MarketDataSubscriptionStopResponse",
+    "MarketLatestBarResponse",
+    "MarketLatestDOMResponse",
+    "MarketLatestTickerResponse",
 ]
 
 
@@ -505,6 +515,211 @@ class MarketDataAvailability(BaseModel):
     )
 
 
+class MarketLatestBarResponse(BaseModel):
+    """Latest bar snapshot returned from the streaming market data service."""
+
+    model_config = ConfigDict(extra="allow")
+
+    timestamp: datetime = Field(..., description="Timestamp of the bar in UTC")
+    open: float = Field(..., description="Open price")
+    high: float = Field(..., description="High price")
+    low: float = Field(..., description="Low price")
+    close: float = Field(..., description="Close price")
+    volume: float | None = Field(None, description="Volume for the interval")
+    subscription_id: str = Field(..., description="Subscription identifier")
+    symbol: str = Field(..., description="Instrument symbol")
+
+
+class MarketLatestDOMResponse(BaseModel):
+    """Level 2 order book snapshot returned by the market data service."""
+
+    model_config = ConfigDict(extra="allow")
+
+    subscription_id: str = Field(..., description="Subscription identifier")
+    symbol: str = Field(..., description="Instrument symbol")
+    timestamp: datetime | None = Field(
+        None, description="Timestamp of the DOM snapshot in UTC"
+    )
+    bids: list[dict[str, Any]] = Field(default_factory=list)
+    asks: list[dict[str, Any]] = Field(default_factory=list)
+    depth: int = Field(..., description="Number of price levels included")
+
+
+class MarketLatestTickerResponse(BaseModel):
+    """Real-time ticker snapshot returned by the market data service."""
+
+    model_config = ConfigDict(extra="allow")
+
+    subscription_id: str = Field(..., description="Subscription identifier")
+    symbol: str = Field(..., description="Instrument symbol")
+    timestamp: datetime | None = Field(
+        None, description="Timestamp for the latest update"
+    )
+    bid: float | None = Field(None, description="Latest bid price")
+    ask: float | None = Field(None, description="Latest ask price")
+    last: float | None = Field(None, description="Most recent trade price")
+    close: float | None = Field(None, description="Previous closing price")
+    bid_size: float | None = Field(None, description="Bid size")
+    ask_size: float | None = Field(None, description="Ask size")
+    last_size: float | None = Field(None, description="Trade size at the last price")
+    mid_price: float | None = Field(None, description="Computed mid price")
+    spread: float | None = Field(None, description="Bid/ask spread")
+    open: float | None = Field(None, description="Session open price")
+    high: float | None = Field(None, description="Session high price")
+    low: float | None = Field(None, description="Session low price")
+    volume: float | None = Field(None, description="Session volume")
+
+
+class MarketDataSubscriptionStartRequest(BaseModel):
+    """Request payload for creating or updating a streaming subscription."""
+
+    symbol: str = Field(..., min_length=1, description="Instrument symbol")
+    sec_type: str | None = Field(None, description="Security type")
+    exchange: str | None = Field(None, description="Exchange code")
+    currency: str | None = Field(None, description="Currency code")
+    local_symbol: str | None = Field(None, description="Local symbol override")
+    enable_dom: bool = Field(True, description="Whether to stream DOM updates")
+    enable_ticker: bool = Field(True, description="Whether to stream tick updates")
+    enable_bars: bool = Field(True, description="Whether to stream bars")
+    depth_rows: int | None = Field(None, ge=1, description="DOM depth to request")
+    dom_channel: str | None = Field(None, description="Override Redis DOM channel")
+    ticker_channel: str | None = Field(
+        None, description="Override Redis ticker channel"
+    )
+    bar_channel: str | None = Field(
+        None, description="Override Redis bar channel"
+    )
+    dom_throttle_seconds: float | None = Field(
+        None, ge=0, description="Throttle interval for DOM updates"
+    )
+    ticker_throttle_seconds: float | None = Field(
+        None, ge=0, description="Throttle interval for ticker updates"
+    )
+    bar_throttle_seconds: float | None = Field(
+        None, ge=0, description="Throttle interval for bar updates"
+    )
+    ticker_snapshot: bool = Field(False, description="Request a snapshot tick")
+    bar_size: str | None = Field(None, description="Bar size (e.g. 1 min)")
+    bar_duration: str | None = Field(None, description="Historical duration to load")
+    bar_what_to_show: str | None = Field(
+        None, description="IB whatToShow argument for bars"
+    )
+    bar_use_rth: bool | None = Field(None, description="Limit bars to regular trading")
+    keep_up_to_date: bool = Field(True, description="Keep the subscription active")
+    auto_restart: bool | None = Field(
+        None, description="Automatically restart on transient failures"
+    )
+    restart_delay_seconds: float | None = Field(
+        None, ge=0, description="Delay before attempting restarts"
+    )
+    metadata: dict[str, Any] | None = Field(None, description="Arbitrary metadata")
+
+    def to_payload(self) -> dict[str, Any]:
+        """Serialize the request for downstream HTTP transport."""
+
+        return self.model_dump(exclude_none=True)
+
+
+class MarketDataSubscriptionResponse(BaseModel):
+    """Response payload returned by the subscription start endpoint."""
+
+    model_config = ConfigDict(extra="allow")
+
+    subscription_id: str = Field(..., description="Assigned subscription identifier")
+    historical_bars: list[dict[str, Any]] = Field(
+        default_factory=list, description="Historical bars returned during bootstrap"
+    )
+    latest_bar: dict[str, Any] | None = Field(
+        None, description="Most recent bar snapshot if available"
+    )
+    latest_dom: dict[str, Any] | None = Field(
+        None, description="Most recent DOM snapshot if available"
+    )
+    latest_ticker: dict[str, Any] | None = Field(
+        None, description="Most recent ticker snapshot if available"
+    )
+
+
+class MarketDataSubscriptionStopRequest(BaseModel):
+    """Request payload for cancelling a streaming subscription."""
+
+    subscription_id: str = Field(..., min_length=1, description="Subscription id")
+
+    def to_payload(self) -> dict[str, Any]:
+        return self.model_dump()
+
+
+class MarketDataSubscriptionStopResponse(BaseModel):
+    """Response returned when cancelling a subscription."""
+
+    subscription_id: str = Field(..., description="Cancelled subscription identifier")
+
+
+class MarketDataSubscriptionConfig(BaseModel):
+    """Configuration metadata returned when listing subscriptions."""
+
+    model_config = ConfigDict(extra="allow")
+
+    subscription_id: str = Field(..., description="Subscription identifier")
+    symbol: str = Field(..., description="Instrument symbol")
+    sec_type: str | None = Field(None, description="Security type")
+    exchange: str | None = Field(None, description="Exchange code")
+    currency: str | None = Field(None, description="Currency code")
+    enable_dom: bool | None = Field(None, description="Whether DOM is enabled")
+    enable_ticker: bool | None = Field(None, description="Whether tickers are enabled")
+    enable_bars: bool | None = Field(None, description="Whether bars are enabled")
+    metadata: dict[str, Any] | None = Field(None, description="Custom metadata")
+
+
+class MarketDataPriceResponse(BaseModel):
+    """Simplified price response derived from the latest ticker snapshot."""
+
+    subscription_id: str = Field(..., description="Subscription identifier")
+    symbol: str = Field(..., description="Instrument symbol")
+    price: float | None = Field(None, description="Derived price for the instrument")
+    price_source: str | None = Field(
+        None, description="Source field used when deriving the price"
+    )
+    timestamp: datetime | None = Field(
+        None, description="Timestamp associated with the derived price"
+    )
+    bid: float | None = Field(None, description="Last known bid price")
+    ask: float | None = Field(None, description="Last known ask price")
+
+    @classmethod
+    def from_ticker(cls, ticker: MarketLatestTickerResponse) -> "MarketDataPriceResponse":
+        price, source = _derive_price_from_ticker(ticker)
+        return cls(
+            subscription_id=ticker.subscription_id,
+            symbol=ticker.symbol,
+            price=price,
+            price_source=source,
+            timestamp=ticker.timestamp,
+            bid=ticker.bid,
+            ask=ticker.ask,
+        )
+
+
+def _derive_price_from_ticker(
+    ticker: MarketLatestTickerResponse,
+) -> tuple[float | None, str | None]:
+    candidates: list[tuple[float | None, str]] = [
+        (ticker.last, "last"),
+        (ticker.mid_price, "mid"),
+        (ticker.close, "close"),
+    ]
+    for value, source in candidates:
+        if value is not None:
+            return float(value), source
+    if ticker.bid is not None and ticker.ask is not None:
+        return (float(ticker.bid) + float(ticker.ask)) / 2.0, "average"
+    if ticker.bid is not None:
+        return float(ticker.bid), "bid"
+    if ticker.ask is not None:
+        return float(ticker.ask), "ask"
+    return None, None
+
+
 class MarketDataServiceError(RuntimeError):
     """Base exception raised for market data proxy errors."""
 
@@ -604,6 +819,80 @@ class MarketDataServiceClient:
         payload = await self._request("GET", "/market/availability", params=params)
         return MarketDataAvailability.model_validate(payload)
 
+    async def start_subscription(
+        self, payload: MarketDataSubscriptionStartRequest | Mapping[str, Any]
+    ) -> MarketDataSubscriptionResponse:
+        body = (
+            payload.to_payload()
+            if isinstance(payload, MarketDataSubscriptionStartRequest)
+            else dict(payload)
+        )
+        response = await self._request(
+            "POST", "/market/subscription/start", json=body
+        )
+        return MarketDataSubscriptionResponse.model_validate(response)
+
+    async def stop_subscription(
+        self, subscription: MarketDataSubscriptionStopRequest | str
+    ) -> MarketDataSubscriptionStopResponse:
+        body = (
+            subscription.to_payload()
+            if isinstance(subscription, MarketDataSubscriptionStopRequest)
+            else {"subscription_id": subscription}
+        )
+        response = await self._request(
+            "POST",
+            "/market/subscription/stop",
+            json=body,
+        )
+        return MarketDataSubscriptionStopResponse.model_validate(response)
+
+    async def list_subscriptions(self) -> list[MarketDataSubscriptionConfig]:
+        response = await self._request(
+            "GET", "/market/subscription", expect_mapping=False
+        )
+        if not isinstance(response, Sequence):
+            raise MarketDataServiceResponseError(
+                500, "Market data service returned an invalid subscription list"
+            )
+        return [
+            MarketDataSubscriptionConfig.model_validate(item)
+            for item in response
+            if isinstance(item, Mapping)
+        ]
+
+    async def fetch_latest_bar(self, subscription_id: str) -> MarketLatestBarResponse:
+        payload = await self._request(
+            "GET",
+            "/market/bar/latest",
+            params={"subscription_id": subscription_id},
+        )
+        return MarketLatestBarResponse.model_validate(payload)
+
+    async def fetch_latest_dom(self, subscription_id: str) -> MarketLatestDOMResponse:
+        payload = await self._request(
+            "GET",
+            "/market/dom/latest",
+            params={"subscription_id": subscription_id},
+        )
+        return MarketLatestDOMResponse.model_validate(payload)
+
+    async def fetch_latest_ticker(
+        self, subscription_id: str
+    ) -> MarketLatestTickerResponse:
+        payload = await self._request(
+            "GET",
+            "/market/ticker/latest",
+            params={"subscription_id": subscription_id},
+        )
+        return MarketLatestTickerResponse.model_validate(payload)
+
+    async def fetch_latest_price(
+        self, subscription_id: str
+    ) -> MarketDataPriceResponse:
+        ticker = await self.fetch_latest_ticker(subscription_id)
+        return MarketDataPriceResponse.from_ticker(ticker)
+
     async def _ensure_client(self) -> httpx.AsyncClient:
         if self._client is None:
             self._client = httpx.AsyncClient(
@@ -620,6 +909,7 @@ class MarketDataServiceClient:
         *,
         params: Mapping[str, Any] | None = None,
         json: Mapping[str, Any] | None = None,
+        expect_mapping: bool = True,
     ) -> Any:
         client = await self._ensure_client()
         try:
@@ -641,7 +931,7 @@ class MarketDataServiceClient:
                 "Market data service returned invalid JSON",
             ) from exc
 
-        if not isinstance(data, Mapping):
+        if expect_mapping and not isinstance(data, Mapping):
             raise MarketDataServiceResponseError(
                 response.status_code,
                 "Market data service returned an unexpected payload",

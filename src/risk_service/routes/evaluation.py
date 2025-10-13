@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, status
 
 from ..schemas import (
     OrderEvaluationPayload,
@@ -10,6 +10,7 @@ from ..schemas import (
     PositionEvaluationPayload,
     RiskEventModel,
 )
+from ..state import compute_unrealized_pnl
 
 __all__ = ["router"]
 
@@ -29,7 +30,12 @@ def _get_service(request: Request):
 @router.post("/evaluate/order", summary="Evaluate an order submission")
 async def evaluate_order(payload: OrderEvaluationPayload, request: Request) -> OrderEvaluationResponse:
     service = _get_service(request)
-    decision = await service.evaluate_order(payload.to_context())
+    fallback_position = None
+    if payload.current_position is None:
+        fallback_position = await service.resolve_current_position(payload.symbol)
+    decision = await service.evaluate_order(
+        payload.to_context(fallback_position=fallback_position)
+    )
     return OrderEvaluationResponse.from_decision(decision)
 
 
@@ -41,5 +47,19 @@ async def evaluate_position(
     payload: PositionEvaluationPayload, request: Request
 ) -> dict[str, list[RiskEventModel]]:
     service = _get_service(request)
-    events = await service.evaluate_position(payload.to_context())
+    fallback_price = None
+    fallback_unrealized = None
+    resolved_price = await service.resolve_market_price(payload.symbol)
+    if payload.market_price is None:
+        fallback_price = resolved_price
+    if payload.unrealized_pnl is None and resolved_price is not None:
+        fallback_unrealized = compute_unrealized_pnl(
+            payload.quantity, payload.avg_cost, resolved_price
+        )
+    events = await service.evaluate_position(
+        payload.to_context(
+            fallback_price=fallback_price,
+            fallback_unrealized=fallback_unrealized,
+        )
+    )
     return {"events": [RiskEventModel.from_domain(event) for event in events]}

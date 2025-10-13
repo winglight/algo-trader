@@ -11,7 +11,7 @@ from typing import Any, Iterable
 
 __all__ = ["describe_dom_storage", "list_dom_symbols"]
 
-_DEFAULT_STORAGE_ROOT = Path("data/market_data")
+_DEFAULT_STORAGE_ROOT = Path("data/market-data")
 _TIMESTAMP_PATTERN = re.compile(r"(20\d{2}[01]\d[0-3]\d(?:[T_\-:]?[0-2]\d[0-5]\d[0-5]\d)?)")
 _EPOCH_PATTERN = re.compile(r"(?<!\d)(1\d{9}|1\d{12}|1\d{15}|1\d{18})(?!\d)")
 
@@ -40,14 +40,25 @@ class _DomFileSummary:
 
 
 def _resolve_dom_root() -> Path:
-    base = os.getenv("OPTIMIZER_DOM_STORAGE_PATH") or os.getenv("MARKET_DATA_PATH")
+    """Resolve the root directory that stores DOM parquet snapshots."""
+
+    base = (
+        os.getenv("OPTIMIZER_MARKET_DATA_ROOT")
+        or os.getenv("OPTIMIZER_DOM_STORAGE_PATH")
+        or os.getenv("MARKET_DATA_PATH")
+    )
     if base:
         root = Path(base)
     else:
         root = _DEFAULT_STORAGE_ROOT
     if not root.is_absolute():
         root = Path.cwd() / root
-    return root / "dom"
+    dom_subdir = (
+        os.getenv("OPTIMIZER_MARKET_DATA_DOM_SUBDIR")
+        or os.getenv("OPTIMIZER_DOM_SUBDIR")
+        or "dom"
+    )
+    return root / dom_subdir
 
 
 def _normalise_symbol(symbol: str) -> str:
@@ -57,8 +68,26 @@ def _normalise_symbol(symbol: str) -> str:
     return text
 
 
+def _extract_symbol_from_directory(path: Path) -> str | None:
+    name = path.name.strip()
+    if not name:
+        return None
+    lower = name.lower()
+    if "=" in lower:
+        prefix, value = name.split("=", 1)
+        if prefix.strip().lower() != "symbol":
+            return None
+        candidate = value.strip()
+    else:
+        candidate = name
+    candidate = candidate.strip()
+    if not candidate:
+        return None
+    return candidate.upper()
+
+
 def _iter_snapshot_files(directory: Path) -> Iterable[Path]:
-    for entry in sorted(directory.iterdir()):
+    for entry in sorted(directory.rglob("*")):
         if entry.is_file():
             yield entry
 
@@ -150,7 +179,9 @@ def list_dom_symbols() -> list[str]:
     symbols: set[str] = set()
     for entry in dom_root.iterdir():
         if entry.is_dir():
-            symbols.add(entry.name.strip().upper())
+            symbol = _extract_symbol_from_directory(entry)
+            if symbol:
+                symbols.add(symbol)
     return sorted(symbols)
 
 
@@ -159,10 +190,27 @@ def describe_dom_storage(symbol: str, *, limit: int | None = None) -> dict[str, 
 
     normalised_symbol = _normalise_symbol(symbol)
     dom_root = _resolve_dom_root()
-    target_dir = dom_root / normalised_symbol
+    if not dom_root.exists():
+        raise RuntimeError(
+            f"DOM storage root not found: {dom_root}",
+        )
+    target_dir = None
+    for entry in dom_root.iterdir():
+        if not entry.is_dir():
+            continue
+        candidate = _extract_symbol_from_directory(entry)
+        if candidate == normalised_symbol:
+            target_dir = entry
+            break
 
-    if not target_dir.exists() or not target_dir.is_dir():
-        raise RuntimeError(f"DOM storage for {normalised_symbol} not found at {target_dir}")
+    if target_dir is None:
+        candidate = dom_root / normalised_symbol
+        if candidate.exists() and candidate.is_dir():
+            target_dir = candidate
+        else:
+            raise RuntimeError(
+                f"DOM storage for {normalised_symbol} not found under {dom_root}",
+            )
 
     files = [_summarise_file(path) for path in _iter_snapshot_files(target_dir)]
     if not files:
