@@ -130,6 +130,23 @@ def test_create_app_auto_configures_redis_from_env(
     assert settings.extra_options.get("username") == "user"
 
 
+def test_redis_url_without_password_does_not_set_username(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SERVER_AUTO_CONFIGURE_REDIS", "1")
+    monkeypatch.setenv("REDIS_URL", "redis://example-user@redis.host:6379/0")
+
+    app = create_app(settings=AppSettings(), resources=AppResources())
+
+    manager = app.state.resources.redis_manager
+    assert manager is not None
+
+    settings = getattr(manager, "_settings", None)
+    assert settings is not None
+    assert settings.password is None
+    assert "username" not in settings.extra_options
+
+
 def test_create_app_configures_logging_from_environment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
