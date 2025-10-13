@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Mapping as MappingABC, Sequence
+from inspect import isawaitable
 from typing import Any
 
 from .engine import AsyncCursorResult, AsyncSession
@@ -51,10 +52,15 @@ class BaseRepository:
 
         if hasattr(result, "mappings"):
             mapping_result = result.mappings()
+
             if many:
-                rows = await mapping_result.all()
+                rows = mapping_result.all()
+                if isawaitable(rows):
+                    rows = await rows
             else:
-                first = await mapping_result.first()
+                first = mapping_result.first()
+                if isawaitable(first):
+                    first = await first
                 rows = [] if first is None else [first]
             return [dict(row) for row in rows]
 
