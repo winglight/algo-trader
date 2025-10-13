@@ -646,34 +646,63 @@ const toParameterRequest = (parameter: StrategyParameterConfig): Record<string, 
   return payload;
 };
 
+const toParameterOverrides = (
+  parameters: StrategyParameterConfig[] | null | undefined
+): Record<string, unknown> => {
+  if (!parameters?.length) {
+    return {};
+  }
+
+  return parameters.reduce<Record<string, unknown>>((accumulator, parameter) => {
+    const key = parameter.name?.trim();
+    if (!key) {
+      return accumulator;
+    }
+    accumulator[key] = parameter.value ?? parameter.defaultValue ?? null;
+    return accumulator;
+  }, {});
+};
+
+const toSchedulePayload = (
+  payload: StrategyMutationPayload
+): { skip_weekends: boolean; windows: StrategyScheduleWindow[] } => {
+  const windows = (payload.windows ?? [])
+    .filter((window) => Boolean(window.start) && Boolean(window.end))
+    .map((window) => ({ start: window.start, end: window.end }));
+
+  return {
+    skip_weekends: payload.skipWeekends ?? true,
+    windows
+  };
+};
+
 const toStrategyMutationBody = (payload: StrategyMutationPayload): Record<string, unknown> => {
+  const strategyId = payload.name.trim();
+  const templateId = payload.templateId ?? null;
+  const schedule = toSchedulePayload(payload);
+  const parameters = toParameterOverrides(payload.parameters);
+
   const body: Record<string, unknown> = {
-    name: payload.name,
+    strategy_id: strategyId,
+    strategy_type: templateId,
     title: payload.name,
+    description: payload.description ?? null,
+    enabled: payload.enabled ?? true,
+    parameters,
+    schedule,
+    auto_start: payload.active ?? false,
+    ignore_schedule: false,
+    // Backwards compatible fields retained for downstream consumers relying on the legacy shape.
+    name: payload.name,
     symbol: payload.symbol,
     instrument: payload.symbol,
     mode: payload.mode,
-    strategy_type: payload.templateId ?? null,
-    template: payload.templateId ?? null,
-    description: payload.description ?? null,
-    enabled: payload.enabled ?? true,
+    template: templateId,
     active: payload.active ?? false,
-    skip_weekends: payload.skipWeekends ?? true
+    skip_weekends: schedule.skip_weekends,
+    windows: schedule.windows,
+    parameters_legacy: payload.parameters?.map((parameter) => toParameterRequest(parameter)) ?? []
   };
-
-  if (payload.windows && payload.windows.length) {
-    body.windows = payload.windows
-      .filter((window) => window.start && window.end)
-      .map((window) => ({ start: window.start, end: window.end }));
-  } else {
-    body.windows = [];
-  }
-
-  if (payload.parameters && payload.parameters.length) {
-    body.parameters = payload.parameters.map((parameter) => toParameterRequest(parameter));
-  } else {
-    body.parameters = [];
-  }
 
   if (payload.tags && payload.tags.length) {
     body.tags = payload.tags;
