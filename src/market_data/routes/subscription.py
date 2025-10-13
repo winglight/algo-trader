@@ -211,6 +211,7 @@ async def list_subscriptions(
     for subscription in subscriptions:
         data = asdict(subscription)
         data.pop("contract", None)
+        data.setdefault("subscription_id", subscription.subscription_id)
         result.append(data)
     return result
 
