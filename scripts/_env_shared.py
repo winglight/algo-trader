@@ -3,10 +3,18 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import Iterable
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
+
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+SRC_DIR = ROOT_DIR / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
 
 _SHARED_DEFAULTS: dict[str, str] = {
     "IB_GATEWAY_HOST": "127.0.0.1",
@@ -21,6 +29,7 @@ _SHARED_DEFAULTS: dict[str, str] = {
     "LOG_DIR": "logs",
     "LOG_LEVEL": "INFO",
     "LOG_STREAM": "1",
+    "BACKFILL_QUEUE_NAME": "backfill",
 }
 
 
