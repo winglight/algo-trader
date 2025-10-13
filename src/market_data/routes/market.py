@@ -295,6 +295,14 @@ async def get_historical(
             detail["hint"] = exc.hint
         raise HTTPException(status_code=exc.status_code, detail=detail) from exc
     if not items:
+        if _get_market_service(request) is None:
+            return _build_historical_response(
+                symbol=symbol,
+                timeframe=timeframe_value,
+                items=items,
+                start=start,
+                end=end,
+            )
         return await _historical_ib_fallback(
             request,
             symbol=symbol,
@@ -360,6 +368,15 @@ async def get_kline(
         raise HTTPException(status_code=exc.status_code, detail=detail) from exc
 
     if not items:
+        if _get_market_service(request) is None:
+            return _build_kline_response(
+                symbol=symbol,
+                timeframe=timeframe_value,
+                interval_seconds=interval_seconds,
+                duration_seconds=duration_seconds,
+                items=items,
+                end=end,
+            )
         return await _kline_ib_fallback(
             request,
             symbol=symbol,
