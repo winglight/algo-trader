@@ -366,6 +366,34 @@ class BackfillManager:
             raise BackfillJobNotFound(job_id)
         return job
 
+    async def find_job(
+        self,
+        symbol: str,
+        data_type: str,
+        start: datetime,
+        end: datetime,
+        *,
+        statuses: Iterable[str] | None = None,
+    ) -> BackfillJob | None:
+        """Return an existing job matching the criteria when available."""
+
+        start_utc = _ensure_utc(start)
+        end_utc = _ensure_utc(end)
+        if end_utc < start_utc:
+            raise ValueError("end must be greater than or equal to start")
+
+        status_filter = set(statuses or {"pending", "running"})
+        async with self._lock:
+            for job in self._jobs.values():
+                if job.symbol != symbol or job.data_type != data_type:
+                    continue
+                if job.start != start_utc or job.end != end_utc:
+                    continue
+                if status_filter and job.status not in status_filter:
+                    continue
+                return job
+        return None
+
     async def run_backfill_job(
         self,
         job_id: str,

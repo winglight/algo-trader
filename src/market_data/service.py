@@ -8,7 +8,9 @@ import inspect
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
+import math
+import re
 from typing import Any, Iterable, Mapping
 
 from ib_async import Contract
@@ -670,6 +672,75 @@ class MarketDataService:
             await self._store_passive_config(snapshot_config)
         return latest
 
+    async def fetch_direct_bars(
+        self,
+        symbol: str,
+        *,
+        timeframe: str,
+        start: datetime | None = None,
+        end: datetime | None = None,
+        sec_type: str | None = None,
+        exchange: str | None = None,
+        currency: str | None = None,
+        local_symbol: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Fetch historical bars directly from IB without persisting them."""
+
+        start_utc = _ensure_datetime(start)
+        end_utc = _ensure_datetime(end) or datetime.now(UTC)
+        if start_utc and end_utc < start_utc:
+            raise MarketDataServiceError("end must be greater than or equal to start")
+
+        timeframe_token = _normalise_query_timeframe(timeframe)
+        fetch_start = start_utc or end_utc - _default_lookup_window(timeframe_token)
+
+        try:
+            config, _ = await self._resolve_subscription(
+                symbol,
+                sec_type=sec_type,
+                exchange=exchange,
+                currency=currency,
+                local_symbol=local_symbol,
+                require_active=False,
+            )
+        except SymbolSubscriptionError as exc:
+            raise MarketDataServiceError(str(exc)) from exc
+
+        contract = await self._resolve_contract(config)
+        client = await self._ensure_ib_client()
+
+        duration = _duration_from_bounds(fetch_start, end_utc)
+        bar_size = _timeframe_to_ib_bar_size(timeframe_token)
+        end_stamp = _format_ib_timestamp(end_utc)
+
+        try:
+            bars = await client.get_historical_data(
+                contract,
+                end_datetime=end_stamp,
+                duration=duration,
+                bar_size=bar_size,
+                what_to_show=config.resolved_bar_what_to_show(self.settings),
+                use_rth=config.resolved_bar_use_rth(self.settings),
+            )
+        except Exception as exc:  # pragma: no cover - network failures
+            raise MarketDataServiceError("Failed to fetch historical bars from IB") from exc
+
+        filtered: list[dict[str, Any]] = []
+        for bar in bars:
+            timestamp = _ensure_datetime(getattr(bar, "time", None))
+            if timestamp is None:
+                continue
+            if start_utc and timestamp < start_utc:
+                continue
+            if timestamp > end_utc:
+                continue
+            record = _bar_to_dict(bar)
+            record["symbol"] = symbol
+            filtered.append(record)
+
+        filtered.sort(key=lambda item: item["timestamp"])
+        return filtered
+
     async def _fetch_dom_snapshot(
         self,
         *,
@@ -1057,6 +1128,89 @@ def _maybe_price_dict(value: float | None, size: float | None = None) -> Mapping
     if size is not None:
         payload["size"] = float(size)
     return payload
+
+
+def _ensure_datetime(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+_TIMEFRAME_TOKEN = re.compile(r"^(?:bar_)?(?P<value>\d+)(?P<unit>[smhdwSMHDW])$")
+
+
+def _normalise_query_timeframe(value: str) -> str:
+    match = _TIMEFRAME_TOKEN.match(value.strip())
+    if not match:
+        raise MarketDataServiceError(
+            (
+                f"Unsupported timeframe '{value}'. Use tokens such as '1s', '5m', or include "
+                "the 'bar_' prefix."
+            )
+        )
+    return f"bar_{match.group('value')}{match.group('unit').lower()}"
+
+
+def _default_lookup_window(timeframe: str) -> timedelta:
+    match = _TIMEFRAME_TOKEN.match(timeframe)
+    if not match:
+        return timedelta(days=7)
+    unit = match.group("unit").lower()
+    windows = {
+        "s": timedelta(hours=6),
+        "m": timedelta(days=2),
+        "h": timedelta(days=14),
+        "d": timedelta(days=90),
+        "w": timedelta(days=180),
+    }
+    return windows.get(unit, timedelta(days=7))
+
+
+def _duration_from_bounds(start: datetime, end: datetime) -> str:
+    if end < start:
+        raise MarketDataServiceError("end must be greater than or equal to start")
+    total_seconds = max(int((end - start).total_seconds()), 1)
+    if total_seconds <= 86400:
+        return f"{total_seconds} S"
+    if total_seconds <= 7 * 86400:
+        days = math.ceil(total_seconds / 86400)
+        return f"{days} D"
+    if total_seconds <= 30 * 86400:
+        weeks = math.ceil(total_seconds / (7 * 86400))
+        return f"{weeks} W"
+    if total_seconds <= 365 * 86400:
+        months = math.ceil(total_seconds / (30 * 86400))
+        return f"{months} M"
+    years = math.ceil(total_seconds / (365 * 86400))
+    return f"{years} Y"
+
+
+def _timeframe_to_ib_bar_size(timeframe: str) -> str:
+    match = _TIMEFRAME_TOKEN.match(timeframe)
+    if not match:
+        raise MarketDataServiceError(f"Unsupported timeframe '{timeframe}'")
+    value = int(match.group("value"))
+    unit = match.group("unit").lower()
+    if unit == "s":
+        singular, plural = "sec", "secs"
+    elif unit == "m":
+        singular, plural = "min", "mins"
+    elif unit == "h":
+        singular, plural = "hour", "hours"
+    elif unit == "d":
+        singular, plural = "day", "days"
+    elif unit == "w":
+        singular, plural = "week", "weeks"
+    else:
+        raise MarketDataServiceError(f"Unsupported timeframe unit '{unit}'")
+    suffix = singular if value == 1 else plural
+    return f"{value} {suffix}"
+
+
+def _format_ib_timestamp(value: datetime) -> str:
+    return value.strftime("%Y%m%d %H:%M:%S")
 
 
 def _to_iso(timestamp: datetime) -> str:
