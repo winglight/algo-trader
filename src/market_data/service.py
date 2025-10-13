@@ -13,7 +13,19 @@ import math
 import re
 from typing import Any, Iterable, Mapping
 
-from ib_async import Contract
+from ib_async import (
+    Bond,
+    CFD,
+    Commodity,
+    Contract,
+    Crypto,
+    Forex,
+    Future,
+    FuturesOption,
+    Index,
+    Option,
+    Stock,
+)
 
 from ..ib.client import IBAsyncClient
 from ..ib.market_data import DOMLevel, DOMSnapshot, HistoricalBar, RealTimePrice
@@ -22,6 +34,28 @@ from .config import MarketDataServiceSettings, MarketDataSubscription
 from .persistence import ParquetPersistenceWorker
 
 LOGGER = logging.getLogger(__name__)
+
+_INDEX_FUTURE_SYMBOLS: frozenset[str] = frozenset(
+    {
+        "ES",
+        "MES",
+        "NQ",
+        "MNQ",
+        "YM",
+        "MYM",
+        "RTY",
+        "M2K",
+    }
+)
+
+
+def _normalise_index_future_exchange(symbol: str, exchange: str | None) -> str:
+    """Return the appropriate exchange for well-known equity index futures."""
+
+    normalised_exchange = (exchange or "").upper()
+    if symbol.upper() in _INDEX_FUTURE_SYMBOLS and normalised_exchange in {"", "GLOBEX", "SMART"}:
+        return "CME"
+    return normalised_exchange
 
 __all__ = [
     "MarketDataServiceError",
@@ -1035,58 +1069,179 @@ class MarketDataService:
         if config.contract is not None:
             return config.contract
 
-        contract = Contract()
-        contract.symbol = config.symbol.upper()
-        contract.secType = config.sec_type
+        metadata = config.metadata or {}
 
-        exchange = config.exchange or self._default_exchange_for(config.sec_type)
-        default_future_exchange = self._default_exchange_for("FUT") if config.sec_type == "FUT" else None
-        if exchange:
-            exchange = exchange.upper()
-            if (
-                config.sec_type == "FUT"
-                and exchange == "SMART"
-                and default_future_exchange
-                and default_future_exchange.upper() != "SMART"
-            ):
-                # IB rejects historical and streaming requests for futures when the
-                # routing exchange is SMART. Route the data request through the
-                # configured futures exchange while keeping the user's preference as
-                # the primary exchange so order routing is unaffected.
-                contract.exchange = default_future_exchange.upper()
-                if not getattr(contract, "primaryExchange", None):
-                    contract.primaryExchange = exchange
-            else:
-                contract.exchange = exchange
-        currency = config.currency or self._default_currency_for(config.sec_type)
+        def metadata_value(*keys: str) -> Any | None:
+            for key in keys:
+                if key in metadata and metadata[key] is not None:
+                    return metadata[key]
+            return None
+
+        sec_type = (config.sec_type or "STK").upper()
+        symbol = (config.symbol or "").upper()
+
+        con_id = metadata_value("con_id", "conId")
+        if con_id:
+            try:
+                return Contract(conId=int(con_id))
+            except (TypeError, ValueError):
+                return Contract(conId=con_id)
+
+        exchange = config.exchange or metadata_value("exchange") or self._default_exchange_for(sec_type)
+        exchange = exchange.upper() if isinstance(exchange, str) else ""
+
+        currency = config.currency or metadata_value("currency") or self._default_currency_for(sec_type)
+        currency = currency.upper() if isinstance(currency, str) else ""
+
+        local_symbol = config.local_symbol or metadata_value("local_symbol", "localSymbol")
+        local_symbol = local_symbol.upper() if isinstance(local_symbol, str) else None
+
+        primary_exchange = metadata_value("primary_exchange", "primaryExchange")
+        primary_exchange = primary_exchange.upper() if isinstance(primary_exchange, str) else None
+
+        trading_class = metadata_value("trading_class", "tradingClass")
+        trading_class = trading_class.upper() if isinstance(trading_class, str) else None
+
+        multiplier = metadata_value("multiplier")
+        multiplier = str(multiplier) if multiplier is not None else None
+
+        expiry = metadata_value(
+            "lastTradeDateOrContractMonth",
+            "expiry",
+            "last_trade_date",
+            "lastTradeDate",
+            "contract_month",
+            "contractMonth",
+        )
+        expiry = str(expiry) if expiry is not None else ""
+
+        strike_value = metadata_value("strike")
+        try:
+            strike = float(strike_value) if strike_value is not None else 0.0
+        except (TypeError, ValueError):
+            strike = 0.0
+
+        right = metadata_value("right")
+        right = right.upper() if isinstance(right, str) else ""
+
+        include_expired_value = metadata_value("include_expired", "includeExpired")
+        if isinstance(include_expired_value, str):
+            lowered = include_expired_value.strip().lower()
+            include_expired = lowered in {"1", "true", "yes", "y"}
+        else:
+            include_expired = bool(include_expired_value) if include_expired_value is not None else None
+
+        sec_id_type = metadata_value("sec_id_type", "secIdType")
+        sec_id = metadata_value("sec_id", "secId")
+
+        builder_exchange = exchange
+        default_future_exchange: str | None = None
+        if sec_type == "FUT":
+            default_future_exchange = self._default_exchange_for("FUT")
+            if isinstance(default_future_exchange, str):
+                default_future_exchange = default_future_exchange.upper()
+        if (
+            sec_type == "FUT"
+            and exchange == "SMART"
+            and default_future_exchange
+            and default_future_exchange.upper() != "SMART"
+        ):
+            builder_exchange = default_future_exchange.upper()
+            if primary_exchange is None:
+                primary_exchange = exchange
+        if sec_type == "FUT":
+            builder_exchange = _normalise_index_future_exchange(symbol, builder_exchange)
+
+        builder_kwargs: dict[str, Any] = {}
+        if currency:
+            builder_kwargs["currency"] = currency
+        if primary_exchange:
+            builder_kwargs["primaryExchange"] = primary_exchange
+        if local_symbol:
+            builder_kwargs["localSymbol"] = local_symbol
+        if trading_class:
+            builder_kwargs["tradingClass"] = trading_class
+        if multiplier:
+            builder_kwargs["multiplier"] = multiplier
+        if include_expired is not None:
+            builder_kwargs["includeExpired"] = include_expired
+
+        if sec_type == "STK":
+            return Stock(symbol, exchange=builder_exchange, **builder_kwargs)
+
+        if sec_type in {"CASH", "FX"}:
+            return Forex(symbol, exchange=builder_exchange or "IDEALPRO", **builder_kwargs)
+
+        if sec_type == "FUT":
+            return Future(
+                symbol=symbol,
+                lastTradeDateOrContractMonth=expiry,
+                exchange=builder_exchange,
+                **builder_kwargs,
+            )
+
+        if sec_type in {"OPT", "IOPT"}:
+            return Option(
+                symbol=symbol,
+                lastTradeDateOrContractMonth=expiry,
+                strike=strike,
+                right=right,
+                exchange=builder_exchange,
+                **builder_kwargs,
+            )
+
+        if sec_type in {"FOP", "FUTOPT"}:
+            return FuturesOption(
+                symbol=symbol,
+                lastTradeDateOrContractMonth=expiry,
+                strike=strike,
+                right=right,
+                exchange=builder_exchange,
+                **builder_kwargs,
+            )
+
+        if sec_type == "CFD":
+            return CFD(symbol, exchange=builder_exchange, **builder_kwargs)
+
+        if sec_type in {"IND", "INDEX"}:
+            return Index(symbol, exchange=builder_exchange, **builder_kwargs)
+
+        if sec_type == "CMDTY":
+            return Commodity(symbol, exchange=builder_exchange, **builder_kwargs)
+
+        if sec_type == "BOND" and sec_id_type and sec_id:
+            bond_kwargs = dict(builder_kwargs)
+            if builder_exchange:
+                bond_kwargs.setdefault("exchange", builder_exchange)
+            return Bond(secIdType=sec_id_type, secId=sec_id, **bond_kwargs)
+
+        if sec_type == "CRYPTO":
+            return Crypto(symbol, exchange=builder_exchange, **builder_kwargs)
+
+        # Fall back to a generic contract when the security type is not recognised.
+        contract = Contract()
+        contract.symbol = symbol
+        contract.secType = sec_type
+        if builder_exchange:
+            contract.exchange = builder_exchange
         if currency:
             contract.currency = currency
-        if config.local_symbol:
-            contract.localSymbol = config.local_symbol.upper()
-
-        metadata = config.metadata or {}
-        primary_exchange = metadata.get("primary_exchange") or metadata.get("primaryExchange")
+        if local_symbol:
+            contract.localSymbol = local_symbol
         if primary_exchange:
-            contract.primaryExchange = str(primary_exchange).upper()
-
-        expiry = (
-            metadata.get("expiry")
-            or metadata.get("last_trade_date")
-            or metadata.get("lastTradeDate")
-            or metadata.get("contract_month")
-            or metadata.get("contractMonth")
-        )
+            contract.primaryExchange = primary_exchange
         if expiry:
-            contract.lastTradeDateOrContractMonth = str(expiry)
-
-        multiplier = metadata.get("multiplier")
+            contract.lastTradeDateOrContractMonth = expiry
         if multiplier:
-            contract.multiplier = str(multiplier)
-
-        trading_class = metadata.get("trading_class") or metadata.get("tradingClass")
+            contract.multiplier = multiplier
         if trading_class:
-            contract.tradingClass = str(trading_class).upper()
-
+            contract.tradingClass = trading_class
+        if include_expired is not None:
+            contract.includeExpired = include_expired  # type: ignore[attr-defined]
+        if sec_id_type:
+            contract.secIdType = sec_id_type  # type: ignore[attr-defined]
+        if sec_id:
+            contract.secId = sec_id  # type: ignore[attr-defined]
         return contract
 
     def _default_exchange_for(self, sec_type: str) -> str | None:
