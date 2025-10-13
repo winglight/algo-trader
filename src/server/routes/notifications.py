@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, Request, Response, status
-from pydantic import BaseModel, Field
+from typing import Any
 
+from fastapi import APIRouter, HTTPException, Query, Request, Response, status
+from pydantic import BaseModel, Field, ConfigDict
+
+from ..notification_settings import NotificationSettings, NotificationSettingsManager
 from ..notifications import NotificationManager
 
 router = APIRouter(prefix="/notifications", tags=["notifications"])
@@ -24,12 +27,65 @@ class NotificationAckMany(BaseModel):
     ids: list[str] = Field(default_factory=list, description="Identifiers to acknowledge")
 
 
+class ChannelPreferencesModel(BaseModel):
+    chrome: bool = True
+    telegram: bool = False
+    email: bool = False
+
+
+class TelegramSettingsModel(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    enabled: bool = False
+    bot_token: str = Field("", alias="botToken")
+    chat_id: str = Field("", alias="chatId")
+
+
+class EmailSettingsModel(BaseModel):
+    enabled: bool = False
+    address: str = ""
+
+
+class ReminderSettingsModel(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    start_time: str = Field("20:30", alias="startTime")
+    end_time: str = Field("22:30", alias="endTime")
+    browser: bool = True
+    telegram: bool = False
+
+
+class NotificationSettingsPayload(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    telegram: TelegramSettingsModel = Field(default_factory=TelegramSettingsModel)
+    email: EmailSettingsModel = Field(default_factory=EmailSettingsModel)
+    reminder: ReminderSettingsModel = Field(default_factory=ReminderSettingsModel)
+    modules: dict[str, ChannelPreferencesModel] = Field(default_factory=dict)
+
+
+class NotificationSettingsResponse(NotificationSettingsPayload):
+    module_definitions: dict[str, str] = Field(
+        default_factory=dict, alias="moduleDefinitions", description="Mapping of event keys to labels"
+    )
+
+
 def _get_manager(request: Request) -> NotificationManager:
     manager = getattr(request.app.state, "notifications", None)
     if manager is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Notification manager not configured",
+        )
+    return manager
+
+
+def _get_settings_manager(request: Request) -> NotificationSettingsManager:
+    manager = getattr(request.app.state, "notification_settings", None)
+    if manager is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Notification settings manager not configured",
         )
     return manager
 
@@ -107,3 +163,29 @@ async def delete_notification(request: Request, notification_id: str) -> Respons
     if not removed:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found")
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/settings", summary="Get notification delivery preferences")
+async def get_notification_settings(request: Request) -> NotificationSettingsResponse:
+    manager = _get_settings_manager(request)
+    settings = await manager.get_settings()
+    payload = settings.to_dict()
+    payload["moduleDefinitions"] = dict(manager.definitions)
+    return NotificationSettingsResponse.model_validate(payload)
+
+
+@router.put("/settings", summary="Update notification delivery preferences")
+async def update_notification_settings(
+    request: Request, payload: NotificationSettingsPayload
+) -> NotificationSettingsResponse:
+    manager = _get_settings_manager(request)
+    current = await manager.get_settings()
+    incoming = NotificationSettings.from_mapping(
+        payload.model_dump(by_alias=True),
+        module_definitions=manager.definitions,
+        defaults=current,
+    )
+    updated = await manager.update_settings(incoming)
+    result = updated.to_dict()
+    result["moduleDefinitions"] = dict(manager.definitions)
+    return NotificationSettingsResponse.model_validate(result)
