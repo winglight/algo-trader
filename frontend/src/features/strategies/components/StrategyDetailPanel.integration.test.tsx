@@ -1,0 +1,440 @@
+import React from 'react';
+import { renderToString } from 'react-dom/server';
+import { Provider } from 'react-redux';
+import { configureStore } from '@reduxjs/toolkit';
+import StrategyDetailPanel from './StrategyDetailPanel';
+import strategiesReducer, {
+  setStrategies,
+  setStrategyMetrics,
+  setStrategyPerformance,
+  setStrategyCandles,
+  selectStrategy
+} from '@store/slices/strategiesSlice';
+import type {
+  StrategyItem,
+  StrategyPerformanceSnapshot,
+  StrategyMetricsSnapshot,
+  StrategyCandlesSnapshot,
+  StrategyDetailSummary,
+  StrategyRiskSettings,
+  StrategyRuntimeDetail
+} from '@features/dashboard/types';
+import { loadStrategyDetail } from '@store/thunks/strategies';
+import type { AppDispatch, RootState, AppStore } from '@store/index';
+import { StrategyRealtimeClient } from '@services/strategyRealtime';
+
+const assert = (condition: unknown, message: string): void => {
+  if (!condition) {
+    throw new Error(message);
+  }
+};
+
+const waitForMicrotask = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+const extractFirstPath = (markup: string): string => {
+  const match = markup.match(/<path[^>]*d="([^"]+)"/);
+  return match ? match[1] : '';
+};
+
+type CloseEventLike = { code: number; wasClean: boolean };
+
+type SubscribeWebSocket = typeof import('@services/websocketHub').subscribeWebSocket;
+
+const dependenciesFactory = () => {
+  const invocations: {
+    onOpen?: (event: unknown) => void;
+    onMessage?: (payload: string) => void;
+    onClose?: (event: CloseEventLike) => void;
+  }[] = [];
+
+  const subscribeWebSocket = ((options: Parameters<SubscribeWebSocket>[0]) => {
+    invocations.push({
+      onOpen: options.onOpen as unknown as (event: unknown) => void,
+      onMessage: options.onMessage,
+      onClose: options.onClose as unknown as (event: CloseEventLike) => void
+    });
+    return {
+      send: () => true,
+      isOpen: () => true,
+      dispose: () => undefined
+    };
+  }) as SubscribeWebSocket;
+
+  return { subscribeWebSocket, invocations };
+};
+
+(async () => {
+  const baseStrategy: StrategyItem = {
+    id: 'alpha',
+    name: 'Alpha',
+    symbol: 'BTCUSDT',
+    status: 'running',
+    mode: 'live',
+    returnRate: 0.12,
+    triggerCount: 4,
+    lastTriggeredAt: '2024-05-01T00:00:00Z',
+    description: 'Momentum strategy',
+    templateId: 'momentum-v1',
+    schedule: {
+      skipWeekends: false,
+      windows: [
+        {
+          start: '09:00',
+          end: '15:00'
+        }
+      ],
+      timezone: 'Asia/Shanghai'
+    },
+    parameters: [],
+    dataSource: 'market-data:push',
+    strategyOrigin: 'internal'
+  };
+
+  const basePerformance: StrategyPerformanceSnapshot = {
+    summary: {
+      total_pnl: 420,
+      win_rate: 0.55,
+      max_drawdown: -120,
+      sharpe: 1.1,
+      trade_count: 12,
+      avg_trade_duration: 1800
+    },
+    orders: [],
+    totalOrders: 0,
+    page: 1,
+    pageSize: 50,
+    hasNext: false,
+    updatedAt: '2024-05-01T00:00:00Z',
+    period: 'day',
+    charts: {
+      cumulativePnl: [
+        { timestamp: '2024-05-01T00:00:00Z', value: 0 },
+        { timestamp: '2024-05-01T00:05:00Z', value: 100 },
+        { timestamp: '2024-05-01T00:10:00Z', value: 160 }
+      ],
+      drawdown: [
+        { timestamp: '2024-05-01T00:00:00Z', value: 0 },
+        { timestamp: '2024-05-01T00:05:00Z', value: -40 }
+      ],
+      distribution: [
+        { bucket: 'win', value: 7 },
+        { bucket: 'loss', value: 5 }
+      ],
+      winLoss: [
+        { bucket: 'win', value: 7 },
+        { bucket: 'loss', value: 5 }
+      ]
+    },
+    calendar: {
+      months: [
+        {
+          month: '2024-05',
+          days: [
+            { date: '2024-05-01', pnl: 40 },
+            { date: '2024-05-02', pnl: -12 }
+          ]
+        }
+      ]
+    }
+  };
+
+  const baseMetrics: StrategyMetricsSnapshot = {
+    metrics: {
+      win_rate: 0.55,
+      max_drawdown: -120,
+      sharpe: 1.1,
+      trade_count: 12,
+      avg_trade_duration: 1800
+    },
+    updatedAt: '2024-05-01T00:00:00Z',
+    period: 'day'
+  };
+
+  const baseCandles: StrategyCandlesSnapshot = {
+    interval: '5m',
+    candles: [
+      {
+        timestamp: '2024-05-01T00:00:00Z',
+        open: 4200,
+        high: 4210,
+        low: 4195,
+        close: 4205,
+        volume: 10
+      },
+      {
+        timestamp: '2024-05-01T00:05:00Z',
+        open: 4205,
+        high: 4220,
+        low: 4200,
+        close: 4215,
+        volume: 8
+      }
+    ],
+    signals: []
+  };
+
+  const detail: StrategyDetailSummary = {
+    id: 'alpha',
+    name: 'Alpha',
+    description: 'Momentum strategy',
+    strategyType: 'momentum',
+    primarySymbol: 'BTCUSDT',
+    dataSource: 'market-data:push',
+    strategyOrigin: 'internal',
+    triggerCount: 4,
+    lastTriggeredAt: '2024-05-01T00:00:00Z',
+    schedule: baseStrategy.schedule,
+    createdAt: '2024-04-01T00:00:00Z',
+    updatedAt: '2024-05-01T00:00:00Z',
+    parameters: { interval: '5m' }
+  };
+
+  const runtime: StrategyRuntimeDetail = {
+    strategyId: 'alpha',
+    status: { active: true, enabled: true },
+    snapshot: {
+      summary: {
+        signals_processed: 420,
+        signals_success: 180
+      },
+      refreshedAt: '2024-05-01T00:00:00Z'
+    },
+    triggerCount: 4,
+    lastTriggeredAt: '2024-05-01T00:00:00Z'
+  };
+
+  const riskSettings: StrategyRiskSettings = {
+    strategyId: 'alpha',
+    maxPosition: 3,
+    forbidPyramiding: false,
+    lossThreshold: 1200,
+    lossDurationMinutes: 30,
+    notifyOnBreach: true,
+    createdAt: '2024-04-01T00:00:00Z',
+    updatedAt: '2024-05-01T00:00:00Z'
+  };
+
+  const updatedPerformance: StrategyPerformanceSnapshot = {
+    summary: {
+      total_pnl: 960,
+      win_rate: 0.62,
+      max_drawdown: -80,
+      sharpe: 1.4,
+      trade_count: 18,
+      avg_trade_duration: 2400
+    },
+    orders: [],
+    totalOrders: 0,
+    page: 1,
+    pageSize: 50,
+    hasNext: false,
+    updatedAt: '2024-05-01T00:01:00Z',
+    period: 'day',
+    charts: {
+      cumulativePnl: [
+        { timestamp: '2024-05-01T00:00:00Z', value: 0 },
+        { timestamp: '2024-05-01T00:05:00Z', value: 220 },
+        { timestamp: '2024-05-01T00:10:00Z', value: 420 },
+        { timestamp: '2024-05-01T00:15:00Z', value: 480 }
+      ],
+      drawdown: [
+        { timestamp: '2024-05-01T00:00:00Z', value: 0 },
+        { timestamp: '2024-05-01T00:05:00Z', value: -20 },
+        { timestamp: '2024-05-01T00:10:00Z', value: -10 }
+      ],
+      distribution: [
+        { bucket: 'win', value: 12 },
+        { bucket: 'loss', value: 6 }
+      ],
+      winLoss: [
+        { bucket: 'win', value: 12 },
+        { bucket: 'loss', value: 6 }
+      ]
+    },
+    calendar: {
+      months: [
+        {
+          month: '2024-05',
+          days: [
+            { date: '2024-05-01', pnl: 80 },
+            { date: '2024-05-02', pnl: 45 }
+          ]
+        }
+      ]
+    }
+  };
+
+  const updatedMetrics: StrategyMetricsSnapshot = {
+    metrics: {
+      win_rate: 0.62,
+      max_drawdown: -80,
+      sharpe: 1.4,
+      trade_count: 18,
+      avg_trade_duration: 2400
+    },
+    updatedAt: '2024-05-01T00:01:00Z',
+    period: 'day'
+  };
+
+  const updatedCandles: StrategyCandlesSnapshot = {
+    interval: '5m',
+    candles: [
+      {
+        timestamp: '2024-05-01T00:00:00Z',
+        open: 4200,
+        high: 4225,
+        low: 4190,
+        close: 4220,
+        volume: 16
+      },
+      {
+        timestamp: '2024-05-01T00:05:00Z',
+        open: 4220,
+        high: 4235,
+        low: 4215,
+        close: 4230,
+        volume: 12
+      },
+      {
+        timestamp: '2024-05-01T00:10:00Z',
+        open: 4230,
+        high: 4245,
+        low: 4225,
+        close: 4240,
+        volume: 11
+      }
+    ],
+    signals: []
+  };
+
+  const storeBase = configureStore({
+    reducer: {
+      strategies: strategiesReducer
+    }
+  });
+
+  storeBase.dispatch(setStrategies([baseStrategy]));
+  storeBase.dispatch(selectStrategy('alpha'));
+  storeBase.dispatch(setStrategyPerformance({ id: 'alpha', performance: basePerformance }));
+  storeBase.dispatch(setStrategyMetrics({ id: 'alpha', metrics: baseMetrics }));
+  storeBase.dispatch(
+    setStrategyCandles({
+      id: 'alpha',
+      candles: baseCandles,
+      request: { interval: '5m', dom: false, trend: true }
+    })
+  );
+  storeBase.dispatch({
+    type: loadStrategyDetail.fulfilled.type,
+    payload: {
+      id: 'alpha',
+      detail,
+      runtime,
+      risk: riskSettings
+    }
+  });
+
+  const renderPanel = (initialTab: 'summary' | 'visual' = 'summary') => {
+    const state = storeBase.getState();
+    const strategy = state.strategies.items[0] ?? null;
+    const metrics = strategy ? state.strategies.metrics[strategy.id] ?? null : null;
+    const performance = strategy ? state.strategies.performance[strategy.id] ?? null : null;
+    const fallbackMode = state.strategies.fallbackMode;
+    return renderToString(
+      <Provider store={storeBase as unknown as AppStore}>
+        <StrategyDetailPanel
+          strategy={strategy}
+          metrics={metrics}
+          performance={performance}
+          fallbackMode={fallbackMode}
+          initialTab={initialTab}
+        />
+      </Provider>
+    );
+  };
+
+  const renderVisualPanel = () => renderPanel('visual');
+
+  const initialSummaryHtml = renderPanel();
+  assert(
+    initialSummaryHtml.includes('55.00%'),
+    'Initial render should display the base win rate KPI'
+  );
+  assert(
+    !initialSummaryHtml.includes('已进入 HTTP 轮询模式'),
+    'HTTP fallback notice should not be visible before websocket failures'
+  );
+
+  const initialVisualHtml = renderVisualPanel();
+  const initialPath = extractFirstPath(initialVisualHtml);
+  assert(initialPath !== '', 'Visual tab should render an initial sparkline path');
+
+  const { subscribeWebSocket, invocations } = dependenciesFactory();
+  let performanceRefreshes = 0;
+
+  const client = new StrategyRealtimeClient({
+    dispatch: storeBase.dispatch as unknown as AppDispatch,
+    tokenProvider: () => 'token-123',
+    stateProvider: storeBase.getState as unknown as () => RootState,
+    dependencies: {
+      subscribeWebSocket,
+      listStrategiesMapped: async () => storeBase.getState().strategies.items,
+      getStrategyPerformanceSnapshot: async () => {
+        performanceRefreshes += 1;
+        return { performance: updatedPerformance, metrics: updatedMetrics };
+      },
+      getStrategyMetricsSnapshot: async () => updatedMetrics,
+      getStrategyCandlesSnapshot: async () => updatedCandles
+    }
+  });
+
+  await client.connect();
+  assert(invocations.length === 1, 'Realtime client should subscribe to websocket exactly once');
+  const subscription = invocations[0];
+  subscription.onOpen?.(undefined);
+
+  subscription.onMessage?.(
+    JSON.stringify({
+      type: 'event',
+      event: 'strategy.status',
+      payload: {
+        strategy_id: 'alpha',
+        metrics_updated_at: '2024-05-01T00:01:00Z'
+      }
+    })
+  );
+
+  await waitForMicrotask();
+  await waitForMicrotask();
+
+  const refreshedSummaryHtml = renderPanel();
+  assert(
+    refreshedSummaryHtml.includes('62.00%'),
+    'Realtime refresh should update the win rate KPI in the summary tab'
+  );
+  assert(
+    performanceRefreshes >= 1,
+    'Realtime refresh should invoke performance snapshot retrieval at least once'
+  );
+
+  const refreshedVisualHtml = renderVisualPanel();
+  const refreshedPath = extractFirstPath(refreshedVisualHtml);
+  assert(
+    refreshedPath !== '' && refreshedPath !== initialPath,
+    'Sparkline path should change after realtime performance updates'
+  );
+
+  subscription.onClose?.({ code: 1006, wasClean: false });
+  await waitForMicrotask();
+  await waitForMicrotask();
+
+  const fallbackHtml = renderPanel();
+  assert(
+    fallbackHtml.includes('已进入 HTTP 轮询模式'),
+    'HTTP fallback notice should appear after websocket closes unexpectedly'
+  );
+
+  await client.disconnect();
+
+  console.log('Strategy detail panel realtime UI test passed');
+})();

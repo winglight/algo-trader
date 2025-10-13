@@ -1,0 +1,392 @@
+const normalize = (value: unknown): unknown => {
+  if (Array.isArray(value)) {
+    return value.map(normalize);
+  }
+  if (value && typeof value === 'object') {
+    return Object.keys(value as Record<string, unknown>)
+      .sort()
+      .reduce<Record<string, unknown>>((acc, key) => {
+        acc[key] = normalize((value as Record<string, unknown>)[key]);
+        return acc;
+      }, {});
+  }
+  return value;
+};
+
+const assert = (condition: unknown, message: string): void => {
+  if (!condition) {
+    throw new Error(message);
+  }
+};
+
+const assertDeepEqual = (left: unknown, right: unknown, message: string): void => {
+  const leftJson = JSON.stringify(normalize(left));
+  const rightJson = JSON.stringify(normalize(right));
+  if (leftJson !== rightJson) {
+    throw new Error(`${message}\nExpected: ${rightJson}\nReceived: ${leftJson}`);
+  }
+};
+
+import type { RootState } from '@store/index';
+import type { StrategyItem } from '@features/dashboard/types';
+import { StrategyRealtimeClient } from './strategyRealtime';
+
+interface CloseEventLike {
+  code: number;
+  wasClean: boolean;
+  reason?: string;
+}
+
+interface RecordedAction {
+  type: string;
+  payload: unknown;
+}
+
+const createStrategyItem = (overrides: Partial<StrategyItem> & { id: string }): StrategyItem => ({
+  id: overrides.id,
+  name: overrides.name ?? overrides.id,
+  symbol: overrides.symbol ?? '--',
+  status: overrides.status ?? 'stopped',
+  mode: overrides.mode ?? 'paper',
+  returnRate: overrides.returnRate ?? 0,
+  lastSignal: overrides.lastSignal ?? null,
+  description: overrides.description ?? null,
+  templateId: overrides.templateId ?? null,
+  schedule: overrides.schedule ?? null,
+  parameters: overrides.parameters ?? null,
+  metricsSnapshot: overrides.metricsSnapshot ?? null,
+  performanceSnapshot: overrides.performanceSnapshot ?? null,
+  lastUpdatedAt: overrides.lastUpdatedAt ?? null,
+  enabled: overrides.enabled ?? true,
+  active: overrides.active ?? false,
+  tags: overrides.tags ?? null,
+  dataSource: overrides.dataSource ?? null,
+  strategyOrigin: overrides.strategyOrigin ?? null,
+  triggerCount: overrides.triggerCount ?? null,
+  lastTriggeredAt: overrides.lastTriggeredAt ?? null
+});
+
+const waitForMicrotask = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+const createBaseRootState = (): RootState =>
+  ({
+    strategies: {
+      items: [
+        createStrategyItem({
+          id: 'alpha',
+          name: 'Alpha',
+          status: 'running',
+          mode: 'live',
+          triggerCount: 4,
+          lastTriggeredAt: '2024-05-01T00:00:00Z'
+        })
+      ],
+      status: 'succeeded',
+      error: undefined,
+      selectedId: 'alpha',
+      metrics: { alpha: null },
+      performance: {
+        alpha: {
+          summary: { totalPnl: 420 },
+          orders: [],
+          totalOrders: 0,
+          page: 2,
+          pageSize: 25,
+          hasNext: false,
+          updatedAt: '2024-05-01T00:00:00Z',
+          period: 'month',
+          charts: {
+            cumulativePnl: [],
+            drawdown: [],
+            distribution: [],
+            winLoss: []
+          },
+          calendar: null
+        }
+      },
+      operations: {},
+      fallbackMode: 'websocket',
+      templates: [],
+      templatesStatus: 'idle',
+      files: [],
+      filesStatus: 'idle',
+      saveStatus: 'idle',
+      saveError: null,
+      details: {},
+      detailStatus: {},
+      detailError: {},
+      runtime: {},
+      runtimeStatus: {},
+      runtimeError: {},
+      risk: {},
+      riskStatus: {},
+      riskError: {},
+      summaryStatus: {},
+      summaryError: {},
+      riskSaveStatus: {},
+      riskSaveError: {},
+      candles: { alpha: null },
+      candlesStatus: { alpha: 'succeeded' },
+      candlesError: {},
+      candlesRequest: { alpha: { interval: '5m', dom: true, trend: false } }
+    }
+  } as unknown as RootState);
+
+const recordDispatch = (state: RootState, actions: RecordedAction[]): ((action: unknown) => void) => {
+  const reduceStrategies = (action: RecordedAction) => {
+    switch (action.type) {
+      case 'strategies/updateStrategyStatus': {
+        const payload = action.payload as { id: string; changes: Partial<StrategyItem> };
+        const index = state.strategies.items.findIndex((item) => item.id === payload.id);
+        if (index === -1) {
+          state.strategies.items.push(createStrategyItem({ id: payload.id, ...payload.changes }));
+        } else {
+          state.strategies.items[index] = createStrategyItem({
+            ...state.strategies.items[index],
+            ...payload.changes,
+            id: payload.id
+          });
+        }
+        break;
+      }
+      case 'strategies/setStrategyMetrics': {
+        const payload = action.payload as { id: string; metrics: unknown };
+        state.strategies.metrics[payload.id] = payload.metrics as never;
+        break;
+      }
+      case 'strategies/setStrategyPerformance': {
+        const payload = action.payload as { id: string; performance: unknown };
+        state.strategies.performance[payload.id] = payload.performance as never;
+        break;
+      }
+      case 'strategies/setStrategyCandles': {
+        const payload = action.payload as {
+          id: string;
+          candles: unknown;
+          request?: { interval: string; dom: boolean; trend: boolean } | null;
+        };
+        state.strategies.candles[payload.id] = payload.candles as never;
+        if (payload.request) {
+          state.strategies.candlesRequest[payload.id] = payload.request;
+        }
+        break;
+      }
+      case 'strategies/setStrategies': {
+        const payload = action.payload as StrategyItem[];
+        state.strategies.items = payload.map((item) => createStrategyItem(item));
+        if (!state.strategies.selectedId && state.strategies.items.length > 0) {
+          state.strategies.selectedId = state.strategies.items[0].id;
+        }
+        break;
+      }
+      case 'strategies/setStrategyFallbackMode': {
+        state.strategies.fallbackMode = action.payload as 'websocket' | 'http-polling';
+        break;
+      }
+      default:
+        break;
+    }
+  };
+
+  return (action: unknown) => {
+    const typed = action as RecordedAction;
+    actions.push(typed);
+    reduceStrategies(typed);
+  };
+};
+
+const dependenciesFactory = () => {
+  const subscribeInvocations: {
+    onOpen?: (event: unknown) => void;
+    onMessage?: (payload: string) => void;
+    onClose?: (event: CloseEventLike) => void;
+  }[] = [];
+
+  type SubscribeWebSocket = typeof import('./websocketHub').subscribeWebSocket;
+
+  const subscribeWebSocket = ((options: Parameters<SubscribeWebSocket>[0]) => {
+    subscribeInvocations.push({
+      onOpen: options.onOpen as unknown as (event: unknown) => void,
+      onMessage: options.onMessage,
+      onClose: options.onClose as unknown as (event: CloseEventLike) => void
+    });
+    return {
+      send: () => true,
+      isOpen: () => true,
+      dispose: () => undefined
+    };
+  }) as SubscribeWebSocket;
+
+  return {
+    subscribeWebSocket,
+    subscribeInvocations
+  };
+};
+
+const createCloseEvent = (code: number): CloseEventLike => ({ code, wasClean: false });
+
+(async () => {
+  const actions: RecordedAction[] = [];
+  const state = createBaseRootState();
+  const { subscribeWebSocket, subscribeInvocations } = dependenciesFactory();
+  let performanceCalls = 0;
+  let candlesCalls = 0;
+  let listCalls = 0;
+
+  const client = new StrategyRealtimeClient({
+    dispatch: recordDispatch(state, actions) as never,
+    tokenProvider: () => 'token-123',
+    stateProvider: () => state,
+    dependencies: {
+      subscribeWebSocket,
+      getStrategyPerformanceSnapshot: async () => {
+        performanceCalls += 1;
+        return {
+          performance: {
+            summary: { totalPnl: 840 },
+            orders: [],
+            totalOrders: 0,
+            page: 2,
+            pageSize: 25,
+            hasNext: false,
+            updatedAt: '2024-05-01T00:01:00Z',
+            period: 'month',
+            charts: {
+              cumulativePnl: [
+                { timestamp: '2024-05-01T00:00:00Z', value: 0 },
+                { timestamp: '2024-05-01T00:05:00Z', value: 100 }
+              ],
+              drawdown: [],
+              distribution: [],
+              winLoss: []
+            },
+            calendar: null
+          },
+          metrics: {
+            metrics: { sharpe: 1.2 },
+            updatedAt: '2024-05-01T00:01:00Z',
+            period: 'month'
+          }
+        };
+      },
+      getStrategyCandlesSnapshot: async () => {
+        candlesCalls += 1;
+        return {
+          interval: '5m',
+          candles: [
+            {
+              timestamp: '2024-05-01T00:00:00Z',
+              open: 4200,
+              high: 4210,
+              low: 4195,
+              close: 4205,
+              volume: 10
+            }
+          ],
+          signals: []
+        };
+      },
+      getStrategyMetricsSnapshot: async () => null,
+      listStrategiesMapped: async () => {
+        listCalls += 1;
+        return state.strategies.items;
+      }
+    }
+  });
+
+  await client.connect();
+  assert(subscribeInvocations.length === 1, 'should subscribe to websocket once on connect');
+  const subscription = subscribeInvocations[0];
+  subscription.onOpen?.(undefined);
+  assert(
+    actions.some((action) => action.type === 'strategies/setStrategyFallbackMode' && action.payload === 'websocket'),
+    'should switch to websocket mode when socket opens'
+  );
+
+  subscription.onMessage?.(
+    JSON.stringify({
+      type: 'event',
+      event: 'strategy.status',
+      payload: {
+        strategy_id: 'alpha',
+        metrics_updated_at: '2024-05-01T00:01:00Z'
+      }
+    })
+  );
+
+  await waitForMicrotask();
+  await waitForMicrotask();
+
+  assert(performanceCalls === 1, 'should refresh performance when receiving status update');
+  assert(candlesCalls === 1, 'should refresh candles when receiving status update');
+
+  const performanceAction = actions.find((action) => action.type === 'strategies/setStrategyPerformance');
+  assert(performanceAction !== undefined, 'should dispatch performance action after refresh');
+  const candlesAction = actions.find((action) => action.type === 'strategies/setStrategyCandles');
+  assert(candlesAction !== undefined, 'should dispatch candles action after refresh');
+
+  const fallbackAction = actions.find(
+    (action) => action.type === 'strategies/setStrategyFallbackMode' && action.payload === 'http-polling'
+  );
+  assert(fallbackAction === undefined, 'fallback should remain websocket while socket is open');
+
+  subscription.onClose?.(createCloseEvent(1006));
+  await waitForMicrotask();
+  await waitForMicrotask();
+
+  const closedFallbackAction = actions.find(
+    (action) => action.type === 'strategies/setStrategyFallbackMode' && action.payload === 'http-polling'
+  );
+  assert(closedFallbackAction !== undefined, 'should enter http polling when socket closes unexpectedly');
+  assert(listCalls >= 1, 'should trigger polling workflow after socket closes');
+
+  await client.disconnect();
+
+  const finalPerformance = state.strategies.performance['alpha'];
+  assert(finalPerformance !== undefined, 'state should keep refreshed performance');
+  assertDeepEqual(
+    finalPerformance,
+    {
+      summary: { totalPnl: 840 },
+      orders: [],
+      totalOrders: 0,
+      page: 2,
+      pageSize: 25,
+      hasNext: false,
+      updatedAt: '2024-05-01T00:01:00Z',
+      period: 'month',
+      charts: {
+        cumulativePnl: [
+          { timestamp: '2024-05-01T00:00:00Z', value: 0 },
+          { timestamp: '2024-05-01T00:05:00Z', value: 100 }
+        ],
+        drawdown: [],
+        distribution: [],
+        winLoss: []
+      },
+      calendar: null
+    },
+    'state should persist refreshed performance snapshot'
+  );
+
+  const finalCandles = state.strategies.candles['alpha'];
+  assertDeepEqual(
+    finalCandles,
+    {
+      interval: '5m',
+      candles: [
+        {
+          timestamp: '2024-05-01T00:00:00Z',
+          open: 4200,
+          high: 4210,
+          low: 4195,
+          close: 4205,
+          volume: 10
+        }
+      ],
+      signals: []
+    },
+    'state should persist refreshed candles snapshot'
+  );
+  console.log('Strategy realtime integration tests passed');
+})();

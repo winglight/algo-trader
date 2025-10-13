@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
 from .metrics import StrategyMetricsScheduler, StrategyPerformanceService
 from .registry import StrategyConfigModel, StrategyRegistry, StrategyScheduleModel, TimeWindowModel
-from .repository import StrategyRepository
+from .repository import (
+    StrategyRecord,
+    StrategyRepository,
+    StrategyRiskSettingsModel,
+    StrategyRiskSettingsRepository,
+)
 from .runner import StrategyRunner
 from .base import BaseStrategy, StrategyError, StrategyManager, StrategyRegistrationError
 from .resources import StrategyServiceResources
@@ -30,6 +36,18 @@ class StrategyCreatePayload(BaseModel):
     instrument: str | None = Field(
         None, description="Optional instrument identifier associated with the strategy"
     )
+    strategy_origin: str | None = Field(
+        None, description="Classify the strategy as internal or external",
+    )
+    data_source: str | None = Field(
+        None, description="Preferred market data subscription source",
+    )
+    trigger_count: int | None = Field(
+        None, description="Optional initial trigger count for the strategy",
+    )
+    last_triggered_at: datetime | None = Field(
+        None, description="Timestamp of the last observed trigger",
+    )
     enabled: bool = Field(True, description="Whether the strategy should be enabled")
     parameters: dict[str, Any] = Field(default_factory=dict, description="Initial parameter overrides")
     schedule: StrategyScheduleModel | None = Field(None, description="Trading schedule configuration")
@@ -43,14 +61,22 @@ class StrategyCreatePayload(BaseModel):
         symbol = (self.symbol or "").strip()
         if symbol and "symbol" not in parameters:
             parameters["symbol"] = symbol
+        origin = (self.strategy_origin or "internal").strip() or "internal"
+        data_source = (self.data_source or None)
+        trigger_count = int(self.trigger_count) if self.trigger_count is not None else 0
         return StrategyConfigModel(
             strategy_id=self.strategy_id,
             strategy_type=self.strategy_type,
+            strategy_origin=origin,
             title=self.title,
             description=self.description,
             enabled=self.enabled,
             parameters=parameters,
             schedule=self.schedule,
+            primary_symbol=(symbol or None),
+            data_source=data_source,
+            trigger_count=trigger_count,
+            last_triggered_at=self.last_triggered_at,
         )
 
 
@@ -62,6 +88,143 @@ class ScheduleUpdatePayload(BaseModel):
     skip_weekends: bool | None = None
     windows: list[TimeWindowModel] | None = None
 
+
+class StrategySummaryUpdatePayload(BaseModel):
+    primary_symbol: str | None = Field(
+        None, description="Primary trading symbol configured for the strategy"
+    )
+    data_source: str | None = Field(
+        None, description="Market data subscription source for the strategy"
+    )
+    trigger_count: int | None = Field(
+        None, description="Total number of times the strategy has triggered"
+    )
+    last_triggered_at: datetime | None = Field(
+        None, description="Timestamp of the last observed trigger"
+    )
+    strategy_origin: str | None = Field(
+        None, description="Classify the strategy as internal or external"
+    )
+
+
+class StrategyRiskSettingsPayload(BaseModel):
+    max_position: int | None = Field(
+        None, description="Maximum concurrent open positions allowed"
+    )
+    forbid_pyramiding: bool | None = Field(
+        None, description="Disallow increasing exposure on existing positions"
+    )
+    loss_threshold: float | None = Field(
+        None, description="Loss threshold that triggers protective actions"
+    )
+    loss_duration_minutes: int | None = Field(
+        None, description="Duration in minutes that loss must persist before triggering"
+    )
+    notify_on_breach: bool | None = Field(
+        None, description="Emit notifications when a risk rule is breached"
+    )
+
+    def to_model(self, strategy_id: str) -> StrategyRiskSettingsModel:
+        payload = self.model_dump()
+        if payload.get("forbid_pyramiding") is None:
+            payload["forbid_pyramiding"] = False
+        if payload.get("notify_on_breach") is None:
+            payload["notify_on_breach"] = True
+        return StrategyRiskSettingsModel(strategy_id=strategy_id, **payload)
+
+
+def _isoformat(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    else:
+        value = value.astimezone(timezone.utc)
+    return value.isoformat()
+
+
+def _serialize_schedule_model(
+    schedule: StrategyScheduleModel | None,
+) -> dict[str, Any] | None:
+    if schedule is None:
+        return None
+    windows: list[dict[str, str]] = []
+    for window in schedule.windows:
+        windows.append({"start": str(window.start), "end": str(window.end)})
+    return {"skip_weekends": schedule.skip_weekends, "windows": windows}
+
+
+def _serialize_strategy_config(config: StrategyConfigModel) -> dict[str, Any]:
+    return {
+        "strategy_id": config.strategy_id,
+        "strategy_type": config.strategy_type,
+        "title": config.title,
+        "description": config.description,
+        "enabled": config.enabled,
+        "parameters": dict(config.parameters),
+        "schedule": _serialize_schedule_model(config.schedule),
+        "strategy_origin": config.strategy_origin,
+        "primary_symbol": config.primary_symbol,
+        "data_source": config.data_source,
+        "trigger_count": config.trigger_count,
+        "last_triggered_at": _isoformat(config.last_triggered_at),
+    }
+
+
+def _serialize_strategy_record(record: StrategyRecord) -> dict[str, Any]:
+    payload = _serialize_strategy_config(record.to_config())
+    payload["created_at"] = _isoformat(record.created_at)
+    payload["updated_at"] = _isoformat(record.updated_at)
+    return payload
+
+
+def _serialize_risk_settings(
+    settings: StrategyRiskSettingsModel | None,
+) -> dict[str, Any] | None:
+    if settings is None:
+        return None
+    return {
+        "strategy_id": settings.strategy_id,
+        "max_position": settings.max_position,
+        "forbid_pyramiding": settings.forbid_pyramiding,
+        "loss_threshold": settings.loss_threshold,
+        "loss_duration_minutes": settings.loss_duration_minutes,
+        "notify_on_breach": settings.notify_on_breach,
+        "created_at": _isoformat(settings.created_at),
+        "updated_at": _isoformat(settings.updated_at),
+    }
+
+
+def _snapshot_config_from_strategy(strategy: BaseStrategy) -> StrategyConfigModel:
+    symbol = getattr(strategy, "symbol", None)
+    symbol_value = None
+    if isinstance(symbol, str):
+        symbol_value = symbol.strip() or None
+    elif symbol:
+        symbol_value = str(symbol)
+    data_source = getattr(strategy, "data_source", None)
+    if isinstance(data_source, str):
+        data_source = data_source.strip() or None
+    origin = getattr(strategy, "strategy_origin", None) or "internal"
+    strategy_type = getattr(strategy, "strategy_type", None) or strategy.__class__.__name__
+    title = getattr(strategy, "title", None) or strategy.name
+    description = getattr(strategy, "description", None)
+    return StrategyConfigModel(
+        strategy_id=strategy.name,
+        strategy_type=strategy_type,
+        title=title,
+        description=description,
+        enabled=strategy.enabled,
+        parameters=_snapshot_parameters(strategy),
+        schedule=_snapshot_schedule(strategy),
+        strategy_origin=origin,
+        primary_symbol=symbol_value,
+        data_source=data_source,
+    )
+
+
+def _current_time_iso(service: StrategyPerformanceService) -> str:
+    return _isoformat(service.current_time()) or datetime.now(timezone.utc).isoformat()
 
 def _get_manager(request: Request) -> StrategyManager:
     manager = getattr(request.app.state, "strategy_manager", None)
@@ -105,6 +268,18 @@ def _get_performance(request: Request) -> StrategyPerformanceService:
 
 def _get_repository(request: Request) -> StrategyRepository | None:
     return getattr(request.app.state, "strategy_repository", None)
+
+
+def _get_risk_repository(
+    request: Request, *, required: bool = False
+) -> StrategyRiskSettingsRepository | None:
+    repository = getattr(request.app.state, "strategy_risk_repository", None)
+    if repository is None and required:
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            "Strategy risk repository unavailable",
+        )
+    return repository
 
 
 def _get_settings(request: Request):
@@ -251,6 +426,68 @@ async def list_strategy_files(request: Request) -> dict[str, Any]:
 async def list_strategies(request: Request) -> dict[str, Any]:
     manager = _get_manager(request)
     return {"strategies": manager.list_descriptions()}
+
+
+@router.get("/{strategy_id}", summary="Fetch complete strategy detail")
+async def get_strategy_detail(strategy_id: str, request: Request) -> dict[str, Any]:
+    manager = _get_manager(request)
+    repository = _get_repository(request)
+    performance = _get_performance(request)
+    risk_repository = _get_risk_repository(request)
+
+    record = await repository.get_record(strategy_id) if repository is not None else None
+    strategy: BaseStrategy | None
+    try:
+        strategy = manager.get(strategy_id)
+    except StrategyRegistrationError:
+        strategy = None
+
+    if record is None and strategy is None:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            f"Strategy '{strategy_id}' not found",
+        )
+
+    if record is not None:
+        config_model = record.to_config()
+        config_payload = _serialize_strategy_record(record)
+    elif strategy is not None:
+        config_model = _snapshot_config_from_strategy(strategy)
+        config_payload = _serialize_strategy_config(config_model)
+    else:  # pragma: no cover - defensive
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Strategy not found")
+
+    runtime_snapshot = await performance.get_runtime_snapshot(strategy_id)
+    runtime_payload: dict[str, Any] = dict(runtime_snapshot or {})
+    if "summary" not in runtime_payload:
+        realtime = await performance.get_realtime_metrics(strategy_id)
+        if realtime is not None:
+            runtime_payload["summary"] = dict(realtime)
+    if "refreshed_at" not in runtime_payload:
+        runtime_payload["refreshed_at"] = _current_time_iso(performance)
+
+    risk_settings = None
+    if risk_repository is not None:
+        risk_settings = await risk_repository.get(strategy_id)
+
+    runtime_status = {
+        "active": strategy.active if strategy is not None else False,
+        "enabled": strategy.enabled if strategy is not None else config_model.enabled,
+    }
+
+    runtime_detail = {
+        "status": runtime_status,
+        "snapshot": runtime_payload,
+        "trigger_count": config_model.trigger_count,
+        "last_triggered_at": _isoformat(config_model.last_triggered_at),
+    }
+
+    return {
+        "strategy": strategy.describe() if strategy is not None else None,
+        "config": config_payload,
+        "runtime": runtime_detail,
+        "risk": _serialize_risk_settings(risk_settings),
+    }
 
 
 @router.post("", status_code=status.HTTP_201_CREATED, summary="Create a new strategy")
@@ -461,6 +698,123 @@ async def update_schedule(
     return {"strategy": strategy.describe()}
 
 
+@router.post("/{strategy_id}/summary", summary="Update strategy summary metadata")
+async def update_strategy_summary(
+    strategy_id: str, request: Request, payload: StrategySummaryUpdatePayload
+) -> dict[str, Any]:
+    repository = _get_repository(request)
+    if repository is None:
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            "Strategy repository unavailable",
+        )
+    stored = await repository.get(strategy_id)
+    if stored is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Strategy not found")
+
+    updates: dict[str, Any] = {}
+    if payload.primary_symbol is not None:
+        primary = payload.primary_symbol.strip() if isinstance(payload.primary_symbol, str) else payload.primary_symbol
+        updates["primary_symbol"] = primary or None
+    if payload.data_source is not None:
+        data_source = payload.data_source.strip() if isinstance(payload.data_source, str) else payload.data_source
+        updates["data_source"] = data_source or None
+    if payload.trigger_count is not None:
+        updates["trigger_count"] = payload.trigger_count
+    if payload.last_triggered_at is not None:
+        updates["last_triggered_at"] = payload.last_triggered_at
+    if payload.strategy_origin is not None:
+        updates["strategy_origin"] = payload.strategy_origin
+
+    parameters = dict(stored.parameters)
+    if "primary_symbol" in updates:
+        symbol_value = updates["primary_symbol"]
+        if symbol_value:
+            parameters["symbol"] = symbol_value
+        else:
+            parameters.pop("symbol", None)
+
+    updated_config = stored.model_copy(
+        update={
+            **updates,
+            "parameters": parameters,
+        }
+    )
+
+    saved_record = await repository.save(updated_config)
+
+    manager = _get_manager(request)
+    try:
+        strategy = manager.get(strategy_id)
+    except StrategyRegistrationError:
+        strategy = None
+
+    if strategy is not None:
+        if payload.primary_symbol is not None and hasattr(strategy, "symbol"):
+            setattr(strategy, "symbol", updates.get("primary_symbol"))
+        if payload.data_source is not None and hasattr(strategy, "data_source"):
+            setattr(strategy, "data_source", updates.get("data_source"))
+
+    return {"summary": _serialize_strategy_record(saved_record)}
+
+
+@router.get("/{strategy_id}/runtime", summary="Fetch strategy runtime snapshot")
+async def get_strategy_runtime(
+    strategy_id: str, request: Request, refresh: bool = False
+) -> dict[str, Any]:
+    manager = _get_manager(request)
+    repository = _get_repository(request)
+    performance = _get_performance(request)
+
+    record = await repository.get_record(strategy_id) if repository is not None else None
+    try:
+        strategy = manager.get(strategy_id)
+    except StrategyRegistrationError:
+        strategy = None
+
+    if record is None and strategy is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Strategy not found")
+
+    if record is not None:
+        config_model = record.to_config()
+    elif strategy is not None:
+        config_model = _snapshot_config_from_strategy(strategy)
+    else:  # pragma: no cover - defensive
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Strategy not found")
+
+    if refresh:
+        snapshot = await performance.refresh_runtime_snapshot(strategy_id)
+    else:
+        snapshot = await performance.get_runtime_snapshot(strategy_id)
+        if snapshot is None:
+            realtime = await performance.get_realtime_metrics(strategy_id)
+            if realtime is not None:
+                snapshot = {
+                    "summary": dict(realtime),
+                    "refreshed_at": _current_time_iso(performance),
+                }
+                await performance.publish_runtime_snapshot(strategy_id, snapshot)
+            else:
+                snapshot = {
+                    "summary": {},
+                    "refreshed_at": _current_time_iso(performance),
+                }
+                await performance.publish_runtime_snapshot(strategy_id, snapshot)
+
+    runtime_status = {
+        "active": strategy.active if strategy is not None else False,
+        "enabled": strategy.enabled if strategy is not None else config_model.enabled,
+    }
+
+    return {
+        "strategy_id": strategy_id,
+        "status": runtime_status,
+        "snapshot": dict(snapshot),
+        "trigger_count": config_model.trigger_count,
+        "last_triggered_at": _isoformat(config_model.last_triggered_at),
+    }
+
+
 @router.get("/{strategy_id}/performance", summary="Fetch strategy performance summary")
 async def get_performance(
     strategy_id: str,
@@ -473,10 +827,14 @@ async def get_performance(
     summary = await service.summarize(strategy_id, period)
     orders = await service.list_orders(strategy_id, period, page=page, page_size=page_size)
     realtime = await service.get_realtime_metrics(strategy_id)
+    charts = await service.get_visual_metrics(strategy_id, period)
+    calendar = await service.get_pnl_calendar(strategy_id, period)
     return {
         "summary": summary,
         "orders": orders,
         "realtime": realtime,
+        "charts": charts,
+        "calendar": calendar,
     }
 
 
@@ -485,6 +843,43 @@ async def get_realtime_metrics(strategy_id: str, request: Request) -> dict[str, 
     service = _get_performance(request)
     metrics = await service.get_realtime_metrics(strategy_id)
     return {"metrics": metrics or {}}
+
+
+@router.get("/{strategy_id}/risk-settings", summary="Fetch strategy risk controls")
+async def get_strategy_risk_settings(
+    strategy_id: str, request: Request
+) -> dict[str, Any]:
+    repository = _get_risk_repository(request, required=True)
+    settings = await repository.get(strategy_id)
+    return {"risk_settings": _serialize_risk_settings(settings)}
+
+
+@router.post("/{strategy_id}/risk-settings", summary="Persist strategy risk controls")
+async def save_strategy_risk_settings(
+    strategy_id: str, request: Request, payload: StrategyRiskSettingsPayload
+) -> dict[str, Any]:
+    repository = _get_risk_repository(request, required=True)
+    model = payload.to_model(strategy_id)
+    record = await repository.save(model)
+    return {"risk_settings": _serialize_risk_settings(record.to_model())}
+
+
+@router.get("/{strategy_id}/candles", summary="Retrieve aggregated candles for visualisation")
+async def get_strategy_candles(
+    strategy_id: str,
+    request: Request,
+    interval: str = Query("5m", description="Requested candle interval"),
+    dom: bool = Query(False, description="Include DOM ladder data"),
+    trend: bool = Query(False, description="Include derived trend series"),
+) -> dict[str, Any]:
+    service = _get_performance(request)
+    payload = await service.get_candles(
+        strategy_id,
+        interval=interval,
+        include_dom=dom,
+        include_trend=trend,
+    )
+    return payload
 
 
 def include_routes(app) -> None:

@@ -6,7 +6,12 @@ from fastapi.testclient import TestClient
 from src.database.engine import create_async_engine, create_session_factory
 from src.database.settings import DatabaseSettings
 from src.strategy.resources import StrategyServiceResources
-from src.strategy.repository import STRATEGIES_SCHEMA, StrategyRepository
+from src.strategy.repository import (
+    STRATEGIES_SCHEMA,
+    STRATEGY_RISK_SETTINGS_SCHEMA,
+    StrategyRepository,
+    StrategyRiskSettingsRepository,
+)
 from src.strategy.routes import include_routes
 
 
@@ -18,11 +23,15 @@ def test_strategy_routes_persist_configuration() -> None:
     async def _prepare() -> None:
         async with session_factory() as session:
             await session.execute(STRATEGIES_SCHEMA)
+            await session.execute(STRATEGY_RISK_SETTINGS_SCHEMA)
 
     asyncio.run(_prepare())
 
     repository = StrategyRepository(session_factory)
-    resources = StrategyServiceResources(repository=repository)
+    risk_repository = StrategyRiskSettingsRepository(session_factory)
+    resources = StrategyServiceResources(
+        repository=repository, risk_repository=risk_repository
+    )
     resources.initialise()
     runner = resources.create_runner()
 
@@ -35,6 +44,7 @@ def test_strategy_routes_persist_configuration() -> None:
     app.state.strategy_performance = resources.performance_service
     app.state.strategy_metrics_scheduler = resources.metrics_scheduler
     app.state.strategy_repository = repository
+    app.state.strategy_risk_repository = risk_repository
 
     client = TestClient(app)
     strategy_id = "strat-persist"
@@ -83,6 +93,37 @@ def test_strategy_routes_persist_configuration() -> None:
         assert stored_after_update is not None
         assert stored_after_update.parameters["order_quantity"] == 5.0
 
+        detail = client.get(f"/strategies/{strategy_id}")
+        assert detail.status_code == 200
+        detail_payload = detail.json()
+        assert detail_payload["config"]["strategy_id"] == strategy_id
+        assert detail_payload["runtime"]["trigger_count"] == stored_after_update.trigger_count
+        assert detail_payload["risk"] is None
+
+        empty_risk = client.get(f"/strategies/{strategy_id}/risk-settings")
+        assert empty_risk.status_code == 200
+        assert empty_risk.json()["risk_settings"] is None
+
+        risk_payload = {
+            "max_position": 10,
+            "forbid_pyramiding": True,
+            "loss_threshold": 1500.0,
+            "loss_duration_minutes": 20,
+            "notify_on_breach": False,
+        }
+
+        saved_risk = client.post(
+            f"/strategies/{strategy_id}/risk-settings", json=risk_payload
+        )
+        assert saved_risk.status_code == 200
+        saved_risk_payload = saved_risk.json()["risk_settings"]
+        assert saved_risk_payload["max_position"] == 10
+        assert saved_risk_payload["forbid_pyramiding"] is True
+
+        fetched_risk = client.get(f"/strategies/{strategy_id}/risk-settings")
+        assert fetched_risk.status_code == 200
+        assert fetched_risk.json()["risk_settings"]["loss_duration_minutes"] == 20
+
         schedule_payload = {
             "skip_weekends": False,
             "windows": [{"start": "09:00:00", "end": "10:00:00"}],
@@ -98,6 +139,60 @@ def test_strategy_routes_persist_configuration() -> None:
         assert stored_after_schedule.schedule is not None
         assert stored_after_schedule.schedule.skip_weekends is False
         assert stored_after_schedule.schedule.windows[0].start == "09:00:00"
+
+        summary_payload = {
+            "primary_symbol": "NQZ4",
+            "data_source": "dxfeed",
+            "trigger_count": 8,
+            "last_triggered_at": "2024-05-01T09:30:00Z",
+            "strategy_origin": "external",
+        }
+
+        summary_update = client.post(
+            f"/strategies/{strategy_id}/summary", json=summary_payload
+        )
+        assert summary_update.status_code == 200
+        summary_body = summary_update.json()["summary"]
+        assert summary_body["primary_symbol"] == "NQZ4"
+        assert summary_body["data_source"] == "dxfeed"
+        assert summary_body["trigger_count"] == 8
+        assert summary_body["strategy_origin"] == "external"
+        assert summary_body["last_triggered_at"] == "2024-05-01T09:30:00+00:00"
+
+        stored_after_summary = asyncio.run(repository.get(strategy_id))
+        assert stored_after_summary is not None
+        assert stored_after_summary.primary_symbol == "NQZ4"
+        assert stored_after_summary.data_source == "dxfeed"
+        assert stored_after_summary.trigger_count == 8
+
+        runtime_response = client.get(
+            f"/strategies/{strategy_id}/runtime", params={"refresh": "true"}
+        )
+        assert runtime_response.status_code == 200
+        runtime_payload = runtime_response.json()
+        assert runtime_payload["trigger_count"] == 8
+        assert "summary" in runtime_payload["snapshot"]
+
+        performance_response = client.get(
+            f"/strategies/{strategy_id}/performance", params={"period": "day"}
+        )
+        assert performance_response.status_code == 200
+        performance_body = performance_response.json()
+        assert "charts" in performance_body
+        assert "calendar" in performance_body
+
+        candles_response = client.get(
+            f"/strategies/{strategy_id}/candles", params={"interval": "5m", "trend": "true"}
+        )
+        assert candles_response.status_code == 200
+        candles_body = candles_response.json()
+        assert "candles" in candles_body
+
+        detail_after_updates = client.get(f"/strategies/{strategy_id}")
+        assert detail_after_updates.status_code == 200
+        detail_after_payload = detail_after_updates.json()
+        assert detail_after_payload["risk"]["max_position"] == 10
+        assert detail_after_payload["runtime"]["trigger_count"] == 8
 
         delete = client.delete(f"/strategies/{strategy_id}")
         assert delete.status_code == 200
