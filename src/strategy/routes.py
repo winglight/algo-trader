@@ -26,6 +26,10 @@ class StrategyCreatePayload(BaseModel):
     strategy_type: str = Field(..., description="Registered strategy template identifier")
     title: str = Field(..., description="Human readable name for the strategy")
     description: str | None = Field(None, description="Optional description for the strategy")
+    symbol: str | None = Field(None, description="Primary trading symbol for the strategy")
+    instrument: str | None = Field(
+        None, description="Optional instrument identifier associated with the strategy"
+    )
     enabled: bool = Field(True, description="Whether the strategy should be enabled")
     parameters: dict[str, Any] = Field(default_factory=dict, description="Initial parameter overrides")
     schedule: StrategyScheduleModel | None = Field(None, description="Trading schedule configuration")
@@ -35,13 +39,17 @@ class StrategyCreatePayload(BaseModel):
     )
 
     def to_config(self) -> StrategyConfigModel:
+        parameters: dict[str, Any] = dict(self.parameters)
+        symbol = (self.symbol or "").strip()
+        if symbol and "symbol" not in parameters:
+            parameters["symbol"] = symbol
         return StrategyConfigModel(
             strategy_id=self.strategy_id,
             strategy_type=self.strategy_type,
             title=self.title,
             description=self.description,
             enabled=self.enabled,
-            parameters=self.parameters,
+            parameters=parameters,
             schedule=self.schedule,
         )
 
@@ -71,6 +79,14 @@ def _get_registry(request: Request) -> StrategyRegistry:
 
 def _get_resources(request: Request) -> StrategyServiceResources | None:
     return getattr(request.app.state, "strategy_resources", None)
+
+
+def _resolve_registry(request: Request) -> StrategyRegistry:
+    resources = _get_resources(request)
+    if resources is not None:
+        resources.refresh_templates()
+        return resources.registry
+    return _get_registry(request)
 
 
 def _get_runner(request: Request) -> StrategyRunner:
@@ -154,6 +170,49 @@ def _snapshot_schedule(strategy: BaseStrategy) -> StrategyScheduleModel:
     return StrategyScheduleModel(skip_weekends=schedule.skip_weekends, windows=windows)
 
 
+async def _persist_registered_strategy(
+    manager: StrategyManager,
+    runner: StrategyRunner,
+    scheduler: StrategyMetricsScheduler,
+    repository: StrategyRepository | None,
+    strategy: BaseStrategy,
+    config: StrategyConfigModel,
+    *,
+    auto_start: bool,
+    ignore_schedule: bool,
+) -> dict[str, Any]:
+    persisted_config = config.model_copy(
+        update={
+            "parameters": _snapshot_parameters(strategy),
+            "schedule": _snapshot_schedule(strategy),
+            "enabled": strategy.enabled,
+        }
+    )
+
+    runner.register_config(strategy.name, persisted_config.model_dump())
+
+    if repository is not None:
+        await repository.save(persisted_config)
+
+    if auto_start:
+        await runner.start_strategy(strategy.name, ignore_schedule=ignore_schedule)
+        await scheduler.start_realtime_metrics(strategy.name)
+
+    return {"strategy": manager.get(strategy.name).describe()}
+
+
+def _apply_optional_attributes(
+    strategy: BaseStrategy,
+    *,
+    symbol: str | None,
+    instrument: str | None,
+) -> None:
+    if symbol is not None and hasattr(strategy, "symbol"):
+        setattr(strategy, "symbol", symbol)
+    if instrument is not None and hasattr(strategy, "instrument"):
+        setattr(strategy, "instrument", instrument)
+
+
 def _get_scheduler(request: Request) -> StrategyMetricsScheduler:
     scheduler = getattr(request.app.state, "strategy_metrics_scheduler", None)
     if scheduler is None:
@@ -197,12 +256,7 @@ async def list_strategies(request: Request) -> dict[str, Any]:
 @router.post("", status_code=status.HTTP_201_CREATED, summary="Create a new strategy")
 async def create_strategy(request: Request, payload: StrategyCreatePayload) -> dict[str, Any]:
     manager = _get_manager(request)
-    resources = _get_resources(request)
-    if resources is not None:
-        resources.refresh_templates()
-        registry = resources.registry
-    else:
-        registry = _get_registry(request)
+    registry = _resolve_registry(request)
     runner = _get_runner(request)
     scheduler = _get_scheduler(request)
     repository = _get_repository(request)
@@ -213,29 +267,98 @@ async def create_strategy(request: Request, payload: StrategyCreatePayload) -> d
     except StrategyRegistrationError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
+    _apply_optional_attributes(
+        strategy,
+        symbol=(payload.symbol or None),
+        instrument=(payload.instrument or None),
+    )
+
     try:
         manager.register(strategy, auto_start=False)
     except StrategyRegistrationError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    persisted_config = config.model_copy(
-        update={
-            "parameters": _snapshot_parameters(strategy),
-            "schedule": _snapshot_schedule(strategy),
-            "enabled": strategy.enabled,
-        }
+    return await _persist_registered_strategy(
+        manager,
+        runner,
+        scheduler,
+        repository,
+        strategy,
+        config,
+        auto_start=payload.auto_start,
+        ignore_schedule=payload.ignore_schedule,
     )
 
-    runner.register_config(strategy.name, persisted_config.model_dump())
 
+@router.put("/{strategy_id}", summary="Update an existing strategy")
+async def update_strategy(
+    strategy_id: str, request: Request, payload: StrategyCreatePayload
+) -> dict[str, Any]:
+    manager = _get_manager(request)
+    registry = _resolve_registry(request)
+    runner = _get_runner(request)
+    scheduler = _get_scheduler(request)
+    repository = _get_repository(request)
+
+    try:
+        manager.get(strategy_id)
+    except StrategyRegistrationError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    config = payload.to_config()
+    try:
+        strategy = registry.create_instance(config)
+    except StrategyRegistrationError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    _apply_optional_attributes(
+        strategy,
+        symbol=(payload.symbol or None),
+        instrument=(payload.instrument or None),
+    )
+
+    target_name = strategy.name
+    if target_name != strategy_id:
+        try:
+            existing = manager.get(target_name)
+        except StrategyRegistrationError:
+            existing = None
+        if existing is not None:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                f"Strategy '{target_name}' already registered",
+            )
+
+    try:
+        await runner.stop_strategy(strategy_id)
+    except StrategyRegistrationError:
+        pass
+
+    try:
+        await scheduler.stop_realtime_metrics(strategy_id)
+    except StrategyRegistrationError:
+        pass
+
+    manager.unregister(strategy_id)
+    runner.unregister_config(strategy_id)
     if repository is not None:
-        await repository.save(persisted_config)
+        await repository.delete(strategy_id)
 
-    if payload.auto_start:
-        await runner.start_strategy(strategy.name, ignore_schedule=payload.ignore_schedule)
-        await scheduler.start_realtime_metrics(strategy.name)
+    try:
+        manager.register(strategy, auto_start=False)
+    except StrategyRegistrationError as exc:  # pragma: no cover - defensive
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    return {"strategy": manager.get(strategy.name).describe()}
+    return await _persist_registered_strategy(
+        manager,
+        runner,
+        scheduler,
+        repository,
+        strategy,
+        config,
+        auto_start=payload.auto_start,
+        ignore_schedule=payload.ignore_schedule,
+    )
 
 
 @router.post("/{strategy_id}/start", summary="Start a registered strategy")

@@ -43,6 +43,8 @@ def test_strategy_routes_persist_configuration() -> None:
         "strategy_id": strategy_id,
         "strategy_type": "dom_momentum",
         "title": "DOM Persisted",
+        "symbol": "MNQ",
+        "instrument": "MNQ",
         "enabled": True,
         "parameters": {"pressure_threshold": 120.0, "order_quantity": 2.0},
     }
@@ -54,6 +56,22 @@ def test_strategy_routes_persist_configuration() -> None:
         stored = asyncio.run(repository.get(strategy_id))
         assert stored is not None
         assert stored.parameters["pressure_threshold"] == 120.0
+        assert stored.parameters["symbol"] == "MNQ"
+
+        update_payload = {
+            **create_payload,
+            "symbol": "ES",
+            "instrument": "ES",
+            "parameters": {"pressure_threshold": 150.0, "order_quantity": 3.0},
+        }
+
+        updated = client.put(f"/strategies/{strategy_id}", json=update_payload)
+        assert updated.status_code == 200
+
+        stored_after_full_update = asyncio.run(repository.get(strategy_id))
+        assert stored_after_full_update is not None
+        assert stored_after_full_update.parameters["pressure_threshold"] == 150.0
+        assert stored_after_full_update.parameters["symbol"] == "ES"
 
         update = client.post(
             f"/strategies/{strategy_id}/parameters",
