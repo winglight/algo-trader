@@ -282,7 +282,7 @@ def test_account_summary_and_positions():
     asyncio.run(main())
 
 
-def test_place_orders_and_errors():
+def test_place_orders_and_errors(monkeypatch):
     async def main():
         settings = IBGatewaySettings()
         fake_ib = FakeIB()
@@ -305,7 +305,6 @@ def test_place_orders_and_errors():
             quantity=2,
             order_type="LMT",
             limit_price=4300.5,
-            last_trade_date="202406",
         )
         future_result = await client.place_future_order(future_request)
         assert future_result.order_id == 9002
@@ -318,6 +317,11 @@ def test_place_orders_and_errors():
         )
         with pytest.raises(IBOrderError):
             await client.place_future_order(bad_request)
+
+    monkeypatch.setattr(
+        "src.ib.orders._nearest_future_expiry",
+        lambda symbol, today=None: "20240621",
+    )
 
     asyncio.run(main())
 
