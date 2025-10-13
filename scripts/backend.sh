@@ -69,6 +69,26 @@ SERVICE_ORDER=(
 
 PID_FILE="${project_root}/logs/backend.pids"
 
+append_unique_pid() {
+  local -n _arr=$1
+  local -n _seen=$2
+  local pid="$3"
+  if [ -z "$pid" ]; then
+    return 0
+  fi
+  if ! [[ "$pid" =~ ^[0-9]+$ ]]; then
+    return 0
+  fi
+  if [ -n "${_seen[$pid]:-}" ]; then
+    return 0
+  fi
+  if ! kill -0 "$pid" >/dev/null 2>&1; then
+    return 0
+  fi
+  _seen["$pid"]=1
+  _arr+=("$pid")
+}
+
 ensure_pid_dir() {
   local dir
   dir="$(dirname "$PID_FILE")"
@@ -411,6 +431,67 @@ stop_services_by_port() {
   return 1
 }
 
+service_status() {
+  local key="$1"
+  local display
+  display="$(get_service_display_name "$key")"
+  local port
+  port="$(get_service_port "$key" 2>/dev/null || true)"
+
+  local -a running_pids=()
+  local -A seen_pids=()
+
+  if [ -f "$PID_FILE" ]; then
+    while IFS= read -r entry; do
+      [ -z "$entry" ] && continue
+      local pid="${entry%%:*}"
+      local name="${entry#*:}"
+      if [ "$name" = "$display" ]; then
+        append_unique_pid running_pids seen_pids "$pid"
+      fi
+    done <"$PID_FILE"
+  fi
+
+  local port_checked=0
+  if [ "${#running_pids[@]}" -eq 0 ] && [ -n "$port" ]; then
+    if command -v lsof >/dev/null 2>&1; then
+      port_checked=1
+      while IFS= read -r pid; do
+        append_unique_pid running_pids seen_pids "$pid"
+      done < <(lsof -ti :"$port" 2>/dev/null | sort -u || true)
+    elif command -v ss >/dev/null 2>&1; then
+      port_checked=1
+      while IFS= read -r line; do
+        case "$line" in
+          *":${port} "*)
+            if [[ "$line" =~ pid=([0-9]+) ]]; then
+              append_unique_pid running_pids seen_pids "${BASH_REMATCH[1]}"
+            fi
+            ;;
+        esac
+      done < <(ss -ltnp 2>/dev/null || true)
+    fi
+  fi
+
+  if [ "${#running_pids[@]}" -gt 0 ]; then
+    info "${display} appears to be running (PID(s): ${running_pids[*]})"
+    return 0
+  fi
+
+  if [ "${#running_pids[@]}" -eq 0 ]; then
+    if [ -n "$port" ]; then
+      if [ "$port_checked" -eq 0 ]; then
+        warn "Unable to inspect port ${port}; install lsof or ss to enable network checks"
+      fi
+      info "${display} does not appear to be running (no process detected on port ${port})"
+    else
+      info "${display} does not appear to be running"
+    fi
+  fi
+
+  return 1
+}
+
 run_service() {
   local key="$1"
   local mode="$2"
@@ -637,8 +718,24 @@ if [ "$command" = "reload" ]; then
   command="start"
 fi
 
-ensure_python
-ensure_uvicorn
+need_runtime_tools=1
+case "$command" in
+  api|account|orders|market_data|risk|strategy|optimizer)
+    if [ "${1:-}" = "status" ]; then
+      need_runtime_tools=0
+    fi
+    ;;
+  start)
+    need_runtime_tools=1
+    ;;
+  *)
+    ;;
+esac
+
+if [ "$need_runtime_tools" -eq 1 ]; then
+  ensure_python
+  ensure_uvicorn
+fi
 select_base_env || true
 if [ -n "$BASE_ENV_PATH" ]; then
   case "$BASE_ENV_SOURCE" in
@@ -667,6 +764,10 @@ case "$command" in
     exit $?
     ;;
   api|account|orders|market_data|risk|strategy|optimizer)
+    if [ "${1:-}" = "status" ]; then
+      service_status "$command"
+      exit $?
+    fi
     run_service "$command" foreground "$@"
     ;;
   market-data)
