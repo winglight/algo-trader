@@ -1525,19 +1525,36 @@ def test_websocket_subscription_and_broadcast(app: TestClient) -> None:
         assert welcome["type"] == "welcome"
         assert welcome["username"] == "admin"
 
-        websocket.send_json({"action": "subscribe", "topics": ["orders"]})
+        websocket.send_json({"action": "subscribe", "topics": ["orders.status"]})
         ack = websocket.receive_json()
-        assert ack == {"type": "ack", "action": "subscribe", "topics": ["orders"]}
+        assert ack == {
+            "type": "ack",
+            "action": "subscribe",
+            "topics": ["orders.status"],
+        }
 
-        anyio.from_thread.run(hub.broadcast, "orders", {"price": 100})
+        anyio.from_thread.run(hub.broadcast, "orders.status", {"price": 100})
         event = websocket.receive_json()
         assert event["type"] == "event"
-        assert event["event"] == "orders"
+        assert event["event"] == "orders.status"
         assert event["payload"] == {"price": 100}
 
         websocket.send_json({"action": "ping"})
         pong = websocket.receive_json()
         assert pong["type"] == "pong"
+
+
+def test_websocket_rejects_invalid_topics(app: TestClient) -> None:
+    token = _login_token(app)
+
+    with app.websocket_connect(f"/ws/events?token={token}") as websocket:
+        websocket.receive_json()
+
+        websocket.send_json({"action": "subscribe", "topics": ["unknown.topic"]})
+        response = websocket.receive_json()
+
+        assert response["type"] == "error"
+        assert "Invalid topics" in response["message"]
 
 
 def test_notification_crud_and_listing(app: TestClient) -> None:
