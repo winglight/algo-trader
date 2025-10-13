@@ -209,7 +209,7 @@ def test_default_contract_factory_ignores_root_local_symbol_for_futures() -> Non
 
 
 def test_default_contract_factory_infers_future_expiry(monkeypatch: pytest.MonkeyPatch) -> None:
-    settings = MarketDataServiceSettings(default_future_exchange="GLOBEX")
+    settings = MarketDataServiceSettings(default_future_exchange="CME")
     service = MarketDataService(settings)
 
     inferred_expiry = "20251219"
@@ -226,7 +226,7 @@ def test_default_contract_factory_infers_future_expiry(monkeypatch: pytest.Monke
     config = MarketDataSubscription(
         symbol="MNQ",
         sec_type="FUT",
-        exchange="GLOBEX",
+        exchange="CME",
         currency="USD",
     )
 
@@ -816,7 +816,7 @@ async def test_default_contract_factory_applies_future_defaults_and_metadata() -
 
     assert isinstance(contract, Contract)
     assert contract.secType == "FUT"
-    assert contract.exchange == "GLOBEX"
+    assert contract.exchange == "CME"
     assert contract.currency == "USD"
     assert contract.lastTradeDateOrContractMonth == "202412"
     assert contract.multiplier == "50"
