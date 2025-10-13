@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Mapping
+from typing import Any, Awaitable, Callable, ClassVar, Mapping
 
 from src.strategy.base import BaseStrategy
 
@@ -33,6 +33,38 @@ class DOMSubscriptionStrategy(BaseStrategy):
     dom_channel: str = "market.dom"
     redis_channel_prefix: str | None = None
 
+    strategy_type: ClassVar[str] = "DOMSubscriptionStrategy"
+    parameter_definitions: ClassVar[Mapping[str, Mapping[str, Any]]] = {
+        "symbol": {
+            "type": "str",
+            "default": "",
+            "description": "Symbol used when filtering incoming DOM snapshots.",
+        },
+        "subscription_id": {
+            "type": "str",
+            "allow_null": True,
+            "default": None,
+            "description": "Explicit subscription identifier for DOM snapshots.",
+        },
+        "dom_channel": {
+            "type": "str",
+            "default": "market.dom",
+            "description": "Redis channel used to consume DOM snapshot updates.",
+        },
+        "redis_channel_prefix": {
+            "type": "str",
+            "allow_null": True,
+            "default": "",
+            "description": "Optional prefix applied to the configured DOM channel.",
+        },
+    }
+    default_parameters: ClassVar[Mapping[str, Any]] = {
+        "symbol": "",
+        "subscription_id": None,
+        "dom_channel": "market.dom",
+        "redis_channel_prefix": "",
+    }
+
     _pubsub: PubSubChannel | None = field(default=None, init=False, repr=False)
     _dispatch_event: _Dispatcher | None = field(default=None, init=False, repr=False)
     _listener_task: asyncio.Task[None] | None = field(
@@ -44,6 +76,11 @@ class DOMSubscriptionStrategy(BaseStrategy):
 
     def __post_init__(self) -> None:  # noqa: D401 - defer to parent docstring
         super().__post_init__()
+        self.set_parameter_definitions(self.parameter_definitions)
+        for name, default in self.default_parameters.items():
+            current = getattr(self, name, None)
+            if current in {None, ""} and default not in {None, ""}:
+                setattr(self, name, default)
         if self.symbol:
             self.symbol = self.symbol.upper()
         if not self.subscription_id and self.symbol:
