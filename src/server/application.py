@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import os
 from contextlib import asynccontextmanager
 from importlib.util import find_spec
+from typing import Mapping
+from urllib.parse import parse_qs, urlparse
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -19,9 +23,11 @@ else:  # pragma: no cover - fallback when executed as part of the src package
     from src.app_logging.setup import setup_logging
 
 if find_spec("redis_client") is not None:
-    from redis_client.manager import RedisDependencyError
+    from redis_client.manager import RedisClientManager, RedisDependencyError
+    from redis_client.settings import RedisSettings
 else:  # pragma: no cover - fallback when executed as part of the src package
-    from src.redis_client.manager import RedisDependencyError
+    from src.redis_client.manager import RedisClientManager, RedisDependencyError
+    from src.redis_client.settings import RedisSettings
 
 from .account import AccountServiceClient
 from .orders import OrderServiceClient
@@ -58,6 +64,131 @@ from .routes import include_routes
 __all__ = ["create_app"]
 
 
+LOGGER = logging.getLogger(__name__)
+
+_TRUTHY = {"1", "true", "yes", "on"}
+_FALSY = {"0", "false", "no", "off"}
+
+
+def _should_auto_configure_redis(env: Mapping[str, str]) -> bool:
+    """Return ``True`` when Redis auto-configuration should run."""
+
+    flag = env.get("SERVER_AUTO_CONFIGURE_REDIS")
+    if flag is None:
+        return True
+    normalized = flag.strip().lower()
+    if not normalized:
+        return True
+    if normalized in _TRUTHY:
+        return True
+    if normalized in _FALSY:
+        return False
+    return True
+
+
+def _parse_bool(value: str | None) -> bool | None:
+    if value is None:
+        return None
+    normalized = value.strip().lower()
+    if normalized in _TRUTHY:
+        return True
+    if normalized in _FALSY:
+        return False
+    return None
+
+
+def _redis_settings_from_url(url: str) -> RedisSettings:
+    parsed = urlparse(url)
+    if parsed.scheme not in {"redis", "rediss"}:
+        raise ValueError("Redis URL must use redis:// or rediss:// scheme")
+    if not parsed.hostname:
+        raise ValueError("Redis URL must include a hostname")
+
+    settings = RedisSettings()
+    settings.host = parsed.hostname
+    if parsed.port:
+        settings.port = parsed.port
+    if parsed.password:
+        settings.password = parsed.password
+    if parsed.username:
+        settings.extra_options["username"] = parsed.username
+    if parsed.path and parsed.path.strip("/"):
+        db_segment = parsed.path.strip("/")
+        try:
+            settings.db = int(db_segment)
+        except ValueError as exc:
+            raise ValueError("Redis URL database must be an integer") from exc
+
+    settings.use_ssl = parsed.scheme == "rediss"
+
+    query = parse_qs(parsed.query, keep_blank_values=True)
+    for raw_key, raw_values in query.items():
+        if not raw_key:
+            continue
+        value = raw_values[-1] if raw_values else ""
+        key = raw_key.strip()
+        normalized = key.lower()
+        bool_value = _parse_bool(value)
+        if normalized in {"ssl", "tls"} and bool_value is not None:
+            settings.use_ssl = bool_value
+            continue
+        if normalized == "decode_responses" and bool_value is not None:
+            settings.decode_responses = bool_value
+            continue
+        if normalized == "socket_timeout":
+            try:
+                settings.socket_timeout = float(value)
+            except ValueError:
+                LOGGER.warning("Invalid socket_timeout value in REDIS_URL: %s", value)
+            continue
+        if normalized == "health_check_interval":
+            try:
+                settings.health_check_interval = float(value)
+            except ValueError:
+                LOGGER.warning(
+                    "Invalid health_check_interval value in REDIS_URL: %s", value
+                )
+            continue
+        if normalized == "db":
+            try:
+                settings.db = int(value)
+            except ValueError:
+                LOGGER.warning("Invalid db value in REDIS_URL query: %s", value)
+            continue
+        settings.extra_options[key] = value
+
+    return settings
+
+
+def _auto_configure_redis_manager(resources: AppResources, env: Mapping[str, str]) -> None:
+    """Populate ``resources.redis_manager`` from ``REDIS_URL`` when possible."""
+
+    if resources.redis_manager is not None:
+        return
+    if not _should_auto_configure_redis(env):
+        LOGGER.debug("Server Redis auto-configuration disabled via environment variable")
+        return
+
+    redis_url = env.get("REDIS_URL")
+    if not redis_url:
+        return
+
+    redis_url = redis_url.strip()
+    if not redis_url:
+        return
+
+    try:
+        settings = _redis_settings_from_url(redis_url)
+    except ValueError as exc:
+        LOGGER.warning("Skipping Redis auto-configuration: %s", exc)
+        return
+
+    resources.redis_manager = RedisClientManager(settings)
+    LOGGER.info(
+        "Configured RedisClientManager from REDIS_URL for server application",
+    )
+
+
 def create_app(
     settings: AppSettings | None = None,
     resources: AppResources | None = None,
@@ -68,6 +199,7 @@ def create_app(
     settings = settings or load_app_settings()
     provided_resources = resources
     resources = resources or AppResources()
+    _auto_configure_redis_manager(resources, os.environ)
     if provided_resources is None and resources.logging_config is None:
         resources.logging_config = build_logging_config(
             app_name=settings.app_name,
