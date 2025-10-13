@@ -994,7 +994,8 @@ class MarketDataServiceClient:
             "/market/bar/latest",
             params={"subscription_id": subscription_id},
         )
-        return MarketLatestBarResponse.model_validate(payload)
+        normalized = self._normalize_snapshot_payload(payload, subscription_id)
+        return MarketLatestBarResponse.model_validate(normalized)
 
     async def fetch_latest_dom(self, subscription_id: str) -> MarketLatestDOMResponse:
         payload = await self._request(
@@ -1002,7 +1003,8 @@ class MarketDataServiceClient:
             "/market/dom/latest",
             params={"subscription_id": subscription_id},
         )
-        return MarketLatestDOMResponse.model_validate(payload)
+        normalized = self._normalize_snapshot_payload(payload, subscription_id)
+        return MarketLatestDOMResponse.model_validate(normalized)
 
     async def fetch_latest_ticker(
         self, subscription_id: str
@@ -1012,7 +1014,8 @@ class MarketDataServiceClient:
             "/market/ticker/latest",
             params={"subscription_id": subscription_id},
         )
-        return MarketLatestTickerResponse.model_validate(payload)
+        normalized = self._normalize_snapshot_payload(payload, subscription_id)
+        return MarketLatestTickerResponse.model_validate(normalized)
 
     async def fetch_latest_price(
         self, subscription_id: str
@@ -1028,6 +1031,26 @@ class MarketDataServiceClient:
                 transport=self._transport,
             )
         return self._client
+
+    def _normalize_snapshot_payload(
+        self, payload: Any, subscription_id: str
+    ) -> Any:
+        if not isinstance(payload, Mapping):
+            return payload
+        data = dict(payload)
+        data.setdefault("subscription_id", subscription_id)
+        if "symbol" not in data:
+            symbol = self._infer_symbol_from_subscription(subscription_id)
+            if symbol:
+                data["symbol"] = symbol
+        return data
+
+    @staticmethod
+    def _infer_symbol_from_subscription(subscription_id: str) -> str | None:
+        parts = [part.strip() for part in subscription_id.split("|") if part.strip()]
+        if not parts:
+            return None
+        return parts[-1]
 
     async def _request(
         self,
