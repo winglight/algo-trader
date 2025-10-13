@@ -106,6 +106,14 @@ def _default_content() -> str:
             MARKET_DATA_DEFAULT_BAR_DURATION="{service_settings.default_bar_duration}"
             MARKET_DATA_DEFAULT_BAR_WHAT_TO_SHOW="{service_settings.default_bar_what_to_show}"
             MARKET_DATA_DEFAULT_BAR_USE_RTH={str(service_settings.default_bar_use_rth).lower()}
+            MARKET_DATA_DEFAULT_STOCK_EXCHANGE="{service_settings.default_stock_exchange}"
+            MARKET_DATA_DEFAULT_STOCK_CURRENCY="{service_settings.default_stock_currency}"
+            MARKET_DATA_DEFAULT_FOREX_EXCHANGE="{service_settings.default_forex_exchange}"
+            MARKET_DATA_DEFAULT_FOREX_CURRENCY="{service_settings.default_forex_currency}"
+            MARKET_DATA_DEFAULT_FUTURE_EXCHANGE="{service_settings.default_future_exchange}"
+            MARKET_DATA_DEFAULT_FUTURE_CURRENCY="{service_settings.default_future_currency}"
+            MARKET_DATA_DEFAULT_INDEX_EXCHANGE="{service_settings.default_index_exchange}"
+            MARKET_DATA_DEFAULT_INDEX_CURRENCY="{service_settings.default_index_currency}"
 
             # Local persistence configuration
             MARKET_DATA_PERSISTENCE_ENABLED={str(service_settings.persistence.enabled).lower()}

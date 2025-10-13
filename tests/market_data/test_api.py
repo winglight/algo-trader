@@ -18,7 +18,11 @@ from src.market_data import (
     MarketDataSubscription,
     create_app,
 )
-from src.market_data.service import SubscriptionNotFoundError
+from src.market_data.service import (
+    SubscriptionNotFoundError,
+    SymbolSubscriptionAmbiguousError,
+    SymbolSubscriptionNotFoundError,
+)
 
 pytest.importorskip("pyarrow")
 pytest.importorskip("fastapi")
@@ -97,6 +101,126 @@ class StubMarketDataService:
 
     async def get_latest_price(self, subscription_id: str) -> dict[str, Any] | None:
         return self.latest_ticker.get(subscription_id)
+
+    async def resolve_active_subscription(
+        self,
+        symbol: str,
+        *,
+        sec_type: str | None = None,
+        exchange: str | None = None,
+        currency: str | None = None,
+        local_symbol: str | None = None,
+    ) -> MarketDataSubscription:
+        matches = self._match_configs(
+            symbol,
+            sec_type=sec_type,
+            exchange=exchange,
+            currency=currency,
+            local_symbol=local_symbol,
+        )
+        if not matches:
+            raise SymbolSubscriptionNotFoundError(f"No subscription for symbol {symbol}")
+        if len(matches) > 1:
+            raise SymbolSubscriptionAmbiguousError(
+                f"Multiple subscriptions match {symbol}: "
+                f"{', '.join(config.subscription_id for config in matches)}"
+            )
+        return matches[0]
+
+    async def get_latest_bar_by_symbol(
+        self,
+        symbol: str,
+        *,
+        sec_type: str | None = None,
+        exchange: str | None = None,
+        currency: str | None = None,
+        local_symbol: str | None = None,
+        ensure_snapshot: bool = True,
+    ) -> dict[str, Any] | None:
+        matches = self._match_configs(
+            symbol,
+            sec_type=sec_type,
+            exchange=exchange,
+            currency=currency,
+            local_symbol=local_symbol,
+        )
+        if not matches:
+            return None
+        return self.latest_bar.get(matches[0].subscription_id)
+
+    async def get_latest_dom_by_symbol(
+        self,
+        symbol: str,
+        *,
+        sec_type: str | None = None,
+        exchange: str | None = None,
+        currency: str | None = None,
+        local_symbol: str | None = None,
+        ensure_snapshot: bool = True,
+        depth_rows: int | None = None,
+    ) -> dict[str, Any] | None:
+        matches = self._match_configs(
+            symbol,
+            sec_type=sec_type,
+            exchange=exchange,
+            currency=currency,
+            local_symbol=local_symbol,
+        )
+        if not matches:
+            return None
+        return self.latest_dom.get(matches[0].subscription_id)
+
+    async def get_latest_ticker_by_symbol(
+        self,
+        symbol: str,
+        *,
+        sec_type: str | None = None,
+        exchange: str | None = None,
+        currency: str | None = None,
+        local_symbol: str | None = None,
+        ensure_snapshot: bool = True,
+        snapshot: bool = True,
+    ) -> dict[str, Any] | None:
+        matches = self._match_configs(
+            symbol,
+            sec_type=sec_type,
+            exchange=exchange,
+            currency=currency,
+            local_symbol=local_symbol,
+        )
+        if not matches:
+            return None
+        return self.latest_ticker.get(matches[0].subscription_id)
+
+    def _match_configs(
+        self,
+        symbol: str,
+        *,
+        sec_type: str | None = None,
+        exchange: str | None = None,
+        currency: str | None = None,
+        local_symbol: str | None = None,
+    ) -> list[MarketDataSubscription]:
+        symbol_key = symbol.upper()
+        sec_type_key = sec_type.upper() if sec_type else None
+        exchange_key = exchange.upper() if exchange else None
+        currency_key = currency.upper() if currency else None
+        local_symbol_key = local_symbol.upper() if local_symbol else None
+        matches: list[MarketDataSubscription] = []
+        for config in self.configs.values():
+            if config.symbol.upper() != symbol_key:
+                continue
+            if sec_type_key and config.sec_type != sec_type_key:
+                continue
+            if exchange_key and (config.exchange or "") != exchange_key:
+                continue
+            if currency_key and (config.currency or "") != currency_key:
+                continue
+            local_value = config.local_symbol.upper() if config.local_symbol else ""
+            if local_symbol_key and local_value != local_symbol_key:
+                continue
+            matches.append(config)
+        return matches
 
 
 def _create_application(tmp_path, service=None) -> tuple[TestClient, HistoricalDataProvider]:
@@ -230,7 +354,11 @@ def test_subscription_routes_use_stub_service(tmp_path) -> None:
 
         latest_bar = client.get(
             "/market/bar/latest",
-            params={"subscription_id": subscription_id},
+            params={
+                "symbol": "ES",
+                "sec_type": "FUT",
+                "exchange": "CME",
+            },
         )
         assert latest_bar.status_code == 200
         assert latest_bar.json()["close"] == 100.5
@@ -244,7 +372,12 @@ def test_subscription_routes_use_stub_service(tmp_path) -> None:
 
         missing = client.get(
             "/market/bar/latest",
-            params={"subscription_id": subscription_id},
+            params={
+                "symbol": "ES",
+                "sec_type": "FUT",
+                "exchange": "CME",
+                "ensure_snapshot": False,
+            },
         )
         assert missing.status_code == 404
 
