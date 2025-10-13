@@ -174,6 +174,11 @@ class BaseStrategy:
         if value is None:
             if allow_null:
                 return None
+            if "default" in definition:
+                return definition["default"]
+            current = getattr(self, name, None)
+            if current is not None:
+                return current
             raise StrategyError(f"Parameter '{name}' does not allow null values")
 
         param_type = str(definition.get("type", "float")).lower()
