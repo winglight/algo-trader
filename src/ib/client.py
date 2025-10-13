@@ -264,6 +264,8 @@ class IBAsyncClient:
     ) -> list[HistoricalBar]:
         """Request historical bar data."""
 
+        contract = _require_contract(contract)
+
         async def fetch(ib: IB) -> list[HistoricalBar]:
             bars = await ib.reqHistoricalDataAsync(
                 contract,
@@ -292,6 +294,8 @@ class IBAsyncClient:
         ignore_size: bool = False,
     ) -> list[HistoricalTickBidAsk | HistoricalTickLast]:
         """Request historical tick data for ``contract``."""
+
+        contract = _require_contract(contract)
 
         async def fetch(ib: IB) -> list[HistoricalTickBidAsk | HistoricalTickLast]:
             start_value = start_datetime or ""
@@ -330,6 +334,8 @@ class IBAsyncClient:
         emit_history: bool = False,
     ) -> AsyncIterator[HistoricalBar]:
         """Yield historical bars followed by incremental updates."""
+
+        contract = _require_contract(contract)
 
         queue: asyncio.Queue[HistoricalBar] = asyncio.Queue(
             self._settings.market_data_queue_size
@@ -388,6 +394,8 @@ class IBAsyncClient:
     ) -> AsyncIterator[DOMSnapshot]:
         """Yield depth-of-market snapshots as they arrive."""
 
+        contract = _require_contract(contract)
+
         queue: asyncio.Queue[DOMSnapshot] = asyncio.Queue(self._settings.market_data_queue_size)
         ib = await self.ensure_connected()
         loop = self._loop or asyncio.get_running_loop()
@@ -426,6 +434,8 @@ class IBAsyncClient:
         snapshot: bool = False,
     ) -> AsyncIterator[RealTimePrice]:
         """Yield real-time price ticks."""
+
+        contract = _require_contract(contract)
 
         queue: asyncio.Queue[RealTimePrice] = asyncio.Queue(self._settings.market_data_queue_size)
         ib = await self.ensure_connected()
@@ -484,6 +494,8 @@ class IBAsyncClient:
         ignore_size: bool = False,
     ) -> AsyncIterator[TickByTickBidAsk | TickByTickLast | TickByTickMidPoint]:
         """Yield tick-by-tick updates for ``contract``."""
+
+        contract = _require_contract(contract)
 
         queue: asyncio.Queue[
             TickByTickBidAsk | TickByTickLast | TickByTickMidPoint
@@ -582,9 +594,10 @@ class IBAsyncClient:
         ib = await self.ensure_connected()
         if self._call_runner is not None:
             return await self._call_runner(func, ib)
-        # Run directly in the current async context instead of using thread pool
-        # since ib_async methods need to run in an event loop
-        return func(ib)
+        # Execute blocking ib_async calls in a background thread so that any
+        # nested event loops (``IB._run``) do not interfere with the currently
+        # running asyncio loop.
+        return await asyncio.to_thread(func, ib)
 
     async def _run_with_ib_async(self, func: Callable[[IB], Awaitable[T]]) -> T:
         ib = await self.ensure_connected()
@@ -612,6 +625,12 @@ def _optional_int(value: Any) -> int | None:
         return int(value)
     except (TypeError, ValueError):
         return None
+
+
+def _require_contract(contract: Any) -> Any:
+    if contract is None:
+        raise IBMarketDataError("Contract must not be None")
+    return contract
 
 
 def _parse_ib_datetime(value: Any) -> datetime:
