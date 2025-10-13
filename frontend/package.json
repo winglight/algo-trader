@@ -8,7 +8,7 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "lint": "eslint \"src/**/*.{ts,tsx}\" --max-warnings 0",
-    "test": "rm -rf .tests-dist && tsc -p tsconfig.tests.json && node --experimental-specifier-resolution=node .tests-dist/services/ordersApi.test.js",
+    "test": "rm -rf .tests-dist && tsc -p tsconfig.tests.json && node --experimental-specifier-resolution=node --loader ./tests/path-loader.mjs .tests-dist/services/ordersApi.test.js && node --experimental-specifier-resolution=node --loader ./tests/path-loader.mjs .tests-dist/services/marketRealtime.test.js",
     "check": "npm run lint && npm run build && npm run test"
   },
   "dependencies": {

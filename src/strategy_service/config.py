@@ -32,6 +32,10 @@ class StrategyServiceSettings:
     performance_periods: Tuple[str, ...] = ("day", "week", "month", "all")
     strategy_source_dir: str = "src/strategies"
     strategy_package: str = "src.strategies"
+    market_data_channel_prefix: str = ""
+    market_data_dom_channel: str = "market.dom"
+    market_data_ticker_channel: str = "market.ticker"
+    market_data_bar_channel: str = "market.bar"
 
 
 def _split_env_list(value: str | None) -> tuple[str, ...]:
@@ -117,6 +121,18 @@ def load_strategy_service_settings(
         "STRATEGY_PACKAGE",
         defaults.strategy_package,
     )
+    market_data_channel_prefix = env.get(
+        "MARKET_DATA_REDIS_CHANNEL_PREFIX", defaults.market_data_channel_prefix
+    )
+    market_data_dom_channel = env.get(
+        "MARKET_DATA_REDIS_DOM_CHANNEL", defaults.market_data_dom_channel
+    )
+    market_data_ticker_channel = env.get(
+        "MARKET_DATA_REDIS_TICKER_CHANNEL", defaults.market_data_ticker_channel
+    )
+    market_data_bar_channel = env.get(
+        "MARKET_DATA_REDIS_BAR_CHANNEL", defaults.market_data_bar_channel
+    )
 
     return StrategyServiceSettings(
         app_name=app_name,
@@ -140,4 +156,8 @@ def load_strategy_service_settings(
         performance_periods=performance_periods,
         strategy_source_dir=strategy_source_dir,
         strategy_package=strategy_package,
+        market_data_channel_prefix=market_data_channel_prefix,
+        market_data_dom_channel=market_data_dom_channel,
+        market_data_ticker_channel=market_data_ticker_channel,
+        market_data_bar_channel=market_data_bar_channel,
     )

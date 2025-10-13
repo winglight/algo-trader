@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from datetime import datetime
 
 from fastapi.testclient import TestClient
 
@@ -21,15 +22,35 @@ class _DummyRepository:
 
 
 def _create_dom_files(base: Path) -> None:
-    dom_root = base / "dom" / "ES"
+    dom_root = base / "dom" / "symbol=ES" / "date=2024-05-20"
     dom_root.mkdir(parents=True, exist_ok=True)
-    (dom_root / "ES_20240520T090000_20240520T093000.jsonl").write_text("{}\n{}\n", encoding="utf-8")
+    try:
+        import pyarrow as pa  # type: ignore[import-not-found]
+        import pyarrow.parquet as pq  # type: ignore[import-not-found]
+
+        table = pa.table(
+            {
+                "subscription_id": ["ES-TEST"],
+                "symbol": ["ES"],
+                "exchange": ["GLOBEX"],
+                "currency": ["USD"],
+                "timestamp": [datetime(2024, 5, 20, 9, 0, 0)],
+                "mid_price": [4200.5],
+                "best_bid_price": [4200.0],
+                "best_ask_price": [4201.0],
+                "date": ["2024-05-20"],
+            }
+        )
+        pq.write_table(table, dom_root / "dom-sample.parquet")
+    except Exception:
+        (dom_root / "dom-sample.parquet").write_text("{}", encoding="utf-8")
 
 
 def test_optimizer_optimize_routes(tmp_path, monkeypatch):
     storage_root = tmp_path / "storage"
     _create_dom_files(storage_root)
-    monkeypatch.setenv("OPTIMIZER_DOM_STORAGE_PATH", str(storage_root))
+    monkeypatch.setenv("OPTIMIZER_MARKET_DATA_ROOT", str(storage_root))
+    monkeypatch.setenv("OPTIMIZER_MARKET_DATA_DOM_SUBDIR", "dom")
 
     settings = OptimizerServiceSettings(
         strategy_output_dir=str(tmp_path / "strategies"),
