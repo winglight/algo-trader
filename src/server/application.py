@@ -362,8 +362,6 @@ def create_app(
         try:
             yield
         finally:
-            if resources.redis_manager is not None:
-                await resources.redis_manager.close()
             if database_engine is not None:
                 dispose = getattr(database_engine, "dispose", None)
                 if callable(dispose):
@@ -392,6 +390,8 @@ def create_app(
                 redis_forward_stop.set()
             if redis_forward_task is not None:
                 await redis_forward_task
+            if resources.redis_manager is not None:
+                await resources.redis_manager.close()
             dispatcher = getattr(app.state, "notification_dispatcher", None)
             if dispatcher is not None:
                 await dispatcher.aclose()
