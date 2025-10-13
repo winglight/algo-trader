@@ -74,6 +74,16 @@ class StrategyTemplate(BaseStrategy):
         base["parameters"] = self.describe_parameters()
         return base
 
+    # ------------------------------------------------------------------
+    def _normalise_parameter_value(self, name: str, value: Any) -> Any:
+        if name == "symbol":
+            if value is None:
+                return ""
+            if isinstance(value, str):
+                return value.strip().upper()
+            return str(value).upper()
+        return super()._normalise_parameter_value(name, value)
+
 
 @dataclass
 class DomStructureStrategy(StrategyTemplate):
@@ -100,6 +110,7 @@ class DomStructureStrategy(StrategyTemplate):
     parameter_definitions = {
         "symbol": {
             "type": "str",
+            "allow_null": True,
             "default": "ES",
             "description": "Symbol to orchestrate via the DOM service.",
         },
@@ -575,6 +586,7 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
     parameter_definitions = {
         "symbol": {
             "type": "str",
+            "allow_null": True,
             "default": "ES",
             "description": "Symbol to subscribe for DOM snapshots.",
         },
@@ -665,6 +677,7 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     parameter_definitions = {
         "symbol": {
             "type": "str",
+            "allow_null": True,
             "default": "ES",
             "description": "Symbol to subscribe for candle updates.",
         },
