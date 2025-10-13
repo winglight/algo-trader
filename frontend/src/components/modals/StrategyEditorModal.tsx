@@ -164,36 +164,54 @@ const defaultFormState: FormState = {
 
 const STRATEGY_FILE_BASE = 'src/strategies';
 
+const DOM_TEMPLATE_ID = 'DOMSubscriptionStrategy';
+const CANDLE_TEMPLATE_ID = 'CandleSubscriptionStrategy';
+const ALLOWED_TEMPLATE_IDS = new Set([DOM_TEMPLATE_ID, CANDLE_TEMPLATE_ID]);
+
 const TEMPLATE_ALIAS_MAP: Record<string, string> = {
-  dom_structure: 'dom_structure',
-  DomStructureStrategy: 'dom_structure',
-  'src.strategies.templates.DomStructureStrategy': 'dom_structure',
-  'src.strategies.dom.DOMSubscriptionStrategy': 'dom_structure',
-  dom_momentum: 'dom_momentum',
-  DomMomentumStrategy: 'dom_momentum',
-  'src.strategies.templates.DomMomentumStrategy': 'dom_momentum',
-  mean_reversion: 'mean_reversion',
-  MeanReversionStrategy: 'mean_reversion',
-  'src.strategies.templates.MeanReversionStrategy': 'mean_reversion'
+  [DOM_TEMPLATE_ID]: DOM_TEMPLATE_ID,
+  [CANDLE_TEMPLATE_ID]: CANDLE_TEMPLATE_ID,
+  dom_structure: DOM_TEMPLATE_ID,
+  DomStructureStrategy: DOM_TEMPLATE_ID,
+  dom_momentum: DOM_TEMPLATE_ID,
+  DomMomentumStrategy: DOM_TEMPLATE_ID,
+  'src.strategies.templates.DomStructureStrategy': DOM_TEMPLATE_ID,
+  'src.strategies.templates.DomMomentumStrategy': DOM_TEMPLATE_ID,
+  'src.strategies.dom.DOMSubscriptionStrategy': DOM_TEMPLATE_ID,
+  dom_subscription_strategy: DOM_TEMPLATE_ID,
+  mean_reversion: CANDLE_TEMPLATE_ID,
+  MeanReversionStrategy: CANDLE_TEMPLATE_ID,
+  mean_reversion_strategy: CANDLE_TEMPLATE_ID,
+  'src.strategies.templates.MeanReversionStrategy': CANDLE_TEMPLATE_ID,
+  'src.strategies.candle.CandleSubscriptionStrategy': CANDLE_TEMPLATE_ID
+};
+
+const normalizeTemplateIdentifier = (value: unknown): string | null => {
+  if (typeof value !== 'string') {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const alias = TEMPLATE_ALIAS_MAP[trimmed];
+  if (alias) {
+    return alias;
+  }
+  return ALLOWED_TEMPLATE_IDS.has(trimmed) ? trimmed : null;
 };
 
 const FALLBACK_TEMPLATE_OPTIONS: StrategyTemplateItem[] = [
   {
-    id: 'dom_structure',
-    name: 'DOM 结构策略',
-    description: '结构识别与风控协同的DOM策略模板',
+    id: DOM_TEMPLATE_ID,
+    name: 'DOM 基础模板',
+    description: '基于 DOMSubscriptionStrategy 的盘口订阅策略模板',
     parameters: null
   },
   {
-    id: 'dom_momentum',
-    name: 'DOM 动量策略',
-    description: '基于盘口压力差的动量策略模板',
-    parameters: null
-  },
-  {
-    id: 'mean_reversion',
-    name: '均值回归策略',
-    description: '围绕价格偏离回归的综合策略模板',
+    id: CANDLE_TEMPLATE_ID,
+    name: 'K 线基础模板',
+    description: '基于 CandleSubscriptionStrategy 的行情订阅策略模板',
     parameters: null
   }
 ];
@@ -204,17 +222,18 @@ const resolveTemplateIdFromMetadata = (
   if (!metadata) {
     return null;
   }
-  const candidates = [metadata.strategyType, metadata.baseClassPath, metadata.baseClass];
+  const candidates = [
+    metadata.strategyType,
+    metadata.baseClassPath,
+    metadata.baseClass,
+    metadata.className,
+    metadata.qualifiedName
+  ];
   for (const candidate of candidates) {
-    if (!candidate || typeof candidate !== 'string') {
-      continue;
+    const identifier = normalizeTemplateIdentifier(candidate);
+    if (identifier) {
+      return identifier;
     }
-    const trimmed = candidate.trim();
-    if (!trimmed) {
-      continue;
-    }
-    const alias = TEMPLATE_ALIAS_MAP[trimmed];
-    return alias ?? trimmed;
   }
   return null;
 };
@@ -380,19 +399,18 @@ function StrategyEditorModal({
     }
 
     templates.forEach((template) => {
-      if (!template?.id) {
+      const identifier =
+        normalizeTemplateIdentifier(template?.id) ?? normalizeTemplateIdentifier(template?.name) ?? null;
+      if (!identifier) {
         return;
       }
-      const existing = map.get(template.id);
-      if (existing) {
-        map.set(template.id, {
-          ...existing,
-          description: template.description ?? existing.description ?? null,
-          parameters: template.parameters ?? existing.parameters ?? null
-        });
-        return;
-      }
-      map.set(template.id, template);
+      const existing = map.get(identifier);
+      map.set(identifier, {
+        id: identifier,
+        name: existing?.name ?? template.name ?? identifier,
+        description: template.description ?? existing?.description ?? null,
+        parameters: template.parameters ?? existing?.parameters ?? null
+      });
     });
 
     files.forEach((file) => {
@@ -405,10 +423,9 @@ function StrategyEditorModal({
         return;
       }
       const existing = map.get(baseId);
-      const name =
-        metadata.baseClass ?? existing?.name ?? (baseId.includes('.') ? baseId.split('.').pop() ?? baseId : baseId);
+      const name = existing?.name ?? metadata.baseClass?.trim() ?? baseId;
       const parameters = metadata.parameters?.length ? metadata.parameters : existing?.parameters ?? null;
-      const description = existing?.description ?? null;
+      const description = metadata.description ?? existing?.description ?? null;
       map.set(baseId, {
         id: baseId,
         name,
