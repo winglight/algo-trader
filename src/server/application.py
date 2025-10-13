@@ -110,7 +110,7 @@ def _redis_settings_from_url(url: str) -> RedisSettings:
         settings.port = parsed.port
     if parsed.password:
         settings.password = parsed.password
-    if parsed.username:
+    if parsed.username and parsed.password:
         settings.extra_options["username"] = parsed.username
     if parsed.path and parsed.path.strip("/"):
         db_segment = parsed.path.strip("/")
