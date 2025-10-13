@@ -442,6 +442,11 @@ function StrategyEditorModal({
     const parameters = normalizeParameters(formState.parameters);
     const description = formState.description.trim();
 
+    if (!formState.templateId.trim()) {
+      setValidationError('请选择一个策略模板');
+      return;
+    }
+
     const payload: SaveStrategyArgs = {
       id: strategy?.id,
       name: formState.name.trim(),
