@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import { initializeDashboard } from '@store/thunks/initializeDashboard';
 import { loadStoredSession, loginWithCredentials, persistAccessToken } from '@store/thunks/auth';
@@ -22,10 +22,14 @@ function AuthOverlay() {
     })();
   }, [dispatch]);
 
+  const previousTokenRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (!token) {
+    const previousToken = previousTokenRef.current;
+    if (previousToken && !token) {
       persistAccessToken(null);
     }
+    previousTokenRef.current = token;
   }, [token]);
 
   const handleSubmit = (credentials: { username: string; password: string; autoLogin: boolean }) => {
