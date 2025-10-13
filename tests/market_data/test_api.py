@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 import asyncio
 from typing import Any
 import pytest
+from fastapi import status
 from fastapi.testclient import TestClient
 
 from src.market_data import (
@@ -16,6 +17,7 @@ from src.market_data import (
     MarketDataApiResources,
     MarketDataApiSettings,
     MarketDataSubscription,
+    RealTimeDataUnavailableError,
     create_app,
 )
 from src.market_data.service import (
@@ -93,13 +95,19 @@ class StubMarketDataService:
     async def get_historical_bars(self, subscription_id: str) -> list[dict[str, Any]] | None:
         return self.historical.get(subscription_id)
 
-    async def get_latest_bar(self, subscription_id: str) -> dict[str, Any] | None:
+    async def get_latest_bar(
+        self, subscription_id: str, *, force_refresh: bool = False
+    ) -> dict[str, Any] | None:
         return self.latest_bar.get(subscription_id)
 
-    async def get_latest_dom(self, subscription_id: str) -> dict[str, Any] | None:
+    async def get_latest_dom(
+        self, subscription_id: str, *, force_refresh: bool = False, depth_rows: int | None = None
+    ) -> dict[str, Any] | None:
         return self.latest_dom.get(subscription_id)
 
-    async def get_latest_price(self, subscription_id: str) -> dict[str, Any] | None:
+    async def get_latest_price(
+        self, subscription_id: str, *, force_refresh: bool = False, snapshot: bool | None = None
+    ) -> dict[str, Any] | None:
         return self.latest_ticker.get(subscription_id)
 
     async def resolve_active_subscription(
@@ -380,4 +388,40 @@ def test_subscription_routes_use_stub_service(tmp_path) -> None:
             },
         )
         assert missing.status_code == 404
+
+
+@pytest.mark.parametrize(
+    "endpoint,method_name",
+    [
+        ("/market/bar/latest", "get_latest_bar_by_symbol"),
+        ("/market/ticker/latest", "get_latest_ticker_by_symbol"),
+        ("/market/dom/latest", "get_latest_dom_by_symbol"),
+    ],
+)
+def test_latest_routes_report_realtime_failures(tmp_path, endpoint, method_name) -> None:
+    stub_service = StubMarketDataService()
+
+    async def _fail(*args, **kwargs):
+        raise RealTimeDataUnavailableError(
+            "IB failure", reason="ib_request_failed"
+        )
+
+    setattr(stub_service, method_name, _fail)
+
+    client, _ = _create_application(tmp_path, service=stub_service)
+
+    with client:
+        response = client.get(
+            endpoint,
+            params={
+                "symbol": "ES",
+                "sec_type": "FUT",
+                "exchange": "CME",
+            },
+        )
+
+    assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+    payload = response.json()
+    assert payload["message"] == "IB failure"
+    assert payload["reason"] == "ib_request_failed"
 
