@@ -163,20 +163,37 @@ const defaultFormState: FormState = {
 };
 
 const STRATEGY_FILE_BASE = 'src/strategies';
-const CANDLE_BASE_TEMPLATE_ID = 'src.strategies.candle.CandleSubscriptionStrategy';
-const DOM_BASE_TEMPLATE_ID = 'src.strategies.dom.DOMSubscriptionStrategy';
 
-const BASE_TEMPLATE_OPTIONS: StrategyTemplateItem[] = [
+const TEMPLATE_ALIAS_MAP: Record<string, string> = {
+  dom_structure: 'dom_structure',
+  DomStructureStrategy: 'dom_structure',
+  'src.strategies.templates.DomStructureStrategy': 'dom_structure',
+  'src.strategies.dom.DOMSubscriptionStrategy': 'dom_structure',
+  dom_momentum: 'dom_momentum',
+  DomMomentumStrategy: 'dom_momentum',
+  'src.strategies.templates.DomMomentumStrategy': 'dom_momentum',
+  mean_reversion: 'mean_reversion',
+  MeanReversionStrategy: 'mean_reversion',
+  'src.strategies.templates.MeanReversionStrategy': 'mean_reversion'
+};
+
+const FALLBACK_TEMPLATE_OPTIONS: StrategyTemplateItem[] = [
   {
-    id: CANDLE_BASE_TEMPLATE_ID,
-    name: 'CandleSubscriptionStrategy',
-    description: '基于K线数据的策略基类',
+    id: 'dom_structure',
+    name: 'DOM 结构策略',
+    description: '结构识别与风控协同的DOM策略模板',
     parameters: null
   },
   {
-    id: DOM_BASE_TEMPLATE_ID,
-    name: 'DOMSubscriptionStrategy',
-    description: '基于DOM盘口数据的策略基类',
+    id: 'dom_momentum',
+    name: 'DOM 动量策略',
+    description: '基于盘口压力差的动量策略模板',
+    parameters: null
+  },
+  {
+    id: 'mean_reversion',
+    name: '均值回归策略',
+    description: '围绕价格偏离回归的综合策略模板',
     parameters: null
   }
 ];
@@ -187,14 +204,17 @@ const resolveTemplateIdFromMetadata = (
   if (!metadata) {
     return null;
   }
-  if (metadata.baseClassPath) {
-    return metadata.baseClassPath;
-  }
-  if (metadata.baseClass === 'CandleSubscriptionStrategy') {
-    return CANDLE_BASE_TEMPLATE_ID;
-  }
-  if (metadata.baseClass === 'DOMSubscriptionStrategy') {
-    return DOM_BASE_TEMPLATE_ID;
+  const candidates = [metadata.strategyType, metadata.baseClassPath, metadata.baseClass];
+  for (const candidate of candidates) {
+    if (!candidate || typeof candidate !== 'string') {
+      continue;
+    }
+    const trimmed = candidate.trim();
+    if (!trimmed) {
+      continue;
+    }
+    const alias = TEMPLATE_ALIAS_MAP[trimmed];
+    return alias ?? trimmed;
   }
   return null;
 };
@@ -355,7 +375,7 @@ function StrategyEditorModal({
 
   const availableTemplates = useMemo(() => {
     const map = new Map<string, StrategyTemplateItem>();
-    for (const template of BASE_TEMPLATE_OPTIONS) {
+    for (const template of FALLBACK_TEMPLATE_OPTIONS) {
       map.set(template.id, { ...template });
     }
 
