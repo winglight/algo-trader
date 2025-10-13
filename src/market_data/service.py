@@ -75,7 +75,7 @@ def _normalise_index_future_exchange(symbol: str, exchange: str | None) -> str:
             # Interactive Brokers requires GLOBEX for equity index futures even
             # when the venue is the CME. Normalise to GLOBEX whenever the
             # configured exchange is unset or references the parent exchange.
-            return "GLOBEX"
+            return "CME"
     return normalised_exchange
 
 
