@@ -62,7 +62,8 @@ class MigrationManager:
             await session.execute(
                 f"""
                 CREATE TABLE IF NOT EXISTS {self._config.table_name} (
-                    version VARCHAR(255) PRIMARY KEY,
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    version VARCHAR(255) NOT NULL UNIQUE,
                     applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
                 )
                 """
