@@ -309,7 +309,7 @@ async def forward_redis_events(
     stop_event: asyncio.Event | None = None,
     channel_prefix: str = "",
     listen_timeout: float = 1.0,
-    channel_mappings: Mapping[str, str] | None = None,
+    channel_mappings: Mapping[str, Any] | None = None,
 ) -> None:
     """Listen to Redis Pub/Sub channels and forward events to WebSocket clients."""
 
@@ -347,14 +347,20 @@ async def forward_redis_events(
 
             channel_raw = message.get("channel")
             data_raw = message.get("data")
-            event_type = _decode_channel(channel_raw)
-            if channel_mappings and event_type in channel_mappings:
-                event_type = channel_mappings[event_type]
+            raw_event_type = _decode_channel(channel_raw)
+            event_type = raw_event_type
             if channel_prefix and event_type.startswith(channel_prefix):
                 event_type = event_type[len(channel_prefix) :]
 
+            targets = _resolve_event_targets(
+                event_type,
+                raw_event_type,
+                channel_mappings,
+            )
+
             payload = _decode_payload(data_raw)
-            await hub.broadcast(event_type, payload)
+            for target in targets:
+                await hub.broadcast(target, payload)
     finally:
         try:
             await pubsub.unsubscribe(*channels)
@@ -377,6 +383,33 @@ def _decode_payload(data: Any) -> Any:
         except json.JSONDecodeError:
             return text
     return data
+
+
+def _resolve_event_targets(
+    event_type: str,
+    raw_event_type: str,
+    channel_mappings: Mapping[str, Any] | None,
+) -> tuple[str, ...]:
+    if channel_mappings:
+        mapping = channel_mappings.get(event_type)
+        if mapping is None and raw_event_type != event_type:
+            mapping = channel_mappings.get(raw_event_type)
+        if mapping is not None:
+            if isinstance(mapping, str):
+                candidate = mapping.strip()
+                if candidate:
+                    return (candidate,)
+            elif isinstance(mapping, Iterable):
+                targets: list[str] = []
+                for item in mapping:
+                    if not isinstance(item, str):
+                        continue
+                    candidate = item.strip()
+                    if candidate:
+                        targets.append(candidate)
+                if targets:
+                    return tuple(targets)
+    return (event_type,)
 
 
 # Import placed at end to avoid a hard dependency during type checking.
