@@ -30,6 +30,7 @@ class _PersistenceMessage:
     kind: str
     records: list[Mapping[str, Any]]
     partition_keys: Mapping[str, Any]
+    timeframe: str | None = None
 
 
 class ParquetPersistenceWorker:
@@ -39,8 +40,13 @@ class ParquetPersistenceWorker:
         self.settings = settings
         self._queue: asyncio.Queue[_PersistenceMessage | None] | None = None
         self._task: asyncio.Task[None] | None = None
-        self._bar_writer: ParquetWriter | None = None
+        self._bar_writers: dict[str, ParquetWriter] = {}
         self._dom_writer: ParquetWriter | None = None
+        self._dom_metrics_writer: ParquetWriter | None = None
+        self._bars_root: Path | None = None
+        self._bar_schema: Any | None = None
+        self._dom_schema: Any | None = None
+        self._dom_metrics_schema: Any | None = None
         self._started = False
         self._stopped = False
         self._error: Exception | None = None
@@ -85,9 +91,14 @@ class ParquetPersistenceWorker:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
 
-        for writer in (self._bar_writer, self._dom_writer):
-            if writer is None:
-                continue
+        writers: list[ParquetWriter] = []
+        writers.extend(self._bar_writers.values())
+        if self._dom_writer is not None:
+            writers.append(self._dom_writer)
+        if self._dom_metrics_writer is not None:
+            writers.append(self._dom_metrics_writer)
+
+        for writer in writers:
             with contextlib.suppress(Exception):  # pragma: no cover - defensive
                 writer.flush()
                 writer.close()
@@ -115,7 +126,12 @@ class ParquetPersistenceWorker:
             date_key = normalised["timestamp"].date().isoformat()
             grouped.setdefault(date_key, []).append(normalised)
 
-        await self._enqueue_groups("bar", grouped, _build_bar_partitions(subscription, timeframe))
+        await self._enqueue_groups(
+            "bar",
+            grouped,
+            _build_bar_partitions(subscription),
+            timeframe=timeframe,
+        )
 
     async def enqueue_dom(
         self,
@@ -141,17 +157,48 @@ class ParquetPersistenceWorker:
             _build_dom_partitions(subscription),
         )
 
+    async def enqueue_dom_metrics(
+        self,
+        subscription: MarketDataSubscription,
+        metrics: Mapping[str, Any],
+    ) -> None:
+        """Queue derived DOM analytics for persistence."""
+
+        if self._error is not None:
+            raise RuntimeError("Parquet persistence worker failed") from self._error
+
+        if not self._started or self._queue is None:
+            return
+
+        record = self._normalise_dom_metrics_record(subscription, metrics)
+        if record is None:
+            return
+
+        date_key = record["timestamp"].date().isoformat()
+        await self._enqueue_groups(
+            "dom_metrics",
+            {date_key: [record]},
+            _build_dom_metrics_partitions(subscription),
+        )
+
     def _initialise_writers(self) -> None:
         assert ParquetWriter is not None
         assert ensure_schema is not None
 
         base_path = Path(self.settings.base_path)
-        bars_path = base_path / self.settings.bars_subdirectory
-        dom_path = base_path / self.settings.dom_subdirectory
-
         base_path.mkdir(parents=True, exist_ok=True)
-        bars_path.mkdir(parents=True, exist_ok=True)
+
+        bars_root = base_path
+        bars_subdir = self.settings.bars_subdirectory
+        if bars_subdir:
+            bars_root = bars_root / bars_subdir
+            bars_root.mkdir(parents=True, exist_ok=True)
+        self._bars_root = bars_root
+
+        dom_path = base_path / self.settings.dom_subdirectory
+        dom_metrics_path = base_path / self.settings.dom_metrics_subdirectory
         dom_path.mkdir(parents=True, exist_ok=True)
+        dom_metrics_path.mkdir(parents=True, exist_ok=True)
 
         bar_schema = ensure_schema(
             {
@@ -193,18 +240,50 @@ class ParquetPersistenceWorker:
                 "exchanges": str,
             }
         )
-
-        self._bar_writer = ParquetWriter(
-            bars_path,
-            bar_schema,
-            partition_columns=self.settings.bar_partition_columns,
-            file_prefix="bars",
+        dom_metrics_schema = ensure_schema(
+            {
+                "subscription_id": str,
+                "symbol": str,
+                "exchange": str,
+                "currency": str,
+                "timestamp": "datetime64[us]",
+                "mid_price": float,
+                "spread": float,
+                "total_bid_size": float,
+                "total_ask_size": float,
+                "obi": float,
+                "ofi": float,
+                "cvd": float,
+                "imbalance_ratio": float,
+                "stacking_intensity_buy": float,
+                "stacking_intensity_sell": float,
+                "pulling_intensity_buy": float,
+                "pulling_intensity_sell": float,
+                "wall_strength_buy": float,
+                "wall_strength_sell": float,
+                "fake_breakout_prob": float,
+                "delta_mid_price": float,
+                "delta_spread": float,
+                "metadata": str,
+            }
         )
+
+        self._bar_schema = bar_schema
+        self._dom_schema = dom_schema
+        self._dom_metrics_schema = dom_metrics_schema
+        self._bar_writers.clear()
+
         self._dom_writer = ParquetWriter(
             dom_path,
             dom_schema,
             partition_columns=self.settings.dom_partition_columns,
             file_prefix="dom",
+        )
+        self._dom_metrics_writer = ParquetWriter(
+            dom_metrics_path,
+            dom_metrics_schema,
+            partition_columns=self.settings.dom_metrics_partition_columns,
+            file_prefix="dom_metrics",
         )
 
     async def _enqueue_groups(
@@ -212,6 +291,8 @@ class ParquetPersistenceWorker:
         kind: str,
         grouped: Mapping[str, Sequence[Mapping[str, Any]]],
         partition_builder: Mapping[str, str],
+        *,
+        timeframe: str | None = None,
     ) -> None:
         if not grouped:
             return
@@ -223,7 +304,7 @@ class ParquetPersistenceWorker:
                 continue
             partition = dict(partition_builder)
             partition["date"] = date_key
-            message = _PersistenceMessage(kind, list(records), partition)
+            message = _PersistenceMessage(kind, list(records), partition, timeframe)
             await self._queue.put(message)
 
     async def _run(self) -> None:
@@ -261,7 +342,7 @@ class ParquetPersistenceWorker:
         pending.clear()
 
         for message in messages:
-            writer = self._select_writer(message.kind)
+            writer = self._resolve_writer(message)
             if writer is None:
                 continue
             try:
@@ -292,13 +373,63 @@ class ParquetPersistenceWorker:
         with contextlib.suppress(asyncio.QueueFull):
             queue.put_nowait(None)
 
-    def _select_writer(self, kind: str) -> ParquetWriter | None:
-        if kind == "bar":
-            return self._bar_writer
-        if kind == "dom":
+    def _resolve_writer(self, message: _PersistenceMessage) -> ParquetWriter | None:
+        if message.kind == "bar":
+            timeframe = message.timeframe
+            if not timeframe:
+                LOGGER.warning("Bar batch missing timeframe; skipping write")
+                return None
+            return self._bar_writer_for(timeframe)
+        if message.kind == "dom":
             return self._dom_writer
-        LOGGER.warning("Unknown persistence kind: %s", kind)
+        if message.kind == "dom_metrics":
+            return self._dom_metrics_writer
+        LOGGER.warning("Unknown persistence kind: %s", message.kind)
         return None
+
+    def _bar_writer_for(self, timeframe: str) -> ParquetWriter | None:
+        writer = self._bar_writers.get(timeframe)
+        if writer is not None:
+            return writer
+
+        if ParquetWriter is None or ensure_schema is None:
+            return None
+
+        root = self._bars_root or Path(self.settings.base_path)
+        timeframe_key = timeframe.replace(" ", "_").replace("/", "-")
+        dataset_dir = root / timeframe_key
+        dataset_dir.mkdir(parents=True, exist_ok=True)
+
+        schema = self._bar_schema
+        if schema is None:
+            schema = ensure_schema(
+                {
+                    "subscription_id": str,
+                    "symbol": str,
+                    "exchange": str,
+                    "currency": str,
+                    "timeframe": str,
+                    "timestamp": "datetime64[us]",
+                    "open": float,
+                    "high": float,
+                    "low": float,
+                    "close": float,
+                    "volume": float,
+                    "wap": float,
+                    "count": float,
+                    "metadata": str,
+                }
+            )
+            self._bar_schema = schema
+
+        writer = ParquetWriter(
+            dataset_dir,
+            schema,
+            partition_columns=self.settings.bar_partition_columns,
+            file_prefix="bars",
+        )
+        self._bar_writers[timeframe] = writer
+        return writer
 
     def _normalise_bar_record(
         self,
@@ -359,18 +490,65 @@ class ParquetPersistenceWorker:
             "exchanges": _json_dumps(payload.get("exchanges")),
         }
 
+    def _normalise_dom_metrics_record(
+        self,
+        subscription: MarketDataSubscription,
+        metrics: Mapping[str, Any],
+    ) -> Mapping[str, Any] | None:
+        timestamp = _coerce_timestamp(metrics.get("timestamp"))
+        if timestamp is None:
+            return None
 
-def _build_bar_partitions(
-    subscription: MarketDataSubscription, timeframe: str
-) -> Mapping[str, str]:
-    timeframe_key = timeframe.replace(" ", "_").replace("/", "-")
+        return {
+            "subscription_id": subscription.subscription_id,
+            "symbol": subscription.symbol,
+            "exchange": subscription.exchange or "",
+            "currency": subscription.currency or "",
+            "timestamp": timestamp,
+            "mid_price": _coerce_optional_float(metrics.get("mid_price")),
+            "spread": _coerce_optional_float(metrics.get("spread")),
+            "total_bid_size": _coerce_optional_float(metrics.get("total_bid_size")),
+            "total_ask_size": _coerce_optional_float(metrics.get("total_ask_size")),
+            "obi": _coerce_optional_float(metrics.get("obi")),
+            "ofi": _coerce_optional_float(metrics.get("ofi")),
+            "cvd": _coerce_optional_float(metrics.get("cvd")),
+            "imbalance_ratio": _coerce_optional_float(metrics.get("imbalance_ratio")),
+            "stacking_intensity_buy": _coerce_optional_float(
+                metrics.get("stacking_intensity_buy")
+            ),
+            "stacking_intensity_sell": _coerce_optional_float(
+                metrics.get("stacking_intensity_sell")
+            ),
+            "pulling_intensity_buy": _coerce_optional_float(
+                metrics.get("pulling_intensity_buy")
+            ),
+            "pulling_intensity_sell": _coerce_optional_float(
+                metrics.get("pulling_intensity_sell")
+            ),
+            "wall_strength_buy": _coerce_optional_float(metrics.get("wall_strength_buy")),
+            "wall_strength_sell": _coerce_optional_float(
+                metrics.get("wall_strength_sell")
+            ),
+            "fake_breakout_prob": _coerce_optional_float(metrics.get("fake_breakout_prob")),
+            "delta_mid_price": _coerce_optional_float(metrics.get("delta_mid_price")),
+            "delta_spread": _coerce_optional_float(metrics.get("delta_spread")),
+            "metadata": _dump_metadata(subscription.metadata),
+        }
+
+
+def _build_bar_partitions(subscription: MarketDataSubscription) -> Mapping[str, str]:
     return {
         "symbol": subscription.symbol,
-        "timeframe": timeframe_key,
     }
 
 
 def _build_dom_partitions(subscription: MarketDataSubscription) -> Mapping[str, str]:
+    return {
+        "symbol": subscription.symbol,
+    }
+
+
+def _build_dom_metrics_partitions(subscription: MarketDataSubscription) -> Mapping[str, str]:
     return {
         "symbol": subscription.symbol,
     }

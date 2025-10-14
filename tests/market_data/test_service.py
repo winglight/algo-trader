@@ -158,6 +158,22 @@ class FakeIBClient:
         await self.bar_streams[contract].put(_STOP)
 
 
+class StubHistoricalProvider:
+    def __init__(self, bars: list[dict[str, Any]]) -> None:
+        self.bars = bars
+        self.fetch_calls: list[tuple[str, str]] = []
+
+    async def fetch_bars(
+        self,
+        symbol: str,
+        timeframe: str,
+        *,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        self.fetch_calls.append((symbol, timeframe))
+        return list(self.bars)
+
 def test_default_contract_factory_routes_futures_through_primary_exchange() -> None:
     settings = MarketDataServiceSettings(default_future_exchange="CME")
     service = MarketDataService(settings)
@@ -300,7 +316,7 @@ async def test_upsert_subscription_infers_future_identifier() -> None:
 
     sub_id = await service.upsert_subscription(subscription)
 
-    assert sub_id == "MNQ|FUT|CME|USD"
+    assert sub_id == "MNQ"
     assert subscription.sec_type == "FUT"
     assert subscription.exchange == "CME"
     assert subscription.currency == "USD"
@@ -729,7 +745,7 @@ async def test_get_latest_bar_snapshot_without_active_subscription() -> None:
         )
     ]
 
-    subscription_id = "CL|FUT|NYMEX|USD"
+    subscription_id = "CL"
     history = await service.get_historical_bars(subscription_id)
     assert history is not None
     assert len(history) == 2
@@ -758,6 +774,60 @@ async def test_get_latest_bar_snapshot_reports_reason_on_failure() -> None:
         )
 
     assert excinfo.value.reason == "ib_no_data"
+
+    await service.shutdown()
+
+
+@pytest.mark.anyio
+async def test_bootstrap_subscription_prefers_cached_bars(tmp_path) -> None:
+    settings = MarketDataServiceSettings(auto_restart=False)
+    fake_ib = FakeIBClient()
+    contract_id = "ES-CONTRACT"
+
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    start = now - timedelta(seconds=40)
+    cached_bars = [
+        {
+            "timestamp": start + timedelta(seconds=index),
+            "open": 4300 + index,
+            "high": 4301 + index,
+            "low": 4299 + index,
+            "close": 4300.5 + index,
+            "volume": 100 + index,
+        }
+        for index in range(45)
+    ]
+    provider = StubHistoricalProvider(cached_bars)
+
+    service = MarketDataService(
+        settings,
+        ib_client_factory=lambda: fake_ib,
+        publisher=None,
+        persistence=None,
+        historical_provider=provider,
+    )
+
+    await service.startup()
+
+    subscription = MarketDataSubscription(
+        symbol="ES",
+        sec_type="FUT",
+        exchange="CME",
+        currency="USD",
+        contract=contract_id,
+        enable_dom=False,
+        enable_bars=True,
+        enable_ticker=False,
+        bar_duration="30 S",
+    )
+
+    await service.upsert_subscription(subscription)
+
+    assert fake_ib.get_historical_data_calls == []
+    history = await service.get_historical_bars(subscription.subscription_id)
+    assert history is not None
+    assert len(history) == len(cached_bars)
+    assert history[0]["timestamp"].startswith(start.isoformat())
 
     await service.shutdown()
 
