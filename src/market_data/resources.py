@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
@@ -27,7 +27,7 @@ class MarketDataApiResources:
 
     provider: HistoricalDataProvider | None = None
     indexer: LocalDataIndexer | None = None
-    base_path: Path = Path("data/market_data")
+    base_path: Path | str = field(default_factory=lambda: Path("data/market-data"))
     logging_config: LoggingConfig | None = None
     redis_manager: RedisClientManager | None = None
     market_data_service: "MarketDataService | None" = None
@@ -37,4 +37,9 @@ class MarketDataApiResources:
     redis_pubsub: "PubSubChannel | None" = None
     persistence_worker: "ParquetPersistenceWorker | None" = None
     auto_start_market_data_service: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.base_path, Path):
+            self.base_path = Path(self.base_path)
+        self.base_path.mkdir(parents=True, exist_ok=True)
 
