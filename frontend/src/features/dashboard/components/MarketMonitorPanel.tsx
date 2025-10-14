@@ -702,31 +702,31 @@ function MarketMonitorPanel({
           </div>
         ) : null}
         <div className={styles.summaryGrid}>
-          <section className={styles.statusCard}>
-            <div className={styles.summaryHeader}>
-              <span className={styles.summaryLabel}>Today&apos;s change</span>
-              <div className={styles.summaryValues}>
-                <span className={`${styles.summaryValuePrimary} ${changeValueClass}`.trim()}>
-                  {formatCurrency(changeValue)}
-                </span>
-                <span className={`${styles.summaryValueSecondary} ${changePercentClass}`.trim()}>
-                  {formatPercent(changePercent)}
-                </span>
+          <section className={styles.performanceCard}>
+            <div className={styles.performanceHeader}>
+              <div className={styles.performanceMetric}>
+                <span className={styles.summaryLabel}>Today&apos;s change</span>
+                <div className={styles.performanceValues}>
+                  <span className={`${styles.summaryValuePrimary} ${changeValueClass}`.trim()}>
+                    {formatCurrency(changeValue)}
+                  </span>
+                  <span className={`${styles.summaryValueSecondary} ${changePercentClass}`.trim()}>
+                    {formatPercent(changePercent)}
+                  </span>
+                </div>
+              </div>
+              <div className={styles.performanceMetric}>
+                <span className={styles.summaryLabel}>Intraday price distribution</span>
+                <div className={styles.performanceValues}>
+                  <span className={styles.summaryValueSecondary}>{formattedLow}</span>
+                  <span className={styles.summaryValueSecondary} aria-hidden="true">
+                    —
+                  </span>
+                  <span className={styles.summaryValueSecondary}>{formattedHigh}</span>
+                </div>
               </div>
             </div>
-          </section>
-          <section className={styles.distributionCard}>
-            <div className={styles.summaryHeader}>
-              <span className={styles.summaryLabel}>Intraday price distribution</span>
-              <div className={styles.summaryValues}>
-                <span className={styles.summaryValueSecondary}>{formattedLow}</span>
-                <span className={styles.summaryValueSecondary} aria-hidden="true">
-                  —
-                </span>
-                <span className={styles.summaryValueSecondary}>{formattedHigh}</span>
-              </div>
-            </div>
-            <div className={styles.summaryDistribution}>
+            <div className={styles.performanceDistribution}>
               <div className={styles.rangeTrack}>
                 <div className={styles.rangeRail} />
                 {distributionMarkers.map((marker) => (

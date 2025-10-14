@@ -145,13 +145,12 @@
 
 .summaryGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
   gap: 1.2rem;
   align-items: stretch;
 }
 
-.statusCard,
-.distributionCard,
+.performanceCard,
 .positionCard {
   background: var(--color-surface);
   border: 1px solid var(--color-border-subtle);
@@ -164,27 +163,11 @@
   font-variant-numeric: tabular-nums;
 }
 
-.summaryHeader {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: baseline;
-  gap: 0.75rem;
-}
-
 .summaryLabel {
   font-size: 0.78rem;
   font-weight: 600;
   color: var(--color-text-secondary);
   letter-spacing: 0.02em;
-}
-
-.summaryValues {
-  display: grid;
-  justify-self: end;
-  justify-items: end;
-  align-content: start;
-  gap: 0.2rem;
-  text-align: right;
 }
 
 .summaryValuePrimary {
@@ -198,14 +181,51 @@
   color: var(--color-text-secondary);
 }
 
-.distributionCard {
-  gap: 0.75rem;
+
+.performanceCard {
+  gap: 1rem;
   overflow: visible;
 }
 
-.summaryDistribution {
+.performanceHeader {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 1.1rem;
+}
+
+.performanceMetric {
+  display: grid;
+  gap: 0.35rem;
+  align-content: start;
+}
+
+.performanceValues {
+  display: grid;
+  gap: 0.2rem;
+  justify-items: end;
+  text-align: right;
+}
+
+.performanceDistribution {
   display: grid;
   gap: 0.75rem;
+}
+
+.summaryHeader {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 0.75rem;
+}
+
+.summaryValues {
+  display: grid;
+  justify-self: end;
+  justify-items: end;
+  align-content: start;
+  gap: 0.2rem;
+  text-align: right;
 }
 
 .rangeTrack {
