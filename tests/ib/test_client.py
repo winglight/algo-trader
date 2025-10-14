@@ -85,6 +85,16 @@ class DummyTicker:
             self._pending_event.emit([self])
 
 
+class DummyWrapper:
+    def __init__(self):
+        self.reqId2Ticker: dict[int, DummyTicker] = {}
+        self.ticker2ReqId: dict[str, dict[DummyTicker, int]] = {}
+
+    def register(self, req_id: int, ticker: DummyTicker, tick_type: str) -> None:
+        self.reqId2Ticker[req_id] = ticker
+        self.ticker2ReqId.setdefault(tick_type, {})[ticker] = req_id
+
+
 class FakeIB:
     def __init__(self):
         self.connect_calls: list[tuple] = []
@@ -123,6 +133,7 @@ class FakeIB:
         self.historical_ticks: list = []
         self.historical_tick_requests: list = []
         self._next_req_id = 1
+        self.wrapper = DummyWrapper()
 
     def _allocate_req_id(self) -> int:
         req_id = self._next_req_id
@@ -159,9 +170,11 @@ class FakeIB:
     def reqMktDepth(self, contract, numRows):
         req_id = self._allocate_req_id()
         ticker = DummyTicker(contract, req_id=req_id, pending_event=None)
+        self.wrapper.register(req_id, ticker, "mktDepth")
         self.depth_requests.append((contract, numRows))
         self.last_depth_ticker = ticker
         self.depth_event.set()
+        self._tickers_by_id[id(contract)] = ticker
         return ticker
 
     def cancelMktDepth(self, req_id):
@@ -174,6 +187,7 @@ class FakeIB:
     def reqMktData(self, contract, genericTickList, snapshot, regulatorySnapshot):
         req_id = self._allocate_req_id()
         ticker = DummyTicker(contract, req_id=req_id, pending_event=self.pendingTickersEvent)
+        self.wrapper.register(req_id, ticker, "mktData")
         self.market_data_requests.append((contract, genericTickList, snapshot, regulatorySnapshot))
         self.last_market_ticker = ticker
         self.market_event.set()
@@ -189,6 +203,7 @@ class FakeIB:
     def reqTickByTickData(self, contract, tickType, numberOfTicks, ignoreSize):
         req_id = self._allocate_req_id()
         ticker = DummyTicker(contract, req_id=req_id, pending_event=self.pendingTickersEvent)
+        self.wrapper.register(req_id, ticker, "tickByTick")
         self.tick_by_tick_requests.append((contract, tickType, numberOfTicks, ignoreSize))
         self.last_tick_ticker = ticker
         self.tick_event.set()
