@@ -112,6 +112,11 @@ class MarketSubscriptionCoordinator:
         self._templates_ready = asyncio.Event()
         self._templates_lock = asyncio.Lock()
 
+    def topics_require_symbol(self, topics: Iterable[str]) -> bool:
+        """Return ``True`` if any of the topics require a market data symbol."""
+
+        return any(topic in _RELEVANT_TOPICS for topic in topics)
+
     async def ensure_templates_loaded(self) -> None:
         """Fetch existing subscription templates from the market data service."""
 
