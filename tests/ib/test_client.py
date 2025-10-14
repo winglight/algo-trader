@@ -39,8 +39,16 @@ class DummyEvent:
 
 
 class DummyTicker:
-    def __init__(self, contract=None, pending_event: DummyEvent | None = None):
+    def __init__(
+        self,
+        contract=None,
+        *,
+        req_id: int | None = None,
+        pending_event: DummyEvent | None = None,
+    ):
         self.contract = contract
+        self.reqId = req_id
+        self.tickerId = req_id
         self.updateEvent = DummyEvent(self)
         self._pending_event = pending_event
         self.domBids: list = []
@@ -114,6 +122,12 @@ class FakeIB:
         self._tickers_by_id: dict[int, DummyTicker] = {}
         self.historical_ticks: list = []
         self.historical_tick_requests: list = []
+        self._next_req_id = 1
+
+    def _allocate_req_id(self) -> int:
+        req_id = self._next_req_id
+        self._next_req_id += 1
+        return req_id
 
     async def connectAsync(self, host, port, clientId, timeout, readonly):
         self.connect_calls.append((host, port, clientId, timeout, readonly))
@@ -143,35 +157,38 @@ class FakeIB:
         return list(self.historical_data)
 
     def reqMktDepth(self, contract, numRows):
-        ticker = DummyTicker(contract, pending_event=None)
+        req_id = self._allocate_req_id()
+        ticker = DummyTicker(contract, req_id=req_id, pending_event=None)
         self.depth_requests.append((contract, numRows))
         self.last_depth_ticker = ticker
         self.depth_event.set()
         return ticker
 
-    def cancelMktDepth(self, contract):
-        self.cancel_depth.append(contract)
+    def cancelMktDepth(self, req_id):
+        self.cancel_depth.append(req_id)
 
     def reqMktDepthExchanges(self):
         self.depth_exchange_calls += 1
         return list(self.depth_exchanges)
 
     def reqMktData(self, contract, genericTickList, snapshot, regulatorySnapshot):
-        ticker = DummyTicker(contract, pending_event=self.pendingTickersEvent)
+        req_id = self._allocate_req_id()
+        ticker = DummyTicker(contract, req_id=req_id, pending_event=self.pendingTickersEvent)
         self.market_data_requests.append((contract, genericTickList, snapshot, regulatorySnapshot))
         self.last_market_ticker = ticker
         self.market_event.set()
         self._tickers_by_id[id(contract)] = ticker
         return ticker
 
-    def cancelMktData(self, contract):
-        self.cancel_market_data.append(contract)
+    def cancelMktData(self, req_id):
+        self.cancel_market_data.append(req_id)
 
     def ticker(self, contract):
         return self._tickers_by_id.get(id(contract))
 
     def reqTickByTickData(self, contract, tickType, numberOfTicks, ignoreSize):
-        ticker = DummyTicker(contract, pending_event=self.pendingTickersEvent)
+        req_id = self._allocate_req_id()
+        ticker = DummyTicker(contract, req_id=req_id, pending_event=self.pendingTickersEvent)
         self.tick_by_tick_requests.append((contract, tickType, numberOfTicks, ignoreSize))
         self.last_tick_ticker = ticker
         self.tick_event.set()
@@ -391,7 +408,7 @@ def test_stream_real_time_price():
         assert tick.bid_size == 10
         assert tick.volume == 5000
         await agen.aclose()
-        assert fake_ib.cancel_market_data
+        assert fake_ib.cancel_market_data == [ticker.reqId]
         assert len(fake_ib.pendingTickersEvent.handlers) == 0
 
     asyncio.run(main())
@@ -431,7 +448,7 @@ def test_stream_market_depth():
             },
         )
         await agen.aclose()
-        assert fake_ib.cancel_depth
+        assert fake_ib.cancel_depth == [ticker.reqId]
 
     asyncio.run(main())
 
