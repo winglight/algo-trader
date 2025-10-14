@@ -55,18 +55,18 @@ function AccountSummaryCard({ account, onRefresh, onViewDetails, onViewAnalytics
       value: formatCurrency(account.marginUsed, account.currency)
     },
     {
-      key: 'pnlDaily',
-      label: '当日盈亏',
-      value: formatCurrency(account.pnlDaily, account.currency),
+      key: 'pnlRealized',
+      label: '已实现盈亏',
+      value: formatCurrency(account.pnlRealized, account.currency),
       variant: 'pnl',
-      positive: account.pnlDaily >= 0
+      positive: account.pnlRealized >= 0
     },
     {
-      key: 'pnlTotal',
-      label: '累计盈亏',
-      value: formatCurrency(account.pnlTotal, account.currency),
+      key: 'pnlUnrealized',
+      label: '浮动盈亏',
+      value: formatCurrency(account.pnlUnrealized, account.currency),
       variant: 'pnl',
-      positive: account.pnlTotal >= 0
+      positive: account.pnlUnrealized >= 0
     }
   ];
 

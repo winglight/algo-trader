@@ -156,7 +156,7 @@
 
 .summaryGrid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(200px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 1rem;
   align-items: stretch;
 }
@@ -180,14 +180,15 @@
 .summaryHeader {
   display: flex;
   justify-content: space-between;
-  align-items: baseline;
+  align-items: flex-start;
   gap: 0.75rem;
 }
 
 .summaryValues {
   display: flex;
-  align-items: baseline;
-  gap: 0.75rem;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.3rem;
 }
 
 .summaryDistribution {
@@ -197,9 +198,10 @@
 }
 
 .statusLabel {
-  font-size: 0.72rem;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
+  font-size: 0.78rem;
+  text-transform: none;
+  letter-spacing: 0.02em;
+  font-weight: 600;
   color: var(--color-text-secondary);
 }
 
@@ -219,42 +221,79 @@
 
 .rangeTrack {
   position: relative;
+  padding: 1.2rem 0 0.6rem;
+  min-height: 3.5rem;
+}
+
+.rangeRail {
+  position: absolute;
+  top: 1rem;
+  left: 0;
+  right: 0;
   height: 6px;
-  background: #e2e8f0;
+  background: linear-gradient(90deg, #1e293b, rgba(37, 99, 235, 0.35));
   border-radius: 999px;
 }
 
-.rangeFill {
+.rangeMarker {
   position: absolute;
   top: 0;
-  left: 0;
-  bottom: 0;
-  border-radius: inherit;
-  background: linear-gradient(90deg, #60a5fa, #2563eb);
-}
-
-.rangeThumb {
-  position: absolute;
-  top: 50%;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: #facc15;
-  border: 2px solid #facc15;
-  transform: translate(-50%, -50%);
-  box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.25);
-}
-
-.rangeLabels {
   display: flex;
-  justify-content: space-between;
-  font-size: 0.75rem;
-  color: var(--color-text-secondary);
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+  transform: translateX(-50%);
+  min-width: 3.25rem;
 }
 
-.rangeCurrent {
-  color: var(--color-primary-dark);
+.rangeMarkerDot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: rgba(148, 163, 184, 0.6);
+  border: 2px solid rgba(148, 163, 184, 0.4);
+  box-shadow: 0 0 0 3px rgba(148, 163, 184, 0.12);
+}
+
+.rangeMarkerLabel {
+  font-size: 0.68rem;
   font-weight: 600;
+  color: var(--color-text-tertiary);
+  letter-spacing: 0.08em;
+}
+
+.rangeMarkerValue {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  white-space: nowrap;
+}
+
+.rangeMarkerLow .rangeMarkerDot {
+  background: rgba(148, 163, 184, 0.6);
+  border-color: rgba(148, 163, 184, 0.4);
+}
+
+.rangeMarkerOpen .rangeMarkerDot {
+  background: rgba(96, 165, 250, 0.8);
+  border-color: rgba(59, 130, 246, 0.35);
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.15);
+}
+
+.rangeMarkerClose .rangeMarkerDot {
+  background: rgba(250, 204, 21, 0.9);
+  border-color: rgba(234, 179, 8, 0.5);
+  box-shadow: 0 0 0 3px rgba(250, 204, 21, 0.22);
+}
+
+.rangeMarkerClose .rangeMarkerValue {
+  color: #fbbf24;
+}
+
+.rangeMarkerHigh .rangeMarkerDot {
+  background: rgba(192, 132, 252, 0.8);
+  border-color: rgba(168, 85, 247, 0.4);
+  box-shadow: 0 0 0 3px rgba(168, 85, 247, 0.18);
 }
 
 .positionHeadline {
@@ -289,6 +328,39 @@
 .averagePriceValue {
   color: #c084fc;
   font-weight: 600;
+}
+
+.positionMetrics {
+  margin-top: 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.positionMetricRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.75rem;
+}
+
+.positionMetricLabel {
+  font-size: 0.78rem;
+  color: var(--color-text-secondary);
+}
+
+.positionMetricValueGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  align-items: flex-end;
+  text-align: right;
+}
+
+.positionMetricValue {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
 }
 
 .pnlCard {
