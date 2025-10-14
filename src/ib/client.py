@@ -430,7 +430,18 @@ class IBAsyncClient:
                 yield await queue.get()
         finally:
             ticker.updateEvent -= handle  # type: ignore[attr-defined]
-            await self._run_with_ib(lambda client: client.cancelMktDepth(contract))
+            cancel_contract = getattr(ticker, "contract", None) or contract
+            is_smart_depth = getattr(ticker, "isSmartDepth", False)
+
+            def _cancel_depth(client: Any) -> Any:
+                try:
+                    return client.cancelMktDepth(
+                        cancel_contract, isSmartDepth=is_smart_depth
+                    )
+                except TypeError:
+                    return client.cancelMktDepth(cancel_contract)
+
+            await self._run_with_ib(_cancel_depth)
 
     async def stream_real_time_price(
         self,
