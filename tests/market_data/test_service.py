@@ -415,6 +415,9 @@ async def test_market_data_service_publishes_depth_and_price() -> None:
     assert dom_payload["total_bid_size"] == pytest.approx(5)
     assert dom_payload["metadata"]["venue"] == "CME"
     assert dom_payload["exchanges"] == []
+    assert dom_payload["price_scale"] == pytest.approx(1.0)
+    assert dom_payload["price_scale_source"] == "default"
+    assert dom_payload["metadata"]["price_scale"] == pytest.approx(1.0)
 
     price_channel, price_payload = publisher.messages[1]
     assert price_channel == "md.market.ticker"
@@ -425,11 +428,105 @@ async def test_market_data_service_publishes_depth_and_price() -> None:
     assert price_payload["bid_size"] == 80
     assert price_payload["volume"] == 12345
     assert price_payload["metadata"]["venue"] == "NASDAQ"
+    assert price_payload["price_scale"] == pytest.approx(1.0)
+    assert price_payload["price_scale_source"] == "default"
+    assert price_payload["metadata"]["price_scale"] == pytest.approx(1.0)
 
     latest_dom = await service.get_latest_dom(dom_id)
     latest_price = await service.get_latest_price(price_id)
     assert latest_dom == dom_payload
     assert latest_price == price_payload
+
+    await service.shutdown()
+
+
+@pytest.mark.anyio
+async def test_price_normalization_rules_scale_payloads() -> None:
+    settings = MarketDataServiceSettings(
+        price_normalization_rules={"FUT:MNQ": 0.5},
+        dom_throttle_seconds=0.0,
+        price_throttle_seconds=0.0,
+        auto_restart=False,
+    )
+    publisher = RecordingPublisher()
+    fake_ib = FakeIBClient()
+    service = MarketDataService(
+        settings,
+        ib_client_factory=lambda: fake_ib,
+        publisher=publisher,
+    )
+
+    subscription = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="CME",
+        currency="USD",
+        contract="MNQ-CONTRACT",
+        depth_rows=2,
+    )
+
+    sub_id = await service.upsert_subscription(subscription)
+
+    await fake_ib.wait_for_depth("MNQ-CONTRACT")
+    await fake_ib.wait_for_price("MNQ-CONTRACT")
+
+    snapshot = DOMSnapshot(
+        bids=(
+            DOMLevel(price=17400.0, size=1.0, market_maker="MM1", position=0),
+            DOMLevel(price=17399.5, size=2.0, market_maker="MM2", position=1),
+        ),
+        asks=(
+            DOMLevel(price=17400.5, size=1.5, market_maker="MM3", position=0),
+            DOMLevel(price=17401.0, size=1.0, market_maker="MM4", position=1),
+        ),
+        timestamp=datetime(2024, 5, 21, 12, 0, tzinfo=timezone.utc),
+    )
+    await fake_ib.push_depth("MNQ-CONTRACT", snapshot)
+
+    price_tick = RealTimePrice(
+        symbol="MNQ",
+        bid=17400.0,
+        ask=17400.5,
+        last=17400.25,
+        last_size=10,
+        close=17380.5,
+        timestamp=datetime(2024, 5, 21, 12, 1, tzinfo=timezone.utc),
+        bid_size=8,
+        ask_size=9,
+        open=17350.0,
+        high=17410.0,
+        low=17340.0,
+        volume=420,
+    )
+    await fake_ib.push_price("MNQ-CONTRACT", price_tick)
+
+    await asyncio.sleep(0.05)
+
+    assert len(publisher.messages) == 2
+
+    dom_payload = next(
+        payload for channel, payload in publisher.messages if channel.endswith("market.dom")
+    )
+    ticker_payload = next(
+        payload
+        for channel, payload in publisher.messages
+        if channel.endswith("market.ticker")
+    )
+
+    assert dom_payload["subscription_id"] == sub_id
+    assert dom_payload["price_scale"] == pytest.approx(0.5)
+    assert dom_payload["metadata"]["price_scale_source"].startswith("rule.")
+    assert dom_payload["best_bid"]["price"] == pytest.approx(8700.0)
+    assert dom_payload["best_ask"]["price"] == pytest.approx(8700.25)
+    assert dom_payload["mid_price"] == pytest.approx(8700.125)
+
+    assert ticker_payload["price_scale"] == pytest.approx(0.5)
+    assert ticker_payload["bid"] == pytest.approx(8700.0)
+    assert ticker_payload["ask"] == pytest.approx(8700.25)
+    assert ticker_payload["last"] == pytest.approx(8700.125)
+    assert ticker_payload["close"] == pytest.approx(8690.25)
+    assert ticker_payload["mid_price"] == pytest.approx(8700.125)
+    assert ticker_payload["spread"] == pytest.approx(0.25)
 
     await service.shutdown()
 

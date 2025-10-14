@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from typing import Tuple
+from typing import Mapping, Tuple
 
 __all__ = ["RiskServiceSettings", "load_risk_service_settings"]
 
@@ -43,6 +43,7 @@ class RiskServiceSettings:
     market_data_bar_channel: str = "market.bar"
     account_channel_prefix: str = ""
     account_positions_channel: str = "account.positions"
+    price_normalization_rules: Mapping[str, float] = field(default_factory=dict)
 
 
 def _split_env_list(value: str | None) -> tuple[str, ...]:
@@ -113,6 +114,10 @@ def load_risk_service_settings(env: dict[str, str] | None = None) -> RiskService
     account_positions_channel = env.get(
         "ACCOUNT_REDIS_POSITIONS_CHANNEL", defaults.account_positions_channel
     )
+    price_normalization_rules = _parse_price_normalization_rules(
+        env.get("RISK_PRICE_NORMALIZATION_RULES"),
+        default=defaults.price_normalization_rules,
+    )
 
     return RiskServiceSettings(
         app_name=app_name,
@@ -137,6 +142,7 @@ def load_risk_service_settings(env: dict[str, str] | None = None) -> RiskService
         market_data_bar_channel=market_data_bar_channel,
         account_channel_prefix=account_channel_prefix,
         account_positions_channel=account_positions_channel,
+        price_normalization_rules=price_normalization_rules,
         service_registry_enabled=_coerce_bool(
             env.get("RISK_SERVICE_REGISTRY_ENABLED"),
             default=defaults.service_registry_enabled,
@@ -170,3 +176,28 @@ def load_risk_service_settings(env: dict[str, str] | None = None) -> RiskService
             )
         ),
     )
+
+
+def _parse_price_normalization_rules(
+    raw: str | None, *, default: Mapping[str, float]
+) -> Mapping[str, float]:
+    if raw is None or not raw.strip():
+        return dict(default)
+
+    parsed: dict[str, float] = dict(default)
+    for segment in raw.split(","):
+        token = segment.strip()
+        if not token or "=" not in token:
+            continue
+        key, value = token.split("=", 1)
+        key_token = key.strip()
+        if not key_token:
+            continue
+        try:
+            scale = float(value.strip())
+        except (TypeError, ValueError):
+            continue
+        if scale <= 0.0:
+            continue
+        parsed[key_token] = scale
+    return parsed

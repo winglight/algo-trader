@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from typing import Tuple
+from typing import Mapping, Tuple
 
 __all__ = ["AccountServiceSettings", "load_account_settings"]
 
@@ -38,6 +38,7 @@ class AccountServiceSettings:
     service_registry_url: str | None = None
     service_registry_key: str = "services:registry"
     service_registry_heartbeat: float = 30.0
+    price_normalization_rules: Mapping[str, float] = field(default_factory=dict)
 
 
 def _split_env_list(value: str | None) -> tuple[str, ...]:
@@ -140,6 +141,11 @@ def load_account_settings(env: dict[str, str] | None = None) -> AccountServiceSe
         )
     )
 
+    price_normalization_rules = _parse_price_normalization_rules(
+        env.get("ACCOUNT_PRICE_NORMALIZATION_RULES"),
+        default=defaults.price_normalization_rules,
+    )
+
     return AccountServiceSettings(
         app_name=app_name,
         version=version,
@@ -166,4 +172,30 @@ def load_account_settings(env: dict[str, str] | None = None) -> AccountServiceSe
         service_registry_url=service_registry_url,
         service_registry_key=service_registry_key,
         service_registry_heartbeat=service_registry_heartbeat,
+        price_normalization_rules=price_normalization_rules,
     )
+
+
+def _parse_price_normalization_rules(
+    raw: str | None, *, default: Mapping[str, float]
+) -> Mapping[str, float]:
+    if raw is None or not raw.strip():
+        return dict(default)
+
+    parsed: dict[str, float] = dict(default)
+    for segment in raw.split(","):
+        token = segment.strip()
+        if not token or "=" not in token:
+            continue
+        key, value = token.split("=", 1)
+        key_token = key.strip()
+        if not key_token:
+            continue
+        try:
+            scale = float(value.strip())
+        except (TypeError, ValueError):
+            continue
+        if scale <= 0.0:
+            continue
+        parsed[key_token] = scale
+    return parsed
