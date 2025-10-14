@@ -95,10 +95,15 @@ export class MockRealtimeClient {
     }
 
     const delta = randomBetween(-1500, 2200);
+    const equity = Number((summary.equity + delta).toFixed(2));
+    const realizedDelta = delta * 0.35;
     const updatedSummary = {
       pnlDaily: Number((summary.pnlDaily + delta).toFixed(2)),
       pnlTotal: Number((summary.pnlTotal + delta).toFixed(2)),
-      equity: Number((summary.equity + delta).toFixed(2)),
+      pnlRealized: Number((summary.pnlRealized + realizedDelta).toFixed(2)),
+      pnlUnrealized: Number((summary.pnlUnrealized + (delta - realizedDelta)).toFixed(2)),
+      equity,
+      marginRatio: equity > 0 ? Number((summary.marginUsed / equity).toFixed(4)) : 0,
       updatedAt: new Date().toISOString()
     } satisfies Partial<typeof summary>;
 

@@ -9,6 +9,9 @@ export interface AccountSummary {
   marginUsed: number;
   pnlDaily: number;
   pnlTotal: number;
+  pnlRealized: number;
+  pnlUnrealized: number;
+  marginRatio: number;
   updatedAt: string;
 }
 
