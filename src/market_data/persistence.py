@@ -43,6 +43,7 @@ class ParquetPersistenceWorker:
         self._dom_writer: ParquetWriter | None = None
         self._started = False
         self._stopped = False
+        self._error: Exception | None = None
 
     async def start(self) -> None:
         """Initialise writers and launch the background worker if enabled."""
@@ -57,6 +58,7 @@ class ParquetPersistenceWorker:
             return
 
         self._queue = asyncio.Queue(maxsize=max(0, self.settings.max_queue_size))
+        self._error = None
         try:
             self._initialise_writers()
         except Exception:
@@ -99,6 +101,9 @@ class ParquetPersistenceWorker:
     ) -> None:
         """Queue bar payloads for persistence."""
 
+        if self._error is not None:
+            raise RuntimeError("Parquet persistence worker failed") from self._error
+
         if not self._started or self._queue is None:
             return
 
@@ -118,6 +123,9 @@ class ParquetPersistenceWorker:
         payload: Mapping[str, Any],
     ) -> None:
         """Queue DOM snapshots for persistence."""
+
+        if self._error is not None:
+            raise RuntimeError("Parquet persistence worker failed") from self._error
 
         if not self._started or self._queue is None:
             return
@@ -262,9 +270,27 @@ class ParquetPersistenceWorker:
                     message.records,
                     message.partition_keys,
                 )
-            except Exception:
+            except Exception as exc:
                 LOGGER.exception("Failed to write %s batch to Parquet", message.kind)
-                raise
+                self._handle_flush_error(exc)
+                break
+
+    def _handle_flush_error(self, exc: Exception) -> None:
+        self._error = exc
+        self._started = False
+
+        queue = self._queue
+        if queue is None:
+            return
+
+        while True:
+            with contextlib.suppress(asyncio.QueueEmpty):
+                queue.get_nowait()
+                continue
+            break
+
+        with contextlib.suppress(asyncio.QueueFull):
+            queue.put_nowait(None)
 
     def _select_writer(self, kind: str) -> ParquetWriter | None:
         if kind == "bar":
