@@ -3,7 +3,7 @@
 -- deprecated tables that are now backed by Redis or Parquet storage.
 
 CREATE TABLE IF NOT EXISTS `orders` (
-    `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     `command_id` VARCHAR(191) NULL,
     `order_id` VARCHAR(191) NULL,
     `client_order_id` VARCHAR(191) NULL,
@@ -58,7 +58,8 @@ CREATE TABLE IF NOT EXISTS `orders` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `risk_rules` (
-    `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `rule_id` VARCHAR(191) NOT NULL,
     `symbol` VARCHAR(191) NOT NULL,
     `stop_loss_price` DOUBLE NULL,
     `take_profit_price` DOUBLE NULL,
@@ -72,10 +73,12 @@ CREATE TABLE IF NOT EXISTS `risk_rules` (
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
+    UNIQUE KEY `ux_risk_rules_rule_id` (`rule_id`),
     UNIQUE KEY `ux_risk_rules_symbol` (`symbol`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `strategies` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     `strategy_id` VARCHAR(191) NOT NULL,
     `strategy_type` VARCHAR(191) NOT NULL,
     `title` VARCHAR(191) NOT NULL,
@@ -85,13 +88,14 @@ CREATE TABLE IF NOT EXISTS `strategies` (
     `schedule` JSON NULL,
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    PRIMARY KEY (`strategy_id`),
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `ux_strategies_strategy_id` (`strategy_id`),
     KEY `ix_strategies_enabled` (`enabled`),
     KEY `ix_strategies_updated` (`updated_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `config` (
-    `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     `config_key` VARCHAR(191) NOT NULL,
     `config_value` TEXT NOT NULL,
     `description` TEXT NULL,
@@ -102,6 +106,7 @@ CREATE TABLE IF NOT EXISTS `config` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `optimizer_jobs` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     `job_id` VARCHAR(191) NOT NULL,
     `strategy_id` VARCHAR(191) NOT NULL,
     `objective` VARCHAR(128) NOT NULL,
@@ -113,14 +118,16 @@ CREATE TABLE IF NOT EXISTS `optimizer_jobs` (
     `error` TEXT NULL,
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    PRIMARY KEY (`job_id`),
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `ux_optimizer_jobs_job_id` (`job_id`),
     KEY `ix_optimizer_jobs_strategy` (`strategy_id`),
     KEY `ix_optimizer_jobs_status` (`status`),
     KEY `ix_optimizer_jobs_created` (`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `notifications` (
-    `id` VARCHAR(64) NOT NULL,
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `notification_id` VARCHAR(64) NOT NULL,
     `message` TEXT NOT NULL,
     `level` VARCHAR(32) NOT NULL DEFAULT 'info',
     `category` VARCHAR(64) NOT NULL DEFAULT 'general',
@@ -131,12 +138,15 @@ CREATE TABLE IF NOT EXISTS `notifications` (
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
+    UNIQUE KEY `ux_notifications_notification_id` (`notification_id`),
     KEY `ix_notifications_created` (`created_at`),
     KEY `ix_notifications_is_read` (`is_read`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `schema_migrations` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     `version` VARCHAR(255) NOT NULL,
     `applied_at` DATETIME NOT NULL,
-    PRIMARY KEY (`version`)
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `ux_schema_migrations_version` (`version`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

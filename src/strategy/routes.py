@@ -175,6 +175,7 @@ def _serialize_strategy_record(record: StrategyRecord) -> dict[str, Any]:
     payload = _serialize_strategy_config(record.to_config())
     payload["created_at"] = _isoformat(record.created_at)
     payload["updated_at"] = _isoformat(record.updated_at)
+    payload["db_id"] = record.db_id
     return payload
 
 
@@ -192,6 +193,7 @@ def _serialize_risk_settings(
         "notify_on_breach": settings.notify_on_breach,
         "created_at": _isoformat(settings.created_at),
         "updated_at": _isoformat(settings.updated_at),
+        "db_id": settings.db_id,
     }
 
 
