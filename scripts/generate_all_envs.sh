@@ -22,6 +22,77 @@ DEFAULT_GENERATORS: tuple[str, ...] = (
     "generate_strategy_env.py",
 )
 
+ENV_OUTPUT_PATHS: tuple[pathlib.Path, ...] = (
+    pathlib.Path("config/account.env"),
+    pathlib.Path("config/market_data_service.env"),
+    pathlib.Path("config/optimizer_service.env"),
+    pathlib.Path("config/orders_service.env"),
+    pathlib.Path("config/risk_service.env"),
+    pathlib.Path("config/strategy_service.env"),
+)
+
+_IB_SETTING_KEYS: tuple[str, ...] = (
+    "IB_CLIENT_ID",
+    "IB_CONNECT_TIMEOUT",
+    "IB_READ_ONLY",
+    "IB_ACCOUNT",
+    "IB_MARKET_DATA_DEPTH_ROWS",
+    "IB_MARKET_DATA_QUEUE_SIZE",
+)
+
+
+def _extract_values(path: pathlib.Path, keys: Iterable[str]) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        if not raw_line or raw_line.lstrip().startswith("#"):
+            continue
+        key, sep, value = raw_line.partition("=")
+        key = key.strip()
+        if not sep or key not in keys:
+            continue
+        values[key] = value.strip()
+    return values
+
+
+def _apply_replacements(path: pathlib.Path, replacements: dict[str, str]) -> None:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    updated = False
+
+    existing_keys = {line.split("=", 1)[0].strip() for line in lines if "=" in line}
+
+    for index, line in enumerate(lines):
+        if "=" not in line:
+            continue
+        key, _, _ = line.partition("=")
+        key = key.strip()
+        if key in replacements:
+            new_line = f"{key}={replacements[key]}"
+            if new_line != line:
+                lines[index] = new_line
+                updated = True
+
+    missing_keys = [key for key in replacements if key not in existing_keys]
+    for key in missing_keys:
+        lines.append(f"{key}={replacements[key]}")
+        updated = True
+
+    if updated:
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _copy_ib_settings(project_root: pathlib.Path, env_paths: Iterable[pathlib.Path]) -> None:
+    for relative_path in env_paths:
+        env_path = project_root / relative_path
+        if not env_path.exists():
+            continue
+        example_path = env_path.with_suffix(env_path.suffix + ".example")
+        if not example_path.exists():
+            continue
+        replacements = _extract_values(example_path, _IB_SETTING_KEYS)
+        if not replacements:
+            continue
+        _apply_replacements(env_path, replacements)
+
 
 def _run_generators(generator_scripts: Iterable[str]) -> None:
     script_dir = pathlib.Path(__file__).resolve().parent
@@ -36,6 +107,7 @@ def _run_generators(generator_scripts: Iterable[str]) -> None:
         subprocess.run([python_executable, str(script_path), "--overwrite"], check=True)
 
     print(f"Environment files generated in {project_root / 'config'}")
+    _copy_ib_settings(project_root, ENV_OUTPUT_PATHS)
 
 
 def main(args: list[str]) -> None:
