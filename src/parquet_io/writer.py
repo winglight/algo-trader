@@ -1,6 +1,7 @@
 """Partition-aware Parquet writer."""
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Mapping, Optional, Sequence
@@ -43,6 +44,7 @@ class ParquetWriter:
         table = pa.Table.from_pylist(record_list, schema=self.schema)
         target_directory = self._resolve_partition_path(partition_keys or {})
         file_path = target_directory / f"{self.file_prefix}.parquet"
+        self._maybe_consolidate_legacy_files(target_directory, file_path)
         pq.write_table(table, file_path, append=file_path.exists())
         return file_path
 
@@ -67,6 +69,34 @@ class ParquetWriter:
             directory = directory / f"{column}={self._sanitize_partition_value(value)}"
         directory.mkdir(parents=True, exist_ok=True)
         return directory
+
+    def _maybe_consolidate_legacy_files(self, directory: Path, consolidated_path: Path) -> None:
+        if consolidated_path.exists():
+            return
+
+        legacy_files = sorted(directory.glob(f"{self.file_prefix}-*.parquet"))
+        if not legacy_files:
+            return
+
+        pq_writer: pq.ParquetWriter | None = None
+        try:
+            for legacy_file in legacy_files:
+                parquet_file = pq.ParquetFile(legacy_file)
+                for batch in parquet_file.iter_batches():
+                    table = pa.Table.from_batches([batch], schema=self.schema)
+                    if pq_writer is None:
+                        pq_writer = pq.ParquetWriter(consolidated_path, self.schema)
+                    pq_writer.write_table(table)
+        finally:
+            if pq_writer is not None:
+                pq_writer.close()
+
+        if pq_writer is None:
+            return
+
+        for legacy_file in legacy_files:
+            with contextlib.suppress(OSError):
+                legacy_file.unlink()
 
     @staticmethod
     def _sanitize_partition_value(value: object) -> str:
