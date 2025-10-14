@@ -150,6 +150,9 @@ class OrderRepository(BaseRepository):
         if query.order_source:
             conditions.append("order_source = ?")
             params.append(query.order_source.value)
+        if query.rule_id:
+            conditions.append("rule_id = ?")
+            params.append(query.rule_id)
         if query.account:
             conditions.append("account = ?")
             params.append(query.account)

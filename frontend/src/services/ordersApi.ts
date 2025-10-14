@@ -24,6 +24,7 @@ export interface OrderRecordPayload {
   source?: string | null;
   strategy?: string | null;
   strategy_name?: string | null;
+  rule_id?: string | null;
   metadata?: Record<string, unknown> | null;
   [key: string]: unknown;
 }
@@ -55,6 +56,7 @@ export interface OrderListParams {
   start?: string;
   end?: string;
   includeDeleted?: boolean;
+  ruleId?: string;
 }
 
 export interface OrderListResult {
@@ -273,7 +275,8 @@ export const mapOrderRecord = (payload: OrderRecordPayload): OrderItem => ({
   price: resolvePrice(payload),
   status: normalizeStatus(payload.status),
   source: resolveSource(payload),
-  updatedAt: resolveTimestamp(payload)
+  updatedAt: resolveTimestamp(payload),
+  ruleId: payload.rule_id ?? null
 });
 
 const resolveIdentifier = (payload: OrderEventPayload): string | null => {
@@ -376,6 +379,9 @@ export const listOrders = async (
   }
   if (params.includeDeleted) {
     searchParams.set('include_deleted', 'true');
+  }
+  if (params.ruleId) {
+    searchParams.set('rule_id', params.ruleId);
   }
 
   const query = searchParams.toString();
