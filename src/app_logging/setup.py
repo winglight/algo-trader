@@ -11,6 +11,30 @@ from typing import Any
 from .config import LoggingConfig
 from .context import ContextRequestIdManager, RequestIdFilter
 
+
+class _IBAsyncCancellationFilter(logging.Filter):
+    """Filter out expected IB cancellation errors from the logs."""
+
+    _CANCELLATION_PHRASES = (
+        "historical market data service error message:api historical data query cancelled",
+    )
+
+    def filter(self, record: logging.LogRecord) -> bool:  # noqa: D401 - inherited
+        if record.name != "ib_async.wrapper":
+            return True
+        message = record.getMessage().lower()
+        return not any(phrase in message for phrase in self._CANCELLATION_PHRASES)
+
+
+def _install_ib_async_filters() -> None:
+    """Ensure benign IB cancellation errors do not surface as log noise."""
+
+    ib_logger = logging.getLogger("ib_async.wrapper")
+    for existing in ib_logger.filters:
+        if isinstance(existing, _IBAsyncCancellationFilter):
+            return
+    ib_logger.addFilter(_IBAsyncCancellationFilter())
+
 __all__ = ["setup_logging"]
 
 
@@ -101,6 +125,8 @@ def setup_logging(config: LoggingConfig) -> logging.Logger:
         stream_handler.setFormatter(formatter)
         stream_handler._algo_trader_managed = True  # type: ignore[attr-defined]
         root_logger.addHandler(stream_handler)
+
+    _install_ib_async_filters()
 
     logger = logging.getLogger(config.module_name)
     logger.setLevel(level)
