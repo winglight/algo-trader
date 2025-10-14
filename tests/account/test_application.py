@@ -308,6 +308,9 @@ async def test_positions_endpoint_returns_positions() -> None:
         assert data["account"] == account_id
         assert data["count"] == 2
         assert len(data["positions"]) == 2
+        for position in data["positions"]:
+            assert position["price_scale"] == pytest.approx(1.0)
+            assert position["price_scale_source"] == "default"
         assert ib_client.summary_calls == 1
         assert ib_client.positions_calls == 1
 
@@ -445,3 +448,61 @@ async def test_subscribe_and_unsubscribe_endpoints_drive_scheduler() -> None:
     channels = [channel for channel, _ in redis_manager.client.messages]
     assert f"test:{settings.redis_account_channel}" in channels
     assert f"test:{settings.redis_positions_channel}" in channels
+
+
+@pytest.mark.anyio("asyncio")
+async def test_positions_endpoint_applies_normalization_rules() -> None:
+    redis_manager = DummyRedisManager()
+    account_id = "DU555555"
+    ib_client = DummyIBClient(
+        _build_summary(account_id),
+        [
+            PositionItem(
+                account=account_id,
+                contract_id=10,
+                symbol="MNQ",
+                sec_type="FUT",
+                exchange="CME",
+                currency="USD",
+                position=1.0,
+                avg_cost=15800.0,
+            ),
+            PositionItem(
+                account=account_id,
+                contract_id=11,
+                symbol="AAPL",
+                sec_type="STK",
+                exchange="NASDAQ",
+                currency="USD",
+                position=5.0,
+                avg_cost=190.0,
+            ),
+        ],
+    )
+
+    resources = AccountServiceResources(
+        redis_manager=redis_manager,
+        ib_client_factory=lambda: ib_client,  # type: ignore[arg-type]
+    )
+
+    settings = AccountServiceSettings(
+        cors_enabled=False,
+        publish_on_startup=False,
+        price_normalization_rules={"FUT:MNQ": 0.5},
+    )
+
+    app = create_app(settings=settings, resources=resources)
+
+    with TestClient(app) as client:
+        response = client.get("/positions")
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["count"] == 2
+        mnq = next(pos for pos in payload["positions"] if pos["symbol"] == "MNQ")
+        assert mnq["avg_cost"] == pytest.approx(7900.0)
+        assert mnq["price_scale"] == pytest.approx(0.5)
+        assert mnq["price_scale_source"] == "rule.FUT:MNQ"
+        aapl = next(pos for pos in payload["positions"] if pos["symbol"] == "AAPL")
+        assert aapl["avg_cost"] == pytest.approx(190.0)
+        assert aapl["price_scale"] == pytest.approx(1.0)
+        assert aapl["price_scale_source"] == "default"

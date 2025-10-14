@@ -62,6 +62,10 @@ class AccountPosition(BaseModel):
     currency: str | None = Field(None, description="Position currency")
     position: float = Field(..., description="Net position size")
     avg_cost: float = Field(..., description="Average fill cost")
+    price_scale: float = Field(1.0, description="Scaling factor applied to avg_cost")
+    price_scale_source: str | None = Field(
+        None, description="Origin of the price normalisation rule"
+    )
 
 
 class AccountPositionsResponse(BaseModel):
