@@ -202,9 +202,26 @@ const computePnl = (position: PositionItem | null, currentPrice: number | null) 
   return { value: pnlValue, percent: pnlPercent };
 };
 
-const computeDistribution = (bars: MarketBar[], lastPrice: number | null) => {
+interface DistributionMarker {
+  key: 'low' | 'open' | 'close' | 'high';
+  label: string;
+  value: number | null;
+  percent: number;
+}
+
+const clampPercent = (value: number | null, fallback: number): number => {
+  if (value == null || Number.isNaN(value)) {
+    return fallback;
+  }
+  return Math.max(0, Math.min(100, value));
+};
+
+const computeDistribution = (
+  bars: MarketBar[],
+  markerValues: { open: number | null; close: number | null }
+) => {
   if (!bars.length) {
-    return { low: null, high: null, position: 0 };
+    return { low: null, high: null, markers: [] as DistributionMarker[] };
   }
   const lows = bars
     .map((bar) => bar.low)
@@ -213,16 +230,34 @@ const computeDistribution = (bars: MarketBar[], lastPrice: number | null) => {
     .map((bar) => bar.high)
     .filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
   if (!lows.length || !highs.length) {
-    return { low: null, high: null, position: 0 };
+    return { low: null, high: null, markers: [] as DistributionMarker[] };
   }
   const low = Math.min(...lows);
   const high = Math.max(...highs);
-  if (lastPrice === null || Number.isNaN(lastPrice) || high === low) {
-    return { low, high, position: 0 };
-  }
-  const ratio = ((lastPrice - low) / (high - low)) * 100;
-  const position = Math.max(0, Math.min(100, ratio));
-  return { low, high, position };
+  const range = high - low;
+  const percentFor = (value: number | null): number | null => {
+    if (value == null || Number.isNaN(value) || !Number.isFinite(value) || range <= 0) {
+      return null;
+    }
+    return ((value - low) / range) * 100;
+  };
+  const markers: DistributionMarker[] = [
+    { key: 'low', label: 'L', value: low, percent: 0 },
+    {
+      key: 'open',
+      label: 'O',
+      value: markerValues.open,
+      percent: clampPercent(percentFor(markerValues.open), 0)
+    },
+    {
+      key: 'close',
+      label: 'C',
+      value: markerValues.close,
+      percent: clampPercent(percentFor(markerValues.close), 50)
+    },
+    { key: 'high', label: 'H', value: high, percent: 100 }
+  ];
+  return { low, high, markers };
 };
 
 function MarketMonitorPanel({
@@ -268,11 +303,36 @@ function MarketMonitorPanel({
   const changePercent =
     ticker?.changePercent ?? (changeValue !== null && referencePrice ? (changeValue / referencePrice) * 100 : null);
 
-  const distribution = useMemo(() => computeDistribution(bars, effectiveLastPrice), [bars, effectiveLastPrice]);
-  const { value: pnlValue, percent: pnlPercent } = useMemo(
-    () => computePnl(position, effectiveLastPrice),
-    [position, effectiveLastPrice]
+  const effectiveClosePrice = ticker?.last ?? latestBar?.close ?? null;
+  const markPrice = position?.markPrice ?? effectiveClosePrice;
+  const distribution = useMemo(
+    () =>
+      computeDistribution(bars, {
+        open: latestBar?.open ?? null,
+        close: effectiveClosePrice
+      }),
+    [bars, latestBar?.open, effectiveClosePrice]
   );
+  const computedPnl = useMemo(() => computePnl(position, markPrice), [position, markPrice]);
+  const livePnlValue = position?.pnl ?? computedPnl.value;
+  const livePnlPercent = useMemo(() => {
+    if (!position || livePnlValue == null || Number.isNaN(livePnlValue)) {
+      return computedPnl.percent;
+    }
+    const quantity = Math.abs(position.quantity ?? 0);
+    if (!quantity) {
+      return computedPnl.percent;
+    }
+    const avg = position.avgPrice ?? null;
+    if (avg == null || Number.isNaN(avg) || avg === 0) {
+      return computedPnl.percent;
+    }
+    const base = avg * quantity;
+    if (base === 0) {
+      return computedPnl.percent;
+    }
+    return (livePnlValue / base) * 100;
+  }, [computedPnl.percent, livePnlValue, position]);
 
   const resolvedStopLoss = useMemo(() => resolveRiskPrice(riskRule, 'stopLoss', position), [riskRule, position]);
   const resolvedTakeProfit = useMemo(() => resolveRiskPrice(riskRule, 'takeProfit', position), [riskRule, position]);
@@ -327,9 +387,10 @@ function MarketMonitorPanel({
   const takeProfitPercent = avgPrice && takeProfitPrice != null ? ((takeProfitPrice - avgPrice) / avgPrice) * 100 : null;
 
   const positionNotional =
-    position && effectiveLastPrice != null ? effectiveLastPrice * Math.abs(position.quantity ?? 0) : null;
+    position && markPrice != null ? markPrice * Math.abs(position.quantity ?? 0) : null;
 
-  const formattedCurrentPrice = formatPriceWithTick(effectiveLastPrice, positionSymbol);
+  const formattedMarkPrice = formatPriceWithTick(markPrice, positionSymbol);
+  const formattedLastPrice = formatPriceWithTick(effectiveClosePrice, positionSymbol);
   const formattedAvgPrice = formatPriceWithTick(avgPrice, positionSymbol);
   const formattedLow = formatPriceWithTick(distribution.low, positionSymbol);
   const formattedHigh = formatPriceWithTick(distribution.high, positionSymbol);
@@ -398,6 +459,24 @@ function MarketMonitorPanel({
     }
     return next;
   }, [effectiveLastPrice, fixedRule, position, stopLossPrice, takeProfitPrice]);
+
+  const distributionMarkers = useMemo(
+    () =>
+      distribution.markers.map((marker) => {
+        let value: string;
+        if (marker.key === 'low') {
+          value = formattedLow;
+        } else if (marker.key === 'high') {
+          value = formattedHigh;
+        } else if (marker.key === 'close') {
+          value = formattedLastPrice;
+        } else {
+          value = formatPriceWithTick(marker.value, positionSymbol);
+        }
+        return { ...marker, displayValue: value };
+      }),
+    [distribution.markers, formattedHigh, formattedLastPrice, formattedLow, positionSymbol]
+  );
 
   const domSummary = useMemo(() => {
     if (domSeries.length === 0) {
@@ -575,53 +654,66 @@ function MarketMonitorPanel({
                 <span className={`${styles.statusSub} ${changePercentClass}`.trim()}>{formatPercent(changePercent)}</span>
               </div>
             </div>
-            <div className={styles.summaryDistribution}>
-              <span className={styles.statusLabel}>Intraday price distribution</span>
-              <div className={styles.rangeTrack}>
-                <div className={styles.rangeFill} style={{ width: `${distribution.position}%` }} />
-                <div className={styles.rangeThumb} style={{ left: `${distribution.position}%` }} />
-              </div>
-              <div className={styles.rangeLabels}>
-                <span>L {formattedLow}</span>
-                <span className={styles.rangeCurrent}>{formattedCurrentPrice}</span>
-                <span>H {formattedHigh}</span>
-              </div>
+          <div className={styles.summaryDistribution}>
+            <span className={styles.statusLabel}>Intraday price distribution</span>
+            <div className={styles.rangeTrack}>
+              <div className={styles.rangeRail} />
+              {distributionMarkers.map((marker) => (
+                <div
+                  key={marker.key}
+                  className={`${styles.rangeMarker} ${styles[`rangeMarker${marker.key.charAt(0).toUpperCase() + marker.key.slice(1)}`] ?? ''}`.trim()}
+                  style={{ left: `${marker.percent}%` }}
+                >
+                  <span className={styles.rangeMarkerDot} />
+                  <span className={styles.rangeMarkerLabel}>{marker.label}</span>
+                  <span className={styles.rangeMarkerValue}>{marker.displayValue}</span>
+                </div>
+              ))}
             </div>
           </div>
-          <div className={styles.positionCard}>
-            <div className={styles.statusLabel}>Position</div>
-            <div className={styles.positionHeadline}>
+        </div>
+        <div className={styles.positionCard}>
+          <div className={styles.statusLabel}>Position</div>
+          <div className={styles.positionHeadline}>
               {position
                 ? `${position.direction === 'long' ? 'Long' : 'Short'} ${formatQuantity(Math.abs(position.quantity ?? 0))}`
                 : 'No position'}
             </div>
-            <div className={styles.positionSubValue}>{formatCurrency(positionNotional)}</div>
-            <div className={styles.positionLines}>
-              <div className={styles.positionLine}>
-                <span>Current Price</span>
-                <span className={styles.currentPriceValue}>{formattedCurrentPrice}</span>
-              </div>
-              <div className={styles.positionLine}>
-                <span>Average cost</span>
-                <span className={styles.averagePriceValue}>{formattedAvgPrice}</span>
-              </div>
+          <div className={styles.positionSubValue}>{formatCurrency(positionNotional)}</div>
+          <div className={styles.positionLines}>
+            <div className={styles.positionLine}>
+              <span>Current Price</span>
+              <span className={styles.currentPriceValue}>{formattedMarkPrice}</span>
+            </div>
+            <div className={styles.positionLine}>
+              <span>Average cost</span>
+              <span className={styles.averagePriceValue}>{formattedAvgPrice}</span>
             </div>
           </div>
-          <div className={styles.pnlCard}>
-            <span className={styles.statusLabel}>Live PnL</span>
-            <span
-              className={`${styles.pnlValue} ${
-                pnlValue == null
-                  ? ''
-                  : pnlValue >= 0
-                    ? styles.pnlPositive
-                    : styles.pnlNegative
-              }`.trim()}
-            >
-              {formatCurrency(pnlValue)}
-            </span>
-            <span className={styles.pnlPercent}>{formatPercent(pnlPercent)}</span>
+          <div className={styles.positionMetrics}>
+            <div className={styles.positionMetricRow}>
+              <span className={styles.positionMetricLabel}>浮动盈亏</span>
+              <div className={styles.positionMetricValueGroup}>
+                <span
+                  className={`${styles.pnlValue} ${
+                    livePnlValue == null
+                      ? ''
+                      : livePnlValue >= 0
+                        ? styles.pnlPositive
+                        : styles.pnlNegative
+                  }`.trim()}
+                >
+                  {formatCurrency(livePnlValue)}
+                </span>
+                <span className={styles.pnlPercent}>{formatPercent(livePnlPercent)}</span>
+              </div>
+            </div>
+            <div className={styles.positionMetricRow}>
+              <span className={styles.positionMetricLabel}>最新价</span>
+              <span className={styles.positionMetricValue}>{formattedLastPrice}</span>
+            </div>
           </div>
+        </div>
           <div className={styles.riskCard}>
             <div className={styles.riskHeader}>
               <span>Risk Rules</span>

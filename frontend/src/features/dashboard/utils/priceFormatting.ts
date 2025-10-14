@@ -36,9 +36,7 @@ export function formatPriceWithTick(
   if (value == null || Number.isNaN(value)) {
     return '-';
   }
-  const tickValue = getTickValue(symbol);
-  const normalized = tickValue ? value / tickValue : value;
-  return normalized.toLocaleString('en-US', {
+  return value.toLocaleString('en-US', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2
   });
