@@ -127,10 +127,22 @@ def test_risk_service_endpoints_flow(risk_client: tuple[TestClient, DummyPublish
     response = client.post("/risk/rules", json=rule_payload)
     assert response.status_code == 201
 
+    auto_id_payload = {
+        "symbol": "MSFT",
+        "enabled": True,
+        "position_limit": {"max_net": 2},
+    }
+
+    response = client.post("/risk/rules", json=auto_id_payload)
+    assert response.status_code == 201
+    generated_rule = response.json()["rule"]
+    assert generated_rule["rule_id"]
+    assert generated_rule["symbol"] == "MSFT"
+
     response = client.get("/risk/rules")
     assert response.status_code == 200
     items = response.json()["items"]
-    assert items[0]["rule_id"] == "rule-1"
+    assert {item["rule_id"] for item in items} >= {"rule-1", generated_rule["rule_id"]}
 
     decision_payload = {
         "symbol": "AAPL",
