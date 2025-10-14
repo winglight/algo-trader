@@ -427,7 +427,8 @@ class IBAsyncClient:
                 yield await queue.get()
         finally:
             ticker.updateEvent -= handle  # type: ignore[attr-defined]
-            await self._run_with_ib(lambda client: client.cancelMktDepth(contract))
+            cancel_arg = _resolve_market_data_cancel_arg(ticker, contract)
+            await self._run_with_ib(lambda client: client.cancelMktDepth(cancel_arg))
 
     async def stream_real_time_price(
         self,
@@ -485,7 +486,8 @@ class IBAsyncClient:
                 pending_event -= handle_pending  # type: ignore[attr-defined]
             else:  # pragma: no cover - fallback when pending event unavailable
                 ticker.updateEvent -= handle_update  # type: ignore[attr-defined]
-            await self._run_with_ib(lambda client: client.cancelMktData(contract))
+            cancel_arg = _resolve_market_data_cancel_arg(ticker, contract)
+            await self._run_with_ib(lambda client: client.cancelMktData(cancel_arg))
 
     async def stream_tick_by_tick_data(
         self,
@@ -785,6 +787,20 @@ def _resolve_reference_ticker(ib: Any, contract: Any, fallback: Any) -> Any:
         else:
             if reference is not None:
                 return reference
+    return fallback
+
+
+def _resolve_market_data_cancel_arg(ticker: Any, fallback: Any) -> Any:
+    """Return the most specific identifier available for cancelling market data."""
+
+    if ticker is None:
+        return fallback
+
+    for attribute in ("reqId", "tickerId", "ticker_id", "requestId"):
+        req_id = _optional_int(getattr(ticker, attribute, None))
+        if req_id is not None:
+            return req_id
+
     return fallback
 
 
