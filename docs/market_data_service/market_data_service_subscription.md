@@ -28,7 +28,7 @@
 
 ### 2.4 `ParquetPersistenceWorker`
 - 位于 `src/market_data/persistence.py`，在服务启动时作为后台任务运行：
-  - `enqueue_bars()`/`enqueue_dom()` 接收实时或历史批次的数据，并根据 `symbol/timeframe/date`（K 线）或 `symbol/date`（DOM）进行分区写入，目录默认为 `data/market-data/{bars,dom}`。
+  - `enqueue_bars()`/`enqueue_dom()` 接收实时或历史批次的数据，并根据 `symbol/date`（K 线、DOM）进行分区写入，目录默认为 `data/market-data/<timeframe>` 与 `data/market-data/dom`。
   - 内部使用可配置的批量大小与 flush 周期（默认 200 条、5 秒）聚合写入，避免在订阅协程内阻塞。
   - 写入失败时记录日志并自动跳过当前批次，确保订阅推送不会被中断；服务关闭时会 flush 并关闭底层 Parquet Writer。
 

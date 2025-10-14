@@ -168,7 +168,11 @@ async def websocket_events(websocket: WebSocket) -> None:
                     client_id,
                     ", ".join(topics) if topics else "<none>",
                 )
-                await coordinator.unsubscribe(client_id, topics)
+                to_stop = await coordinator.unsubscribe(client_id, topics)
+                if stream_manager is not None:
+                    await stream_manager.remove_topics(client_id, topics)
+                    if to_stop:
+                        await stream_manager.stop_streams(to_stop)
 
             LOGGER.info("Sending WebSocket response to %s: %s", client_id, response)
             await _send_json_safe(websocket, response)
@@ -178,6 +182,8 @@ async def websocket_events(websocket: WebSocket) -> None:
     finally:
         LOGGER.info("Cleaning up WebSocket client %s", client_id)
         await hub.unregister_client(client_id)
+        if stream_manager is not None:
+            await stream_manager.release_client(client_id)
         if coordinator is not None:
             await coordinator.release_client(client_id)
 
@@ -196,10 +202,11 @@ def _build_subscription_ack(
             "enable_ticker": record.enable_ticker,
             "enable_bars": record.enable_bars,
         },
-        "metadata": dict(record.metadata),
     }
     if record.timeframe is not None:
         payload["timeframe"] = record.timeframe
+    if record.metadata:
+        payload["metadata"] = dict(record.metadata)
 
     snapshots: dict[str, Any] = {}
     dom_snapshot = details.snapshots.get("dom") if details.snapshots else None

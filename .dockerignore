@@ -11,3 +11,5 @@ logs/
 data/
 tests/
 docker-compose.yml
+
+data/market-data/

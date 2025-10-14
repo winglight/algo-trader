@@ -98,13 +98,13 @@ class MarketDataPersistenceSettings:
 
     enabled: bool = True
     base_path: str = "data/market-data"
-    bars_subdirectory: str = "bars"
+    bars_subdirectory: str | None = None
     dom_subdirectory: str = "dom"
     dom_metrics_subdirectory: str = "dom_metrics"
     flush_interval_seconds: float = 5.0
     max_batch_size: int = 200
     max_queue_size: int = 1000
-    bar_partition_columns: tuple[str, ...] = ("symbol", "timeframe", "date")
+    bar_partition_columns: tuple[str, ...] = ("symbol", "date")
     dom_partition_columns: tuple[str, ...] = ("symbol", "date")
     dom_metrics_partition_columns: tuple[str, ...] = ("symbol", "date")
 
@@ -394,6 +394,8 @@ def load_market_data_settings(env: Mapping[str, str] | None = None) -> MarketDat
     persistence_bars_subdir = env.get(
         "MARKET_DATA_PERSISTENCE_BARS_SUBDIR", persistence_defaults.bars_subdirectory
     )
+    if persistence_bars_subdir is not None:
+        persistence_bars_subdir = persistence_bars_subdir.strip() or None
     persistence_dom_subdir = env.get(
         "MARKET_DATA_PERSISTENCE_DOM_SUBDIR", persistence_defaults.dom_subdirectory
     )

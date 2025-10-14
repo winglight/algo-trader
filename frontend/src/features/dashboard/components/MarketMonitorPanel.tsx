@@ -451,7 +451,8 @@ function MarketMonitorPanel({
     tickSize: priceTickSize
   });
   const formattedAvgPrice = formatPriceWithTick(avgPrice, positionSymbol, {
-    tickSize: priceTickSize
+    tickSize: priceTickSize,
+    reference: markPrice ?? undefined
   });
   const formattedLow = formatPriceWithTick(distribution.low, positionSymbol, {
     tickSize: priceTickSize

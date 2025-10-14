@@ -61,6 +61,7 @@ except Exception:  # pragma: no cover - database optional
 from .notifications import NotificationManager, NotificationRepository
 from .notification_settings import NotificationDispatcher, NotificationSettingsManager
 from .market_data import BackfillManager, MarketDataCatalog, MarketDataServiceClient
+from .market_stream import MarketSubscriptionStreamManager
 from .market_subscriptions import MarketSubscriptionCoordinator
 from .backfill_worker import MarketDataBackfillWorker
 from .resources import AppResources
@@ -525,6 +526,24 @@ def create_app(
     if subscription_coordinator is None and market_data_client is not None:
         subscription_coordinator = MarketSubscriptionCoordinator(market_data_client)
     app.state.market_subscription_coordinator = subscription_coordinator
+
+    stream_manager = resources.market_stream_manager
+    if (
+        stream_manager is None
+        and subscription_coordinator is not None
+        and market_data_client is not None
+    ):
+        stream_manager = MarketSubscriptionStreamManager(
+            hub,
+            subscription_coordinator,
+            market_data_client,
+            poll_interval=settings.market_data_poll_interval,
+            min_poll_interval=settings.market_data_poll_interval_min,
+            max_poll_interval=settings.market_data_poll_interval_max,
+            throttle_backoff=settings.market_data_poll_backoff,
+            throttle_recovery=settings.market_data_poll_recovery,
+        )
+    app.state.market_stream_manager = stream_manager
 
     backfill_worker = resources.backfill_worker
     if (

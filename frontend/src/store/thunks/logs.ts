@@ -9,6 +9,7 @@ import {
   fetchLogs as fetchLogsRequest,
   streamLogs as streamLogsRequest
 } from '@services/logsApi';
+import { expandLevels } from '../../utils/logLevels';
 
 export interface FetchLogsArgs extends Partial<LogQueryParams> {}
 
@@ -20,10 +21,13 @@ export const fetchLogs = createAsyncThunk<
   const state = getState();
   const current = state.logs;
 
+  const requestedLevels = params?.levels ?? current.filters.levels;
+  const effectiveLevels = expandLevels(requestedLevels ?? []);
+
   const query: LogQueryParams = {
     page: params?.page ?? current.page,
     pageSize: params?.pageSize ?? current.pageSize,
-    levels: params?.levels ?? current.filters.levels,
+    levels: effectiveLevels,
     start: params?.start ?? current.filters.start,
     end: params?.end ?? current.filters.end,
     search: params?.search ?? (current.filters.search || undefined),
@@ -62,9 +66,11 @@ export const pollLogs = createAsyncThunk<
   async (_payload, { getState, rejectWithValue }) => {
     const state = getState().logs;
 
+    const expandedLevels = expandLevels(state.filters.levels ?? []);
+
     const params: LogStreamParams = {
       limit: state.pageSize,
-      levels: state.filters.levels.length > 0 ? state.filters.levels : undefined,
+      levels: expandedLevels.length > 0 ? expandedLevels : undefined,
       start: state.filters.start ?? undefined,
       end: state.filters.end ?? undefined,
       search: state.filters.search ? state.filters.search : undefined,

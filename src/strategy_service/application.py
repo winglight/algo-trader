@@ -11,6 +11,8 @@ from urllib.parse import parse_qs, urlparse
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from ..app_logging.environment import build_logging_config
+from ..app_logging.setup import setup_logging
 from ..database.engine import AsyncEngine, create_async_engine
 from ..database.settings import DatabaseSettings
 from ..server.docs_ui import configure_redoc_docs
@@ -166,6 +168,14 @@ def create_app(
     settings = settings or load_strategy_service_settings()
     provided_resources = resources
     resources = resources or StrategyServiceResources()
+
+    if provided_resources is None and resources.logging_config is None:
+        resources.logging_config = build_logging_config(
+            module_name="strategy_service",
+            app_name=settings.app_name,
+            fallback_module_name="strategy_service",
+        )
+
     resources.initialise(settings)
     _auto_configure_redis_manager(resources, os.environ)
 
@@ -190,6 +200,11 @@ def create_app(
         repository = resources.repository
         risk_repository = resources.risk_repository
         redis_client = None
+        logger_handle = None
+
+        if resources.logging_config is not None:
+            logger_handle = setup_logging(resources.logging_config)
+            app.state.logger = logger_handle
 
         database_engine: AsyncEngine | None = None
         if repository is None and _should_auto_configure_database(os.environ):
