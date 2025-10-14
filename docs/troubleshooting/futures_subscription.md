@@ -1,6 +1,6 @@
 # Futures subscription returns empty snapshots
 
-When `/market/subscription` shows an entry such as `MNQ|FUT|SMART|USD|MNQ` but the
+When `/market/subscription` shows an entry such as `MNQ` but the
 `/market/bar/latest`, `/market/ticker/latest`, or `/market/dom/latest` endpoints keep
 responding with `404` errors ("No … data available for symbol"), the market data
 service was able to register the subscription but never cached any snapshots.

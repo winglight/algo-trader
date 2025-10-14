@@ -18,7 +18,7 @@
 - 位于 `src/market_data/config.py`，描述单个标的的订阅需求：
   - 支持设置深度行数、是否启用 DOM/Ticker、频道名称、节流与重启策略。
   - `metadata` 字段允许在推送中附带额外上下文（如交易所、策略标签）。
-  - `subscription_id` 依据 `symbol/sec_type/exchange/currency` 自动生成，确保多品种唯一性。
+  - `subscription_id` 与订阅的 `symbol` 保持一致，便于各模块直接按品种引用订阅。
 
 ### 2.3 Redis 推送结构
 - DOM 推送包含：`bids`/`asks` 级别列表、最佳价、价差、累计量、交易所元数据、时间戳、元数据等字段，并带上由 `IB.reqMktDepthExchanges()` 获取的交易所附加信息。
@@ -28,7 +28,7 @@
 
 ### 2.4 `ParquetPersistenceWorker`
 - 位于 `src/market_data/persistence.py`，在服务启动时作为后台任务运行：
-  - `enqueue_bars()`/`enqueue_dom()` 接收实时或历史批次的数据，并根据 `symbol/timeframe/date`（K 线）或 `symbol/date`（DOM）进行分区写入，目录默认为 `data/market-data/{bars,dom}`。
+  - `enqueue_bars()`/`enqueue_dom()` 接收实时或历史批次的数据，并根据 `symbol/date`（K 线、DOM）进行分区写入，目录默认为 `data/market-data/<timeframe>` 与 `data/market-data/dom`。
   - 内部使用可配置的批量大小与 flush 周期（默认 200 条、5 秒）聚合写入，避免在订阅协程内阻塞。
   - 写入失败时记录日志并自动跳过当前批次，确保订阅推送不会被中断；服务关闭时会 flush 并关闭底层 Parquet Writer。
 
