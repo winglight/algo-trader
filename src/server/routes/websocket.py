@@ -101,51 +101,45 @@ async def websocket_events(websocket: WebSocket) -> None:
                     else None
                 )
                 topics = response.get("topics") or []
-                if not symbol:
-                    await hub.unsubscribe(client_id, topics)
-                    await _send_json_safe(
-                        websocket,
-                        {
-                            "type": "error",
-                            "action": "subscribe",
-                            "message": "Symbol is required for market data subscriptions",
-                        },
-                    )
-                    continue
-                try:
-                    details = await coordinator.subscribe(
-                        client_id,
-                        symbol=symbol,
-                        timeframe=timeframe,
-                        topics=topics,
-                    )
-                except MarketDataServiceError as exc:
-                    LOGGER.warning(
-                        "Failed to create downstream market subscription for %s: %s",
-                        client_id,
-                        exc,
-                    )
-                    await hub.unsubscribe(client_id, topics)
-                    message = (
-                        exc.detail
-                        if isinstance(exc, MarketDataServiceResponseError)
-                        else str(exc)
-                    )
-                    await _send_json_safe(
-                        websocket,
-                        {
-                            "type": "error",
-                            "action": "subscribe",
-                            "message": message or "Failed to start market data subscription",
-                        },
-                    )
-                    continue
+                if coordinator.topics_require_symbol(topics):
+                    if not symbol:
+                        await hub.unsubscribe(client_id, topics)
+                        await _send_json_safe(
+                            websocket,
+                            {
+                                "type": "error",
+                                "action": "subscribe",
+                                "message": "Symbol is required for market data subscriptions",
+                            },
+                        )
+                        continue
+                    try:
+                        details = await coordinator.subscribe(
+                            client_id,
+                            symbol=symbol,
+                            timeframe=timeframe,
+                            topics=topics,
+                        )
+                    except MarketDataServiceError as exc:
+                        await hub.unsubscribe(client_id, topics)
+                        message = (
+                            exc.detail
+                            if isinstance(exc, MarketDataServiceResponseError)
+                            else str(exc)
+                        )
+                        await _send_json_safe(
+                            websocket,
+                            {
+                                "type": "error",
+                                "action": "subscribe",
+                                "message": message
+                                or "Failed to start market data subscription",
+                            },
+                        )
+                        continue
 
-                if details is not None:
-                    LOGGER.info(
-                        "Created downstream market subscription %s for %s", details.record.subscription_id, client_id
-                    )
-                    response.update(_build_subscription_ack(details))
+                    if details is not None:
+                        response.update(_build_subscription_ack(details))
 
             if (
                 coordinator
