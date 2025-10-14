@@ -145,7 +145,16 @@ class ManagedWebSocket {
     }
 
     const resolved = this.resolveSocketUrl(token);
-    const socket = new WebSocket(resolved);
+    let socket: WebSocket;
+    try {
+      socket = new WebSocket(resolved);
+    } catch (error) {
+      console.warn('Failed to open WebSocket connection on', this.name, error);
+      this.socket = null;
+      this.handleEarlyFailure();
+      this.scheduleReconnect();
+      return;
+    }
     this.socket = socket;
     this.hadSuccessfulOpen = false;
     socket.addEventListener('open', this.handleOpen);
