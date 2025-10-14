@@ -360,6 +360,8 @@ class IBAsyncClient:
         except Exception as exc:  # pragma: no cover - network failure
             raise IBMarketDataError("Failed to subscribe to historical bars") from exc
 
+        req_id = getattr(bars, "reqId", None)
+
         if emit_history:
             for bar in list(bars):
                 loop.call_soon_threadsafe(_queue_offer, queue, _build_historical_bar(bar))
