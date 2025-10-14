@@ -18,6 +18,7 @@ class RecordingPersistenceWorker:
         self.stopped = False
         self.bar_batches: list[tuple[str, list[dict[str, Any]], str]] = []
         self.dom_payloads: list[tuple[str, dict[str, Any]]] = []
+        self.dom_metrics: list[tuple[str, dict[str, Any]]] = []
 
     async def start(self) -> None:
         self.started = True
@@ -40,6 +41,13 @@ class RecordingPersistenceWorker:
         payload: Any,
     ) -> None:
         self.dom_payloads.append((subscription.subscription_id, dict(payload)))
+
+    async def enqueue_dom_metrics(
+        self,
+        subscription: MarketDataSubscription,
+        metrics: Any,
+    ) -> None:
+        self.dom_metrics.append((subscription.subscription_id, dict(metrics)))
 
 
 _STOP = object()
@@ -147,7 +155,7 @@ async def test_market_data_service_persists_dom_and_bars() -> None:
     batch_id, batch_records, timeframe = persistence.bar_batches[0]
     assert batch_id == subscription.subscription_id
     assert batch_records[0]["open"] == pytest.approx(history[0].open)
-    assert timeframe == subscription.resolved_bar_size(settings)
+    assert timeframe == subscription.resolved_bar_timeframe(settings)
 
     await client.wait_for_depth(contract)
     snapshot = DOMSnapshot(
@@ -162,6 +170,10 @@ async def test_market_data_service_persists_dom_and_bars() -> None:
     dom_id, dom_payload = persistence.dom_payloads[0]
     assert dom_id == subscription.subscription_id
     assert dom_payload["bids"][0]["price"] == pytest.approx(snapshot.bids[0].price)
+    assert persistence.dom_metrics
+    metrics_id, dom_metrics = persistence.dom_metrics[0]
+    assert metrics_id == subscription.subscription_id
+    assert "obi" in dom_metrics
 
     await client.wait_for_bars(contract)
     await client.push_bar(
