@@ -137,7 +137,12 @@ async def _run_unsubscribe_cancels_stream(monkeypatch: pytest.MonkeyPatch) -> No
     await subscriber.unsubscribe("AAPL")
 
     assert len(ib.cancelled) == 1
-    assert ib.cancelled[0] is ib.requests[0][3]
+    cancel_arg = ib.cancelled[0]
+    ticker = ib.requests[0][3]
+    if getattr(ticker, "reqId", None) is not None:
+        assert cancel_arg == ticker.reqId
+    else:
+        assert cancel_arg is ticker
     assert subscriber.active_symbols() == ()
 
 
