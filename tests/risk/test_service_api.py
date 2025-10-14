@@ -127,6 +127,11 @@ def test_risk_service_endpoints_flow(risk_client: tuple[TestClient, DummyPublish
     response = client.post("/risk/rules", json=rule_payload)
     assert response.status_code == 201
 
+    duplicate_payload = dict(rule_payload, rule_id="rule-duplicate")
+    response = client.post("/risk/rules", json=duplicate_payload)
+    assert response.status_code == 409
+    assert "already assigned" in response.json()["detail"]
+
     auto_id_payload = {
         "symbol": "MSFT",
         "enabled": True,
