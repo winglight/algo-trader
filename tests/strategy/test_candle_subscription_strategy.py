@@ -94,7 +94,7 @@ class FakeDataLayerManager:
         token = DataSubscriptionToken(
             channel=request.channel,
             symbol=request.symbol,
-            identifier=f"sub-{self._counter}",
+            identifier=(request.symbol or "").upper(),
             options=request.options,
         )
         return token

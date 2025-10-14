@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+import re
 from typing import Any, Mapping
 
 __all__ = [
@@ -74,11 +75,13 @@ class MarketDataPersistenceSettings:
     base_path: str = "data/market-data"
     bars_subdirectory: str = "bars"
     dom_subdirectory: str = "dom"
+    dom_metrics_subdirectory: str = "dom_metrics"
     flush_interval_seconds: float = 5.0
     max_batch_size: int = 200
     max_queue_size: int = 1000
     bar_partition_columns: tuple[str, ...] = ("symbol", "timeframe", "date")
     dom_partition_columns: tuple[str, ...] = ("symbol", "date")
+    dom_metrics_partition_columns: tuple[str, ...] = ("symbol", "date")
 
 
 @dataclass(slots=True, frozen=True)
@@ -135,6 +138,7 @@ class MarketDataSubscription:
     dom_channel: str | None = None
     ticker_channel: str | None = None
     bar_channel: str | None = None
+    bar_timeframe: str | None = None
     dom_throttle_seconds: float | None = None
     ticker_throttle_seconds: float | None = None
     bar_throttle_seconds: float | None = None
@@ -160,14 +164,7 @@ class MarketDataSubscription:
 
     @property
     def subscription_id(self) -> str:
-        parts = [self.symbol.upper(), self.sec_type]
-        if self.exchange:
-            parts.append(self.exchange)
-        if self.currency:
-            parts.append(self.currency)
-        if self.local_symbol:
-            parts.append(self.local_symbol.upper())
-        return "|".join(parts)
+        return self.symbol.upper()
 
     def dom_channel_name(self, settings: MarketDataServiceSettings) -> str:
         base = self.dom_channel or settings.redis_dom_channel
@@ -219,6 +216,69 @@ class MarketDataSubscription:
 
     def resolved_bar_use_rth(self, settings: MarketDataServiceSettings) -> bool:
         return self.bar_use_rth if self.bar_use_rth is not None else settings.default_bar_use_rth
+
+    def resolved_bar_timeframe(self, settings: MarketDataServiceSettings) -> str:
+        timeframe = self.bar_timeframe
+        if timeframe:
+            normalised = _normalise_bar_timeframe(timeframe)
+            if normalised:
+                return normalised
+        metadata = self.metadata or {}
+        metadata_timeframe = metadata.get("bar_timeframe") or metadata.get("timeframe")
+        if isinstance(metadata_timeframe, str):
+            try:
+                return _normalise_bar_timeframe(metadata_timeframe)
+            except ValueError:
+                pass
+        return "bar_1s"
+
+
+_TIMEFRAME_ALIAS_PATTERN = re.compile(r"^\s*(?:bar_)?(?P<value>\d+)\s*(?P<unit>[a-zA-Z]+)\s*$")
+
+
+def _normalise_bar_timeframe(value: str | None) -> str:
+    if value is None:
+        raise ValueError("timeframe must be provided")
+    value = value.strip()
+    if not value:
+        raise ValueError("timeframe must be a non-empty string")
+    if value.lower().startswith("bar_"):
+        return value.lower()
+
+    match = _TIMEFRAME_ALIAS_PATTERN.match(value)
+    if not match:
+        raise ValueError(f"Unsupported timeframe format: {value}")
+
+    unit_alias = match.group("unit").lower()
+    unit_map = {
+        "s": "s",
+        "sec": "s",
+        "secs": "s",
+        "second": "s",
+        "seconds": "s",
+        "m": "m",
+        "min": "m",
+        "mins": "m",
+        "minute": "m",
+        "minutes": "m",
+        "h": "h",
+        "hr": "h",
+        "hrs": "h",
+        "hour": "h",
+        "hours": "h",
+        "d": "d",
+        "day": "d",
+        "days": "d",
+        "w": "w",
+        "week": "w",
+        "weeks": "w",
+    }
+    unit = unit_map.get(unit_alias)
+    if unit is None:
+        raise ValueError(f"Unsupported timeframe unit: {unit_alias}")
+
+    numeric = match.group("value")
+    return f"bar_{numeric}{unit}"
 
 
 def load_market_data_settings(env: Mapping[str, str] | None = None) -> MarketDataServiceSettings:

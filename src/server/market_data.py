@@ -1048,10 +1048,13 @@ class MarketDataServiceClient:
 
     @staticmethod
     def _infer_symbol_from_subscription(subscription_id: str) -> str | None:
-        parts = [part.strip() for part in subscription_id.split("|") if part.strip()]
-        if not parts:
+        token = subscription_id.strip()
+        if not token:
             return None
-        return parts[-1]
+        if "|" in token:
+            # Gracefully degrade when encountering a legacy composite identifier
+            token = token.split("|", 1)[0].strip()
+        return token.upper()
 
     async def _request(
         self,

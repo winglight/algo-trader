@@ -18,7 +18,7 @@
 - 位于 `src/market_data/config.py`，描述单个标的的订阅需求：
   - 支持设置深度行数、是否启用 DOM/Ticker、频道名称、节流与重启策略。
   - `metadata` 字段允许在推送中附带额外上下文（如交易所、策略标签）。
-  - `subscription_id` 依据 `symbol/sec_type/exchange/currency` 自动生成，确保多品种唯一性。
+  - `subscription_id` 与订阅的 `symbol` 保持一致，便于各模块直接按品种引用订阅。
 
 ### 2.3 Redis 推送结构
 - DOM 推送包含：`bids`/`asks` 级别列表、最佳价、价差、累计量、交易所元数据、时间戳、元数据等字段，并带上由 `IB.reqMktDepthExchanges()` 获取的交易所附加信息。

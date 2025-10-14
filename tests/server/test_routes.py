@@ -232,7 +232,7 @@ def logs_app(tmp_path) -> Iterator[Tuple[TestClient, Path]]:
 @pytest.fixture()
 def market_app() -> Iterator[TestClient]:
     subscription_start_payload = {
-        "subscription_id": "sub-es",
+        "subscription_id": "ES",
         "historical_bars": [
             {
                 "timestamp": HISTORICAL_START.isoformat(),
@@ -244,7 +244,7 @@ def market_app() -> Iterator[TestClient]:
             }
         ],
         "latest_bar": {
-            "subscription_id": "sub-es",
+            "subscription_id": "ES",
             "symbol": "ES",
             "timestamp": HISTORICAL_END.isoformat(),
             "open": 101.0,
@@ -254,7 +254,7 @@ def market_app() -> Iterator[TestClient]:
             "volume": 15.0,
         },
         "latest_dom": {
-            "subscription_id": "sub-es",
+            "subscription_id": "ES",
             "symbol": "ES",
             "timestamp": HISTORICAL_END.isoformat(),
             "depth": 1,
@@ -266,7 +266,7 @@ def market_app() -> Iterator[TestClient]:
             ],
         },
         "latest_ticker": {
-            "subscription_id": "sub-es",
+            "subscription_id": "ES",
             "symbol": "ES",
             "timestamp": HISTORICAL_END.isoformat(),
             "last": 101.3,
@@ -280,7 +280,7 @@ def market_app() -> Iterator[TestClient]:
 
     subscription_list_payload = [
         {
-            "subscription_id": "sub-es",
+            "subscription_id": "ES",
             "symbol": "ES",
             "sec_type": "FUT",
             "exchange": "CME",
@@ -298,20 +298,20 @@ def market_app() -> Iterator[TestClient]:
             return httpx.Response(200, json=subscription_start_payload)
         if request.url.path == "/market/subscription/stop":
             body = json.loads(request.content.decode())
-            assert body["subscription_id"] == "sub-es"
+            assert body["subscription_id"] == "ES"
             return httpx.Response(
                 202, json={"subscription_id": body["subscription_id"]}
             )
         if request.url.path == "/market/subscription":
             return httpx.Response(200, json=subscription_list_payload)
         if request.url.path == "/market/ticker/latest":
-            assert params.get("subscription_id") == "sub-es"
+            assert params.get("subscription_id") == "ES"
             return httpx.Response(200, json=subscription_start_payload["latest_ticker"])
         if request.url.path == "/market/bar/latest":
-            assert params.get("subscription_id") == "sub-es"
+            assert params.get("subscription_id") == "ES"
             return httpx.Response(200, json=subscription_start_payload["latest_bar"])
         if request.url.path == "/market/dom/latest":
-            assert params.get("subscription_id") == "sub-es"
+            assert params.get("subscription_id") == "ES"
             return httpx.Response(200, json=subscription_start_payload["latest_dom"])
         if request.url.path == "/market/historical":
             assert params.get("symbol") == "ES"
@@ -423,12 +423,12 @@ async def test_market_data_client_subscription_methods() -> None:
             return httpx.Response(
                 200,
                 json={
-                    "subscription_id": "sub-es",
+                    "subscription_id": "ES",
                     "historical_bars": [],
                     "latest_bar": None,
                     "latest_dom": None,
                     "latest_ticker": {
-                        "subscription_id": "sub-es",
+                        "subscription_id": "ES",
                         "symbol": "ES",
                         "timestamp": HISTORICAL_END.isoformat(),
                         "last": 100.5,
@@ -439,7 +439,7 @@ async def test_market_data_client_subscription_methods() -> None:
             )
         if path == "/market/subscription/stop":
             body = json.loads(request.content.decode())
-            assert body["subscription_id"] == "sub-es"
+            assert body["subscription_id"] == "ES"
             return httpx.Response(
                 202, json={"subscription_id": body["subscription_id"]}
             )
@@ -448,7 +448,7 @@ async def test_market_data_client_subscription_methods() -> None:
                 200,
                 json=[
                     {
-                        "subscription_id": "sub-es",
+                        "subscription_id": "ES",
                         "symbol": "ES",
                         "sec_type": "FUT",
                         "enable_dom": True,
@@ -459,11 +459,11 @@ async def test_market_data_client_subscription_methods() -> None:
             )
         if path == "/market/ticker/latest":
             params = dict(request.url.params)
-            assert params["subscription_id"] == "sub-es"
+            assert params["subscription_id"] == "ES"
             return httpx.Response(
                 200,
                 json={
-                    "subscription_id": "sub-es",
+                    "subscription_id": "ES",
                     "symbol": "ES",
                     "timestamp": HISTORICAL_END.isoformat(),
                     "last": 100.5,
@@ -477,7 +477,7 @@ async def test_market_data_client_subscription_methods() -> None:
             return httpx.Response(
                 200,
                 json={
-                    "subscription_id": "sub-es",
+                    "subscription_id": "ES",
                     "symbol": "ES",
                     "timestamp": HISTORICAL_END.isoformat(),
                     "open": 100.0,
@@ -491,7 +491,7 @@ async def test_market_data_client_subscription_methods() -> None:
             return httpx.Response(
                 200,
                 json={
-                    "subscription_id": "sub-es",
+                    "subscription_id": "ES",
                     "symbol": "ES",
                     "timestamp": HISTORICAL_END.isoformat(),
                     "depth": 1,
@@ -510,29 +510,29 @@ async def test_market_data_client_subscription_methods() -> None:
 
     start_request = MarketDataSubscriptionStartRequest(symbol="ES", enable_bars=False)
     start_response = await client.start_subscription(start_request)
-    assert start_response.subscription_id == "sub-es"
+    assert start_response.subscription_id == "ES"
 
     subscriptions = await client.list_subscriptions()
     assert len(subscriptions) == 1
     assert subscriptions[0].symbol == "ES"
 
-    ticker = await client.fetch_latest_ticker("sub-es")
+    ticker = await client.fetch_latest_ticker("ES")
     assert ticker.last == pytest.approx(100.5)
 
-    price = await client.fetch_latest_price("sub-es")
+    price = await client.fetch_latest_price("ES")
     assert isinstance(price, MarketDataPriceResponse)
     assert price.price == pytest.approx(100.5)
     assert price.price_source == "last"
 
-    bar = await client.fetch_latest_bar("sub-es")
+    bar = await client.fetch_latest_bar("ES")
     assert bar.close == pytest.approx(100.5)
 
-    dom = await client.fetch_latest_dom("sub-es")
+    dom = await client.fetch_latest_dom("ES")
     assert dom.depth == 1
 
-    stop_request = MarketDataSubscriptionStopRequest(subscription_id="sub-es")
+    stop_request = MarketDataSubscriptionStopRequest(subscription_id="ES")
     stop_response = await client.stop_subscription(stop_request)
-    assert stop_response.subscription_id == "sub-es"
+    assert stop_response.subscription_id == "ES"
 
     await client.aclose()
 
@@ -1038,7 +1038,7 @@ def test_market_subscription_routes(market_app: TestClient) -> None:
         assert start.status_code == 200
         start_payload = start.json()
         subscription_id = start_payload["subscription_id"]
-        assert subscription_id == "sub-es"
+        assert subscription_id == "ES"
         assert start_payload["historical_bars"]
 
         listing = market_app.get(f"{base}/subscription", headers=headers)
@@ -1889,7 +1889,7 @@ def test_websocket_market_subscription_ack(market_app: TestClient) -> None:
 
         assert ack["type"] == "ack"
         assert ack["action"] == "subscribe"
-        assert ack["subscription_id"] == "sub-es"
+        assert ack["subscription_id"] == "ES"
         assert ack["symbol"] == "ES"
         assert ack["timeframe"] == "1m"
         assert ack["capabilities"]["enable_ticker"] is True
@@ -1899,7 +1899,7 @@ def test_websocket_market_subscription_ack(market_app: TestClient) -> None:
 
         snapshots = ack.get("snapshots", {})
         assert "market.ticker" in snapshots
-        assert snapshots["market.ticker"]["subscription_id"] == "sub-es"
+        assert snapshots["market.ticker"]["subscription_id"] == "ES"
         assert "market.bar" in snapshots
         assert snapshots["market.bar"]["close"] == pytest.approx(101.25)
         assert "historical_bars" in snapshots
