@@ -1,6 +1,7 @@
 import type { StrategyRuntimeDetail } from '@features/dashboard/types';
 import {
   buildDomRuntimeMetrics,
+  formatDataFeedHint,
   formatReceivingStatus,
   formatRuntimeSeconds,
   formatStopPrice
@@ -142,5 +143,35 @@ const awaitingDetail = JSON.parse(JSON.stringify(runtimeDetail)) as StrategyRunt
 awaitingDetail.snapshot.summary = { ...awaitingDetail.snapshot.summary, is_receiving_data: 'false' };
 const awaitingDomMetrics = buildDomRuntimeMetrics(awaitingDetail);
 assertEqual(awaitingDomMetrics.awaitingData, true, 'Awaiting should remain true when feed active but no DOM received');
+
+const dataFeedHint = formatDataFeedHint(domMetrics);
+assert(dataFeedHint?.includes('推送中'), 'Active feed hint should include 推送中 state');
+assert(
+  dataFeedHint?.includes('订阅 depth@binance'),
+  'Active feed hint should include subscription label'
+);
+assert(
+  dataFeedHint?.includes('标的 BTCUSDT'),
+  'Active feed hint should include symbol label'
+);
+assert(
+  dataFeedHint?.includes('最新 20 条'),
+  'Active feed hint should reference trimmed log count'
+);
+
+const disabledFeedHint = formatDataFeedHint({
+  ...domMetrics,
+  dataPushActive: false,
+  dataPushEnabled: false,
+  receivingReason: '手动暂停',
+  awaitingData: false,
+  dataFeedLogs: []
+});
+assertEqual(
+  disabledFeedHint,
+  '未启用 · 原因 手动暂停 · 订阅 depth@binance · 标的 BTCUSDT · 上次DOM ' +
+    (domMetrics.dataPushLastTimestamp ?? ''),
+  'Disabled feed hint should surface inactive state and reason'
+);
 
 console.log('Runtime metrics tests passed');
