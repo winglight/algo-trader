@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict
 
@@ -16,11 +18,19 @@ from ..orders import (
     OrderServiceUnavailable,
 )
 from ..security import AuthenticatedUser, get_current_user
+from ..account import (
+    AccountPosition,
+    AccountServiceResponseError,
+    AccountServiceUnavailable,
+)
+from .account import _get_account_client as _resolve_account_client
 
 __all__ = ["router", "compat_router"]
 
 router = APIRouter(prefix="/orders", tags=["orders"])
 compat_router = APIRouter(prefix="/api", tags=["orders"], include_in_schema=False)
+
+LOGGER = logging.getLogger(__name__)
 
 
 class OrderSubmissionRequest(BaseModel):
@@ -65,6 +75,12 @@ class CancelAllRequest(BaseModel):
     reason: str | None = None
 
 
+class SymbolOnlyRequest(BaseModel):
+    """Payload for position-derived order helpers."""
+
+    symbol: str
+
+
 def _get_orders_client(request: Request) -> OrderServiceClient:
     client = getattr(request.app.state, "orders_client", None)
     if client is None:
@@ -77,6 +93,107 @@ def _get_orders_client(request: Request) -> OrderServiceClient:
 
 def _handle_response_error(exc: OrderServiceResponseError) -> HTTPException:
     return HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+
+async def _get_account_client(request: Request):
+    client, warning = await _resolve_account_client(request)
+    if client is None:
+        LOGGER.warning(
+            "Account service client unavailable for position derived order",
+            extra={"account_service.warning": warning},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=warning or "Account service client is not configured",
+        )
+    return client
+
+
+async def _find_position(
+    request: Request,
+    symbol: str,
+) -> AccountPosition | None:
+    client = await _get_account_client(request)
+    try:
+        snapshot = await client.fetch_positions()
+    except AccountServiceUnavailable as exc:
+        LOGGER.warning(
+            "Account service unavailable while loading positions",
+            extra={"orders.symbol": symbol, "account_service.error": str(exc)},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Account service request failed",
+        ) from exc
+    except AccountServiceResponseError as exc:
+        LOGGER.error(
+            "Account service responded with error while loading positions",
+            extra={
+                "orders.symbol": symbol,
+                "account_service.status_code": exc.status_code,
+                "account_service.detail": exc.detail,
+            },
+        )
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail=exc.detail or "Account service returned an error",
+        ) from exc
+
+    normalized = symbol.strip().upper()
+    for position in snapshot.positions:
+        position_symbol = (position.symbol or "").strip().upper()
+        if not position_symbol:
+            continue
+        if position_symbol == normalized and position.position:
+            return position
+    return None
+
+
+def _build_order_from_position(
+    position: AccountPosition,
+    *,
+    requested_symbol: str,
+    double_quantity: bool,
+    source_tag: str,
+) -> dict[str, object]:
+    quantity = abs(float(position.position))
+    if quantity <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Position quantity is zero; nothing to submit",
+        )
+    if double_quantity:
+        quantity *= 2
+
+    symbol = position.symbol or requested_symbol
+    symbol = symbol.strip()
+    if not symbol:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unable to determine symbol for position order",
+        )
+
+    payload: dict[str, object] = {
+        "symbol": symbol,
+        "side": "SELL" if position.position > 0 else "BUY",
+        "quantity": quantity,
+        "type": "MKT",
+        "order_type": "MKT",
+        "transmit": True,
+        "order_source": source_tag,
+    }
+
+    sec_type = (position.sec_type or "STK").strip().upper()
+    if sec_type:
+        payload["sec_type"] = sec_type
+    if position.account:
+        payload["account"] = position.account
+    if position.currency:
+        payload["currency"] = position.currency
+    if position.exchange:
+        payload["exchange"] = position.exchange
+
+    return payload
 
 
 @router.get("", response_model=OrderListResponse, summary="List orders")
@@ -150,6 +267,82 @@ async def submit_order(
     client = _get_orders_client(request)
     try:
         record = await client.submit_order(payload.model_dump())
+    except OrderServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except OrderServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    return OrderResponse(order=record)
+
+
+@router.post(
+    "/close_position",
+    status_code=status.HTTP_201_CREATED,
+    response_model=OrderResponse,
+    summary="Close an open position",
+)
+async def close_position(
+    request: Request,
+    payload: SymbolOnlyRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> OrderResponse:
+    position = await _find_position(request, payload.symbol)
+    if position is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No open position for the requested symbol",
+        )
+
+    order_payload = _build_order_from_position(
+        position,
+        requested_symbol=payload.symbol,
+        double_quantity=False,
+        source_tag="close-position",
+    )
+
+    client = _get_orders_client(request)
+    try:
+        record = await client.submit_order(order_payload)
+    except OrderServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except OrderServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    return OrderResponse(order=record)
+
+
+@router.post(
+    "/reverse_position",
+    status_code=status.HTTP_201_CREATED,
+    response_model=OrderResponse,
+    summary="Reverse an open position",
+)
+async def reverse_position(
+    request: Request,
+    payload: SymbolOnlyRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> OrderResponse:
+    position = await _find_position(request, payload.symbol)
+    if position is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No open position for the requested symbol",
+        )
+
+    order_payload = _build_order_from_position(
+        position,
+        requested_symbol=payload.symbol,
+        double_quantity=True,
+        source_tag="reverse-position",
+    )
+
+    client = _get_orders_client(request)
+    try:
+        record = await client.submit_order(order_payload)
     except OrderServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

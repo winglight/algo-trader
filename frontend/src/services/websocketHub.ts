@@ -258,11 +258,30 @@ class ManagedWebSocket {
     }
     this.clearFailureCooldown();
     if (this.socket) {
-      this.socket.removeEventListener('open', this.handleOpen);
-      this.socket.removeEventListener('message', this.handleMessage);
-      this.socket.removeEventListener('error', this.handleError);
-      this.socket.removeEventListener('close', this.handleClose);
-      this.socket.close();
+      const socket = this.socket;
+      const { readyState } = socket;
+
+      if (readyState === WebSocket.CONNECTING) {
+        const abortPendingConnection = () => {
+          socket.removeEventListener('open', abortPendingConnection);
+          try {
+            socket.close();
+          } catch (error) {
+            console.warn('Failed to close WebSocket during pending teardown on', this.name, error);
+          }
+        };
+        socket.addEventListener('open', abortPendingConnection);
+      }
+
+      socket.removeEventListener('open', this.handleOpen);
+      socket.removeEventListener('message', this.handleMessage);
+      socket.removeEventListener('error', this.handleError);
+      socket.removeEventListener('close', this.handleClose);
+
+      if (readyState === WebSocket.OPEN || readyState === WebSocket.CLOSING) {
+        socket.close();
+      }
+
       this.socket = null;
     }
   }
