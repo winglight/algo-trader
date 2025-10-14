@@ -70,11 +70,27 @@ def test_start_respects_schedule_and_can_force_start() -> None:
     manager = StrategyManager(clock=lambda: datetime(2024, 4, 15, 8, 0))
     manager.register(strategy)
 
-    assert manager.start("demo") is False
+    with pytest.raises(StrategyError) as excinfo:
+        manager.start("demo")
+    assert "outside configured schedule" in str(excinfo.value)
     assert strategy.active is False
 
     assert manager.start("demo", ignore_schedule=True) is True
     assert strategy.active is True
+
+
+def test_start_requires_configured_symbol() -> None:
+    strategy = DummyStrategy("demo")
+    strategy.symbol = ""  # type: ignore[attr-defined]
+    manager = make_manager(datetime(2024, 4, 15, 9, 0))
+    manager.register(strategy)
+
+    with pytest.raises(StrategyError) as excinfo:
+        manager.start("demo", ignore_schedule=True)
+
+    message = str(excinfo.value)
+    assert "symbol is not configured" in message
+    assert strategy.active is False
 
 
 def test_synchronize_starts_and_stops_by_schedule() -> None:
