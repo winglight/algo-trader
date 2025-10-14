@@ -23,21 +23,23 @@
   white-space: nowrap;
 }
 
-.metricsGrid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.75rem 1rem;
-  padding: 0.4rem 0 0.8rem;
+.metricsTable {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.4rem 0 0.8rem;
+  table-layout: fixed;
 }
 
-.metricBlock {
+.metricsTable td {
+  border: 1px solid var(--color-border-subtle);
+  padding: 0.75rem 0.85rem;
+  vertical-align: top;
+}
+
+.metricCell {
   display: flex;
   flex-direction: column;
   gap: 0.3rem;
-  padding: 0.75rem 0.85rem;
-  border: 1px solid var(--color-border-subtle);
-  border-radius: 12px;
-  background: linear-gradient(180deg, rgba(248, 250, 252, 0.65), rgba(248, 250, 252, 0.2));
 }
 
 .label {
@@ -90,7 +92,20 @@
 }
 
 @media (max-width: 720px) {
-  .metricsGrid {
-    grid-template-columns: minmax(0, 1fr);
+  .metricsTable,
+  .metricsTable tbody,
+  .metricsTable tr,
+  .metricsTable td {
+    display: block;
+    width: 100%;
+  }
+
+  .metricsTable td {
+    border-left: none;
+    border-right: none;
+  }
+
+  .metricsTable tr + tr td {
+    margin-top: 0.5rem;
   }
 }

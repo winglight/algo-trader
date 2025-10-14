@@ -18,11 +18,6 @@ function formatCurrency(value: number, currency: string | null | undefined) {
   });
 }
 
-function formatPercent(value: number) {
-  const percent = Number.isFinite(value) ? value * 100 : 0;
-  return `${percent.toFixed(2)}%`;
-}
-
 function AccountSummaryCard({ account, onRefresh, onViewDetails }: AccountSummaryCardProps) {
   const actions: PanelAction[] = [
     onRefresh ? { label: '刷新', onClick: onRefresh } : null,
@@ -43,9 +38,19 @@ function AccountSummaryCard({ account, onRefresh, onViewDetails }: AccountSummar
       variant: 'strong'
     },
     {
+      key: 'balance',
+      label: '账户余额',
+      value: formatCurrency(account.balance, account.currency)
+    },
+    {
       key: 'available',
       label: '可用资金',
       value: formatCurrency(account.available, account.currency)
+    },
+    {
+      key: 'marginUsed',
+      label: '占用保证金',
+      value: formatCurrency(account.marginUsed, account.currency)
     },
     {
       key: 'pnlDaily',
@@ -60,38 +65,13 @@ function AccountSummaryCard({ account, onRefresh, onViewDetails }: AccountSummar
       value: formatCurrency(account.pnlTotal, account.currency),
       variant: 'pnl',
       positive: account.pnlTotal >= 0
-    },
-    {
-      key: 'pnlRealized',
-      label: '已实现盈亏',
-      value: formatCurrency(account.pnlRealized, account.currency),
-      variant: 'pnl',
-      positive: account.pnlRealized >= 0
-    },
-    {
-      key: 'pnlUnrealized',
-      label: '未实现盈亏',
-      value: formatCurrency(account.pnlUnrealized, account.currency),
-      variant: 'pnl',
-      positive: account.pnlUnrealized >= 0
-    },
-    {
-      key: 'balance',
-      label: '账户余额',
-      value: formatCurrency(account.balance, account.currency)
-    },
-    {
-      key: 'marginUsed',
-      label: '占用保证金',
-      value: formatCurrency(account.marginUsed, account.currency)
-    },
-    {
-      key: 'marginRatio',
-      label: '保证金占比',
-      value: formatPercent(account.marginRatio),
-      variant: 'accent'
     }
   ];
+
+  const metricRows = [] as Array<typeof metricItems>;
+  for (let i = 0; i < metricItems.length; i += 3) {
+    metricRows.push(metricItems.slice(i, i + 3));
+  }
 
   return (
     <PanelCard title="账户概览" actions={actions} className={styles.card}>
@@ -99,24 +79,35 @@ function AccountSummaryCard({ account, onRefresh, onViewDetails }: AccountSummar
         <div className={styles.accountId}>账户：{account.accountId}</div>
         {account.currency ? <div className={styles.currency}>币种：{account.currency}</div> : null}
       </div>
-      <div className={styles.metricsGrid}>
-        {metricItems.map((item) => (
-          <div key={item.key} className={styles.metricBlock}>
-            <span className={styles.label}>{item.label}</span>
-            <span
-              className={clsx({
-                [styles.metricValue]: !item.variant || item.variant === 'default',
-                [styles.metricValueStrong]: item.variant === 'strong',
-                [styles.metricValuePnl]: item.variant === 'pnl',
-                [styles.metricValueAccent]: item.variant === 'accent'
-              })}
-              data-positive={item.variant === 'pnl' ? item.positive !== false : undefined}
-            >
-              {item.value}
-            </span>
-          </div>
-        ))}
-      </div>
+      <table className={styles.metricsTable}>
+        <tbody>
+          {metricRows.map((row, rowIndex) => (
+            <tr key={rowIndex}>
+              {row.map((item) => (
+                <td key={item.key}>
+                  <div className={styles.metricCell}>
+                    <span className={styles.label}>{item.label}</span>
+                    <span
+                      className={clsx({
+                        [styles.metricValue]: !item.variant || item.variant === 'default',
+                        [styles.metricValueStrong]: item.variant === 'strong',
+                        [styles.metricValuePnl]: item.variant === 'pnl',
+                        [styles.metricValueAccent]: item.variant === 'accent'
+                      })}
+                      data-positive={item.variant === 'pnl' ? item.positive !== false : undefined}
+                    >
+                      {item.value}
+                    </span>
+                  </div>
+                </td>
+              ))}
+              {row.length < 3
+                ? Array.from({ length: 3 - row.length }).map((_, index) => <td key={`empty-${index}`} />)
+                : null}
+            </tr>
+          ))}
+        </tbody>
+      </table>
       <div className={styles.timestamp}>最近更新时间：{new Date(account.updatedAt).toLocaleString()}</div>
     </PanelCard>
   );
