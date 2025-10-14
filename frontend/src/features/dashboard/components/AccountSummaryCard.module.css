@@ -25,21 +25,19 @@
 
 .metricsGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 0.5rem 1rem;
-  padding: 0.25rem 0 0.5rem;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem 1rem;
+  padding: 0.4rem 0 0.8rem;
 }
 
 .metricBlock {
   display: flex;
   flex-direction: column;
-  gap: 0.2rem;
-  padding: 0.4rem 0.2rem;
-  border-bottom: 1px solid var(--color-border-subtle);
-}
-
-.metricBlock:last-child {
-  border-bottom: none;
+  gap: 0.3rem;
+  padding: 0.75rem 0.85rem;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(248, 250, 252, 0.65), rgba(248, 250, 252, 0.2));
 }
 
 .label {
@@ -48,20 +46,39 @@
   letter-spacing: 0.02em;
 }
 
-.value {
+.value,
+.metricValue {
   font-size: 1rem;
   font-weight: 600;
   color: var(--color-text-primary);
 }
 
-.valueStrong {
+.valueStrong,
+.metricValueStrong {
   font-size: 1.05rem;
   font-weight: 700;
   color: #34d399;
 }
 
-.valueStrong[data-positive='false'] {
+.valueStrong[data-positive='false'],
+.metricValueStrong[data-positive='false'] {
   color: #f87171;
+}
+
+.metricValuePnl {
+  font-size: 1.02rem;
+  font-weight: 700;
+  color: #34d399;
+}
+
+.metricValuePnl[data-positive='false'] {
+  color: #f87171;
+}
+
+.metricValueAccent {
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--color-primary-dark);
 }
 
 .timestamp {
@@ -70,4 +87,10 @@
   color: var(--color-text-tertiary);
   text-align: right;
   padding-top: 0.4rem;
+}
+
+@media (max-width: 720px) {
+  .metricsGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

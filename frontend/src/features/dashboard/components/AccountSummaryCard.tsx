@@ -1,3 +1,4 @@
+import clsx from 'clsx';
 import PanelCard, { PanelAction } from './PanelCard';
 import styles from './AccountSummaryCard.module.css';
 import { AccountSummary } from '../types';
@@ -17,11 +18,80 @@ function formatCurrency(value: number, currency: string | null | undefined) {
   });
 }
 
+function formatPercent(value: number) {
+  const percent = Number.isFinite(value) ? value * 100 : 0;
+  return `${percent.toFixed(2)}%`;
+}
+
 function AccountSummaryCard({ account, onRefresh, onViewDetails }: AccountSummaryCardProps) {
   const actions: PanelAction[] = [
     onRefresh ? { label: '刷新', onClick: onRefresh } : null,
     onViewDetails ? { label: '资金明细', onClick: onViewDetails } : null
   ].filter(Boolean) as PanelAction[];
+
+  const metricItems: Array<{
+    key: string;
+    label: string;
+    value: string;
+    variant?: 'default' | 'strong' | 'pnl' | 'accent';
+    positive?: boolean;
+  }> = [
+    {
+      key: 'equity',
+      label: '账户净值',
+      value: formatCurrency(account.equity, account.currency),
+      variant: 'strong'
+    },
+    {
+      key: 'available',
+      label: '可用资金',
+      value: formatCurrency(account.available, account.currency)
+    },
+    {
+      key: 'pnlDaily',
+      label: '当日盈亏',
+      value: formatCurrency(account.pnlDaily, account.currency),
+      variant: 'pnl',
+      positive: account.pnlDaily >= 0
+    },
+    {
+      key: 'pnlTotal',
+      label: '累计盈亏',
+      value: formatCurrency(account.pnlTotal, account.currency),
+      variant: 'pnl',
+      positive: account.pnlTotal >= 0
+    },
+    {
+      key: 'pnlRealized',
+      label: '已实现盈亏',
+      value: formatCurrency(account.pnlRealized, account.currency),
+      variant: 'pnl',
+      positive: account.pnlRealized >= 0
+    },
+    {
+      key: 'pnlUnrealized',
+      label: '未实现盈亏',
+      value: formatCurrency(account.pnlUnrealized, account.currency),
+      variant: 'pnl',
+      positive: account.pnlUnrealized >= 0
+    },
+    {
+      key: 'balance',
+      label: '账户余额',
+      value: formatCurrency(account.balance, account.currency)
+    },
+    {
+      key: 'marginUsed',
+      label: '占用保证金',
+      value: formatCurrency(account.marginUsed, account.currency)
+    },
+    {
+      key: 'marginRatio',
+      label: '保证金占比',
+      value: formatPercent(account.marginRatio),
+      variant: 'accent'
+    }
+  ];
 
   return (
     <PanelCard title="账户概览" actions={actions} className={styles.card}>
@@ -30,34 +100,22 @@ function AccountSummaryCard({ account, onRefresh, onViewDetails }: AccountSummar
         {account.currency ? <div className={styles.currency}>币种：{account.currency}</div> : null}
       </div>
       <div className={styles.metricsGrid}>
-        <div className={styles.metricBlock}>
-          <span className={styles.label}>账户净值</span>
-          <span className={styles.value}>{formatCurrency(account.equity, account.currency)}</span>
-        </div>
-        <div className={styles.metricBlock}>
-          <span className={styles.label}>可用资金</span>
-          <span className={styles.value}>{formatCurrency(account.available, account.currency)}</span>
-        </div>
-        <div className={styles.metricBlock}>
-          <span className={styles.label}>当日盈亏</span>
-          <span className={styles.valueStrong} data-positive={account.pnlDaily >= 0}>
-            {formatCurrency(account.pnlDaily, account.currency)}
-          </span>
-        </div>
-        <div className={styles.metricBlock}>
-          <span className={styles.label}>累计盈亏</span>
-          <span className={styles.valueStrong} data-positive={account.pnlTotal >= 0}>
-            {formatCurrency(account.pnlTotal, account.currency)}
-          </span>
-        </div>
-        <div className={styles.metricBlock}>
-          <span className={styles.label}>账户余额</span>
-          <span className={styles.value}>{formatCurrency(account.balance, account.currency)}</span>
-        </div>
-        <div className={styles.metricBlock}>
-          <span className={styles.label}>占用保证金</span>
-          <span className={styles.value}>{formatCurrency(account.marginUsed, account.currency)}</span>
-        </div>
+        {metricItems.map((item) => (
+          <div key={item.key} className={styles.metricBlock}>
+            <span className={styles.label}>{item.label}</span>
+            <span
+              className={clsx({
+                [styles.metricValue]: !item.variant || item.variant === 'default',
+                [styles.metricValueStrong]: item.variant === 'strong',
+                [styles.metricValuePnl]: item.variant === 'pnl',
+                [styles.metricValueAccent]: item.variant === 'accent'
+              })}
+              data-positive={item.variant === 'pnl' ? item.positive !== false : undefined}
+            >
+              {item.value}
+            </span>
+          </div>
+        ))}
       </div>
       <div className={styles.timestamp}>最近更新时间：{new Date(account.updatedAt).toLocaleString()}</div>
     </PanelCard>
