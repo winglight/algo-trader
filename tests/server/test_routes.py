@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import uuid
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Tuple
 from urllib.error import URLError
@@ -51,6 +53,7 @@ from server.services import RestartResult
 from queue_manager.queue import TaskQueue
 from queue_manager.settings import QueueSettings
 from src.app_logging.config import LoggingConfig
+from src.server.routes.websocket import _json_safe
 
 
 HISTORICAL_START = datetime(2024, 1, 1, tzinfo=timezone.utc)
@@ -2599,3 +2602,23 @@ def test_orders_proxy_unavailable() -> None:
         response = client.get("/orders", headers=headers)
         assert response.status_code == 503
         assert response.json()["detail"] == "Orders service client is not configured"
+
+
+def test_websocket_json_safe_converts_datetime_and_nested_structures() -> None:
+    timestamp = datetime(2024, 3, 10, 12, 30, tzinfo=timezone.utc)
+    price = Decimal("123.45")
+    identifier = uuid.uuid4()
+    payload = {
+        "timestamp": timestamp,
+        "nested": {"values": [price, {"at": timestamp}]},
+        "set_values": {"alpha", "beta"},
+        "identifier": identifier,
+    }
+
+    result = _json_safe(payload)
+
+    assert result["timestamp"] == timestamp.isoformat()
+    assert result["nested"]["values"][0] == pytest.approx(float(price))
+    assert result["nested"]["values"][1]["at"] == timestamp.isoformat()
+    assert sorted(result["set_values"]) == ["alpha", "beta"]
+    assert result["identifier"] == str(identifier)
