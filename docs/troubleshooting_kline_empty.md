@@ -8,9 +8,9 @@
 
 - 通过 `docker compose ps market-data-service` 或 `scripts/backend.sh market-data status` 查看进程是否在运行，并关注日志里是否包含
   `Started Market Data Service` 或订阅成功的提示。
-- 核对 `.env.market_data`（或部署所用的环境文件）中的 `MARKET_DATA_PATH`，默认值为 `data/market_data`。如果目录不存在，说明服务
+- 核对 `.env.market_data`（或部署所用的环境文件）中的 `MARKET_DATA_PATH`，默认值为 `data/market-data`。如果目录不存在，说明服务
   尚未落盘任何行情；可检查 IB 连接、Redis 推送或启动参数是否正确。
-- 手动 `ls data/market_data` 或 `ls $MARKET_DATA_PATH`，确认目录已被创建。若目录缺失，请先修复数据服务，再重新加载仪表盘。
+- 手动 `ls data/market-data` 或 `ls $MARKET_DATA_PATH`，确认目录已被创建。若目录缺失，请先修复数据服务，再重新加载仪表盘。
 - 若目录长期为空且存在大量待处理的回补任务，检查主程序 `.env` 是否配置了 `BACKFILL_QUEUE_NAME` 以及 `MARKET_DATA_SERVICE_URL`。
   启动后端时日志中应出现 `MarketDataBackfillWorker` 的启动提示；如未出现，可通过 `uvicorn` 日志或 `/system/logs` 接口确认队列是否
   正在消费。
@@ -24,7 +24,7 @@
 ## 2. 检查是否存在原始 1 秒 K 线数据
 聚合依赖 `HistoricalDataProvider.fetch_bars()` 从本地目录读取 `bar_1s` 数据【F:src/market_data/storage.py†L96-L122】。默认的时间框架是 `bar_1s`，定义在 `MarketDataQueryService` 和路由依赖中【F:src/market_data/query.py†L17-L76】【F:src/market_data/routes/market.py†L19-L33】。
 
-- 检查 `data/market_data/bar_1s/symbol=<SYMBOL>` 目录下是否存在 `.parquet` 文件。
+- 检查 `data/market-data/bar_1s/symbol=<SYMBOL>` 目录下是否存在 `.parquet` 文件。
 - 如果目录为空，说明还没有缓存 1 秒数据，需要先运行采集或回填流程（例如通过 `HistoricalDataProvider.cache_bars()` 写入数据）。
 
 ## 3. 核对文件时间范围索引

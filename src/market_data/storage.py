@@ -77,13 +77,14 @@ class HistoricalDataProvider:
 
     def __init__(
         self,
-        base_path: str | Path = Path("data/market_data"),
+        base_path: str | Path = Path("data/market-data"),
         *,
         schema: "pa.Schema | None" = None,
         indexer: "LocalDataIndexer | None" = None,
     ) -> None:
         pa_module, _ = _require_pyarrow()
         self._base_path = Path(base_path)
+        self._base_path.mkdir(parents=True, exist_ok=True)
         self._schema = schema or _default_schema(pa_module)
         self._indexer = indexer
         self._write_lock = asyncio.Lock()
@@ -293,10 +294,11 @@ class IndexedFile:
 
 
 class LocalDataIndexer:
-    """Scan ``data/market_data`` and expose file availability information."""
+    """Scan ``data/market-data`` and expose file availability information."""
 
-    def __init__(self, base_path: str | Path = Path("data/market_data")) -> None:
+    def __init__(self, base_path: str | Path = Path("data/market-data")) -> None:
         self._base_path = Path(base_path)
+        self._base_path.mkdir(parents=True, exist_ok=True)
         self._index: dict[str, dict[str, list[IndexedFile]]] = {}
         self._lock = asyncio.Lock()
         self._loaded: set[str] = set()
