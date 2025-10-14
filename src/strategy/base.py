@@ -370,8 +370,14 @@ class StrategyManager:
                 continue
             should_run = strategy.runtime_config.is_available(moment)
             if should_run and not strategy.active:
-                strategy.start()
-                actions[name] = "started"
+                try:
+                    strategy.start()
+                except StrategyError as exc:
+                    self._logger.warning(
+                        "Failed to start '%s' during synchronize: %s", name, exc
+                    )
+                else:
+                    actions[name] = "started"
             elif not should_run and strategy.active:
                 strategy.stop()
                 actions[name] = "stopped"
