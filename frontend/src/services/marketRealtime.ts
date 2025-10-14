@@ -390,11 +390,35 @@ export class MarketRealtimeClient {
         candidates.push(nested.subscription_id);
       }
     }
+    if (this.isRecord(payload.snapshots)) {
+      const snapshots = payload.snapshots as Record<string, unknown>;
+      candidates.push(snapshots.subscriptionId);
+      candidates.push(snapshots.subscription_id);
+      candidates.push(snapshots.id);
+      if (this.isRecord(snapshots.subscription)) {
+        const nested = snapshots.subscription as Record<string, unknown>;
+        candidates.push(nested.id);
+        candidates.push(nested.subscriptionId);
+        candidates.push(nested.subscription_id);
+      }
+    }
     if (this.isRecord(payload.payload)) {
       const nestedPayload = payload.payload as Record<string, unknown>;
       candidates.push(nestedPayload.subscriptionId);
       candidates.push(nestedPayload.subscription_id);
       candidates.push(nestedPayload.id);
+      if (this.isRecord(nestedPayload.snapshots)) {
+        const nestedSnapshots = nestedPayload.snapshots as Record<string, unknown>;
+        candidates.push(nestedSnapshots.subscriptionId);
+        candidates.push(nestedSnapshots.subscription_id);
+        candidates.push(nestedSnapshots.id);
+        if (this.isRecord(nestedSnapshots.subscription)) {
+          const nested = nestedSnapshots.subscription as Record<string, unknown>;
+          candidates.push(nested.id);
+          candidates.push(nested.subscriptionId);
+          candidates.push(nested.subscription_id);
+        }
+      }
     }
     for (const candidate of candidates) {
       if (typeof candidate === 'string') {
@@ -418,11 +442,25 @@ export class MarketRealtimeClient {
         return candidate;
       }
     }
+    if (this.isRecord(payload.snapshots)) {
+      const snapshots = payload.snapshots as Record<string, unknown>;
+      const candidate = snapshots.capabilities;
+      if (this.isRecord(candidate)) {
+        return candidate;
+      }
+    }
     if (this.isRecord(payload.payload)) {
       const nestedPayload = payload.payload as Record<string, unknown>;
       const candidate = nestedPayload.capabilities;
       if (this.isRecord(candidate)) {
         return candidate;
+      }
+      if (this.isRecord(nestedPayload.snapshots)) {
+        const nestedSnapshots = nestedPayload.snapshots as Record<string, unknown>;
+        const nestedCandidate = nestedSnapshots.capabilities;
+        if (this.isRecord(nestedCandidate)) {
+          return nestedCandidate;
+        }
       }
     }
     return null;
@@ -470,7 +508,12 @@ export class MarketRealtimeClient {
   }
 
   private resolveAckSnapshot(payload: SubscriptionAckPayload): Record<string, unknown> | null {
-    const candidates: unknown[] = [payload.snapshot, payload.snapshots];
+    if (this.isRecord(payload.snapshot)) {
+      return payload.snapshot as Record<string, unknown>;
+    }
+    if (this.isRecord(payload.snapshots)) {
+      return payload.snapshots as Record<string, unknown>;
+    }
     if (this.isRecord(payload.payload)) {
       const nestedPayload = payload.payload as Record<string, unknown>;
       candidates.push(nestedPayload.snapshot);
@@ -479,6 +522,9 @@ export class MarketRealtimeClient {
     for (const candidate of candidates) {
       if (this.isRecord(candidate)) {
         return candidate as Record<string, unknown>;
+      }
+      if (this.isRecord(nestedPayload.snapshots)) {
+        return nestedPayload.snapshots as Record<string, unknown>;
       }
     }
     return null;
