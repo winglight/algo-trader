@@ -1,6 +1,7 @@
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
 import type { LogEntry, LogQueryResult } from '@services/logsApi';
 import { fetchLogs, pollLogs } from '@store/thunks/logs';
+import { compressLevels } from '../../utils/logLevels';
 
 export type LogsStatus = 'idle' | 'loading' | 'succeeded' | 'failed';
 export type LogsStreamStatus = 'idle' | 'polling' | 'active' | 'failed';
@@ -84,7 +85,7 @@ const logsSlice = createSlice({
       state.pageSize = Math.max(Math.min(action.payload, 500), 1);
     },
     setLevels(state, action: PayloadAction<string[]>) {
-      state.filters.levels = action.payload.map((level) => level.toUpperCase());
+      state.filters.levels = compressLevels(action.payload);
     },
     setDateRange(state, action: PayloadAction<{ start: string | null; end: string | null }>) {
       state.filters.start = action.payload.start;
@@ -130,7 +131,7 @@ const logsSlice = createSlice({
         state.availableModules = action.payload.availableModules;
         state.filters = {
           ...state.filters,
-          levels: action.payload.filters.levels,
+          levels: compressLevels(action.payload.filters.levels ?? []),
           start: action.payload.filters.start,
           end: action.payload.filters.end,
           search: action.payload.filters.search
