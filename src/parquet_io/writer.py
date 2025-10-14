@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Iterable, Mapping, Optional, Sequence
 
@@ -20,19 +21,25 @@ class ParquetWriter:
     base_path: Path
     schema: pa.Schema
     partition_columns: Sequence[str] = field(default_factory=tuple)
-    file_prefix: str = "batch"
+    file_name: str = "data.parquet"
+    timestamp_column: str = "timestamp"
+    date_partition_name: str = "date"
+    legacy_file_prefixes: Sequence[str] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
         self._base_path = Path(self.base_path)
         self._base_path.mkdir(parents=True, exist_ok=True)
         self._closed = False
+        self._partition_columns = tuple(self.partition_columns)
+        if self.date_partition_name and self.date_partition_name not in self._partition_columns:
+            self._partition_columns = (*self._partition_columns, self.date_partition_name)
 
     def write_batch(
         self,
         records: Iterable[Mapping[str, object]],
         partition_keys: Optional[Mapping[str, object]] = None,
-    ) -> Path:
-        """Write the provided records to a Parquet file."""
+    ) -> list[Path]:
+        """Write the provided records to one or more Parquet files."""
 
         if self._closed:
             raise RuntimeError("ParquetWriter has been closed.")
@@ -42,19 +49,26 @@ class ParquetWriter:
             raise ValueError("records must contain at least one entry")
 
         table = pa.Table.from_pylist(record_list, schema=self.schema)
-        target_directory = self._resolve_partition_path(partition_keys or {})
-        file_path = target_directory / f"{self.file_prefix}.parquet"
-        self._maybe_consolidate_legacy_files(target_directory, file_path)
-        if file_path.exists():
-            # ``pyarrow.parquet.write_table`` removed the ``append`` argument in
-            # recent releases. Emulate the previous behaviour by reading the
-            # existing file and concatenating the new records before writing the
-            # combined table back to disk.
-            existing_table = pq.read_table(file_path)
-            table = pa.concat_tables([existing_table, table])
+        grouped_tables = self._split_table_by_day(table)
 
-        pq.write_table(table, file_path)
-        return file_path
+        written_paths: list[Path] = []
+        for date_key, day_table in grouped_tables.items():
+            partition_values = dict(partition_keys or {})
+            partition_values[self.date_partition_name] = date_key
+            target_directory = self._resolve_partition_path(partition_values)
+            file_path = target_directory / self.file_name
+            self._maybe_consolidate_legacy_files(target_directory, file_path)
+            tables: list[pa.Table] = [day_table]
+            if file_path.exists():
+                existing_table = pq.read_table(file_path, schema=self.schema)
+                tables.insert(0, existing_table)
+            combined = pa.concat_tables(tables).combine_chunks()
+            with contextlib.suppress(AttributeError):
+                combined = combined.drop_duplicates()
+            pq.write_table(combined, file_path)
+            written_paths.append(file_path)
+
+        return written_paths
 
     def flush(self) -> None:
         """Flush writer state (no-op for the simple writer)."""
@@ -67,14 +81,19 @@ class ParquetWriter:
     # Internal helpers -------------------------------------------------
 
     def _resolve_partition_path(self, partition_keys: Mapping[str, object]) -> Path:
-        if any(column not in partition_keys for column in self.partition_columns):
-            missing = [column for column in self.partition_columns if column not in partition_keys]
+        if any(column not in partition_keys for column in self._partition_columns):
+            missing = [column for column in self._partition_columns if column not in partition_keys]
             raise ValueError(f"Missing partition columns: {missing}")
 
         directory = self._base_path
-        for column in self.partition_columns:
+        for column in self._partition_columns:
             value = partition_keys[column]
-            directory = directory / f"{column}={self._sanitize_partition_value(value)}"
+            if column == self.date_partition_name:
+                year, month, day = self._split_date_partition(value)
+                for component in (year, month, day):
+                    directory = directory / component
+                continue
+            directory = directory / self._sanitize_partition_value(value)
         directory.mkdir(parents=True, exist_ok=True)
         return directory
 
@@ -82,7 +101,13 @@ class ParquetWriter:
         if consolidated_path.exists():
             return
 
-        legacy_files = sorted(directory.glob(f"{self.file_prefix}-*.parquet"))
+        legacy_files: list[Path] = []
+        for prefix in self.legacy_file_prefixes:
+            legacy_files.extend(sorted(directory.glob(f"{prefix}-*.parquet")))
+            candidate = directory / f"{prefix}.parquet"
+            if candidate.exists():
+                legacy_files.append(candidate)
+
         if not legacy_files:
             return
 
@@ -105,6 +130,45 @@ class ParquetWriter:
         for legacy_file in legacy_files:
             with contextlib.suppress(OSError):
                 legacy_file.unlink()
+
+    def _split_table_by_day(self, table: pa.Table) -> dict[str, pa.Table]:
+        if self.timestamp_column not in table.schema.names:
+            raise ValueError(
+                f"timestamp column '{self.timestamp_column}' missing from record batch"
+            )
+
+        timestamp_values = table.column(self.timestamp_column).to_pylist()
+        groups: dict[str, list[int]] = {}
+        for index, value in enumerate(timestamp_values):
+            if not isinstance(value, datetime):
+                raise ValueError("timestamp values must be datetime instances")
+            groups.setdefault(value.date().isoformat(), []).append(index)
+
+        if not groups:
+            raise ValueError("no valid timestamp values found in records")
+
+        grouped_tables: dict[str, pa.Table] = {}
+        for date_key, indices in groups.items():
+            index_array = pa.array(indices, type=pa.int64())
+            grouped_tables[date_key] = table.take(index_array)
+        return grouped_tables
+
+    def _split_date_partition(self, value: object) -> tuple[str, str, str]:
+        if isinstance(value, datetime):
+            date_value = value.date()
+        elif isinstance(value, str):
+            try:
+                date_value = datetime.fromisoformat(value).date()
+            except ValueError as exc:
+                raise ValueError(f"Invalid date partition value: {value}") from exc
+        else:
+            raise ValueError(f"Unsupported date partition value type: {type(value)!r}")
+
+        return (
+            f"{date_value.year:04d}",
+            f"{date_value.month:02d}",
+            f"{date_value.day:02d}",
+        )
 
     @staticmethod
     def _sanitize_partition_value(value: object) -> str:
