@@ -49,6 +49,46 @@ class DepthSubscriptionError(RuntimeError):
     """Raised when subscribing to market depth fails."""
 
 
+def _optional_int(value: Any) -> int | None:
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):  # pragma: no cover - defensive conversion
+        return None
+
+
+def _resolve_cancel_argument(ib: Any, stream: _DepthStream) -> Any:
+    ticker = stream.ticker
+    if ticker is not None:
+        for attribute in ("reqId", "tickerId", "ticker_id", "requestId"):
+            req_id = _optional_int(getattr(ticker, attribute, None))
+            if req_id is not None:
+                return req_id
+
+        wrapper = getattr(ib, "wrapper", None)
+        if wrapper is not None:
+            ticker2req = getattr(wrapper, "ticker2ReqId", None)
+            if isinstance(ticker2req, dict):
+                for mapping in ticker2req.values():
+                    if isinstance(mapping, dict):
+                        req_id = _optional_int(mapping.get(ticker))
+                        if req_id is not None:
+                            return req_id
+
+            req2ticker = getattr(wrapper, "reqId2Ticker", None)
+            if isinstance(req2ticker, dict):
+                for req_id, mapped in req2ticker.items():
+                    if mapped is ticker:
+                        resolved = _optional_int(req_id)
+                        if resolved is not None:
+                            return resolved
+
+        return ticker
+
+    return stream.contract
+
+
 class DepthSubscriber:
     """Manage Interactive Brokers market depth subscriptions.
 
@@ -226,7 +266,13 @@ class DepthSubscriber:
             if ib is None:
                 return
             try:
-                ib.cancelMktDepth(stream.contract)
+                cancel_arg = _resolve_cancel_argument(ib, stream)
+                if cancel_arg is None:
+                    LOGGER.debug(
+                        "No cancel identifier available for depth stream on %s", symbol
+                    )
+                    return
+                ib.cancelMktDepth(cancel_arg)
             except Exception as exc:  # pragma: no cover - network interaction
                 LOGGER.error("cancelMktDepth error for %s: %s", symbol, exc)
 
