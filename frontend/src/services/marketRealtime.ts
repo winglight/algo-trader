@@ -1,8 +1,14 @@
 import type { AppDispatch } from '@store/index';
+import type { MarketAvailability, MarketKlineSnapshot } from '@features/dashboard/types';
+
 import {
+  resetMarketSubscription,
   setFallbackMode,
   setMarketAvailability,
   setMarketKlineSnapshot,
+  setMarketSubscriptionFailed,
+  setMarketSubscriptionPending,
+  setMarketSubscriptionReady,
   setTickerSnapshot,
   updateDepthSnapshot,
   upsertMarketBar
@@ -46,6 +52,28 @@ interface WebSocketEventPayload {
   action?: string;
 }
 
+interface SubscriptionAckPayload extends WebSocketEventPayload {
+  symbol?: string | null;
+  timeframe?: string | null;
+  subscriptionId?: string | null;
+  subscription_id?: string | null;
+  metadata?: Record<string, unknown> | null;
+  capabilities?: Record<string, unknown> | null;
+  snapshot?: Record<string, unknown> | null;
+  error?: unknown;
+  ok?: boolean;
+  success?: boolean;
+  status?: string;
+  message?: string;
+}
+
+const DEFAULT_SUBSCRIPTION_TOPICS = [
+  'market.dom',
+  'market.depth',
+  'market.ticker',
+  'market.bar'
+] as const;
+
 const DEFAULT_POLL_INTERVAL = 20000;
 
 export class MarketRealtimeClient {
@@ -84,11 +112,13 @@ export class MarketRealtimeClient {
     this.socketHandle = null;
     this.lastSubscribedSymbol = null;
     this.lastSubscribedTimeframe = null;
+    this.dispatch(resetMarketSubscription());
   }
 
   private openSocket() {
     const token = this.tokenProvider();
     if (!token) {
+      this.dispatch(resetMarketSubscription());
       this.dispatch(setFallbackMode('http-polling'));
       this.startPolling();
       return;
@@ -181,7 +211,7 @@ export class MarketRealtimeClient {
           this.handleEvent(payload);
           break;
         case 'ack':
-          // no-op
+          this.handleAck(payload);
           break;
         default:
           break;
@@ -189,6 +219,242 @@ export class MarketRealtimeClient {
     } catch (error) {
       console.warn('无法解析行情 WebSocket 消息：', raw, error);
     }
+  }
+
+  private handleAck(payload: WebSocketEventPayload) {
+    if (!payload.action) {
+      return;
+    }
+    const ack = payload as SubscriptionAckPayload;
+    switch (payload.action) {
+      case 'subscribe':
+        this.handleSubscribeAck(ack);
+        break;
+      case 'unsubscribe':
+        this.dispatch(resetMarketSubscription());
+        break;
+      default:
+        break;
+    }
+  }
+
+  private handleSubscribeAck(payload: SubscriptionAckPayload) {
+    const topics = this.normalizeTopics(payload.topics);
+    const symbol = this.normalizeOptionalString(payload.symbol);
+    const timeframe = this.normalizeOptionalString(payload.timeframe);
+    const subscriptionId = this.extractSubscriptionId(payload);
+    const capabilities = this.extractCapabilities(payload);
+    const errorMessage = this.extractAckError(payload);
+    if (errorMessage) {
+      this.dispatch(
+        setMarketSubscriptionFailed({
+          error: errorMessage,
+          symbol,
+          timeframe
+        })
+      );
+      this.dispatch(setFallbackMode('http-polling'));
+      this.startPolling();
+      this.lastSubscribedSymbol = null;
+      this.lastSubscribedTimeframe = null;
+      return;
+    }
+
+    const effectiveSymbol = symbol ?? this.lastSubscribedSymbol;
+    const effectiveTimeframe = timeframe ?? this.lastSubscribedTimeframe;
+
+    if (symbol) {
+      this.lastSubscribedSymbol = symbol;
+    }
+    if (timeframe) {
+      this.lastSubscribedTimeframe = timeframe;
+    }
+
+    const resolvedTopics = topics.length ? topics : this.getDefaultTopics();
+
+    this.dispatch(
+      setMarketSubscriptionReady({
+        id: subscriptionId,
+        symbol: effectiveSymbol ?? null,
+        timeframe: effectiveTimeframe ?? null,
+        topics: resolvedTopics,
+        capabilities
+      })
+    );
+    this.dispatch(setFallbackMode('websocket'));
+    this.stopPolling();
+
+    const snapshot = this.resolveAckSnapshot(payload);
+    this.applyAckSnapshot(snapshot);
+  }
+
+  private getDefaultTopics(): string[] {
+    return Array.from(new Set(DEFAULT_SUBSCRIPTION_TOPICS));
+  }
+
+  private normalizeTopics(topics: unknown): string[] {
+    if (!Array.isArray(topics)) {
+      return [];
+    }
+    return topics
+      .filter((item): item is string => typeof item === 'string')
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0);
+  }
+
+  private normalizeOptionalString(value: unknown): string | null {
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (trimmed) {
+        return trimmed;
+      }
+    }
+    return null;
+  }
+
+  private extractSubscriptionId(payload: SubscriptionAckPayload): string | null {
+    const candidates: unknown[] = [payload.subscriptionId, payload.subscription_id];
+    if (this.isRecord(payload.metadata)) {
+      const metadata = payload.metadata;
+      candidates.push(metadata.subscriptionId);
+      candidates.push(metadata.subscription_id);
+      candidates.push(metadata.id);
+      if (this.isRecord(metadata.subscription)) {
+        const nested = metadata.subscription as Record<string, unknown>;
+        candidates.push(nested.id);
+        candidates.push(nested.subscriptionId);
+        candidates.push(nested.subscription_id);
+      }
+    }
+    if (this.isRecord(payload.payload)) {
+      const nestedPayload = payload.payload as Record<string, unknown>;
+      candidates.push(nestedPayload.subscriptionId);
+      candidates.push(nestedPayload.subscription_id);
+      candidates.push(nestedPayload.id);
+    }
+    for (const candidate of candidates) {
+      if (typeof candidate === 'string') {
+        const trimmed = candidate.trim();
+        if (trimmed) {
+          return trimmed;
+        }
+      }
+    }
+    return null;
+  }
+
+  private extractCapabilities(payload: SubscriptionAckPayload): Record<string, unknown> | null {
+    if (this.isRecord(payload.capabilities)) {
+      return payload.capabilities;
+    }
+    if (this.isRecord(payload.metadata)) {
+      const metadata = payload.metadata as Record<string, unknown>;
+      const candidate = metadata.capabilities;
+      if (this.isRecord(candidate)) {
+        return candidate;
+      }
+    }
+    if (this.isRecord(payload.payload)) {
+      const nestedPayload = payload.payload as Record<string, unknown>;
+      const candidate = nestedPayload.capabilities;
+      if (this.isRecord(candidate)) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
+  private extractAckError(payload: SubscriptionAckPayload): string | null {
+    const normalize = (value: unknown): string | null => {
+      if (typeof value === 'string') {
+        const trimmed = value.trim();
+        return trimmed ? trimmed : null;
+      }
+      if (this.isRecord(value)) {
+        const recordValue = value as Record<string, unknown>;
+        const keys = ['message', 'error', 'detail'];
+        for (const key of keys) {
+          if (key in recordValue) {
+            const nested = normalize(recordValue[key]);
+            if (nested) {
+              return nested;
+            }
+          }
+        }
+      }
+      return null;
+    };
+
+    const directError = normalize(payload.error);
+    if (directError) {
+      return directError;
+    }
+    if (this.isRecord(payload.payload)) {
+      const nestedPayload = payload.payload as Record<string, unknown>;
+      const nestedError = normalize(nestedPayload.error);
+      if (nestedError) {
+        return nestedError;
+      }
+    }
+    if (payload.status === 'error' || payload.ok === false || payload.success === false) {
+      if (typeof payload.message === 'string' && payload.message.trim()) {
+        return payload.message.trim();
+      }
+      return '行情订阅创建失败';
+    }
+    return null;
+  }
+
+  private resolveAckSnapshot(payload: SubscriptionAckPayload): Record<string, unknown> | null {
+    if (this.isRecord(payload.snapshot)) {
+      return payload.snapshot as Record<string, unknown>;
+    }
+    if (this.isRecord(payload.payload)) {
+      const nestedPayload = payload.payload as Record<string, unknown>;
+      if (this.isRecord(nestedPayload.snapshot)) {
+        return nestedPayload.snapshot as Record<string, unknown>;
+      }
+    }
+    return null;
+  }
+
+  private applyAckSnapshot(snapshot: Record<string, unknown> | null) {
+    if (!snapshot) {
+      return;
+    }
+    const depthValue = this.pickSnapshotValue(snapshot, ['depth', 'dom', 'depthSnapshot']);
+    if (depthValue !== undefined) {
+      this.handleDepthUpdate(depthValue);
+    }
+    const tickerValue = this.pickSnapshotValue(snapshot, ['ticker', 'tickerSnapshot']);
+    if (tickerValue !== undefined) {
+      this.handleTickerUpdate(tickerValue);
+    }
+    const barValue = this.pickSnapshotValue(snapshot, ['bar', 'barSnapshot', 'latestBar']);
+    if (barValue !== undefined) {
+      this.handleBarUpdate(barValue);
+    }
+    const klineValue = this.pickSnapshotValue(snapshot, ['kline', 'klineSnapshot']);
+    if (klineValue !== undefined) {
+      this.dispatch(setMarketKlineSnapshot(klineValue as MarketKlineSnapshot | null));
+    }
+    const availabilityValue = this.pickSnapshotValue(snapshot, ['availability', 'marketAvailability']);
+    if (availabilityValue !== undefined) {
+      this.dispatch(setMarketAvailability(availabilityValue as MarketAvailability | null));
+    }
+  }
+
+  private pickSnapshotValue(snapshot: Record<string, unknown>, keys: string[]): unknown {
+    for (const key of keys) {
+      if (key in snapshot) {
+        return snapshot[key];
+      }
+    }
+    return undefined;
+  }
+
+  private isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
   }
 
   private handleEvent(payload: WebSocketEventPayload) {
@@ -266,9 +532,7 @@ export class MarketRealtimeClient {
       return;
     }
 
-    const topics = Array.from(
-      new Set(['market.dom', 'market.depth', 'market.ticker', 'market.bar'])
-    );
+    const topics = this.getDefaultTopics();
     if (!topics.length) {
       return;
     }
@@ -301,6 +565,13 @@ export class MarketRealtimeClient {
 
     const sent = handle.send(payload);
     if (sent) {
+      this.dispatch(
+        setMarketSubscriptionPending({
+          symbol: normalizedSymbol,
+          timeframe: normalizedTimeframe,
+          topics
+        })
+      );
       this.lastSubscribedSymbol = normalizedSymbol;
       this.lastSubscribedTimeframe = normalizedTimeframe;
     }
