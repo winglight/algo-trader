@@ -8,7 +8,7 @@
 
 - `config.py`：定义 `AppSettings`，并提供 `load_app_settings()` 读取环境变量，支持应用名称、版本、调试模式、文档地址与 CORS 相关配置。
 - `resources.py`：定义 `AppResources`，集中描述应用启动时需要注入的共享依赖（日志配置、Redis 管理器、数据库工厂、内部队列等）。
-- `backfill_worker.py`：实现 `MarketDataBackfillWorker`，从回补队列消费任务并写入 `data/market_data`，自动刷新目录索引。
+- `backfill_worker.py`：实现 `MarketDataBackfillWorker`，从回补队列消费任务并写入 `data/market-data`，自动刷新目录索引。
 - `application.py`：实现 `create_app()` 工厂函数，绑定 FastAPI 生命周期事件，负责初始化日志、Redis、数据库与队列，并在停机时回收资源。
 - `routes/health.py`：提供 `/health/live` 与 `/health/ready` 两个基础探针接口，用于容器存活与就绪检查。
 

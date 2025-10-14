@@ -26,11 +26,11 @@
 
 ## 3. 现有能力评估
 - **实时订阅链路**：Demo 已覆盖 DOM 订阅与多回调派发，但仍依赖旧版 `connection_manager`、`data_layer`，后续需要提炼出可复用的异步接口并替换 loguru/logging 及资源管理方式。【F:demo/dom/depth_subscriber.py†L35-L347】【F:demo/dom/dom_service.py†L18-L188】
-- **指标与缓存**：DOM 处理器与缓存机制完整，可为服务化提供指标计算与本地快照持久化基线，但需梳理配置注入与目录规范以符合当前 `data/market_data` 结构。【F:demo/dom/dom_service.py†L93-L188】【F:demo/dom/dom_cache.py†L1-L160】【F:src/server/market_data.py†L55-L167】
+- **指标与缓存**：DOM 处理器与缓存机制完整，可为服务化提供指标计算与本地快照持久化基线，但需梳理配置注入与目录规范以符合当前 `data/market-data` 结构。【F:demo/dom/dom_service.py†L93-L188】【F:demo/dom/dom_cache.py†L1-L160】【F:src/server/market_data.py†L55-L167】
 - **IB 接口统一性**：`IBAsyncClient` 已具备行情流式 API，可替换 Demo 中直接操作 `ib.reqMktDepth` 的逻辑，构建更清晰的订阅生命周期管理。【F:demo/dom/depth_subscriber.py†L169-L241】【F:src/ib/client.py†L284-L345】
 
 ## 4. 后续工作建议
 1. 基于 `IBAsyncClient` 封装新的订阅管理器，将 Demo 的线程池/回调模式改为标准异步队列输出，并对接统一日志与异常体系。
-2. 梳理 DOM 指标和缓存模块的配置项，改造为依赖 `Market Data` 服务配置文件与 `data/market_data` 目录结构。
+2. 梳理 DOM 指标和缓存模块的配置项，改造为依赖 `Market Data` 服务配置文件与 `data/market-data` 目录结构。
 3. 结合主程序 `MarketDataCatalog`、`BackfillManager`，设计服务端 REST/队列接口，规划如何触发补数及同步目录索引。
 4. 在完成异步订阅与缓存改造后，规划 Redis 推送与 WebSocket 转发策略，满足规范中关于实时行情与 DOM 频道的要求。
