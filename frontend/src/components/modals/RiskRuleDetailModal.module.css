@@ -32,3 +32,84 @@
   font-size: 0.8rem;
   white-space: pre-wrap;
 }
+
+.ordersSection {
+  margin-top: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.ordersHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.ordersTitle {
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.ordersStatus {
+  font-size: 0.75rem;
+  color: rgba(226, 232, 240, 0.7);
+}
+
+.ordersTableWrapper {
+  max-height: 240px;
+  overflow: auto;
+  border: 1px solid rgba(122, 152, 255, 0.18);
+  border-radius: 10px;
+  background: rgba(8, 12, 22, 0.6);
+}
+
+.ordersTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+
+.ordersTable th,
+.ordersTable td {
+  padding: 0.45rem 0.6rem;
+  border-bottom: 1px solid rgba(122, 152, 255, 0.12);
+  text-align: left;
+}
+
+.ordersTable th {
+  font-size: 0.75rem;
+  color: rgba(226, 232, 240, 0.7);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background: rgba(12, 18, 32, 0.9);
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.ordersTable tbody tr:nth-child(odd) {
+  background: rgba(14, 22, 36, 0.4);
+}
+
+.ordersTable tbody tr:hover {
+  background: rgba(66, 99, 235, 0.12);
+}
+
+.ordersEmpty {
+  font-size: 0.8rem;
+  color: rgba(226, 232, 240, 0.75);
+  padding: 0.6rem 0.75rem;
+  border: 1px dashed rgba(122, 152, 255, 0.4);
+  border-radius: 10px;
+  text-align: center;
+}
+
+.error {
+  font-size: 0.8rem;
+  color: #fca5a5;
+  background: rgba(248, 113, 113, 0.12);
+  border: 1px solid rgba(248, 113, 113, 0.35);
+  border-radius: 10px;
+  padding: 0.6rem 0.75rem;
+}
