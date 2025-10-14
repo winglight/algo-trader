@@ -157,7 +157,9 @@ class ManagedWebSocket {
     }
 
     const resolved = this.resolveSocketUrl(token);
-    this.log('attempting to open websocket', { url: resolved });
+    this.log('attempting to open websocket', {
+      url: this.redactTokenFromUrl(resolved)
+    });
     let socket: WebSocket;
     try {
       socket = new WebSocket(resolved);
@@ -283,12 +285,28 @@ class ManagedWebSocket {
           : 'ws://localhost/';
       const url = new URL(baseUrl, origin);
       url.searchParams.set('token', token);
-      this.log('resolved url via URL constructor', url.toString());
+      this.log('resolved url via URL constructor', this.redactTokenFromUrl(url.toString()));
       return url.toString();
     } catch (error) {
       this.log('failed to resolve url with URL constructor, falling back', error);
       const separator = baseUrl.includes('?') ? '&' : '?';
       return `${baseUrl}${separator}token=${encodeURIComponent(token)}`;
+    }
+  }
+
+  private redactTokenFromUrl(url: string): string {
+    try {
+      const parsed = new URL(url);
+      if (parsed.searchParams.has('token')) {
+        parsed.searchParams.set('token', 'REDACTED');
+        return parsed.toString();
+      }
+      return url;
+    } catch {
+      if (/(^|[?&#])token=/i.test(url)) {
+        return url.replace(/(token=)[^&#]*/i, '$1REDACTED');
+      }
+      return url;
     }
   }
 
