@@ -305,6 +305,19 @@ function MarketMonitorPanel({
     setDirty(false);
   }, [fixedRule, lastSavedRuleId, riskRule]);
 
+  useEffect(() => {
+    console.info('[MarketMonitorPanel] subscription state updated', subscription);
+  }, [subscription]);
+
+  useEffect(() => {
+    console.info('[MarketMonitorPanel] ticker snapshot updated', ticker);
+  }, [ticker]);
+
+  useEffect(() => {
+    const latestBar = bars.length > 0 ? bars[bars.length - 1] : null;
+    console.info('[MarketMonitorPanel] bars updated', { count: bars.length, latestBar });
+  }, [bars]);
+
   const stopLossPrice = fixedRule ? parsePrice(stopLossInput) : resolvedStopLoss;
   const takeProfitPrice = fixedRule ? parsePrice(takeProfitInput) : resolvedTakeProfit;
 
