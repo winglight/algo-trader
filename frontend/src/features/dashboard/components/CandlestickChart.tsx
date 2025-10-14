@@ -31,6 +31,7 @@ const clamp = (value: number, min: number, max: number): number => {
 };
 
 const PRICE_AREA_PADDING = 8;
+const SKELETON_COLUMN_COUNT = 8;
 
 function CandlestickChart({ bars, height = 320, overlays = [] }: CandlestickChartProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -42,14 +43,33 @@ function CandlestickChart({ bars, height = 320, overlays = [] }: CandlestickChar
   }, [bars]);
 
   if (data.length === 0) {
-    return <div className={styles.emptyPlaceholder}>暂无 K 线数据，等待历史查询返回结果。</div>;
+    return (
+      <div className={styles.emptyPlaceholder} aria-live="polite">
+        暂无 K 线数据，等待历史查询返回结果。
+      </div>
+    );
+  }
+
+  if (data.length < 2) {
+    const placeholderCount = Math.max(4, Math.min(SKELETON_COLUMN_COUNT, data.length + 3));
+    return (
+      <div className={styles.loadingState} role="status" aria-live="polite" aria-busy="true">
+        <p>等待首个行情推送…</p>
+        <div className={styles.loadingSkeleton} aria-hidden="true">
+          {Array.from({ length: placeholderCount }).map((_, index) => (
+            <span key={index} />
+          ))}
+        </div>
+      </div>
+    );
   }
 
   const priceHeight = height * 0.7;
   const volumeHeight = height * 0.3;
   const gap = 4;
-  const candleWidth = Math.max(6, Math.min(16, Math.floor((800 - gap * data.length) / data.length)));
-  const chartWidth = data.length * (candleWidth + gap) + gap;
+  const baseWidth = Math.max(360, data.length * 14 + gap * 2);
+  const candleWidth = Math.max(6, Math.min(16, Math.floor((baseWidth - gap * (data.length + 1)) / data.length)));
+  const chartWidth = Math.max(data.length * (candleWidth + gap) + gap, baseWidth);
   const prices = data
     .flatMap((bar) => [bar.high ?? null, bar.low ?? null])
     .filter((value): value is number => typeof value === 'number' && Number.isFinite(value));

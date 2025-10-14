@@ -19,6 +19,16 @@ function formatCurrency(value: number, currency: string | null | undefined) {
   });
 }
 
+function formatCurrencyTitle(value: number, currency: string | null | undefined) {
+  const symbol = currency && currency.trim() ? currency.trim().toUpperCase() : 'USD';
+  return value.toLocaleString('en-US', {
+    style: 'currency',
+    currency: symbol,
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 6
+  });
+}
+
 function AccountSummaryCard({ account, onRefresh, onViewDetails, onViewAnalytics }: AccountSummaryCardProps) {
   const actions: PanelAction[] = [
     onViewAnalytics ? { label: 'Analytics', onClick: onViewAnalytics } : null,
@@ -30,6 +40,7 @@ function AccountSummaryCard({ account, onRefresh, onViewDetails, onViewAnalytics
     key: string;
     label: string;
     value: string;
+    title?: string;
     variant?: 'default' | 'strong' | 'pnl' | 'accent';
     positive?: boolean;
   }> = [
@@ -37,34 +48,40 @@ function AccountSummaryCard({ account, onRefresh, onViewDetails, onViewAnalytics
       key: 'equity',
       label: '账户净值',
       value: formatCurrency(account.equity, account.currency),
+      title: formatCurrencyTitle(account.equity, account.currency),
       variant: 'strong'
     },
     {
       key: 'balance',
       label: '账户余额',
-      value: formatCurrency(account.balance, account.currency)
+      value: formatCurrency(account.balance, account.currency),
+      title: formatCurrencyTitle(account.balance, account.currency)
     },
     {
       key: 'available',
       label: '可用资金',
-      value: formatCurrency(account.available, account.currency)
+      value: formatCurrency(account.available, account.currency),
+      title: formatCurrencyTitle(account.available, account.currency)
     },
     {
       key: 'marginUsed',
       label: '占用保证金',
-      value: formatCurrency(account.marginUsed, account.currency)
+      value: formatCurrency(account.marginUsed, account.currency),
+      title: formatCurrencyTitle(account.marginUsed, account.currency)
     },
     {
       key: 'pnlRealized',
-      label: '已实现盈亏',
+      label: 'Realized PnL',
       value: formatCurrency(account.pnlRealized, account.currency),
+      title: formatCurrencyTitle(account.pnlRealized, account.currency),
       variant: 'pnl',
       positive: account.pnlRealized >= 0
     },
     {
       key: 'pnlUnrealized',
-      label: '浮动盈亏',
+      label: 'Unrealized PnL',
       value: formatCurrency(account.pnlUnrealized, account.currency),
+      title: formatCurrencyTitle(account.pnlUnrealized, account.currency),
       variant: 'pnl',
       positive: account.pnlUnrealized >= 0
     }
@@ -97,6 +114,7 @@ function AccountSummaryCard({ account, onRefresh, onViewDetails, onViewAnalytics
                         [styles.metricValueAccent]: item.variant === 'accent'
                       })}
                       data-positive={item.variant === 'pnl' ? item.positive !== false : undefined}
+                      title={item.title}
                     >
                       {item.value}
                     </span>

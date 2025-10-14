@@ -19,6 +19,27 @@ const INDEX_TICK_VALUES: Record<string, number> = {
   IM: 200
 };
 
+const DEFAULT_TICK_SIZES: Record<string, number> = {
+  ES: 0.25,
+  MES: 0.25,
+  NQ: 0.25,
+  MNQ: 0.25,
+  YM: 1,
+  MYM: 1,
+  RTY: 0.1,
+  M2K: 0.1,
+  NKD: 5,
+  NIY: 5,
+  DAX: 0.5,
+  FDAX: 0.5,
+  FDXM: 0.5,
+  FESX: 0.5,
+  IF: 0.2,
+  IH: 0.2,
+  IC: 0.2,
+  IM: 0.2
+};
+
 export function extractRootSymbol(symbol: string | null | undefined) {
   const match = symbol?.match(/^[A-Za-z]+/);
   return (match ? match[0] : symbol || '').toUpperCase();
@@ -29,15 +50,103 @@ export function getTickValue(symbol: string | null | undefined) {
   return INDEX_TICK_VALUES[root] ?? 1;
 }
 
+export interface PriceNormalizationOptions {
+  tickSize?: number | null;
+  tickValue?: number | null;
+  reference?: number | null;
+}
+
+const isFiniteNumber = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value);
+
+const resolveTickSize = (symbol: string | null | undefined, explicit?: number | null) => {
+  if (explicit != null && explicit > 0) {
+    return explicit;
+  }
+  const root = extractRootSymbol(symbol);
+  return DEFAULT_TICK_SIZES[root] ?? null;
+};
+
+export function normalizePriceByTick(
+  value: number | null | undefined,
+  symbol: string | null | undefined,
+  options: PriceNormalizationOptions = {}
+): number | null {
+  if (!isFiniteNumber(value)) {
+    return null;
+  }
+
+  const tickSize = resolveTickSize(symbol, options.tickSize);
+  if (!tickSize || tickSize <= 0) {
+    return value;
+  }
+
+  const tickValue = options.tickValue ?? getTickValue(symbol);
+  const reference = isFiniteNumber(options.reference) ? Math.abs(options.reference) : null;
+
+  let normalized = value;
+
+  if (reference) {
+    const absoluteValue = Math.abs(value);
+    const sign = value >= 0 ? 1 : -1;
+    const candidateSet = new Set<number>([absoluteValue]);
+
+    const consider = (candidate: number | null | undefined) => {
+      if (!isFiniteNumber(candidate)) {
+        return;
+      }
+      const absolute = Math.abs(candidate);
+      if (!absolute) {
+        return;
+      }
+      candidateSet.add(absolute);
+    };
+
+    consider(absoluteValue * tickSize);
+    consider(absoluteValue / tickSize);
+
+    if (tickValue && tickValue > 1) {
+      consider(absoluteValue * tickValue);
+      consider(absoluteValue / tickValue);
+    }
+
+    let best = absoluteValue;
+    let bestError = Math.abs(absoluteValue - reference);
+
+    for (const candidate of candidateSet) {
+      const error = Math.abs(candidate - reference);
+      if (error < bestError * 0.6) {
+        best = candidate;
+        bestError = error;
+      }
+    }
+
+    normalized = sign * best;
+  }
+
+  if (tickSize > 0) {
+    const snapped = Math.round(normalized / tickSize) * tickSize;
+    if (isFiniteNumber(snapped)) {
+      normalized = Number(snapped.toFixed(6));
+    }
+  }
+
+  return normalized;
+}
+
 export function formatPriceWithTick(
   value: number | null | undefined,
-  symbol: string | null | undefined
+  symbol: string | null | undefined,
+  options: PriceNormalizationOptions = {}
 ) {
-  if (value == null || Number.isNaN(value)) {
+  const normalized = normalizePriceByTick(value, symbol, options);
+  if (normalized == null || Number.isNaN(normalized)) {
     return '-';
   }
-  return value.toLocaleString('en-US', {
+  return normalized.toLocaleString('en-US', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2
   });
 }
+
+export { resolveTickSize };

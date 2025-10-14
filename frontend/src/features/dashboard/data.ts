@@ -8,10 +8,9 @@ export const dashboardMockData: DashboardData = {
     equity: 1284500,
     available: 840000,
     marginUsed: 411500,
-    pnlDaily: 16500,
-    pnlTotal: 284500,
     pnlRealized: 172300,
     pnlUnrealized: 112200,
+    pnlRealizedToday: 16500,
     marginRatio: 0.32,
     updatedAt: '2024-04-29T09:30:00Z'
   },
@@ -190,9 +189,9 @@ export const dashboardMockData: DashboardData = {
     updatedAt: '2024-04-29T09:30:00Z'
   },
   symbols: [
-    { symbol: 'AAPL', description: 'Apple Inc.', exchange: 'NASDAQ' },
-    { symbol: 'TSLA', description: 'Tesla Inc.', exchange: 'NASDAQ' },
-    { symbol: 'ESM4', description: 'E-mini S&P 500 Jun 2024', exchange: 'CME' }
+    { symbol: 'AAPL', description: 'Apple Inc.', exchange: 'NASDAQ', tickSize: 0.01 },
+    { symbol: 'TSLA', description: 'Tesla Inc.', exchange: 'NASDAQ', tickSize: 0.01 },
+    { symbol: 'ESM4', description: 'E-mini S&P 500 Jun 2024', exchange: 'CME', tickSize: 0.25 }
   ],
   selectedSymbol: 'AAPL',
   timeframes: [

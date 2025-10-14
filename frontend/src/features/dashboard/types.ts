@@ -7,10 +7,9 @@ export interface AccountSummary {
   equity: number;
   available: number;
   marginUsed: number;
-  pnlDaily: number;
-  pnlTotal: number;
   pnlRealized: number;
   pnlUnrealized: number;
+  pnlRealizedToday?: number | null;
   marginRatio: number;
   updatedAt: string;
 }
@@ -324,6 +323,8 @@ export interface DepthSnapshot {
   spread?: number | null;
   symbol?: string;
   updatedAt?: string;
+  totalBidSize?: number | null;
+  totalAskSize?: number | null;
 }
 
 export interface DomTrendPoint {
@@ -345,6 +346,7 @@ export interface SymbolInfo {
   symbol: string;
   description: string;
   exchange: string;
+  tickSize?: number | null;
 }
 
 export interface TimeframeOption {
