@@ -281,13 +281,13 @@ class ParquetPersistenceWorker:
             dom_path,
             dom_schema,
             partition_columns=self.settings.dom_partition_columns,
-            file_prefix="dom",
+            legacy_file_prefixes=("dom",),
         )
         self._dom_metrics_writer = ParquetWriter(
             dom_metrics_path,
             dom_metrics_schema,
             partition_columns=self.settings.dom_metrics_partition_columns,
-            file_prefix="dom_metrics",
+            legacy_file_prefixes=("dom_metrics",),
         )
 
     async def _enqueue_groups(
@@ -430,7 +430,7 @@ class ParquetPersistenceWorker:
             dataset_dir,
             schema,
             partition_columns=self.settings.bar_partition_columns,
-            file_prefix="bars",
+            legacy_file_prefixes=("bars",),
         )
         self._bar_writers[timeframe] = writer
         return writer

@@ -36,28 +36,38 @@ def _sample_records(symbol: str, start: datetime) -> list[dict]:
 
 
 def test_writer_creates_partition_directories(tmp_path: Path, price_schema: pa.Schema) -> None:
-    writer = ParquetWriter(tmp_path / "prices", price_schema, partition_columns=["symbol"])
-    batch_path = writer.write_batch(_sample_records("AAPL", datetime(2024, 4, 18, 9, 30)), {"symbol": "AAPL"})
+    writer = ParquetWriter(tmp_path / "prices", price_schema, partition_columns=["symbol", "date"])
+    paths = writer.write_batch(
+        _sample_records("AAPL", datetime(2024, 4, 18, 9, 30)),
+        {"symbol": "AAPL"},
+    )
     writer.close()
 
+    assert len(paths) == 1
+    batch_path = paths[0]
     assert batch_path.exists()
-    assert batch_path.parent.name == "symbol=AAPL"
+    assert batch_path.name == "data.parquet"
+    assert batch_path.parent.relative_to(tmp_path / "prices") == Path("AAPL/2024/04/18")
 
 
 def test_writer_reuses_daily_partition_file(tmp_path: Path, price_schema: pa.Schema) -> None:
     writer = ParquetWriter(tmp_path / "prices", price_schema, partition_columns=["symbol", "date"])
-    first_batch = writer.write_batch(
+    first_paths = writer.write_batch(
         _sample_records("AAPL", datetime(2024, 4, 18, 9, 30)),
-        {"symbol": "AAPL", "date": "2024-04-18"},
+        {"symbol": "AAPL"},
     )
-    second_batch = writer.write_batch(
+    second_paths = writer.write_batch(
         _sample_records("AAPL", datetime(2024, 4, 18, 10, 30)),
-        {"symbol": "AAPL", "date": "2024-04-18"},
+        {"symbol": "AAPL"},
     )
     writer.close()
 
-    assert first_batch == second_batch
-    assert list(first_batch.parent.glob("*.parquet")) == [first_batch]
+    assert first_paths == second_paths
+    file_path = first_paths[0]
+    assert list(file_path.parent.glob("*.parquet")) == [file_path]
+
+    table = pq.read_table(file_path, schema=price_schema)
+    assert table.num_rows == 6
 
 
 def test_writer_consolidates_legacy_files(tmp_path: Path, price_schema: pa.Schema) -> None:
@@ -65,10 +75,10 @@ def test_writer_consolidates_legacy_files(tmp_path: Path, price_schema: pa.Schem
         tmp_path / "prices",
         price_schema,
         partition_columns=["symbol", "date"],
-        file_prefix="bars",
+        legacy_file_prefixes=("bars",),
     )
-    partition = {"symbol": "AAPL", "date": "2024-04-18"}
-    target_dir = tmp_path / "prices" / "symbol=AAPL" / "date=2024-04-18"
+    partition = {"symbol": "AAPL"}
+    target_dir = tmp_path / "prices" / "AAPL" / "2024" / "04" / "18"
     target_dir.mkdir(parents=True)
 
     legacy_records = _sample_records("AAPL", datetime(2024, 4, 18, 9, 30))
@@ -77,14 +87,43 @@ def test_writer_consolidates_legacy_files(tmp_path: Path, price_schema: pa.Schem
     pq.write_table(legacy_table.slice(2, 1), target_dir / "bars-00001.parquet")
 
     new_records = _sample_records("AAPL", datetime(2024, 4, 18, 10, 30))
-    output_path = writer.write_batch(new_records, partition)
+    output_paths = writer.write_batch(new_records, partition)
     writer.close()
 
-    assert output_path == target_dir / "bars.parquet"
+    assert output_paths == [target_dir / "data.parquet"]
     assert sorted(target_dir.glob("bars-*.parquet")) == []
 
-    combined = pq.read_table(output_path, schema=price_schema)
+    combined = pq.read_table(target_dir / "data.parquet", schema=price_schema)
     assert combined.num_rows == len(legacy_records) + len(new_records)
+
+
+def test_writer_splits_cross_day_batches(tmp_path: Path, price_schema: pa.Schema) -> None:
+    writer = ParquetWriter(tmp_path / "prices", price_schema, partition_columns=["symbol", "date"])
+    records = _sample_records("AAPL", datetime(2024, 4, 18, 23, 58)) + _sample_records(
+        "AAPL", datetime(2024, 4, 19, 0, 1)
+    )
+    paths = writer.write_batch(records, {"symbol": "AAPL"})
+    writer.close()
+
+    assert sorted(path.parent.name for path in paths) == ["18", "19"]
+    for path in paths:
+        table = pq.read_table(path, schema=price_schema)
+        assert table.num_rows == 3
+
+
+def test_writer_deduplicates_records(tmp_path: Path, price_schema: pa.Schema) -> None:
+    writer = ParquetWriter(tmp_path / "prices", price_schema, partition_columns=["symbol", "date"])
+    start = datetime(2024, 4, 18, 9, 30)
+    records = _sample_records("AAPL", start)
+    duplicate_records = records[:1] + _sample_records("AAPL", start + timedelta(minutes=3))
+
+    writer.write_batch(records, {"symbol": "AAPL"})
+    paths = writer.write_batch(duplicate_records, {"symbol": "AAPL"})
+    writer.close()
+
+    table = pq.read_table(paths[0], schema=price_schema)
+    # 3 original rows + 2 new unique rows = 5
+    assert table.num_rows == 5
 
 
 def test_reader_filters_by_time_range(tmp_path: Path, price_schema: pa.Schema) -> None:
