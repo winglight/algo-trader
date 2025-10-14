@@ -30,6 +30,18 @@ T = TypeVar("T")
 CallRunner = Callable[[Callable[[IB], T], IB], Awaitable[T]]
 
 
+def _coerce_ib_datetime(value: datetime | str | None) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    else:
+        value = value.astimezone(timezone.utc)
+    return value.strftime("%Y%m%d-%H:%M:%S")
+
+
 @dataclass(slots=True)
 class AccountSummaryItem:
     """Account summary entry returned by IB."""
@@ -257,7 +269,7 @@ class IBAsyncClient:
         self,
         contract: Any,
         *,
-        end_datetime: str = "",
+        end_datetime: datetime | str | None = None,
         duration: str = "1 D",
         bar_size: str = "1 min",
         what_to_show: str = "TRADES",
@@ -267,10 +279,12 @@ class IBAsyncClient:
 
         contract = _require_contract(contract)
 
+        end_value = _coerce_ib_datetime(end_datetime)
+
         async def fetch(ib: IB) -> list[HistoricalBar]:
             bars = await ib.reqHistoricalDataAsync(
                 contract,
-                endDateTime=end_datetime,
+                endDateTime=end_value,
                 durationStr=duration,
                 barSizeSetting=bar_size,
                 whatToShow=what_to_show,
@@ -298,9 +312,10 @@ class IBAsyncClient:
 
         contract = _require_contract(contract)
 
+        start_value = _coerce_ib_datetime(start_datetime)
+        end_value = _coerce_ib_datetime(end_datetime)
+
         async def fetch(ib: IB) -> list[HistoricalTickBidAsk | HistoricalTickLast]:
-            start_value = start_datetime or ""
-            end_value = end_datetime or ""
             ticks = await ib.reqHistoricalTicksAsync(  # type: ignore[attr-defined]
                 contract,
                 start_value,
@@ -326,7 +341,7 @@ class IBAsyncClient:
         self,
         contract: Any,
         *,
-        end_datetime: str = "",
+        end_datetime: datetime | str | None = None,
         duration: str = "1 D",
         bar_size: str = "1 min",
         what_to_show: str = "TRADES",
@@ -344,10 +359,12 @@ class IBAsyncClient:
         await self.ensure_connected()
         loop = self._loop or asyncio.get_running_loop()
 
+        end_value = _coerce_ib_datetime(end_datetime)
+
         async def subscribe(ib: IB) -> Any:
             return await ib.reqHistoricalDataAsync(
                 contract,
-                endDateTime=end_datetime,
+                endDateTime=end_value,
                 durationStr=duration,
                 barSizeSetting=bar_size,
                 whatToShow=what_to_show,

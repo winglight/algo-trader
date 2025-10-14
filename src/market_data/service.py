@@ -2114,7 +2114,11 @@ def _timeframe_to_ib_bar_size(timeframe: str) -> str:
 
 
 def _format_ib_timestamp(value: datetime) -> str:
-    return value.strftime("%Y%m%d %H:%M:%S")
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    else:
+        value = value.astimezone(UTC)
+    return value.strftime("%Y%m%d-%H:%M:%S")
 
 
 def _to_iso(timestamp: datetime) -> str:
