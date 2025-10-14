@@ -27,7 +27,7 @@ def test_migration_manager_applies_pending_files(tmp_path):
         first.write_text(
             """
             CREATE TABLE test_table (
-                id INTEGER PRIMARY KEY,
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT
             );
             """.strip(),

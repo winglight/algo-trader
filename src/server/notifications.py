@@ -34,7 +34,8 @@ logger = logging.getLogger(__name__)
 
 NOTIFICATIONS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS notifications (
-    id VARCHAR(64) NOT NULL PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    notification_id VARCHAR(64) NOT NULL UNIQUE,
     message TEXT NOT NULL,
     level VARCHAR(32) NOT NULL DEFAULT 'info',
     category VARCHAR(64) NOT NULL DEFAULT 'general',
@@ -63,6 +64,7 @@ class Notification:
     read: bool = False
     read_at: datetime | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    db_id: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the notification for API responses."""
@@ -77,6 +79,7 @@ class Notification:
             "read": self.read,
             "read_at": self.read_at.isoformat() if self.read_at else None,
             "metadata": dict(self.metadata),
+            "db_id": self.db_id,
         }
         return payload
 
@@ -125,6 +128,15 @@ def _deserialize_metadata(raw: Any) -> dict[str, Any]:
     return {}
 
 
+def _coerce_optional_int(value: Any) -> int | None:
+    if value in (None, "", b""):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 class NotificationRepository(BaseRepository):
     """MariaDB-backed CRUD operations for notifications."""
 
@@ -136,7 +148,7 @@ class NotificationRepository(BaseRepository):
         read_at_str = _serialize_datetime(notification.read_at)
         await self.execute(
             (
-                "INSERT INTO notifications (id, message, level, category, title, metadata, "
+                "INSERT INTO notifications (notification_id, message, level, category, title, metadata, "
                 "is_read, read_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
             ),
             [
@@ -159,7 +171,7 @@ class NotificationRepository(BaseRepository):
 
     async def get(self, notification_id: str) -> Notification | None:
         row = await self.fetch_one(
-            "SELECT * FROM notifications WHERE id = ?",
+            "SELECT * FROM notifications WHERE notification_id = ?",
             (notification_id,),
         )
         if row is None:
@@ -202,7 +214,10 @@ class NotificationRepository(BaseRepository):
     ) -> Notification | None:
         timestamp = _serialize_datetime(read_at or datetime.now(timezone.utc))
         result = await self.execute(
-            "UPDATE notifications SET is_read = 1, read_at = ?, updated_at = ? WHERE id = ?",
+            (
+                "UPDATE notifications SET is_read = 1, read_at = ?, updated_at = ? "
+                "WHERE notification_id = ?"
+            ),
             (timestamp, timestamp, notification_id),
         )
         if result.rowcount == 0:
@@ -220,7 +235,7 @@ class NotificationRepository(BaseRepository):
         result = await self.execute(
             (
                 "UPDATE notifications SET is_read = 1, read_at = ?, updated_at = ? "
-                "WHERE id IN (" + placeholders + ") AND is_read = 0"
+                "WHERE notification_id IN (" + placeholders + ") AND is_read = 0"
             ),
             [timestamp, timestamp, *ids],
         )
@@ -236,7 +251,7 @@ class NotificationRepository(BaseRepository):
 
     async def remove(self, notification_id: str) -> bool:
         result = await self.execute(
-            "DELETE FROM notifications WHERE id = ?",
+            "DELETE FROM notifications WHERE notification_id = ?",
             (notification_id,),
         )
         return result.rowcount > 0
@@ -267,7 +282,7 @@ class NotificationRepository(BaseRepository):
         created_at = _deserialize_datetime(data.get("created_at")) or datetime.now(timezone.utc)
         read_at = _deserialize_datetime(data.get("read_at"))
         return Notification(
-            id=str(data.get("id")),
+            id=str(data.get("notification_id")),
             message=str(data.get("message", "")),
             level=str(data.get("level", "info")),
             category=str(data.get("category", "general")),
@@ -276,6 +291,7 @@ class NotificationRepository(BaseRepository):
             read=bool(data.get("is_read", 0)),
             read_at=read_at,
             metadata=_deserialize_metadata(data.get("metadata")),
+            db_id=_coerce_optional_int(data.get("id")),
         )
 
 

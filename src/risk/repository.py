@@ -23,6 +23,15 @@ def _coerce_float(value: Any) -> float | None:
         return None
 
 
+def _coerce_optional_int(value: Any) -> int | None:
+    if value in (None, "", b""):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _load_mapping(raw: Any) -> Mapping[str, Any] | None:
     if raw in (None, "", b""):
         return None
@@ -232,4 +241,5 @@ class RiskRuleRepository(BaseRepository):
             atr_params=_load_mapping(data.get("atr_params")),
             rule_type=(data.get("rule_type") or "fixed").lower(),
             notes=data.get("notes") or None,
+            db_id=_coerce_optional_int(data.get("id")),
         )
