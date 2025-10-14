@@ -6,6 +6,7 @@ import logging
 import os
 from contextlib import asynccontextmanager
 from typing import Mapping
+from urllib.parse import parse_qs, urlparse
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -19,6 +20,9 @@ from ..strategy.repository import (
     StrategyRepository,
     StrategyRiskSettingsRepository,
 )
+from ..redis_client.manager import RedisClientManager, RedisDependencyError
+from ..redis_client.pubsub import PubSubChannel
+from ..redis_client.settings import RedisSettings
 from ..strategy.resources import StrategyServiceResources
 from ..strategy.routes import include_routes
 from .config import StrategyServiceSettings, load_strategy_service_settings
@@ -46,6 +50,113 @@ def _create_database_engine(env: Mapping[str, str]) -> AsyncEngine | None:
     return create_async_engine(settings)
 
 
+def _parse_bool(value: str | None) -> bool | None:
+    if value is None:
+        return None
+    normalised = value.strip().lower()
+    if normalised in _TRUTHY:
+        return True
+    if normalised in {"0", "false", "no", "off"}:
+        return False
+    return None
+
+
+def _redis_settings_from_url(url: str) -> RedisSettings:
+    parsed = urlparse(url)
+    if parsed.scheme not in {"redis", "rediss"}:
+        raise ValueError("Redis URL must use redis:// or rediss:// scheme")
+    if not parsed.hostname:
+        raise ValueError("Redis URL must include a hostname")
+
+    settings = RedisSettings()
+    settings.host = parsed.hostname
+    if parsed.port:
+        settings.port = parsed.port
+    if parsed.password:
+        settings.password = parsed.password
+    if parsed.username and parsed.password:
+        settings.extra_options["username"] = parsed.username
+    if parsed.path and parsed.path.strip("/"):
+        db_segment = parsed.path.strip("/")
+        try:
+            settings.db = int(db_segment)
+        except ValueError as exc:
+            raise ValueError("Redis URL database must be an integer") from exc
+
+    settings.use_ssl = parsed.scheme == "rediss"
+
+    query = parse_qs(parsed.query, keep_blank_values=True)
+    for raw_key, raw_values in query.items():
+        if not raw_key:
+            continue
+        value = raw_values[-1] if raw_values else ""
+        key = raw_key.strip()
+        normalised = key.lower()
+        bool_value = _parse_bool(value)
+        if normalised in {"ssl", "tls"} and bool_value is not None:
+            settings.use_ssl = bool_value
+            continue
+        if normalised == "decode_responses" and bool_value is not None:
+            settings.decode_responses = bool_value
+            continue
+        if normalised == "socket_timeout":
+            try:
+                settings.socket_timeout = float(value)
+            except ValueError:
+                LOGGER.warning("Invalid socket_timeout value in REDIS_URL: %s", value)
+            continue
+        if normalised == "health_check_interval":
+            try:
+                settings.health_check_interval = float(value)
+            except ValueError:
+                LOGGER.warning(
+                    "Invalid health_check_interval value in REDIS_URL: %s", value
+                )
+            continue
+        if normalised == "db":
+            try:
+                settings.db = int(value)
+            except ValueError:
+                LOGGER.warning("Invalid db value in REDIS_URL query: %s", value)
+            continue
+        settings.extra_options[key] = value
+
+    return settings
+
+
+def _should_auto_configure_redis(env: Mapping[str, str]) -> bool:
+    raw = env.get("STRATEGY_AUTO_CONFIGURE_REDIS")
+    if raw is not None:
+        return raw.strip().lower() in _TRUTHY
+    return "REDIS_URL" in env or "STRATEGY_REDIS_URL" in env
+
+
+def _auto_configure_redis_manager(
+    resources: StrategyServiceResources, env: Mapping[str, str]
+) -> None:
+    if resources.redis_manager is not None:
+        return
+    if not _should_auto_configure_redis(env):
+        return
+
+    redis_url = env.get("STRATEGY_REDIS_URL") or env.get("REDIS_URL")
+    if not redis_url:
+        return
+
+    redis_url = redis_url.strip()
+    if not redis_url:
+        return
+
+    try:
+        settings = _redis_settings_from_url(redis_url)
+    except ValueError as exc:
+        LOGGER.warning("Skipping Redis auto-configuration: %s", exc)
+        return
+
+    resources.redis_manager = RedisClientManager(settings)
+    LOGGER.info("Configured RedisClientManager from %s", redis_url)
+
+
 def create_app(
     settings: StrategyServiceSettings | None = None,
     resources: StrategyServiceResources | None = None,
@@ -56,6 +167,7 @@ def create_app(
     provided_resources = resources
     resources = resources or StrategyServiceResources()
     resources.initialise(settings)
+    _auto_configure_redis_manager(resources, os.environ)
 
     # Ensure the metrics scheduler honours the configured refresh interval when we
     # manage the resources internally. Provided resources may already customise
@@ -77,6 +189,7 @@ def create_app(
         performance_service = resources.performance_service
         repository = resources.repository
         risk_repository = resources.risk_repository
+        redis_client = None
 
         database_engine: AsyncEngine | None = None
         if repository is None and _should_auto_configure_database(os.environ):
@@ -96,6 +209,20 @@ def create_app(
         if repository is not None and risk_repository is None:
             risk_repository = StrategyRiskSettingsRepository(repository.session_factory)
             resources.risk_repository = risk_repository
+
+        if resources.redis_manager is not None:
+            try:
+                redis_client = await resources.redis_manager.init_pool()
+            except RedisDependencyError as exc:  # pragma: no cover - requires redis
+                raise RuntimeError(
+                    "Redis support is required but the dependency is not available."
+                ) from exc
+            app.state.redis_client = redis_client
+            app.state.redis_manager = resources.redis_manager
+            if resources.pubsub_channel is None:
+                resources.pubsub_channel = PubSubChannel(resources.redis_manager)
+            if "pubsub" not in resources.shared_dependencies:
+                resources.set_market_data_dependencies(pubsub=resources.pubsub_channel)
 
         if repository is not None:
             try:
@@ -134,6 +261,8 @@ def create_app(
                 await metrics_scheduler.shutdown()
             if database_engine is not None:
                 await database_engine.dispose()
+            if resources.redis_manager is not None:
+                await resources.redis_manager.close()
 
     app = FastAPI(
         title=settings.app_name,
