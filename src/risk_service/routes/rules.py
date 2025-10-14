@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Request, Response, status
 
 from ..schemas import RiskRuleCreatePayload, RiskRulePayload, RiskRuleResponse
+from ..service import RiskRuleConflictError
 
 __all__ = ["router"]
 
@@ -46,7 +47,10 @@ async def create_rule(
     payload: RiskRuleCreatePayload, request: Request
 ) -> RiskRuleResponse:
     service = _get_service(request)
-    rule = await service.upsert_rule(payload.to_domain())
+    try:
+        rule = await service.upsert_rule(payload.to_domain())
+    except RiskRuleConflictError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     return RiskRuleResponse(rule=RiskRulePayload.from_domain(rule))
 
 
@@ -58,7 +62,10 @@ async def update_rule(rule_id: str, payload: RiskRulePayload, request: Request) 
             detail="Payload rule_id does not match path parameter",
         )
     service = _get_service(request)
-    rule = await service.upsert_rule(payload.to_domain())
+    try:
+        rule = await service.upsert_rule(payload.to_domain())
+    except RiskRuleConflictError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     return RiskRuleResponse(rule=RiskRulePayload.from_domain(rule))
 
 

@@ -89,7 +89,7 @@ CREATE TABLE IF NOT EXISTS risk_rules (
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 );
 
-CREATE INDEX idx_risk_rules_symbol ON risk_rules (symbol);
+CREATE UNIQUE INDEX ux_risk_rules_symbol ON risk_rules (symbol);
 CREATE INDEX idx_risk_rules_enabled ON risk_rules (enabled);
 
 CREATE TABLE IF NOT EXISTS optimizer_jobs (
