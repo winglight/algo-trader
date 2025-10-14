@@ -51,7 +51,8 @@ class FakeIB:
         self.requests.append((contract, numRows, isSmartDepth, ticker))
         return ticker
 
-    def cancelMktDepth(self, contract: Any) -> None:
+    def cancelMktDepth(self, contract: Any, isSmartDepth: bool = False) -> None:
+        assert isSmartDepth is False
         self.cancelled.append(contract)
 
 
@@ -138,11 +139,7 @@ async def _run_unsubscribe_cancels_stream(monkeypatch: pytest.MonkeyPatch) -> No
 
     assert len(ib.cancelled) == 1
     cancel_arg = ib.cancelled[0]
-    ticker = ib.requests[0][3]
-    if getattr(ticker, "reqId", None) is not None:
-        assert cancel_arg == ticker.reqId
-    else:
-        assert cancel_arg is ticker
+    assert cancel_arg == ib.requests[0][0]
     assert subscriber.active_symbols() == ()
 
 
