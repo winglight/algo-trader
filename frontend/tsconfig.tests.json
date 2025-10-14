@@ -7,9 +7,11 @@
     "module": "ESNext",
     "moduleResolution": "Node",
     "declaration": false,
-    "incremental": false
+    "incremental": false,
+    "types": []
   },
   "include": [
+    "src/services/config.test.ts",
     "src/services/ordersApi.test.ts",
     "src/services/marketRealtime.test.ts",
     "src/services/strategyRealtime.integration.test.ts",
