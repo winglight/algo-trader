@@ -40,6 +40,6 @@ export function formatPriceWithTick(
   const normalized = tickValue ? value / tickValue : value;
   return normalized.toLocaleString('en-US', {
     minimumFractionDigits: 2,
-    maximumFractionDigits: 4
+    maximumFractionDigits: 2
   });
 }
