@@ -2,8 +2,10 @@ from datetime import datetime, timezone
 
 import pytest
 
+from src.market_data.pricing import PriceNormalizer
 from src.risk_service.state import (
     PositionState,
+    PriceState,
     RiskStateStore,
     compute_unrealized_pnl,
 )
@@ -20,6 +22,8 @@ async def test_state_store_updates_positions_and_prices() -> None:
                 "symbol": "ES",
                 "position": 2,
                 "avg_cost": 4100.5,
+                "price_scale": 1.0,
+                "price_scale_source": "default",
                 "account": "DU12345",
                 "sec_type": "FUT",
                 "exchange": "CME",
@@ -49,15 +53,58 @@ async def test_state_store_updates_positions_and_prices() -> None:
         "last": 4101.25,
         "mid_price": 4101.25,
         "timestamp": "2024-05-31T12:00:02+00:00",
+        "price_scale": 1.0,
+        "price_scale_source": "default",
     }
     price_state = await store.update_price(price_payload)
     assert price_state is not None
     cached_price = await store.get_price("ES")
     assert cached_price is not None
     assert cached_price.best_price() == pytest.approx(4101.25)
+    assert cached_price.price_scale == pytest.approx(1.0)
+    assert cached_price.price_scale_source == "default"
 
     unrealized = compute_unrealized_pnl(state.quantity, state.avg_cost, cached_price.best_price())
     assert unrealized == pytest.approx((4101.25 - 4100.5) * 2)
+
+
+@pytest.mark.anyio
+async def test_state_store_applies_rules_when_scale_missing() -> None:
+    normalizer = PriceNormalizer(rules={"FUT:MNQ": 0.5})
+    store = RiskStateStore(normalizer=normalizer)
+
+    positions = await store.update_positions(
+        {
+            "updated_at": "2024-05-31T13:00:00+00:00",
+            "positions": [
+                {
+                    "symbol": "MNQ",
+                    "sec_type": "FUT",
+                    "position": 1,
+                    "avg_cost": 200.0,
+                }
+            ],
+        }
+    )
+    assert positions
+    mnq = positions[0]
+    assert isinstance(mnq, PositionState)
+    assert mnq.avg_cost == pytest.approx(100.0)
+    assert mnq.price_scale == pytest.approx(0.5)
+    assert mnq.price_scale_source == "rule.FUT:MNQ"
+
+    price_state = await store.update_price(
+        {
+            "symbol": "MNQ",
+            "sec_type": "FUT",
+            "mid_price": 150.0,
+            "timestamp": "2024-05-31T13:00:05+00:00",
+        }
+    )
+    assert isinstance(price_state, PriceState)
+    assert price_state.mid_price == pytest.approx(75.0)
+    assert price_state.price_scale == pytest.approx(0.5)
+    assert price_state.price_scale_source == "rule.FUT:MNQ"
 
 
 @pytest.mark.anyio

@@ -41,6 +41,31 @@ def _coerce_int(value: str | None, *, default: int) -> int:
         return default
 
 
+def _parse_price_normalization_rules(
+    raw: str | None, *, default: Mapping[str, float]
+) -> Mapping[str, float]:
+    if raw is None or not raw.strip():
+        return dict(default)
+
+    parsed: dict[str, float] = dict(default)
+    pairs = [segment.strip() for segment in raw.split(",") if segment.strip()]
+    for pair in pairs:
+        if "=" not in pair:
+            continue
+        key, value = pair.split("=", 1)
+        key_token = key.strip()
+        if not key_token:
+            continue
+        try:
+            scale = float(value.strip())
+        except (TypeError, ValueError):
+            continue
+        if scale <= 0.0:
+            continue
+        parsed[key_token] = scale
+    return parsed
+
+
 @dataclass(slots=True, frozen=True)
 class MarketDataApiSettings:
     """FastAPI application settings for the Market Data API service."""
@@ -110,6 +135,7 @@ class MarketDataServiceSettings:
     default_future_currency: str = "USD"
     default_index_exchange: str = "CBOE"
     default_index_currency: str = "USD"
+    price_normalization_rules: Mapping[str, float] = field(default_factory=dict)
     persistence: MarketDataPersistenceSettings = field(
         default_factory=MarketDataPersistenceSettings
     )
@@ -384,6 +410,11 @@ def load_market_data_settings(env: Mapping[str, str] | None = None) -> MarketDat
         default=persistence_defaults.max_queue_size,
     )
 
+    normalization_rules = _parse_price_normalization_rules(
+        env.get("MARKET_DATA_PRICE_NORMALIZATION_RULES"),
+        default=defaults.price_normalization_rules,
+    )
+
     persistence_settings = MarketDataPersistenceSettings(
         enabled=persistence_enabled,
         base_path=persistence_base_path,
@@ -419,6 +450,7 @@ def load_market_data_settings(env: Mapping[str, str] | None = None) -> MarketDat
         default_future_currency=default_future_currency,
         default_index_exchange=default_index_exchange,
         default_index_currency=default_index_currency,
+        price_normalization_rules=normalization_rules,
         persistence=persistence_settings,
     )
 

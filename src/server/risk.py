@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping, MutableMapping, Sequence
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
+
+from .pricing import PriceNormalizer
 
 __all__ = [
     "PositionLimitPayload",
@@ -102,6 +104,14 @@ class RiskRulePayload(BaseModel):
     )
     take_profit_price: float | None = Field(
         None, description="Absolute take-profit price target if configured"
+    )
+    price_scale: float | None = Field(
+        None,
+        description="Scaling factor applied to rule price fields after normalisation",
+    )
+    price_scale_source: str | None = Field(
+        None,
+        description="Source describing how the price scale was derived",
     )
     max_loss_percent: float | None = Field(
         None, description="Maximum tolerated percentage loss expressed as 0-1"
@@ -274,11 +284,13 @@ class RiskServiceClient:
         *,
         timeout: float = 5.0,
         transport: httpx.AsyncBaseTransport | None = None,
+        price_normalizer: PriceNormalizer | None = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
+        self._normalizer = price_normalizer or PriceNormalizer()
 
     async def aclose(self) -> None:
         """Close the underlying HTTP client if it was created."""
@@ -289,11 +301,13 @@ class RiskServiceClient:
 
     async def list_rules(self) -> RiskRuleListResponse:
         payload = await self._request("GET", "/risk/rules")
-        return RiskRuleListResponse.model_validate(payload or {})
+        normalized = self._normalise_rule_collection(payload)
+        return RiskRuleListResponse.model_validate(normalized)
 
     async def get_rule(self, rule_id: str) -> RiskRuleResponse:
         payload = await self._request("GET", f"/risk/rules/{rule_id}")
-        return RiskRuleResponse.model_validate(payload or {})
+        normalized = self._normalise_rule_envelope(payload)
+        return RiskRuleResponse.model_validate(normalized)
 
     async def create_rule(
         self, rule: RiskRuleCreatePayload | RiskRulePayload
@@ -303,15 +317,17 @@ class RiskServiceClient:
             "/risk/rules",
             json=rule.model_dump(mode="json", exclude_none=True),
         )
-        return RiskRuleResponse.model_validate(payload or {})
+        normalized = self._normalise_rule_envelope(payload)
+        return RiskRuleResponse.model_validate(normalized)
 
     async def update_rule(self, rule_id: str, rule: RiskRulePayload) -> RiskRuleResponse:
         payload = await self._request(
             "PUT",
             f"/risk/rules/{rule_id}",
-            json=rule.model_dump(mode="json"),
+            json=rule.model_dump(mode="json", exclude_none=True),
         )
-        return RiskRuleResponse.model_validate(payload or {})
+        normalized = self._normalise_rule_envelope(payload)
+        return RiskRuleResponse.model_validate(normalized)
 
     async def delete_rule(self, rule_id: str) -> None:
         await self._request("DELETE", f"/risk/rules/{rule_id}")
@@ -402,3 +418,82 @@ class RiskServiceClient:
             if isinstance(detail, str):
                 return detail
         return response.text or None
+
+    def _normalise_rule_collection(
+        self, payload: Mapping[str, Any] | None
+    ) -> Mapping[str, Any]:
+        if not payload:
+            return {"items": ()}
+        items = payload.get("items")
+        result: MutableMapping[str, Any] = dict(payload)
+        if not isinstance(items, Sequence):
+            result["items"] = ()
+            return result
+        normalised_items = [
+            self._normalise_rule_mapping(item) for item in items if isinstance(item, Mapping)
+        ]
+        result["items"] = normalised_items
+        return result
+
+    def _normalise_rule_envelope(
+        self, payload: Mapping[str, Any] | None
+    ) -> Mapping[str, Any]:
+        if not payload:
+            return {"rule": {}}
+        result: MutableMapping[str, Any] = dict(payload)
+        rule_payload = payload.get("rule")
+        if not isinstance(rule_payload, Mapping):
+            result["rule"] = {}
+            return result
+        result["rule"] = self._normalise_rule_mapping(rule_payload)
+        return result
+
+    def _normalise_rule_mapping(self, payload: Mapping[str, Any]) -> Mapping[str, Any]:
+        if self._normalizer is None:
+            return dict(payload)
+        rule: MutableMapping[str, Any] = dict(payload)
+        existing_scale = rule.get("price_scale")
+        existing_source = rule.get("price_scale_source")
+        try:
+            numeric_scale = float(existing_scale) if existing_scale is not None else None
+        except (TypeError, ValueError):
+            numeric_scale = None
+        if numeric_scale is not None and numeric_scale > 0:
+            rule["price_scale"] = numeric_scale
+            rule["price_scale_source"] = existing_source or "payload.price_scale"
+            return rule
+        symbol = rule.get("symbol")
+        sec_type = rule.get("sec_type")
+        metadata = rule.get("metadata") if isinstance(rule.get("metadata"), Mapping) else None
+        context = self._normalizer.resolve(symbol, sec_type, metadata)
+
+        def _apply(value: Any) -> float | None:
+            if value is None:
+                return None
+            try:
+                numeric = float(value)
+            except (TypeError, ValueError):
+                return value  # type: ignore[return-value]
+            normalised = context.apply(numeric)
+            if normalised is None:
+                return numeric
+            return normalised
+
+        for field in ("stop_loss_price", "take_profit_price", "stop_loss_offset", "take_profit_offset"):
+            rule[field] = _apply(rule.get(field))
+
+        loss_limit = rule.get("loss_limit")
+        if isinstance(loss_limit, Mapping):
+            loss_dict: MutableMapping[str, Any] = dict(loss_limit)
+            loss_dict["max_unrealized"] = _apply(loss_limit.get("max_unrealized"))
+            rule["loss_limit"] = loss_dict
+
+        trailing_stop = rule.get("trailing_stop")
+        if isinstance(trailing_stop, Mapping):
+            trailing_dict: MutableMapping[str, Any] = dict(trailing_stop)
+            trailing_dict["price_distance"] = _apply(trailing_stop.get("price_distance"))
+            rule["trailing_stop"] = trailing_dict
+
+        rule["price_scale"] = context.scale
+        rule["price_scale_source"] = context.source
+        return rule

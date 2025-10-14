@@ -9,12 +9,13 @@ import time
 from collections import defaultdict
 from datetime import datetime, timezone
 from importlib.util import find_spec
-from typing import Any, Iterable, Mapping, MutableMapping
+from typing import Any, Iterable, Mapping, MutableMapping, Sequence
 
 from fastapi import status
 from fastapi.websockets import WebSocket
 from starlette.websockets import WebSocketState
 
+from .pricing import PriceNormalizationContext, PriceNormalizer
 from .security import InvalidTokenError, parse_authorization_header, verify_token
 
 LOGGER = logging.getLogger(__name__)
@@ -321,6 +322,7 @@ async def forward_redis_events(
     channel_prefix: str = "",
     listen_timeout: float = 1.0,
     channel_mappings: Mapping[str, Any] | None = None,
+    price_normalizer: PriceNormalizer | None = None,
 ) -> None:
     """Listen to Redis Pub/Sub channels and forward events to WebSocket clients."""
 
@@ -374,8 +376,13 @@ async def forward_redis_events(
                 LOGGER.info(
                     "Forwarding Redis event %s to WebSocket topic %s", raw_event_type, target
                 )
-                LOGGER.debug("Redis payload for %s: %s", target, payload)
-                await hub.broadcast(target, payload)
+                normalized_payload = _ensure_market_payload_normalized(
+                    target,
+                    payload,
+                    normalizer=price_normalizer,
+                )
+                LOGGER.debug("Redis payload for %s: %s", target, normalized_payload)
+                await hub.broadcast(target, normalized_payload)
     finally:
         try:
             await pubsub.unsubscribe(*channels)
@@ -398,6 +405,333 @@ def _decode_payload(data: Any) -> Any:
         except json.JSONDecodeError:
             return text
     return data
+
+
+def _ensure_market_payload_normalized(
+    event_type: str,
+    payload: Any,
+    *,
+    normalizer: PriceNormalizer | None,
+    symbol_hint: str | None = None,
+    sec_type_hint: str | None = None,
+    metadata_hint: Mapping[str, Any] | None = None,
+) -> Any:
+    if event_type not in {"market.ticker", "market.dom", "market.depth", "market.bar"}:
+        return payload
+    if not isinstance(payload, Mapping):
+        return payload
+
+    metadata: dict[str, Any] = {}
+    if isinstance(metadata_hint, Mapping):
+        metadata.update(metadata_hint)
+    raw_metadata = payload.get("metadata")
+    if isinstance(raw_metadata, Mapping):
+        metadata.update(raw_metadata)
+
+    existing_scale = _coerce_scale(payload.get("price_scale"))
+    scale_source = payload.get("price_scale_source")
+    if not isinstance(scale_source, str) or not scale_source:
+        scale_source = None
+
+    symbol = _first_non_empty_str(payload.get("symbol"), metadata.get("symbol"), symbol_hint)
+    sec_type = _first_non_empty_str(
+        payload.get("sec_type"), metadata.get("sec_type"), sec_type_hint
+    )
+
+    if existing_scale is not None:
+        context = PriceNormalizationContext(
+            scale=existing_scale,
+            source=scale_source or "payload.price_scale",
+        )
+    else:
+        context = _resolve_normalization_context(normalizer, metadata, symbol, sec_type)
+        scale_source = context.source
+
+    apply_scale = existing_scale is None
+
+    if event_type == "market.ticker":
+        result = _normalize_ticker_payload(payload, context, apply_scale)
+    elif event_type in {"market.dom", "market.depth"}:
+        result = _normalize_dom_payload(payload, context, apply_scale)
+    else:  # market.bar
+        result = _normalize_bar_payload(payload, context, apply_scale)
+
+    result_metadata = dict(metadata)
+    result_metadata.setdefault("price_scale", context.scale)
+    result_metadata.setdefault("price_scale_source", context.source)
+
+    result["metadata"] = result_metadata
+    result["price_scale"] = context.scale
+    result["price_scale_source"] = context.source
+    return result
+
+
+def _normalize_ticker_payload(
+    payload: Mapping[str, Any],
+    context: PriceNormalizationContext,
+    apply_scale: bool,
+) -> dict[str, Any]:
+    result: dict[str, Any] = {key: payload[key] for key in payload.keys()}
+
+    for field in ("bid", "ask", "last", "close", "open", "high", "low"):
+        value = payload.get(field)
+        if value is None:
+            continue
+        scaled = context.apply(value) if apply_scale else _coerce_float(value)
+        if scaled is not None:
+            result[field] = scaled
+
+    best_bid = _normalize_price_entry(payload.get("best_bid"), context, apply_scale)
+    if best_bid is not None:
+        result["best_bid"] = best_bid
+    best_ask = _normalize_price_entry(payload.get("best_ask"), context, apply_scale)
+    if best_ask is not None:
+        result["best_ask"] = best_ask
+
+    mid_price = None
+    spread = None
+    bid_price = _extract_price(result.get("best_bid"))
+    ask_price = _extract_price(result.get("best_ask"))
+    if bid_price is not None and ask_price is not None:
+        mid_price = (bid_price + ask_price) / 2.0
+        spread = ask_price - bid_price
+    elif bid_price is not None:
+        mid_price = bid_price
+    elif ask_price is not None:
+        mid_price = ask_price
+
+    if mid_price is None:
+        value = payload.get("mid_price")
+        mid_price = context.apply(value) if apply_scale else _coerce_float(value)
+    if mid_price is not None:
+        result["mid_price"] = mid_price
+
+    if spread is None:
+        value = payload.get("spread")
+        spread = context.apply(value) if apply_scale else _coerce_float(value)
+    if spread is not None:
+        result["spread"] = spread
+
+    return result
+
+
+def _normalize_dom_payload(
+    payload: Mapping[str, Any],
+    context: PriceNormalizationContext,
+    apply_scale: bool,
+) -> dict[str, Any]:
+    result: dict[str, Any] = {key: payload[key] for key in payload.keys()}
+
+    bids_raw = payload.get("bids")
+    if isinstance(bids_raw, Sequence):
+        bids = [
+            _normalize_dom_level(level, context, apply_scale)
+            if isinstance(level, Mapping)
+            else level
+            for level in bids_raw
+        ]
+        result["bids"] = bids
+    else:
+        bids = []
+
+    asks_raw = payload.get("asks")
+    if isinstance(asks_raw, Sequence):
+        asks = [
+            _normalize_dom_level(level, context, apply_scale)
+            if isinstance(level, Mapping)
+            else level
+            for level in asks_raw
+        ]
+        result["asks"] = asks
+    else:
+        asks = []
+
+    best_bid = bids[0] if bids else None
+    best_ask = asks[0] if asks else None
+    result["best_bid"] = best_bid
+    result["best_ask"] = best_ask
+
+    mid_price = _compute_mid_from_levels(best_bid, best_ask)
+    if mid_price is None:
+        value = payload.get("mid_price")
+        mid_price = context.apply(value) if apply_scale else _coerce_float(value)
+    if mid_price is not None:
+        result["mid_price"] = mid_price
+
+    spread = _compute_spread_from_levels(best_bid, best_ask)
+    if spread is None:
+        value = payload.get("spread")
+        spread = context.apply(value) if apply_scale else _coerce_float(value)
+    if spread is not None:
+        result["spread"] = spread
+
+    return result
+
+
+def _normalize_bar_payload(
+    payload: Mapping[str, Any],
+    context: PriceNormalizationContext,
+    apply_scale: bool,
+) -> dict[str, Any]:
+    result: dict[str, Any] = {key: payload[key] for key in payload.keys()}
+
+    bar_sequence = payload.get("bars")
+    if isinstance(bar_sequence, Sequence):
+        result["bars"] = [
+            _normalize_bar_record(record, context, apply_scale)
+            if isinstance(record, Mapping)
+            else record
+            for record in bar_sequence
+        ]
+
+    single_bar = payload.get("bar")
+    if isinstance(single_bar, Mapping):
+        result["bar"] = _normalize_bar_record(single_bar, context, apply_scale)
+
+    for field in ("open", "high", "low", "close", "wap"):
+        value = payload.get(field)
+        if value is None:
+            continue
+        scaled = context.apply(value) if apply_scale else _coerce_float(value)
+        if scaled is not None:
+            result[field] = scaled
+
+    return result
+
+
+def _normalize_dom_level(
+    level: Mapping[str, Any],
+    context: PriceNormalizationContext,
+    apply_scale: bool,
+) -> dict[str, Any]:
+    normalized = {key: level[key] for key in level.keys()}
+    price = level.get("price")
+    adjusted = context.apply(price) if apply_scale else _coerce_float(price)
+    if adjusted is not None:
+        normalized["price"] = adjusted
+    return normalized
+
+
+def _normalize_price_entry(
+    entry: Any,
+    context: PriceNormalizationContext,
+    apply_scale: bool,
+) -> dict[str, Any] | None:
+    if not isinstance(entry, Mapping):
+        return None
+    normalized = {key: entry[key] for key in entry.keys()}
+    price = entry.get("price")
+    adjusted = context.apply(price) if apply_scale else _coerce_float(price)
+    if adjusted is not None:
+        normalized["price"] = adjusted
+    return normalized
+
+
+def _normalize_bar_record(
+    record: Mapping[str, Any],
+    context: PriceNormalizationContext,
+    apply_scale: bool,
+) -> dict[str, Any]:
+    normalized = {key: record[key] for key in record.keys()}
+    for field in ("open", "high", "low", "close", "wap"):
+        value = record.get(field)
+        if value is None:
+            continue
+        adjusted = context.apply(value) if apply_scale else _coerce_float(value)
+        if adjusted is not None:
+            normalized[field] = adjusted
+    return normalized
+
+
+def _resolve_normalization_context(
+    normalizer: PriceNormalizer | None,
+    metadata: Mapping[str, Any],
+    symbol: str | None,
+    sec_type: str | None,
+) -> PriceNormalizationContext:
+    if normalizer is not None:
+        return normalizer.resolve(symbol, sec_type, metadata)
+
+    for key in (
+        "price_scale",
+        "price_multiplier",
+        "price_factor",
+        "price_tick_scale",
+        "price_tick_multiplier",
+    ):
+        scale = _coerce_scale(metadata.get(key))
+        if scale is not None:
+            return PriceNormalizationContext(scale=scale, source=f"metadata.{key}")
+
+    for key in ("price_divisor", "price_denominator"):
+        divisor = _coerce_scale(metadata.get(key))
+        if divisor is not None and divisor != 0.0:
+            return PriceNormalizationContext(
+                scale=1.0 / divisor,
+                source=f"metadata.{key}",
+            )
+
+    return PriceNormalizationContext(scale=1.0, source="default")
+
+
+def _compute_mid_from_levels(
+    bid: Mapping[str, Any] | None, ask: Mapping[str, Any] | None
+) -> float | None:
+    bid_price = _extract_price(bid)
+    ask_price = _extract_price(ask)
+    if bid_price is None and ask_price is None:
+        return None
+    if bid_price is None:
+        return ask_price
+    if ask_price is None:
+        return bid_price
+    return (bid_price + ask_price) / 2.0
+
+
+def _compute_spread_from_levels(
+    bid: Mapping[str, Any] | None, ask: Mapping[str, Any] | None
+) -> float | None:
+    bid_price = _extract_price(bid)
+    ask_price = _extract_price(ask)
+    if bid_price is None or ask_price is None:
+        return None
+    return ask_price - bid_price
+
+
+def _extract_price(entry: Any) -> float | None:
+    if isinstance(entry, Mapping):
+        return _coerce_float(entry.get("price"))
+    return _coerce_float(entry)
+
+
+def _coerce_float(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _coerce_scale(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        scale = float(value)
+    except (TypeError, ValueError):
+        return None
+    if scale <= 0.0:
+        return None
+    return scale
+
+
+def _first_non_empty_str(*values: Any) -> str | None:
+    for value in values:
+        if isinstance(value, str):
+            candidate = value.strip()
+            if candidate:
+                return candidate
+    return None
 
 
 def _resolve_event_targets(

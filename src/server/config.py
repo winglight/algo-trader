@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from typing import Tuple
+from typing import Mapping, Tuple
 
 from .services import ManagedServiceConfig, parse_managed_services
 
@@ -139,6 +139,7 @@ class AppSettings:
     optimizer_service_url: str | None = None
     optimizer_request_timeout: float = 5.0
     risk_defaults: RiskDefaults = field(default_factory=RiskDefaults)
+    price_normalization_rules: Mapping[str, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         """Augment configuration with sensible defaults based on provided URLs."""
@@ -291,6 +292,31 @@ def _parse_channel_mappings(value: str | None) -> tuple[WebSocketChannelMapping,
             continue
         mappings.append(WebSocketChannelMapping(source=source, target=target))
     return tuple(mappings)
+
+
+def _parse_price_normalization_rules(
+    raw: str | None, *, default: Mapping[str, float]
+) -> Mapping[str, float]:
+    if raw is None or not raw.strip():
+        return dict(default)
+
+    parsed: dict[str, float] = dict(default)
+    for segment in raw.split(","):
+        token = segment.strip()
+        if not token or "=" not in token:
+            continue
+        key, value = token.split("=", 1)
+        key_token = key.strip()
+        if not key_token:
+            continue
+        try:
+            scale = float(value.strip())
+        except (TypeError, ValueError):
+            continue
+        if scale <= 0.0:
+            continue
+        parsed[key_token] = scale
+    return parsed
 
 
 def _coerce_float(value: str | None, default: float) -> float:
@@ -450,6 +476,11 @@ def load_app_settings(env: dict[str, str] | None = None) -> AppSettings:
         env.get("OPTIMIZER_SERVICE_TIMEOUT", str(defaults.optimizer_request_timeout))
     )
 
+    price_normalization_rules = _parse_price_normalization_rules(
+        env.get("APP_PRICE_NORMALIZATION_RULES"),
+        default=defaults.price_normalization_rules,
+    )
+
     risk_defaults = RiskDefaults(
         stop_loss_ratio=_coerce_float(
             env.get("STOP_LOSS_RATIO"), defaults.risk_defaults.stop_loss_ratio
@@ -571,4 +602,5 @@ def load_app_settings(env: dict[str, str] | None = None) -> AppSettings:
         optimizer_service_url=optimizer_service_url,
         optimizer_request_timeout=optimizer_request_timeout,
         risk_defaults=risk_defaults,
+        price_normalization_rules=price_normalization_rules,
     )

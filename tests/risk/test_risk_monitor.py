@@ -4,6 +4,7 @@ from typing import Any
 
 import pytest
 
+from src.market_data.pricing import PriceNormalizer
 from src.risk.models import LossLimit, RiskRule
 from src.risk_service.config import RiskServiceSettings
 from src.risk_service.service import RiskService
@@ -58,13 +59,27 @@ async def test_monitor_triggers_loss_events(
 
     await pubsub.publish(
         "market.ticker",
-        {"symbol": "ES", "mid_price": 110.0, "timestamp": "2024-05-31T12:00:00+00:00"},
+        {
+            "symbol": "ES",
+            "mid_price": 110.0,
+            "timestamp": "2024-05-31T12:00:00+00:00",
+            "price_scale": 1.0,
+            "price_scale_source": "default",
+        },
     )
     await pubsub.publish(
         "account.positions",
         {
             "updated_at": "2024-05-31T12:00:00+00:00",
-            "positions": [{"symbol": "ES", "position": 1, "avg_cost": 110.0}],
+            "positions": [
+                {
+                    "symbol": "ES",
+                    "position": 1,
+                    "avg_cost": 110.0,
+                    "price_scale": 1.0,
+                    "price_scale_source": "default",
+                }
+            ],
         },
     )
     await asyncio.sleep(0.05)
@@ -73,11 +88,80 @@ async def test_monitor_triggers_loss_events(
 
     await pubsub.publish(
         "market.ticker",
-        {"symbol": "ES", "mid_price": 95.0, "timestamp": "2024-05-31T12:00:05+00:00"},
+        {
+            "symbol": "ES",
+            "mid_price": 95.0,
+            "timestamp": "2024-05-31T12:00:05+00:00",
+            "price_scale": 1.0,
+            "price_scale_source": "default",
+        },
     )
     await asyncio.sleep(0.1)
 
     assert any(channel == settings.alerts_channel for channel, _ in dummy_publisher.messages)
+
+    await monitor.stop()
+    await service.shutdown()
+
+
+@pytest.mark.anyio
+async def test_monitor_normalizes_missing_scale(dummy_publisher: DummyPublisher, risk_repository) -> None:
+    settings = RiskServiceSettings(
+        alerts_channel="risk.alert",
+        market_data_channel_prefix="",
+        market_data_ticker_channel="market.ticker",
+        account_channel_prefix="",
+        account_positions_channel="account.positions",
+        price_normalization_rules={"FUT:MNQ": 0.5},
+    )
+    service = RiskService(settings=settings, publisher=dummy_publisher, repository=risk_repository)
+    normalizer = PriceNormalizer(rules=settings.price_normalization_rules)
+    state_store = RiskStateStore(normalizer=normalizer)
+    service.set_state_store(state_store)
+    await service.startup()
+
+    await service.upsert_rule(
+        RiskRule(
+            rule_id="mnq-loss", symbol="MNQ", loss_limit=LossLimit(max_unrealized=10.0)
+        )
+    )
+
+    pubsub = FakePubSubChannel()
+    monitor = RiskDataMonitor(settings, service, pubsub, state_store)
+    await monitor.start()
+
+    await pubsub.publish(
+        "market.ticker",
+        {"symbol": "MNQ", "sec_type": "FUT", "mid_price": 200.0, "timestamp": "2024-05-31T12:00:00+00:00"},
+    )
+    await pubsub.publish(
+        "account.positions",
+        {
+            "updated_at": "2024-05-31T12:00:00+00:00",
+            "positions": [
+                {
+                    "symbol": "MNQ",
+                    "sec_type": "FUT",
+                    "position": 1,
+                    "avg_cost": 200.0,
+                }
+            ],
+        },
+    )
+    await asyncio.sleep(0.05)
+
+    await pubsub.publish(
+        "market.ticker",
+        {"symbol": "MNQ", "sec_type": "FUT", "mid_price": 150.0, "timestamp": "2024-05-31T12:00:05+00:00"},
+    )
+    await asyncio.sleep(0.1)
+
+    assert any(channel == settings.alerts_channel for channel, _ in dummy_publisher.messages)
+
+    price_state = await state_store.get_price("MNQ")
+    assert price_state is not None
+    assert price_state.mid_price == pytest.approx(75.0)
+    assert price_state.price_scale == pytest.approx(0.5)
 
     await monitor.stop()
     await service.shutdown()
