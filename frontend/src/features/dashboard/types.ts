@@ -388,6 +388,22 @@ export interface MarketTickerSnapshot {
 
 export type MarketFallbackMode = 'websocket' | 'http-polling';
 
+export type MarketSubscriptionStatus = 'idle' | 'pending' | 'ready' | 'failed';
+
+export interface MarketSubscriptionMetadata {
+  id: string | null;
+  symbol: string | null;
+  timeframe: string | null;
+  topics: string[];
+  capabilities?: Record<string, unknown> | null;
+}
+
+export interface MarketSubscriptionState {
+  status: MarketSubscriptionStatus;
+  metadata: MarketSubscriptionMetadata | null;
+  error: string | null;
+}
+
 export interface DashboardData {
   account: AccountSummary;
   positions: PositionItem[];

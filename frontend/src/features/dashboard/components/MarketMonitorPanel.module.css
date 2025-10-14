@@ -679,6 +679,29 @@
   font-size: 0.88rem;
 }
 
+.subscriptionStatusBlock {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.25rem;
+  text-align: right;
+}
+
+.subscriptionMeta {
+  font-size: 0.72rem;
+  color: rgba(148, 163, 184, 0.85);
+}
+
+.subscriptionPending {
+  font-size: 0.72rem;
+  color: rgba(96, 165, 250, 0.9);
+}
+
+.subscriptionError {
+  font-size: 0.72rem;
+  color: #f87171;
+}
+
 .availability {
   font-size: 0.75rem;
   color: rgba(148, 163, 184, 0.72);
