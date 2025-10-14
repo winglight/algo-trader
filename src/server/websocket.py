@@ -79,6 +79,7 @@ class WebSocketHub:
                 await self._disconnect_locked(client_id)
             self._clients[client_id] = websocket
             self._metadata[client_id] = dict(user or {})
+        LOGGER.info("Registered WebSocket client %s with topics %s", client_id, await self.list_subscriptions(client_id))
 
     async def unregister_client(self, client_id: str) -> None:
         """Remove a WebSocket client from the hub."""
@@ -122,6 +123,8 @@ class WebSocketHub:
         async with self._lock:
             for topic in normalized:
                 self._subscriptions.setdefault(topic, set()).add(client_id)
+        if normalized:
+            LOGGER.info("Client %s subscribed to topics: %s", client_id, ", ".join(sorted(normalized)))
         return normalized
 
     async def unsubscribe(self, client_id: str, topics: Iterable[str] | None = None) -> list[str]:
@@ -130,6 +133,8 @@ class WebSocketHub:
         if topics is None:
             async with self._lock:
                 removed = list(self._collect_and_remove(client_id))
+            if removed:
+                LOGGER.info("Client %s unsubscribed from all topics: %s", client_id, ", ".join(sorted(removed)))
             return removed
 
         normalized, _ = self._filter_topics(topics)
@@ -141,6 +146,8 @@ class WebSocketHub:
                 subscribers.discard(client_id)
                 if not subscribers:
                     self._subscriptions.pop(topic, None)
+        if normalized:
+            LOGGER.info("Client %s unsubscribed from topics: %s", client_id, ", ".join(sorted(normalized)))
         return normalized
 
     def _collect_and_remove(self, client_id: str) -> Iterable[str]:
@@ -173,6 +180,10 @@ class WebSocketHub:
             "payload": payload,
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
+        LOGGER.info(
+            "Broadcasting event %s to %d recipients", event_type, len(recipients)
+        )
+        LOGGER.debug("Broadcast payload for %s: %s", event_type, payload)
         if include_metadata:
             message["meta"] = metadata
         await self._dispatch(recipients, message)
@@ -360,6 +371,10 @@ async def forward_redis_events(
 
             payload = _decode_payload(data_raw)
             for target in targets:
+                LOGGER.info(
+                    "Forwarding Redis event %s to WebSocket topic %s", raw_event_type, target
+                )
+                LOGGER.debug("Redis payload for %s: %s", target, payload)
                 await hub.broadcast(target, payload)
     finally:
         try:

@@ -54,7 +54,10 @@ interface MarketRealtimeClientOptions {
 interface WebSocketEventPayload {
   type?: string;
   event?: string;
+  topic?: string;
+  channel?: string;
   payload?: unknown;
+  data?: unknown;
   topics?: string[];
   timestamp?: string;
   action?: string;
@@ -84,6 +87,7 @@ const DEFAULT_SUBSCRIPTION_TOPICS = [
 ] as const;
 
 const DEFAULT_POLL_INTERVAL = 20000;
+const LOG_PREFIX = '[MarketRealtime]';
 
 export class MarketRealtimeClient {
   private readonly dispatch: AppDispatch;
@@ -112,11 +116,13 @@ export class MarketRealtimeClient {
       return;
     }
     this.started = true;
+    this.log('connect requested');
     this.openSocket();
   }
 
   async disconnect() {
     this.started = false;
+    this.log('disconnect requested');
     this.stopPolling();
     this.socketHandle?.dispose();
     this.socketHandle = null;
@@ -128,6 +134,7 @@ export class MarketRealtimeClient {
   private openSocket() {
     const token = this.tokenProvider();
     if (!token) {
+      this.log('no token available, falling back to HTTP polling');
       this.dispatch(resetMarketSubscription());
       this.dispatch(setFallbackMode('http-polling'));
       this.startPolling();
@@ -136,22 +143,27 @@ export class MarketRealtimeClient {
     const symbolName = this.symbolProvider() ?? undefined;
     const connectionName = symbolName && symbolName.trim() ? symbolName.trim() : 'ws';
     this.socketHandle?.dispose();
+    this.log('opening WebSocket connection', { connectionName, symbolName });
     this.socketHandle = subscribeWebSocket({
       name: connectionName,
       tokenProvider: this.tokenProvider,
       onOpen: () => {
+        this.log('WebSocket opened');
         this.dispatch(setFallbackMode('websocket'));
         this.stopPolling();
         this.subscribeToTopics({ force: true });
       },
       onMessage: (data) => {
+        this.log('WebSocket message received', { raw: data });
         this.handleMessage(data);
       },
       onError: () => {
+        this.warn('WebSocket error encountered, switching to polling');
         this.dispatch(setFallbackMode('http-polling'));
         this.startPolling();
       },
       onClose: (event) => {
+        this.warn('WebSocket closed', event);
         if (isAuthenticationFailureCloseEvent(event)) {
           this.dispatch(logout());
           return;
@@ -173,6 +185,7 @@ export class MarketRealtimeClient {
       return;
     }
     this.dispatch(setFallbackMode('http-polling'));
+    this.log('starting HTTP polling loop');
     this.pollTimer = window.setInterval(() => {
       if (!this.pollingPromise) {
         this.pollingPromise = this.pollOnce().finally(() => {
@@ -187,6 +200,7 @@ export class MarketRealtimeClient {
     if (this.pollTimer) {
       window.clearInterval(this.pollTimer);
       this.pollTimer = null;
+      this.log('stopped HTTP polling loop');
     }
   }
 
@@ -195,9 +209,11 @@ export class MarketRealtimeClient {
     const symbol = this.symbolProvider();
     const timeframe = this.timeframeProvider();
     if (!token || !symbol || !timeframe) {
+      this.log('skipping HTTP poll due to missing parameters', { tokenPresent: Boolean(token), symbol, timeframe });
       return;
     }
     try {
+      this.log('polling latest market snapshot', { symbol, timeframe });
       const snapshot = await loadMarketSnapshot(token, {
         symbol,
         timeframe,
@@ -209,13 +225,20 @@ export class MarketRealtimeClient {
       this.dispatch(setMarketAvailability(snapshot.availability ?? null));
       this.dispatch(setTickerSnapshot(snapshot.ticker ?? null));
     } catch (error) {
-      console.warn('轮询行情数据失败：', error);
+      this.warn('轮询行情数据失败：', error);
     }
   }
 
   private handleMessage(raw: string) {
     try {
       const payload: WebSocketEventPayload = JSON.parse(raw);
+      this.log('parsed WebSocket payload', {
+        type: payload.type,
+        action: payload.action,
+        event: payload.event ?? payload.topic ?? payload.channel,
+        hasPayload:
+          payload.payload != null || payload.data != null || (payload as SubscriptionAckPayload).snapshots != null
+      });
       switch (payload.type) {
         case 'event':
           this.handleEvent(payload);
@@ -224,10 +247,11 @@ export class MarketRealtimeClient {
           void this.handleAck(payload);
           break;
         default:
+          this.log('ignoring unsupported WebSocket message type', payload.type);
           break;
       }
     } catch (error) {
-      console.warn('无法解析行情 WebSocket 消息：', raw, error);
+      this.warn('无法解析行情 WebSocket 消息：', raw, error);
     }
   }
 
@@ -236,14 +260,22 @@ export class MarketRealtimeClient {
       return;
     }
     const ack = payload as SubscriptionAckPayload;
+    this.log('processing WebSocket ACK', {
+      action: ack.action,
+      topics: ack.topics,
+      symbol: ack.symbol,
+      timeframe: ack.timeframe
+    });
     switch (payload.action) {
       case 'subscribe':
         await this.handleSubscribeAck(ack);
         break;
       case 'unsubscribe':
         this.dispatch(resetMarketSubscription());
+        this.log('subscription reset after unsubscribe ACK');
         break;
       default:
+        this.log('ignoring ACK for unsupported action', payload.action);
         break;
     }
   }
@@ -256,6 +288,7 @@ export class MarketRealtimeClient {
     const capabilities = this.extractCapabilities(payload);
     const errorMessage = this.extractAckError(payload);
     if (errorMessage) {
+      this.warn('subscription ACK contained error', errorMessage);
       this.dispatch(
         setMarketSubscriptionFailed({
           error: errorMessage,
@@ -291,13 +324,26 @@ export class MarketRealtimeClient {
         capabilities
       })
     );
+    this.log('subscription ready', {
+      subscriptionId,
+      topics: resolvedTopics,
+      symbol: effectiveSymbol,
+      timeframe: effectiveTimeframe,
+      capabilities
+    });
     this.dispatch(setFallbackMode('websocket'));
     this.stopPolling();
 
     const snapshot = this.resolveAckSnapshot(payload);
+    if (snapshot) {
+      this.log('applying ACK snapshot', { keys: Object.keys(snapshot) });
+    } else {
+      this.log('ACK snapshot missing');
+    }
     this.applyAckSnapshot(snapshot);
 
     if (!subscriptionId && effectiveSymbol) {
+      this.log('subscription ID missing from ACK, ensuring HTTP subscription');
       await this.ensureHttpSubscription({
         symbol: effectiveSymbol,
         timeframe: effectiveTimeframe ?? null,
@@ -470,8 +516,12 @@ export class MarketRealtimeClient {
     }
     if (this.isRecord(payload.payload)) {
       const nestedPayload = payload.payload as Record<string, unknown>;
-      if (this.isRecord(nestedPayload.snapshot)) {
-        return nestedPayload.snapshot as Record<string, unknown>;
+      candidates.push(nestedPayload.snapshot);
+      candidates.push(nestedPayload.snapshots);
+    }
+    for (const candidate of candidates) {
+      if (this.isRecord(candidate)) {
+        return candidate as Record<string, unknown>;
       }
       if (this.isRecord(nestedPayload.snapshots)) {
         return nestedPayload.snapshots as Record<string, unknown>;
@@ -492,6 +542,7 @@ export class MarketRealtimeClient {
       'depthSnapshot'
     ]);
     if (depthValue !== undefined) {
+      this.log('applying depth snapshot from ACK');
       this.handleDepthUpdate(depthValue);
     }
     const tickerValue = this.pickSnapshotValue(snapshot, [
@@ -500,6 +551,7 @@ export class MarketRealtimeClient {
       'tickerSnapshot'
     ]);
     if (tickerValue !== undefined) {
+      this.log('applying ticker snapshot from ACK');
       this.handleTickerUpdate(tickerValue);
     }
     const barValue = this.pickSnapshotValue(snapshot, [
@@ -509,18 +561,22 @@ export class MarketRealtimeClient {
       'latestBar'
     ]);
     if (barValue !== undefined) {
+      this.log('applying bar snapshot from ACK');
       this.handleBarUpdate(barValue);
     }
     const historyValue = this.pickSnapshotValue(snapshot, ['historical_bars', 'historicalBars']);
     if (historyValue !== undefined) {
+      this.log('applying historical bars snapshot from ACK');
       this.handleHistoricalBarsSnapshot(historyValue);
     }
     const klineValue = this.pickSnapshotValue(snapshot, ['kline', 'klineSnapshot']);
     if (klineValue !== undefined) {
+      this.log('applying kline snapshot from ACK');
       this.dispatch(setMarketKlineSnapshot(klineValue as MarketKlineSnapshot | null));
     }
     const availabilityValue = this.pickSnapshotValue(snapshot, ['availability', 'marketAvailability']);
     if (availabilityValue !== undefined) {
+      this.log('applying availability snapshot from ACK');
       this.dispatch(setMarketAvailability(availabilityValue as MarketAvailability | null));
     }
   }
@@ -539,42 +595,56 @@ export class MarketRealtimeClient {
   }
 
   private handleEvent(payload: WebSocketEventPayload) {
-    if (!payload.event) {
+    const eventName = this.resolveEventName(payload);
+    if (!eventName) {
+      this.log('received event without recognizable name', payload);
       return;
     }
-    switch (payload.event) {
+    const eventPayload = this.resolveEventPayload(payload);
+    this.log('handling event', { event: eventName });
+    switch (eventName) {
       case 'market.depth':
       case 'market.dom':
-        this.handleDepthUpdate(payload.payload);
+        this.handleDepthUpdate(eventPayload);
         break;
       case 'market.ticker':
-        this.handleTickerUpdate(payload.payload);
+        this.handleTickerUpdate(eventPayload);
         break;
       case 'market.bar':
-        this.handleBarUpdate(payload.payload);
+        this.handleBarUpdate(eventPayload);
         break;
       default:
+        this.log('ignoring event for unsupported topic', eventName);
         break;
     }
   }
 
   private handleDepthUpdate(data: unknown) {
+    this.log('received depth payload', { data });
     const targetSymbol = this.symbolProvider();
     const snapshot = normalizeDepthPayload(data, targetSymbol);
     if (snapshot) {
+      this.log('dispatching depth snapshot', snapshot);
       this.dispatch(updateDepthSnapshot(snapshot));
+    } else {
+      this.log('depth payload ignored after normalization');
     }
   }
 
   private handleTickerUpdate(data: unknown) {
+    this.log('received ticker payload', { data });
     const targetSymbol = this.symbolProvider();
     const ticker = normalizeTickerPayload(data, targetSymbol);
     if (ticker) {
+      this.log('dispatching ticker snapshot', ticker);
       this.dispatch(setTickerSnapshot(ticker));
+    } else {
+      this.log('ticker payload ignored after normalization');
     }
   }
 
   private handleBarUpdate(data: unknown) {
+    this.log('received bar payload', { data });
     const symbol = this.symbolProvider();
     const timeframe = this.timeframeProvider();
     const window = resolveAggregationWindow(timeframe ?? null);
@@ -585,12 +655,15 @@ export class MarketRealtimeClient {
       durationSeconds: window.durationSeconds
     });
     if (!normalized) {
+      this.log('bar payload ignored after normalization');
       return;
     }
     if (normalized.snapshot) {
+      this.log('dispatching kline snapshot from bar payload', normalized.snapshot);
       this.dispatch(setMarketKlineSnapshot(normalized.snapshot));
     }
     if (normalized.bar) {
+      this.log('dispatching incremental bar update', normalized.bar);
       this.dispatch(
         upsertMarketBar({
           bar: normalized.bar,
@@ -604,7 +677,9 @@ export class MarketRealtimeClient {
   }
 
   private handleHistoricalBarsSnapshot(data: unknown) {
+    this.log('received historical bars payload', { data });
     if (!Array.isArray(data) || data.length === 0) {
+      this.log('historical bars payload empty or invalid');
       return;
     }
     const symbol = this.symbolProvider() ?? '';
@@ -614,8 +689,10 @@ export class MarketRealtimeClient {
       .map((item) => mapMarketBar(item as MarketDataBarPayload))
       .filter((bar): bar is ReturnType<typeof mapMarketBar> => Boolean(bar));
     if (!bars.length) {
+      this.log('no valid historical bars extracted');
       return;
     }
+    this.log('dispatching historical bars snapshot', { count: bars.length });
     this.dispatch(
       setMarketKlineSnapshot({
         symbol,
@@ -634,8 +711,10 @@ export class MarketRealtimeClient {
     topics: string[];
   }) {
     if (this.httpSubscriptionTask) {
+      this.log('HTTP subscription already in progress, reusing task');
       return this.httpSubscriptionTask;
     }
+    this.log('ensuring HTTP subscription fallback', args);
     const task = this.startHttpSubscription(args).finally(() => {
       this.httpSubscriptionTask = null;
     });
@@ -660,6 +739,7 @@ export class MarketRealtimeClient {
     const enableTicker = topics.includes('market.ticker');
     const enableBars = topics.includes('market.bar');
     try {
+      this.log('starting HTTP market subscription', { symbol, timeframe, topics });
       const response = await startMarketSubscription(token, {
         symbol,
         enable_dom: enableDom,
@@ -685,9 +765,13 @@ export class MarketRealtimeClient {
           capabilities
         })
       );
+      this.log('HTTP subscription ready', { subscriptionId, topics, symbol, timeframe, capabilities });
       this.dispatch(setFallbackMode('websocket'));
       this.stopPolling();
       const snapshot = this.buildSnapshotFromHttpResponse(response);
+      if (snapshot) {
+        this.log('applying HTTP subscription snapshot', { keys: Object.keys(snapshot) });
+      }
       this.applyAckSnapshot(snapshot);
     } catch (error) {
       let message = '行情订阅创建失败';
@@ -696,6 +780,7 @@ export class MarketRealtimeClient {
       } else if (error instanceof Error && typeof error.message === 'string') {
         message = error.message;
       }
+      this.warn('HTTP subscription failed', message);
       this.dispatch(
         setMarketSubscriptionFailed({
           error: message,
@@ -738,11 +823,13 @@ export class MarketRealtimeClient {
   private subscribeToTopics({ force }: { force: boolean }) {
     const handle = this.socketHandle;
     if (!handle?.isOpen()) {
+      this.log('cannot subscribe to topics because WebSocket is not open');
       return;
     }
 
     const topics = this.getDefaultTopics();
     if (!topics.length) {
+      this.log('no topics available for subscription');
       return;
     }
 
@@ -761,6 +848,7 @@ export class MarketRealtimeClient {
       normalizedSymbol === this.lastSubscribedSymbol &&
       normalizedTimeframe === this.lastSubscribedTimeframe
     ) {
+      this.log('subscription skipped because symbol/timeframe unchanged');
       return;
     }
 
@@ -777,6 +865,7 @@ export class MarketRealtimeClient {
 
     const sent = handle.send(payload);
     if (sent) {
+      this.log('subscription request sent', { symbol: normalizedSymbol, timeframe: normalizedTimeframe, topics });
       this.dispatch(
         setMarketSubscriptionPending({
           symbol: normalizedSymbol,
@@ -786,6 +875,43 @@ export class MarketRealtimeClient {
       );
       this.lastSubscribedSymbol = normalizedSymbol;
       this.lastSubscribedTimeframe = normalizedTimeframe;
+    } else {
+      this.warn('failed to send subscription request');
+    }
+  }
+
+  private resolveEventName(payload: WebSocketEventPayload): string | null {
+    const candidates = [payload.event, payload.topic, payload.channel];
+    for (const candidate of candidates) {
+      if (typeof candidate === 'string') {
+        const trimmed = candidate.trim();
+        if (trimmed) {
+          return trimmed;
+        }
+      }
+    }
+    return null;
+  }
+
+  private resolveEventPayload(payload: WebSocketEventPayload): unknown {
+    if ('payload' in payload) {
+      return payload.payload;
+    }
+    if ('data' in payload) {
+      return payload.data;
+    }
+    return undefined;
+  }
+
+  private log(message: string, ...args: unknown[]) {
+    if (typeof console !== 'undefined' && typeof console.info === 'function') {
+      console.info(`${LOG_PREFIX} ${message}`, ...args);
+    }
+  }
+
+  private warn(message?: unknown, ...args: unknown[]) {
+    if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+      console.warn(`${LOG_PREFIX} ${String(message ?? '')}`, ...args);
     }
   }
 }

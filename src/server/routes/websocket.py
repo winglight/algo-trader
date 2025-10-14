@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import date, datetime, time
 from decimal import Decimal
+import logging
 from typing import Any
 from collections.abc import Mapping, Sequence
 
@@ -16,6 +17,7 @@ from ..market_subscriptions import MarketSubscriptionCoordinator, SubscriptionDe
 from ..market_data import MarketDataServiceError, MarketDataServiceResponseError
 
 router = APIRouter()
+LOGGER = logging.getLogger(__name__)
 
 
 @router.websocket("/ws/events")
@@ -46,6 +48,7 @@ async def websocket_events(websocket: WebSocket) -> None:
         client_id = uuid.uuid4().hex
 
     await websocket.accept()
+    LOGGER.info("WebSocket client %s connected", client_id)
     await hub.register_client(client_id, websocket, user=metadata)
 
     try:
@@ -63,12 +66,15 @@ async def websocket_events(websocket: WebSocket) -> None:
         while True:
             try:
                 payload = await websocket.receive_json()
+                LOGGER.info("Received WebSocket payload from %s: %s", client_id, payload)
             except ValueError:
+                LOGGER.warning("Invalid JSON payload received from %s", client_id)
                 await _send_json_safe(
                     websocket, {"type": "error", "message": "Invalid JSON payload"}
                 )
                 continue
             if not isinstance(payload, dict):
+                LOGGER.warning("Non-object payload received from %s: %s", client_id, payload)
                 await _send_json_safe(
                     websocket, {"type": "error", "message": "Payload must be an object"}
                 )
@@ -76,6 +82,7 @@ async def websocket_events(websocket: WebSocket) -> None:
 
             response = await hub.route_message(client_id, payload)
             if response is None:
+                LOGGER.debug("No response generated for payload from %s", client_id)
                 continue
 
             action = str(payload.get("action") or "").lower()
@@ -94,43 +101,45 @@ async def websocket_events(websocket: WebSocket) -> None:
                     else None
                 )
                 topics = response.get("topics") or []
-                if not symbol:
-                    await hub.unsubscribe(client_id, topics)
-                    await _send_json_safe(
-                        websocket,
-                        {
-                            "type": "error",
-                            "action": "subscribe",
-                            "message": "Symbol is required for market data subscriptions",
-                        },
-                    )
-                    continue
-                try:
-                    details = await coordinator.subscribe(
-                        client_id,
-                        symbol=symbol,
-                        timeframe=timeframe,
-                        topics=topics,
-                    )
-                except MarketDataServiceError as exc:
-                    await hub.unsubscribe(client_id, topics)
-                    message = (
-                        exc.detail
-                        if isinstance(exc, MarketDataServiceResponseError)
-                        else str(exc)
-                    )
-                    await _send_json_safe(
-                        websocket,
-                        {
-                            "type": "error",
-                            "action": "subscribe",
-                            "message": message or "Failed to start market data subscription",
-                        },
-                    )
-                    continue
+                if coordinator.topics_require_symbol(topics):
+                    if not symbol:
+                        await hub.unsubscribe(client_id, topics)
+                        await _send_json_safe(
+                            websocket,
+                            {
+                                "type": "error",
+                                "action": "subscribe",
+                                "message": "Symbol is required for market data subscriptions",
+                            },
+                        )
+                        continue
+                    try:
+                        details = await coordinator.subscribe(
+                            client_id,
+                            symbol=symbol,
+                            timeframe=timeframe,
+                            topics=topics,
+                        )
+                    except MarketDataServiceError as exc:
+                        await hub.unsubscribe(client_id, topics)
+                        message = (
+                            exc.detail
+                            if isinstance(exc, MarketDataServiceResponseError)
+                            else str(exc)
+                        )
+                        await _send_json_safe(
+                            websocket,
+                            {
+                                "type": "error",
+                                "action": "subscribe",
+                                "message": message
+                                or "Failed to start market data subscription",
+                            },
+                        )
+                        continue
 
-                if details is not None:
-                    response.update(_build_subscription_ack(details))
+                    if details is not None:
+                        response.update(_build_subscription_ack(details))
 
             if (
                 coordinator
@@ -139,12 +148,20 @@ async def websocket_events(websocket: WebSocket) -> None:
                 and response.get("action") == "unsubscribe"
             ):
                 topics = response.get("topics") or []
+                LOGGER.info(
+                    "Client %s unsubscribed from topics: %s",
+                    client_id,
+                    ", ".join(topics) if topics else "<none>",
+                )
                 await coordinator.unsubscribe(client_id, topics)
 
+            LOGGER.info("Sending WebSocket response to %s: %s", client_id, response)
             await _send_json_safe(websocket, response)
     except WebSocketDisconnect:
+        LOGGER.info("WebSocket client %s disconnected", client_id)
         pass
     finally:
+        LOGGER.info("Cleaning up WebSocket client %s", client_id)
         await hub.unregister_client(client_id)
         if coordinator is not None:
             await coordinator.release_client(client_id)
@@ -183,6 +200,11 @@ def _build_subscription_ack(
         snapshots["historical_bars"] = history
     if snapshots:
         payload["snapshots"] = _json_safe(snapshots)
+        LOGGER.info(
+            "Including snapshot keys for subscription %s: %s",
+            record.subscription_id,
+            ", ".join(sorted(snapshots.keys())),
+        )
 
     return payload
 
