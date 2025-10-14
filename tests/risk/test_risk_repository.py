@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from src.risk.models import LossLimit, PositionLimit, RiskRule, TrailingStopConfig
+from src.risk_service.schemas import RiskRulePayload
 from tests.risk.conftest import _create_risk_repository
 
 
@@ -39,12 +40,14 @@ async def test_upsert_and_get_rule() -> None:
         assert stored.auto_trailing is True
         assert stored.atr_params == {"lookback": 14, "multiplier": 3.0}
         assert stored.rule_type == "trailing"
+        assert stored.db_id is not None
 
         fetched = await repository.get_rule("rule-1")
         assert fetched is not None
         assert fetched.notes == "initial"
         assert fetched.stop_loss_price == pytest.approx(98.5)
         assert fetched.auto_trailing is True
+        assert fetched.db_id == stored.db_id
 
         updated_rule = RiskRule(
             rule_id=rule.rule_id,
@@ -69,13 +72,25 @@ async def test_upsert_and_get_rule() -> None:
         assert updated.take_profit_price == pytest.approx(115.0)
         assert updated.auto_trailing is False
         assert updated.rule_type == "fixed"
+        assert updated.db_id == stored.db_id
 
         repeated = await repository.upsert_rule(updated_rule)
         assert repeated.notes == "updated"
         assert repeated.atr_params == {"lookback": 21}
+        assert repeated.db_id == stored.db_id
 
     finally:
         await engine.dispose()
+
+
+def test_risk_rule_payload_roundtrip_preserves_db_id() -> None:
+    rule = RiskRule(rule_id="persisted", symbol="ES", db_id=123)
+
+    payload = RiskRulePayload.from_domain(rule)
+    assert payload.db_id == 123
+
+    restored = payload.to_domain()
+    assert restored.db_id == 123
 
 
 @pytest.mark.anyio("asyncio")
@@ -95,6 +110,7 @@ async def test_list_and_delete_rules() -> None:
         rules = await repository.list_rules()
         assert len(rules) == 3
         assert {rule.rule_id for rule in rules} == {"rule-0", "rule-1", "rule-2"}
+        assert all(rule.db_id is not None for rule in rules)
 
         await repository.delete_rule("rule-1")
         remaining = await repository.list_rules()

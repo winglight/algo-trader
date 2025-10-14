@@ -66,6 +66,7 @@ class RiskRule:
     atr_params: Mapping[str, Any] | None = None
     rule_type: str = "fixed"
     notes: str | None = None
+    db_id: int | None = None
 
     def matches(self, symbol: str) -> bool:
         return self.symbol in (None, symbol)

@@ -16,10 +16,11 @@ async def _create_risk_repository() -> Tuple[RiskRuleRepository, AsyncEngine]:
     session_factory = create_session_factory(engine)
 
     async with engine.begin() as session:
-        await session.execute(
-            """
-            CREATE TABLE risk_rules (
-                rule_id TEXT PRIMARY KEY,
+            await session.execute(
+                """
+                CREATE TABLE risk_rules (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                rule_id TEXT NOT NULL UNIQUE,
                 symbol TEXT NULL,
                 enabled INTEGER NOT NULL DEFAULT 1,
                 position_limit TEXT NULL,
@@ -39,7 +40,7 @@ async def _create_risk_repository() -> Tuple[RiskRuleRepository, AsyncEngine]:
                 created_at TEXT DEFAULT (datetime('now')),
                 updated_at TEXT DEFAULT (datetime('now'))
             )
-            """
+                """
         )
 
     repository = RiskRuleRepository(session_factory)
