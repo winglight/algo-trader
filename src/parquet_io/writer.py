@@ -45,7 +45,15 @@ class ParquetWriter:
         target_directory = self._resolve_partition_path(partition_keys or {})
         file_path = target_directory / f"{self.file_prefix}.parquet"
         self._maybe_consolidate_legacy_files(target_directory, file_path)
-        pq.write_table(table, file_path, append=file_path.exists())
+        if file_path.exists():
+            # ``pyarrow.parquet.write_table`` removed the ``append`` argument in
+            # recent releases. Emulate the previous behaviour by reading the
+            # existing file and concatenating the new records before writing the
+            # combined table back to disk.
+            existing_table = pq.read_table(file_path)
+            table = pa.concat_tables([existing_table, table])
+
+        pq.write_table(table, file_path)
         return file_path
 
     def flush(self) -> None:
