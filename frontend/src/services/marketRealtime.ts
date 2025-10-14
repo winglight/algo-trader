@@ -21,7 +21,15 @@ import {
   type NormalizeBarEventContext,
   type NormalizedBarEvent
 } from './marketNormalization';
-import { loadMarketSnapshot, resolveAggregationWindow } from './marketApi';
+import {
+  loadMarketSnapshot,
+  resolveAggregationWindow,
+  mapMarketBar,
+  startMarketSubscription,
+  type MarketDataBarPayload,
+  type MarketSubscriptionResponsePayload,
+  MarketApiError
+} from './marketApi';
 import {
   isAuthenticationFailureCloseEvent,
   subscribeWebSocket,
@@ -88,6 +96,7 @@ export class MarketRealtimeClient {
   private started = false;
   private lastSubscribedSymbol: string | null = null;
   private lastSubscribedTimeframe: string | null = null;
+  private httpSubscriptionTask: Promise<void> | null = null;
 
   constructor(options: MarketRealtimeClientOptions) {
     this.dispatch = options.dispatch;
@@ -210,9 +219,9 @@ export class MarketRealtimeClient {
         case 'event':
           this.handleEvent(payload);
           break;
-        case 'ack':
-          this.handleAck(payload);
-          break;
+      case 'ack':
+        void this.handleAck(payload);
+        break;
         default:
           break;
       }
@@ -221,14 +230,14 @@ export class MarketRealtimeClient {
     }
   }
 
-  private handleAck(payload: WebSocketEventPayload) {
+  private async handleAck(payload: WebSocketEventPayload) {
     if (!payload.action) {
       return;
     }
     const ack = payload as SubscriptionAckPayload;
     switch (payload.action) {
       case 'subscribe':
-        this.handleSubscribeAck(ack);
+        await this.handleSubscribeAck(ack);
         break;
       case 'unsubscribe':
         this.dispatch(resetMarketSubscription());
@@ -238,7 +247,7 @@ export class MarketRealtimeClient {
     }
   }
 
-  private handleSubscribeAck(payload: SubscriptionAckPayload) {
+  private async handleSubscribeAck(payload: SubscriptionAckPayload) {
     const topics = this.normalizeTopics(payload.topics);
     const symbol = this.normalizeOptionalString(payload.symbol);
     const timeframe = this.normalizeOptionalString(payload.timeframe);
@@ -286,6 +295,14 @@ export class MarketRealtimeClient {
 
     const snapshot = this.resolveAckSnapshot(payload);
     this.applyAckSnapshot(snapshot);
+
+    if (!subscriptionId && effectiveSymbol) {
+      await this.ensureHttpSubscription({
+        symbol: effectiveSymbol,
+        timeframe: effectiveTimeframe ?? null,
+        topics: resolvedTopics
+      });
+    }
   }
 
   private getDefaultTopics(): string[] {
@@ -422,17 +439,36 @@ export class MarketRealtimeClient {
     if (!snapshot) {
       return;
     }
-    const depthValue = this.pickSnapshotValue(snapshot, ['depth', 'dom', 'depthSnapshot']);
+    const depthValue = this.pickSnapshotValue(snapshot, [
+      'market.dom',
+      'market.depth',
+      'depth',
+      'dom',
+      'depthSnapshot'
+    ]);
     if (depthValue !== undefined) {
       this.handleDepthUpdate(depthValue);
     }
-    const tickerValue = this.pickSnapshotValue(snapshot, ['ticker', 'tickerSnapshot']);
+    const tickerValue = this.pickSnapshotValue(snapshot, [
+      'market.ticker',
+      'ticker',
+      'tickerSnapshot'
+    ]);
     if (tickerValue !== undefined) {
       this.handleTickerUpdate(tickerValue);
     }
-    const barValue = this.pickSnapshotValue(snapshot, ['bar', 'barSnapshot', 'latestBar']);
+    const barValue = this.pickSnapshotValue(snapshot, [
+      'market.bar',
+      'bar',
+      'barSnapshot',
+      'latestBar'
+    ]);
     if (barValue !== undefined) {
       this.handleBarUpdate(barValue);
+    }
+    const historyValue = this.pickSnapshotValue(snapshot, ['historical_bars', 'historicalBars']);
+    if (historyValue !== undefined) {
+      this.handleHistoricalBarsSnapshot(historyValue);
     }
     const klineValue = this.pickSnapshotValue(snapshot, ['kline', 'klineSnapshot']);
     if (klineValue !== undefined) {
@@ -522,6 +558,134 @@ export class MarketRealtimeClient {
     }
   }
 
+  private handleHistoricalBarsSnapshot(data: unknown) {
+    if (!Array.isArray(data) || data.length === 0) {
+      return;
+    }
+    const symbol = this.symbolProvider() ?? '';
+    const timeframe = this.timeframeProvider();
+    const window = resolveAggregationWindow(timeframe ?? null);
+    const bars = data
+      .map((item) => mapMarketBar(item as MarketDataBarPayload))
+      .filter((bar): bar is ReturnType<typeof mapMarketBar> => Boolean(bar));
+    if (!bars.length) {
+      return;
+    }
+    this.dispatch(
+      setMarketKlineSnapshot({
+        symbol,
+        timeframe: timeframe ?? '',
+        intervalSeconds: window.intervalSeconds,
+        durationSeconds: window.durationSeconds,
+        bars,
+        end: bars[bars.length - 1]?.timestamp ?? null
+      })
+    );
+  }
+
+  private async ensureHttpSubscription(args: {
+    symbol: string;
+    timeframe: string | null;
+    topics: string[];
+  }) {
+    if (this.httpSubscriptionTask) {
+      return this.httpSubscriptionTask;
+    }
+    const task = this.startHttpSubscription(args).finally(() => {
+      this.httpSubscriptionTask = null;
+    });
+    this.httpSubscriptionTask = task;
+    return task;
+  }
+
+  private async startHttpSubscription({
+    symbol,
+    timeframe,
+    topics
+  }: {
+    symbol: string;
+    timeframe: string | null;
+    topics: string[];
+  }) {
+    const token = this.tokenProvider();
+    if (!token) {
+      return;
+    }
+    const enableDom = topics.some((topic) => topic === 'market.dom' || topic === 'market.depth');
+    const enableTicker = topics.includes('market.ticker');
+    const enableBars = topics.includes('market.bar');
+    try {
+      const response = await startMarketSubscription(token, {
+        symbol,
+        enable_dom: enableDom,
+        enable_ticker: enableTicker,
+        enable_bars: enableBars,
+        metadata: timeframe ? { timeframe } : undefined
+      });
+      const subscriptionId =
+        typeof response.subscription_id === 'string' && response.subscription_id.trim()
+          ? response.subscription_id.trim()
+          : null;
+      const capabilities: Record<string, unknown> = {
+        enable_dom: enableDom,
+        enable_ticker: enableTicker,
+        enable_bars: enableBars
+      };
+      this.dispatch(
+        setMarketSubscriptionReady({
+          id: subscriptionId,
+          symbol,
+          timeframe,
+          topics,
+          capabilities
+        })
+      );
+      this.dispatch(setFallbackMode('websocket'));
+      this.stopPolling();
+      const snapshot = this.buildSnapshotFromHttpResponse(response);
+      this.applyAckSnapshot(snapshot);
+    } catch (error) {
+      let message = '行情订阅创建失败';
+      if (error instanceof MarketApiError) {
+        message = error.message;
+      } else if (error instanceof Error && typeof error.message === 'string') {
+        message = error.message;
+      }
+      this.dispatch(
+        setMarketSubscriptionFailed({
+          error: message,
+          symbol,
+          timeframe
+        })
+      );
+      this.dispatch(setFallbackMode('http-polling'));
+      this.startPolling();
+    }
+  }
+
+  private buildSnapshotFromHttpResponse(
+    response: MarketSubscriptionResponsePayload | null | undefined
+  ): Record<string, unknown> | null {
+    if (!response || typeof response !== 'object') {
+      return null;
+    }
+    const snapshot: Record<string, unknown> = {};
+    if (response.latest_dom) {
+      snapshot['market.dom'] = response.latest_dom;
+      snapshot['market.depth'] = response.latest_dom;
+    }
+    if (response.latest_ticker) {
+      snapshot['market.ticker'] = response.latest_ticker;
+    }
+    if (response.latest_bar) {
+      snapshot['market.bar'] = response.latest_bar;
+    }
+    if (Array.isArray(response.historical_bars) && response.historical_bars.length) {
+      snapshot['historical_bars'] = response.historical_bars;
+    }
+    return Object.keys(snapshot).length ? snapshot : null;
+  }
+
   private send(message: Record<string, unknown>) {
     this.socketHandle?.send(message);
   }
@@ -539,6 +703,9 @@ export class MarketRealtimeClient {
 
     const rawSymbol = this.symbolProvider();
     const symbol = typeof rawSymbol === 'string' ? rawSymbol.trim() : '';
+    if (!symbol) {
+      return;
+    }
     const normalizedSymbol = symbol || null;
     const rawTimeframe = this.timeframeProvider();
     const timeframe = typeof rawTimeframe === 'string' ? rawTimeframe.trim() : '';
