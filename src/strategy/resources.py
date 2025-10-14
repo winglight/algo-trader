@@ -20,6 +20,7 @@ from .runner import StrategyRunner
 from .base import StrategyManager, StrategyRegistrationError
 from .templates import DomMomentumStrategy, MeanReversionStrategy
 
+from ..app_logging.config import LoggingConfig
 from ..redis_client.manager import RedisClientManager
 from ..redis_client.pubsub import PubSubChannel
 
@@ -46,6 +47,7 @@ class StrategyServiceResources:
     risk_repository: StrategyRiskSettingsRepository | None = None
     redis_manager: RedisClientManager | None = None
     pubsub_channel: PubSubChannel | None = None
+    logging_config: LoggingConfig | None = None
     _settings: "StrategyServiceSettings | None" = field(
         default=None, init=False, repr=False
     )
