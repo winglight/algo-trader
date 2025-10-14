@@ -1,7 +1,14 @@
 import { createSlice, PayloadAction } from '@reduxjs/toolkit';
 import type { OrderItem } from '@features/dashboard/types';
 import { initializeDashboard } from '@store/thunks/initializeDashboard';
-import { cancelAllOrders, cancelOrderById, fetchOrders, submitOrder } from '@store/thunks/orders';
+import {
+  cancelAllOrders,
+  cancelOrderById,
+  closePosition,
+  fetchOrders,
+  reversePosition,
+  submitOrder
+} from '@store/thunks/orders';
 
 type RequestStatus = 'idle' | 'loading' | 'succeeded' | 'failed';
 
@@ -203,6 +210,32 @@ const ordersSlice = createSlice({
       .addCase(submitOrder.rejected, (state, action) => {
         state.createStatus = 'failed';
         state.createError = action.error.message ?? '下单请求失败';
+      })
+      .addCase(closePosition.pending, (state) => {
+        state.createStatus = 'loading';
+        state.createError = undefined;
+      })
+      .addCase(closePosition.fulfilled, (state, action) => {
+        state.createStatus = 'succeeded';
+        state.lastCreatedOrderId = action.payload.id;
+        upsertOrderItem(state, action.payload);
+      })
+      .addCase(closePosition.rejected, (state, action) => {
+        state.createStatus = 'failed';
+        state.createError = action.error.message ?? '平仓请求失败';
+      })
+      .addCase(reversePosition.pending, (state) => {
+        state.createStatus = 'loading';
+        state.createError = undefined;
+      })
+      .addCase(reversePosition.fulfilled, (state, action) => {
+        state.createStatus = 'succeeded';
+        state.lastCreatedOrderId = action.payload.id;
+        upsertOrderItem(state, action.payload);
+      })
+      .addCase(reversePosition.rejected, (state, action) => {
+        state.createStatus = 'failed';
+        state.createError = action.error.message ?? '反向下单失败';
       });
   }
 });
