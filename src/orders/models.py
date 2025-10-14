@@ -260,6 +260,7 @@ class OrderQuery:
     statuses: Sequence[OrderStatus] | None = None
     strategy: str | None = None
     order_source: OrderSource | None = None
+    rule_id: str | None = None
     account: str | None = None
     created_from: datetime | None = None
     created_to: datetime | None = None
