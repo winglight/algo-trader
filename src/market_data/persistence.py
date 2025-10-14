@@ -60,9 +60,9 @@ class ParquetPersistenceWorker:
         try:
             self._initialise_writers()
         except Exception:
-            LOGGER.exception("Failed to initialise Parquet writers; disabling persistence")
+            LOGGER.exception("Failed to initialise Parquet writers")
             self._queue = None
-            return
+            raise
 
         self._task = asyncio.create_task(self._run(), name="market-data-persistence")
         self._started = True
@@ -140,6 +140,10 @@ class ParquetPersistenceWorker:
         base_path = Path(self.settings.base_path)
         bars_path = base_path / self.settings.bars_subdirectory
         dom_path = base_path / self.settings.dom_subdirectory
+
+        base_path.mkdir(parents=True, exist_ok=True)
+        bars_path.mkdir(parents=True, exist_ok=True)
+        dom_path.mkdir(parents=True, exist_ok=True)
 
         bar_schema = ensure_schema(
             {
@@ -260,6 +264,7 @@ class ParquetPersistenceWorker:
                 )
             except Exception:
                 LOGGER.exception("Failed to write %s batch to Parquet", message.kind)
+                raise
 
     def _select_writer(self, kind: str) -> ParquetWriter | None:
         if kind == "bar":

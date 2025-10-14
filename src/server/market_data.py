@@ -88,8 +88,9 @@ class CatalogEntry:
 class MarketDataCatalog:
     """Index available market data files grouped by symbol and data type."""
 
-    def __init__(self, base_path: str | Path = Path("data/market_data")) -> None:
+    def __init__(self, base_path: str | Path = Path("data/market-data")) -> None:
         self._base_path = Path(base_path)
+        self._base_path.mkdir(parents=True, exist_ok=True)
         self._index: dict[str, dict[str, list[CatalogEntry]]] = {}
         self._lock = asyncio.Lock()
         self._loaded = False
@@ -443,7 +444,7 @@ class BackfillManager:
         """Execute ``job_id`` by fetching bars from the market data service."""
 
         catalog_base = (
-            self._catalog.base_path if self._catalog is not None else Path("data/market_data")
+            self._catalog.base_path if self._catalog is not None else Path("data/market-data")
         )
 
         provider = storage

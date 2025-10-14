@@ -86,10 +86,10 @@ python scripts/generate_market_data_env.py
 
 1. `.env.example` 已包含 `BACKFILL_QUEUE_NAME=backfill`，复制为 `.env` 后无需手动添加即可启用回补队列。主程序会在启动时使用 `QUEUE_*` 公共参数（可选）创建同名 `TaskQueue`。
 2. 确认 `.env` 中的 `MARKET_DATA_SERVICE_URL` 与 Market Data 服务实际访问地址一致，并为该服务生成 `.env.market_data`，保证双方共享相同的 `MARKET_DATA_PATH`。
-3. 安装依赖时会拉取 `pyarrow`，该库用于将回补结果写入 `data/market_data` 下的 Parquet 文件；若使用自定义环境，请确保执行 `pip install -r requirements.txt` 后再启动服务。
+3. 安装依赖时会拉取 `pyarrow`，该库用于将回补结果写入 `data/market-data` 下的 Parquet 文件；若使用自定义环境，请确保执行 `pip install -r requirements.txt` 后再启动服务。
 4. 启动主程序后，若配置了 `BACKFILL_QUEUE_NAME` 且可访问 Market Data 服务，后台会自动运行回补 Worker：
    - 新的 `/data/market/backfill` 任务入队后会被 Worker 消费，调用 Market Data 服务补齐指定时间段的 1m K 线。
-   - 补数成功会在 `data/market_data/<timeframe>/symbol=<symbol>/` 生成新的 Parquet 文件，并自动刷新目录索引，前端可立即读取。
+   - 补数成功会在 `data/market-data/<timeframe>/symbol=<symbol>/` 生成新的 Parquet 文件，并自动刷新目录索引，前端可立即读取。
    - 如果 Market Data 服务暂不可达或缺少 `pyarrow`，Worker 会在日志中给出提示并重新排队任务。
 
 ### 启动 FastAPI 服务

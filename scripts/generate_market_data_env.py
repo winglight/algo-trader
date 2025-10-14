@@ -60,7 +60,7 @@ def _default_content() -> str:
     except (TypeError, ValueError):
         ib_port = base_ib.port
     ib_settings = IBGatewaySettings(host=ib_host, port=ib_port)
-    market_data_path = env.get("MARKET_DATA_PATH", "data/market_data")
+    market_data_path = env.get("MARKET_DATA_PATH", "data/market-data")
 
     return (
         dedent(
