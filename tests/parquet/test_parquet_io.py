@@ -43,6 +43,22 @@ def test_writer_creates_partition_directories(tmp_path: Path, price_schema: pa.S
     assert batch_path.parent.name == "symbol=AAPL"
 
 
+def test_writer_reuses_daily_partition_file(tmp_path: Path, price_schema: pa.Schema) -> None:
+    writer = ParquetWriter(tmp_path / "prices", price_schema, partition_columns=["symbol", "date"])
+    first_batch = writer.write_batch(
+        _sample_records("AAPL", datetime(2024, 4, 18, 9, 30)),
+        {"symbol": "AAPL", "date": "2024-04-18"},
+    )
+    second_batch = writer.write_batch(
+        _sample_records("AAPL", datetime(2024, 4, 18, 10, 30)),
+        {"symbol": "AAPL", "date": "2024-04-18"},
+    )
+    writer.close()
+
+    assert first_batch == second_batch
+    assert list(first_batch.parent.glob("*.parquet")) == [first_batch]
+
+
 def test_reader_filters_by_time_range(tmp_path: Path, price_schema: pa.Schema) -> None:
     dataset_root = tmp_path / "prices"
     writer = ParquetWriter(dataset_root, price_schema, partition_columns=["symbol"])
