@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable
 
 from ..app_logging.config import LoggingConfig
+from ..market_data.pricing import PriceNormalizer
 from ..redis_client.manager import RedisClientManager
 from ..risk.engine import RiskEngine
 from ..risk.repository import RiskRuleRepository
@@ -31,3 +32,4 @@ class RiskServiceResources:
     repository: RiskRuleRepository | None = None
     state_store: "RiskStateStore" | None = None
     monitor: "RiskDataMonitor" | None = None
+    price_normalizer: PriceNormalizer | None = None

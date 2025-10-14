@@ -6,14 +6,22 @@ import uuid
 from datetime import date, datetime, time
 from decimal import Decimal
 import logging
-from typing import Any
+from typing import Any, TYPE_CHECKING
 from collections.abc import Mapping, Sequence
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
 
 from ..security import InvalidTokenError, TokenExpiredError
-from ..websocket import WebSocketHub, authenticate_websocket
-from ..market_stream import MarketSubscriptionStreamManager
+from ..websocket import (
+    WebSocketHub,
+    _ensure_market_payload_normalized,
+    authenticate_websocket,
+)
+
+if TYPE_CHECKING:
+    from .pricing import PriceNormalizer
+else:  # pragma: no cover - fallback typing when pricing module unavailable
+    PriceNormalizer = Any  # type: ignore[misc,assignment]
 from ..market_subscriptions import MarketSubscriptionCoordinator, SubscriptionDetails
 from ..market_data import MarketDataServiceError, MarketDataServiceResponseError
 
@@ -31,9 +39,7 @@ async def websocket_events(websocket: WebSocket) -> None:
     coordinator: MarketSubscriptionCoordinator | None = getattr(
         app.state, "market_subscription_coordinator", None
     )
-    stream_manager: MarketSubscriptionStreamManager | None = getattr(
-        app.state, "market_stream_manager", None
-    )
+    price_normalizer = getattr(app.state, "price_normalizer", None)
     if settings is None or hub is None:
         await websocket.close(code=status.WS_1011_INTERNAL_ERROR, reason="Server not ready")
         return
@@ -143,9 +149,12 @@ async def websocket_events(websocket: WebSocket) -> None:
                         continue
 
                     if details is not None:
-                        response.update(_build_subscription_ack(details))
-                        if stream_manager is not None:
-                            await stream_manager.register_subscription(client_id, details)
+                        response.update(
+                            _build_subscription_ack(
+                                details,
+                                normalizer=price_normalizer,
+                            )
+                        )
 
             if (
                 coordinator
@@ -181,6 +190,8 @@ async def websocket_events(websocket: WebSocket) -> None:
 
 def _build_subscription_ack(
     details: SubscriptionDetails,
+    *,
+    normalizer: PriceNormalizer | None = None,
 ) -> dict[str, object]:
     record = details.record
     payload: dict[str, object] = {
@@ -200,17 +211,74 @@ def _build_subscription_ack(
     snapshots: dict[str, Any] = {}
     dom_snapshot = details.snapshots.get("dom") if details.snapshots else None
     if dom_snapshot is not None:
-        snapshots["market.dom"] = dom_snapshot
-        snapshots["market.depth"] = dom_snapshot
+        snapshots["market.dom"] = _ensure_market_payload_normalized(
+            "market.dom",
+            dom_snapshot,
+            normalizer=normalizer,
+            symbol_hint=record.symbol,
+            sec_type_hint=record.sec_type,
+            metadata_hint=record.metadata,
+        )
+        snapshots["market.depth"] = _ensure_market_payload_normalized(
+            "market.depth",
+            dom_snapshot,
+            normalizer=normalizer,
+            symbol_hint=record.symbol,
+            sec_type_hint=record.sec_type,
+            metadata_hint=record.metadata,
+        )
     ticker_snapshot = details.snapshots.get("ticker") if details.snapshots else None
     if ticker_snapshot is not None:
-        snapshots["market.ticker"] = ticker_snapshot
+        snapshots["market.ticker"] = _ensure_market_payload_normalized(
+            "market.ticker",
+            ticker_snapshot,
+            normalizer=normalizer,
+            symbol_hint=record.symbol,
+            sec_type_hint=record.sec_type,
+            metadata_hint=record.metadata,
+        )
     bar_snapshot = details.snapshots.get("bars") if details.snapshots else None
     if bar_snapshot is not None:
-        snapshots["market.bar"] = bar_snapshot
+        snapshots["market.bar"] = _ensure_market_payload_normalized(
+            "market.bar",
+            bar_snapshot,
+            normalizer=normalizer,
+            symbol_hint=record.symbol,
+            sec_type_hint=record.sec_type,
+            metadata_hint=record.metadata,
+        )
+        bar_metadata = snapshots["market.bar"].get("metadata")
+    else:
+        bar_metadata = record.metadata
     history = details.snapshots.get("historical_bars") if details.snapshots else None
     if history is not None:
-        snapshots["historical_bars"] = history
+        history_metadata: dict[str, Any] = {}
+        if isinstance(record.metadata, Mapping):
+            history_metadata.update(record.metadata)
+        if isinstance(bar_metadata, Mapping):
+            history_metadata.update(bar_metadata)
+        history_payload = {
+            "bars": history,
+            "metadata": history_metadata,
+        }
+        normalized_history = _ensure_market_payload_normalized(
+            "market.bar",
+            history_payload,
+            normalizer=normalizer,
+            symbol_hint=record.symbol,
+            sec_type_hint=record.sec_type,
+            metadata_hint=record.metadata,
+        )
+        if isinstance(normalized_history, Mapping):
+            bars = normalized_history.get("bars")
+            if isinstance(bars, Sequence):
+                snapshots["historical_bars"] = [
+                    dict(item) if isinstance(item, Mapping) else item for item in bars
+                ]
+            else:
+                snapshots["historical_bars"] = history
+        else:
+            snapshots["historical_bars"] = history
     if snapshots:
         payload["snapshots"] = _json_safe(snapshots)
         LOGGER.info(

@@ -74,6 +74,8 @@
   - **第 330-356 行**：计算 `formattedMarkPrice` 时传入 `selectedSymbol` 的 `tickSize`（从 `symbols` 列表中查找）。
 - `frontend/src/features/dashboard/components/PositionsPanel.tsx`
   - **第 38-56 行**：同样传入 tickSize，保证列表与面板一致。
+- `server`/`market_data`/`risk_service`
+  - 后端现已统一返回包含 `price_scale` 的归一化价格。待前端接入后，可直接渲染 `price_scale` 元数据提示，彻底移除所有“除以 2”逻辑。
 
 ### 6. 合并 Live PnL 方框
 - `frontend/src/features/dashboard/components/MarketMonitorPanel.tsx`

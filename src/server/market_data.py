@@ -653,6 +653,17 @@ class MarketLatestBarResponse(BaseModel):
     volume: float | None = Field(None, description="Volume for the interval")
     subscription_id: str = Field(..., description="Subscription identifier")
     symbol: str = Field(..., description="Instrument symbol")
+    metadata: dict[str, Any] | None = Field(
+        None, description="Additional metadata supplied by the market data service"
+    )
+    price_scale: float | None = Field(
+        None,
+        description="Normalisation scale applied to price fields by the data service",
+    )
+    price_scale_source: str | None = Field(
+        None,
+        description="Metadata key or rule that determined the applied price scale",
+    )
 
 
 class MarketLatestDOMResponse(BaseModel):
@@ -668,6 +679,17 @@ class MarketLatestDOMResponse(BaseModel):
     bids: list[dict[str, Any]] = Field(default_factory=list)
     asks: list[dict[str, Any]] = Field(default_factory=list)
     depth: int = Field(..., description="Number of price levels included")
+    metadata: dict[str, Any] | None = Field(
+        None, description="Additional metadata supplied by the market data service"
+    )
+    price_scale: float | None = Field(
+        None,
+        description="Normalisation scale applied to price fields by the data service",
+    )
+    price_scale_source: str | None = Field(
+        None,
+        description="Metadata key or rule that determined the applied price scale",
+    )
 
 
 class MarketLatestTickerResponse(BaseModel):
@@ -693,6 +715,17 @@ class MarketLatestTickerResponse(BaseModel):
     high: float | None = Field(None, description="Session high price")
     low: float | None = Field(None, description="Session low price")
     volume: float | None = Field(None, description="Session volume")
+    metadata: dict[str, Any] | None = Field(
+        None, description="Additional metadata supplied by the market data service"
+    )
+    price_scale: float | None = Field(
+        None,
+        description="Normalisation scale applied to price fields by the data service",
+    )
+    price_scale_source: str | None = Field(
+        None,
+        description="Metadata key or rule that determined the applied price scale",
+    )
 
 
 class MarketDataSubscriptionStartRequest(BaseModel):
@@ -813,10 +846,36 @@ class MarketDataPriceResponse(BaseModel):
     )
     bid: float | None = Field(None, description="Last known bid price")
     ask: float | None = Field(None, description="Last known ask price")
+    metadata: dict[str, Any] | None = Field(
+        None, description="Additional metadata supplied by the market data service"
+    )
+    price_scale: float | None = Field(
+        None,
+        description="Normalisation scale applied to price fields by the data service",
+    )
+    price_scale_source: str | None = Field(
+        None,
+        description="Metadata key or rule that determined the applied price scale",
+    )
 
     @classmethod
     def from_ticker(cls, ticker: MarketLatestTickerResponse) -> "MarketDataPriceResponse":
         price, source = _derive_price_from_ticker(ticker)
+        metadata: dict[str, Any] | None = None
+        if ticker.metadata:
+            metadata = dict(ticker.metadata)
+        scale = ticker.price_scale
+        scale_source = ticker.price_scale_source
+        if scale is None and metadata:
+            raw_scale = metadata.get("price_scale")
+            try:
+                scale = float(raw_scale) if raw_scale is not None else None
+            except (TypeError, ValueError):
+                scale = None
+        if scale_source is None and metadata:
+            source_hint = metadata.get("price_scale_source")
+            if isinstance(source_hint, str):
+                scale_source = source_hint
         return cls(
             subscription_id=ticker.subscription_id,
             symbol=ticker.symbol,
@@ -825,6 +884,9 @@ class MarketDataPriceResponse(BaseModel):
             timestamp=ticker.timestamp,
             bid=ticker.bid,
             ask=ticker.ask,
+            metadata=metadata,
+            price_scale=scale,
+            price_scale_source=scale_source,
         )
 
 
@@ -1044,7 +1106,58 @@ class MarketDataServiceClient:
             symbol = self._infer_symbol_from_subscription(subscription_id)
             if symbol:
                 data["symbol"] = symbol
+        metadata = data.get("metadata")
+        if isinstance(metadata, Mapping):
+            metadata_dict = dict(metadata)
+        else:
+            metadata_dict = {}
+        scale = self._coerce_price_scale(data.get("price_scale"))
+        scale_source = data.get("price_scale_source")
+        if not isinstance(scale_source, str) or not scale_source:
+            scale_source = None
+
+        if scale is None:
+            # Attempt to infer the scale from metadata hints emitted by older services.
+            scale = self._coerce_price_scale(metadata_dict.get("price_scale"))
+            if scale is None:
+                scale = self._coerce_price_scale(metadata_dict.get("price_multiplier"))
+            if scale is None:
+                scale = self._coerce_price_scale(metadata_dict.get("price_factor"))
+            if scale is None:
+                # Some legacy payloads used divisor metadata instead of a multiplier.
+                divisor = self._coerce_price_scale(metadata_dict.get("price_divisor"))
+                if divisor is not None and divisor != 0.0:
+                    scale = 1.0 / divisor
+                    scale_source = scale_source or "fallback.metadata_divisor"
+        if scale is None:
+            scale = 1.0
+            scale_source = scale_source or "fallback.default"
+
+        if scale_source is None:
+            meta_source = metadata_dict.get("price_scale_source")
+            if isinstance(meta_source, str) and meta_source:
+                scale_source = meta_source
+            else:
+                scale_source = "fallback.inferred"
+
+        metadata_dict.setdefault("price_scale", scale)
+        metadata_dict.setdefault("price_scale_source", scale_source)
+        data["metadata"] = metadata_dict
+        data["price_scale"] = scale
+        data["price_scale_source"] = scale_source
         return data
+
+    @staticmethod
+    def _coerce_price_scale(value: Any) -> float | None:
+        if value is None:
+            return None
+        try:
+            numeric = float(value)
+        except (TypeError, ValueError):
+            return None
+        if numeric <= 0.0:
+            return None
+        return numeric
 
     @staticmethod
     def _infer_symbol_from_subscription(subscription_id: str) -> str | None:
