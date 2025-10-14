@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from dataclasses import asdict
 from datetime import datetime
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
+from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
@@ -26,6 +27,7 @@ __all__ = [
     "LossLimitModel",
     "TrailingStopConfigModel",
     "RiskRulePayload",
+    "RiskRuleCreatePayload",
     "RiskRuleResponse",
     "OrderEvaluationPayload",
     "OrderEvaluationResponse",
@@ -152,6 +154,26 @@ class RiskRulePayload(BaseModel):
 
 class RiskRuleResponse(BaseModel):
     rule: RiskRulePayload
+
+
+class RiskRuleCreatePayload(RiskRulePayload):
+    """Schema used when creating a new rule via the REST API."""
+
+    rule_id: str | None = Field(
+        None,
+        description="Optional identifier supplied by the client; generated when omitted",
+    )
+
+    def to_domain(self, *, id_factory: Callable[[], str] | None = None) -> RiskRule:
+        """Convert the payload to a domain model, generating an id when absent."""
+
+        generator = id_factory or (lambda: uuid4().hex)
+        rule_id = self.rule_id or generator()
+
+        base_payload = RiskRulePayload.model_validate(
+            {**self.model_dump(), "rule_id": rule_id}
+        )
+        return base_payload.to_domain()
 
 
 class OrderEvaluationPayload(BaseModel):

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
 
-from ..schemas import RiskRulePayload, RiskRuleResponse
+from ..schemas import RiskRuleCreatePayload, RiskRulePayload, RiskRuleResponse
 
 __all__ = ["router"]
 
@@ -42,7 +42,9 @@ async def get_rule(rule_id: str, request: Request) -> RiskRuleResponse:
     status_code=status.HTTP_201_CREATED,
     summary="Create or replace a rule",
 )
-async def create_rule(payload: RiskRulePayload, request: Request) -> RiskRuleResponse:
+async def create_rule(
+    payload: RiskRuleCreatePayload, request: Request
+) -> RiskRuleResponse:
     service = _get_service(request)
     rule = await service.upsert_rule(payload.to_domain())
     return RiskRuleResponse(rule=RiskRulePayload.from_domain(rule))
