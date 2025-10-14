@@ -43,59 +43,10 @@ class _DepthStream:
     contract: Any
     ticker: Any
     callbacks: list[Callable[[DomDepthUpdate], Awaitable[None] | None]]
-    cancel_arg: Any | None = None
 
 
 class DepthSubscriptionError(RuntimeError):
     """Raised when subscribing to market depth fails."""
-
-
-def _optional_int(value: Any) -> int | None:
-    if value is None:
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError):  # pragma: no cover - defensive conversion
-        return None
-
-
-def _resolve_cancel_identifier(ib: Any, ticker: Any, contract: Any) -> Any:
-    if ticker is not None:
-        for attribute in ("reqId", "tickerId", "ticker_id", "requestId"):
-            req_id = _optional_int(getattr(ticker, attribute, None))
-            if req_id is not None:
-                return req_id
-
-        wrapper = getattr(ib, "wrapper", None)
-        if wrapper is not None:
-            ticker2req = getattr(wrapper, "ticker2ReqId", None)
-            if isinstance(ticker2req, dict):
-                for mapping in ticker2req.values():
-                    if isinstance(mapping, dict):
-                        req_id = _optional_int(mapping.get(ticker))
-                        if req_id is not None:
-                            return req_id
-
-            req2ticker = getattr(wrapper, "reqId2Ticker", None)
-            if isinstance(req2ticker, dict):
-                for req_id, mapped in req2ticker.items():
-                    if mapped is ticker:
-                        resolved = _optional_int(req_id)
-                        if resolved is not None:
-                            return resolved
-
-        return ticker
-
-    return contract
-
-
-def _resolve_cancel_argument(ib: Any, stream: _DepthStream) -> Any:
-    if stream.cancel_arg is not None:
-        return stream.cancel_arg
-
-    cancel_arg = _resolve_cancel_identifier(ib, stream.ticker, stream.contract)
-    stream.cancel_arg = cancel_arg
-    return cancel_arg
 
 
 class DepthSubscriber:
@@ -170,9 +121,7 @@ class DepthSubscriber:
         if prior_stream is not None:
             await self._cancel_depth_stream(symbol, prior_stream)
 
-        ticker, contract, cancel_arg = await self._start_depth_stream(
-            symbol, depth_levels, metadata
-        )
+        ticker, contract = await self._start_depth_stream(symbol, depth_levels, metadata)
 
         def _on_update(*_: Any) -> None:
             bids = self._convert_depth(getattr(ticker, "domBids", ()))
@@ -201,7 +150,6 @@ class DepthSubscriber:
                 contract=contract,
                 ticker=ticker,
                 callbacks=callbacks,
-                cancel_arg=cancel_arg,
             )
         LOGGER.info("Started depth stream for %s", symbol)
 
@@ -238,8 +186,8 @@ class DepthSubscriber:
         symbol: str,
         depth_levels: int,
         metadata: Mapping[str, Any],
-    ) -> tuple[Any, Any, Any]:
-        def _subscribe() -> tuple[Any, Any, Any] | None:
+    ) -> tuple[Any, Any]:
+        def _subscribe() -> tuple[Any, Any] | None:
             ib = self._connection_manager.get_ib_instance()
             if ib is None:
                 return None
@@ -255,8 +203,7 @@ class DepthSubscriber:
                 self._set_last_error(f"Contract build failed for {symbol}", 500)
                 return None
             ticker = ib.reqMktDepth(contract, numRows=depth_levels, isSmartDepth=False)
-            cancel_arg = _resolve_cancel_identifier(ib, ticker, contract)
-            return ticker, contract, cancel_arg
+            return ticker, contract
 
         result = await asyncio.to_thread(
             self._connection_manager.run_in_connection_thread,
@@ -270,8 +217,8 @@ class DepthSubscriber:
             LOGGER.error(message)
             raise DepthSubscriptionError(message)
 
-        ticker, contract, cancel_arg = result
-        return ticker, contract, cancel_arg
+        ticker, contract = result
+        return ticker, contract
 
     async def _cancel_depth_stream(self, symbol: str, stream: _DepthStream) -> None:
         def _cancel() -> None:
@@ -279,13 +226,12 @@ class DepthSubscriber:
             if ib is None:
                 return
             try:
-                cancel_arg = _resolve_cancel_argument(ib, stream)
-                if cancel_arg is None:
+                if stream.contract is None:
                     LOGGER.debug(
-                        "No cancel identifier available for depth stream on %s", symbol
+                        "No contract available for depth stream on %s", symbol
                     )
                     return
-                ib.cancelMktDepth(cancel_arg)
+                ib.cancelMktDepth(stream.contract, isSmartDepth=False)
             except Exception as exc:  # pragma: no cover - network interaction
                 LOGGER.error("cancelMktDepth error for %s: %s", symbol, exc)
 
