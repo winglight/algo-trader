@@ -241,7 +241,26 @@ function DashboardPage() {
       dispatch,
       tokenProvider: () => store.getState().auth.token,
       symbolProvider: () => store.getState().market.selectedSymbol ?? null,
-      timeframeProvider: () => store.getState().market.selectedTimeframe ?? null
+      timeframeProvider: () => store.getState().market.selectedTimeframe ?? null,
+      symbolMetadataProvider: (symbol) => {
+        const state = store.getState();
+        const symbolsList = state.market.symbols ?? [];
+        const fallbackSymbol = symbol ?? state.market.selectedSymbol ?? null;
+        if (!fallbackSymbol) {
+          return null;
+        }
+        const normalized = fallbackSymbol.toUpperCase();
+        const direct = symbolsList.find((item) => item.symbol.toUpperCase() === normalized);
+        if (direct?.tickSize) {
+          return { tickSize: direct.tickSize };
+        }
+        const root = normalized.replace(/\d+.*/, '');
+        const fallback = symbolsList.find((item) => item.symbol.toUpperCase() === root);
+        if (fallback?.tickSize) {
+          return { tickSize: fallback.tickSize };
+        }
+        return null;
+      }
     });
     marketRealtimeRef.current = client;
     void client.connect();

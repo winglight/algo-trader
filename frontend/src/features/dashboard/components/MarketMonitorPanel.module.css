@@ -188,16 +188,18 @@
 }
 
 .performanceHeader {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 1.1rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 1rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--color-border-subtle);
 }
 
 .performanceMetric {
   display: grid;
   gap: 0.35rem;
   align-content: start;
+  min-width: 0;
 }
 
 .performanceValues {
@@ -210,6 +212,7 @@
 .performanceDistribution {
   display: grid;
   gap: 0.75rem;
+  margin-top: 0.25rem;
 }
 
 .summaryHeader {

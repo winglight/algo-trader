@@ -33,6 +33,7 @@ if TYPE_CHECKING:  # pragma: no cover - used for type hints only
         MarketDataServiceClient,
     )
     from .market_subscriptions import MarketSubscriptionCoordinator
+    from .market_stream import MarketSubscriptionStreamManager
     from .backfill_worker import MarketDataBackfillWorker
     from .account import AccountServiceClient
     from .orders import OrderServiceClient
@@ -75,6 +76,7 @@ class AppResources:
     orders_client: "OrderServiceClient | None" = None
     market_data_client: "MarketDataServiceClient | None" = None
     market_subscription_coordinator: "MarketSubscriptionCoordinator | None" = None
+    market_stream_manager: "MarketSubscriptionStreamManager | None" = None
     risk_client: "RiskServiceClient | None" = None
     strategy_client: "StrategyServiceClient | None" = None
     optimizer_client: "OptimizerServiceClient | None" = None
