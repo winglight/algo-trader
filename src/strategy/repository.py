@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from asyncio import Lock
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Mapping
@@ -433,7 +434,31 @@ class StrategyRepository(BaseRepository):
 class StrategyRiskSettingsRepository(BaseRepository):
     """CRUD access for per-strategy risk controls."""
 
+    def __init__(
+        self,
+        session_factory,
+        retry_policy=None,
+        *,
+        ensure_schema: bool = True,
+    ) -> None:
+        super().__init__(session_factory, retry_policy)
+        self._ensure_schema_enabled = ensure_schema
+        self._schema_initialized = False
+        self._schema_lock = Lock()
+
+    async def _ensure_schema(self) -> None:
+        if not self._ensure_schema_enabled or self._schema_initialized:
+            return
+        async with self._schema_lock:
+            if self._schema_initialized:
+                return
+            async with self.session_factory() as session:
+                await session.execute(STRATEGY_RISK_SETTINGS_SCHEMA)
+                await session.commit()
+            self._schema_initialized = True
+
     async def save(self, settings: StrategyRiskSettingsModel) -> StrategyRiskSettingsRecord:
+        await self._ensure_schema()
         now = datetime.now(timezone.utc)
         updated_at = _serialize_datetime(now)
         max_position = _coerce_optional_int(settings.max_position)
@@ -490,12 +515,14 @@ class StrategyRiskSettingsRepository(BaseRepository):
         return record
 
     async def get(self, strategy_id: str) -> StrategyRiskSettingsModel | None:
+        await self._ensure_schema()
         record = await self.get_record(strategy_id)
         if record is None:
             return None
         return record.to_model()
 
     async def get_record(self, strategy_id: str) -> StrategyRiskSettingsRecord | None:
+        await self._ensure_schema()
         row = await self.fetch_one(
             "SELECT * FROM strategy_risk_settings WHERE strategy_id = ?",
             (strategy_id,),
@@ -505,6 +532,7 @@ class StrategyRiskSettingsRepository(BaseRepository):
         return self._row_to_record(row)
 
     async def delete(self, strategy_id: str) -> bool:
+        await self._ensure_schema()
         result = await self.execute(
             "DELETE FROM strategy_risk_settings WHERE strategy_id = ?",
             (strategy_id,),
