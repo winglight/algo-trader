@@ -3,6 +3,7 @@ from collections import defaultdict
 
 import httpx
 import pytest
+from typing import cast
 
 from src.server.market_data import MarketDataServiceClient
 from src.server.market_subscriptions import MarketSubscriptionCoordinator
@@ -214,3 +215,11 @@ async def test_coordinator_fetches_snapshots_when_missing() -> None:
     assert calls["bars"] == 1
 
     await client.aclose()
+
+
+def test_topics_require_symbol() -> None:
+    coordinator = MarketSubscriptionCoordinator(cast(MarketDataServiceClient, object()))
+
+    assert coordinator.topics_require_symbol(["market.ticker"]) is True
+    assert coordinator.topics_require_symbol(["orders.status"]) is False
+    assert coordinator.topics_require_symbol(["orders.status", "market.dom"]) is True
