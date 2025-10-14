@@ -86,6 +86,7 @@ function DashboardPage() {
   const fallbackMode = useAppSelector((state) => state.market.fallbackMode);
   const marketStatus = useAppSelector((state) => state.market.status);
   const marketError = useAppSelector((state) => state.market.error);
+  const marketSubscription = useAppSelector((state) => state.market.subscription);
   const notificationsState = useAppSelector((state) => state.notifications);
   const notificationsStatus = notificationsState.status;
   const monitorActive = useAppSelector((state) => state.monitor.active);
@@ -804,6 +805,7 @@ function DashboardPage() {
             ticker={ticker ?? null}
             availability={availability ?? null}
             fallbackMode={fallbackMode ?? null}
+            subscription={marketSubscription}
             monitorActive={monitorActive}
             domSeries={domSeries}
             signals={domSignals}
