@@ -22,6 +22,8 @@ def test_create_app_auto_configures_risk_repository(monkeypatch) -> None:
             client.app.state.strategy_risk_repository
             is client.app.state.strategy_resources.risk_repository
         )
+        assert client.app.state.logger is not None
+        assert client.app.state.strategy_resources.logging_config is not None
 
 
 class _StubPubSub:
