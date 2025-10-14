@@ -30,6 +30,7 @@ class _PersistenceMessage:
     kind: str
     records: list[Mapping[str, Any]]
     partition_keys: Mapping[str, Any]
+    timeframe: str | None = None
 
 
 class ParquetPersistenceWorker:
@@ -39,9 +40,13 @@ class ParquetPersistenceWorker:
         self.settings = settings
         self._queue: asyncio.Queue[_PersistenceMessage | None] | None = None
         self._task: asyncio.Task[None] | None = None
-        self._bar_writer: ParquetWriter | None = None
+        self._bar_writers: dict[str, ParquetWriter] = {}
         self._dom_writer: ParquetWriter | None = None
         self._dom_metrics_writer: ParquetWriter | None = None
+        self._bars_root: Path | None = None
+        self._bar_schema: Any | None = None
+        self._dom_schema: Any | None = None
+        self._dom_metrics_schema: Any | None = None
         self._started = False
         self._stopped = False
         self._error: Exception | None = None
@@ -86,9 +91,14 @@ class ParquetPersistenceWorker:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
 
-        for writer in (self._bar_writer, self._dom_writer, self._dom_metrics_writer):
-            if writer is None:
-                continue
+        writers: list[ParquetWriter] = []
+        writers.extend(self._bar_writers.values())
+        if self._dom_writer is not None:
+            writers.append(self._dom_writer)
+        if self._dom_metrics_writer is not None:
+            writers.append(self._dom_metrics_writer)
+
+        for writer in writers:
             with contextlib.suppress(Exception):  # pragma: no cover - defensive
                 writer.flush()
                 writer.close()
@@ -116,7 +126,12 @@ class ParquetPersistenceWorker:
             date_key = normalised["timestamp"].date().isoformat()
             grouped.setdefault(date_key, []).append(normalised)
 
-        await self._enqueue_groups("bar", grouped, _build_bar_partitions(subscription, timeframe))
+        await self._enqueue_groups(
+            "bar",
+            grouped,
+            _build_bar_partitions(subscription),
+            timeframe=timeframe,
+        )
 
     async def enqueue_dom(
         self,
@@ -171,12 +186,17 @@ class ParquetPersistenceWorker:
         assert ensure_schema is not None
 
         base_path = Path(self.settings.base_path)
-        bars_path = base_path / self.settings.bars_subdirectory
+        base_path.mkdir(parents=True, exist_ok=True)
+
+        bars_root = base_path
+        bars_subdir = self.settings.bars_subdirectory
+        if bars_subdir:
+            bars_root = bars_root / bars_subdir
+            bars_root.mkdir(parents=True, exist_ok=True)
+        self._bars_root = bars_root
+
         dom_path = base_path / self.settings.dom_subdirectory
         dom_metrics_path = base_path / self.settings.dom_metrics_subdirectory
-
-        base_path.mkdir(parents=True, exist_ok=True)
-        bars_path.mkdir(parents=True, exist_ok=True)
         dom_path.mkdir(parents=True, exist_ok=True)
         dom_metrics_path.mkdir(parents=True, exist_ok=True)
 
@@ -248,12 +268,11 @@ class ParquetPersistenceWorker:
             }
         )
 
-        self._bar_writer = ParquetWriter(
-            bars_path,
-            bar_schema,
-            partition_columns=self.settings.bar_partition_columns,
-            file_prefix="bars",
-        )
+        self._bar_schema = bar_schema
+        self._dom_schema = dom_schema
+        self._dom_metrics_schema = dom_metrics_schema
+        self._bar_writers.clear()
+
         self._dom_writer = ParquetWriter(
             dom_path,
             dom_schema,
@@ -272,6 +291,8 @@ class ParquetPersistenceWorker:
         kind: str,
         grouped: Mapping[str, Sequence[Mapping[str, Any]]],
         partition_builder: Mapping[str, str],
+        *,
+        timeframe: str | None = None,
     ) -> None:
         if not grouped:
             return
@@ -283,7 +304,7 @@ class ParquetPersistenceWorker:
                 continue
             partition = dict(partition_builder)
             partition["date"] = date_key
-            message = _PersistenceMessage(kind, list(records), partition)
+            message = _PersistenceMessage(kind, list(records), partition, timeframe)
             await self._queue.put(message)
 
     async def _run(self) -> None:
@@ -321,7 +342,7 @@ class ParquetPersistenceWorker:
         pending.clear()
 
         for message in messages:
-            writer = self._select_writer(message.kind)
+            writer = self._resolve_writer(message)
             if writer is None:
                 continue
             try:
@@ -352,15 +373,63 @@ class ParquetPersistenceWorker:
         with contextlib.suppress(asyncio.QueueFull):
             queue.put_nowait(None)
 
-    def _select_writer(self, kind: str) -> ParquetWriter | None:
-        if kind == "bar":
-            return self._bar_writer
-        if kind == "dom":
+    def _resolve_writer(self, message: _PersistenceMessage) -> ParquetWriter | None:
+        if message.kind == "bar":
+            timeframe = message.timeframe
+            if not timeframe:
+                LOGGER.warning("Bar batch missing timeframe; skipping write")
+                return None
+            return self._bar_writer_for(timeframe)
+        if message.kind == "dom":
             return self._dom_writer
-        if kind == "dom_metrics":
+        if message.kind == "dom_metrics":
             return self._dom_metrics_writer
-        LOGGER.warning("Unknown persistence kind: %s", kind)
+        LOGGER.warning("Unknown persistence kind: %s", message.kind)
         return None
+
+    def _bar_writer_for(self, timeframe: str) -> ParquetWriter | None:
+        writer = self._bar_writers.get(timeframe)
+        if writer is not None:
+            return writer
+
+        if ParquetWriter is None or ensure_schema is None:
+            return None
+
+        root = self._bars_root or Path(self.settings.base_path)
+        timeframe_key = timeframe.replace(" ", "_").replace("/", "-")
+        dataset_dir = root / timeframe_key
+        dataset_dir.mkdir(parents=True, exist_ok=True)
+
+        schema = self._bar_schema
+        if schema is None:
+            schema = ensure_schema(
+                {
+                    "subscription_id": str,
+                    "symbol": str,
+                    "exchange": str,
+                    "currency": str,
+                    "timeframe": str,
+                    "timestamp": "datetime64[us]",
+                    "open": float,
+                    "high": float,
+                    "low": float,
+                    "close": float,
+                    "volume": float,
+                    "wap": float,
+                    "count": float,
+                    "metadata": str,
+                }
+            )
+            self._bar_schema = schema
+
+        writer = ParquetWriter(
+            dataset_dir,
+            schema,
+            partition_columns=self.settings.bar_partition_columns,
+            file_prefix="bars",
+        )
+        self._bar_writers[timeframe] = writer
+        return writer
 
     def _normalise_bar_record(
         self,
@@ -467,13 +536,9 @@ class ParquetPersistenceWorker:
         }
 
 
-def _build_bar_partitions(
-    subscription: MarketDataSubscription, timeframe: str
-) -> Mapping[str, str]:
-    timeframe_key = timeframe.replace(" ", "_").replace("/", "-")
+def _build_bar_partitions(subscription: MarketDataSubscription) -> Mapping[str, str]:
     return {
         "symbol": subscription.symbol,
-        "timeframe": timeframe_key,
     }
 
 
