@@ -18,6 +18,7 @@ export interface ModalProps {
   actions?: ModalAction[];
   size?: 'default' | 'md' | 'lg';
   headerActions?: ReactNode;
+  variant?: 'default' | 'frameless';
 }
 
 const modalRoot = typeof document !== 'undefined' ? document.body : null;
@@ -30,7 +31,8 @@ function Modal({
   onClose,
   actions,
   size = 'default',
-  headerActions
+  headerActions,
+  variant = 'default'
 }: ModalProps) {
   useEffect(() => {
     if (!modalRoot) {
@@ -50,10 +52,16 @@ function Modal({
     return null;
   }
 
+  const isFrameless = variant === 'frameless';
+
   const modalClassName = clsx(styles.modal, {
     [styles.sizeMd]: size === 'md',
-    [styles.sizeLg]: size === 'lg'
+    [styles.sizeLg]: size === 'lg',
+    [styles.frameless]: isFrameless
   });
+
+  const labelledBy = isFrameless ? undefined : 'modal-title';
+  const describedBy = isFrameless || !subtitle ? undefined : 'modal-subtitle';
 
   const content = (
     <div className={styles.backdrop} role="presentation" onClick={onClose}>
@@ -61,30 +69,44 @@ function Modal({
         className={modalClassName}
         role="dialog"
         aria-modal="true"
-        aria-labelledby="modal-title"
-        aria-describedby={subtitle ? 'modal-subtitle' : undefined}
+        aria-labelledby={labelledBy}
+        aria-describedby={describedBy}
+        aria-label={isFrameless ? title : undefined}
         onClick={(event) => event.stopPropagation()}
       >
-        <div className={styles.header}>
-          <div className={styles.headerTexts}>
-            <h2 id="modal-title" className={styles.title}>
-              {title}
-            </h2>
-            {subtitle ? (
-              <p id="modal-subtitle" className={styles.subtitle}>
-                {subtitle}
-              </p>
-            ) : null}
-          </div>
-          <div className={styles.headerControls}>
-            {headerActions ? <div className={styles.headerActions}>{headerActions}</div> : null}
-            <button type="button" className={styles.closeButton} onClick={onClose} aria-label="关闭">
+        {isFrameless ? (
+          <div className={clsx(styles.header, styles.framelessHeader)}>
+            <button
+              type="button"
+              className={clsx(styles.closeButton, styles.framelessCloseButton)}
+              onClick={onClose}
+              aria-label="关闭"
+            >
               ×
             </button>
           </div>
-        </div>
-        <div className={styles.content}>{children}</div>
-        {actions?.length ? (
+        ) : (
+          <div className={styles.header}>
+            <div className={styles.headerTexts}>
+              <h2 id="modal-title" className={styles.title}>
+                {title}
+              </h2>
+              {subtitle ? (
+                <p id="modal-subtitle" className={styles.subtitle}>
+                  {subtitle}
+                </p>
+              ) : null}
+            </div>
+            <div className={styles.headerControls}>
+              {headerActions ? <div className={styles.headerActions}>{headerActions}</div> : null}
+              <button type="button" className={styles.closeButton} onClick={onClose} aria-label="关闭">
+                ×
+              </button>
+            </div>
+          </div>
+        )}
+        <div className={clsx(styles.content, isFrameless && styles.framelessContent)}>{children}</div>
+        {actions?.length && !isFrameless ? (
           <div className={styles.footer}>
             {actions.map((action) => (
               <button
