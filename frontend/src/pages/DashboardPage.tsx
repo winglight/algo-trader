@@ -28,7 +28,7 @@ import { fetchMarketSnapshot } from '@store/thunks/fetchMarketSnapshot';
 import { setSelectedSymbol, setSelectedTimeframe, updateDepthSnapshot } from '@store/slices/marketSlice';
 import { fetchNotifications } from '@store/thunks/notifications';
 import { refreshAccountSummary, refreshAccountPositions } from '@store/thunks/account';
-import { fetchOrders, cancelOrderById, submitOrder } from '@store/thunks/orders';
+import { cancelOrderById, closePosition, fetchOrders, reversePosition, submitOrder } from '@store/thunks/orders';
 import type { CreateOrderArgs } from '@store/thunks/orders';
 import { loadRiskOverview } from '@store/thunks/loadRiskOverview';
 import { saveRiskRule, type SaveRiskRuleArgs } from '@store/thunks/riskRules';
@@ -630,41 +630,21 @@ function DashboardPage() {
   );
 
   const handleQuickClosePosition = useCallback(
-    (symbol: string, target: PositionItem) => {
-      const quantity = Math.abs(target.quantity ?? 0);
-      if (!quantity) {
+    (symbol: string, _target: PositionItem) => {
+      if (!symbol) {
         return;
       }
-      const side: CreateOrderArgs['side'] = target.direction === 'long' ? 'sell' : 'buy';
-      void dispatch(
-        submitOrder({
-          symbol,
-          side,
-          type: 'market',
-          quantity,
-          transmit: true
-        })
-      );
+      void dispatch(closePosition({ symbol }));
     },
     [dispatch]
   );
 
   const handleQuickReversePosition = useCallback(
-    (symbol: string, target: PositionItem) => {
-      const quantity = Math.abs(target.quantity ?? 0);
-      if (!quantity) {
+    (symbol: string, _target: PositionItem) => {
+      if (!symbol) {
         return;
       }
-      const side: CreateOrderArgs['side'] = target.direction === 'long' ? 'sell' : 'buy';
-      void dispatch(
-        submitOrder({
-          symbol,
-          side,
-          type: 'market',
-          quantity: quantity * 2,
-          transmit: true
-        })
-      );
+      void dispatch(reversePosition({ symbol }));
     },
     [dispatch]
   );
