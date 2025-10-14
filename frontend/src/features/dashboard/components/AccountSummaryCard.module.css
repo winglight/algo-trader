@@ -10,13 +10,13 @@
   justify-content: space-between;
   gap: 0.75rem;
   padding-bottom: 0.35rem;
-  color: rgba(226, 232, 240, 0.7);
+  color: var(--color-text-secondary);
   font-size: 0.78rem;
 }
 
 .accountId {
   font-weight: 600;
-  color: rgba(248, 250, 252, 0.85);
+  color: var(--color-text-primary);
 }
 
 .currency {
@@ -35,7 +35,7 @@
   flex-direction: column;
   gap: 0.2rem;
   padding: 0.4rem 0.2rem;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.15);
+  border-bottom: 1px solid var(--color-border-subtle);
 }
 
 .metricBlock:last-child {
@@ -44,14 +44,14 @@
 
 .label {
   font-size: 0.74rem;
-  color: rgba(226, 232, 240, 0.55);
+  color: var(--color-text-tertiary);
   letter-spacing: 0.02em;
 }
 
 .value {
   font-size: 1rem;
   font-weight: 600;
-  color: rgba(248, 250, 252, 0.92);
+  color: var(--color-text-primary);
 }
 
 .valueStrong {
@@ -67,7 +67,7 @@
 .timestamp {
   margin-top: auto;
   font-size: 0.72rem;
-  color: rgba(226, 232, 240, 0.5);
+  color: var(--color-text-tertiary);
   text-align: right;
   padding-top: 0.4rem;
 }

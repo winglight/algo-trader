@@ -4,11 +4,12 @@
 }
 
 .tableScroller {
-  border: 1px solid rgba(122, 152, 255, 0.18);
+  border: 1px solid var(--color-border-subtle);
   border-radius: 14px;
   overflow-x: auto;
   overflow-y: hidden;
-  background: rgba(10, 14, 26, 0.65);
+  background: var(--color-surface);
+  box-shadow: 0 8px 18px rgba(15, 23, 42, 0.08);
 }
 
 .table {
@@ -19,24 +20,26 @@
 }
 
 .table thead {
-  background: rgba(12, 16, 28, 0.9);
+  background: #f3f6fc;
+  color: var(--color-text-secondary);
 }
 
 .table th,
 .table td {
   padding: 0.55rem 0.75rem;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  border-bottom: 1px solid var(--color-border-subtle);
   text-align: left;
-  }
+  color: var(--color-text-primary);
+}
 
 .table tbody tr:nth-child(even) {
-  background: rgba(10, 14, 26, 0.6);
+  background: #f8faff;
 }
 
 .symbolButton {
   border: none;
   background: none;
-  color: #93c5fd;
+  color: var(--color-primary);
   cursor: pointer;
   text-decoration: underline;
   padding: 0;
@@ -53,24 +56,24 @@
 }
 
 .statusWorking {
-  background-color: rgba(52, 211, 153, 0.18);
-  color: rgba(209, 250, 229, 0.95);
+  background-color: rgba(16, 185, 129, 0.15);
+  color: #047857;
 }
 
 .statusFilled {
-  background-color: rgba(96, 165, 250, 0.18);
-  color: rgba(219, 234, 254, 0.95);
+  background-color: rgba(37, 99, 235, 0.15);
+  color: #1d4ed8;
 }
 
 .statusCancelled,
 .statusRejected {
-  background-color: rgba(248, 113, 113, 0.18);
-  color: rgba(254, 205, 211, 0.95);
+  background-color: rgba(248, 113, 113, 0.15);
+  color: #b91c1c;
 }
 
 .statusPending {
-  background-color: rgba(250, 204, 21, 0.2);
-  color: rgba(254, 240, 138, 0.95);
+  background-color: rgba(250, 204, 21, 0.18);
+  color: #b45309;
 }
 
 .actions {
@@ -79,13 +82,20 @@
 }
 
 .actionButton {
-  border: 1px solid rgba(122, 152, 255, 0.3);
+  border: 1px solid var(--color-border-subtle);
   border-radius: 8px;
-  background: rgba(14, 18, 32, 0.75);
-  color: inherit;
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
   padding: 0.35rem 0.65rem;
   font-size: 0.75rem;
   cursor: pointer;
+  transition: border-color 0.2s ease, color 0.2s ease, transform 0.15s ease;
+}
+
+.actionButton:hover {
+  border-color: #bfd7ff;
+  color: var(--color-primary-dark);
+  transform: translateY(-1px);
 }
 
 .tableScroller::-webkit-scrollbar {
@@ -93,11 +103,11 @@
 }
 
 .tableScroller::-webkit-scrollbar-track {
-  background: rgba(15, 23, 42, 0.35);
+  background: #e5ecff;
   border-radius: 999px;
 }
 
 .tableScroller::-webkit-scrollbar-thumb {
-  background: rgba(96, 165, 250, 0.55);
+  background: #93c5fd;
   border-radius: 999px;
 }
