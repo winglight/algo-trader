@@ -2,6 +2,7 @@ import { type ChangeEvent, useCallback, useEffect, useMemo, useState } from 'rea
 import PageHeader from './components/PageHeader';
 import layoutStyles from './PageLayout.module.css';
 import styles from './LogsPage.module.css';
+import { DEFAULT_LOG_LEVELS, compressLevels, expandLevels, sortLevels } from '../utils/logLevels';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import { fetchLogs, pollLogs } from '@store/thunks/logs';
 import {
@@ -110,13 +111,10 @@ function LogsPage() {
     setEndInput(toInputValue(logsState.filters.end));
   }, [logsState.filters.search, logsState.filters.start, logsState.filters.end]);
 
-  const levelOptions = useMemo(() => {
-    if (logsState.availableLevels.length === 0) {
-      return ['INFO', 'WARNING', 'ERROR'];
-    }
-    const unique = new Set(logsState.availableLevels.map((level) => level.toUpperCase()));
-    return Array.from(unique.values()).sort();
-  }, [logsState.availableLevels]);
+  const levelOptions = useMemo(
+    () => sortLevels([...DEFAULT_LOG_LEVELS, ...logsState.availableLevels]),
+    [logsState.availableLevels]
+  );
 
   const totalPages = useMemo(() => {
     if (logsState.pageSize <= 0) {
@@ -133,11 +131,16 @@ function LogsPage() {
     (level: string) => {
       const normalized = level.toUpperCase();
       const activeLevels = logsState.filters.levels;
-      const nextLevels = activeLevels.includes(normalized)
-        ? activeLevels.filter((item) => item !== normalized)
-        : [...activeLevels, normalized];
+      const nextLevels = compressLevels(
+        activeLevels.includes(normalized)
+          ? activeLevels.filter((item) => item !== normalized)
+          : [...activeLevels, normalized]
+      );
+      const expandedLevels = expandLevels(nextLevels);
       dispatch(setLevels(nextLevels));
-      void dispatch(fetchLogs({ page: 1, levels: nextLevels }));
+      void dispatch(
+        fetchLogs({ page: 1, levels: expandedLevels.length > 0 ? expandedLevels : undefined })
+      );
     },
     [dispatch, logsState.filters.levels]
   );
