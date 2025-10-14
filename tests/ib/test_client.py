@@ -134,6 +134,8 @@ class FakeIB:
         self.historical_tick_requests: list = []
         self._next_req_id = 1
         self.wrapper = DummyWrapper()
+        self.force_missing_depth_req_id = False
+        self.force_missing_market_req_id = False
 
     def _allocate_req_id(self) -> int:
         req_id = self._next_req_id
@@ -168,9 +170,12 @@ class FakeIB:
         return list(self.historical_data)
 
     def reqMktDepth(self, contract, numRows):
-        req_id = self._allocate_req_id()
+        req_id = None
+        if not self.force_missing_depth_req_id:
+            req_id = self._allocate_req_id()
         ticker = DummyTicker(contract, req_id=req_id, pending_event=None)
-        self.wrapper.register(req_id, ticker, "mktDepth")
+        if req_id is not None:
+            self.wrapper.register(req_id, ticker, "mktDepth")
         self.depth_requests.append((contract, numRows))
         self.last_depth_ticker = ticker
         self.depth_event.set()
@@ -185,9 +190,12 @@ class FakeIB:
         return list(self.depth_exchanges)
 
     def reqMktData(self, contract, genericTickList, snapshot, regulatorySnapshot):
-        req_id = self._allocate_req_id()
+        req_id = None
+        if not self.force_missing_market_req_id:
+            req_id = self._allocate_req_id()
         ticker = DummyTicker(contract, req_id=req_id, pending_event=self.pendingTickersEvent)
-        self.wrapper.register(req_id, ticker, "mktData")
+        if req_id is not None:
+            self.wrapper.register(req_id, ticker, "mktData")
         self.market_data_requests.append((contract, genericTickList, snapshot, regulatorySnapshot))
         self.last_market_ticker = ticker
         self.market_event.set()
@@ -423,7 +431,56 @@ def test_stream_real_time_price():
         assert tick.bid_size == 10
         assert tick.volume == 5000
         await agen.aclose()
-        assert fake_ib.cancel_market_data == [ticker.reqId]
+        assert len(fake_ib.cancel_market_data) == 1
+        cancel_arg = fake_ib.cancel_market_data[0]
+        if isinstance(cancel_arg, DummyTicker):
+            assert cancel_arg is ticker
+        else:
+            assert cancel_arg == ticker.reqId
+        assert len(fake_ib.pendingTickersEvent.handlers) == 0
+
+    asyncio.run(main())
+
+
+def test_stream_real_time_price_without_req_id():
+    async def main():
+        settings = IBGatewaySettings(market_data_queue_size=2)
+        fake_ib = FakeIB()
+        fake_ib.force_missing_market_req_id = True
+        client = IBAsyncClient(settings, ib_factory=lambda: fake_ib, call_runner=instant_runner)
+        await client.connect()
+
+        stream = client.stream_real_time_price(SimpleNamespace(symbol="AAPL"))
+        agen = stream.__aiter__()
+        task = asyncio.create_task(agen.__anext__())
+
+        await fake_ib.market_event.wait()
+        fake_ib.market_event.clear()
+        ticker = fake_ib.last_market_ticker
+        assert ticker is not None
+        await asyncio.sleep(0)
+        assert len(fake_ib.pendingTickersEvent.handlers) == 1
+        ticker.push_price(
+            bid=101.0,
+            ask=101.5,
+            last=101.2,
+            lastSize=3,
+            close=100.5,
+            bidSize=10,
+            askSize=12,
+            open=99.5,
+            high=102.0,
+            low=98.75,
+            volume=5000,
+        )
+
+        tick = await asyncio.wait_for(task, 0.2)
+        assert tick.ask == 101.5
+        await agen.aclose()
+        assert len(fake_ib.cancel_market_data) == 1
+        cancel_arg = fake_ib.cancel_market_data[0]
+        assert isinstance(cancel_arg, DummyTicker)
+        assert cancel_arg is ticker
         assert len(fake_ib.pendingTickersEvent.handlers) == 0
 
     asyncio.run(main())
@@ -463,7 +520,43 @@ def test_stream_market_depth():
             },
         )
         await agen.aclose()
-        assert fake_ib.cancel_depth == [ticker.reqId]
+        assert len(fake_ib.cancel_depth) == 1
+        cancel_arg = fake_ib.cancel_depth[0]
+        if isinstance(cancel_arg, DummyTicker):
+            assert cancel_arg is ticker
+        else:
+            assert cancel_arg == ticker.reqId
+
+    asyncio.run(main())
+
+
+def test_stream_market_depth_without_req_id():
+    async def main():
+        settings = IBGatewaySettings(market_data_queue_size=2)
+        fake_ib = FakeIB()
+        fake_ib.force_missing_depth_req_id = True
+        client = IBAsyncClient(settings, ib_factory=lambda: fake_ib, call_runner=instant_runner)
+        await client.connect()
+
+        stream = client.stream_market_depth(SimpleNamespace(symbol="AAPL"), depth=5)
+        agen = stream.__aiter__()
+        task = asyncio.create_task(agen.__anext__())
+
+        await fake_ib.depth_event.wait()
+        fake_ib.depth_event.clear()
+        ticker = fake_ib.last_depth_ticker
+        assert ticker is not None
+        await asyncio.sleep(0)
+        bids = [SimpleNamespace(price=100.0, size=1.0, marketMaker="MM1", position=0)]
+        asks = [SimpleNamespace(price=101.0, size=2.0, marketMaker="MM2", position=0)]
+        ticker.push_dom(bids, asks)
+
+        await asyncio.wait_for(task, 0.2)
+        await agen.aclose()
+        assert len(fake_ib.cancel_depth) == 1
+        cancel_arg = fake_ib.cancel_depth[0]
+        assert isinstance(cancel_arg, DummyTicker)
+        assert cancel_arg is ticker
 
     asyncio.run(main())
 
