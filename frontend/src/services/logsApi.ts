@@ -88,6 +88,7 @@ export interface LogQueryResult {
   total: number;
   hasNext: boolean;
   availableLevels: string[];
+  availableModules: string[];
   filters: {
     levels: string[];
     start: string | null;
@@ -127,6 +128,7 @@ export interface LogStreamResult {
   latestSequence: number | null;
   hasMore: boolean;
   availableLevels: string[];
+  availableModules: string[];
   sourcePath: string | null;
   sourcePaths: string[];
   sourceUpdatedAt: string | null;
@@ -204,6 +206,57 @@ const buildQuery = (params: LogQueryParams): string => {
   return query ? `?${query}` : '';
 };
 
+const extractModuleName = (value: string | null | undefined): string | null => {
+  if (!value) {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const normalized = trimmed.replace(/\\+/g, '/');
+  const parts = normalized.split('/').filter(Boolean);
+  if (parts.length === 0) {
+    return null;
+  }
+  const last = parts[parts.length - 1];
+  if (last.toLowerCase().endsWith('.log')) {
+    const stem = last.slice(0, -4).trim();
+    if (stem) {
+      return stem;
+    }
+  }
+  const fallback = last.trim();
+  return fallback || null;
+};
+
+const collectModules = (
+  sourcePaths: string[],
+  sourcePath: string | null,
+  entries: LogEntry[]
+): string[] => {
+  const modules = new Set<string>();
+  sourcePaths.forEach((path) => {
+    const moduleName = extractModuleName(path);
+    if (moduleName) {
+      modules.add(moduleName);
+    }
+  });
+  if (modules.size === 0 && sourcePath) {
+    const moduleName = extractModuleName(sourcePath);
+    if (moduleName) {
+      modules.add(moduleName);
+    }
+  }
+  if (modules.size === 0) {
+    entries
+      .map((entry) => extractModuleName(entry.logger))
+      .filter((moduleName): moduleName is string => Boolean(moduleName))
+      .forEach((moduleName) => modules.add(moduleName));
+  }
+  return Array.from(modules.values()).sort((a, b) => a.localeCompare(b));
+};
+
 export const fetchLogs = async (params: LogQueryParams = {}): Promise<LogQueryResult> => {
   const query = buildQuery(params);
   const payload = await requestJson<LogsResponsePayload>(`/system/logs${query}`);
@@ -226,6 +279,11 @@ export const fetchLogs = async (params: LogQueryParams = {}): Promise<LogQueryRe
   const normalizedEntries = entries.map(mapEntry);
   const computedLatestSequence =
     latestSequence ?? (normalizedEntries.length > 0 ? normalizedEntries[0].sequence : null);
+  const availableModules = collectModules(
+    sourcePaths,
+    normalizeString(payload.source?.path),
+    normalizedEntries
+  );
 
   return {
     entries: normalizedEntries,
@@ -237,6 +295,7 @@ export const fetchLogs = async (params: LogQueryParams = {}): Promise<LogQueryRe
     total: typeof pagination.total === 'number' && pagination.total >= 0 ? pagination.total : entries.length,
     hasNext: Boolean(pagination.has_next),
     availableLevels,
+    availableModules,
     filters: {
       levels: Array.isArray(filters.levels) ? filters.levels.map((level) => level.toUpperCase()) : [],
       start: normalizeString(filters.start),
@@ -301,12 +360,19 @@ export const streamLogs = async (params: LogStreamParams = {}): Promise<LogStrea
     typeof payload.latest_sequence === 'number' && Number.isFinite(payload.latest_sequence)
       ? payload.latest_sequence
       : null;
+  const normalizedEntries = entries.map(mapEntry);
+  const availableModules = collectModules(
+    sourcePaths,
+    normalizeString(payload.source?.path),
+    normalizedEntries
+  );
 
   return {
-    entries: entries.map(mapEntry),
+    entries: normalizedEntries,
     latestSequence,
     hasMore: Boolean(payload.has_more),
     availableLevels,
+    availableModules,
     sourcePath: normalizeString(payload.source?.path),
     sourcePaths,
     sourceUpdatedAt: normalizeString(payload.source?.updated_at),
