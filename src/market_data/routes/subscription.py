@@ -33,10 +33,12 @@ def _get_service(request: Request) -> MarketDataService:
 
 
 def _parse_subscription_components(subscription_id: str) -> dict[str, str | None]:
-    parts = subscription_id.split("|")
-    while len(parts) < 5:
-        parts.append("")
-    symbol, sec_type, exchange, currency, local_symbol = parts[:5]
+    symbol = subscription_id.strip()
+    sec_type = exchange = currency = local_symbol = None
+    if "|" in symbol:
+        # Backwards compatibility with legacy composite identifiers
+        parts = [part.strip() for part in symbol.split("|") if part.strip()]
+        symbol = parts[0] if parts else ""
     return {
         "symbol": symbol or None,
         "sec_type": sec_type or None,
