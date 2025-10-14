@@ -3,9 +3,13 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Awaitable, Callable
 
+import pytest
+
 from src.dom.service import DomLevel, DomSnapshot, DomSymbolConfig
 from src.orders.models import OrderSide
 from src.risk.engine import RiskDecision
+from src.strategy.base import StrategyError
+from src.strategies.dom import DOMSubscriptionStrategy
 from src.strategies.templates import DomStructureStrategy
 
 
@@ -43,6 +47,17 @@ class DummyDomService:
 class BlockingRiskEngine:
     def evaluate_order(self, context) -> RiskDecision:
         return RiskDecision(permitted=False, reason="blocked")
+
+
+def test_dom_subscription_requires_pubsub_dependencies() -> None:
+    strategy = DOMSubscriptionStrategy(name="dom-sub", symbol="ES")
+
+    with pytest.raises(StrategyError) as excinfo:
+        strategy.start()
+
+    message = str(excinfo.value)
+    assert "pubsub" in message
+    assert strategy.active is False
 
 
 def test_strategy_start_and_stop_wires_dom_service() -> None:
