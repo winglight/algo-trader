@@ -145,6 +145,7 @@ CREATE TABLE IF NOT EXISTS strategies (
 CREATE INDEX idx_strategies_enabled ON strategies (enabled);
 CREATE INDEX idx_strategies_updated_at ON strategies (updated_at);
 
+-- Per-strategy risk control settings mirrored by the StrategyRiskSettingsRepository.
 CREATE TABLE IF NOT EXISTS strategy_risk_settings (
     strategy_id VARCHAR(191) NOT NULL PRIMARY KEY,
     max_position INT NULL,
