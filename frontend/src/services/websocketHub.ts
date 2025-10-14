@@ -257,6 +257,9 @@ class ManagedWebSocket {
       this.reconnectTimer = null;
     }
     this.clearFailureCooldown();
+    this.shouldReconnect = true;
+    this.consecutiveFailures = 0;
+    this.reconnectDelayMs = this.baseReconnectDelay;
     if (this.socket) {
       const socket = this.socket;
       const { readyState } = socket;
