@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from 'react-redux';
 import AccountSummaryCard from '@features/dashboard/components/AccountSummaryCard';
-import type { PositionItem, RiskRuleItem } from '@features/dashboard/types';
+import type {
+  AccountAnalyticsPoint,
+  AccountAnalyticsRange,
+  AccountAnalyticsSeriesMap,
+  AccountSummary,
+  PositionItem,
+  RiskRuleItem
+} from '@features/dashboard/types';
 import PositionsPanel from '@features/dashboard/components/PositionsPanel';
 import OrdersPanel from '@features/dashboard/components/OrdersPanel';
 import RiskRulesPanel from '@features/dashboard/components/RiskRulesPanel';
@@ -15,6 +22,7 @@ import OrderDetailModal from '@components/modals/OrderDetailModal';
 import OrderEntryModal from '@components/modals/OrderEntryModal';
 import RiskRuleDetailModal from '@components/modals/RiskRuleDetailModal';
 import RiskRuleEditorModal, { type RiskRuleEditorContext } from '@components/modals/RiskRuleEditorModal';
+import AccountAnalyticsModal from '@components/modals/AccountAnalyticsModal';
 import { AccountRealtimeClient } from '@services/accountRealtime';
 import { MarketRealtimeClient } from '@services/marketRealtime';
 import { RiskRealtimeClient } from '@services/riskRealtime';
@@ -52,6 +60,60 @@ import { setMonitorActive as setMonitorActiveAction, setMonitorDuration } from '
 import type { UpsertRiskRuleInput } from '@services/riskApi';
 import { computeRiskTargets } from '../utils/riskDefaults';
 import { toUpsertInputFromRule } from '../utils/riskRules';
+
+const ANALYTICS_RANGE_DAYS: Record<AccountAnalyticsRange, number> = {
+  '1m': 30,
+  '3m': 90,
+  '1y': 365
+};
+
+const buildSyntheticAccountAnalytics = (account: AccountSummary | null): AccountAnalyticsPoint[] => {
+  const totalDays = ANALYTICS_RANGE_DAYS['1y'];
+  const targetEquity = account?.equity ?? 1_000_000;
+  const equityFloor = Math.max(targetEquity * 0.72, targetEquity - Math.max(targetEquity * 0.28, 320_000));
+
+  const targetPnl = account?.pnlTotal ?? targetEquity * 0.12;
+  const pnlMagnitude = Math.max(Math.abs(targetPnl), targetEquity * 0.08);
+  const pnlStart = targetPnl - pnlMagnitude * 0.4;
+
+  const startDate = new Date();
+  startDate.setUTCHours(0, 0, 0, 0);
+  startDate.setUTCDate(startDate.getUTCDate() - (totalDays - 1));
+
+  return Array.from({ length: totalDays }, (_, index) => {
+    const progress = totalDays <= 1 ? 1 : index / (totalDays - 1);
+    const pointDate = new Date(startDate);
+    pointDate.setUTCDate(startDate.getUTCDate() + index);
+
+    const seasonal = Math.sin(progress * Math.PI * 4);
+    const wave = Math.sin(index * 0.21);
+    const swing = Math.cos(index * 0.13);
+
+    const equityTrend = equityFloor + (targetEquity - equityFloor) * progress;
+    const equityNoise = seasonal * targetEquity * 0.035 + wave * targetEquity * 0.02;
+    const equity = Math.max(0, equityTrend + equityNoise);
+
+    const pnlTrend = pnlStart + (targetPnl - pnlStart) * progress;
+    const pnlNoise = seasonal * pnlMagnitude * 0.18 + swing * pnlMagnitude * 0.12;
+    const pnl = pnlTrend + pnlNoise;
+
+    return {
+      date: pointDate.toISOString(),
+      equity,
+      pnl
+    };
+  });
+};
+
+const buildAccountAnalyticsSeries = (account: AccountSummary | null): AccountAnalyticsSeriesMap => {
+  const baseSeries = buildSyntheticAccountAnalytics(account);
+  const sliceLast = (days: number) => baseSeries.slice(-Math.min(days, baseSeries.length));
+  return {
+    '1m': sliceLast(ANALYTICS_RANGE_DAYS['1m']),
+    '3m': sliceLast(ANALYTICS_RANGE_DAYS['3m']),
+    '1y': sliceLast(ANALYTICS_RANGE_DAYS['1y'])
+  };
+};
 
 function DashboardPage() {
   const dispatch = useAppDispatch();
@@ -113,6 +175,11 @@ function DashboardPage() {
     return riskRules.find((rule) => !rule.symbol) ?? null;
   }, [riskRules, effectiveSymbol]);
 
+  const accountAnalyticsData = useMemo(
+    () => buildAccountAnalyticsSeries(accountSummary),
+    [accountSummary]
+  );
+
   const ordersReady = ordersState.status === 'succeeded' || ordersState.status === 'loading';
   const notificationsReady = notificationsStatus === 'succeeded' || notificationsStatus === 'loading';
 
@@ -134,6 +201,7 @@ function DashboardPage() {
   const [strategyDetailId, setStrategyDetailId] = useState<string | null>(null);
   const [orderEntryOpen, setOrderEntryOpen] = useState(false);
   const [orderEntrySymbol, setOrderEntrySymbol] = useState<string>('');
+  const [accountAnalyticsOpen, setAccountAnalyticsOpen] = useState(false);
 
   const orderCreationStatus = ordersState.createStatus;
   const orderCreationError = ordersState.createError ?? null;
@@ -720,6 +788,22 @@ function DashboardPage() {
     void dispatch(loadStrategyFiles());
   }, [dispatch]);
 
+  const handleRefreshStrategyDetail = useCallback(() => {
+    if (!strategyDetailId) {
+      return;
+    }
+    void dispatch(loadStrategyPerformance({ strategyId: strategyDetailId, period: 'day', page: 1, pageSize: 50 }));
+    void dispatch(loadStrategyMetrics({ strategyId: strategyDetailId }));
+  }, [dispatch, strategyDetailId]);
+
+  const handleOpenAccountAnalytics = useCallback(() => {
+    setAccountAnalyticsOpen(true);
+  }, []);
+
+  const handleCloseAccountAnalytics = useCallback(() => {
+    setAccountAnalyticsOpen(false);
+  }, []);
+
   const selectedStrategy = useMemo(
     () => strategies.find((strategy) => strategy.id === strategyDetailId) ?? null,
     [strategies, strategyDetailId]
@@ -751,7 +835,11 @@ function DashboardPage() {
     <div className={styles.page}>
       <div className={styles.layout}>
         <div className={styles.leftColumn}>
-          <AccountSummaryCard account={accountSummary} onRefresh={handleRefreshAccount} />
+          <AccountSummaryCard
+            account={accountSummary}
+            onRefresh={handleRefreshAccount}
+            onViewAnalytics={handleOpenAccountAnalytics}
+          />
           <PositionsPanel
             positions={positions}
             onSelectSymbol={handleSelectSymbol}
@@ -815,6 +903,12 @@ function DashboardPage() {
           />
         </div>
       </div>
+      <AccountAnalyticsModal
+        open={accountAnalyticsOpen}
+        onClose={handleCloseAccountAnalytics}
+        data={accountAnalyticsData}
+        currency={accountSummary.currency}
+      />
       <OrderEntryModal
         open={orderEntryOpen}
         symbols={symbols}
