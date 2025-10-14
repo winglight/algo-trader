@@ -182,8 +182,8 @@ class FakeIB:
         self._tickers_by_id[id(contract)] = ticker
         return ticker
 
-    def cancelMktDepth(self, req_id):
-        self.cancel_depth.append(req_id)
+    def cancelMktDepth(self, contract):
+        self.cancel_depth.append(contract)
 
     def reqMktDepthExchanges(self):
         self.depth_exchange_calls += 1
@@ -202,8 +202,8 @@ class FakeIB:
         self._tickers_by_id[id(contract)] = ticker
         return ticker
 
-    def cancelMktData(self, req_id):
-        self.cancel_market_data.append(req_id)
+    def cancelMktData(self, contract):
+        self.cancel_market_data.append(contract)
 
     def ticker(self, contract):
         return self._tickers_by_id.get(id(contract))
@@ -433,10 +433,7 @@ def test_stream_real_time_price():
         await agen.aclose()
         assert len(fake_ib.cancel_market_data) == 1
         cancel_arg = fake_ib.cancel_market_data[0]
-        if isinstance(cancel_arg, DummyTicker):
-            assert cancel_arg is ticker
-        else:
-            assert cancel_arg == ticker.reqId
+        assert cancel_arg is fake_ib.market_data_requests[0][0]
         assert len(fake_ib.pendingTickersEvent.handlers) == 0
 
     asyncio.run(main())
@@ -479,8 +476,7 @@ def test_stream_real_time_price_without_req_id():
         await agen.aclose()
         assert len(fake_ib.cancel_market_data) == 1
         cancel_arg = fake_ib.cancel_market_data[0]
-        assert isinstance(cancel_arg, DummyTicker)
-        assert cancel_arg is ticker
+        assert cancel_arg is fake_ib.market_data_requests[0][0]
         assert len(fake_ib.pendingTickersEvent.handlers) == 0
 
     asyncio.run(main())
@@ -522,10 +518,7 @@ def test_stream_market_depth():
         await agen.aclose()
         assert len(fake_ib.cancel_depth) == 1
         cancel_arg = fake_ib.cancel_depth[0]
-        if isinstance(cancel_arg, DummyTicker):
-            assert cancel_arg is ticker
-        else:
-            assert cancel_arg == ticker.reqId
+        assert cancel_arg is fake_ib.depth_requests[0][0]
 
     asyncio.run(main())
 
@@ -555,8 +548,7 @@ def test_stream_market_depth_without_req_id():
         await agen.aclose()
         assert len(fake_ib.cancel_depth) == 1
         cancel_arg = fake_ib.cancel_depth[0]
-        assert isinstance(cancel_arg, DummyTicker)
-        assert cancel_arg is ticker
+        assert cancel_arg is fake_ib.depth_requests[0][0]
 
     asyncio.run(main())
 
