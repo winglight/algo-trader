@@ -100,7 +100,24 @@ async def test_forward_redis_events_maps_and_broadcasts(anyio_backend: str) -> N
         )
     )
 
-    payload = {"bids": [["4500.5", "10"]], "asks": [["4501.0", "5"]]}
+    payload = {
+        "subscription_id": "sub-1",
+        "symbol": "MNQ",
+        "sec_type": "FUT",
+        "bids": [
+            {"price": 4500.5, "size": 10.0, "market_maker": "MM1", "position": 0}
+        ],
+        "asks": [
+            {"price": 4501.0, "size": 5.0, "market_maker": "MM2", "position": 0}
+        ],
+        "best_bid": {"price": 4500.5, "size": 10.0, "market_maker": "MM1", "position": 0},
+        "best_ask": {"price": 4501.0, "size": 5.0, "market_maker": "MM2", "position": 0},
+        "mid_price": 4500.75,
+        "spread": 0.5,
+        "metadata": {"price_scale": 1.0, "price_scale_source": "service"},
+        "price_scale": 1.0,
+        "price_scale_source": "service",
+    }
     await pubsub.messages.put(
         {
             "channel": b"stream.market.depth",
@@ -118,3 +135,66 @@ async def test_forward_redis_events_maps_and_broadcasts(anyio_backend: str) -> N
 
     assert pubsub.unsubscribed == ["stream.market.depth"]
     assert pubsub.closed is True
+
+
+@pytest.mark.anyio
+async def test_forward_redis_events_normalizes_missing_price_scale(anyio_backend: str) -> None:
+    if anyio_backend != "asyncio":
+        pytest.skip("forward_redis_events tests require the asyncio backend")
+
+    hub = WebSocketHub()
+    client = DummyWebSocket()
+    await hub.register_client("client-2", client)
+    await hub.subscribe("client-2", ["market.ticker"])
+
+    pubsub = FakePubSub()
+    redis = FakeRedis(pubsub)
+    manager = FakeRedisManager(redis)
+
+    stop_event = asyncio.Event()
+    task = asyncio.create_task(
+        forward_redis_events(
+            manager,
+            hub,
+            ["stream.market.ticker"],
+            stop_event=stop_event,
+            channel_prefix="stream.",
+            listen_timeout=0.05,
+        )
+    )
+
+    raw_payload = {
+        "subscription_id": "sub-2",
+        "symbol": "MNQ",
+        "sec_type": "FUT",
+        "bid": 30000.0,
+        "ask": 30002.0,
+        "last": 30001.0,
+        "mid_price": 30001.0,
+        "spread": 2.0,
+        "metadata": {"price_multiplier": 0.5},
+    }
+
+    await pubsub.messages.put(
+        {
+            "channel": b"stream.market.ticker",
+            "data": json.dumps(raw_payload).encode("utf-8"),
+        }
+    )
+
+    message = await client.next_message()
+    assert message["type"] == "event"
+    assert message["event"] == "market.ticker"
+    payload = message["payload"]
+
+    assert payload["price_scale"] == pytest.approx(0.5)
+    assert payload["price_scale_source"] == "metadata.price_multiplier"
+    assert payload["bid"] == pytest.approx(15000.0)
+    assert payload["ask"] == pytest.approx(15001.0)
+    assert payload["last"] == pytest.approx(15000.5)
+    assert payload["mid_price"] == pytest.approx(15000.5)
+    assert payload["spread"] == pytest.approx(1.0)
+    assert payload["metadata"]["price_scale"] == pytest.approx(0.5)
+
+    stop_event.set()
+    await asyncio.wait_for(task, 1.0)

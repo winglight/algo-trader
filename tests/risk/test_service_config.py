@@ -12,6 +12,7 @@ def test_risk_settings_include_market_channels() -> None:
     assert settings.market_data_bar_channel == "market.bar"
     assert settings.account_channel_prefix == ""
     assert settings.account_positions_channel == "account.positions"
+    assert settings.price_normalization_rules == {}
 
 
 def test_risk_settings_respect_market_channel_overrides() -> None:
@@ -32,3 +33,13 @@ def test_risk_settings_respect_market_channel_overrides() -> None:
     assert settings.market_data_bar_channel == "qa.market.bar"
     assert settings.account_channel_prefix == "qa."
     assert settings.account_positions_channel == "qa.account.positions"
+    assert settings.price_normalization_rules == {}
+
+
+def test_risk_settings_parse_price_rules() -> None:
+    env = {
+        "RISK_PRICE_NORMALIZATION_RULES": "FUT:MNQ=0.5,ES=0.25,invalid, =2",
+    }
+    settings = load_risk_service_settings(env)
+
+    assert settings.price_normalization_rules == {"FUT:MNQ": 0.5, "ES": 0.25}

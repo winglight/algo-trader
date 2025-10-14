@@ -47,6 +47,7 @@ from server.market_data import (
 )
 from server.orders import OrderServiceClient
 from server.optimizer import OptimizerServiceClient
+from server.pricing import PriceNormalizer
 from server.risk import RiskServiceClient
 from server.strategy import StrategyServiceClient
 from server.services import RestartResult
@@ -236,10 +237,10 @@ def market_app() -> Iterator[TestClient]:
         "historical_bars": [
             {
                 "timestamp": HISTORICAL_START.isoformat(),
-                "open": 100.0,
-                "high": 101.0,
-                "low": 99.5,
-                "close": 100.5,
+                "open": 200.0,
+                "high": 202.0,
+                "low": 199.0,
+                "close": 201.0,
                 "volume": 10.0,
             }
         ],
@@ -247,11 +248,12 @@ def market_app() -> Iterator[TestClient]:
             "subscription_id": "ES",
             "symbol": "ES",
             "timestamp": HISTORICAL_END.isoformat(),
-            "open": 101.0,
-            "high": 101.5,
-            "low": 100.5,
-            "close": 101.25,
+            "open": 202.0,
+            "high": 203.0,
+            "low": 201.0,
+            "close": 202.5,
             "volume": 15.0,
+            "metadata": {"price_multiplier": 0.5},
         },
         "latest_dom": {
             "subscription_id": "ES",
@@ -259,22 +261,24 @@ def market_app() -> Iterator[TestClient]:
             "timestamp": HISTORICAL_END.isoformat(),
             "depth": 1,
             "bids": [
-                {"price": 101.0, "size": 5.0, "market_maker": "MM1", "position": 0}
+                {"price": 202.0, "size": 5.0, "market_maker": "MM1", "position": 0}
             ],
             "asks": [
-                {"price": 101.5, "size": 4.0, "market_maker": "MM2", "position": 0}
+                {"price": 203.0, "size": 4.0, "market_maker": "MM2", "position": 0}
             ],
+            "metadata": {"price_multiplier": 0.5},
         },
         "latest_ticker": {
             "subscription_id": "ES",
             "symbol": "ES",
             "timestamp": HISTORICAL_END.isoformat(),
-            "last": 101.3,
-            "bid": 101.0,
-            "ask": 101.5,
-            "mid_price": 101.25,
-            "spread": 0.5,
+            "last": 202.6,
+            "bid": 202.0,
+            "ask": 203.0,
+            "mid_price": 202.5,
+            "spread": 1.0,
             "volume": 25.0,
+            "metadata": {"price_multiplier": 0.5},
         },
     }
 
@@ -518,17 +522,28 @@ async def test_market_data_client_subscription_methods() -> None:
 
     ticker = await client.fetch_latest_ticker("ES")
     assert ticker.last == pytest.approx(100.5)
+    assert ticker.price_scale == pytest.approx(1.0)
+    assert ticker.price_scale_source == "fallback.default"
+    assert ticker.metadata is not None
+    assert ticker.metadata.get("price_scale") == pytest.approx(1.0)
 
     price = await client.fetch_latest_price("ES")
     assert isinstance(price, MarketDataPriceResponse)
     assert price.price == pytest.approx(100.5)
     assert price.price_source == "last"
+    assert price.price_scale == pytest.approx(1.0)
+    assert price.price_scale_source == "fallback.default"
+    assert price.metadata is not None
 
     bar = await client.fetch_latest_bar("ES")
     assert bar.close == pytest.approx(100.5)
+    assert bar.price_scale == pytest.approx(1.0)
+    assert bar.price_scale_source == "fallback.default"
 
     dom = await client.fetch_latest_dom("ES")
     assert dom.depth == 1
+    assert dom.price_scale == pytest.approx(1.0)
+    assert dom.price_scale_source == "fallback.default"
 
     stop_request = MarketDataSubscriptionStopRequest(subscription_id="ES")
     stop_response = await client.stop_subscription(stop_request)
@@ -537,18 +552,84 @@ async def test_market_data_client_subscription_methods() -> None:
     await client.aclose()
 
 
+@pytest.mark.anyio()
+async def test_market_data_client_preserves_price_scale_metadata() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/market/subscription/start":
+            return httpx.Response(
+                200,
+                json={"subscription_id": "MNQ", "latest_ticker": None},
+            )
+        if path == "/market/subscription":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "subscription_id": "MNQ",
+                        "symbol": "MNQ",
+                        "sec_type": "FUT",
+                        "ticker_channel": "market.ticker.MNQ",
+                    }
+                ],
+            )
+        if path == "/market/ticker/latest":
+            return httpx.Response(
+                200,
+                json={
+                    "subscription_id": "MNQ",
+                    "symbol": "MNQ",
+                    "last": 20100.0,
+                    "timestamp": "2024-05-01T00:00:00+00:00",
+                    "price_scale": 0.5,
+                    "price_scale_source": "rule.FUT:MNQ",
+                    "metadata": {
+                        "price_scale": 0.5,
+                        "price_scale_source": "rule.FUT:MNQ",
+                    },
+                },
+            )
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    client = MarketDataServiceClient("http://market", transport=transport)
+
+    start_request = MarketDataSubscriptionStartRequest(symbol="MNQ", enable_dom=False)
+    await client.start_subscription(start_request)
+
+    ticker = await client.fetch_latest_ticker("MNQ")
+    assert ticker.price_scale == pytest.approx(0.5)
+    assert ticker.price_scale_source == "rule.FUT:MNQ"
+    assert ticker.metadata is not None
+    assert ticker.metadata["price_scale"] == pytest.approx(0.5)
+
+    price = await client.fetch_latest_price("MNQ")
+    assert price.price_scale == pytest.approx(0.5)
+    assert price.price_scale_source == "rule.FUT:MNQ"
+    assert price.metadata is not None
+    assert price.metadata["price_scale_source"] == "rule.FUT:MNQ"
+
+    await client.aclose()
+
+
 @pytest.fixture()
 def risk_app() -> Iterator[TestClient]:
     rule_payload = {
         "rule_id": "max-position",
-        "symbol": "AAPL",
+        "symbol": "MNQ",
         "enabled": True,
         "position_limit": {"max_net": 10},
+        "stop_loss_price": 24500.0,
+        "take_profit_price": 25500.0,
+        "stop_loss_offset": 100.0,
+        "take_profit_offset": 150.0,
+        "loss_limit": {"max_unrealized": -500.0},
+        "trailing_stop": {"price_distance": 80.0, "percent": 0.02},
     }
 
     event_payload = {
         "rule_id": "max-position",
-        "symbol": "AAPL",
+        "symbol": "MNQ",
         "message": "position limit exceeded",
         "level": "critical",
         "created_at": "2024-05-01T00:00:00+00:00",
@@ -556,7 +637,7 @@ def risk_app() -> Iterator[TestClient]:
         "actions": [
             {
                 "action": "block_order",
-                "symbol": "AAPL",
+                "symbol": "MNQ",
                 "side": "BUY",
                 "quantity": 5,
                 "description": "Block additional exposure",
@@ -581,7 +662,7 @@ def risk_app() -> Iterator[TestClient]:
             return httpx.Response(status_code=204)
         if request.url.path == "/risk/evaluate/order":
             body = json.loads(request.content.decode())
-            assert body["symbol"] == "AAPL"
+            assert body["symbol"] == "MNQ"
             return httpx.Response(
                 200,
                 json={
@@ -624,8 +705,12 @@ def risk_app() -> Iterator[TestClient]:
     client = RiskServiceClient(
         "http://risk-service",
         transport=transport,
+        price_normalizer=PriceNormalizer(rules={"MNQ": 0.5}),
     )
-    settings = AppSettings(risk_service_url="http://risk-service")
+    settings = AppSettings(
+        risk_service_url="http://risk-service",
+        price_normalization_rules={"MNQ": 0.5},
+    )
     resources = AppResources(risk_client=client)
     application = create_app(settings=settings, resources=resources)
     with TestClient(application) as test_client:
@@ -1054,6 +1139,9 @@ def test_market_subscription_routes(market_app: TestClient) -> None:
         assert ticker.status_code == 200
         ticker_payload = ticker.json()
         assert ticker_payload["last"] == pytest.approx(101.3)
+        assert ticker_payload["price_scale"] == pytest.approx(0.5)
+        assert ticker_payload["price_scale_source"] == "metadata.price_multiplier"
+        assert ticker_payload["metadata"]["price_scale"] == pytest.approx(0.5)
 
         dom = market_app.get(
             f"{base}/dom/latest",
@@ -1063,6 +1151,10 @@ def test_market_subscription_routes(market_app: TestClient) -> None:
         assert dom.status_code == 200
         dom_payload = dom.json()
         assert dom_payload["depth"] == 1
+        assert dom_payload["price_scale"] == pytest.approx(0.5)
+        assert dom_payload["price_scale_source"] == "metadata.price_multiplier"
+        assert dom_payload["metadata"]["price_scale_source"] == "metadata.price_multiplier"
+        assert dom_payload["bids"][0]["price"] == pytest.approx(101.0)
 
         bar = market_app.get(
             f"{base}/bar/latest",
@@ -1072,6 +1164,8 @@ def test_market_subscription_routes(market_app: TestClient) -> None:
         assert bar.status_code == 200
         bar_payload = bar.json()
         assert bar_payload["close"] == pytest.approx(101.25)
+        assert bar_payload["price_scale"] == pytest.approx(0.5)
+        assert bar_payload["price_scale_source"] == "metadata.price_multiplier"
 
         price = market_app.get(
             f"{base}/price",
@@ -1098,27 +1192,40 @@ def test_risk_proxy_routes(risk_app: TestClient) -> None:
 
     list_response = risk_app.get("/risk/rules", headers=headers)
     assert list_response.status_code == 200
-    assert list_response.json()["items"][0]["rule_id"] == "max-position"
+    list_payload = list_response.json()["items"][0]
+    assert list_payload["rule_id"] == "max-position"
+    assert list_payload["symbol"] == "MNQ"
+    assert list_payload["stop_loss_price"] == pytest.approx(12250.0)
+    assert list_payload["take_profit_price"] == pytest.approx(12750.0)
+    assert list_payload["stop_loss_offset"] == pytest.approx(50.0)
+    assert list_payload["take_profit_offset"] == pytest.approx(75.0)
+    assert list_payload["loss_limit"]["max_unrealized"] == pytest.approx(-250.0)
+    assert list_payload["trailing_stop"]["price_distance"] == pytest.approx(40.0)
+    assert list_payload["price_scale"] == pytest.approx(0.5)
+    assert list_payload["price_scale_source"] == "rule.MNQ"
 
     get_response = risk_app.get("/risk/rules/max-position", headers=headers)
     assert get_response.status_code == 200
-    assert get_response.json()["rule"]["symbol"] == "AAPL"
+    rule_payload = get_response.json()["rule"]
+    assert rule_payload["symbol"] == "MNQ"
+    assert rule_payload["price_scale"] == pytest.approx(0.5)
 
     create_response = risk_app.post(
         "/risk/rules",
         json={
             "rule_id": "max-position",
-            "symbol": "AAPL",
+            "symbol": "MNQ",
             "position_limit": {"max_net": 10},
         },
         headers=headers,
     )
     assert create_response.status_code == 201
+    assert create_response.json()["rule"]["price_scale"] == pytest.approx(0.5)
 
     create_without_id = risk_app.post(
         "/risk/rules",
         json={
-            "symbol": "AAPL",
+            "symbol": "MNQ",
             "position_limit": {"max_net": 10},
         },
         headers=headers,
@@ -1127,9 +1234,10 @@ def test_risk_proxy_routes(risk_app: TestClient) -> None:
 
     update_payload = {
         "rule_id": "max-position",
-        "symbol": "AAPL",
+        "symbol": "MNQ",
         "enabled": False,
         "position_limit": {"max_net": 5},
+        "stop_loss_price": 25000.0,
     }
     update_response = risk_app.put(
         "/risk/rules/max-position",
@@ -1138,6 +1246,7 @@ def test_risk_proxy_routes(risk_app: TestClient) -> None:
     )
     assert update_response.status_code == 200
     assert update_response.json()["rule"]["enabled"] is False
+    assert update_response.json()["rule"]["stop_loss_price"] == pytest.approx(12500.0)
 
     delete_response = risk_app.delete("/risk/rules/max-position", headers=headers)
     assert delete_response.status_code == 204
@@ -1145,7 +1254,7 @@ def test_risk_proxy_routes(risk_app: TestClient) -> None:
     order_eval = risk_app.post(
         "/risk/evaluate/order",
         json={
-            "symbol": "AAPL",
+            "symbol": "MNQ",
             "side": "BUY",
             "quantity": 10,
             "current_position": 5,
@@ -1158,7 +1267,7 @@ def test_risk_proxy_routes(risk_app: TestClient) -> None:
     position_eval = risk_app.post(
         "/risk/evaluate/position",
         json={
-            "symbol": "AAPL",
+            "symbol": "MNQ",
             "quantity": 15,
             "avg_cost": 100.0,
             "market_price": 95.0,
@@ -1899,9 +2008,14 @@ def test_websocket_market_subscription_ack(market_app: TestClient) -> None:
 
         snapshots = ack.get("snapshots", {})
         assert "market.ticker" in snapshots
-        assert snapshots["market.ticker"]["subscription_id"] == "ES"
+        ticker_snapshot = snapshots["market.ticker"]
+        assert ticker_snapshot["subscription_id"] == "ES"
+        assert ticker_snapshot["bid"] == pytest.approx(101.0)
+        assert ticker_snapshot["price_scale"] == pytest.approx(0.5)
         assert "market.bar" in snapshots
-        assert snapshots["market.bar"]["close"] == pytest.approx(101.25)
+        bar_snapshot = snapshots["market.bar"]
+        assert bar_snapshot["close"] == pytest.approx(101.25)
+        assert bar_snapshot["price_scale"] == pytest.approx(0.5)
         assert "historical_bars" in snapshots
         assert snapshots["historical_bars"][0]["close"] == pytest.approx(100.5)
 
@@ -2152,6 +2266,8 @@ def test_account_proxy_routes() -> None:
                 "currency": "USD",
                 "position": 2.0,
                 "avg_cost": 4200.5,
+                "price_scale": 1.0,
+                "price_scale_source": "default",
             }
         ],
         "count": 1,
