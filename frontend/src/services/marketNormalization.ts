@@ -5,9 +5,10 @@ import type {
   MarketKlineSnapshot,
   MarketTickerSnapshot
 } from '@features/dashboard/types';
+import { extractRootSymbol } from '@features/dashboard/utils/priceFormatting';
 import { mapMarketBar } from './marketApi';
 
-type NullableNumber = number | null | undefined;
+type NullableNumber = number | string | null | undefined;
 
 interface DepthPayloadLevel {
   price?: NullableNumber;
@@ -18,6 +19,22 @@ interface DepthEventPayload {
   symbol?: string;
   bids?: DepthPayloadLevel[];
   asks?: DepthPayloadLevel[];
+  best_bid?: DepthPayloadLevel | null;
+  best_ask?: DepthPayloadLevel | null;
+  bestBid?: DepthPayloadLevel | null;
+  bestAsk?: DepthPayloadLevel | null;
+  best_bid_price?: NullableNumber;
+  best_bid_size?: NullableNumber;
+  best_ask_price?: NullableNumber;
+  best_ask_size?: NullableNumber;
+  bestBidPrice?: NullableNumber;
+  bestBidSize?: NullableNumber;
+  bestAskPrice?: NullableNumber;
+  bestAskSize?: NullableNumber;
+  total_bid_size?: NullableNumber;
+  total_ask_size?: NullableNumber;
+  totalBidSize?: NullableNumber;
+  totalAskSize?: NullableNumber;
   mid_price?: NullableNumber;
   spread?: NullableNumber;
   timestamp?: string;
@@ -26,12 +43,29 @@ interface DepthEventPayload {
 interface TickerEventPayload {
   symbol?: string;
   bid?: NullableNumber;
+  bid_price?: NullableNumber;
+  bidPrice?: NullableNumber;
   ask?: NullableNumber;
+  ask_price?: NullableNumber;
+  askPrice?: NullableNumber;
   last?: NullableNumber;
+  last_price?: NullableNumber;
+  lastPrice?: NullableNumber;
+  trade_price?: NullableNumber;
+  price?: NullableNumber;
   last_size?: NullableNumber;
   close?: NullableNumber;
+  close_price?: NullableNumber;
+  closePrice?: NullableNumber;
   mid_price?: NullableNumber;
+  midPrice?: NullableNumber;
+  mid?: NullableNumber;
+  mark?: NullableNumber;
+  mark_price?: NullableNumber;
+  markPrice?: NullableNumber;
   spread?: NullableNumber;
+  bid_ask_spread?: NullableNumber;
+  bidAskSpread?: NullableNumber;
   timestamp?: string;
 }
 
@@ -39,6 +73,11 @@ interface BarEventPayload {
   symbol?: string;
   timeframe?: string;
   duration?: string | number | null;
+  duration_seconds?: NullableNumber;
+  durationSeconds?: NullableNumber;
+  interval_seconds?: NullableNumber;
+  intervalSeconds?: NullableNumber;
+  metadata?: Record<string, unknown> | null;
   bars?: unknown;
   bar?: unknown;
   is_snapshot?: boolean;
@@ -63,13 +102,18 @@ export interface NormalizedBarEvent {
 }
 
 const toNumber = (value: NullableNumber): number | null => {
-  if (typeof value !== 'number') {
-    return null;
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : null;
   }
-  if (!Number.isFinite(value)) {
-    return null;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) {
+      return null;
+    }
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : null;
   }
-  return value;
+  return null;
 };
 
 const toDepthEntries = (levels?: DepthPayloadLevel[]): DepthEntry[] => {
@@ -89,6 +133,37 @@ const toDepthEntries = (levels?: DepthPayloadLevel[]): DepthEntry[] => {
     result.push({ price, size });
   }
   return result;
+};
+
+const buildDepthEntry = (
+  level: DepthPayloadLevel | null | undefined,
+  fallbackPrice?: NullableNumber,
+  fallbackSize?: NullableNumber
+): DepthEntry | null => {
+  if (!level || typeof level !== 'object') {
+    const price = toNumber(fallbackPrice);
+    const size = toNumber(fallbackSize);
+    if (price === null || size === null) {
+      return null;
+    }
+    return { price, size };
+  }
+  const price = toNumber(level.price ?? fallbackPrice);
+  const size = toNumber(level.size ?? fallbackSize);
+  if (price === null || size === null) {
+    return null;
+  }
+  return { price, size };
+};
+
+const prependUniqueLevel = (collection: DepthEntry[], candidate: DepthEntry | null) => {
+  if (!candidate) {
+    return;
+  }
+  const exists = collection.some((entry) => Math.abs(entry.price - candidate.price) < 1e-6);
+  if (!exists) {
+    collection.unshift(candidate);
+  }
 };
 
 const mapBarPayload = (value: PartialBarPayload): MarketBar | null => {
@@ -135,22 +210,61 @@ export const normalizeDepthPayload = (
     return null;
   }
   const payload = data as DepthEventPayload;
-  if (targetSymbol && payload.symbol && payload.symbol !== targetSymbol) {
+  const targetRoot = extractRootSymbol(targetSymbol ?? null);
+  const payloadRoot = extractRootSymbol(payload.symbol ?? null);
+  if (targetRoot && payloadRoot && targetRoot !== payloadRoot) {
     return null;
   }
-  const bids = toDepthEntries(payload.bids).slice(0, 5);
-  const asks = toDepthEntries(payload.asks).slice(0, 5);
-  if (!bids.length && !asks.length) {
+  const bids = toDepthEntries(payload.bids);
+  const asks = toDepthEntries(payload.asks);
+
+  const bestBid = buildDepthEntry(
+    payload.best_bid ?? payload.bestBid ?? null,
+    payload.best_bid_price ?? payload.bestBidPrice,
+    payload.best_bid_size ?? payload.bestBidSize
+  );
+  const bestAsk = buildDepthEntry(
+    payload.best_ask ?? payload.bestAsk ?? null,
+    payload.best_ask_price ?? payload.bestAskPrice,
+    payload.best_ask_size ?? payload.bestAskSize
+  );
+
+  prependUniqueLevel(bids, bestBid);
+  prependUniqueLevel(asks, bestAsk);
+
+  const limitedBids = bids.slice(0, 5);
+  const limitedAsks = asks.slice(0, 5);
+
+  const totalBidSize =
+    toNumber(payload.total_bid_size ?? payload.totalBidSize ?? null) ??
+    (bestBid ? bestBid.size : null);
+  const totalAskSize =
+    toNumber(payload.total_ask_size ?? payload.totalAskSize ?? null) ??
+    (bestAsk ? bestAsk.size : null);
+
+  const hasDepthEntries = limitedBids.length > 0 || limitedAsks.length > 0;
+  const hasTotals = totalBidSize !== null || totalAskSize !== null;
+  if (!hasDepthEntries && !hasTotals) {
     return null;
   }
   const symbol = payload.symbol ?? targetSymbol ?? undefined;
+  let midPrice = toNumber(payload.mid_price);
+  let spread = toNumber(payload.spread);
+  if (midPrice === null && bestBid && bestAsk) {
+    midPrice = Number(((bestBid.price + bestAsk.price) / 2).toFixed(6));
+  }
+  if (spread === null && bestBid && bestAsk) {
+    spread = Number(Math.abs(bestAsk.price - bestBid.price).toFixed(6));
+  }
   return {
-    bids,
-    asks,
-    midPrice: toNumber(payload.mid_price),
-    spread: toNumber(payload.spread),
+    bids: limitedBids,
+    asks: limitedAsks,
+    midPrice,
+    spread,
     symbol,
-    updatedAt: payload.timestamp ?? new Date().toISOString()
+    updatedAt: payload.timestamp ?? new Date().toISOString(),
+    totalBidSize: totalBidSize ?? null,
+    totalAskSize: totalAskSize ?? null
   };
 };
 
@@ -162,29 +276,54 @@ export const normalizeTickerPayload = (
     return null;
   }
   const payload = data as TickerEventPayload;
-  if (targetSymbol && payload.symbol && payload.symbol !== targetSymbol) {
+  const targetRoot = extractRootSymbol(targetSymbol ?? null);
+  const payloadSymbol = typeof payload.symbol === 'string' ? payload.symbol : null;
+  const payloadRoot = extractRootSymbol(payloadSymbol);
+  if (targetRoot && payloadRoot && payloadRoot !== targetRoot) {
     return null;
   }
-  const bid = toNumber(payload.bid);
-  const ask = toNumber(payload.ask);
-  const last = toNumber(payload.last);
-  const close = toNumber(payload.close);
+  const resolvedSymbol = payloadSymbol ?? targetSymbol ?? '';
+  const bid =
+    toNumber(payload.bid) ??
+    toNumber(payload.bid_price) ??
+    toNumber(payload.bidPrice);
+  const ask =
+    toNumber(payload.ask) ??
+    toNumber(payload.ask_price) ??
+    toNumber(payload.askPrice);
+  const last =
+    toNumber(payload.last) ??
+    toNumber(payload.last_price) ??
+    toNumber(payload.lastPrice) ??
+    toNumber(payload.trade_price) ??
+    toNumber(payload.price) ??
+    toNumber(payload.mark) ??
+    toNumber(payload.mark_price) ??
+    toNumber(payload.markPrice);
+  const close =
+    toNumber(payload.close) ??
+    toNumber(payload.close_price) ??
+    toNumber(payload.closePrice);
   const change = last !== null && close !== null ? last - close : null;
   const changePercent = change !== null && close ? (change / close) * 100 : null;
+  const midPrice =
+    toNumber(payload.mid_price) ??
+    toNumber(payload.midPrice) ??
+    toNumber(payload.mid) ??
+    (bid !== null && ask !== null ? Number(((bid + ask) / 2).toFixed(6)) : null);
   const spread =
-    payload.spread != null
-      ? toNumber(payload.spread)
-      : bid !== null && ask !== null
-      ? Math.abs(ask - bid)
-      : null;
+    toNumber(payload.spread) ??
+    toNumber(payload.bid_ask_spread) ??
+    toNumber(payload.bidAskSpread) ??
+    (bid !== null && ask !== null ? Math.abs(ask - bid) : null);
   return {
-    symbol: payload.symbol ?? targetSymbol ?? '',
+    symbol: resolvedSymbol,
     bid,
     ask,
     last,
     lastSize: toNumber(payload.last_size),
     close,
-    midPrice: toNumber(payload.mid_price),
+    midPrice,
     spread,
     change,
     changePercent,
@@ -200,6 +339,10 @@ export const normalizeBarEventPayload = (
     return null;
   }
   const payload = data as BarEventPayload;
+  const metadata =
+    payload.metadata && typeof payload.metadata === 'object'
+      ? (payload.metadata as Record<string, unknown>)
+      : null;
   const resolvedSymbol =
     typeof payload.symbol === 'string' && payload.symbol.trim()
       ? payload.symbol.trim()
@@ -207,13 +350,23 @@ export const normalizeBarEventPayload = (
   const resolvedTimeframe =
     typeof payload.timeframe === 'string' && payload.timeframe.trim()
       ? payload.timeframe.trim()
-      : context.timeframe ?? undefined;
+      : (metadata && typeof metadata.timeframe === 'string' && metadata.timeframe.trim()
+          ? metadata.timeframe.trim()
+          : context.timeframe ?? undefined);
+  const parsedInterval =
+    toNumber(payload.interval_seconds ?? payload.intervalSeconds ?? null) ??
+    (metadata ? toNumber((metadata.interval_seconds ?? metadata.intervalSeconds) as NullableNumber) : null) ??
+    context.intervalSeconds;
+  const parsedDuration =
+    toNumber(payload.duration_seconds ?? payload.durationSeconds ?? payload.duration ?? null) ??
+    (metadata ? toNumber((metadata.duration_seconds ?? metadata.durationSeconds) as NullableNumber) : null) ??
+    context.durationSeconds;
 
   const result: NormalizedBarEvent = {
     symbol: resolvedSymbol,
     timeframe: resolvedTimeframe,
-    intervalSeconds: context.intervalSeconds,
-    durationSeconds: context.durationSeconds
+    intervalSeconds: parsedInterval,
+    durationSeconds: parsedDuration
   };
 
   const barsValue = Array.isArray(payload.bars) ? payload.bars : null;
@@ -229,8 +382,8 @@ export const normalizeBarEventPayload = (
       result.snapshot = {
         symbol: resolvedSymbol ?? context.symbol ?? '',
         timeframe: resolvedTimeframe ?? context.timeframe ?? '',
-        intervalSeconds: context.intervalSeconds,
-        durationSeconds: context.durationSeconds,
+        intervalSeconds: parsedInterval,
+        durationSeconds: parsedDuration,
         bars,
         end: bars[bars.length - 1]?.timestamp ?? null
       };
@@ -241,6 +394,12 @@ export const normalizeBarEventPayload = (
   const singleBar = mapBarPayload(payload.bar as PartialBarPayload);
   if (singleBar) {
     result.bar = singleBar;
+    return result;
+  }
+
+  const fallbackBar = mapBarPayload(payload as PartialBarPayload);
+  if (fallbackBar) {
+    result.bar = fallbackBar;
     return result;
   }
 

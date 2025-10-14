@@ -89,17 +89,6 @@
   flex-wrap: wrap;
 }
 
-.toolbarQuickActions {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-  flex-wrap: wrap;
-}
-
-.toolbarQuickActions .quickButton {
-  padding: 0.35rem 0.85rem;
-}
-
 .actionButton {
   border: 1px solid var(--color-border-subtle);
   border-radius: 999px;
@@ -156,8 +145,8 @@
 
 .summaryGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 1.2rem;
   align-items: stretch;
 }
 
@@ -167,72 +156,63 @@
   background: var(--color-surface);
   border: 1px solid var(--color-border-subtle);
   border-radius: 14px;
-  padding: 0.9rem 1rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.45rem;
-}
-
-.summaryCard {
-  gap: 0.75rem;
+  padding: 1rem 1.1rem;
+  display: grid;
+  grid-auto-rows: min-content;
+  align-content: start;
+  gap: 0.85rem;
+  font-variant-numeric: tabular-nums;
 }
 
 .summaryHeader {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
   gap: 0.75rem;
 }
 
-.summaryValues {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 0.3rem;
-}
-
-.summaryDistribution {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-}
-
-.statusLabel {
+.summaryLabel {
   font-size: 0.78rem;
-  text-transform: none;
-  letter-spacing: 0.02em;
   font-weight: 600;
   color: var(--color-text-secondary);
+  letter-spacing: 0.02em;
 }
 
-.statusValue {
+.summaryValues {
+  display: grid;
+  justify-self: end;
+  justify-items: end;
+  align-content: start;
+  gap: 0.2rem;
+  text-align: right;
+}
+
+.summaryValuePrimary {
   font-size: 1.25rem;
   font-weight: 600;
 }
 
-.statusSub {
+.summaryValueSecondary {
   font-size: 0.85rem;
   font-weight: 600;
+  color: var(--color-text-secondary);
 }
 
 .distributionCard {
-  gap: 0.6rem;
+  gap: 0.75rem;
+  overflow: visible;
+}
+
+.summaryDistribution {
+  display: grid;
+  gap: 0.75rem;
 }
 
 .rangeTrack {
   position: relative;
   padding: 1.2rem 0 0.6rem;
   min-height: 3.5rem;
-}
-
-.rangeRail {
-  position: absolute;
-  top: 1rem;
-  left: 0;
-  right: 0;
-  height: 6px;
-  background: linear-gradient(90deg, #1e293b, rgba(37, 99, 235, 0.35));
-  border-radius: 999px;
+  overflow: visible;
 }
 
 .rangeMarker {
@@ -244,6 +224,18 @@
   gap: 0.25rem;
   transform: translateX(-50%);
   min-width: 3.25rem;
+  z-index: 1;
+}
+
+.rangeRail {
+  position: absolute;
+  top: 1rem;
+  left: 0;
+  right: 0;
+  height: 6px;
+  background: linear-gradient(90deg, #1e293b, rgba(37, 99, 235, 0.35));
+  border-radius: 999px;
+  z-index: 0;
 }
 
 .rangeMarkerDot {
@@ -267,6 +259,32 @@
   font-weight: 600;
   color: var(--color-text-primary);
   white-space: nowrap;
+}
+
+.distributionMarkers {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.5rem 0.75rem;
+  align-items: baseline;
+}
+
+.distributionMarker {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.35rem;
+}
+
+.distributionMarkerLabel {
+  font-size: 0.72rem;
+  color: var(--color-text-tertiary);
+  letter-spacing: 0.04em;
+}
+
+.distributionMarkerValue {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
 }
 
 .rangeMarkerLow .rangeMarkerDot {
@@ -296,17 +314,6 @@
   box-shadow: 0 0 0 3px rgba(168, 85, 247, 0.18);
 }
 
-.positionHeadline {
-  font-size: 1.05rem;
-  font-weight: 600;
-  color: var(--color-text-primary);
-}
-
-.positionSubValue {
-  font-size: 0.9rem;
-  color: var(--color-text-secondary);
-}
-
 .positionLines {
   display: flex;
   flex-direction: column;
@@ -317,7 +324,18 @@
 .positionLine {
   display: flex;
   justify-content: space-between;
+  align-items: baseline;
+  gap: 0.5rem;
   color: var(--color-text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.positionLineValue {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 0.25rem;
+  text-align: right;
 }
 
 .currentPriceValue {
@@ -361,16 +379,6 @@
   font-size: 0.9rem;
   font-weight: 600;
   color: var(--color-text-primary);
-}
-
-.pnlCard {
-  background: var(--color-surface);
-  border: 1px solid var(--color-border-subtle);
-  border-radius: 14px;
-  padding: 0.95rem 1.1rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.4rem;
 }
 
 .pnlValue {
@@ -557,12 +565,6 @@
   cursor: not-allowed;
 }
 
-.quickActions {
-  display: flex;
-  gap: 0.6rem;
-  flex-wrap: wrap;
-}
-
 .quickButton {
   border: 1px solid var(--color-border-subtle);
   border-radius: 999px;
@@ -576,6 +578,13 @@
 .quickButton:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.positionActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  justify-content: flex-end;
 }
 
 .metrics {
@@ -766,6 +775,11 @@
 .subscriptionMeta {
   font-size: 0.72rem;
   color: rgba(148, 163, 184, 0.85);
+}
+
+.subscriptionHint {
+  font-size: 0.72rem;
+  color: rgba(250, 204, 21, 0.95);
 }
 
 .subscriptionPending {

@@ -1,4 +1,5 @@
 import type { SymbolInfo, TimeframeOption } from '@features/dashboard/types';
+import { resolveTickSize } from '@features/dashboard/utils/priceFormatting';
 import { resolveRequestUrl } from './config.js';
 
 export interface MarketCatalogEntryPayload {
@@ -73,7 +74,8 @@ const timeframeLabels: Record<string, string> = {
 const toSymbolInfo = (symbol: string): SymbolInfo => ({
   symbol,
   description: symbol,
-  exchange: '—'
+  exchange: '—',
+  tickSize: resolveTickSize(symbol)
 });
 
 const toTimeframeOption = (value: string): TimeframeOption => ({
