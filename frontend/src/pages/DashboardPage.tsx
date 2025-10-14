@@ -740,14 +740,6 @@ function DashboardPage() {
     void dispatch(loadStrategyFiles());
   }, [dispatch]);
 
-  const handleRefreshStrategyDetail = useCallback(() => {
-    if (!strategyDetailId) {
-      return;
-    }
-    void dispatch(loadStrategyPerformance({ strategyId: strategyDetailId, period: 'day', page: 1, pageSize: 50 }));
-    void dispatch(loadStrategyMetrics({ strategyId: strategyDetailId }));
-  }, [dispatch, strategyDetailId]);
-
   const selectedStrategy = useMemo(
     () => strategies.find((strategy) => strategy.id === strategyDetailId) ?? null,
     [strategies, strategyDetailId]
@@ -888,7 +880,6 @@ function DashboardPage() {
           setStrategyModalOpen(false);
           setStrategyDetailId(null);
         }}
-        onRefresh={strategyDetailId ? handleRefreshStrategyDetail : undefined}
       />
     </div>
   );
