@@ -23,6 +23,12 @@
   color: #111827;
 }
 
+.frameless {
+  background: transparent;
+  box-shadow: none;
+  border-radius: 0;
+}
+
 .sizeMd {
   width: min(840px, 100%);
 }
@@ -40,6 +46,13 @@
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
+}
+
+.framelessHeader {
+  padding: 0;
+  border-bottom: none;
+  background: none;
+  justify-content: flex-end;
 }
 
 .headerTexts {
@@ -92,12 +105,33 @@
   border-color: #111827;
 }
 
+.framelessCloseButton {
+  border: none;
+  background: transparent;
+  color: #9ca3af;
+  border-radius: 999px;
+  width: 36px;
+  height: 36px;
+  font-size: 1.4rem;
+}
+
+.framelessCloseButton:hover {
+  background: rgba(255, 255, 255, 0.2);
+  color: #111827;
+  border: none;
+}
+
 .content {
   padding: 1.25rem;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 1.25rem;
+}
+
+.framelessContent {
+  padding: 0;
+  gap: 0;
 }
 
 .footer {
