@@ -40,6 +40,7 @@ class _StreamHandle:
     enable_bars: bool
     topic_counts: Counter[str] = field(default_factory=Counter)
     last_dom: Mapping[str, Any] | None = None
+    last_depth: Mapping[str, Any] | None = None
     last_ticker: Mapping[str, Any] | None = None
     last_bar: Mapping[str, Any] | None = None
     stop_event: asyncio.Event = field(default_factory=asyncio.Event)
@@ -142,7 +143,9 @@ class MarketSubscriptionStreamManager:
             )
 
             if details.snapshots.get("dom"):
-                handle.last_dom = dict(details.snapshots["dom"])
+                snapshot = dict(details.snapshots["dom"])
+                handle.last_dom = snapshot
+                handle.last_depth = snapshot
             if details.snapshots.get("ticker"):
                 handle.last_ticker = dict(details.snapshots["ticker"])
             if details.snapshots.get("bars"):
@@ -369,11 +372,18 @@ class MarketSubscriptionStreamManager:
                 if event == "market.dom" or event == "market.depth":
                     if not payload:
                         continue
-                    if handle.last_dom == payload:
-                        continue
-                    handle.last_dom = dict(payload)
+                    if event == "market.dom":
+                        if handle.last_dom == payload:
+                            continue
+                    else:
+                        if handle.last_depth == payload:
+                            continue
                     if event in active_topics:
                         broadcasts.append((event, payload))
+                    if event == "market.dom":
+                        handle.last_dom = dict(payload)
+                    else:
+                        handle.last_depth = dict(payload)
                 elif event == "market.ticker":
                     if handle.last_ticker == payload:
                         continue
