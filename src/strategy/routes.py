@@ -604,7 +604,10 @@ async def start_strategy(
 ) -> dict[str, Any]:
     runner = _get_runner(request)
     scheduler = _get_scheduler(request)
-    await runner.start_strategy(strategy_id, ignore_schedule=ignore_schedule)
+    try:
+        await runner.start_strategy(strategy_id, ignore_schedule=ignore_schedule)
+    except StrategyError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     await scheduler.start_realtime_metrics(strategy_id)
     manager = _get_manager(request)
     return {"strategy": manager.get(strategy_id).describe()}

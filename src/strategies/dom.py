@@ -6,7 +6,7 @@ import asyncio
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, ClassVar, Mapping
 
-from src.strategy.base import BaseStrategy
+from src.strategy.base import BaseStrategy, StrategyError
 
 try:  # pragma: no cover - optional typing dependency
     from src.redis_client.pubsub import PubSubChannel
@@ -120,17 +120,19 @@ class DOMSubscriptionStrategy(BaseStrategy):
     # ------------------------------------------------------------------
     def start(self) -> bool:
         if not self.symbol and not self.subscription_id:
-            self.logger.warning("DOM subscription requires a symbol or subscription_id")
-            return False
+            message = "DOM subscription requires a symbol or subscription_id"
+            self.logger.warning(message)
+            raise StrategyError(message)
         started = super().start()
         if not started:
             return False
         if self._dispatch_event is None or self._pubsub is None:
-            self.logger.warning(
-                "DOMSubscriptionStrategy missing pubsub/event dispatcher dependencies"
-            )
             super().stop()
-            return False
+            message = (
+                "DOM subscription requires Redis pubsub and event dispatcher dependencies"
+            )
+            self.logger.warning(message)
+            raise StrategyError(message)
         loop = asyncio.get_running_loop()
         self._listener_task = loop.create_task(
             self._run_listener(), name=f"{self.name}-dom-listener"

@@ -311,13 +311,13 @@ class StrategyManager:
             if symbol_missing:
                 if strategy.active:
                     strategy.stop()
-                self._logger.warning(
-                    "Cannot start '%s': symbol is not configured", name
-                )
-                return False
+                message = f"Cannot start '{name}': symbol is not configured"
+                self._logger.warning(message)
+                raise StrategyError(message)
         if not ignore_schedule and not strategy.runtime_config.is_available(self._clock()):
-            self._logger.info("Skip starting '%s': outside schedule", name)
-            return False
+            message = f"Cannot start '{name}': outside configured schedule"
+            self._logger.info(message)
+            raise StrategyError(message)
         return strategy.start()
 
     # ------------------------------------------------------------------
