@@ -5,6 +5,37 @@ When `/market/subscription` shows an entry such as `MNQ` but the
 responding with `404` errors ("No … data available for symbol"), the market data
 service was able to register the subscription but never cached any snapshots.
 
+## ACK delivers only partial snapshots
+
+When the WebSocket ACK contains only `latest_dom`, `latest_ticker`, or a single
+`latest_bar` object, the dashboard now rehydrates the Redux store immediately so
+DOM, ticker, and candlesticks render without waiting for an additional push. If
+the UI still appears empty after receiving the ACK, collect the browser console
+logs that start with `[MarketRealtime]`—they include the normalized symbol,
+topics, and whether each snapshot (DOM/Ticker/Bars) was applied. Also capture
+the network response body of the ACK frame. Support can compare those logs with
+the fallback HTTP subscription (triggered automatically when ACK data is
+missing) to identify which payload field was malformed or omitted.
+
+## Root symbol alignment between ACK and live pushes
+
+Depth and bar snapshots sometimes arrive with only the root symbol (for example
+`MNQ` instead of `MNQM4`). The dashboard now compares the normalized root when
+ingesting WebSocket ACK payloads and subsequent realtime pushes. When the root
+matches the selected contract we still hydrate the DOM, ticker, and bar series
+instead of discarding the frame. The console log entry starting with
+`[MarketRealtime] applyAckSnapshot` includes both the raw symbol and the derived
+root so support can confirm whether the payload matched the selected contract.
+
+If an ACK arrives without the topics that the UI requested, the dashboard calls
+`refreshSubscription()` again while showing a "等待订阅" banner in the chart header
+so the user understands that data is still pending. Collect the console logs
+around that banner and verify the topics array reported in the
+`setMarketSubscriptionPending` action—they should include `ticker`, `dom`, and
+`bars`. Missing topics indicate an upstream subscription issue, while repeated
+"等待订阅" hints with no ACK typically mean the IB gateway never acknowledged the
+request.
+
 The `MarketDataService` keeps active subscriptions in memory via
 `list_active()`【F:src/market_data/service.py†L408-L411】. However, snapshots are only
 recorded when the upstream Interactive Brokers (IB) client successfully returns

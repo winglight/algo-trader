@@ -15,6 +15,8 @@ import { fetchMarketSnapshot } from '@store/thunks/fetchMarketSnapshot';
 
 type RequestStatus = 'idle' | 'loading' | 'succeeded' | 'failed';
 
+const MAX_KLINE_POINTS = 300;
+
 interface MarketState {
   depth: DepthSnapshot | null;
   symbols: SymbolInfo[];
@@ -70,7 +72,48 @@ const marketSlice = createSlice({
       state.depth = action.payload;
     },
     setMarketKlineSnapshot(state, action: PayloadAction<MarketKlineSnapshot | null>) {
-      state.kline = action.payload;
+      const snapshot = action.payload;
+      if (!snapshot) {
+        state.kline = null;
+        return;
+      }
+      const nextBars = [...(snapshot.bars ?? [])];
+      nextBars.sort((left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp));
+      if (nextBars.length > MAX_KLINE_POINTS) {
+        nextBars.splice(0, nextBars.length - MAX_KLINE_POINTS);
+      }
+      const normalizedSnapshot: MarketKlineSnapshot = {
+        ...snapshot,
+        bars: nextBars,
+        end: nextBars.length ? nextBars[nextBars.length - 1].timestamp : null
+      };
+      if (
+        state.kline &&
+        state.kline.symbol === normalizedSnapshot.symbol &&
+        state.kline.timeframe === normalizedSnapshot.timeframe
+      ) {
+        const merged = new Map<string, MarketBar>();
+        for (const bar of state.kline.bars) {
+          merged.set(bar.timestamp, bar);
+        }
+        for (const bar of normalizedSnapshot.bars) {
+          merged.set(bar.timestamp, bar);
+        }
+        const mergedBars = Array.from(merged.values()).sort(
+          (left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp)
+        );
+        if (mergedBars.length > MAX_KLINE_POINTS) {
+          mergedBars.splice(0, mergedBars.length - MAX_KLINE_POINTS);
+        }
+        state.kline = {
+          ...state.kline,
+          ...normalizedSnapshot,
+          bars: mergedBars,
+          end: mergedBars.length ? mergedBars[mergedBars.length - 1].timestamp : null
+        };
+      } else {
+        state.kline = normalizedSnapshot;
+      }
     },
     setMarketAvailability(state, action: PayloadAction<MarketAvailability | null>) {
       state.availability = action.payload;
@@ -107,17 +150,18 @@ const marketSlice = createSlice({
         snapshot.durationSeconds = durationSeconds;
       }
       const existingIndex = snapshot.bars.findIndex((item) => item.timestamp === bar.timestamp);
+      let nextBars: MarketBar[];
       if (existingIndex >= 0) {
-        snapshot.bars[existingIndex] = bar;
+        nextBars = snapshot.bars.map((item, index) => (index === existingIndex ? bar : item));
       } else {
-        snapshot.bars.push(bar);
-        snapshot.bars.sort((left, right) => {
-          const leftTime = Date.parse(left.timestamp);
-          const rightTime = Date.parse(right.timestamp);
-          return leftTime - rightTime;
-        });
+        nextBars = [...snapshot.bars, bar];
       }
-      snapshot.end = snapshot.bars.length ? snapshot.bars[snapshot.bars.length - 1].timestamp : null;
+      nextBars.sort((left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp));
+      if (nextBars.length > MAX_KLINE_POINTS) {
+        nextBars = nextBars.slice(nextBars.length - MAX_KLINE_POINTS);
+      }
+      snapshot.bars = nextBars;
+      snapshot.end = nextBars.length ? nextBars[nextBars.length - 1].timestamp : null;
     },
     setFallbackMode(state, action: PayloadAction<MarketFallbackMode | null>) {
       state.fallbackMode = action.payload;

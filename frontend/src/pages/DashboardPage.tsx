@@ -72,7 +72,7 @@ const buildSyntheticAccountAnalytics = (account: AccountSummary | null): Account
   const targetEquity = account?.equity ?? 1_000_000;
   const equityFloor = Math.max(targetEquity * 0.72, targetEquity - Math.max(targetEquity * 0.28, 320_000));
 
-  const targetPnl = account?.pnlTotal ?? targetEquity * 0.12;
+  const targetPnl = account ? account.pnlRealized + account.pnlUnrealized : targetEquity * 0.12;
   const pnlMagnitude = Math.max(Math.abs(targetPnl), targetEquity * 0.08);
   const pnlStart = targetPnl - pnlMagnitude * 0.4;
 
@@ -202,6 +202,7 @@ function DashboardPage() {
   const [orderEntryOpen, setOrderEntryOpen] = useState(false);
   const [orderEntrySymbol, setOrderEntrySymbol] = useState<string>('');
   const [accountAnalyticsOpen, setAccountAnalyticsOpen] = useState(false);
+  const [subscriptionNotice, setSubscriptionNotice] = useState<string | null>(null);
 
   const orderCreationStatus = ordersState.createStatus;
   const orderCreationError = ordersState.createError ?? null;
@@ -256,6 +257,37 @@ function DashboardPage() {
     }
     marketRealtimeRef.current?.refreshSubscription();
   }, [monitorActive, selectedSymbol, selectedTimeframe]);
+
+  const formatSubscriptionNotice = useCallback((symbolHint?: string | null, timeframeHint?: string | null) => {
+    const detail = [symbolHint, timeframeHint]
+      .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+      .join(' · ');
+    return detail ? `等待订阅 ${detail}` : '等待订阅实时行情';
+  }, []);
+
+  useEffect(() => {
+    if (marketSubscription.status === 'pending') {
+      const symbolHint =
+        marketSubscription.metadata?.symbol ?? selectedSymbol ?? symbols[0]?.symbol ?? null;
+      const timeframeHint =
+        marketSubscription.metadata?.timeframe ??
+        selectedTimeframe ??
+        timeframes[0]?.value ??
+        null;
+      setSubscriptionNotice(formatSubscriptionNotice(symbolHint, timeframeHint));
+    } else {
+      setSubscriptionNotice(null);
+    }
+  }, [
+    formatSubscriptionNotice,
+    marketSubscription.metadata?.symbol,
+    marketSubscription.metadata?.timeframe,
+    marketSubscription.status,
+    selectedSymbol,
+    selectedTimeframe,
+    symbols,
+    timeframes
+  ]);
 
   useEffect(() => {
     if (accountStatus !== 'succeeded' || !token) {
@@ -422,6 +454,13 @@ function DashboardPage() {
     (symbol: string) => {
       dispatch(setMonitorActiveAction(true));
 
+      if (marketSubscription.status !== 'ready') {
+        marketRealtimeRef.current?.refreshSubscription();
+        setSubscriptionNotice(
+          formatSubscriptionNotice(symbol, selectedTimeframe ?? timeframes[0]?.value ?? null)
+        );
+      }
+
       if (symbol === selectedSymbol) {
         if (selectedTimeframe) {
           void dispatch(
@@ -442,12 +481,26 @@ function DashboardPage() {
         dispatch(setSelectedSymbol(symbol));
       }
     },
-    [dispatch, selectedSymbol, selectedTimeframe]
+    [
+      dispatch,
+      formatSubscriptionNotice,
+      marketSubscription.status,
+      selectedSymbol,
+      selectedTimeframe,
+      timeframes
+    ]
   );
 
   const handleTimeframeChange = useCallback(
     (timeframe: string) => {
       dispatch(setMonitorActiveAction(true));
+
+      if (marketSubscription.status !== 'ready') {
+        marketRealtimeRef.current?.refreshSubscription();
+        setSubscriptionNotice(
+          formatSubscriptionNotice(selectedSymbol ?? symbols[0]?.symbol ?? null, timeframe ?? null)
+        );
+      }
       if (selectedSymbol) {
         void dispatch(
           fetchMarketSnapshot({ symbol: selectedSymbol, timeframe, refreshAvailability: true })
@@ -458,7 +511,14 @@ function DashboardPage() {
         dispatch(setSelectedTimeframe(timeframe));
       }
     },
-    [dispatch, selectedSymbol, selectedTimeframe]
+    [
+      dispatch,
+      formatSubscriptionNotice,
+      marketSubscription.status,
+      selectedSymbol,
+      selectedTimeframe,
+      symbols
+    ]
   );
 
   const handleToggleMonitor = useCallback(() => {
@@ -842,6 +902,7 @@ function DashboardPage() {
           />
           <PositionsPanel
             positions={positions}
+            symbols={symbols}
             onSelectSymbol={handleSelectSymbol}
             onConfigureRiskRule={handleConfigureRiskRule}
             onRefresh={handleRefreshPositions}
@@ -866,6 +927,7 @@ function DashboardPage() {
             availability={availability ?? null}
             fallbackMode={fallbackMode ?? null}
             subscription={marketSubscription}
+            subscriptionNotice={subscriptionNotice}
             monitorActive={monitorActive}
             domSeries={domSeries}
             signals={domSignals}
