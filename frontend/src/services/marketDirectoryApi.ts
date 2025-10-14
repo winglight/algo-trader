@@ -71,6 +71,95 @@ const timeframeLabels: Record<string, string> = {
   '1w': '周线'
 };
 
+const normaliseTimeframeValue = (value: string | null | undefined): string | null => {
+  if (!value) {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const match = /^(?:bar_)?(\d+)([smhdw])s?$/i.exec(trimmed);
+  if (!match) {
+    return null;
+  }
+  const [, magnitude, unit] = match;
+  return `${magnitude}${unit.toLowerCase()}`;
+};
+
+const timeframeLikePattern = /^(?:bar_)?\d+[smhdw]s?$/i;
+
+const normaliseSymbolValue = (value: string | null | undefined): string | null => {
+  if (!value) {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const withoutPrefix = trimmed.replace(/^symbol[:=]/i, '');
+  if (timeframeLikePattern.test(withoutPrefix) || withoutPrefix.toLowerCase() === 'bars') {
+    return null;
+  }
+  return withoutPrefix;
+};
+
+const splitPathSegments = (value: string): string[] =>
+  value
+    .replace(/\\+/g, '/')
+    .split('/')
+    .map((segment) => segment.trim())
+    .filter((segment) => Boolean(segment));
+
+const extractSymbolFromPath = (path: string | null | undefined): string | null => {
+  if (!path) {
+    return null;
+  }
+  const segments = splitPathSegments(path);
+  for (let i = segments.length - 1; i >= 0; i -= 1) {
+    const segment = segments[i];
+    if (!segment || segment.includes('.')) {
+      continue;
+    }
+    const match = /symbol[:=]([^/]+)/i.exec(segment);
+    if (match && match[1]) {
+      const candidate = normaliseSymbolValue(match[1]);
+      if (candidate) {
+        return candidate;
+      }
+      continue;
+    }
+    if (segment.toLowerCase() === 'symbol' && i + 1 < segments.length) {
+      const candidate = normaliseSymbolValue(segments[i + 1]);
+      if (candidate) {
+        return candidate;
+      }
+      continue;
+    }
+    const candidate = normaliseSymbolValue(segment);
+    if (candidate) {
+      return candidate;
+    }
+  }
+  return null;
+};
+
+const extractTimeframeFromPath = (path: string | null | undefined): string | null => {
+  if (!path) {
+    return null;
+  }
+  const segments = splitPathSegments(path);
+  for (const segment of segments) {
+    if (timeframeLikePattern.test(segment)) {
+      const normalised = normaliseTimeframeValue(segment);
+      if (normalised) {
+        return normalised;
+      }
+    }
+  }
+  return null;
+};
+
 const toSymbolInfo = (symbol: string): SymbolInfo => ({
   symbol,
   description: symbol,
@@ -90,11 +179,14 @@ export const fetchMarketDirectory = async (token: string): Promise<MarketDirecto
   const symbolSet = new Set<string>();
   const timeframeSet = new Set<string>();
   for (const entry of entries) {
-    if (entry.symbol) {
-      symbolSet.add(entry.symbol);
+    const symbolValue = normaliseSymbolValue(entry.symbol) ?? extractSymbolFromPath(entry.path);
+    if (symbolValue) {
+      symbolSet.add(symbolValue);
     }
-    if (entry.data_type) {
-      timeframeSet.add(entry.data_type);
+    const timeframeValue =
+      normaliseTimeframeValue(entry.data_type) ?? extractTimeframeFromPath(entry.path);
+    if (timeframeValue) {
+      timeframeSet.add(timeframeValue);
     }
   }
 
