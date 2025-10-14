@@ -312,6 +312,46 @@ export const formatReceivingStatus = (metrics: DomRuntimeMetricsViewModel): stri
   return metrics.receivingReason ?? '—';
 };
 
+export const formatDataFeedHint = (metrics: DomRuntimeMetricsViewModel): string | null => {
+  const parts: string[] = [];
+
+  if (metrics.dataPushActive) {
+    parts.push('推送中');
+  } else if (metrics.dataPushEnabled) {
+    parts.push('待激活');
+  } else {
+    parts.push('未启用');
+  }
+
+  if (metrics.awaitingData) {
+    parts.push('等待DOM数据…');
+  } else if (!metrics.dataPushActive && metrics.receivingReason) {
+    parts.push(`原因 ${metrics.receivingReason}`);
+  }
+
+  if (metrics.dataPushSubscription) {
+    parts.push(`订阅 ${metrics.dataPushSubscription}`);
+  }
+
+  if (metrics.dataPushSymbol) {
+    parts.push(`标的 ${metrics.dataPushSymbol}`);
+  }
+
+  if (metrics.dataPushLastTimestamp) {
+    parts.push(`上次DOM ${metrics.dataPushLastTimestamp}`);
+  }
+
+  if (metrics.dataFeedLogs.length) {
+    parts.push(`最新 ${metrics.dataFeedLogs.length} 条`);
+  }
+
+  if (!parts.length) {
+    return null;
+  }
+
+  return parts.join(' · ');
+};
+
 export const buildDomRuntimeMetrics = (
   runtime: StrategyRuntimeDetail | null
 ): DomRuntimeMetricsViewModel => {
