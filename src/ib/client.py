@@ -386,7 +386,7 @@ class IBAsyncClient:
                 yield await queue.get()
         finally:
             bars.updateEvent -= handle  # type: ignore[attr-defined]
-            if req_id is not None:
+            if bars is not None:
                 await self._run_with_ib(
                     lambda client: client.cancelHistoricalData(bars)
                 )
