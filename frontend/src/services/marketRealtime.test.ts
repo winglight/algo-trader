@@ -27,6 +27,8 @@ const assertDeepEqual = (left: unknown, right: unknown, message: string): void =
   }
 };
 
+import type { AnyAction } from '@reduxjs/toolkit';
+import type { AppDispatch } from '@store/index';
 import {
   normalizeBarEventPayload,
   normalizeDepthPayload,
@@ -251,12 +253,17 @@ const mismatchedDepth = normalizeDepthPayload(
 assert(mismatchedDepth === null, 'normalizeDepthPayload should ignore depth when root symbols differ');
 
 (() => {
-  const dispatched: Array<{ type: string; payload?: any } | undefined> = [];
+  const dispatched: AnyAction[] = [];
+  const dispatch: AppDispatch = ((action: Parameters<AppDispatch>[0]) => {
+    if (typeof action === 'function') {
+      throw new Error('Thunk actions are not supported in this test harness');
+    }
+    dispatched.push(action as AnyAction);
+    return action;
+  }) as AppDispatch;
+
   const client = new MarketRealtimeClient({
-    dispatch: (action: { type: string; payload?: any }) => {
-      dispatched.push(action);
-      return action;
-    },
+    dispatch,
     tokenProvider: () => 'token',
     symbolProvider: () => 'MNQM4',
     timeframeProvider: () => '1m'
