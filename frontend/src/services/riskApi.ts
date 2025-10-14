@@ -39,7 +39,12 @@ export interface RiskRulePayload {
   take_profit_offset?: number | null;
   trailing_stop?: RiskRuleTrailingPayload | null;
   notes?: string | null;
-  max_time_span?: string | null;
+  max_time_span?: number | string | null;
+  rule_type?: string | null;
+}
+
+export interface RiskRuleResponsePayload {
+  rule?: RiskRulePayload | null;
 }
 
 export interface RiskRuleListResponse {
@@ -221,16 +226,25 @@ export const mapRiskRule = (
   const atrConfig = toAtrConfig(trailing?.atr_config ?? null);
   const ruleId = payload.rule_id ?? payload.symbol ?? `rule-${Math.random().toString(36).slice(2, 10)}`;
   const metrics = toRuleMetrics(metricsMap?.[ruleId]);
+  const maxTimeSpanRaw = payload.max_time_span ?? null;
+  let maxTimeSpan: string | null = null;
+  if (typeof maxTimeSpanRaw === 'number' && Number.isFinite(maxTimeSpanRaw)) {
+    maxTimeSpan = String(Math.max(0, Math.floor(maxTimeSpanRaw)));
+  } else if (typeof maxTimeSpanRaw === 'string') {
+    maxTimeSpan = maxTimeSpanRaw;
+  }
+  const ruleType = (payload.rule_type ?? '').toLowerCase();
+  const type: RiskRuleItem['type'] = ruleType === 'trailing' || trailing ? 'trailing' : 'fixed';
   return {
     id: ruleId,
     symbol: payload.symbol ?? null,
-    type: trailing ? 'trailing' : 'fixed',
+    type,
     enabled: payload.enabled,
     stopLossOffset: payload.stop_loss_offset ?? null,
     takeProfitOffset: payload.take_profit_offset ?? null,
     trailingDistance: trailing?.price_distance ?? null,
     trailingPercent: trailing?.percent ?? null,
-    maxTimeSpan: payload.max_time_span ?? null,
+    maxTimeSpan,
     positionLimit: payload.position_limit
       ? {
           maxNet: payload.position_limit.max_net ?? null,
@@ -349,6 +363,52 @@ const normalizeLimitPayload = <T extends Record<string, number | string | null |
   return Object.fromEntries(entries) as { [K in keyof T]: T[K] | null };
 };
 
+const parseTimeSpanToMinutes = (value: string | null | undefined): number | null => {
+  if (value == null) {
+    return null;
+  }
+  const text = value.trim();
+  if (!text) {
+    return null;
+  }
+
+  const plainNumber = Number(text);
+  if (!Number.isNaN(plainNumber) && Number.isFinite(plainNumber)) {
+    return Math.max(0, Math.floor(plainNumber));
+  }
+
+  const normalized = text.toLowerCase();
+  const sanitized = normalized.replace(/\s+/g, '');
+  const pattern = /(\d+(?:\.\d+)?)\s*(d(?:ays?)?|h(?:ours?)?|m(?:in(?:ute)?s?)?)/g;
+  let match: RegExpExecArray | null;
+  let total = 0;
+  let matched = '';
+  while ((match = pattern.exec(normalized)) !== null) {
+    matched += match[0].replace(/\s+/g, '');
+    const amount = Number(match[1]);
+    if (Number.isNaN(amount) || !Number.isFinite(amount)) {
+      return null;
+    }
+    const unit = match[2];
+    if (!unit) {
+      return null;
+    }
+    if (unit.startsWith('d')) {
+      total += amount * 24 * 60;
+    } else if (unit.startsWith('h')) {
+      total += amount * 60;
+    } else {
+      total += amount;
+    }
+  }
+
+  if (total === 0 || matched.length === 0 || matched.length !== sanitized.length) {
+    return null;
+  }
+
+  return Math.max(0, Math.floor(total));
+};
+
 const serializeRiskRuleRequest = (input: UpsertRiskRuleInput): RiskRulePayload => {
   const positionLimit = normalizeLimitPayload({
     max_net: input.positionLimit?.maxNet,
@@ -400,7 +460,7 @@ const serializeRiskRuleRequest = (input: UpsertRiskRuleInput): RiskRulePayload =
     stop_loss_offset: input.type === 'fixed' ? input.stopLossOffset ?? null : null,
     take_profit_offset: input.type === 'fixed' ? input.takeProfitOffset ?? null : null,
     trailing_stop: trailing,
-    max_time_span: input.maxTimeSpan ?? null,
+    max_time_span: parseTimeSpanToMinutes(input.maxTimeSpan ?? null),
     notes: input.notes ?? null
   };
 };
@@ -410,10 +470,14 @@ export const createRiskRule = async (
   input: UpsertRiskRuleInput
 ): Promise<RiskRulePayload> => {
   const body = JSON.stringify(serializeRiskRuleRequest(input));
-  return fetchJson<RiskRulePayload>('/risk/rules', token, {
+  const response = await fetchJson<RiskRuleResponsePayload>('/risk/rules', token, {
     method: 'POST',
     body
   });
+  if (!response || typeof response !== 'object' || !response.rule) {
+    throw new RiskApiError('创建风险规则后未收到有效响应');
+  }
+  return response.rule;
 };
 
 export const updateRiskRule = async (
@@ -422,10 +486,14 @@ export const updateRiskRule = async (
   input: UpsertRiskRuleInput
 ): Promise<RiskRulePayload> => {
   const body = JSON.stringify(serializeRiskRuleRequest({ ...input, ruleId }));
-  return fetchJson<RiskRulePayload>(`/risk/rules/${encodeURIComponent(ruleId)}`, token, {
+  const response = await fetchJson<RiskRuleResponsePayload>(`/risk/rules/${encodeURIComponent(ruleId)}`, token, {
     method: 'PUT',
     body
   });
+  if (!response || typeof response !== 'object' || !response.rule) {
+    throw new RiskApiError('更新风险规则后未收到有效响应');
+  }
+  return response.rule;
 };
 
 export const fetchRiskRules = async (token: string): Promise<RiskRuleListResponse> => {

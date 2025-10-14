@@ -23,7 +23,6 @@ async def test_parquet_persistence_worker_writes_batches(tmp_path) -> None:
     settings = MarketDataPersistenceSettings(
         enabled=True,
         base_path=str(tmp_path),
-        bars_subdirectory="bars",
         dom_subdirectory="dom",
         flush_interval_seconds=0.1,
         max_batch_size=10,
@@ -111,7 +110,7 @@ async def test_parquet_persistence_worker_writes_batches(tmp_path) -> None:
     await asyncio.sleep(0)
     await worker.shutdown()
 
-    bars_dir = tmp_path / "bars" / "symbol=ES" / "timeframe=bar_1s" / "date=2024-05-21"
+    bars_dir = tmp_path / "bar_1s" / "symbol=ES" / "date=2024-05-21"
     dom_dir = tmp_path / "dom" / "symbol=ES" / "date=2024-05-21"
     dom_metrics_dir = tmp_path / "dom_metrics" / "symbol=ES" / "date=2024-05-21"
 

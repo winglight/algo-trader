@@ -1,0 +1,468 @@
+"""Background streaming of market data snapshots for WebSocket clients."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections import Counter
+from dataclasses import dataclass, field, replace
+from typing import Any, Iterable, Mapping
+
+from .market_data import MarketDataServiceClient, MarketDataServiceError
+from .market_subscriptions import MarketSubscriptionCoordinator, SubscriptionDetails
+from .websocket import WebSocketHub
+
+LOGGER = logging.getLogger(__name__)
+
+
+@dataclass(slots=True)
+class MarketStreamDiagnostics:
+    """Runtime diagnostics for a single polling stream."""
+
+    subscription_id: str
+    poll_count: int = 0
+    update_count: int = 0
+    error_count: int = 0
+    last_latency: float | None = None
+    last_error: str | None = None
+    current_interval: float = 0.0
+
+
+@dataclass(slots=True)
+class _StreamHandle:
+    """In-memory bookkeeping for an active market data stream."""
+
+    subscription_id: str
+    symbol: str
+    timeframe: str | None
+    enable_dom: bool
+    enable_ticker: bool
+    enable_bars: bool
+    topic_counts: Counter[str] = field(default_factory=Counter)
+    last_dom: Mapping[str, Any] | None = None
+    last_depth: Mapping[str, Any] | None = None
+    last_ticker: Mapping[str, Any] | None = None
+    last_bar: Mapping[str, Any] | None = None
+    stop_event: asyncio.Event = field(default_factory=asyncio.Event)
+    task: asyncio.Task[None] | None = None
+    current_interval: float = 0.0
+    min_interval: float = 0.0
+    max_interval: float = 0.0
+
+
+class MarketSubscriptionStreamManager:
+    """Poll downstream market data when push updates are unavailable."""
+
+    def __init__(
+        self,
+        hub: WebSocketHub,
+        coordinator: MarketSubscriptionCoordinator,
+        client: MarketDataServiceClient,
+        *,
+        poll_interval: float = 2.0,
+        min_poll_interval: float | None = None,
+        max_poll_interval: float | None = None,
+        throttle_backoff: float = 1.5,
+        throttle_recovery: float = 0.5,
+    ) -> None:
+        self._hub = hub
+        self._coordinator = coordinator
+        self._client = client
+        self._default_interval = max(poll_interval, 0.05)
+        if min_poll_interval is not None:
+            self._min_interval = max(min_poll_interval, 0.01)
+        else:
+            self._min_interval = max(self._default_interval * 0.5, 0.25)
+        if max_poll_interval is not None:
+            self._max_interval = max(max_poll_interval, self._min_interval)
+        else:
+            self._max_interval = max(self._default_interval * 6, self._default_interval)
+        self._throttle_backoff = throttle_backoff if throttle_backoff >= 1.0 else 1.0
+        self._throttle_recovery = (
+            throttle_recovery if 0.0 < throttle_recovery <= 1.0 else 0.5
+        )
+        self._lock = asyncio.Lock()
+        self._handles: dict[str, _StreamHandle] = {}
+        self._client_topics: dict[tuple[str, str], set[str]] = {}
+        self._client_subscriptions: dict[str, set[str]] = {}
+        self._diagnostics: dict[str, MarketStreamDiagnostics] = {}
+
+    async def register_subscription(
+        self, client_id: str, details: SubscriptionDetails
+    ) -> None:
+        """Ensure a polling task exists for the subscription."""
+
+        topics = {topic for topic in details.topics}
+        record = details.record
+        handle: _StreamHandle | None
+        async with self._lock:
+            handle = self._handles.get(record.subscription_id)
+            if handle is None:
+                handle = _StreamHandle(
+                    subscription_id=record.subscription_id,
+                    symbol=record.symbol,
+                    timeframe=record.timeframe,
+                    enable_dom=record.enable_dom,
+                    enable_ticker=record.enable_ticker,
+                    enable_bars=record.enable_bars,
+                    current_interval=self._default_interval,
+                    min_interval=self._min_interval,
+                    max_interval=self._max_interval,
+                )
+                self._handles[record.subscription_id] = handle
+                self._diagnostics[record.subscription_id] = MarketStreamDiagnostics(
+                    subscription_id=record.subscription_id,
+                    current_interval=self._default_interval,
+                )
+            else:
+                handle.symbol = record.symbol
+                handle.timeframe = record.timeframe
+                handle.enable_dom = record.enable_dom
+                handle.enable_ticker = record.enable_ticker
+                handle.enable_bars = record.enable_bars
+                handle.min_interval = self._min_interval
+                handle.max_interval = self._max_interval
+                if handle.current_interval <= 0:
+                    handle.current_interval = self._default_interval
+                diagnostics = self._diagnostics.get(record.subscription_id)
+                if diagnostics is not None:
+                    diagnostics.current_interval = handle.current_interval
+
+            # Update topic reference counts for the client
+            key = (client_id, record.subscription_id)
+            current = self._client_topics.get(key)
+            if current:
+                for topic in current:
+                    handle.topic_counts[topic] = max(handle.topic_counts[topic] - 1, 0)
+            self._client_topics[key] = topics
+            for topic in topics:
+                handle.topic_counts[topic] += 1
+
+            self._client_subscriptions.setdefault(client_id, set()).add(
+                record.subscription_id
+            )
+
+            if details.snapshots.get("dom"):
+                snapshot = dict(details.snapshots["dom"])
+                handle.last_dom = snapshot
+                handle.last_depth = snapshot
+            if details.snapshots.get("ticker"):
+                handle.last_ticker = dict(details.snapshots["ticker"])
+            if details.snapshots.get("bars"):
+                handle.last_bar = dict(details.snapshots["bars"])
+
+            if handle.task is None or handle.task.done():
+                handle.stop_event.clear()
+                handle.task = asyncio.create_task(self._run_stream(handle))
+
+    async def remove_topics(
+        self,
+        client_id: str,
+        topics: Iterable[str] | None,
+    ) -> None:
+        """Reduce topic reference counts for a client and stop idle streams."""
+
+        lowered = {topic for topic in topics or []}
+        async with self._lock:
+            subscription_ids = list(self._client_subscriptions.get(client_id, set()))
+            for subscription_id in subscription_ids:
+                key = (client_id, subscription_id)
+                registered = self._client_topics.get(key)
+                if not registered:
+                    continue
+                if not lowered:
+                    topics_to_remove = set(registered)
+                else:
+                    topics_to_remove = {topic for topic in lowered if topic in registered}
+                if not topics_to_remove:
+                    continue
+                handle = self._handles.get(subscription_id)
+                if handle is None:
+                    continue
+                for topic in topics_to_remove:
+                    handle.topic_counts[topic] = max(handle.topic_counts[topic] - 1, 0)
+                    registered.discard(topic)
+                if not registered:
+                    self._client_topics.pop(key, None)
+                    self._client_subscriptions.get(client_id, set()).discard(subscription_id)
+                if all(count <= 0 for count in handle.topic_counts.values()):
+                    await self._schedule_stop_locked(handle)
+
+    async def release_client(self, client_id: str) -> None:
+        """Remove all topic contributions for a client."""
+
+        async with self._lock:
+            subscription_ids = self._client_subscriptions.pop(client_id, set())
+            for subscription_id in subscription_ids:
+                key = (client_id, subscription_id)
+                topics = self._client_topics.pop(key, set())
+                handle = self._handles.get(subscription_id)
+                if handle is None:
+                    continue
+                for topic in topics:
+                    handle.topic_counts[topic] = max(handle.topic_counts[topic] - 1, 0)
+                if all(count <= 0 for count in handle.topic_counts.values()):
+                    await self._schedule_stop_locked(handle)
+
+    async def stop_streams(self, subscription_ids: Iterable[str]) -> None:
+        """Stop polling tasks for the provided subscription identifiers."""
+
+        async with self._lock:
+            for subscription_id in subscription_ids:
+                handle = self._handles.get(subscription_id)
+                if handle is None:
+                    continue
+                await self._schedule_stop_locked(handle)
+
+    async def _schedule_stop_locked(self, handle: _StreamHandle) -> None:
+        """Mark a handle for shutdown and detach bookkeeping state."""
+
+        if handle.subscription_id not in self._handles:
+            return
+        LOGGER.info(
+            "Stopping polling stream for subscription %s", handle.subscription_id
+        )
+        self._handles.pop(handle.subscription_id, None)
+        self._diagnostics.pop(handle.subscription_id, None)
+        handle.stop_event.set()
+        # Remove per-client bookkeeping entries referencing the handle
+        for key in [
+            key
+            for key in self._client_topics
+            if key[1] == handle.subscription_id
+        ]:
+            self._client_topics.pop(key, None)
+        for client_id, subscriptions in self._client_subscriptions.items():
+            subscriptions.discard(handle.subscription_id)
+        task = handle.task
+        if task is not None and not task.done():
+            task.add_done_callback(lambda _: None)
+
+    async def _run_stream(self, handle: _StreamHandle) -> None:
+        LOGGER.info(
+            "Starting polling stream for subscription %s", handle.subscription_id
+        )
+        loop = asyncio.get_running_loop()
+        try:
+            while not handle.stop_event.is_set():
+                active_topics, symbol, timeframe, fetch_dom, fetch_ticker, fetch_bar = (
+                    await self._snapshot_stream_requirements(handle.subscription_id)
+                )
+                if active_topics is None:
+                    return
+                updates: list[tuple[str, Mapping[str, Any]]] = []
+                snapshots: dict[str, Mapping[str, Any]] = {}
+                error: Exception | None = None
+                start = loop.time()
+                try:
+                    if fetch_dom:
+                        dom_snapshot = await self._client.fetch_latest_dom(
+                            handle.subscription_id
+                        )
+                        dom_payload = dom_snapshot.model_dump()
+                        updates.append(("market.dom", dom_payload))
+                        updates.append(("market.depth", dom_payload))
+                        snapshots["dom"] = dom_payload
+                    if fetch_ticker:
+                        ticker_snapshot = await self._client.fetch_latest_ticker(
+                            handle.subscription_id
+                        )
+                        ticker_payload = ticker_snapshot.model_dump()
+                        updates.append(("market.ticker", ticker_payload))
+                        snapshots["ticker"] = ticker_payload
+                    if fetch_bar:
+                        bar_snapshot = await self._client.fetch_latest_bar(
+                            handle.subscription_id
+                        )
+                        bar_payload = bar_snapshot.model_dump()
+                        updates.append(("market.bar", bar_payload))
+                        snapshots["bars"] = bar_payload
+                except MarketDataServiceError as exc:
+                    error = exc
+                    LOGGER.debug(
+                        "Polling subscription %s failed: %s",
+                        handle.subscription_id,
+                        exc,
+                    )
+                except Exception as exc:  # pragma: no cover - defensive logging
+                    error = exc
+                    LOGGER.exception(
+                        "Unexpected error while polling subscription %s",
+                        handle.subscription_id,
+                    )
+
+                applied = False
+                if updates:
+                    applied = await self._commit_updates(
+                        handle.subscription_id,
+                        updates,
+                        snapshots,
+                        active_topics,
+                        symbol,
+                        timeframe,
+                    )
+
+                latency = loop.time() - start
+                await self._record_poll_outcome(
+                    handle,
+                    had_updates=applied,
+                    latency=latency,
+                    error=error,
+                )
+
+                try:
+                    await asyncio.wait_for(
+                        handle.stop_event.wait(), timeout=handle.current_interval
+                    )
+                except asyncio.TimeoutError:
+                    continue
+        finally:
+            LOGGER.info(
+                "Polling stream for subscription %s stopped", handle.subscription_id
+            )
+
+    async def _snapshot_stream_requirements(
+        self, subscription_id: str
+    ) -> tuple[
+        set[str] | None,
+        str,
+        str | None,
+        bool,
+        bool,
+        bool,
+    ]:
+        async with self._lock:
+            handle = self._handles.get(subscription_id)
+            if handle is None:
+                return (None, "", None, False, False, False)
+            active_topics = {
+                topic for topic, count in handle.topic_counts.items() if count > 0
+            }
+            if not active_topics:
+                return (active_topics, handle.symbol, handle.timeframe, False, False, False)
+            fetch_dom = handle.enable_dom and any(
+                topic in active_topics for topic in ("market.dom", "market.depth")
+            )
+            fetch_ticker = handle.enable_ticker and "market.ticker" in active_topics
+            fetch_bar = handle.enable_bars and "market.bar" in active_topics
+            return (
+                active_topics,
+                handle.symbol,
+                handle.timeframe,
+                fetch_dom,
+                fetch_ticker,
+                fetch_bar,
+            )
+
+    async def _commit_updates(
+        self,
+        subscription_id: str,
+        updates: list[tuple[str, Mapping[str, Any]]],
+        snapshots: Mapping[str, Mapping[str, Any]],
+        active_topics: set[str],
+        symbol: str,
+        timeframe: str | None,
+    ) -> bool:
+        broadcasts: list[tuple[str, Mapping[str, Any]]] = []
+        async with self._lock:
+            handle = self._handles.get(subscription_id)
+            if handle is None:
+                return False
+            for event, payload in updates:
+                if event == "market.dom" or event == "market.depth":
+                    if not payload:
+                        continue
+                    if event == "market.dom":
+                        if handle.last_dom == payload:
+                            continue
+                    else:
+                        if handle.last_depth == payload:
+                            continue
+                    if event in active_topics:
+                        broadcasts.append((event, payload))
+                    if event == "market.dom":
+                        handle.last_dom = dict(payload)
+                    else:
+                        handle.last_depth = dict(payload)
+                elif event == "market.ticker":
+                    if handle.last_ticker == payload:
+                        continue
+                    handle.last_ticker = dict(payload)
+                    if event in active_topics:
+                        broadcasts.append((event, payload))
+                elif event == "market.bar":
+                    if handle.last_bar == payload:
+                        continue
+                    handle.last_bar = dict(payload)
+                    if event in active_topics:
+                        broadcasts.append((event, payload))
+
+        if not broadcasts:
+            return False
+
+        if snapshots:
+            await self._coordinator.update_snapshots(subscription_id, snapshots)
+
+        for event, payload in broadcasts:
+            enriched = dict(payload)
+            enriched.setdefault("symbol", symbol)
+            if timeframe is not None:
+                enriched.setdefault("timeframe", timeframe)
+            await self._hub.broadcast(event, enriched)
+
+        return True
+
+    async def _record_poll_outcome(
+        self,
+        handle: _StreamHandle,
+        *,
+        had_updates: bool,
+        latency: float,
+        error: Exception | None,
+    ) -> None:
+        async with self._lock:
+            diagnostics = self._diagnostics.get(handle.subscription_id)
+            if diagnostics is not None:
+                diagnostics.poll_count += 1
+                diagnostics.last_latency = latency
+                if had_updates:
+                    diagnostics.update_count += 1
+                if error is not None:
+                    diagnostics.error_count += 1
+                    diagnostics.last_error = str(error)
+
+            if error is None and had_updates:
+                handle.current_interval = max(
+                    handle.min_interval,
+                    handle.current_interval * self._throttle_recovery,
+                )
+            elif error is None:
+                handle.current_interval = min(
+                    handle.max_interval,
+                    handle.current_interval * self._throttle_backoff,
+                )
+            else:
+                handle.current_interval = min(
+                    handle.max_interval,
+                    handle.current_interval * self._throttle_backoff,
+                )
+
+            if diagnostics is not None:
+                diagnostics.current_interval = handle.current_interval
+
+    async def get_diagnostics(
+        self, subscription_id: str | None = None
+    ) -> dict[str, MarketStreamDiagnostics] | MarketStreamDiagnostics | None:
+        """Return a snapshot of polling diagnostics for active streams."""
+
+        async with self._lock:
+            if subscription_id is not None:
+                diagnostics = self._diagnostics.get(subscription_id)
+                if diagnostics is None:
+                    return None
+                return replace(diagnostics)
+            return {
+                key: replace(diagnostics)
+                for key, diagnostics in self._diagnostics.items()
+            }
+
