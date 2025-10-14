@@ -1149,7 +1149,7 @@ export const fetchStrategyDetail = async (
   token: string,
   strategyId: string
 ): Promise<StrategyDetailResponsePayload> => {
-  return requestJson<StrategyDetailResponsePayload>(`/strategies/${strategyId}`, token);
+  return requestJson<StrategyDetailResponsePayload>(`/strategy/${strategyId}`, token);
 };
 
 export const fetchStrategyRuntimeDetail = async (
@@ -1161,7 +1161,7 @@ export const fetchStrategyRuntimeDetail = async (
     searchParams.set('refresh', 'true');
   }
   const query = searchParams.toString();
-  const endpoint = `/strategies/${params.strategyId}/runtime${query ? `?${query}` : ''}`;
+  const endpoint = `/strategy/${params.strategyId}/runtime${query ? `?${query}` : ''}`;
   return requestJson<StrategyRuntimeResponsePayload>(endpoint, token);
 };
 
@@ -1169,7 +1169,7 @@ export const fetchStrategyRiskSettingsDetail = async (
   token: string,
   strategyId: string
 ): Promise<StrategyRiskSettingsResponse> => {
-  return requestJson<StrategyRiskSettingsResponse>(`/strategies/${strategyId}/risk-settings`, token);
+  return requestJson<StrategyRiskSettingsResponse>(`/strategy/${strategyId}/risk-settings`, token);
 };
 
 export const postStrategySummaryUpdate = async (
@@ -1193,7 +1193,7 @@ export const postStrategySummaryUpdate = async (
     body.strategy_origin = params.strategyOrigin;
   }
   return requestJson<StrategySummaryUpdateResponse>(
-    `/strategies/${params.strategyId}/summary`,
+    `/strategy/${params.strategyId}/summary`,
     token,
     {
       method: 'POST',
@@ -1223,7 +1223,7 @@ export const postStrategyRiskSettings = async (
     body.notify_on_breach = params.notifyOnBreach;
   }
   return requestJson<StrategyRiskSettingsResponse>(
-    `/strategies/${params.strategyId}/risk-settings`,
+    `/strategy/${params.strategyId}/risk-settings`,
     token,
     {
       method: 'POST',

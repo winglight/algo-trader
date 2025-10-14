@@ -14,6 +14,9 @@ COPY docs ./docs
 COPY demo ./demo
 COPY .env.example ./
 
+# Ensure a default .env is available without overwriting a user-provided one
+RUN if [ -f ".env.example" ] && [ ! -f ".env" ]; then cp .env.example .env; fi
+
 ENV PYTHONPATH=/app/src \
     APP_ENV=production \
     LOG_DIR=/app/logs \
