@@ -19,8 +19,12 @@ try:  # pragma: no cover - optional dependency import guard
     from parquet_io import ParquetWriter  # type: ignore[import-not-found]
     from parquet_io.schema import ensure_schema  # type: ignore[import-not-found]
 except ImportError:  # pragma: no cover - optional dependency
-    ParquetWriter = None  # type: ignore[assignment]
-    ensure_schema = None  # type: ignore[assignment]
+    try:  # pragma: no cover - development fallback when PYTHONPATH lacks ``src``
+        from src.parquet_io import ParquetWriter  # type: ignore[import-not-found]
+        from src.parquet_io.schema import ensure_schema  # type: ignore[import-not-found]
+    except ImportError:
+        ParquetWriter = None  # type: ignore[assignment]
+        ensure_schema = None  # type: ignore[assignment]
 
 __all__ = ["ParquetPersistenceWorker"]
 
