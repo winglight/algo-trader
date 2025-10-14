@@ -10,7 +10,7 @@
   color: var(--color-text-tertiary);
   border: 1px dashed rgba(148, 163, 184, 0.35);
   border-radius: var(--radius-md);
-  background: rgba(15, 23, 42, 0.4);
+  background: #f6f8ff;
 }
 
 .item {
@@ -21,7 +21,7 @@
   padding: 16px 20px;
   border-radius: var(--radius-md);
   border: 1px solid rgba(148, 163, 184, 0.18);
-  background: rgba(15, 23, 42, 0.6);
+  background: #f6f8ff;
   cursor: pointer;
   transition: border-color 0.2s ease, background 0.2s ease, transform 0.2s ease;
   text-align: left;
