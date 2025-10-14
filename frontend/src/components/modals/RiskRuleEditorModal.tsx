@@ -415,7 +415,8 @@ function RiskRuleEditorModal({
       takeProfitOffset: parseNullableNumber(form.takeProfitOffset),
       trailingDistance: parseNullableNumber(form.trailingDistance),
       trailingPercent: parseNullableNumber(form.trailingPercent),
-      maxTimeSpan: form.maxTimeSpan.trim() || null,
+      maxTimeSpan:
+        typeof form.maxTimeSpan === 'string' ? form.maxTimeSpan.trim() || null : null,
       positionLimit: {
         maxNet: parseNullableNumber(form.positionLimit.maxNet),
         maxLong: parseNullableNumber(form.positionLimit.maxLong),

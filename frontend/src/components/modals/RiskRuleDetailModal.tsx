@@ -1,6 +1,9 @@
+import { useEffect, useState } from 'react';
 import Modal from './Modal';
 import styles from './RiskRuleDetailModal.module.css';
-import type { RiskRuleItem } from '@features/dashboard/types';
+import type { OrderItem, RiskRuleItem } from '@features/dashboard/types';
+import { useAppSelector } from '@store/hooks';
+import { listOrders, OrdersApiError } from '@services/ordersApi';
 
 interface RiskRuleDetailModalProps {
   open: boolean;
@@ -15,7 +18,99 @@ const formatNumber = (value?: number | null, digits = 2): string => {
   return value.toFixed(digits);
 };
 
+const formatSide = (side: OrderItem['side']): string => {
+  return side === 'sell' ? '卖出' : '买入';
+};
+
+const STATUS_LABELS: Record<OrderItem['status'], string> = {
+  working: '进行中',
+  filled: '已成交',
+  cancelled: '已撤销',
+  rejected: '已拒绝',
+  pending: '待提交'
+};
+
+const formatStatus = (status: OrderItem['status']): string => {
+  return STATUS_LABELS[status] ?? status;
+};
+
+const formatQuantity = (value: number): string => {
+  if (!Number.isFinite(value)) {
+    return '—';
+  }
+  const digits = Math.abs(value) < 1 ? 2 : 0;
+  return value.toLocaleString('en-US', {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: Math.max(digits, 2)
+  });
+};
+
+const formatDateTime = (value: string | undefined): string => {
+  if (!value) {
+    return '—';
+  }
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return '—';
+  }
+  return date.toLocaleString();
+};
+
 function RiskRuleDetailModal({ open, rule, onClose }: RiskRuleDetailModalProps) {
+  const token = useAppSelector((state) => state.auth.token);
+  const [orders, setOrders] = useState<OrderItem[]>([]);
+  const [ordersLoading, setOrdersLoading] = useState(false);
+  const [ordersError, setOrdersError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!open || !rule) {
+      setOrders([]);
+      setOrdersError(null);
+      setOrdersLoading(false);
+      return () => {
+        cancelled = true;
+      };
+    }
+    if (!token) {
+      setOrders([]);
+      setOrdersError('无法获取关联订单：缺少认证信息');
+      setOrdersLoading(false);
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    setOrdersLoading(true);
+    setOrdersError(null);
+    void listOrders(token, { ruleId: rule.id, pageSize: 20, source: 'risk' })
+      .then((result) => {
+        if (cancelled) {
+          return;
+        }
+        setOrders(result.items);
+      })
+      .catch((error) => {
+        if (cancelled) {
+          return;
+        }
+        if (error instanceof OrdersApiError) {
+          setOrdersError(error.message);
+        } else {
+          setOrdersError('加载关联订单失败');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setOrdersLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, rule, token]);
+
   return (
     <Modal
       open={open}
@@ -77,6 +172,44 @@ function RiskRuleDetailModal({ open, rule, onClose }: RiskRuleDetailModalProps) 
             </div>
           </div>
           {rule.notes ? <div className={styles.notes}>{rule.notes}</div> : null}
+          <section className={styles.ordersSection}>
+            <div className={styles.ordersHeader}>
+              <h4 className={styles.ordersTitle}>关联订单</h4>
+              {ordersLoading ? <span className={styles.ordersStatus}>加载中…</span> : null}
+            </div>
+            {ordersError ? <div className={styles.error}>{ordersError}</div> : null}
+            {!ordersLoading && !ordersError && orders.length === 0 ? (
+              <div className={styles.ordersEmpty}>暂无关联订单记录</div>
+            ) : null}
+            {!ordersError && orders.length > 0 ? (
+              <div className={styles.ordersTableWrapper}>
+                <table className={styles.ordersTable}>
+                  <thead>
+                    <tr>
+                      <th>订单号</th>
+                      <th>方向</th>
+                      <th>数量</th>
+                      <th>价格</th>
+                      <th>状态</th>
+                      <th>更新时间</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {orders.map((order) => (
+                      <tr key={`${order.id}-${order.updatedAt}`}>
+                        <td>{order.id}</td>
+                        <td>{formatSide(order.side)}</td>
+                        <td>{formatQuantity(order.quantity)}</td>
+                        <td>{formatNumber(order.price ?? null)}</td>
+                        <td>{formatStatus(order.status)}</td>
+                        <td>{formatDateTime(order.updatedAt)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : null}
+          </section>
         </>
       ) : null}
     </Modal>
