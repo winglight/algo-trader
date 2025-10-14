@@ -71,7 +71,7 @@ interface SubscriptionAckPayload extends WebSocketEventPayload {
   metadata?: Record<string, unknown> | null;
   capabilities?: Record<string, unknown> | null;
   snapshot?: Record<string, unknown> | null;
-  snapshots?: Record<string, unknown> | null;
+  snapshots?: Record<string, unknown> | unknown[] | null;
   error?: unknown;
   ok?: boolean;
   success?: boolean;
