@@ -408,9 +408,10 @@
 
 .runtimeLogHeaderRow {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   justify-content: space-between;
   gap: 12px;
+  flex-wrap: wrap;
 }
 
 .runtimeLogTitle {
@@ -424,6 +425,9 @@
 .runtimeLogHint {
   font-size: 0.75rem;
   color: var(--color-text-tertiary);
+  white-space: normal;
+  line-height: 1.35;
+  text-align: right;
 }
 
 .runtimeLogList {

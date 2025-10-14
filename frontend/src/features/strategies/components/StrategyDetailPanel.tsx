@@ -200,6 +200,40 @@ const formatTimestamp = (value: string | null | undefined): string => {
   }
 };
 
+const buildDataFeedHint = (metrics: DomRuntimeMetricsViewModel): string | null => {
+  const parts: string[] = [];
+
+  if (metrics.dataPushActive) {
+    parts.push('推送中');
+  } else if (metrics.dataPushEnabled) {
+    parts.push('待激活');
+  } else {
+    parts.push('未启用');
+  }
+
+  if (metrics.dataPushSubscription) {
+    parts.push(`订阅 ${metrics.dataPushSubscription}`);
+  }
+
+  if (metrics.dataPushSymbol) {
+    parts.push(`标的 ${metrics.dataPushSymbol}`);
+  }
+
+  if (metrics.dataPushLastTimestamp) {
+    parts.push(`上次DOM ${metrics.dataPushLastTimestamp}`);
+  }
+
+  if (metrics.dataFeedLogs.length) {
+    parts.push(`Latest ${metrics.dataFeedLogs.length} entries`);
+  }
+
+  if (!parts.length) {
+    return null;
+  }
+
+  return parts.join(' · ');
+};
+
 const resolveMetricValue = (
   summary: Record<string, number | string | null>,
   keys: string[]
@@ -723,6 +757,7 @@ function StrategyDetailPanel({
   ]);
 
   const domRuntimeMetrics = useDomRuntimeMetrics(runtimeDetail);
+  const runtimeLogHintText = buildDataFeedHint(domRuntimeMetrics);
 
   const performanceSummary = useMemo(
     () => performance?.summary ?? {},
@@ -1224,10 +1259,8 @@ function StrategyDetailPanel({
               <div className={styles.runtimeLogSection}>
                 <div className={styles.runtimeLogHeaderRow}>
                   <div className={styles.runtimeLogTitle}>Data Feed Log</div>
-                  {domRuntimeMetrics.dataFeedLogs.length ? (
-                    <div className={styles.runtimeLogHint}>
-                      Latest {domRuntimeMetrics.dataFeedLogs.length} entries
-                    </div>
+                  {runtimeLogHintText ? (
+                    <div className={styles.runtimeLogHint}>{runtimeLogHintText}</div>
                   ) : null}
                 </div>
                 {domRuntimeMetrics.dataFeedLogs.length ? (
