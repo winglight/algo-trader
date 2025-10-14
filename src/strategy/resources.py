@@ -20,6 +20,9 @@ from .runner import StrategyRunner
 from .base import StrategyManager, StrategyRegistrationError
 from .templates import DomMomentumStrategy, MeanReversionStrategy
 
+from ..redis_client.manager import RedisClientManager
+from ..redis_client.pubsub import PubSubChannel
+
 __all__ = ["StrategyServiceResources"]
 
 
@@ -41,6 +44,8 @@ class StrategyServiceResources:
     shared_dependencies: dict[str, Any] = field(default_factory=dict)
     repository: StrategyRepository | None = None
     risk_repository: StrategyRiskSettingsRepository | None = None
+    redis_manager: RedisClientManager | None = None
+    pubsub_channel: PubSubChannel | None = None
     _settings: "StrategyServiceSettings | None" = field(
         default=None, init=False, repr=False
     )
@@ -52,6 +57,23 @@ class StrategyServiceResources:
             from src.strategy_service.config import StrategyServiceSettings
 
             self._settings = StrategyServiceSettings()
+
+        if settings is not None:
+            channel_dependencies: dict[str, Any] = {}
+            if settings.market_data_channel_prefix:
+                channel_dependencies["redis_channel_prefix"] = (
+                    settings.market_data_channel_prefix
+                )
+            if settings.market_data_dom_channel:
+                channel_dependencies["dom_channel"] = settings.market_data_dom_channel
+            if settings.market_data_ticker_channel:
+                channel_dependencies["ticker_channel"] = (
+                    settings.market_data_ticker_channel
+                )
+            if settings.market_data_bar_channel:
+                channel_dependencies["bar_channel"] = settings.market_data_bar_channel
+            for key, value in channel_dependencies.items():
+                self.shared_dependencies.setdefault(key, value)
 
         if self.performance_service is None:
             store = InMemoryMetricsStore()
@@ -93,6 +115,7 @@ class StrategyServiceResources:
         updates: dict[str, Any] = {}
         if pubsub is not None:
             updates["pubsub"] = pubsub
+            self.pubsub_channel = pubsub
         if candle_history_loader is not None:
             updates["candle_history_loader"] = candle_history_loader
         if not updates:
