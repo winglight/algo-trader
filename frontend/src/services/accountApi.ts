@@ -85,6 +85,16 @@ const metric = (metrics: Record<string, number>, keys: string[], fallback = 0): 
   return fallback;
 };
 
+const optionalMetric = (metrics: Record<string, number>, keys: string[]): number | null => {
+  for (const key of keys) {
+    const value = metrics[key];
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      return value;
+    }
+  }
+  return null;
+};
+
 export const mapAccountSummary = (payload: AccountSummaryPayload): AccountSummary => {
   const metrics = payload.metrics ?? {};
   const equity = metric(metrics, ['NetLiquidation', 'EquityWithLoanValue']);
@@ -97,7 +107,7 @@ export const mapAccountSummary = (payload: AccountSummaryPayload): AccountSummar
   );
   const realized = metric(metrics, ['RealizedPnL']);
   const unrealized = metric(metrics, ['UnrealizedPnL']);
-  const daily = metric(metrics, ['DailyPnL', 'RealizedPnL']);
+  const realizedToday = optionalMetric(metrics, ['DailyPnL', 'RealizedPnLToday', 'PnLDay']);
   const marginRatio = equity > 0 ? marginUsed / equity : 0;
 
   return {
@@ -107,10 +117,9 @@ export const mapAccountSummary = (payload: AccountSummaryPayload): AccountSummar
     equity,
     available,
     marginUsed,
-    pnlDaily: daily,
-    pnlTotal: realized + unrealized,
     pnlRealized: realized,
     pnlUnrealized: unrealized,
+    pnlRealizedToday: realizedToday,
     marginRatio,
     updatedAt: payload.updated_at
   };

@@ -29,6 +29,7 @@ interface MarketMonitorPanelProps {
   availability: MarketAvailability | null;
   fallbackMode: MarketFallbackMode | null;
   subscription: MarketSubscriptionState;
+  subscriptionNotice?: string | null;
   monitorActive: boolean;
   domSeries: DomTrendPoint[];
   signals: DomSignal[];
@@ -209,16 +210,33 @@ interface DistributionMarker {
   percent: number;
 }
 
+const DISTRIBUTION_LABEL_MAP: Record<DistributionMarker['key'], string> = {
+  low: 'Low',
+  open: 'Open',
+  close: 'Close',
+  high: 'High'
+};
+
+type EnrichedDistributionMarker = DistributionMarker & {
+  displayValue: string;
+  accessibleLabel: string;
+  tooltip: string;
+};
+
 const clampPercent = (value: number | null, fallback: number): number => {
+  const boundedFallback = Math.max(0, Math.min(100, fallback));
   if (value == null || Number.isNaN(value)) {
-    return fallback;
+    return boundedFallback;
   }
   return Math.max(0, Math.min(100, value));
 };
 
+const isFiniteNumber = (value: number | null | undefined): value is number =>
+  value != null && Number.isFinite(value);
+
 const computeDistribution = (
   bars: MarketBar[],
-  markerValues: { open: number | null; close: number | null }
+  markerValues: { open: number | null; close: number | null; fallbackOpen?: number | null; fallbackClose?: number | null }
 ) => {
   if (!bars.length) {
     return { low: null, high: null, markers: [] as DistributionMarker[] };
@@ -236,24 +254,38 @@ const computeDistribution = (
   const high = Math.max(...highs);
   const range = high - low;
   const percentFor = (value: number | null): number | null => {
-    if (value == null || Number.isNaN(value) || !Number.isFinite(value) || range <= 0) {
+    if (!isFiniteNumber(value) || range <= 0) {
       return null;
     }
-    return ((value - low) / range) * 100;
+    const ratio = ((value - low) / range) * 100;
+    if (!Number.isFinite(ratio)) {
+      return null;
+    }
+    return Math.max(0, Math.min(100, ratio));
   };
+  const resolvedOpen = isFiniteNumber(markerValues.open)
+    ? markerValues.open
+    : isFiniteNumber(markerValues.fallbackOpen)
+      ? markerValues.fallbackOpen
+      : null;
+  const resolvedClose = isFiniteNumber(markerValues.close)
+    ? markerValues.close
+    : isFiniteNumber(markerValues.fallbackClose)
+      ? markerValues.fallbackClose
+      : null;
   const markers: DistributionMarker[] = [
     { key: 'low', label: 'L', value: low, percent: 0 },
     {
       key: 'open',
       label: 'O',
-      value: markerValues.open,
-      percent: clampPercent(percentFor(markerValues.open), 0)
+      value: resolvedOpen,
+      percent: clampPercent(percentFor(resolvedOpen), 0)
     },
     {
       key: 'close',
       label: 'C',
-      value: markerValues.close,
-      percent: clampPercent(percentFor(markerValues.close), 50)
+      value: resolvedClose,
+      percent: clampPercent(percentFor(resolvedClose), 50)
     },
     { key: 'high', label: 'H', value: high, percent: 100 }
   ];
@@ -270,6 +302,7 @@ function MarketMonitorPanel({
   availability,
   fallbackMode,
   subscription,
+  subscriptionNotice = null,
   monitorActive,
   domSeries,
   signals,
@@ -309,9 +342,17 @@ function MarketMonitorPanel({
     () =>
       computeDistribution(bars, {
         open: latestBar?.open ?? null,
-        close: effectiveClosePrice
+        close: effectiveClosePrice,
+        fallbackOpen: previousBar?.close ?? previousBar?.open ?? null,
+        fallbackClose: previousBar?.close ?? previousBar?.open ?? null
       }),
-    [bars, latestBar?.open, effectiveClosePrice]
+    [
+      bars,
+      effectiveClosePrice,
+      latestBar?.open,
+      previousBar?.close,
+      previousBar?.open
+    ]
   );
   const computedPnl = useMemo(() => computePnl(position, markPrice), [position, markPrice]);
   const livePnlValue = position?.pnl ?? computedPnl.value;
@@ -383,17 +424,41 @@ function MarketMonitorPanel({
 
   const avgPrice = position?.avgPrice ?? null;
   const positionSymbol = position?.symbol ?? selectedSymbol;
+  const symbolMetadata = useMemo(() => {
+    const target = positionSymbol?.toUpperCase() ?? selectedSymbol?.toUpperCase();
+    if (!target) {
+      return null;
+    }
+    const direct = symbols.find((item) => item.symbol.toUpperCase() === target);
+    if (direct) {
+      return direct;
+    }
+    const root = target.replace(/\d+.*/, '');
+    return symbols.find((item) => item.symbol.toUpperCase() === root) ?? null;
+  }, [positionSymbol, selectedSymbol, symbols]);
+  const priceTickSize = symbolMetadata?.tickSize ?? undefined;
   const stopLossPercent = avgPrice && stopLossPrice != null ? ((stopLossPrice - avgPrice) / avgPrice) * 100 : null;
   const takeProfitPercent = avgPrice && takeProfitPrice != null ? ((takeProfitPrice - avgPrice) / avgPrice) * 100 : null;
 
   const positionNotional =
     position && markPrice != null ? markPrice * Math.abs(position.quantity ?? 0) : null;
 
-  const formattedMarkPrice = formatPriceWithTick(markPrice, positionSymbol);
-  const formattedLastPrice = formatPriceWithTick(effectiveClosePrice, positionSymbol);
-  const formattedAvgPrice = formatPriceWithTick(avgPrice, positionSymbol);
-  const formattedLow = formatPriceWithTick(distribution.low, positionSymbol);
-  const formattedHigh = formatPriceWithTick(distribution.high, positionSymbol);
+  const formattedMarkPrice = formatPriceWithTick(markPrice, positionSymbol, {
+    tickSize: priceTickSize,
+    reference: effectiveClosePrice ?? undefined
+  });
+  const formattedLastPrice = formatPriceWithTick(effectiveClosePrice, positionSymbol, {
+    tickSize: priceTickSize
+  });
+  const formattedAvgPrice = formatPriceWithTick(avgPrice, positionSymbol, {
+    tickSize: priceTickSize
+  });
+  const formattedLow = formatPriceWithTick(distribution.low, positionSymbol, {
+    tickSize: priceTickSize
+  });
+  const formattedHigh = formatPriceWithTick(distribution.high, positionSymbol, {
+    tickSize: priceTickSize
+  });
   const changeValueClass =
     changeValue != null && !Number.isNaN(changeValue)
       ? changeValue >= 0
@@ -460,7 +525,7 @@ function MarketMonitorPanel({
     return next;
   }, [effectiveLastPrice, fixedRule, position, stopLossPrice, takeProfitPrice]);
 
-  const distributionMarkers = useMemo(
+  const distributionMarkers = useMemo<EnrichedDistributionMarker[]>(
     () =>
       distribution.markers.map((marker) => {
         let value: string;
@@ -473,7 +538,16 @@ function MarketMonitorPanel({
         } else {
           value = formatPriceWithTick(marker.value, positionSymbol);
         }
-        return { ...marker, displayValue: value };
+        const markerLabel = DISTRIBUTION_LABEL_MAP[marker.key];
+        const tooltipValue = isFiniteNumber(marker.value)
+          ? formatPriceWithTick(marker.value, positionSymbol, { tickSize: priceTickSize })
+          : value;
+        return {
+          ...marker,
+          displayValue: value,
+          accessibleLabel: `${markerLabel} ${tooltipValue}`,
+          tooltip: `${markerLabel}: ${tooltipValue}`
+        };
       }),
     [distribution.markers, formattedHigh, formattedLastPrice, formattedLow, positionSymbol]
   );
@@ -619,26 +693,8 @@ function MarketMonitorPanel({
             <span className={styles.monitorIndicator} aria-hidden="true" />
             监控
           </button>
-          <div className={styles.toolbarQuickActions}>
-            <button
-              type="button"
-              className={styles.quickButton}
-              onClick={handleQuickClose}
-              disabled={!position}
-            >
-              Cls P
-            </button>
-            <button
-              type="button"
-              className={styles.quickButton}
-              onClick={handleQuickReverse}
-              disabled={!position}
-            >
-              Rev O
-            </button>
-          </div>
         </div>
-      </div>
+        </div>
       <div className={styles.body}>
         {!monitorActive ? (
           <div className={styles.monitorPaused}>
@@ -646,74 +702,144 @@ function MarketMonitorPanel({
           </div>
         ) : null}
         <div className={styles.summaryGrid}>
-          <div className={`${styles.statusCard} ${styles.summaryCard}`}>
+          <section className={styles.statusCard}>
             <div className={styles.summaryHeader}>
-              <span className={styles.statusLabel}>Today&apos;s change</span>
+              <span className={styles.summaryLabel}>Today&apos;s change</span>
               <div className={styles.summaryValues}>
-                <span className={`${styles.statusValue} ${changeValueClass}`.trim()}>{formatCurrency(changeValue)}</span>
-                <span className={`${styles.statusSub} ${changePercentClass}`.trim()}>{formatPercent(changePercent)}</span>
-              </div>
-            </div>
-          <div className={styles.summaryDistribution}>
-            <span className={styles.statusLabel}>Intraday price distribution</span>
-            <div className={styles.rangeTrack}>
-              <div className={styles.rangeRail} />
-              {distributionMarkers.map((marker) => (
-                <div
-                  key={marker.key}
-                  className={`${styles.rangeMarker} ${styles[`rangeMarker${marker.key.charAt(0).toUpperCase() + marker.key.slice(1)}`] ?? ''}`.trim()}
-                  style={{ left: `${marker.percent}%` }}
-                >
-                  <span className={styles.rangeMarkerDot} />
-                  <span className={styles.rangeMarkerLabel}>{marker.label}</span>
-                  <span className={styles.rangeMarkerValue}>{marker.displayValue}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-        <div className={styles.positionCard}>
-          <div className={styles.statusLabel}>Position</div>
-          <div className={styles.positionHeadline}>
-              {position
-                ? `${position.direction === 'long' ? 'Long' : 'Short'} ${formatQuantity(Math.abs(position.quantity ?? 0))}`
-                : 'No position'}
-            </div>
-          <div className={styles.positionSubValue}>{formatCurrency(positionNotional)}</div>
-          <div className={styles.positionLines}>
-            <div className={styles.positionLine}>
-              <span>Current Price</span>
-              <span className={styles.currentPriceValue}>{formattedMarkPrice}</span>
-            </div>
-            <div className={styles.positionLine}>
-              <span>Average cost</span>
-              <span className={styles.averagePriceValue}>{formattedAvgPrice}</span>
-            </div>
-          </div>
-          <div className={styles.positionMetrics}>
-            <div className={styles.positionMetricRow}>
-              <span className={styles.positionMetricLabel}>浮动盈亏</span>
-              <div className={styles.positionMetricValueGroup}>
-                <span
-                  className={`${styles.pnlValue} ${
-                    livePnlValue == null
-                      ? ''
-                      : livePnlValue >= 0
-                        ? styles.pnlPositive
-                        : styles.pnlNegative
-                  }`.trim()}
-                >
-                  {formatCurrency(livePnlValue)}
+                <span className={`${styles.summaryValuePrimary} ${changeValueClass}`.trim()}>
+                  {formatCurrency(changeValue)}
                 </span>
-                <span className={styles.pnlPercent}>{formatPercent(livePnlPercent)}</span>
+                <span className={`${styles.summaryValueSecondary} ${changePercentClass}`.trim()}>
+                  {formatPercent(changePercent)}
+                </span>
               </div>
             </div>
-            <div className={styles.positionMetricRow}>
-              <span className={styles.positionMetricLabel}>最新价</span>
-              <span className={styles.positionMetricValue}>{formattedLastPrice}</span>
+          </section>
+          <section className={styles.distributionCard}>
+            <div className={styles.summaryHeader}>
+              <span className={styles.summaryLabel}>Intraday price distribution</span>
+              <div className={styles.summaryValues}>
+                <span className={styles.summaryValueSecondary}>{formattedLow}</span>
+                <span className={styles.summaryValueSecondary} aria-hidden="true">
+                  —
+                </span>
+                <span className={styles.summaryValueSecondary}>{formattedHigh}</span>
+              </div>
             </div>
-          </div>
-        </div>
+            <div className={styles.summaryDistribution}>
+              <div className={styles.rangeTrack}>
+                <div className={styles.rangeRail} />
+                {distributionMarkers.map((marker) => (
+                  <div
+                    key={marker.key}
+                    className={`${styles.rangeMarker} ${
+                      styles[`rangeMarker${marker.key.charAt(0).toUpperCase() + marker.key.slice(1)}`] ?? ''
+                    }`.trim()}
+                    style={{ left: `${marker.percent}%` }}
+                    aria-label={marker.accessibleLabel}
+                    title={marker.tooltip}
+                  >
+                    <span className={styles.rangeMarkerDot} aria-hidden="true" />
+                    <span className={styles.rangeMarkerLabel} aria-hidden="true">
+                      {marker.label}
+                    </span>
+                    <span className={styles.rangeMarkerValue} aria-hidden="true">
+                      {marker.displayValue}
+                    </span>
+                  </div>
+                ))}
+              </div>
+              <div className={styles.distributionMarkers}>
+                {distributionMarkers.map((marker) => (
+                  <div
+                    key={marker.key}
+                    className={styles.distributionMarker}
+                    aria-label={marker.accessibleLabel}
+                    title={marker.tooltip}
+                  >
+                    <span className={styles.distributionMarkerLabel} aria-hidden="true">
+                      {marker.label}
+                    </span>
+                    <span className={styles.distributionMarkerValue} aria-hidden="true">
+                      {marker.displayValue}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </section>
+          <section className={styles.positionCard}>
+            <div className={styles.summaryHeader}>
+              <span className={styles.summaryLabel}>Position</span>
+              <div className={styles.summaryValues}>
+                <span className={styles.summaryValuePrimary}>
+                  {position
+                    ? `${position.direction === 'long' ? 'Long' : 'Short'} ${formatQuantity(
+                        Math.abs(position.quantity ?? 0)
+                      )}`
+                    : 'No position'}
+                </span>
+                <span className={styles.summaryValueSecondary}>{formatCurrency(positionNotional)}</span>
+              </div>
+            </div>
+            <div className={styles.positionLines}>
+              <div className={styles.positionLine}>
+                <span>Current Price</span>
+                <span className={styles.positionLineValue}>
+                  <span className={styles.currentPriceValue}>{formattedMarkPrice}</span>
+                </span>
+              </div>
+              <div className={styles.positionLine}>
+                <span>Average cost</span>
+                <span className={styles.positionLineValue}>
+                  <span className={styles.averagePriceValue}>{formattedAvgPrice}</span>
+                </span>
+              </div>
+            </div>
+            <div className={styles.positionMetrics}>
+              <div className={styles.positionMetricRow}>
+                <span className={styles.positionMetricLabel}>浮动盈亏</span>
+                <div className={styles.positionMetricValueGroup}>
+                  <span
+                    className={`${styles.pnlValue} ${
+                      livePnlValue == null
+                        ? ''
+                        : livePnlValue >= 0
+                          ? styles.pnlPositive
+                          : styles.pnlNegative
+                    }`.trim()}
+                  >
+                    {formatCurrency(livePnlValue)}
+                  </span>
+                  <span className={styles.pnlPercent}>{formatPercent(livePnlPercent)}</span>
+                </div>
+              </div>
+              <div className={styles.positionMetricRow}>
+                <span className={styles.positionMetricLabel}>最新价</span>
+                <span className={styles.positionMetricValue}>{formattedLastPrice}</span>
+              </div>
+            </div>
+            <div className={styles.positionActions}>
+              <button
+                type="button"
+                className={styles.quickButton}
+                onClick={handleQuickClose}
+                disabled={!position}
+                aria-label="快速平仓"
+              >
+                平仓
+              </button>
+              <button
+                type="button"
+                className={styles.quickButton}
+                onClick={handleQuickReverse}
+                disabled={!position}
+                aria-label="快速反手"
+              >
+                反手
+              </button>
+            </div>
+          </section>
           <div className={styles.riskCard}>
             <div className={styles.riskHeader}>
               <span>Risk Rules</span>
@@ -868,6 +994,9 @@ function MarketMonitorPanel({
                   ? '实时性降低：已切换为 HTTP 轮询'
                   : '实时模式：WebSocket'}
               </span>
+              {subscriptionNotice ? (
+                <span className={styles.subscriptionHint}>{subscriptionNotice}</span>
+              ) : null}
               {subscriptionStatus === 'pending' ? (
                 <span className={styles.subscriptionPending}>
                   正在订阅 {subscriptionMeta?.symbol ?? selectedSymbol}…

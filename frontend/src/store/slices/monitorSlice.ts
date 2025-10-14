@@ -1,7 +1,13 @@
 import { createSlice, PayloadAction } from '@reduxjs/toolkit';
 import type { DepthSnapshot, DomSignal, DomTrendPoint } from '@features/dashboard/types';
+import { extractRootSymbol } from '@features/dashboard/utils/priceFormatting';
 import { initializeDashboard } from '@store/thunks/initializeDashboard';
-import { setSelectedSymbol, setSelectedTimeframe, updateDepthSnapshot } from './marketSlice';
+import {
+  setMarketSubscriptionReady,
+  setSelectedSymbol,
+  setSelectedTimeframe,
+  updateDepthSnapshot
+} from './marketSlice';
 
 const DOM_SERIES_LIMIT = 240;
 const DOM_SIGNAL_LIMIT = 20;
@@ -11,13 +17,17 @@ interface MonitorState {
   duration: string;
   domSeries: DomTrendPoint[];
   signals: DomSignal[];
+  symbolRoot: string | null;
+  hasInitialSnapshot: boolean;
 }
 
 const initialState: MonitorState = {
   active: true,
   duration: '1D',
   domSeries: [],
-  signals: []
+  signals: [],
+  symbolRoot: null,
+  hasInitialSnapshot: false
 };
 
 const toNumber = (value: unknown): number => {
@@ -34,8 +44,12 @@ const aggregateDepth = (snapshot: DepthSnapshot | null | undefined) => {
   if (!snapshot) {
     return { bids: 0, asks: 0, timestamp: Date.now() };
   }
-  const bids = (snapshot.bids ?? []).reduce((acc, entry) => acc + toNumber(entry.size), 0);
-  const asks = (snapshot.asks ?? []).reduce((acc, entry) => acc + toNumber(entry.size), 0);
+  const bidsTotal =
+    snapshot.totalBidSize != null ? toNumber(snapshot.totalBidSize) : (snapshot.bids ?? []).reduce((acc, entry) => acc + toNumber(entry.size), 0);
+  const asksTotal =
+    snapshot.totalAskSize != null ? toNumber(snapshot.totalAskSize) : (snapshot.asks ?? []).reduce((acc, entry) => acc + toNumber(entry.size), 0);
+  const bids = bidsTotal;
+  const asks = asksTotal;
   const timestamp = snapshot.updatedAt ? Date.parse(snapshot.updatedAt) || Date.now() : Date.now();
   return { bids, asks, timestamp };
 };
@@ -47,6 +61,19 @@ const formatSignalText = (type: DomSignal['type']): string => {
 const ingestSnapshot = (state: MonitorState, snapshot: DepthSnapshot | null | undefined) => {
   if (!state.active) {
     return;
+  }
+  const snapshotRoot = extractRootSymbol(snapshot?.symbol ?? null);
+  if (snapshotRoot) {
+    if (state.symbolRoot && state.symbolRoot !== snapshotRoot) {
+      state.domSeries = [];
+      state.signals = [];
+    }
+    state.symbolRoot = snapshotRoot;
+  }
+  if (!state.hasInitialSnapshot) {
+    state.domSeries = [];
+    state.signals = [];
+    state.hasInitialSnapshot = true;
   }
   const { bids, asks, timestamp } = aggregateDepth(snapshot);
   const total = bids + asks;
@@ -101,6 +128,8 @@ const monitorSlice = createSlice({
       state.active = action.payload;
       state.domSeries = [];
       state.signals = [];
+      state.hasInitialSnapshot = false;
+      state.symbolRoot = null;
     },
     setMonitorDuration(state, action: PayloadAction<string>) {
       state.duration = action.payload;
@@ -108,6 +137,8 @@ const monitorSlice = createSlice({
     resetMonitorState(state) {
       state.domSeries = [];
       state.signals = [];
+      state.hasInitialSnapshot = false;
+      state.symbolRoot = null;
     }
   },
   extraReducers: (builder) => {
@@ -116,17 +147,44 @@ const monitorSlice = createSlice({
         state.active = true;
         state.domSeries = [];
         state.signals = [];
+        state.hasInitialSnapshot = false;
+        state.symbolRoot = extractRootSymbol(
+          action.payload.snapshot.depth?.symbol ?? action.payload.snapshot.selectedSymbol ?? null
+        );
         ingestSnapshot(state, action.payload.snapshot.depth);
       })
-      .addCase(setSelectedSymbol, (state) => {
+      .addCase(setSelectedSymbol, (state, action) => {
         state.domSeries = [];
         state.signals = [];
+        state.hasInitialSnapshot = false;
+        state.symbolRoot = extractRootSymbol(action.payload);
       })
       .addCase(setSelectedTimeframe, (state) => {
         state.domSeries = [];
         state.signals = [];
+        state.hasInitialSnapshot = false;
+      })
+      .addCase(setMarketSubscriptionReady, (state, action) => {
+        const nextRoot = extractRootSymbol(action.payload.symbol ?? null);
+        if (!state.active) {
+          state.symbolRoot = nextRoot ?? state.symbolRoot;
+          state.hasInitialSnapshot = false;
+          return;
+        }
+        if (nextRoot && nextRoot !== state.symbolRoot) {
+          state.domSeries = [];
+          state.signals = [];
+        }
+        state.symbolRoot = nextRoot ?? state.symbolRoot;
+        state.hasInitialSnapshot = false;
       })
       .addCase(updateDepthSnapshot, (state, action) => {
+        const snapshotRoot = extractRootSymbol(action.payload?.symbol ?? null);
+        if (snapshotRoot && state.symbolRoot && snapshotRoot !== state.symbolRoot) {
+          state.domSeries = [];
+          state.signals = [];
+          state.hasInitialSnapshot = false;
+        }
         ingestSnapshot(state, action.payload);
       });
   }

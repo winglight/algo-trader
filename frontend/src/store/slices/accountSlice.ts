@@ -1,6 +1,38 @@
 import { createSlice, PayloadAction } from '@reduxjs/toolkit';
-import type { AccountSummary, PositionItem } from '@features/dashboard/types';
+import type { AccountSummary, MarketTickerSnapshot, PositionItem } from '@features/dashboard/types';
 import { initializeDashboard } from '@store/thunks/initializeDashboard';
+import { setTickerSnapshot } from '@store/slices/marketSlice';
+
+const isFiniteNumber = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value);
+
+const normalizeSymbol = (value: string) => value.trim().toUpperCase();
+
+const computeFloatingPnl = (position: PositionItem, markPrice: number) => {
+  const directionFactor = position.direction === 'long' ? 1 : -1;
+  if (!position.quantity) {
+    return 0;
+  }
+  const raw = (markPrice - position.avgPrice) * position.quantity * directionFactor;
+  return Number(raw.toFixed(2));
+};
+
+const pickFirstFinite = (...values: Array<number | null | undefined>): number | null => {
+  for (const value of values) {
+    if (isFiniteNumber(value)) {
+      return value;
+    }
+  }
+  return null;
+};
+
+const deriveTickerPrice = (ticker: MarketTickerSnapshot): number | null => {
+  const bidAskMid =
+    isFiniteNumber(ticker.bid) && isFiniteNumber(ticker.ask)
+      ? Number(((ticker.bid + ticker.ask) / 2).toFixed(4))
+      : null;
+  return pickFirstFinite(ticker.last, ticker.midPrice, ticker.close, bidAskMid, ticker.bid, ticker.ask);
+};
 
 type RequestStatus = 'idle' | 'loading' | 'succeeded' | 'failed';
 
@@ -40,6 +72,23 @@ const accountSlice = createSlice({
         return;
       }
       state.positions[index] = action.payload;
+    },
+    updatePositionPricing(state, action: PayloadAction<{ symbol: string; price?: number | null }>) {
+      const { symbol, price } = action.payload;
+      if (!symbol) {
+        return;
+      }
+      if (!isFiniteNumber(price)) {
+        return;
+      }
+      const normalized = normalizeSymbol(symbol);
+      for (const position of state.positions) {
+        if (normalizeSymbol(position.symbol) !== normalized) {
+          continue;
+        }
+        position.markPrice = price;
+        position.pnl = computeFloatingPnl(position, price);
+      }
     }
   },
   extraReducers: (builder) => {
@@ -56,11 +105,34 @@ const accountSlice = createSlice({
       .addCase(initializeDashboard.rejected, (state, action) => {
         state.status = 'failed';
         state.error = action.error.message;
+      })
+      .addCase(setTickerSnapshot, (state, action) => {
+        const snapshot = action.payload;
+        if (!snapshot || !snapshot.symbol) {
+          return;
+        }
+        const price = deriveTickerPrice(snapshot);
+        if (price === null) {
+          return;
+        }
+        const normalized = normalizeSymbol(snapshot.symbol);
+        for (const position of state.positions) {
+          if (normalizeSymbol(position.symbol) !== normalized) {
+            continue;
+          }
+          position.markPrice = price;
+          position.pnl = computeFloatingPnl(position, price);
+        }
       });
   }
 });
 
-export const { setAccountSummary, setPositions, updateAccountSummary, upsertPosition } =
-  accountSlice.actions;
+export const {
+  setAccountSummary,
+  setPositions,
+  updateAccountSummary,
+  upsertPosition,
+  updatePositionPricing
+} = accountSlice.actions;
 
 export default accountSlice.reducer;
