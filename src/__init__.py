@@ -65,6 +65,36 @@ def _enable_structured_logging() -> None:
     logging.Logger._algo_trader_structured = True  # type: ignore[attr-defined]
 
 
-_enable_structured_logging()
+class _IBHistoricalCancellationFilter(logging.Filter):
+    """Filter out benign IB historical cancellation errors."""
 
-__all__ = ["_enable_structured_logging"]
+    _CANCELLATION_FRAGMENT = (
+        "Historical Market Data Service error message:API historical data query cancelled"
+    )
+
+    def filter(self, record: logging.LogRecord) -> bool:  # pragma: no cover - logging glue
+        try:
+            message = record.getMessage()
+        except Exception:  # pragma: no cover - defensive
+            return True
+        if self._CANCELLATION_FRAGMENT in str(message):
+            return False
+        return True
+
+
+def _suppress_ib_async_noise() -> None:
+    """Prevent noisy cancellation errors from cluttering logs."""
+
+    logger = logging.getLogger("ib_async.wrapper")
+    # ``logging.Filter`` instances are not hashable, so we track installation via
+    # a sentinel attribute on the logger to avoid attaching duplicates.
+    if getattr(logger, "_algo_trader_ib_filter", False):  # type: ignore[attr-defined]
+        return
+    logger.addFilter(_IBHistoricalCancellationFilter())
+    logger._algo_trader_ib_filter = True  # type: ignore[attr-defined]
+
+
+_enable_structured_logging()
+_suppress_ib_async_noise()
+
+__all__ = ["_enable_structured_logging", "_suppress_ib_async_noise"]
