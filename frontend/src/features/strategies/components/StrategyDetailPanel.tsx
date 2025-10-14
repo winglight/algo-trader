@@ -28,6 +28,7 @@ import { buildSparklinePath, buildMonthCells } from './visualUtils';
 import {
   buildDomRuntimeMetrics,
   DomRuntimeMetricsViewModel,
+  formatDataFeedHint,
   formatReceivingStatus,
   formatRuntimeSeconds,
   formatStopPrice,
@@ -198,40 +199,6 @@ const formatTimestamp = (value: string | null | undefined): string => {
   } catch (error) {
     return value;
   }
-};
-
-const buildDataFeedHint = (metrics: DomRuntimeMetricsViewModel): string | null => {
-  const parts: string[] = [];
-
-  if (metrics.dataPushActive) {
-    parts.push('推送中');
-  } else if (metrics.dataPushEnabled) {
-    parts.push('待激活');
-  } else {
-    parts.push('未启用');
-  }
-
-  if (metrics.dataPushSubscription) {
-    parts.push(`订阅 ${metrics.dataPushSubscription}`);
-  }
-
-  if (metrics.dataPushSymbol) {
-    parts.push(`标的 ${metrics.dataPushSymbol}`);
-  }
-
-  if (metrics.dataPushLastTimestamp) {
-    parts.push(`上次DOM ${metrics.dataPushLastTimestamp}`);
-  }
-
-  if (metrics.dataFeedLogs.length) {
-    parts.push(`Latest ${metrics.dataFeedLogs.length} entries`);
-  }
-
-  if (!parts.length) {
-    return null;
-  }
-
-  return parts.join(' · ');
 };
 
 const resolveMetricValue = (
@@ -757,7 +724,7 @@ function StrategyDetailPanel({
   ]);
 
   const domRuntimeMetrics = useDomRuntimeMetrics(runtimeDetail);
-  const runtimeLogHintText = buildDataFeedHint(domRuntimeMetrics);
+  const runtimeLogHintText = formatDataFeedHint(domRuntimeMetrics);
 
   const performanceSummary = useMemo(
     () => performance?.summary ?? {},
