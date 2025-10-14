@@ -22,7 +22,7 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
                 200,
                 json=[
                     {
-                        "subscription_id": "sub-es",
+                        "subscription_id": "ES",
                         "symbol": "ES",
                         "sec_type": "FUT",
                         "exchange": "GLOBEX",
@@ -35,7 +35,7 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
             payload = json.loads(request.content.decode())
             start_payloads.append(payload)
             response: dict[str, object] = {
-                "subscription_id": "sub-es",
+                "subscription_id": "ES",
                 "historical_bars": [],
                 "latest_dom": None,
                 "latest_ticker": None,
@@ -43,14 +43,14 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
             }
             if payload.get("enable_ticker"):
                 response["latest_ticker"] = {
-                    "subscription_id": "sub-es",
+                    "subscription_id": "ES",
                     "symbol": "ES",
                     "timestamp": "2024-01-01T00:00:00+00:00",
                     "last": 100.5,
                 }
             if payload.get("enable_bars"):
                 response["latest_bar"] = {
-                    "subscription_id": "sub-es",
+                    "subscription_id": "ES",
                     "symbol": "ES",
                     "timestamp": "2024-01-01T00:00:00+00:00",
                     "open": 100.0,
@@ -63,8 +63,8 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
         if path == "/market/subscription/stop":
             calls["stop"] += 1
             body = json.loads(request.content.decode())
-            assert body["subscription_id"] == "sub-es"
-            return httpx.Response(202, json={"subscription_id": "sub-es"})
+            assert body["subscription_id"] == "ES"
+            return httpx.Response(202, json={"subscription_id": "ES"})
         raise AssertionError(f"Unexpected request: {request.method} {request.url}")
 
     transport = httpx.MockTransport(handler)
@@ -78,7 +78,7 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
         topics=["market.ticker"],
     )
     assert first is not None
-    assert first.record.subscription_id == "sub-es"
+    assert first.record.subscription_id == "ES"
     assert first.record.enable_ticker is True
     assert first.record.enable_bars is False
     assert first.snapshots["ticker"]["last"] == pytest.approx(100.5)
@@ -105,7 +105,7 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
     # First start request should omit enable_bars while the second includes it.
     assert start_payloads[0]["enable_ticker"] is True
     assert start_payloads[0]["enable_bars"] is False
-    assert start_payloads[1]["subscription_id"] == "sub-es"
+    assert start_payloads[1]["subscription_id"] == "ES"
     assert start_payloads[1]["enable_bars"] is True
 
     await client.aclose()
@@ -123,7 +123,7 @@ async def test_coordinator_fetches_snapshots_when_missing() -> None:
                 200,
                 json=[
                     {
-                        "subscription_id": "sub-mnq",
+                        "subscription_id": "MNQ",
                         "symbol": "MNQ",
                         "sec_type": "FUT",
                         "exchange": "GLOBEX",
@@ -136,7 +136,7 @@ async def test_coordinator_fetches_snapshots_when_missing() -> None:
             return httpx.Response(
                 200,
                 json={
-                    "subscription_id": "sub-mnq",
+                    "subscription_id": "MNQ",
                     "historical_bars": [],
                     "latest_dom": None,
                     "latest_ticker": None,
@@ -146,11 +146,11 @@ async def test_coordinator_fetches_snapshots_when_missing() -> None:
         if path == "/market/dom/latest":
             calls["dom"] += 1
             params = dict(request.url.params)
-            assert params["subscription_id"] == "sub-mnq"
+            assert params["subscription_id"] == "MNQ"
             return httpx.Response(
                 200,
                 json={
-                    "subscription_id": "sub-mnq",
+                    "subscription_id": "MNQ",
                     "symbol": "MNQ",
                     "timestamp": "2024-01-01T00:00:00+00:00",
                     "depth": 1,
@@ -161,11 +161,11 @@ async def test_coordinator_fetches_snapshots_when_missing() -> None:
         if path == "/market/ticker/latest":
             calls["ticker"] += 1
             params = dict(request.url.params)
-            assert params["subscription_id"] == "sub-mnq"
+            assert params["subscription_id"] == "MNQ"
             return httpx.Response(
                 200,
                 json={
-                    "subscription_id": "sub-mnq",
+                    "subscription_id": "MNQ",
                     "symbol": "MNQ",
                     "timestamp": "2024-01-01T00:00:00+00:00",
                     "last": 20500.0,
@@ -174,11 +174,11 @@ async def test_coordinator_fetches_snapshots_when_missing() -> None:
         if path == "/market/bar/latest":
             calls["bars"] += 1
             params = dict(request.url.params)
-            assert params["subscription_id"] == "sub-mnq"
+            assert params["subscription_id"] == "MNQ"
             return httpx.Response(
                 200,
                 json={
-                    "subscription_id": "sub-mnq",
+                    "subscription_id": "MNQ",
                     "symbol": "MNQ",
                     "timestamp": "2024-01-01T00:00:00+00:00",
                     "open": 20500.0,
@@ -190,7 +190,7 @@ async def test_coordinator_fetches_snapshots_when_missing() -> None:
             )
         if path == "/market/subscription/stop":
             calls["stop"] += 1
-            return httpx.Response(202, json={"subscription_id": "sub-mnq"})
+            return httpx.Response(202, json={"subscription_id": "MNQ"})
         raise AssertionError(f"Unexpected request: {request.method} {request.url}")
 
     transport = httpx.MockTransport(handler)

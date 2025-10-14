@@ -31,6 +31,8 @@ from ..ib.client import IBAsyncClient
 from ..ib.market_data import DOMLevel, DOMSnapshot, HistoricalBar, RealTimePrice
 from ..redis_client.pubsub import PubSubChannel
 from .config import MarketDataServiceSettings, MarketDataSubscription
+from .dom_metrics import DOMAnalyticsProcessor
+from .storage import DataUnavailableError, HistoricalDataProvider
 from .persistence import ParquetPersistenceWorker
 
 LOGGER = logging.getLogger(__name__)
@@ -464,6 +466,7 @@ class MarketDataService:
         ib_client_factory: Callable[[], IBAsyncClient] | None = None,
         publisher: PubSubChannel | None = None,
         persistence: ParquetPersistenceWorker | None = None,
+        historical_provider: HistoricalDataProvider | None = None,
         contract_resolver: Callable[[MarketDataSubscription], Awaitable[Any] | Any] | None = None,
     ) -> None:
         self.settings = settings
@@ -471,6 +474,7 @@ class MarketDataService:
         self._publisher = publisher
         self._persistence = persistence
         self._contract_resolver = contract_resolver or self._default_contract_factory
+        self._historical_provider = historical_provider
         self._ib_client: Any | None = None
         self._ib_lock = asyncio.Lock()
         self._persistence_started = False
@@ -482,7 +486,9 @@ class MarketDataService:
         self._latest_price: dict[str, Mapping[str, Any]] = {}
         self._latest_bar: dict[str, Mapping[str, Any]] = {}
         self._historical_bars: dict[str, list[Mapping[str, Any]]] = {}
+        self._bar_watermarks: dict[str, str] = {}
         self._passive_configs: dict[str, MarketDataSubscription] = {}
+        self._dom_processors: dict[str, DOMAnalyticsProcessor] = {}
 
     async def startup(self) -> None:
         """Optionally warm up the IB connection."""
@@ -498,6 +504,7 @@ class MarketDataService:
         async with self._subscriptions_lock:
             handles = list(self._subscriptions.values())
             self._subscriptions.clear()
+            self._dom_processors.clear()
         for handle in handles:
             await handle.stop()
         client = self._ib_client
@@ -558,6 +565,7 @@ class MarketDataService:
                 self._latest_price.pop(replaced_subscription_id, None)
                 self._latest_bar.pop(replaced_subscription_id, None)
                 self._historical_bars.pop(replaced_subscription_id, None)
+                self._dom_processors.pop(replaced_subscription_id, None)
 
         await self._bootstrap_subscription(handle)
         await handle.start()
@@ -570,6 +578,7 @@ class MarketDataService:
             handle = self._subscriptions.pop(subscription_id, None)
             if handle is not None:
                 self._passive_configs[subscription_id] = handle.config
+                self._dom_processors.pop(subscription_id, None)
         if handle is None:
             raise SubscriptionNotFoundError(f"subscription {subscription_id} not found")
         await handle.stop()
@@ -578,6 +587,7 @@ class MarketDataService:
             self._latest_price.pop(subscription_id, None)
             self._latest_bar.pop(subscription_id, None)
             self._historical_bars.pop(subscription_id, None)
+            self._dom_processors.pop(subscription_id, None)
 
     async def get_latest_dom(
         self,
@@ -855,36 +865,69 @@ class MarketDataService:
                 self._historical_bars.setdefault(handle.config.subscription_id, [])
             return
 
-        client = await self._ensure_ib_client()
-        contract = await handle.ensure_contract()
-        try:
+        timeframe = handle.config.resolved_bar_timeframe(self.settings)
+        end_time = datetime.now(UTC)
+        duration = _parse_duration(handle.config.resolved_bar_duration(self.settings))
+        start_time = end_time - duration
+
+        local_bars = await self._load_cached_bars(handle, timeframe, start_time, end_time)
+        existing_timestamps = {record["timestamp"] for record in local_bars}
+        needs_backfill = _bars_require_backfill(
+            [
+                _parse_iso_timestamp(record["timestamp"])
+                for record in local_bars
+                if record.get("timestamp")
+            ],
+            start_time,
+            end_time,
+            timeframe,
+        )
+
+        new_bars: list[dict[str, Any]] = []
+        if needs_backfill:
+            client = await self._ensure_ib_client()
             contract = await handle.ensure_contract()
-            bars = await client.get_historical_data(
-                contract,
-                end_datetime="",
-                duration=handle.config.resolved_bar_duration(self.settings),
-                bar_size=handle.config.resolved_bar_size(self.settings),
-                what_to_show=handle.config.resolved_bar_what_to_show(self.settings),
-                use_rth=handle.config.resolved_bar_use_rth(self.settings),
-            )
-        except Exception:
-            LOGGER.exception(
-                "Failed to fetch historical bars for %s",
-                handle.config.subscription_id,
-            )
-            async with self._state_lock:
-                self._historical_bars.setdefault(handle.config.subscription_id, [])
-            return
+            try:
+                fetched = await client.get_historical_data(
+                    contract,
+                    end_datetime="",
+                    duration=handle.config.resolved_bar_duration(self.settings),
+                    bar_size=handle.config.resolved_bar_size(self.settings),
+                    what_to_show=handle.config.resolved_bar_what_to_show(self.settings),
+                    use_rth=handle.config.resolved_bar_use_rth(self.settings),
+                )
+            except Exception:
+                LOGGER.exception(
+                    "Failed to fetch historical bars for %s",
+                    handle.config.subscription_id,
+                )
+                fetched = []
 
-        bar_dicts = [_bar_to_dict(bar) for bar in bars]
+            if fetched:
+                for bar in fetched:
+                    record = _bar_to_dict(bar)
+                    timestamp = record["timestamp"]
+                    if timestamp not in existing_timestamps:
+                        existing_timestamps.add(timestamp)
+                        new_bars.append(record)
+
+        combined_bars = _merge_bar_history(local_bars, new_bars)
+
         async with self._state_lock:
-            self._historical_bars[handle.config.subscription_id] = list(bar_dicts)
-            if bar_dicts:
-                self._latest_bar[handle.config.subscription_id] = bar_dicts[-1]
+            self._historical_bars[handle.config.subscription_id] = list(combined_bars)
+            if combined_bars:
+                latest = combined_bars[-1]
+                self._latest_bar[handle.config.subscription_id] = latest
+                self._bar_watermarks[handle.config.subscription_id] = latest["timestamp"]
+            else:
+                self._latest_bar.pop(handle.config.subscription_id, None)
+                self._bar_watermarks.pop(handle.config.subscription_id, None)
 
-        if bar_dicts:
-            await self._persist_bars(handle, bar_dicts)
-            payload = self._serialize_bar_snapshot(handle, bar_dicts)
+        if new_bars:
+            await self._persist_bars(handle, new_bars)
+
+        if combined_bars:
+            payload = self._serialize_bar_snapshot(handle, combined_bars)
             await self._publish(handle.config.bar_channel_name(self.settings), payload)
 
     async def _ensure_ib_client(self) -> Any:
@@ -954,12 +997,20 @@ class MarketDataService:
         if not self._should_publish(handle, "bar", throttle):
             return
         bar_dict = _bar_to_dict(bar)
+        timestamp = bar_dict["timestamp"]
+        watermark = self._bar_watermarks.get(handle.config.subscription_id)
+        is_new_bar = watermark is None or (timestamp is not None and timestamp > watermark)
         payload = self._serialize_bar_update(handle, bar_dict)
         async with self._state_lock:
             self._latest_bar[handle.config.subscription_id] = bar_dict
             history = self._historical_bars.setdefault(handle.config.subscription_id, [])
-            history.append(bar_dict)
-        await self._persist_bars(handle, [bar_dict])
+            if history and history[-1].get("timestamp") == timestamp:
+                history[-1] = bar_dict
+            else:
+                history.append(bar_dict)
+            self._bar_watermarks[handle.config.subscription_id] = timestamp
+        if is_new_bar:
+            await self._persist_bars(handle, [bar_dict])
         await self._publish(handle.config.bar_channel_name(self.settings), payload)
 
     async def _handle_dom_snapshot(self, handle: _SubscriptionHandle, snapshot: DOMSnapshot) -> None:
@@ -970,6 +1021,9 @@ class MarketDataService:
         async with self._state_lock:
             self._latest_dom[handle.config.subscription_id] = payload
         await self._persist_dom(handle, payload)
+        metrics = self._compute_dom_metrics(handle, payload)
+        if metrics:
+            await self._persist_dom_metrics(handle, metrics)
         await self._publish(handle.config.dom_channel_name(self.settings), payload)
 
     async def _handle_price_tick(self, handle: _SubscriptionHandle, tick: RealTimePrice) -> None:
@@ -1594,7 +1648,7 @@ class MarketDataService:
         if self._persistence is None:
             return
         await self._ensure_persistence_started()
-        timeframe = handle.config.resolved_bar_size(self.settings)
+        timeframe = handle.config.resolved_bar_timeframe(self.settings)
         try:
             await self._persistence.enqueue_bars(handle.config, bars, timeframe=timeframe)
         except Exception:
@@ -1603,6 +1657,36 @@ class MarketDataService:
                 handle.config.subscription_id,
             )
             raise
+
+    async def _load_cached_bars(
+        self,
+        handle: _SubscriptionHandle,
+        timeframe: str,
+        start: datetime,
+        end: datetime,
+    ) -> list[dict[str, Any]]:
+        provider = self._historical_provider
+        if provider is None:
+            return []
+        try:
+            records = await provider.fetch_bars(
+                handle.config.symbol, timeframe, start=start, end=end
+            )
+        except DataUnavailableError:
+            return []
+        except Exception:
+            LOGGER.exception(
+                "Failed to load cached bars for %s", handle.config.subscription_id
+            )
+            return []
+
+        normalised: list[dict[str, Any]] = []
+        for record in records:
+            converted = _normalise_cached_bar(record)
+            if converted is not None:
+                normalised.append(converted)
+        normalised.sort(key=lambda item: item.get("timestamp", ""))
+        return normalised
 
     async def _persist_dom(
         self, handle: _SubscriptionHandle, payload: Mapping[str, Any]
@@ -1619,6 +1703,21 @@ class MarketDataService:
             )
             raise
 
+    async def _persist_dom_metrics(
+        self, handle: _SubscriptionHandle, metrics: Mapping[str, Any]
+    ) -> None:
+        if self._persistence is None:
+            return
+        await self._ensure_persistence_started()
+        try:
+            await self._persistence.enqueue_dom_metrics(handle.config, metrics)
+        except Exception:
+            LOGGER.exception(
+                "Failed to enqueue DOM metrics for persistence on %s",
+                handle.config.subscription_id,
+            )
+            raise
+
     async def _ensure_persistence_started(self) -> None:
         worker = self._persistence
         if worker is None or self._persistence_started:
@@ -1629,6 +1728,22 @@ class MarketDataService:
                 return
             await worker.start()
             self._persistence_started = True
+
+    def _compute_dom_metrics(
+        self, handle: _SubscriptionHandle, payload: Mapping[str, Any]
+    ) -> Mapping[str, Any] | None:
+        processor = self._dom_processors.get(handle.config.subscription_id)
+        if processor is None:
+            processor = DOMAnalyticsProcessor()
+            self._dom_processors[handle.config.subscription_id] = processor
+        metrics = processor.update(payload)
+        if not metrics:
+            return None
+        enriched = dict(metrics)
+        enriched.setdefault("timestamp", payload.get("timestamp"))
+        enriched.setdefault("symbol", handle.config.symbol)
+        enriched.setdefault("subscription_id", handle.config.subscription_id)
+        return enriched
 
     async def _publish(self, channel: str, payload: Mapping[str, Any]) -> None:
         if self._publisher is None:
@@ -1732,7 +1847,8 @@ class MarketDataService:
             "sec_type": handle.config.sec_type,
             "exchange": handle.config.exchange,
             "currency": handle.config.currency,
-            "timeframe": handle.config.resolved_bar_size(self.settings),
+            "timeframe": handle.config.resolved_bar_timeframe(self.settings),
+            "bar_size": handle.config.resolved_bar_size(self.settings),
             "duration": handle.config.resolved_bar_duration(self.settings),
             "bars": bars,
             "is_snapshot": True,
@@ -1748,7 +1864,8 @@ class MarketDataService:
             "sec_type": handle.config.sec_type,
             "exchange": handle.config.exchange,
             "currency": handle.config.currency,
-            "timeframe": handle.config.resolved_bar_size(self.settings),
+            "timeframe": handle.config.resolved_bar_timeframe(self.settings),
+            "bar_size": handle.config.resolved_bar_size(self.settings),
             "duration": handle.config.resolved_bar_duration(self.settings),
             "bar": bar,
             "is_snapshot": False,
@@ -1886,6 +2003,18 @@ def _to_iso(timestamp: datetime) -> str:
     return timestamp.isoformat()
 
 
+def _parse_iso_timestamp(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str) and value:
+        try:
+            return datetime.fromisoformat(value)
+        except ValueError:
+            LOGGER.debug("Invalid ISO timestamp encountered: %s", value)
+            return None
+    return None
+
+
 def _bar_to_dict(bar: HistoricalBar) -> dict[str, Any]:
     return {
         "timestamp": _to_iso(bar.time),
@@ -1896,6 +2025,130 @@ def _bar_to_dict(bar: HistoricalBar) -> dict[str, Any]:
         "volume": float(bar.volume),
         "wap": float(bar.wap) if bar.wap is not None else None,
         "count": int(bar.count) if bar.count is not None else None,
+}
+
+
+_DURATION_PATTERN = re.compile(r"^\s*(?P<value>\d+)\s*(?P<unit>[A-Za-z]+)\s*$")
+
+
+def _parse_duration(raw: str | None) -> timedelta:
+    if not raw:
+        return timedelta(days=1)
+    match = _DURATION_PATTERN.match(raw)
+    if not match:
+        LOGGER.debug("Unsupported IB duration format: %s", raw)
+        return timedelta(days=1)
+    value = int(match.group("value"))
+    unit_key = match.group("unit").lower()
+    unit_map = {
+        "s": 1,
+        "sec": 1,
+        "secs": 1,
+        "second": 1,
+        "seconds": 1,
+        "m": 60,
+        "min": 60,
+        "mins": 60,
+        "minute": 60,
+        "minutes": 60,
+        "h": 3600,
+        "hr": 3600,
+        "hrs": 3600,
+        "hour": 3600,
+        "hours": 3600,
+        "d": 86400,
+        "day": 86400,
+        "days": 86400,
+        "w": 604800,
+        "week": 604800,
+        "weeks": 604800,
+    }
+    seconds = unit_map.get(unit_key)
+    if seconds is None:
+        LOGGER.debug("Unsupported IB duration unit: %s", raw)
+        return timedelta(days=1)
+    return timedelta(seconds=value * seconds)
+
+
+_TIMEFRAME_REGEX = re.compile(r"^bar_(?P<value>\d+)(?P<unit>[smhdw])$", re.IGNORECASE)
+
+
+def _timeframe_interval(timeframe: str) -> timedelta:
+    match = _TIMEFRAME_REGEX.match(timeframe.strip())
+    if not match:
+        return timedelta(seconds=1)
+    value = int(match.group("value"))
+    unit = match.group("unit").lower()
+    factors = {
+        "s": 1,
+        "m": 60,
+        "h": 3600,
+        "d": 86400,
+        "w": 604800,
+    }
+    seconds = factors.get(unit, 1) * max(1, value)
+    return timedelta(seconds=seconds)
+
+
+def _bars_require_backfill(
+    timestamps: list[datetime | None],
+    start: datetime,
+    end: datetime,
+    timeframe: str,
+) -> bool:
+    filtered = [ts for ts in timestamps if ts is not None]
+    if not filtered:
+        return True
+    filtered.sort()
+    interval = _timeframe_interval(timeframe)
+    tolerance = interval * 2 if interval > timedelta(0) else timedelta(seconds=2)
+
+    first = filtered[0]
+    if first - start > tolerance:
+        return True
+    last = filtered[-1]
+    if end - last > tolerance:
+        return True
+    previous = first
+    for current in filtered[1:]:
+        if current - previous > tolerance:
+            return True
+        previous = current
+    return False
+
+
+def _merge_bar_history(
+    local_bars: list[Mapping[str, Any]],
+    new_bars: list[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    merged: dict[str, dict[str, Any]] = {}
+    for sequence in (local_bars, new_bars):
+        for record in sequence:
+            timestamp = record.get("timestamp")
+            if not timestamp:
+                continue
+            merged[str(timestamp)] = dict(record)
+    return [merged[key] for key in sorted(merged)]
+
+
+def _normalise_cached_bar(record: Mapping[str, Any]) -> dict[str, Any] | None:
+    timestamp = record.get("timestamp")
+    if isinstance(timestamp, datetime):
+        timestamp_str = timestamp.isoformat()
+    elif isinstance(timestamp, str):
+        timestamp_str = timestamp
+    else:
+        return None
+
+    return {
+        "timestamp": timestamp_str,
+        "open": float(record.get("open", 0.0)),
+        "high": float(record.get("high", 0.0)),
+        "low": float(record.get("low", 0.0)),
+        "close": float(record.get("close", 0.0)),
+        "volume": float(record.get("volume", 0.0)),
+        "wap": record.get("wap"),
+        "count": record.get("count"),
     }
 
 
