@@ -832,6 +832,9 @@ def _resolve_market_data_cancel_arg(
                     if resolved is not None:
                         return resolved
 
+    if ticker is not None:
+        return ticker
+
     return fallback
 
 
