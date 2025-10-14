@@ -6,6 +6,11 @@ import asyncio
 import logging
 from typing import Any, AsyncIterator, Callable, Mapping
 
+try:  # pragma: no cover - optional redis dependency
+    from redis import exceptions as redis_exceptions
+except Exception:  # pragma: no cover - executed when redis is unavailable
+    redis_exceptions = None  # type: ignore[assignment]
+
 from .manager import RedisClientManager
 from .serialization import deserialize_message, serialize_message
 
@@ -49,13 +54,38 @@ class PubSubChannel:
         pubsub = await self.subscribe(channel)
 
         async def _generator() -> AsyncIterator[Any]:
+            listener = pubsub.listen()
+            if redis_exceptions is not None:  # pragma: no branch - small tuple creation
+                timeout_errors = (
+                    asyncio.TimeoutError,
+                    redis_exceptions.TimeoutError,
+                )
+            else:
+                timeout_errors = (asyncio.TimeoutError,)
+
             try:
-                async for message in pubsub.listen():
-                    if message.get("type") != "message":
+                while True:
+                    try:
+                        async for message in listener:
+                            if message.get("type") != "message":
+                                continue
+                            data = self._decoder(message.get("data"))
+                            LOGGER.debug(
+                                "Received message on %s: %s", channel, data
+                            )
+                            yield data
+                        break
+                    except asyncio.CancelledError:  # pragma: no cover - cooperative cancel
+                        raise
+                    except timeout_errors as exc:
+                        LOGGER.debug(
+                            "Redis pubsub listen timeout on %s: %s - retrying",
+                            channel,
+                            exc,
+                        )
+                        listener = pubsub.listen()
+                        await asyncio.sleep(0)
                         continue
-                    data = self._decoder(message.get("data"))
-                    LOGGER.debug("Received message on %s: %s", channel, data)
-                    yield data
             finally:
                 await self._safe_unsubscribe(pubsub, channel)
         return _generator()
