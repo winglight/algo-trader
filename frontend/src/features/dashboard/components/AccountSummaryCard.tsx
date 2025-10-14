@@ -19,7 +19,7 @@ function formatCurrency(value: number, currency: string | null | undefined) {
   });
 }
 
-function AccountSummaryCard({ account, onRefresh, onViewDetails }: AccountSummaryCardProps) {
+function AccountSummaryCard({ account, onRefresh, onViewDetails, onViewAnalytics }: AccountSummaryCardProps) {
   const actions: PanelAction[] = [
     onViewAnalytics ? { label: 'Analytics', onClick: onViewAnalytics } : null,
     onRefresh ? { label: '刷新', onClick: onRefresh } : null,
