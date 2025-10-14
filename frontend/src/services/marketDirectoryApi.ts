@@ -98,7 +98,11 @@ const normaliseSymbolValue = (value: string | null | undefined): string | null =
     return null;
   }
   const withoutPrefix = trimmed.replace(/^symbol[:=]/i, '');
-  if (timeframeLikePattern.test(withoutPrefix) || withoutPrefix.toLowerCase() === 'bars') {
+  if (
+    timeframeLikePattern.test(withoutPrefix) ||
+    withoutPrefix.toLowerCase() === 'bars' ||
+    withoutPrefix.includes('=')
+  ) {
     return null;
   }
   return withoutPrefix;
