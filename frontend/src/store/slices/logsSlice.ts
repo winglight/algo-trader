@@ -23,6 +23,7 @@ export interface LogsState {
   pageSize: number;
   hasNext: boolean;
   availableLevels: string[];
+  availableModules: string[];
   filters: LogsFiltersState;
   error: string | null;
   sourcePath: string | null;
@@ -59,6 +60,7 @@ const initialState: LogsState = {
   pageSize: 100,
   hasNext: false,
   availableLevels: [],
+  availableModules: [],
   filters: initialFilters,
   error: null,
   sourcePath: null,
@@ -125,6 +127,7 @@ const logsSlice = createSlice({
         state.pageSize = action.payload.pageSize;
         state.hasNext = action.payload.hasNext;
         state.availableLevels = action.payload.availableLevels;
+        state.availableModules = action.payload.availableModules;
         state.filters = {
           ...state.filters,
           levels: action.payload.filters.levels,
@@ -158,6 +161,10 @@ const logsSlice = createSlice({
 
         if (action.payload.availableLevels.length > 0) {
           state.availableLevels = action.payload.availableLevels;
+        }
+
+        if (action.payload.availableModules.length > 0) {
+          state.availableModules = action.payload.availableModules;
         }
 
         if (action.payload.sourcePath) {

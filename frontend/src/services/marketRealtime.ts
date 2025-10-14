@@ -1,5 +1,12 @@
 import type { AppDispatch } from '@store/index';
-import type { MarketAvailability, MarketKlineSnapshot } from '@features/dashboard/types';
+import type {
+  DepthSnapshot,
+  MarketAvailability,
+  MarketBar,
+  MarketKlineSnapshot,
+  MarketTickerSnapshot
+} from '@features/dashboard/types';
+import { extractRootSymbol } from '@features/dashboard/utils/priceFormatting';
 
 import {
   resetMarketSubscription,
@@ -13,6 +20,7 @@ import {
   updateDepthSnapshot,
   upsertMarketBar
 } from '@store/slices/marketSlice';
+import { updatePositionPricing } from '@store/slices/accountSlice';
 import { logout } from '@store/slices/authSlice';
 import {
   normalizeBarEventPayload,
@@ -24,12 +32,12 @@ import {
 import {
   loadMarketSnapshot,
   resolveAggregationWindow,
-  mapMarketBar,
   startMarketSubscription,
-  type MarketDataBarPayload,
   type MarketSubscriptionResponsePayload,
   MarketApiError
 } from './marketApi';
+const isFiniteNumber = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value);
 import {
   isAuthenticationFailureCloseEvent,
   subscribeWebSocket,
@@ -77,6 +85,20 @@ interface SubscriptionAckPayload extends WebSocketEventPayload {
   success?: boolean;
   status?: string;
   message?: string;
+}
+
+interface AckSnapshotResult {
+  depthApplied: boolean;
+  tickerApplied: boolean;
+  barApplied: boolean;
+  historyApplied: boolean;
+}
+
+interface HistoricalBarsContext {
+  symbol?: string | null;
+  timeframe?: string | null;
+  intervalSeconds?: number | null;
+  durationSeconds?: number | null;
 }
 
 const DEFAULT_SUBSCRIPTION_TOPICS = [
@@ -334,16 +356,21 @@ export class MarketRealtimeClient {
     this.dispatch(setFallbackMode('websocket'));
     this.stopPolling();
 
-    const snapshot = this.resolveAckSnapshot(payload);
-    if (snapshot) {
-      this.log('applying ACK snapshot', { keys: Object.keys(snapshot) });
-    } else {
-      this.log('ACK snapshot missing');
-    }
-    this.applyAckSnapshot(snapshot);
+    const ackResult = this.ingestAckSnapshot(payload);
 
-    if (!subscriptionId && effectiveSymbol) {
-      this.log('subscription ID missing from ACK, ensuring HTTP subscription');
+    const expectsDepth = this.shouldExpectDepthSnapshot(resolvedTopics, capabilities);
+    let requireHttpSubscription = Boolean(effectiveSymbol && !subscriptionId);
+    if (expectsDepth && !ackResult.depthApplied && effectiveSymbol) {
+      this.log('ACK 缺少 DOM 快照，启动 HTTP 兜底', { capabilities, topics: resolvedTopics });
+      requireHttpSubscription = true;
+    }
+
+    if (requireHttpSubscription && effectiveSymbol) {
+      this.log('ensuring HTTP subscription after ACK', {
+        symbol: effectiveSymbol,
+        timeframe: effectiveTimeframe,
+        topics: resolvedTopics
+      });
       await this.ensureHttpSubscription({
         symbol: effectiveSymbol,
         timeframe: effectiveTimeframe ?? null,
@@ -354,6 +381,16 @@ export class MarketRealtimeClient {
 
   private getDefaultTopics(): string[] {
     return Array.from(new Set(DEFAULT_SUBSCRIPTION_TOPICS));
+  }
+
+  private ingestAckSnapshot(payload: SubscriptionAckPayload): AckSnapshotResult {
+    const snapshot = this.resolveAckSnapshot(payload);
+    if (snapshot) {
+      this.log('applying ACK snapshot', { keys: Object.keys(snapshot) });
+    } else {
+      this.log('ACK snapshot missing');
+    }
+    return this.applyAckSnapshot(snapshot);
   }
 
   private normalizeTopics(topics: unknown): string[] {
@@ -561,55 +598,85 @@ export class MarketRealtimeClient {
     return null;
   }
 
-  private applyAckSnapshot(snapshot: Record<string, unknown> | null) {
+  private applyAckSnapshot(snapshot: Record<string, unknown> | null): AckSnapshotResult {
+    const result: AckSnapshotResult = {
+      depthApplied: false,
+      tickerApplied: false,
+      barApplied: false,
+      historyApplied: false
+    };
     if (!snapshot) {
-      return;
+      return result;
     }
+    const historicalContext = this.buildHistoricalBarsContext(snapshot);
     const depthValue = this.pickSnapshotValue(snapshot, [
       'market.dom',
       'market.depth',
       'depth',
       'dom',
-      'depthSnapshot'
+      'depthSnapshot',
+      'latest_dom',
+      'latestDom'
     ]);
     if (depthValue !== undefined) {
       this.log('applying depth snapshot from ACK');
       this.handleDepthUpdate(depthValue);
+      result.depthApplied = true;
     }
     const tickerValue = this.pickSnapshotValue(snapshot, [
       'market.ticker',
       'ticker',
-      'tickerSnapshot'
+      'tickerSnapshot',
+      'latest_ticker',
+      'latestTicker'
     ]);
     if (tickerValue !== undefined) {
       this.log('applying ticker snapshot from ACK');
       this.handleTickerUpdate(tickerValue);
+      result.tickerApplied = true;
+    }
+    const historyValue = this.pickSnapshotValue(snapshot, ['historical_bars', 'historicalBars']);
+    if (historyValue !== undefined) {
+      this.log('applying historical bars snapshot from ACK');
+      const applied = this.handleHistoricalBarsSnapshot(historyValue, { ...historicalContext });
+      if (applied) {
+        result.historyApplied = true;
+      }
     }
     const barValue = this.pickSnapshotValue(snapshot, [
       'market.bar',
       'bar',
       'barSnapshot',
-      'latestBar'
+      'latestBar',
+      'latest_bar'
     ]);
     if (barValue !== undefined) {
+      if (!result.historyApplied) {
+        this.log('promoting bar snapshot from ACK into historical context');
+        const seeded = this.handleHistoricalBarsSnapshot(barValue, { ...historicalContext });
+        if (seeded) {
+          result.historyApplied = true;
+        }
+      }
       this.log('applying bar snapshot from ACK');
       this.handleBarUpdate(barValue);
+      result.barApplied = true;
     }
-    const historyValue = this.pickSnapshotValue(snapshot, ['historical_bars', 'historicalBars']);
-    if (historyValue !== undefined) {
-      this.log('applying historical bars snapshot from ACK');
-      this.handleHistoricalBarsSnapshot(historyValue);
-    }
-    const klineValue = this.pickSnapshotValue(snapshot, ['kline', 'klineSnapshot']);
+    const klineValue = this.pickSnapshotValue(snapshot, ['kline', 'klineSnapshot', 'market.kline']);
     if (klineValue !== undefined) {
       this.log('applying kline snapshot from ACK');
       this.dispatch(setMarketKlineSnapshot(klineValue as MarketKlineSnapshot | null));
     }
-    const availabilityValue = this.pickSnapshotValue(snapshot, ['availability', 'marketAvailability']);
+    const availabilityValue = this.pickSnapshotValue(snapshot, [
+      'availability',
+      'marketAvailability',
+      'market.availability'
+    ]);
     if (availabilityValue !== undefined) {
       this.log('applying availability snapshot from ACK');
       this.dispatch(setMarketAvailability(availabilityValue as MarketAvailability | null));
     }
+    return result;
   }
 
   private pickSnapshotValue(snapshot: Record<string, unknown>, keys: string[]): unknown {
@@ -623,6 +690,121 @@ export class MarketRealtimeClient {
 
   private isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
+  }
+
+  private coerceString(value: unknown): string | null {
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      return trimmed ? trimmed : null;
+    }
+    return null;
+  }
+
+  private coerceNumber(value: unknown): number | null {
+    if (typeof value === 'number') {
+      return Number.isFinite(value) ? value : null;
+    }
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (!trimmed) {
+        return null;
+      }
+      const parsed = Number(trimmed);
+      return Number.isFinite(parsed) ? parsed : null;
+    }
+    return null;
+  }
+
+  private applyHistoricalContextFromRecord(
+    context: HistoricalBarsContext,
+    record: Record<string, unknown>
+  ) {
+    const symbolCandidate = this.coerceString(record['symbol']);
+    if (symbolCandidate && !context.symbol) {
+      context.symbol = symbolCandidate;
+    }
+    const timeframeCandidate =
+      this.coerceString(record['timeframe']) ?? this.coerceString(record['time_frame']);
+    if (timeframeCandidate && !context.timeframe) {
+      context.timeframe = timeframeCandidate;
+    }
+    const intervalCandidate =
+      this.coerceNumber(record['interval_seconds']) ?? this.coerceNumber(record['intervalSeconds']);
+    if (intervalCandidate !== null) {
+      context.intervalSeconds = intervalCandidate;
+    }
+    const durationCandidate =
+      this.coerceNumber(record['duration_seconds']) ??
+      this.coerceNumber(record['durationSeconds']) ??
+      this.coerceNumber(record['duration']);
+    if (durationCandidate !== null) {
+      context.durationSeconds = durationCandidate;
+    }
+  }
+
+  private buildHistoricalBarsContext(snapshot: Record<string, unknown> | null): HistoricalBarsContext {
+    const context: HistoricalBarsContext = {};
+    if (snapshot) {
+      this.applyHistoricalContextFromRecord(context, snapshot);
+      const metadataCandidate = this.pickSnapshotValue(snapshot, ['metadata', 'context']);
+      if (this.isRecord(metadataCandidate)) {
+        this.applyHistoricalContextFromRecord(context, metadataCandidate as Record<string, unknown>);
+      }
+    }
+    if (!context.symbol) {
+      const symbol = this.symbolProvider();
+      if (symbol) {
+        context.symbol = symbol;
+      }
+    }
+    if (!context.timeframe) {
+      const timeframe = this.timeframeProvider();
+      if (timeframe) {
+        context.timeframe = timeframe;
+      }
+    }
+    const aggregationWindow = resolveAggregationWindow(context.timeframe ?? this.timeframeProvider());
+    if (!context.intervalSeconds) {
+      context.intervalSeconds = aggregationWindow.intervalSeconds;
+    }
+    if (!context.durationSeconds) {
+      context.durationSeconds = aggregationWindow.durationSeconds;
+    }
+    return context;
+  }
+
+  private looksLikeBarRecord(record: Record<string, unknown>): boolean {
+    return (
+      typeof record['timestamp'] === 'string' &&
+      (record['open'] !== undefined ||
+        record['close'] !== undefined ||
+        record['high'] !== undefined ||
+        record['low'] !== undefined)
+    );
+  }
+
+  private mapHistoricalBar(value: unknown): MarketBar | null {
+    if (!this.isRecord(value)) {
+      return null;
+    }
+    const record = value as Record<string, unknown>;
+    const timestamp = this.coerceString(record['timestamp']);
+    if (!timestamp) {
+      return null;
+    }
+    const open = this.coerceNumber(record['open']) ?? this.coerceNumber(record['close']) ?? 0;
+    const high = this.coerceNumber(record['high']) ?? open;
+    const low = this.coerceNumber(record['low']) ?? open;
+    const close = this.coerceNumber(record['close']) ?? open;
+    const volume = this.coerceNumber(record['volume']);
+    return {
+      timestamp,
+      open,
+      high: Math.max(high, open, close),
+      low: Math.min(low, open, close),
+      close,
+      volume: volume ?? null
+    };
   }
 
   private handleEvent(payload: WebSocketEventPayload) {
@@ -655,11 +837,112 @@ export class MarketRealtimeClient {
     const targetSymbol = this.symbolProvider();
     const snapshot = normalizeDepthPayload(data, targetSymbol);
     if (snapshot) {
-      this.log('dispatching depth snapshot', snapshot);
-      this.dispatch(updateDepthSnapshot(snapshot));
+      const targetRoot = extractRootSymbol(targetSymbol ?? null);
+      const snapshotRoot = extractRootSymbol(snapshot.symbol ?? null);
+      if (targetRoot && snapshotRoot && targetRoot !== snapshotRoot) {
+        this.log('depth snapshot ignored due to root mismatch', {
+          targetSymbol,
+          snapshotSymbol: snapshot.symbol
+        });
+        return;
+      }
+      const normalizedSnapshot: DepthSnapshot = {
+        ...snapshot,
+        symbol:
+          targetSymbol && snapshotRoot === targetRoot && snapshot.symbol !== targetSymbol
+            ? targetSymbol
+            : snapshot.symbol ?? targetSymbol ?? undefined
+      };
+      if (snapshot.symbol && normalizedSnapshot.symbol !== snapshot.symbol) {
+        this.log('normalized depth snapshot symbol to match selection', {
+          original: snapshot.symbol,
+          normalized: normalizedSnapshot.symbol
+        });
+      }
+      this.log('dispatching depth snapshot', normalizedSnapshot);
+      this.dispatch(updateDepthSnapshot(normalizedSnapshot));
+      const price = this.derivePriceFromDepth(normalizedSnapshot);
+      const pricingSymbol = normalizedSnapshot.symbol ?? targetSymbol ?? null;
+      if (pricingSymbol && price !== null) {
+        this.dispatch(updatePositionPricing({ symbol: pricingSymbol, price }));
+      }
     } else {
       this.log('depth payload ignored after normalization');
     }
+  }
+
+  private shouldExpectDepthSnapshot(
+    topics: string[],
+    capabilities: Record<string, unknown> | null
+  ): boolean {
+    const normalizedTopics = topics.map((topic) => topic.toLowerCase());
+    if (normalizedTopics.some((topic) => topic === 'market.dom' || topic === 'market.depth')) {
+      return true;
+    }
+    if (!capabilities) {
+      return false;
+    }
+    const truthy = (value: unknown): boolean => {
+      if (typeof value === 'boolean') {
+        return value;
+      }
+      if (typeof value === 'number') {
+        return Number.isFinite(value) && value > 0;
+      }
+      if (typeof value === 'string') {
+        const normalized = value.trim().toLowerCase();
+        return normalized === 'true' || normalized === '1' || normalized === 'yes';
+      }
+      if (Array.isArray(value)) {
+        return value.some((item) =>
+          typeof item === 'string'
+            ? item.toLowerCase() === 'market.dom' || item.toLowerCase() === 'market.depth'
+            : false
+        );
+      }
+      if (this.isRecord(value)) {
+        const recordValue = value as Record<string, unknown>;
+        const nestedKeys = [
+          'market.dom',
+          'market.depth',
+          'dom',
+          'depth',
+          'enable_dom',
+          'enable_depth',
+          'has_dom',
+          'has_depth',
+          'supports_dom',
+          'supports_depth',
+          'topics'
+        ];
+        for (const key of nestedKeys) {
+          if (key in recordValue && truthy(recordValue[key])) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+    for (const [key, value] of Object.entries(capabilities)) {
+      const normalizedKey = key.toLowerCase();
+      if (
+        normalizedKey === 'market.dom' ||
+        normalizedKey === 'market.depth' ||
+        normalizedKey === 'dom' ||
+        normalizedKey === 'depth' ||
+        normalizedKey === 'enable_dom' ||
+        normalizedKey === 'enable_depth' ||
+        normalizedKey === 'has_dom' ||
+        normalizedKey === 'has_depth' ||
+        normalizedKey === 'supports_dom' ||
+        normalizedKey === 'supports_depth'
+      ) {
+        if (truthy(value)) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   private handleTickerUpdate(data: unknown) {
@@ -669,9 +952,49 @@ export class MarketRealtimeClient {
     if (ticker) {
       this.log('dispatching ticker snapshot', ticker);
       this.dispatch(setTickerSnapshot(ticker));
+      const price = this.derivePriceFromTicker(ticker);
+      if (ticker.symbol && price !== null) {
+        this.dispatch(updatePositionPricing({ symbol: ticker.symbol, price }));
+      }
     } else {
       this.log('ticker payload ignored after normalization');
     }
+  }
+
+  private derivePriceFromDepth(snapshot: DepthSnapshot): number | null {
+    const mid = this.pickFirstFinite(snapshot.midPrice);
+    if (mid !== null) {
+      return mid;
+    }
+    const bestBid = snapshot.bids?.[0]?.price;
+    const bestAsk = snapshot.asks?.[0]?.price;
+    if (isFiniteNumber(bestBid) && isFiniteNumber(bestAsk)) {
+      return Number(((bestBid + bestAsk) / 2).toFixed(4));
+    }
+    if (isFiniteNumber(bestBid)) {
+      return bestBid;
+    }
+    if (isFiniteNumber(bestAsk)) {
+      return bestAsk;
+    }
+    return null;
+  }
+
+  private derivePriceFromTicker(ticker: MarketTickerSnapshot): number | null {
+    const bidAskMid =
+      isFiniteNumber(ticker.bid) && isFiniteNumber(ticker.ask)
+        ? Number(((ticker.bid + ticker.ask) / 2).toFixed(4))
+        : null;
+    return this.pickFirstFinite(ticker.last, ticker.midPrice, ticker.close, bidAskMid);
+  }
+
+  private pickFirstFinite(...values: Array<number | null | undefined>): number | null {
+    for (const value of values) {
+      if (isFiniteNumber(value)) {
+        return value;
+      }
+    }
+    return null;
   }
 
   private handleBarUpdate(data: unknown) {
@@ -707,33 +1030,110 @@ export class MarketRealtimeClient {
     }
   }
 
-  private handleHistoricalBarsSnapshot(data: unknown) {
-    this.log('received historical bars payload', { data });
-    if (!Array.isArray(data) || data.length === 0) {
+  private handleHistoricalBarsSnapshot(
+    data: unknown,
+    baseContext?: HistoricalBarsContext
+  ): boolean {
+    this.log('received historical bars payload', { data, baseContext });
+    const context: HistoricalBarsContext = { ...baseContext };
+    const candidates: unknown[] = [];
+
+    const enqueueFromRecord = (record: Record<string, unknown>) => {
+      this.applyHistoricalContextFromRecord(context, record);
+      const arrayCandidates = [
+        record['historical_bars'],
+        record['historicalBars'],
+        record['bars'],
+        record['items']
+      ];
+      for (const arrayCandidate of arrayCandidates) {
+        if (Array.isArray(arrayCandidate)) {
+          candidates.push(...arrayCandidate);
+        }
+      }
+      const singleCandidates = [
+        record['bar'],
+        record['latest_bar'],
+        record['latestBar'],
+        record['snapshot']
+      ];
+      for (const singleCandidate of singleCandidates) {
+        if (this.isRecord(singleCandidate)) {
+          candidates.push(singleCandidate);
+        }
+      }
+      if (!arrayCandidates.some((item) => Array.isArray(item)) && !singleCandidates.some((item) => this.isRecord(item))) {
+        if (this.looksLikeBarRecord(record)) {
+          candidates.push(record);
+        }
+      }
+      const metadataCandidate = record['metadata'];
+      if (this.isRecord(metadataCandidate)) {
+        this.applyHistoricalContextFromRecord(context, metadataCandidate as Record<string, unknown>);
+        const metadataRecord = metadataCandidate as Record<string, unknown>;
+        if (Array.isArray(metadataRecord['bars'])) {
+          candidates.push(...(metadataRecord['bars'] as unknown[]));
+        }
+        if (this.isRecord(metadataRecord['bar'])) {
+          candidates.push(metadataRecord['bar'] as Record<string, unknown>);
+        }
+      }
+    };
+
+    if (Array.isArray(data)) {
+      candidates.push(...data);
+    } else if (this.isRecord(data)) {
+      enqueueFromRecord(data);
+    } else {
       this.log('historical bars payload empty or invalid');
-      return;
+      return false;
     }
-    const symbol = this.symbolProvider() ?? '';
-    const timeframe = this.timeframeProvider();
-    const window = resolveAggregationWindow(timeframe ?? null);
-    const bars = data
-      .map((item) => mapMarketBar(item as MarketDataBarPayload))
-      .filter((bar): bar is ReturnType<typeof mapMarketBar> => Boolean(bar));
-    if (!bars.length) {
+
+    if (!candidates.length) {
+      this.log('no bar candidates discovered in historical payload');
+      return false;
+    }
+
+    const normalizedBars = candidates
+      .map((item) => this.mapHistoricalBar(item))
+      .filter((bar): bar is MarketBar => Boolean(bar));
+
+    if (!normalizedBars.length) {
       this.log('no valid historical bars extracted');
-      return;
+      return false;
     }
-    this.log('dispatching historical bars snapshot', { count: bars.length });
+
+    const merged = new Map<string, MarketBar>();
+    for (const bar of normalizedBars) {
+      merged.set(bar.timestamp, bar);
+    }
+    const orderedBars = Array.from(merged.values()).sort(
+      (left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp)
+    );
+
+    const timeframe = context.timeframe ?? this.timeframeProvider();
+    const window = resolveAggregationWindow(timeframe ?? null);
+    const intervalSeconds = context.intervalSeconds ?? window.intervalSeconds;
+    const durationSeconds = context.durationSeconds ?? window.durationSeconds;
+    const symbol = context.symbol ?? this.symbolProvider() ?? '';
+
+    this.log('dispatching historical bars snapshot', {
+      count: orderedBars.length,
+      symbol,
+      timeframe
+    });
+
     this.dispatch(
       setMarketKlineSnapshot({
         symbol,
         timeframe: timeframe ?? '',
-        intervalSeconds: window.intervalSeconds,
-        durationSeconds: window.durationSeconds,
-        bars,
-        end: bars[bars.length - 1]?.timestamp ?? null
+        intervalSeconds,
+        durationSeconds,
+        bars: orderedBars,
+        end: orderedBars[orderedBars.length - 1]?.timestamp ?? null
       })
     );
+    return true;
   }
 
   private async ensureHttpSubscription(args: {
