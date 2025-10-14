@@ -10,6 +10,9 @@ export const dashboardMockData: DashboardData = {
     marginUsed: 411500,
     pnlDaily: 16500,
     pnlTotal: 284500,
+    pnlRealized: 172300,
+    pnlUnrealized: 112200,
+    marginRatio: 0.32,
     updatedAt: '2024-04-29T09:30:00Z'
   },
   positions: [
