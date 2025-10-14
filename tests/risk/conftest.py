@@ -35,6 +35,7 @@ async def _create_risk_repository() -> Tuple[RiskRuleRepository, AsyncEngine]:
                 atr_params TEXT NULL,
                 rule_type TEXT NOT NULL DEFAULT 'fixed',
                 notes TEXT NULL,
+                UNIQUE(symbol),
                 created_at TEXT DEFAULT (datetime('now')),
                 updated_at TEXT DEFAULT (datetime('now'))
             )
