@@ -71,8 +71,8 @@ function AccountSummaryCard({ account, onRefresh, onViewDetails, onViewAnalytics
   ];
 
   const metricRows = [] as Array<typeof metricItems>;
-  for (let i = 0; i < metricItems.length; i += 3) {
-    metricRows.push(metricItems.slice(i, i + 3));
+  for (let i = 0; i < metricItems.length; i += 2) {
+    metricRows.push(metricItems.slice(i, i + 2));
   }
 
   return (
@@ -103,8 +103,8 @@ function AccountSummaryCard({ account, onRefresh, onViewDetails, onViewAnalytics
                   </div>
                 </td>
               ))}
-              {row.length < 3
-                ? Array.from({ length: 3 - row.length }).map((_, index) => <td key={`empty-${index}`} />)
+              {row.length < 2
+                ? Array.from({ length: 2 - row.length }).map((_, index) => <td key={`empty-${index}`} />)
                 : null}
             </tr>
           ))}
