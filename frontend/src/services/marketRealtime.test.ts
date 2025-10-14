@@ -32,6 +32,7 @@ import {
   normalizeDepthPayload,
   normalizeTickerPayload
 } from './marketNormalization.js';
+import { MarketRealtimeClient } from './marketRealtime.js';
 
 type NormalizeBarEventContext = Parameters<typeof normalizeBarEventPayload>[1];
 
@@ -203,5 +204,116 @@ assertDeepEqual(
   },
   'normalizeBarEventPayload should include context metadata for incremental updates'
 );
+
+const rootSymbolDepth = normalizeDepthPayload(
+  {
+    symbol: 'MNQ',
+    best_bid_price: '17500.25',
+    best_bid_size: '3',
+    best_ask_price: 17500.75,
+    best_ask_size: 4,
+    total_bid_size: '18',
+    total_ask_size: '21',
+    timestamp: '2024-05-01T12:15:00Z'
+  },
+  'MNQM4'
+);
+
+if (!rootSymbolDepth) {
+  throw new Error('normalizeDepthPayload should accept snapshots when root symbols match');
+}
+assert(rootSymbolDepth.symbol === 'MNQ', 'normalizeDepthPayload should preserve payload symbol');
+assert(rootSymbolDepth.bids.length === 1, 'normalizeDepthPayload should include synthesized best bid level');
+assert(rootSymbolDepth.asks.length === 1, 'normalizeDepthPayload should include synthesized best ask level');
+const totalBidSize = rootSymbolDepth.totalBidSize ?? null;
+const totalAskSize = rootSymbolDepth.totalAskSize ?? null;
+assert(
+  totalBidSize === 18 && totalAskSize === 21,
+  'normalizeDepthPayload should propagate total sizes when provided'
+);
+const midPrice = rootSymbolDepth.midPrice ?? null;
+assert(
+  midPrice !== null && Math.abs(midPrice - 17500.5) < 1e-6,
+  'normalizeDepthPayload should compute mid price from best levels'
+);
+
+const mismatchedDepth = normalizeDepthPayload(
+  {
+    symbol: 'CL',
+    best_bid_price: 80.1,
+    best_bid_size: 2,
+    best_ask_price: 80.2,
+    best_ask_size: 3
+  },
+  'MNQM4'
+);
+
+assert(mismatchedDepth === null, 'normalizeDepthPayload should ignore depth when root symbols differ');
+
+(() => {
+  const dispatched: Array<{ type: string; payload?: any } | undefined> = [];
+  const client = new MarketRealtimeClient({
+    dispatch: (action: { type: string; payload?: any }) => {
+      dispatched.push(action);
+      return action;
+    },
+    tokenProvider: () => 'token',
+    symbolProvider: () => 'MNQM4',
+    timeframeProvider: () => '1m'
+  });
+
+  const ackBar = {
+    timestamp: '2024-05-01T12:20:00Z',
+    open: 14789.5,
+    high: 14795.75,
+    low: 14788.25,
+    close: 14794,
+    volume: 123
+  };
+
+  const result = (client as unknown as {
+    ingestAckSnapshot: (payload: unknown) => {
+      depthApplied: boolean;
+      tickerApplied: boolean;
+      barApplied: boolean;
+      historyApplied: boolean;
+    };
+  }).ingestAckSnapshot({
+    snapshots: {
+      symbol: 'MNQM4',
+      timeframe: '1m',
+      latest_bar: ackBar
+    }
+  });
+
+  assert(result.historyApplied, 'ingestAckSnapshot should seed historical bars when latest_bar is provided');
+  assert(result.barApplied, 'ingestAckSnapshot should forward latest_bar to bar handler');
+
+  const historyAction = dispatched.find((action) => action?.type === 'market/setMarketKlineSnapshot');
+  if (!historyAction) {
+    throw new Error('ingestAckSnapshot should dispatch setMarketKlineSnapshot');
+  }
+  const historyPayload = historyAction.payload;
+  if (!historyPayload) {
+    throw new Error('setMarketKlineSnapshot action should contain payload');
+  }
+  assert(historyPayload.symbol === 'MNQM4', 'historical snapshot should retain subscription symbol');
+  assert(historyPayload.timeframe === '1m', 'historical snapshot should retain timeframe context');
+  assert(historyPayload.intervalSeconds === 60, 'historical snapshot should infer 1m interval');
+  assert(historyPayload.durationSeconds === 60 * 60, 'historical snapshot should infer 1h duration window');
+  assertDeepEqual(historyPayload.bars, [ackBar], 'historical snapshot should contain promoted latest_bar');
+
+  const upsertAction = dispatched.find((action) => action?.type === 'market/upsertMarketBar');
+  if (!upsertAction) {
+    throw new Error('ingestAckSnapshot should upsert the promoted bar');
+  }
+  const upsertPayload = upsertAction.payload;
+  if (!upsertPayload) {
+    throw new Error('upsertMarketBar action should include payload');
+  }
+  assert(upsertPayload.symbol === 'MNQM4', 'upsertMarketBar should annotate symbol context');
+  assert(upsertPayload.timeframe === '1m', 'upsertMarketBar should annotate timeframe context');
+  assertDeepEqual(upsertPayload.bar, ackBar, 'upsertMarketBar should forward normalized bar');
+})();
 
 console.log('marketRealtime normalization helpers tests passed');

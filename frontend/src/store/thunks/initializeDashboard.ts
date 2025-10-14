@@ -1,5 +1,12 @@
 import { createAsyncThunk } from '@reduxjs/toolkit';
-import type { DashboardData, DepthSnapshot, SymbolInfo, TimeframeOption } from '@features/dashboard/types';
+import type {
+  DashboardData,
+  DepthSnapshot,
+  PositionItem,
+  SymbolInfo,
+  TimeframeOption
+} from '@features/dashboard/types';
+import { resolveTickSize, normalizePriceByTick } from '@features/dashboard/utils/priceFormatting';
 import { fetchCurrentUser, SessionUser } from '@services/authApi';
 import {
   fetchAccountPositions,
@@ -41,6 +48,9 @@ const createDepthSnapshot = (symbol: string | null): DepthSnapshot => ({
   updatedAt: new Date().toISOString()
 });
 
+const isFiniteNumber = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value);
+
 const ensureSymbolList = (symbols: SymbolInfo[], fallbackSymbol: string | null): SymbolInfo[] => {
   if (!fallbackSymbol) {
     return symbols;
@@ -48,7 +58,58 @@ const ensureSymbolList = (symbols: SymbolInfo[], fallbackSymbol: string | null):
   if (symbols.some((item) => item.symbol === fallbackSymbol)) {
     return symbols;
   }
-  return [{ symbol: fallbackSymbol, description: fallbackSymbol, exchange: '—' }, ...symbols];
+  return [
+    {
+      symbol: fallbackSymbol,
+      description: fallbackSymbol,
+      exchange: '—',
+      tickSize: resolveTickSize(fallbackSymbol)
+    },
+    ...symbols
+  ];
+};
+
+const normalizePositionsWithSymbols = (
+  positions: PositionItem[],
+  symbols: SymbolInfo[]
+): PositionItem[] => {
+  if (!positions.length || !symbols.length) {
+    return positions;
+  }
+
+  const bySymbol = new Map<string, SymbolInfo>();
+  for (const info of symbols) {
+    bySymbol.set(info.symbol.toUpperCase(), info);
+    const root = info.symbol ? info.symbol.replace(/\d+.*/, '').toUpperCase() : null;
+    if (root && !bySymbol.has(root)) {
+      bySymbol.set(root, info);
+    }
+  }
+
+  let mutated = false;
+  const normalized = positions.map((position) => {
+    const symbolKey = position.symbol?.toUpperCase() ?? '';
+    const rootKey = symbolKey.replace(/\d+.*/, '');
+    const info = bySymbol.get(symbolKey) ?? (rootKey ? bySymbol.get(rootKey) : undefined) ?? null;
+    const tickSize = info?.tickSize ?? null;
+    const normalizedPrice = normalizePriceByTick(position.markPrice, position.symbol, { tickSize });
+
+    if (!isFiniteNumber(normalizedPrice) || normalizedPrice === position.markPrice) {
+      return position;
+    }
+
+    mutated = true;
+    const directionFactor = position.direction === 'long' ? 1 : -1;
+    const pnl = Number(((normalizedPrice - position.avgPrice) * position.quantity * directionFactor).toFixed(2));
+
+    return {
+      ...position,
+      markPrice: normalizedPrice,
+      pnl
+    };
+  });
+
+  return mutated ? normalized : positions;
 };
 
 export interface DashboardInitializationPayload {
@@ -78,10 +139,9 @@ export const initializeDashboard = createAsyncThunk<DashboardInitializationPaylo
     ]);
 
     const account = mapAccountSummary(summaryPayload);
-    const positions = mapAccountPositions(positionsPayload);
+    let positions = mapAccountPositions(positionsPayload);
 
     thunkAPI.dispatch(setAccountSummary(account));
-    thunkAPI.dispatch(setPositions(positions));
 
     let orders: DashboardData['orders'] = [];
     try {
@@ -160,6 +220,13 @@ export const initializeDashboard = createAsyncThunk<DashboardInitializationPaylo
       null;
 
     symbols = ensureSymbolList(symbols, candidateSymbol);
+
+    const normalizedPositions = normalizePositionsWithSymbols(positions, symbols);
+    if (normalizedPositions !== positions) {
+      positions = normalizedPositions;
+    }
+
+    thunkAPI.dispatch(setPositions(positions));
 
     const selectedSymbol = candidateSymbol ?? symbols[0]?.symbol ?? null;
     const selectedTimeframe = timeframes[0]?.value ?? fallbackTimeframes[0].value;
