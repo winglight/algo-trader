@@ -12,6 +12,7 @@
 - `frontend/src/services/marketRealtime.ts` 的 `MarketRealtimeClient` 负责真正向后端发送订阅和处理回包：
   - `openSocket()` 在握手成功后调用 `subscribeToTopics()` 发送当前 symbol/timeframe 的订阅请求（第102-154行、第263-307行）。
   - `handleMessage()`/`handleEvent()`/`handleDepthUpdate()`/`handleTickerUpdate()`/`handleBarUpdate()` 解析 `market.dom`、`market.ticker`、`market.bar` 事件并更新 Redux（第176-257行）。计划在 `handleMessage()` 中新增 ACK 处理分支，记录 `subscription_id` 并将快照写入状态，失败时触发回退。
+  - `handleSubscribeAck()` 会在 ACK 缺少 `subscription_id` 时自动回退到 `POST /market/subscription/start`，确保前端刷新后仍能显式触发主程序的订阅接口，并将返回的 DOM/Ticker/Bar 快照重新注入 Redux。
   - `startPolling()`/`pollOnce()` 维持 HTTP 轮询备份逻辑，订阅失败时需继续沿用（第132-174行）。
 - 需要刷新 UI 的主要区域集中在 `frontend/src/features/dashboard/components/MarketMonitorPanel.tsx`：
   - 通过 props 接收 `bars`、`ticker`、`availability`、`domSeries` 并渲染蜡烛图、盘口、行情摘要等（第226-320行、第414-520行、第600-760行）。确保 Redux 中新增的订阅快照或错误状态能映射到这些 UI（例如显示当前订阅模式、错误提示）。
