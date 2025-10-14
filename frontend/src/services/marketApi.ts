@@ -209,6 +209,64 @@ export const startMarketSubscription = async (
   );
 };
 
+const bootstrapSubscriptionTasks = new Map<string, Promise<MarketSubscriptionResponsePayload | null>>();
+
+const buildSubscriptionCacheKey = (symbol: string, timeframe: string | null): string =>
+  `${symbol}::${timeframe ?? ''}`;
+
+const ensureInitialMarketSubscription = (
+  token: string,
+  params: { symbol: string; timeframe: string | null }
+): Promise<MarketSubscriptionResponsePayload | null> => {
+  const key = buildSubscriptionCacheKey(params.symbol, params.timeframe);
+  const existingTask = bootstrapSubscriptionTasks.get(key);
+  if (existingTask) {
+    return existingTask;
+  }
+  const task = (async () => {
+    try {
+      return await startMarketSubscription(token, {
+        symbol: params.symbol,
+        enable_dom: true,
+        enable_ticker: true,
+        enable_bars: true,
+        metadata: params.timeframe ? { timeframe: params.timeframe } : undefined
+      });
+    } catch (error) {
+      bootstrapSubscriptionTasks.delete(key);
+      throw error;
+    }
+  })();
+  bootstrapSubscriptionTasks.set(key, task);
+  return task;
+};
+
+const buildKlineFromHistoricalBars = (
+  symbol: string,
+  timeframe: string | null,
+  intervalSeconds: number,
+  durationSeconds: number,
+  bars: unknown
+): MarketKlineSnapshot | null => {
+  if (!Array.isArray(bars) || bars.length === 0) {
+    return null;
+  }
+  const normalizedBars = bars
+    .map((item) => mapMarketBar(item as MarketDataBarPayload))
+    .filter((bar) => Boolean(bar));
+  if (!normalizedBars.length) {
+    return null;
+  }
+  return {
+    symbol,
+    timeframe: timeframe ?? '',
+    intervalSeconds,
+    durationSeconds,
+    bars: normalizedBars,
+    end: normalizedBars[normalizedBars.length - 1]?.timestamp ?? null
+  };
+};
+
 export const mapMarketBar = (payload: MarketDataBarPayload): MarketBar => ({
   timestamp: payload.timestamp,
   open: Number(payload.open ?? 0),
@@ -307,7 +365,15 @@ export const loadMarketSnapshot = async (
 
   let datasetMissing = false;
 
-  const [klinePayload, availabilityPayload] = await Promise.all([
+  const subscriptionPromise = ensureInitialMarketSubscription(token, {
+    symbol: params.symbol,
+    timeframe: params.timeframe ?? null
+  }).catch((error) => {
+    console.warn('启动行情订阅失败，将继续使用快照数据：', error);
+    return null;
+  });
+
+  const [klinePayload, subscriptionPayload] = await Promise.all([
     (async () => {
       try {
         return await fetchMarketKline(token, {
@@ -324,43 +390,38 @@ export const loadMarketSnapshot = async (
         throw error;
       }
     })(),
-    (async () => {
-      try {
-        return await fetchMarketAvailability(token, {
-          symbol: params.symbol,
-          timeframe: params.timeframe ?? null,
-          refresh: params.refreshAvailability ?? false
-        });
-      } catch (error) {
-        if (error instanceof MarketApiError && error.status === 404) {
-          datasetMissing = true;
-          return null;
-        }
-        throw error;
-      }
-    })()
+    subscriptionPromise
   ]);
 
-  const kline = klinePayload ? mapMarketKline(klinePayload) : null;
+  let kline = klinePayload ? mapMarketKline(klinePayload) : null;
+
+  if (!kline && subscriptionPayload?.historical_bars) {
+    kline = buildKlineFromHistoricalBars(
+      params.symbol,
+      params.timeframe ?? null,
+      intervalSeconds,
+      durationSeconds,
+      subscriptionPayload.historical_bars
+    );
+  }
+
   const now = new Date();
-  const availability = availabilityPayload
-    ? mapMarketAvailability(availabilityPayload, now)
-    : datasetMissing
-      ? {
-          symbol: params.symbol,
-          timeframe: params.timeframe ?? (kline?.timeframe ?? 'unknown'),
-          fileCount: 0,
-          totalSize: 0,
-          start: null,
-          end: null,
-          refreshedAt: now.toISOString(),
-          status: 'missing' as const,
-          suggestedStart: null,
-          suggestedEnd: null,
-          pendingBackfill: false,
-          backfillJobId: null
-        }
-      : null;
+  const availability = datasetMissing
+    ? {
+        symbol: params.symbol,
+        timeframe: params.timeframe ?? (kline?.timeframe ?? 'unknown'),
+        fileCount: 0,
+        totalSize: 0,
+        start: null,
+        end: null,
+        refreshedAt: now.toISOString(),
+        status: 'missing' as const,
+        suggestedStart: null,
+        suggestedEnd: null,
+        pendingBackfill: false,
+        backfillJobId: null
+      }
+    : null;
   const ticker = kline ? deriveTickerFromKline(kline) : null;
   return { kline, availability, ticker };
 };
