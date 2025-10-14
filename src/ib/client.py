@@ -387,9 +387,10 @@ class IBAsyncClient:
         finally:
             bars.updateEvent -= handle  # type: ignore[attr-defined]
             if bars is not None:
-                await self._run_with_ib(
-                    lambda client: client.cancelHistoricalData(bars)
-                )
+                async def _cancel(ib: IB) -> None:
+                    ib.cancelHistoricalData(bars)
+
+                await self._run_with_ib_async(_cancel)
 
     async def stream_market_depth(
         self,
