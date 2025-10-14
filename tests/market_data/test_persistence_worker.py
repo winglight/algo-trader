@@ -23,7 +23,6 @@ async def test_parquet_persistence_worker_writes_batches(tmp_path) -> None:
     settings = MarketDataPersistenceSettings(
         enabled=True,
         base_path=str(tmp_path),
-        bars_subdirectory="bars",
         dom_subdirectory="dom",
         flush_interval_seconds=0.1,
         max_batch_size=10,
@@ -57,7 +56,7 @@ async def test_parquet_persistence_worker_writes_batches(tmp_path) -> None:
                 "count": 15,
             }
         ],
-        timeframe="1 min",
+        timeframe="bar_1s",
     )
 
     dom_timestamp = datetime(2024, 5, 21, 12, 0, 5, tzinfo=timezone.utc)
@@ -83,28 +82,63 @@ async def test_parquet_persistence_worker_writes_batches(tmp_path) -> None:
         },
     )
 
+    metrics_timestamp = datetime(2024, 5, 21, 12, 0, 6, tzinfo=timezone.utc)
+    await worker.enqueue_dom_metrics(
+        subscription,
+        {
+            "timestamp": metrics_timestamp.isoformat(),
+            "mid_price": 4200.35,
+            "spread": 0.5,
+            "total_bid_size": 3.5,
+            "total_ask_size": 1.5,
+            "obi": 0.7,
+            "ofi": 1.2,
+            "cvd": 1.2,
+            "imbalance_ratio": 0.4,
+            "stacking_intensity_buy": 1.0,
+            "stacking_intensity_sell": 0.0,
+            "pulling_intensity_buy": 0.0,
+            "pulling_intensity_sell": 0.2,
+            "wall_strength_buy": 2.5,
+            "wall_strength_sell": 1.5,
+            "fake_breakout_prob": 0.3,
+            "delta_mid_price": 0.1,
+            "delta_spread": 0.0,
+        },
+    )
+
     await asyncio.sleep(0)
     await worker.shutdown()
 
-    bars_dir = tmp_path / "bars" / "symbol=ES" / "timeframe=1_min" / "date=2024-05-21"
+    bars_dir = tmp_path / "bar_1s" / "symbol=ES" / "date=2024-05-21"
     dom_dir = tmp_path / "dom" / "symbol=ES" / "date=2024-05-21"
+    dom_metrics_dir = tmp_path / "dom_metrics" / "symbol=ES" / "date=2024-05-21"
 
     bar_files = list(bars_dir.glob("*.parquet"))
     dom_files = list(dom_dir.glob("*.parquet"))
+    dom_metrics_files = list(dom_metrics_dir.glob("*.parquet"))
 
     assert bar_files, "Bar parquet file was not created"
     assert dom_files, "DOM parquet file was not created"
+    assert dom_metrics_files, "DOM metrics parquet file was not created"
 
     bar_table = parquet.read_table(bar_files[0])
     dom_table = parquet.read_table(dom_files[0])
+    dom_metrics_table = parquet.read_table(dom_metrics_files[0])
 
     assert bar_table.num_rows == 1
     bar_row = bar_table.to_pylist()[0]
     assert bar_row["open"] == pytest.approx(4200.0)
-    assert bar_row["timeframe"] == "1 min"
+    assert bar_row["timeframe"] == "bar_1s"
 
     assert dom_table.num_rows == 1
     dom_row = dom_table.to_pylist()[0]
     assert dom_row["depth"] == 1
     assert dom_row["mid_price"] == pytest.approx(4200.25)
     assert "MM1" in dom_row["bids"]
+
+    assert dom_metrics_table.num_rows == 1
+    metrics_row = dom_metrics_table.to_pylist()[0]
+    assert metrics_row["obi"] == pytest.approx(0.7)
+    assert metrics_row["ofi"] == pytest.approx(1.2)
+    assert metrics_row["fake_breakout_prob"] == pytest.approx(0.3)
