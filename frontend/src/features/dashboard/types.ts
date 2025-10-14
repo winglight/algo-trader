@@ -15,6 +15,16 @@ export interface AccountSummary {
   updatedAt: string;
 }
 
+export interface AccountAnalyticsPoint {
+  date: string;
+  equity: number;
+  pnl: number;
+}
+
+export type AccountAnalyticsRange = '1m' | '3m' | '1y';
+
+export type AccountAnalyticsSeriesMap = Partial<Record<AccountAnalyticsRange, AccountAnalyticsPoint[]>>;
+
 export interface PositionItem {
   id: string;
   symbol: string;
