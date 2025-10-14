@@ -381,8 +381,6 @@ class IBAsyncClient:
 
         bars.updateEvent += handle  # type: ignore[attr-defined]
 
-        req_id = getattr(bars, "reqId", None)
-
         try:
             while True:
                 yield await queue.get()
@@ -390,7 +388,7 @@ class IBAsyncClient:
             bars.updateEvent -= handle  # type: ignore[attr-defined]
             if req_id is not None:
                 await self._run_with_ib(
-                    lambda client: client.cancelHistoricalData(req_id)
+                    lambda client: client.cancelHistoricalData(bars)
                 )
 
     async def stream_market_depth(
