@@ -1,6 +1,7 @@
 import { ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Modal from './Modal';
 import styles from './LogsModal.module.css';
+import { DEFAULT_LOG_LEVELS, expandLevels, sortLevels } from '../../utils/logLevels';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import { fetchLogs, pollLogs } from '@store/thunks/logs';
 import {
@@ -144,11 +145,8 @@ function LogsModal({ open, onClose }: LogsModalProps) {
   ]);
 
   const levelOptions = useMemo(() => {
-    const base = new Set(['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL']);
-    logsState.availableLevels.forEach((level) => {
-      base.add(level.toUpperCase());
-    });
-    return ['all', ...Array.from(base.values()).sort()];
+    const ordered = sortLevels([...DEFAULT_LOG_LEVELS, ...logsState.availableLevels]);
+    return ['all', ...ordered];
   }, [logsState.availableLevels]);
 
   const moduleOptions = useMemo(() => {
@@ -184,7 +182,7 @@ function LogsModal({ open, onClose }: LogsModalProps) {
         : [];
     const requestTerm = normalize(logsState.filters.requestId).toLowerCase();
     const searchTerm = normalize(logsState.filters.search).toLowerCase();
-    const levelFilter = logsState.filters.levels.map((level) => level.toUpperCase());
+    const levelFilter = expandLevels(logsState.filters.levels);
 
     return logsState.entries.filter((entry) => {
       if (moduleTokens.length > 0) {
@@ -255,7 +253,8 @@ function LogsModal({ open, onClose }: LogsModalProps) {
     const trimmedSearch = searchInput.trim();
     const trimmedRequest = requestInput.trim();
     const { start, end } = resolveRange(rangeSelect, customStart, customEnd);
-    const selectedLevels = levelSelect === 'all' ? [] : [levelSelect.toUpperCase()];
+    const baseLevels = levelSelect === 'all' ? [] : [levelSelect.toUpperCase()];
+    const expandedLevels = expandLevels(baseLevels);
     const selectedModule = moduleSelect || 'all';
 
     dispatch(setRange(rangeSelect));
@@ -263,14 +262,14 @@ function LogsModal({ open, onClose }: LogsModalProps) {
     dispatch(setRequestId(trimmedRequest));
     dispatch(setSearch(trimmedSearch));
     dispatch(setDateRange({ start, end }));
-    dispatch(setLevels(selectedLevels));
+    dispatch(setLevels(baseLevels));
     dispatch(setPage(1));
     void dispatch(
       fetchLogs({
         page: 1,
         start: start ?? undefined,
         end: end ?? undefined,
-        levels: selectedLevels.length ? selectedLevels : undefined,
+        levels: expandedLevels.length ? expandedLevels : undefined,
         search: trimmedSearch || undefined,
         module: selectedModule
       })
