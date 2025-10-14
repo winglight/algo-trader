@@ -20,6 +20,11 @@ export interface DomRuntimeMetricsViewModel {
   isReceivingData: boolean | null;
   receivingReason: string | null;
   awaitingData: boolean;
+  dataPushActive: boolean;
+  dataPushEnabled: boolean;
+  dataPushSubscription: string | null;
+  dataPushSymbol: string | null;
+  dataPushLastTimestamp: string | null;
   runtimeSeconds: number | null;
   processedCount: number | null;
   thresholdHits: number | null;
@@ -167,6 +172,17 @@ const parseLogTimestamp = (value: unknown): string | null => {
       return formatted;
     }
     return value.toString();
+  }
+  return null;
+};
+
+const parseDomTimestamp = (value: unknown): string | null => {
+  const parsed = parseLogTimestamp(value);
+  if (parsed) {
+    return parsed;
+  }
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    return new Date(value * 1000).toLocaleString('zh-CN', { hour12: false });
   }
   return null;
 };
@@ -322,12 +338,44 @@ export const buildDomRuntimeMetrics = (
     getSummaryValue('receiving_reason')
   );
 
-  const awaitingData =
+  const dataPushActive =
+    pickBoolean(
+      getDataPushValue('active'),
+      getDataPushValue('enabled'),
+      getSummaryValue('data_push_active'),
+      getSummaryValue('data_push_enabled')
+    ) ?? false;
+
+  const dataPushEnabled =
+    pickBoolean(
+      getDataPushValue('enabled'),
+      getSummaryValue('data_push_enabled'),
+      getSummaryValue('data_push_active')
+    ) ?? dataPushActive;
+
+  const awaitingDataRaw =
     pickBoolean(
       getDataPushValue('awaiting_data'),
       snapshot?.awaiting_data,
       getSummaryValue('awaiting_data')
     ) ?? false;
+
+  const awaitingData = awaitingDataRaw && dataPushActive && isReceivingData !== true;
+
+  const dataPushSubscription = pickString(
+    getDataPushValue('subscription'),
+    getSummaryValue('data_push_subscription')
+  );
+
+  const dataPushSymbol = pickString(
+    getDataPushValue('symbol'),
+    getSummaryValue('data_push_symbol'),
+    summary?.primary_symbol
+  );
+
+  const dataPushLastTimestamp = parseDomTimestamp(
+    getDataPushValue('last_data_timestamp') ?? getSummaryValue('last_data_timestamp')
+  );
 
   const runtimeSeconds = pickNumber(
     getSummaryValue('runtime_seconds'),
@@ -400,6 +448,11 @@ export const buildDomRuntimeMetrics = (
     isReceivingData,
     receivingReason,
     awaitingData,
+    dataPushActive,
+    dataPushEnabled,
+    dataPushSubscription,
+    dataPushSymbol,
+    dataPushLastTimestamp,
     runtimeSeconds,
     processedCount,
     thresholdHits,

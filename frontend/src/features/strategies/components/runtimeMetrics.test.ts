@@ -44,6 +44,11 @@ const runtimeDetail: StrategyRuntimeDetail = {
     },
     data_push: {
       awaiting_data: 'true',
+      active: true,
+      enabled: true,
+      subscription: 'depth@binance',
+      symbol: 'BTCUSDT',
+      last_data_timestamp: 1_700_000_123,
       status_reason: 'booting',
       logs: runtimeLogs
     },
@@ -63,7 +68,12 @@ const domMetrics = buildDomRuntimeMetrics(runtimeDetail);
 
 assertEqual(domMetrics.isReceivingData, true, 'Receiving state should prefer summary boolean strings');
 assertEqual(domMetrics.receivingReason, 'booting', 'Receiving reason should resolve from data push state');
-assertEqual(domMetrics.awaitingData, true, 'Awaiting flag should resolve from nested data push state');
+assertEqual(domMetrics.awaitingData, false, 'Awaiting should disable when data is already being received');
+assertEqual(domMetrics.dataPushActive, true, 'Data push active flag should read from nested state');
+assertEqual(domMetrics.dataPushEnabled, true, 'Data push enabled flag should default from active state');
+assertEqual(domMetrics.dataPushSubscription, 'depth@binance', 'Subscription should read from nested state');
+assertEqual(domMetrics.dataPushSymbol, 'BTCUSDT', 'Symbol should read from nested state');
+assert(domMetrics.dataPushLastTimestamp !== null, 'Last timestamp should parse into human readable form');
 assertEqual(domMetrics.runtimeSeconds, 15, 'Runtime seconds should parse numeric strings');
 assertEqual(domMetrics.processedCount, 50, 'Processed count should parse numeric strings');
 assertEqual(domMetrics.thresholdHits, 3, 'Threshold hits should come from summary when available');
@@ -127,5 +137,10 @@ assertEqual(formatRuntimeSeconds(Number.POSITIVE_INFINITY), 'Infinity', 'Infinit
 assertEqual(formatStopPrice(false, 123.45), '未启用', 'Disabled stop prices should return the not-enabled copy');
 assertEqual(formatStopPrice(true, 101.23), '$101.23', 'Enabled stop prices should format as USD currency');
 assertEqual(formatStopPrice(true, Number.POSITIVE_INFINITY), 'Infinity', 'Non-finite prices should fall back to string form');
+
+const awaitingDetail = JSON.parse(JSON.stringify(runtimeDetail)) as StrategyRuntimeDetail;
+awaitingDetail.snapshot.summary = { ...awaitingDetail.snapshot.summary, is_receiving_data: 'false' };
+const awaitingDomMetrics = buildDomRuntimeMetrics(awaitingDetail);
+assertEqual(awaitingDomMetrics.awaitingData, true, 'Awaiting should remain true when feed active but no DOM received');
 
 console.log('Runtime metrics tests passed');
