@@ -443,16 +443,31 @@ class IBAsyncClient:
         """Yield real-time price ticks."""
 
         contract = _require_contract(contract)
+        contract_info = _contract_to_dict(contract)
 
         queue: asyncio.Queue[RealTimePrice] = asyncio.Queue(self._settings.market_data_queue_size)
         ib = await self.ensure_connected()
         loop = self._loop or asyncio.get_running_loop()
 
+        LOGGER.debug(
+            "Requesting real-time price stream from IB",
+            extra={
+                "contract": contract_info,
+                "snapshot": snapshot,
+            },
+        )
         try:
             ticker = await self._run_with_ib(
                 lambda client: client.reqMktData(contract, "", snapshot, False)
             )
         except Exception as exc:  # pragma: no cover - network failure
+            LOGGER.exception(
+                "Failed to request real-time price stream from IB",
+                extra={
+                    "contract": contract_info,
+                    "snapshot": snapshot,
+                },
+            )
             raise IBMarketDataError("Failed to subscribe to real-time prices") from exc
 
         reference_ticker = _resolve_reference_ticker(ib, contract, ticker)

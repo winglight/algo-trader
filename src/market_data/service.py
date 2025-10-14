@@ -64,6 +64,30 @@ def _string_upper(value: Any) -> str | None:
     return normalised.upper() if normalised else None
 
 
+def _contract_debug_snapshot(contract: Any) -> dict[str, Any]:
+    """Return a compact representation of an IB contract for logging."""
+
+    if contract is None:
+        return {}
+    fields = (
+        "conId",
+        "symbol",
+        "secType",
+        "exchange",
+        "primaryExchange",
+        "currency",
+        "localSymbol",
+        "tradingClass",
+        "lastTradeDateOrContractMonth",
+    )
+    snapshot: dict[str, Any] = {}
+    for field in fields:
+        value = getattr(contract, field, None)
+        if value not in (None, ""):
+            snapshot[field] = value
+    return snapshot
+
+
 def _extract_metadata_sec_type(metadata: Mapping[str, Any]) -> str | None:
     for key in (
         "sec_type",
@@ -1254,6 +1278,22 @@ class MarketDataService:
         if snapshot is not None:
             snapshot_config.ticker_snapshot = snapshot
         contract = await self._resolve_contract(snapshot_config)
+        contract_snapshot = _contract_debug_snapshot(contract)
+        log_extra = {
+            "subscription_id": snapshot_config.subscription_id,
+            "symbol": snapshot_config.symbol,
+            "sec_type": snapshot_config.sec_type,
+            "exchange": snapshot_config.exchange,
+            "currency": snapshot_config.currency,
+            "local_symbol": snapshot_config.local_symbol,
+            "snapshot_request": snapshot_config.ticker_snapshot,
+            "is_active_subscription": is_active,
+            "contract": contract_snapshot,
+        }
+        LOGGER.debug(
+            "Starting IB ticker snapshot request",
+            extra=log_extra,
+        )
         client = await self._ensure_ib_client()
         async with aclosing(
             client.stream_real_time_price(
@@ -1264,14 +1304,18 @@ class MarketDataService:
             try:
                 tick = await stream.__anext__()
             except StopAsyncIteration as exc:
+                LOGGER.warning(
+                    "IB returned no ticker data for snapshot request",
+                    extra=log_extra,
+                )
                 raise RealTimeDataUnavailableError(
                     f"IB returned no ticker data for {snapshot_config.symbol}",
                     reason="ib_no_data",
                 ) from exc
             except Exception as exc:
                 LOGGER.exception(
-                    "Failed to fetch ticker snapshot for symbol lookup: %s",
-                    snapshot_config.subscription_id,
+                    "Failed to fetch ticker snapshot for symbol",
+                    extra=log_extra,
                 )
                 raise RealTimeDataUnavailableError(
                     f"Failed to fetch ticker snapshot from IB for {snapshot_config.symbol}",
@@ -1279,6 +1323,10 @@ class MarketDataService:
                 ) from exc
 
         if tick is None:
+            LOGGER.warning(
+                "IB returned empty ticker payload for snapshot request",
+                extra=log_extra,
+            )
             raise RealTimeDataUnavailableError(
                 f"IB returned no ticker data for {snapshot_config.symbol}",
                 reason="ib_no_data",
