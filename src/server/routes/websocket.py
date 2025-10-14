@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 else:  # pragma: no cover - fallback typing when pricing module unavailable
     PriceNormalizer = Any  # type: ignore[misc,assignment]
 from ..market_subscriptions import MarketSubscriptionCoordinator, SubscriptionDetails
+from ..market_stream import MarketSubscriptionStreamManager
 from ..market_data import MarketDataServiceError, MarketDataServiceResponseError
 
 router = APIRouter()
@@ -38,6 +39,9 @@ async def websocket_events(websocket: WebSocket) -> None:
     hub: WebSocketHub | None = getattr(app.state, "websocket_hub", None)
     coordinator: MarketSubscriptionCoordinator | None = getattr(
         app.state, "market_subscription_coordinator", None
+    )
+    stream_manager: MarketSubscriptionStreamManager | None = getattr(
+        app.state, "market_stream_manager", None
     )
     price_normalizer = getattr(app.state, "price_normalizer", None)
     if settings is None or hub is None:
