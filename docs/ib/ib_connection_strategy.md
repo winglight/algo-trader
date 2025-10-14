@@ -61,7 +61,7 @@ ib:
         port: 7497
         priority: 2
     client_id_base: 1001          # 每个子服务会根据 base + offset 生成独立客户端 ID
-    connect_timeout: 10s
+    connect_timeout: null          # 默认不超时，等待 Gateway 完成登录
     read_timeout: 30s
   account:
     username: "paper_user"

@@ -13,7 +13,7 @@ class IBGatewaySettings:
     host: str = "127.0.0.1"
     port: int = 4001
     client_id: int = 1
-    connect_timeout: float = 15.0
+    connect_timeout: float | None = None
     read_only: bool = False
     account: str | None = None
     market_data_depth_rows: int = 10
@@ -28,7 +28,7 @@ class IBGatewaySettings:
             raise ValueError("IB gateway port must be positive")
         if self.client_id < 0:
             raise ValueError("IB client id must be non-negative")
-        if self.connect_timeout <= 0:
+        if self.connect_timeout is not None and self.connect_timeout <= 0:
             raise ValueError("Connection timeout must be positive")
         if self.market_data_depth_rows <= 0:
             raise ValueError("Market depth rows must be positive")
@@ -43,7 +43,7 @@ class IBGatewaySettings:
             "host": str,
             "port": int,
             "client_id": int,
-            "connect_timeout": float,
+            "connect_timeout": _parse_optional_float,
             "read_only": _parse_bool,
             "account": str,
             "market_data_depth_rows": int,
@@ -75,3 +75,10 @@ def _parse_bool(value: str) -> bool:
     if lowered in falsy:
         return False
     raise ValueError(f"Unable to parse boolean value from '{value}'")
+
+
+def _parse_optional_float(value: str) -> float | None:
+    lowered = value.strip().lower()
+    if lowered in {"", "none", "null", "nan"}:
+        return None
+    return float(value)

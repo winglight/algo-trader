@@ -26,6 +26,18 @@ def test_settings_from_env(monkeypatch):
     assert settings.market_data_queue_size == 10
 
 
+def test_settings_default_timeout_none():
+    settings = IBGatewaySettings()
+    assert settings.connect_timeout is None
+
+
+def test_settings_optional_timeout_from_env(monkeypatch):
+    monkeypatch.setenv("IB_CONNECT_TIMEOUT", "none")
+
+    settings = IBGatewaySettings.from_env()
+    assert settings.connect_timeout is None
+
+
 def test_settings_validation_errors():
     settings = IBGatewaySettings(host="", port=-1)
     with pytest.raises(ValueError):
