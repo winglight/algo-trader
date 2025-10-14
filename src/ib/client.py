@@ -427,7 +427,8 @@ class IBAsyncClient:
                 yield await queue.get()
         finally:
             ticker.updateEvent -= handle  # type: ignore[attr-defined]
-            await self._run_with_ib(lambda client: client.cancelMktDepth(contract))
+            cancel_arg = _resolve_market_data_cancel_arg(ib, ticker, contract, tick_type="mktDepth")
+            await self._run_with_ib(lambda client: client.cancelMktDepth(cancel_arg))
 
     async def stream_real_time_price(
         self,
@@ -485,7 +486,10 @@ class IBAsyncClient:
                 pending_event -= handle_pending  # type: ignore[attr-defined]
             else:  # pragma: no cover - fallback when pending event unavailable
                 ticker.updateEvent -= handle_update  # type: ignore[attr-defined]
-            await self._run_with_ib(lambda client: client.cancelMktData(contract))
+            cancel_arg = _resolve_market_data_cancel_arg(
+                ib, reference_ticker, contract, tick_type="mktData"
+            )
+            await self._run_with_ib(lambda client: client.cancelMktData(cancel_arg))
 
     async def stream_tick_by_tick_data(
         self,
@@ -785,6 +789,49 @@ def _resolve_reference_ticker(ib: Any, contract: Any, fallback: Any) -> Any:
         else:
             if reference is not None:
                 return reference
+    return fallback
+
+
+def _resolve_market_data_cancel_arg(
+    ib: IB,
+    ticker: Any,
+    fallback: Any,
+    *,
+    tick_type: str | None = None,
+) -> Any:
+    """Return the most specific identifier available for cancelling market data."""
+
+    if ticker is None:
+        return fallback
+
+    for attribute in ("reqId", "tickerId", "ticker_id", "requestId"):
+        req_id = _optional_int(getattr(ticker, attribute, None))
+        if req_id is not None:
+            return req_id
+
+    wrapper = getattr(ib, "wrapper", None)
+    if wrapper is not None:
+        ticker2req = getattr(wrapper, "ticker2ReqId", None)
+        if isinstance(ticker2req, dict):
+            mappings: list[Any]
+            if tick_type is not None:
+                mappings = [ticker2req.get(tick_type, {})]
+            else:
+                mappings = list(ticker2req.values())
+            for mapping in mappings:
+                if isinstance(mapping, dict):
+                    req_id = _optional_int(mapping.get(ticker))
+                    if req_id is not None:
+                        return req_id
+
+        req2ticker = getattr(wrapper, "reqId2Ticker", None)
+        if isinstance(req2ticker, dict):
+            for req_id, mapped in req2ticker.items():
+                if mapped is ticker:
+                    resolved = _optional_int(req_id)
+                    if resolved is not None:
+                        return resolved
+
     return fallback
 
 
