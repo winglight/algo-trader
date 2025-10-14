@@ -10,10 +10,10 @@
 4. **当日内价格分布渲染错误**：`computeDistribution`（`MarketMonitorPanel.tsx` 第 218-262 行）只渲染 L/O/C/H 四个锚点，但 `.distributionBar` 样式（CSS 第 132-186 行）未限制文本溢出，且 marker 排序未强制 O/C 在中间，导致线段错位、遮挡。
 5. **Current Price 多除一次 2**：`formatPriceWithTick`（`frontend/src/features/dashboard/utils/priceFormatting.ts` 第 21-35 行）虽然去掉了 tick 归一化，但 `PositionItem.markPrice` 在 `mapAccountPositions` 中仍读取部分券商返回的 `market` 字段（往往是 tick 价格），需结合 `SymbolInfo.tickSize` 做一次判定，否则指数类合约显示会折半。
 6. **Live PnL 卡片未合并**：`MarketMonitorPanel.tsx` 第 684-744 行单独绘制 Live PnL 卡片，`positionCard` 只显示价格，违背“合并到 Position 方框”的需求。
-7. **DOM 数据不更新**：`normalizeDepthPayload`（`frontend/src/services/marketNormalization.ts` 第 45-90 行）严格比较 `payload.symbol === selectedSymbol`，当后台推送 `symbol='MNQ'` 而前端选中 `MNQM4` 时被丢弃。此外函数忽略了仅含 `best_bid/best_ask` 的推送，导致 `updateDepthSnapshot` 未触发，`monitorSlice` 的 `domSeries` 也不会增长。
+7. **DOM 数据不更新**：`normalizeDepthPayload`（`frontend/src/services/marketNormalization.ts` 第 45-90 行）严格比较 `payload.symbol === selectedSymbol`，当后台推送 `symbol='MNQ'` 而前端选中 `MNQM4` 时被丢弃。此外函数忽略了仅含 `best_bid/best_ask` 的推送，导致 `updateDepthSnapshot` 未触发，`monitorSlice` 的 `domSeries` 也不会增长；`handleSubscribeAck` 初次收到 ACK 时亦未导入 DOM 快照，页面首屏为空白。
 8. **K 线不渲染**：
    - `MarketMonitorPanel` 只传 `bars={kline?.bars ?? []}`（第 887 行），但 `setMarketKlineSnapshot`（`marketSlice.ts` 第 70-118 行）初次订阅后未与 `historical_bars` 合并。
-   - `normalizeBarEventPayload`（`marketNormalization.ts` 第 104-174 行）若收到 `{ bar: {...}, timeframe: null }` 会使用 `resolveAggregationWindow` 默认 `5m`，与实际订阅周期不一致，造成 `upsertMarketBar` 排序失败后 `bars` 空数组。
+   - `normalizeBarEventPayload`（`marketNormalization.ts` 第 104-174 行）若收到 `{ bar: {...}, timeframe: null }` 会使用 `resolveAggregationWindow` 默认 `5m`，与实际订阅周期不一致，造成 `upsertMarketBar` 排序失败后 `bars` 空数组；当 ACK 仅包含 `latest_bar` 裸对象时也未能填充历史数据。
 
 ## 修改清单（逐文件逐行说明）
 ### 1. 账户摘要指标
@@ -67,24 +67,49 @@
   - **第 45-90 行**：放宽 symbol 匹配，改为比较大写根符号（调用 `extractRootSymbol`）；允许仅有 `best_bid/best_ask` 也生成 snapshot。
   - **第 92-118 行**：当 `bids/asks` 均为空但有 `total_bid_size/total_ask_size` 时仍返回 snapshot。
 - `frontend/src/services/marketRealtime.ts`
-  - **第 617-636 行**：在 `handleDepthUpdate` 收到 snapshot 后，如 symbol 与当前选择不一致但根符号匹配，则仍 dispatch 更新。
-  - **第 344-366 行**：`applyAckSnapshot` 记录一次 `console.warn` 当快照为空，方便排查后台是否未推送。
+  - **第 300-420 行**：`handleSubscribeAck` / `applyAckSnapshot` 收到 ACK 时即刻导入 DOM 快照，若缺少某个 topic 但 `capabilities` 标明可用，则触发 `ensureHttpSubscription` 兜底，保证首屏渲染。
+  - **第 617-660 行**：在 `handleDepthUpdate` 收到 snapshot 后，如 symbol 与当前选择不一致但根符号匹配，则仍 dispatch 更新，并补充日志辅助排查后台推送。
+- `frontend/src/store/slices/monitorSlice.ts`
+  - **第 120-188 行**：确认 `updateDepthSnapshot` 的 matcher 支持根符号匹配，并在导入首帧时重置 `domSeries`。
 
 ### 8. 蜡烛图渲染
 - `frontend/src/services/marketRealtime.ts`
+  - **第 430-520 行**：`applyAckSnapshot` 支持将 ACK 内裸 `latest_bar` 转化为 `historical_bars`，并注入订阅的 `timeframe`。
   - **第 688-732 行**：在处理 `historical_bars` 时与已有 `kline.bars` 合并去重，确保持久 200 条历史。
   - **第 705-726 行**：`handleHistoricalBarsSnapshot` 增加对 `payload.interval_seconds`、`duration_seconds` 的推断，避免 timeframe 为空导致落回默认 `5m`。
 - `frontend/src/services/marketNormalization.ts`
-  - **第 120-174 行**：`normalizeBarEventPayload` 若缺少 timeframe，则回退到 `context.timeframe` 而不是默认 `resolveAggregationWindow` 的 key，并修复排序逻辑。
+  - **第 120-210 行**：`normalizeBarEventPayload` 若缺少 timeframe，则回退到 `context.timeframe` 或 ACK metadata；支持只有 `{open,high,low,close,timestamp}` 的裸对象。
 - `frontend/src/store/slices/marketSlice.ts`
-  - **第 86-128 行**：`upsertMarketBar` 写入时限制数组长度（例如 300），并在插入新 bar 后更新 `state.kline.bars` 引用，触发 React 重渲染。
+  - **第 86-160 行**：`upsertMarketBar` 写入时限制数组长度（例如 300），并在插入新 bar 后更新 `state.kline.bars` 引用，触发 React 重渲染；当 ACK 首帧带来单根数据时也能正确挂载。
 - `frontend/src/features/dashboard/components/CandlestickChart.tsx`
   - **第 30-118 行**：增加 loading skeleton，当 `bars.length < 2` 时提示“等待首个行情推送”；确保 `viewBox` 随数据宽度自适应。
+
+### 9. 实时订阅 ACK & 推送联动
+- `frontend/src/services/marketRealtime.ts`
+  - **第 180-280 行**：抽离 `ingestAckSnapshot` 辅助函数，集中解析 `ack.snapshots` 并与 Redux slices 对接。
+  - **第 280-360 行**：`setMarketSubscriptionReady` 与 `handleSubscribeAck` 串联，确认 `subscription_id/timeframe/capabilities` 全部写入状态树。
+  - **第 520-620 行**：`handleTickerUpdate`、`handleBarUpdate` 复用 `normalize*` 逻辑，保持 ACK 首帧与后续推送一致。
+- `frontend/src/services/marketNormalization.ts`
+  - **第 30-210 行**：补充 root symbol 判断、Ticker 字段别名映射、裸 `latest_dom` 合成逻辑。
+  - **第 210-260 行**：K 线在缺少 timeframe 时优先读取 ACK `metadata.timeframe`。
+- `frontend/src/store/slices/marketSlice.ts`
+  - **第 20-160 行**：新增 `setMarketSubscriptionReady` reducer，将订阅上下文（`subscription_id/timeframe/capabilities`）保存在 Redux 中。
+- `frontend/src/store/slices/monitorSlice.ts`
+  - **第 60-140 行**：监听 `setMarketSubscriptionReady`，在 ACK 首帧同步 `dom/ticker` 初始值。
+- `frontend/src/store/slices/accountSlice.ts`
+  - **第 80-140 行**：为 `setTickerSnapshot` 添加 matcher，ACK 首帧到来时即可刷新仓位的 `markPrice/pnl`。
+- `docs/troubleshooting/futures_subscription.md`
+  - 新增排障段落，记录 ACK 只有一条快照时前端的自愈方案与需要收集的日志信息。
 
 ### 额外支撑工作
 - `frontend/src/pages/DashboardPage.tsx`
   - **第 420-520 行**：在切换 symbol/timeframe 时，如果实时订阅未完成，调用 `marketRealtime.refreshSubscription()` 并显示“等待订阅”提示。
 - `docs/troubleshooting/futures_subscription.md`
   - 更新一节说明 DOM/Bar 推送对 root symbol 的匹配策略，方便运营排障。
+- **测试任务**
+  - `frontend/src/services/marketRealtime.test.ts`：覆盖 `ingestAckSnapshot`、`normalizeDepthPayload` root symbol 匹配、裸 `latest_bar` 解析等场景。
+  - `frontend/tests/e2e/dashboard.realtime.spec.ts`（或现有用例补充）：模拟 ACK + 后续 DOM/Ticker/BAR 推送，断言 K 线、DOM、价格面板实时刷新。
+  - `tests/server/test_market_subscriptions.py`：验证 `_build_subscription_ack` 在缺少 `historical_bars` 时也能返回转换后的 `latest_bar`。
+  - `tests/server/test_websocket_forwarding.py`：确保 Redis 推送的 DOM/Bar/Ticker 事件都能广播到订阅前端。
 
-以上修改将覆盖所有 8 项缺陷，并在每个相关组件/服务中落实到具体行号，确保实现路径透明。
+以上修改将覆盖所有 8 项缺陷及实时订阅 ACK/推送联动需求，并在每个相关组件/服务中落实到具体行号，确保实现路径透明。
