@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 import logging
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -85,6 +86,16 @@ def create_app(
             logger_handle = setup_logging(resources.logging_config)
             app.state.logger = logger_handle
 
+        market_settings = resources.market_data_service_settings or load_market_data_settings()
+        resources.market_data_service_settings = market_settings
+
+        desired_base_path = Path(market_settings.persistence.base_path)
+        if resources.base_path != desired_base_path:
+            resources.base_path = desired_base_path
+            resources.base_path.mkdir(parents=True, exist_ok=True)
+            resources.indexer = None
+            resources.provider = None
+
         LOGGER.info(
             "Starting Market Data service",
             extra={
@@ -138,7 +149,6 @@ def create_app(
         app.state.resources = resources
         app.state.settings = settings
 
-        market_settings = resources.market_data_service_settings or load_market_data_settings()
         ib_settings = resources.ib_gateway_settings or IBGatewaySettings.from_env()
         publisher = resources.redis_pubsub
         if publisher is None and resources.redis_manager is not None:

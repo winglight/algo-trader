@@ -45,6 +45,7 @@ export interface OrderItem {
   status: 'working' | 'filled' | 'cancelled' | 'rejected' | 'pending';
   source: string;
   updatedAt: string;
+  ruleId?: string | null;
 }
 
 export interface RiskRuleAtrConfig {
