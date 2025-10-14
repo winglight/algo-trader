@@ -154,6 +154,7 @@ def create_app(
             ib_client_factory=ib_factory,
             publisher=publisher,
             persistence=persistence_worker,
+            historical_provider=provider,
         )
         resources.market_data_service = market_service
         app.state.market_data_service = market_service
