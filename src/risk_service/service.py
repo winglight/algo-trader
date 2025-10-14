@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Iterable, Mapping, MutableMapping, Protocol, Sequence, TYPE_CHECKING
 
+from sqlalchemy.exc import IntegrityError
+
 from ..risk.engine import (
     OrderEvaluationContext,
     PositionRiskContext,
@@ -21,7 +23,24 @@ from .config import RiskServiceSettings
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .state import RiskStateStore
 
-__all__ = ["RiskService", "RiskPerformanceSnapshot", "RulePerformance"]
+__all__ = [
+    "RiskRuleConflictError",
+    "RiskService",
+    "RiskPerformanceSnapshot",
+    "RulePerformance",
+]
+
+
+class RiskRuleConflictError(RuntimeError):
+    """Raised when attempting to register two rules for the same symbol."""
+
+    def __init__(self, symbol: str, conflicting_rule_id: str) -> None:
+        self.symbol = symbol
+        self.conflicting_rule_id = conflicting_rule_id
+        message = (
+            f"Symbol {symbol!r} is already assigned to risk rule {conflicting_rule_id!r}"
+        )
+        super().__init__(message)
 
 
 class Publisher(Protocol):  # pragma: no cover - typing protocol
@@ -171,9 +190,26 @@ class RiskService:
 
     async def upsert_rule(self, rule: RiskRule) -> RiskRule:
         async with self._lock:
+            if rule.symbol is not None:
+                for existing in self.engine.list_rules():
+                    if (
+                        existing.symbol == rule.symbol
+                        and existing.rule_id != rule.rule_id
+                    ):
+                        raise RiskRuleConflictError(rule.symbol, existing.rule_id)
             stored = rule
             if self._repository is not None:
-                stored = await self._repository.upsert_rule(rule)
+                try:
+                    stored = await self._repository.upsert_rule(rule)
+                except IntegrityError as exc:
+                    if rule.symbol is None:
+                        raise
+                    for existing in self.engine.list_rules():
+                        if existing.symbol == rule.symbol:
+                            raise RiskRuleConflictError(
+                                rule.symbol, existing.rule_id
+                            ) from exc
+                    raise RiskRuleConflictError(rule.symbol, rule.rule_id) from exc
             self.engine.upsert_rule(stored)
             return stored
 
