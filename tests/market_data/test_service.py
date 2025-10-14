@@ -15,7 +15,7 @@ from src.market_data import (
     MarketDataSubscription,
     RealTimeDataUnavailableError,
 )
-from src.market_data.service import _infer_future_expiry
+from src.market_data.service import _infer_future_expiry, _format_ib_timestamp
 from src.ib.market_data import DOMLevel, DOMSnapshot, HistoricalBar, RealTimePrice
 
 
@@ -83,7 +83,7 @@ class FakeIBClient:
         self,
         contract: object,
         *,
-        end_datetime: str = "",
+        end_datetime: str | None = None,
         duration: str = "1 D",
         bar_size: str = "1 min",
         what_to_show: str = "TRADES",
@@ -91,10 +91,11 @@ class FakeIBClient:
         keep_up_to_date: bool = True,
         emit_history: bool = False,
     ):
+        end_value = end_datetime or ""
         self.stream_historical_bars_calls.append(
             (
                 contract,
-                end_datetime,
+                end_value,
                 duration,
                 bar_size,
                 what_to_show,
@@ -116,14 +117,15 @@ class FakeIBClient:
         self,
         contract: object,
         *,
-        end_datetime: str = "",
+        end_datetime: str | None = None,
         duration: str = "1 D",
         bar_size: str = "1 min",
         what_to_show: str = "TRADES",
         use_rth: bool = True,
     ) -> list[HistoricalBar]:
+        end_value = end_datetime or ""
         self.get_historical_data_calls.append(
-            (contract, end_datetime, duration, bar_size, what_to_show, use_rth)
+            (contract, end_value, duration, bar_size, what_to_show, use_rth)
         )
         return list(self.historical_data.get(contract, []))
 
@@ -1063,3 +1065,20 @@ async def test_default_contract_factory_normalises_index_future_routing() -> Non
     assert contract.exchange == "CME"
     assert getattr(contract, "primaryExchange", "") in {"", None}
     assert contract.lastTradeDateOrContractMonth == "20251219"
+
+
+def test_format_ib_timestamp_converts_to_utc() -> None:
+    eastern = timezone(-timedelta(hours=4))
+    timestamp = datetime(2024, 5, 1, 8, 30, tzinfo=eastern)
+
+    formatted = _format_ib_timestamp(timestamp)
+
+    assert formatted == "20240501-12:30:00"
+
+
+def test_format_ib_timestamp_handles_naive_datetime() -> None:
+    timestamp = datetime(2024, 5, 1, 12, 30)
+
+    formatted = _format_ib_timestamp(timestamp)
+
+    assert formatted == "20240501-12:30:00"
