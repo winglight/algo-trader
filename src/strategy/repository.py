@@ -26,7 +26,8 @@ __all__ = [
 
 STRATEGIES_SCHEMA = """
 CREATE TABLE IF NOT EXISTS strategies (
-    strategy_id VARCHAR(191) NOT NULL PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    strategy_id VARCHAR(191) NOT NULL UNIQUE,
     strategy_type VARCHAR(191) NOT NULL,
     strategy_origin VARCHAR(32) NOT NULL DEFAULT 'internal',
     title VARCHAR(191) NOT NULL,
@@ -46,7 +47,8 @@ CREATE TABLE IF NOT EXISTS strategies (
 
 STRATEGY_RISK_SETTINGS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS strategy_risk_settings (
-    strategy_id VARCHAR(191) NOT NULL PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    strategy_id VARCHAR(191) NOT NULL UNIQUE,
     max_position INTEGER NULL,
     forbid_pyramiding TINYINT(1) NOT NULL DEFAULT 0,
     loss_threshold DOUBLE NULL,
@@ -76,6 +78,7 @@ class StrategyRecord:
     last_triggered_at: datetime | None
     created_at: datetime
     updated_at: datetime
+    db_id: int | None = None
 
     def to_config(self) -> StrategyConfigModel:
         return StrategyConfigModel(
@@ -111,6 +114,9 @@ class StrategyRiskSettingsModel(BaseModel):
     )
     created_at: datetime | None = None
     updated_at: datetime | None = None
+    db_id: int | None = Field(
+        None, description="Database identifier for the persisted settings row"
+    )
 
 
 @dataclass(slots=True)
@@ -123,6 +129,7 @@ class StrategyRiskSettingsRecord:
     notify_on_breach: bool
     created_at: datetime
     updated_at: datetime
+    db_id: int | None = None
 
     def to_model(self) -> StrategyRiskSettingsModel:
         return StrategyRiskSettingsModel(
@@ -134,6 +141,7 @@ class StrategyRiskSettingsRecord:
             notify_on_breach=self.notify_on_breach,
             created_at=self.created_at,
             updated_at=self.updated_at,
+            db_id=self.db_id,
         )
 
 
@@ -428,6 +436,7 @@ class StrategyRepository(BaseRepository):
             last_triggered_at=last_triggered_at,
             created_at=created_at,
             updated_at=updated_at,
+            db_id=_coerce_optional_int(data.get("id")),
         )
 
 
@@ -566,4 +575,5 @@ class StrategyRiskSettingsRepository(BaseRepository):
             notify_on_breach=notify,
             created_at=created_at,
             updated_at=updated_at,
+            db_id=_coerce_optional_int(data.get("id")),
         )

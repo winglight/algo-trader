@@ -35,6 +35,8 @@ async def test_repository_persists_and_recovers_jobs() -> None:
     assert stored.job_id == "job-1"
     assert stored.status is OptimizerJobStatus.PENDING
     assert stored.metadata == {"window": 20}
+    assert stored.db_id is not None
+    primary_id = stored.db_id
 
     stored.status = OptimizerJobStatus.RUNNING
     stored.progress = 0.5
@@ -42,6 +44,7 @@ async def test_repository_persists_and_recovers_jobs() -> None:
     stored = await repository.update(stored)
     assert stored.status is OptimizerJobStatus.RUNNING
     assert pytest.approx(stored.progress, rel=1e-6) == 0.5
+    assert stored.db_id == primary_id
 
     result = OptimizerJobResult(
         job_id=stored.job_id,
@@ -59,9 +62,11 @@ async def test_repository_persists_and_recovers_jobs() -> None:
     assert stored.status is OptimizerJobStatus.COMPLETED
     assert stored.result is not None
     assert stored.result.best_parameters["alpha"] == 0.1
+    assert stored.db_id == primary_id
 
     all_jobs = await repository.list_jobs()
     assert len(all_jobs) == 1
     assert all_jobs[0].result is not None
+    assert all_jobs[0].db_id == primary_id
 
     await engine.dispose()

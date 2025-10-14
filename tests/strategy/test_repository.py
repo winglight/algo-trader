@@ -9,10 +9,12 @@ from src.strategy.registry import StrategyConfigModel, StrategyScheduleModel, Ti
 from src.strategy.repository import (
     STRATEGIES_SCHEMA,
     STRATEGY_RISK_SETTINGS_SCHEMA,
+    StrategyRecord,
     StrategyRepository,
     StrategyRiskSettingsModel,
     StrategyRiskSettingsRepository,
 )
+from src.strategy.routes import _serialize_risk_settings, _serialize_strategy_record
 
 
 @pytest.mark.anyio
@@ -57,6 +59,7 @@ async def test_strategy_repository_persistence_roundtrip(anyio_backend: str) -> 
     assert record.data_source == "md-feed"
     assert record.trigger_count == 5
     assert record.last_triggered_at == last_triggered
+    assert record.db_id is not None
 
     fetched = await repository.get("alpha")
     assert fetched is not None
@@ -90,6 +93,7 @@ async def test_strategy_repository_persistence_roundtrip(anyio_backend: str) -> 
 
     records = await repository.list()
     assert len(records) == 1
+    assert records[0].db_id == record.db_id
 
     removed = await repository.delete("alpha")
     assert removed is True
@@ -171,6 +175,7 @@ async def test_strategy_risk_settings_repository_roundtrip(anyio_backend: str) -
     assert saved.loss_threshold == 2500.5
     assert saved.loss_duration_minutes == 30
     assert saved.notify_on_breach is False
+    assert saved.db_id is not None
 
     fetched = await repository.get("risk-alpha")
     assert fetched is not None
@@ -181,6 +186,7 @@ async def test_strategy_risk_settings_repository_roundtrip(anyio_backend: str) -
     assert fetched.notify_on_breach is False
     assert fetched.created_at is not None
     assert fetched.updated_at is not None
+    assert fetched.db_id == saved.db_id
 
     updated_model = settings_model.model_copy(
         update={
@@ -207,3 +213,46 @@ async def test_strategy_risk_settings_repository_roundtrip(anyio_backend: str) -
     assert await repository.get("risk-alpha") is None
 
     await engine.dispose()
+
+
+def test_serialize_strategy_record_exposes_db_id() -> None:
+    timestamp = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    record = StrategyRecord(
+        strategy_id="gamma",
+        strategy_type="dom_momentum",
+        strategy_origin="internal",
+        title="Gamma",
+        description=None,
+        enabled=True,
+        parameters={"threshold": 5},
+        schedule=None,
+        primary_symbol="ES",
+        data_source="live",
+        trigger_count=0,
+        last_triggered_at=None,
+        created_at=timestamp,
+        updated_at=timestamp,
+        db_id=77,
+    )
+
+    payload = _serialize_strategy_record(record)
+    assert payload["db_id"] == 77
+
+
+def test_serialize_risk_settings_includes_db_id() -> None:
+    timestamp = datetime(2024, 2, 2, tzinfo=timezone.utc)
+    settings = StrategyRiskSettingsModel(
+        strategy_id="risk-beta",
+        max_position=5,
+        forbid_pyramiding=False,
+        loss_threshold=1500.0,
+        loss_duration_minutes=10,
+        notify_on_breach=True,
+        created_at=timestamp,
+        updated_at=timestamp,
+        db_id=11,
+    )
+
+    payload = _serialize_risk_settings(settings)
+    assert payload is not None
+    assert payload["db_id"] == 11

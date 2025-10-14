@@ -123,6 +123,7 @@ class OptimizerJobEntity:
     updated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     result: "OptimizerJobResult | None" = None
     error: str | None = None
+    db_id: int | None = None
 
     def snapshot(self) -> "OptimizerJobSnapshot":
         return OptimizerJobSnapshot(

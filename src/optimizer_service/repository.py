@@ -14,7 +14,8 @@ __all__ = ["OptimizerJobRepository", "OPTIMIZER_JOBS_SCHEMA"]
 
 OPTIMIZER_JOBS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS optimizer_jobs (
-    job_id VARCHAR(191) PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id VARCHAR(191) NOT NULL UNIQUE,
     strategy_id VARCHAR(191) NOT NULL,
     objective VARCHAR(128) NOT NULL,
     status VARCHAR(32) NOT NULL DEFAULT 'pending',
@@ -207,6 +208,8 @@ class OptimizerJobRepository(BaseRepository):
         if refreshed is None:  # pragma: no cover - defensive
             raise RuntimeError(f"Optimizer job {record.job_id} missing after update")
         refreshed.created_at = record.created_at
+        if record.db_id is not None and refreshed.db_id is None:
+            refreshed.db_id = record.db_id
         return refreshed
 
     async def get(self, job_id: str) -> OptimizerJobEntity | None:
@@ -233,6 +236,11 @@ class OptimizerJobRepository(BaseRepository):
             progress = float(progress_raw)
         except (TypeError, ValueError):
             progress = 0.0
+        db_id_raw = row_map.get("id")
+        try:
+            db_id = int(db_id_raw)
+        except (TypeError, ValueError):
+            db_id = None
         entity = OptimizerJobEntity(
             job_id=str(row_map.get("job_id")),
             strategy_id=str(row_map.get("strategy_id")),
@@ -245,5 +253,6 @@ class OptimizerJobRepository(BaseRepository):
             updated_at=_deserialize_datetime(row_map.get("updated_at")),
             result=_deserialize_result(row_map.get("result_payload"), job_id=str(row_map.get("job_id"))),
             error=row_map.get("error") or None,
+            db_id=db_id,
         )
         return entity
