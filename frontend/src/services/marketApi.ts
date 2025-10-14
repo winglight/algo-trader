@@ -48,6 +48,23 @@ export interface MarketDataAvailabilityPayload {
   backfill_job_id?: string | null;
 }
 
+export interface MarketSubscriptionStartPayload {
+  symbol: string;
+  enable_dom?: boolean;
+  enable_ticker?: boolean;
+  enable_bars?: boolean;
+  metadata?: Record<string, unknown> | null;
+}
+
+export interface MarketSubscriptionResponsePayload {
+  subscription_id: string;
+  latest_bar?: Record<string, unknown> | null;
+  latest_dom?: Record<string, unknown> | null;
+  latest_ticker?: Record<string, unknown> | null;
+  historical_bars?: Record<string, unknown>[] | null;
+  metadata?: Record<string, unknown> | null;
+}
+
 export class MarketApiError extends Error {
   constructor(message: string, public readonly status?: number) {
     super(message);
@@ -163,6 +180,33 @@ export const fetchMarketAvailability = async (
   const query = searchParams.toString();
   const endpoint = query ? `/market/availability?${query}` : '/market/availability';
   return fetchJson<MarketDataAvailabilityPayload>(endpoint, token, { method: 'GET' });
+};
+
+export const startMarketSubscription = async (
+  token: string,
+  payload: MarketSubscriptionStartPayload
+): Promise<MarketSubscriptionResponsePayload> => {
+  const body: Record<string, unknown> = { symbol: payload.symbol };
+  if (payload.enable_dom !== undefined) {
+    body.enable_dom = payload.enable_dom;
+  }
+  if (payload.enable_ticker !== undefined) {
+    body.enable_ticker = payload.enable_ticker;
+  }
+  if (payload.enable_bars !== undefined) {
+    body.enable_bars = payload.enable_bars;
+  }
+  if (payload.metadata) {
+    body.metadata = payload.metadata;
+  }
+  return fetchJson<MarketSubscriptionResponsePayload>(
+    '/market/subscription/start',
+    token,
+    {
+      method: 'POST',
+      body: JSON.stringify(body)
+    }
+  );
 };
 
 export const mapMarketBar = (payload: MarketDataBarPayload): MarketBar => ({
