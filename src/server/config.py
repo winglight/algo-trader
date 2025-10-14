@@ -132,6 +132,11 @@ class AppSettings:
     orders_request_timeout: float = 5.0
     market_data_service_url: str | None = None
     market_data_request_timeout: float = 5.0
+    market_data_poll_interval: float = 2.0
+    market_data_poll_interval_min: float = 1.0
+    market_data_poll_interval_max: float = 12.0
+    market_data_poll_backoff: float = 1.5
+    market_data_poll_recovery: float = 0.5
     risk_service_url: str | None = None
     risk_request_timeout: float = 5.0
     strategy_service_url: str | None = None
@@ -433,6 +438,26 @@ def load_app_settings(env: dict[str, str] | None = None) -> AppSettings:
             str(defaults.market_data_request_timeout),
         )
     )
+    market_data_poll_interval = _coerce_float(
+        env.get("MARKET_DATA_POLL_INTERVAL"),
+        defaults.market_data_poll_interval,
+    )
+    market_data_poll_interval_min = _coerce_float(
+        env.get("MARKET_DATA_POLL_INTERVAL_MIN"),
+        defaults.market_data_poll_interval_min,
+    )
+    market_data_poll_interval_max = _coerce_float(
+        env.get("MARKET_DATA_POLL_INTERVAL_MAX"),
+        defaults.market_data_poll_interval_max,
+    )
+    market_data_poll_backoff = _coerce_float(
+        env.get("MARKET_DATA_POLL_BACKOFF"),
+        defaults.market_data_poll_backoff,
+    )
+    market_data_poll_recovery = _coerce_float(
+        env.get("MARKET_DATA_POLL_RECOVERY"),
+        defaults.market_data_poll_recovery,
+    )
     risk_service_url = env.get("RISK_SERVICE_URL", defaults.risk_service_url or "") or None
     risk_request_timeout = float(
         env.get("RISK_SERVICE_TIMEOUT", str(defaults.risk_request_timeout))
@@ -564,6 +589,11 @@ def load_app_settings(env: dict[str, str] | None = None) -> AppSettings:
         orders_request_timeout=orders_request_timeout,
         market_data_service_url=market_data_service_url,
         market_data_request_timeout=market_data_request_timeout,
+        market_data_poll_interval=market_data_poll_interval,
+        market_data_poll_interval_min=market_data_poll_interval_min,
+        market_data_poll_interval_max=market_data_poll_interval_max,
+        market_data_poll_backoff=market_data_poll_backoff,
+        market_data_poll_recovery=market_data_poll_recovery,
         risk_service_url=risk_service_url,
         risk_request_timeout=risk_request_timeout,
         strategy_service_url=strategy_service_url,

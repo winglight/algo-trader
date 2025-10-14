@@ -30,6 +30,7 @@ from .market_data import (
     MarketDataCatalog,
     MarketDataServiceClient,
 )
+from .market_stream import MarketSubscriptionStreamManager
 from .market_subscriptions import MarketSubscriptionCoordinator
 from .backfill_worker import MarketDataBackfillWorker
 from .risk import RiskServiceClient
@@ -60,6 +61,7 @@ __all__ = [
     "BackfillJob",
     "MarketDataServiceClient",
     "MarketSubscriptionCoordinator",
+    "MarketSubscriptionStreamManager",
     "MarketDataBackfillWorker",
     "RiskServiceClient",
     "StrategyServiceClient",

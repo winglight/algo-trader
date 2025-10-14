@@ -67,39 +67,6 @@ const resolveTickSize = (symbol: string | null | undefined, explicit?: number | 
   return DEFAULT_TICK_SIZES[root] ?? null;
 };
 
-const pickBestCandidate = (candidates: number[], reference: number | null, expected: number | null) => {
-  if (!candidates.length) {
-    return null;
-  }
-
-  let best = candidates[0];
-
-  if (reference && reference > 0) {
-    let bestError = Math.abs(best - reference);
-    for (const candidate of candidates) {
-      const error = Math.abs(candidate - reference);
-      if (error < bestError * 0.5) {
-        best = candidate;
-        bestError = error;
-      }
-    }
-    return best;
-  }
-
-  if (expected && expected > 0) {
-    let bestScore = Math.abs(Math.log(best) - Math.log(expected));
-    for (const candidate of candidates) {
-      const score = Math.abs(Math.log(candidate) - Math.log(expected));
-      if (score < bestScore * 0.85) {
-        best = candidate;
-        bestScore = score;
-      }
-    }
-  }
-
-  return best;
-};
-
 export function normalizePriceByTick(
   value: number | null | undefined,
   symbol: string | null | undefined,
@@ -115,41 +82,79 @@ export function normalizePriceByTick(
   }
 
   const tickValue = options.tickValue ?? getTickValue(symbol);
-  const reference = isFiniteNumber(options.reference) ? options.reference : null;
+  const reference = isFiniteNumber(options.reference) ? Math.abs(options.reference) : null;
 
-  const candidates = new Set<number>();
-  candidates.add(value);
+  let normalized = value;
 
-  const upscaled = value / tickSize;
-  if (isFiniteNumber(upscaled) && upscaled > 0 && upscaled !== value) {
-    candidates.add(Number(upscaled.toFixed(6)));
-  }
+  if (reference) {
+    const absoluteValue = Math.abs(value);
+    const sign = value >= 0 ? 1 : -1;
+    const candidateSet = new Set<number>([absoluteValue]);
 
-  const downscaled = value * tickSize;
-  if (isFiniteNumber(downscaled) && downscaled > 0 && downscaled !== value) {
-    candidates.add(Number(downscaled.toFixed(6)));
-  }
+    const consider = (candidate: number | null | undefined) => {
+      if (!isFiniteNumber(candidate)) {
+        return;
+      }
+      const absolute = Math.abs(candidate);
+      if (!absolute || absolute < absoluteValue) {
+        return;
+      }
+      if (absolute > absoluteValue * 200) {
+        return;
+      }
+      candidateSet.add(absolute);
+    };
 
-  if (tickValue && tickValue > 1) {
-    const multiplied = value * tickValue;
-    if (isFiniteNumber(multiplied) && multiplied > 0 && multiplied !== value) {
-      candidates.add(Number(multiplied.toFixed(6)));
+    const ensureFactor = (factor: number | null | undefined) => {
+      if (!isFiniteNumber(factor)) {
+        return null;
+      }
+      const magnitude = Math.abs(factor);
+      if (magnitude <= 1) {
+        return null;
+      }
+      return magnitude;
+    };
+
+    const primaryFactor = ensureFactor(tickSize > 1 ? tickSize : 1 / tickSize);
+    if (primaryFactor) {
+      consider(absoluteValue * primaryFactor);
     }
-    const divided = value / tickValue;
-    if (isFiniteNumber(divided) && divided > 0 && divided !== value) {
-      candidates.add(Number(divided.toFixed(6)));
+
+    const secondaryFactor = ensureFactor(tickValue);
+    if (secondaryFactor) {
+      consider(absoluteValue * secondaryFactor);
+    }
+
+    if (primaryFactor && secondaryFactor) {
+      const combined = ensureFactor(primaryFactor * secondaryFactor);
+      if (combined) {
+        consider(absoluteValue * combined);
+      }
+    }
+
+    let best = absoluteValue;
+    let bestError = Math.abs(absoluteValue - reference);
+
+    for (const candidate of candidateSet) {
+      const error = Math.abs(candidate - reference);
+      if (error < bestError * 0.4) {
+        best = candidate;
+        bestError = error;
+      }
+    }
+
+    normalized = sign * best;
+  }
+
+  if (tickSize > 0) {
+    const snapped = Math.round(normalized / tickSize) * tickSize;
+    if (isFiniteNumber(snapped)) {
+      normalized = Number(snapped.toFixed(6));
     }
   }
 
-  const evaluated = Array.from(candidates).filter((candidate) => candidate > 0 && Number.isFinite(candidate));
-
-  if (!evaluated.length) {
-    return value;
-  }
-
-  const expected = tickValue && tickValue > 1 ? tickValue * 100 : null;
-  const resolved = pickBestCandidate(evaluated, reference, expected);
-  return resolved ?? value;
+  return normalized;
 }
 
 export function formatPriceWithTick(

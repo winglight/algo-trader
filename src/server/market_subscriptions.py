@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Mapping, MutableMapping, Sequence
 
 from .market_data import (
@@ -104,6 +104,7 @@ class MarketSubscriptionCoordinator:
         }
         self._lock = asyncio.Lock()
         self._records: MutableMapping[SubscriptionKey, SubscriptionRecord] = {}
+        self._subscription_index: MutableMapping[str, SubscriptionKey] = {}
         self._client_topics: MutableMapping[
             str, MutableMapping[str, set[SubscriptionKey]]
         ] = defaultdict(lambda: defaultdict(set))
@@ -214,9 +215,11 @@ class MarketSubscriptionCoordinator:
                     ref_count=0,
                 )
                 self._records[key] = record
+                self._subscription_index[record.subscription_id] = key
                 self._store_template(symbol, record)
                 created = True
             else:
+                self._subscription_index.setdefault(record.subscription_id, key)
                 metadata = dict(record.metadata)
                 if timeframe and metadata.get("timeframe") != timeframe:
                     metadata["timeframe"] = timeframe
@@ -332,6 +335,7 @@ class MarketSubscriptionCoordinator:
                     record.ref_count -= 1
                 if record.ref_count <= 0:
                     self._records.pop(key, None)
+                    self._subscription_index.pop(record.subscription_id, None)
                     to_stop.append(record.subscription_id)
 
             if not client_keys:
@@ -355,9 +359,47 @@ class MarketSubscriptionCoordinator:
                     record.ref_count -= 1
                 if record.ref_count <= 0:
                     self._records.pop(key, None)
+                    self._subscription_index.pop(record.subscription_id, None)
                     to_stop.append(record.subscription_id)
 
         await self._stop_subscriptions(to_stop)
+
+    async def update_snapshots(
+        self, subscription_id: str, snapshots: Mapping[str, Any]
+    ) -> None:
+        """Update cached snapshots for an active subscription."""
+
+        async with self._lock:
+            key = self._subscription_index.get(subscription_id)
+            if key is None:
+                return
+            record = self._records.get(key)
+            if record is None:
+                return
+            self._update_record_snapshots(record, snapshots)
+
+    async def get_subscription_record(
+        self, subscription_id: str
+    ) -> SubscriptionRecord | None:
+        """Return a shallow copy of a subscription record if still active."""
+
+        async with self._lock:
+            key = self._subscription_index.get(subscription_id)
+            if key is None:
+                return None
+            record = self._records.get(key)
+            if record is None:
+                return None
+            clone = replace(record)
+            if record.latest_dom is not None:
+                clone.latest_dom = dict(record.latest_dom)
+            if record.latest_ticker is not None:
+                clone.latest_ticker = dict(record.latest_ticker)
+            if record.latest_bar is not None:
+                clone.latest_bar = dict(record.latest_bar)
+            if record.historical_bars is not None:
+                clone.historical_bars = [dict(item) for item in record.historical_bars]
+            return clone
 
     def _register_client_topics(
         self,
