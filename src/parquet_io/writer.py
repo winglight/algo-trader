@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable, Mapping, MutableMapping, Optional, Sequence
+from typing import Iterable, Mapping, Optional, Sequence
 
 try:
     import pyarrow as pa
@@ -24,7 +24,6 @@ class ParquetWriter:
     def __post_init__(self) -> None:
         self._base_path = Path(self.base_path)
         self._base_path.mkdir(parents=True, exist_ok=True)
-        self._counters: MutableMapping[Path, int] = {}
         self._closed = False
 
     def write_batch(
@@ -43,8 +42,8 @@ class ParquetWriter:
 
         table = pa.Table.from_pylist(record_list, schema=self.schema)
         target_directory = self._resolve_partition_path(partition_keys or {})
-        file_path = self._next_file_path(target_directory)
-        pq.write_table(table, file_path)
+        file_path = target_directory / f"{self.file_prefix}.parquet"
+        pq.write_table(table, file_path, append=file_path.exists())
         return file_path
 
     def flush(self) -> None:
@@ -68,12 +67,6 @@ class ParquetWriter:
             directory = directory / f"{column}={self._sanitize_partition_value(value)}"
         directory.mkdir(parents=True, exist_ok=True)
         return directory
-
-    def _next_file_path(self, directory: Path) -> Path:
-        counter = self._counters.get(directory, 0)
-        path = directory / f"{self.file_prefix}-{counter:05d}.parquet"
-        self._counters[directory] = counter + 1
-        return path
 
     @staticmethod
     def _sanitize_partition_value(value: object) -> str:
