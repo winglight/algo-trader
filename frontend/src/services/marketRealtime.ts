@@ -514,19 +514,36 @@ export class MarketRealtimeClient {
     if (this.isRecord(payload.snapshots)) {
       return payload.snapshots as Record<string, unknown>;
     }
+
+    const candidates: unknown[] = [];
+
     if (this.isRecord(payload.payload)) {
       const nestedPayload = payload.payload as Record<string, unknown>;
       candidates.push(nestedPayload.snapshot);
       candidates.push(nestedPayload.snapshots);
+      if (this.isRecord(nestedPayload.data)) {
+        const nestedData = nestedPayload.data as Record<string, unknown>;
+        candidates.push(nestedData.snapshot);
+        candidates.push(nestedData.snapshots);
+      }
     }
+
+    if (this.isRecord(payload.data)) {
+      const nestedData = payload.data as Record<string, unknown>;
+      candidates.push(nestedData.snapshot);
+      candidates.push(nestedData.snapshots);
+    }
+
+    if (Array.isArray(payload.snapshots)) {
+      candidates.push(...payload.snapshots);
+    }
+
     for (const candidate of candidates) {
       if (this.isRecord(candidate)) {
         return candidate as Record<string, unknown>;
       }
-      if (this.isRecord(nestedPayload.snapshots)) {
-        return nestedPayload.snapshots as Record<string, unknown>;
-      }
     }
+
     return null;
   }
 
