@@ -1,4 +1,4 @@
-import { ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Modal from './Modal';
 import styles from './LogsModal.module.css';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
@@ -19,18 +19,6 @@ interface LogsModalProps {
   open: boolean;
   onClose: () => void;
 }
-
-const MODULE_OPTIONS: Array<{ value: string; label: string }> = [
-  { value: 'all', label: 'All Modules' },
-  { value: 'internal_strategy,queue_manager', label: 'Strategy signal pipeline' },
-  { value: 'internal_strategy', label: 'Internal strategy' },
-  { value: 'queue_manager', label: 'Queue manager' },
-  { value: 'external_strategy', label: 'External strategy' },
-  { value: 'risk_rule', label: 'Risk rule' },
-  { value: 'orders', label: 'Orders' },
-  { value: 'portfolio', label: 'Portfolio' },
-  { value: 'connection', label: 'Connection' }
-];
 
 const RANGE_OPTIONS: Array<{ value: 'today' | 'week' | 'custom'; label: string }> = [
   { value: 'today', label: '今日' },
@@ -163,6 +151,18 @@ function LogsModal({ open, onClose }: LogsModalProps) {
     return ['all', ...Array.from(base.values()).sort()];
   }, [logsState.availableLevels]);
 
+  const moduleOptions = useMemo(() => {
+    const modules = logsState.availableModules.length > 0 ? logsState.availableModules : [];
+    const unique = new Set<string>();
+    modules.forEach((module) => {
+      if (module && module.trim()) {
+        unique.add(module.trim());
+      }
+    });
+    const sorted = Array.from(unique.values()).sort((a, b) => a.localeCompare(b));
+    return ['all', ...sorted];
+  }, [logsState.availableModules]);
+
   const totalPages = useMemo(() => {
     if (logsState.pageSize <= 0) {
       return 1;
@@ -251,14 +251,15 @@ function LogsModal({ open, onClose }: LogsModalProps) {
 
   const loading = logsState.status === 'loading';
 
-  const handleApplyFilters = () => {
+  const handleApplyFilters = useCallback(() => {
     const trimmedSearch = searchInput.trim();
     const trimmedRequest = requestInput.trim();
     const { start, end } = resolveRange(rangeSelect, customStart, customEnd);
     const selectedLevels = levelSelect === 'all' ? [] : [levelSelect.toUpperCase()];
+    const selectedModule = moduleSelect || 'all';
 
     dispatch(setRange(rangeSelect));
-    dispatch(setModule(moduleSelect));
+    dispatch(setModule(selectedModule));
     dispatch(setRequestId(trimmedRequest));
     dispatch(setSearch(trimmedSearch));
     dispatch(setDateRange({ start, end }));
@@ -270,12 +271,50 @@ function LogsModal({ open, onClose }: LogsModalProps) {
         start: start ?? undefined,
         end: end ?? undefined,
         levels: selectedLevels.length ? selectedLevels : undefined,
-        search: trimmedSearch || undefined
+        search: trimmedSearch || undefined,
+        module: selectedModule
       })
     );
-  };
+  }, [
+    customEnd,
+    customStart,
+    dispatch,
+    levelSelect,
+    moduleSelect,
+    rangeSelect,
+    requestInput,
+    searchInput
+  ]);
+
+  const applyDebounceRef = useRef<number | null>(null);
+
+  const scheduleApply = useCallback(
+    (updater: () => void) => {
+      updater();
+      if (applyDebounceRef.current !== null) {
+        window.clearTimeout(applyDebounceRef.current);
+      }
+      applyDebounceRef.current = window.setTimeout(() => {
+        applyDebounceRef.current = null;
+        handleApplyFilters();
+      }, 350);
+    },
+    [handleApplyFilters]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (applyDebounceRef.current !== null) {
+        window.clearTimeout(applyDebounceRef.current);
+      }
+    };
+  }, []);
 
   const handleReset = () => {
+    if (applyDebounceRef.current !== null) {
+      window.clearTimeout(applyDebounceRef.current);
+      applyDebounceRef.current = null;
+    }
     dispatch(resetFilters());
     dispatch(setAutoTail(true));
     setModuleSelect('all');
@@ -326,11 +365,11 @@ function LogsModal({ open, onClose }: LogsModalProps) {
                 id="logModule"
                 className={styles.select}
                 value={moduleSelect}
-                onChange={(event) => setModuleSelect(event.target.value)}
+                onChange={(event) => scheduleApply(() => setModuleSelect(event.target.value))}
               >
-                {MODULE_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
+                {moduleOptions.map((option) => (
+                  <option key={option} value={option}>
+                    {option === 'all' ? '全部模块' : option}
                   </option>
                 ))}
               </select>
@@ -343,7 +382,9 @@ function LogsModal({ open, onClose }: LogsModalProps) {
                 id="logRange"
                 className={styles.select}
                 value={rangeSelect}
-                onChange={(event) => setRangeSelect(event.target.value as 'today' | 'week' | 'custom')}
+                onChange={(event) =>
+                  scheduleApply(() => setRangeSelect(event.target.value as 'today' | 'week' | 'custom'))
+                }
               >
                 {RANGE_OPTIONS.map((option) => (
                   <option key={option.value} value={option.value}>
@@ -360,7 +401,7 @@ function LogsModal({ open, onClose }: LogsModalProps) {
                 id="logLevel"
                 className={styles.select}
                 value={levelSelect}
-                onChange={(event) => setLevelSelect(event.target.value)}
+                onChange={(event) => scheduleApply(() => setLevelSelect(event.target.value))}
               >
                 {levelOptions.map((level) => (
                   <option key={level} value={level}>
@@ -379,7 +420,7 @@ function LogsModal({ open, onClose }: LogsModalProps) {
                 type="text"
                 placeholder="Request ID / Trace"
                 value={requestInput}
-                onChange={(event) => setRequestInput(event.target.value)}
+                onChange={(event) => scheduleApply(() => setRequestInput(event.target.value))}
               />
             </div>
             <div className={styles.field}>
@@ -392,7 +433,7 @@ function LogsModal({ open, onClose }: LogsModalProps) {
                 type="text"
                 placeholder="关键字 / 正则"
                 value={searchInput}
-                onChange={(event) => setSearchInput(event.target.value)}
+                onChange={(event) => scheduleApply(() => setSearchInput(event.target.value))}
               />
             </div>
           </div>
@@ -407,7 +448,7 @@ function LogsModal({ open, onClose }: LogsModalProps) {
                   className={styles.input}
                   type="datetime-local"
                   value={customStart}
-                  onChange={(event) => setCustomStart(event.target.value)}
+                  onChange={(event) => scheduleApply(() => setCustomStart(event.target.value))}
                 />
               </div>
               <div className={styles.field}>
@@ -419,18 +460,16 @@ function LogsModal({ open, onClose }: LogsModalProps) {
                   className={styles.input}
                   type="datetime-local"
                   value={customEnd}
-                  onChange={(event) => setCustomEnd(event.target.value)}
+                  onChange={(event) => scheduleApply(() => setCustomEnd(event.target.value))}
                 />
               </div>
             </div>
           ) : null}
           <div className={styles.actionsRow}>
-            <button type="button" className={styles.primaryButton} onClick={handleApplyFilters}>
-              查询
-            </button>
             <button type="button" className={styles.secondaryButton} onClick={handleReset}>
               重置
             </button>
+            <span className={styles.autoHint}>筛选条件变更后会自动刷新</span>
           </div>
         </div>
         <div className={styles.secondaryBar}>
