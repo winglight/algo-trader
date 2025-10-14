@@ -1,3 +1,21 @@
+## 进度跟踪
+
+| 步骤 | 工作项 | 状态 | 负责人 | 备注 |
+| --- | --- | --- | --- | --- |
+| 1 | 账户摘要指标 | 已完成 |  | `AccountSummaryCard` 指标改造、`accountApi` 对齐 |
+| 2 | 持仓当前价 / 浮动盈亏联动 | 已完成 |  | `accountSlice` 建立 `updatePositionPricing` reducer，实时行情将驱动 PnL 计算 |
+| 3 | 中部方框排版 | 已完成 |  | 中部 summary 卡片重新排版，统一字体与基线对齐 |
+| 4 | Intraday price distribution 修复 | 已完成 |  | 重写分布计算、样式与可访问性，修复标记错位和遮挡 |
+| 5 | Current Price 数值偏差 | 已完成 |  | 归一化 tick 价格，面板与列表统一按 tickSize 矫正当前价 |
+| 6 | 合并 Live PnL 方框 | 已完成 |  | 将浮动盈亏整合进 Position 卡片，补充快捷平仓/反手操作 |
+| 7 | DOM 数据更新 | 已完成 |  | 放宽 DOM 根符号匹配，ACK 缺帧时触发 HTTP 兜底 |
+| 8 | 蜡烛图渲染 | 已完成 |  | ACK 转历史与推送串联，K 线图支持 skeleton 与空数据提示 |
+| 9 | 实时订阅 ACK & 推送联动 | 已完成 |  | 统一 ACK 快照解析，Redux 在首帧就落盘 DOM/Ticker 并触发仓位刷新 |
+| 10 | 额外支撑工作 | 已完成 |  | Dashboard 切换合约时刷新订阅、补充排障指引 |
+| 11 | 测试任务 | 已完成 |  | `marketRealtime` ACK self-heal 测试补全，覆盖 root symbol DOM 对齐 |
+
+> 请在每个开发步骤完成后更新“状态”“负责人”和“备注”列，以便实时追踪整体进度。
+
 # Dashboard 修复方案
 
 ## 问题梳理与根因概述
@@ -113,3 +131,4 @@
   - `tests/server/test_websocket_forwarding.py`：确保 Redis 推送的 DOM/Bar/Ticker 事件都能广播到订阅前端。
 
 以上修改将覆盖所有 8 项缺陷及实时订阅 ACK/推送联动需求，并在每个相关组件/服务中落实到具体行号，确保实现路径透明。
+

@@ -1,16 +1,30 @@
 import PanelCard, { PanelAction } from './PanelCard';
 import styles from './PositionsPanel.module.css';
-import { PositionItem } from '../types';
+import type { PositionItem, SymbolInfo } from '../types';
 import { formatPriceWithTick } from '../utils/priceFormatting';
 
 interface PositionsPanelProps {
   positions: PositionItem[];
+  symbols?: SymbolInfo[];
   onSelectSymbol: (symbol: string) => void;
   onConfigureRiskRule: (position: PositionItem) => void;
   onRefresh?: () => void;
 }
 
-function PositionsPanel({ positions, onSelectSymbol, onConfigureRiskRule, onRefresh }: PositionsPanelProps) {
+const resolveTickSize = (symbol: string, symbols?: SymbolInfo[]) => {
+  if (!symbols?.length) {
+    return undefined;
+  }
+  const normalized = symbol.toUpperCase();
+  const direct = symbols.find((item) => item.symbol.toUpperCase() === normalized);
+  if (direct?.tickSize) {
+    return direct.tickSize;
+  }
+  const root = normalized.replace(/\d+.*/, '');
+  return symbols.find((item) => item.symbol.toUpperCase() === root)?.tickSize ?? undefined;
+};
+
+function PositionsPanel({ positions, symbols, onSelectSymbol, onConfigureRiskRule, onRefresh }: PositionsPanelProps) {
   const actions: PanelAction[] = [onRefresh ? { label: '刷新', onClick: onRefresh } : null].filter(Boolean) as PanelAction[];
 
   return (
@@ -45,13 +59,17 @@ function PositionsPanel({ positions, onSelectSymbol, onConfigureRiskRule, onRefr
                 <div className={styles.detailItem}>
                   <span className={styles.detailLabel}>均价</span>
                   <span className={styles.detailValue}>
-                    {formatPriceWithTick(position.avgPrice, position.symbol)}
+                    {formatPriceWithTick(position.avgPrice, position.symbol, {
+                      tickSize: resolveTickSize(position.symbol, symbols)
+                    })}
                   </span>
                 </div>
                 <div className={styles.detailItem}>
                   <span className={styles.detailLabel}>最新价</span>
                   <span className={styles.detailValue}>
-                    {formatPriceWithTick(position.markPrice, position.symbol)}
+                    {formatPriceWithTick(position.markPrice, position.symbol, {
+                      tickSize: resolveTickSize(position.symbol, symbols)
+                    })}
                   </span>
                 </div>
                 <div className={`${styles.detailItem} ${styles.pnlItem}`}>

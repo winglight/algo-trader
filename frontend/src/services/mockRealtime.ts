@@ -1,7 +1,7 @@
 import { dashboardMockData } from '@features/dashboard/data';
-import type { NotificationItem, PositionItem } from '@features/dashboard/types';
+import type { NotificationItem } from '@features/dashboard/types';
 import type { AppDispatch, RootState } from '@store/index';
-import { updateAccountSummary, upsertPosition } from '@store/slices/accountSlice';
+import { updateAccountSummary, updatePositionPricing } from '@store/slices/accountSlice';
 import { updateDepthSnapshot } from '@store/slices/marketSlice';
 import { pushNotification } from '@store/slices/notificationsSlice';
 import { updateOrder } from '@store/slices/ordersSlice';
@@ -98,10 +98,12 @@ export class MockRealtimeClient {
     const equity = Number((summary.equity + delta).toFixed(2));
     const realizedDelta = delta * 0.35;
     const updatedSummary = {
-      pnlDaily: Number((summary.pnlDaily + delta).toFixed(2)),
-      pnlTotal: Number((summary.pnlTotal + delta).toFixed(2)),
       pnlRealized: Number((summary.pnlRealized + realizedDelta).toFixed(2)),
       pnlUnrealized: Number((summary.pnlUnrealized + (delta - realizedDelta)).toFixed(2)),
+      pnlRealizedToday:
+        summary.pnlRealizedToday == null
+          ? undefined
+          : Number((summary.pnlRealizedToday + realizedDelta).toFixed(2)),
       equity,
       marginRatio: equity > 0 ? Number((summary.marginUsed / equity).toFixed(4)) : 0,
       updatedAt: new Date().toISOString()
@@ -113,15 +115,12 @@ export class MockRealtimeClient {
       const index = Math.floor(Math.random() * state.account.positions.length);
       const position = state.account.positions[index];
       const markDrift = randomBetween(-0.6, 0.9);
-      const updatedPosition: PositionItem = {
-        ...position,
-        markPrice:
-          position.markPrice == null
-            ? null
-            : Number((position.markPrice + markDrift).toFixed(2)),
-        pnl: Number((position.pnl + markDrift * position.quantity).toFixed(2))
-      };
-      this.dispatch(upsertPosition(updatedPosition));
+      const basePrice =
+        position.markPrice == null || Number.isNaN(position.markPrice)
+          ? position.avgPrice
+          : position.markPrice;
+      const nextPrice = Number((basePrice + markDrift).toFixed(2));
+      this.dispatch(updatePositionPricing({ symbol: position.symbol, price: nextPrice }));
     }
 
     this.dispatch(
@@ -174,6 +173,12 @@ export class MockRealtimeClient {
   private emitDepthUpdate() {
     const state = this.getState();
     const depth = state.market.depth ?? dashboardMockData.depth;
+    const symbol =
+      depth.symbol ??
+      state.market.selectedSymbol ??
+      dashboardMockData.selectedSymbol ??
+      state.account.positions[0]?.symbol ??
+      null;
     const nextDepth = {
       bids: depth.bids.map((bid) => ({
         price: Number((bid.price + randomBetween(-0.05, 0.05)).toFixed(2)),
@@ -185,7 +190,30 @@ export class MockRealtimeClient {
       }))
     };
 
-    this.dispatch(updateDepthSnapshot(nextDepth));
+    const bestBid = nextDepth.bids[0]?.price ?? null;
+    const bestAsk = nextDepth.asks[0]?.price ?? null;
+    const derivedMid =
+      bestBid != null && bestAsk != null
+        ? Number(((bestBid + bestAsk) / 2).toFixed(4))
+        : bestBid ?? bestAsk ?? null;
+    const midPrice = derivedMid ?? depth.midPrice ?? null;
+    const spread =
+      bestBid != null && bestAsk != null
+        ? Number((bestAsk - bestBid).toFixed(4))
+        : depth.spread ?? null;
+
+    this.dispatch(
+      updateDepthSnapshot({
+        ...nextDepth,
+        symbol: symbol ?? undefined,
+        midPrice,
+        spread,
+        updatedAt: new Date().toISOString()
+      })
+    );
+    if (symbol && midPrice != null) {
+      this.dispatch(updatePositionPricing({ symbol, price: midPrice }));
+    }
     this.dispatch(
       setHeartbeat({
         channel: 'mock',
