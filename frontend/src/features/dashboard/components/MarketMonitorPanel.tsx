@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import type {
   DomSignal,
   DomTrendPoint,
@@ -553,6 +553,33 @@ function MarketMonitorPanel({
     [distribution.markers, formattedHigh, formattedLastPrice, formattedLow, positionSymbol]
   );
 
+  const distributionOpenMarker = distribution.markers.find((marker) => marker.key === 'open') ?? null;
+  const distributionCloseMarker = distribution.markers.find((marker) => marker.key === 'close') ?? null;
+
+  const rangeRailStyle = useMemo<CSSProperties>(() => {
+    const baseColor = '#0f172a';
+    const openValue = distributionOpenMarker?.value ?? null;
+    const closeValue = distributionCloseMarker?.value ?? null;
+    if (!isFiniteNumber(openValue) || !isFiniteNumber(closeValue)) {
+      return { background: baseColor };
+    }
+    const rawStart = Math.min(
+      clampPercent(distributionOpenMarker?.percent ?? null, 0),
+      clampPercent(distributionCloseMarker?.percent ?? null, 0)
+    );
+    const rawEnd = Math.max(
+      clampPercent(distributionOpenMarker?.percent ?? null, 100),
+      clampPercent(distributionCloseMarker?.percent ?? null, 100)
+    );
+    const highlightColor = closeValue >= openValue ? '#16a34a' : '#dc2626';
+    const span = Math.abs(rawEnd - rawStart);
+    const midPoint = (rawEnd + rawStart) / 2;
+    const effectiveStart = span < 2 ? Math.max(0, midPoint - 1) : rawStart;
+    const effectiveEnd = span < 2 ? Math.min(100, midPoint + 1) : rawEnd;
+    const gradient = `linear-gradient(90deg, ${baseColor} 0%, ${baseColor} ${effectiveStart}%, ${highlightColor} ${effectiveStart}%, ${highlightColor} ${effectiveEnd}%, ${baseColor} ${effectiveEnd}%, ${baseColor} 100%)`;
+    return { background: gradient };
+  }, [distributionCloseMarker?.percent, distributionCloseMarker?.value, distributionOpenMarker?.percent, distributionOpenMarker?.value]);
+
   const domSummary = useMemo(() => {
     if (domSeries.length === 0) {
       return {
@@ -729,7 +756,7 @@ function MarketMonitorPanel({
             </div>
             <div className={styles.performanceDistribution}>
               <div className={styles.rangeTrack}>
-                <div className={styles.rangeRail} />
+                <div className={styles.rangeRail} style={rangeRailStyle} />
                 {distributionMarkers.map((marker) => (
                   <div
                     key={marker.key}

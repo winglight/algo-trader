@@ -29,6 +29,7 @@ const assertDeepEqual = (left: unknown, right: unknown, message: string): void =
 
 import type { AnyAction } from '@reduxjs/toolkit';
 import type { AppDispatch } from '@store/index';
+import { normalizePriceByTick } from '@features/dashboard/utils/priceFormatting';
 import {
   normalizeBarEventPayload,
   normalizeDepthPayload,
@@ -205,6 +206,24 @@ assertDeepEqual(
     durationSeconds: 3600
   },
   'normalizeBarEventPayload should include context metadata for incremental updates'
+);
+
+const normalizedDoublePrice = normalizePriceByTick(49848, 'MNQ', { reference: 24574 });
+if (normalizedDoublePrice === null) {
+  throw new Error('normalizePriceByTick should return a numeric value when reference is available');
+}
+assert(
+  Math.abs(normalizedDoublePrice - 24924) < 1e-6,
+  'normalizePriceByTick should downscale doubled futures prices when reference implies half the value'
+);
+
+const normalizedStablePrice = normalizePriceByTick(24924, 'MNQ', { reference: 24574 });
+if (normalizedStablePrice === null) {
+  throw new Error('normalizePriceByTick should preserve finite prices');
+}
+assert(
+  Math.abs(normalizedStablePrice - 24924) < 1e-6,
+  'normalizePriceByTick should leave already-normalized prices untouched'
 );
 
 const rootSymbolDepth = normalizeDepthPayload(

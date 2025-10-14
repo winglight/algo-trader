@@ -116,20 +116,24 @@ export function normalizePriceByTick(
       return magnitude;
     };
 
-    const primaryFactor = ensureFactor(tickSize > 1 ? tickSize : 1 / tickSize);
-    if (primaryFactor) {
-      consider(absoluteValue * primaryFactor);
-    }
+    const registerFactor = (factor: number | null | undefined) => {
+      const magnitude = ensureFactor(factor);
+      if (!magnitude) {
+        return { magnitude: null };
+      }
+      consider(absoluteValue * magnitude);
+      consider(absoluteValue / magnitude);
+      return { magnitude };
+    };
 
-    const secondaryFactor = ensureFactor(tickValue);
-    if (secondaryFactor) {
-      consider(absoluteValue * secondaryFactor);
-    }
+    const { magnitude: primaryFactor } = registerFactor(tickSize > 1 ? tickSize : 1 / tickSize);
+    const { magnitude: secondaryFactor } = registerFactor(tickValue);
 
     if (primaryFactor && secondaryFactor) {
       const combined = ensureFactor(primaryFactor * secondaryFactor);
       if (combined) {
         consider(absoluteValue * combined);
+        consider(absoluteValue / combined);
       }
     }
 
