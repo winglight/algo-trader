@@ -523,9 +523,14 @@ export class MarketRealtimeClient {
     const ackResult = this.ingestAckSnapshot(payload);
 
     const expectsDepth = this.shouldExpectDepthSnapshot(resolvedTopics, capabilities);
+    const expectsBars = this.shouldExpectBarSnapshot(resolvedTopics, capabilities);
     let requireHttpSubscription = Boolean(effectiveSymbol && !subscriptionId);
     if (expectsDepth && !ackResult.depthApplied && effectiveSymbol) {
       this.log('ACK 缺少 DOM 快照，启动 HTTP 兜底', { capabilities, topics: resolvedTopics });
+      requireHttpSubscription = true;
+    }
+    if (expectsBars && !ackResult.historyApplied && !ackResult.barApplied && effectiveSymbol) {
+      this.log('ACK 缺少 K 线快照，启动 HTTP 兜底', { capabilities, topics: resolvedTopics });
       requireHttpSubscription = true;
     }
 
@@ -1100,6 +1105,89 @@ export class MarketRealtimeClient {
         normalizedKey === 'has_depth' ||
         normalizedKey === 'supports_dom' ||
         normalizedKey === 'supports_depth'
+      ) {
+        if (truthy(value)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private shouldExpectBarSnapshot(
+    topics: string[],
+    capabilities: Record<string, unknown> | null
+  ): boolean {
+    const normalizedTopics = topics.map((topic) => topic.toLowerCase());
+    if (
+      normalizedTopics.some((topic) =>
+        topic === 'market.bar' || topic === 'market.kline' || topic === 'bars' || topic === 'kline'
+      )
+    ) {
+      return true;
+    }
+    if (!capabilities) {
+      return false;
+    }
+    const truthy = (value: unknown): boolean => {
+      if (typeof value === 'boolean') {
+        return value;
+      }
+      if (typeof value === 'number') {
+        return Number.isFinite(value) && value > 0;
+      }
+      if (typeof value === 'string') {
+        const normalized = value.trim().toLowerCase();
+        return normalized === 'true' || normalized === '1' || normalized === 'yes';
+      }
+      if (Array.isArray(value)) {
+        return value.some((item) =>
+          typeof item === 'string'
+            ? item.toLowerCase() === 'market.bar' ||
+              item.toLowerCase() === 'market.kline' ||
+              item.toLowerCase() === 'bars' ||
+              item.toLowerCase() === 'kline'
+            : false
+        );
+      }
+      if (this.isRecord(value)) {
+        const recordValue = value as Record<string, unknown>;
+        const nestedKeys = [
+          'market.bar',
+          'market.kline',
+          'bar',
+          'bars',
+          'kline',
+          'historical_bars',
+          'historicalBars',
+          'enable_bars',
+          'enable_bar',
+          'has_bars',
+          'has_bar',
+          'supports_bars',
+          'supports_bar',
+          'topics'
+        ];
+        for (const key of nestedKeys) {
+          if (key in recordValue && truthy(recordValue[key])) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+    for (const [key, value] of Object.entries(capabilities)) {
+      const normalizedKey = key.toLowerCase();
+      if (
+        normalizedKey === 'market.bar' ||
+        normalizedKey === 'market.kline' ||
+        normalizedKey === 'bar' ||
+        normalizedKey === 'bars' ||
+        normalizedKey === 'kline' ||
+        normalizedKey === 'historical_bars' ||
+        normalizedKey === 'enable_bars' ||
+        normalizedKey === 'has_bars' ||
+        normalizedKey === 'supports_bars'
       ) {
         if (truthy(value)) {
           return true;
