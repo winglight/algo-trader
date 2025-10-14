@@ -1554,6 +1554,7 @@ class MarketDataService:
                 "Failed to enqueue bar payload for persistence on %s",
                 handle.config.subscription_id,
             )
+            raise
 
     async def _persist_dom(
         self, handle: _SubscriptionHandle, payload: Mapping[str, Any]
@@ -1568,6 +1569,7 @@ class MarketDataService:
                 "Failed to enqueue DOM snapshot for persistence on %s",
                 handle.config.subscription_id,
             )
+            raise
 
     async def _ensure_persistence_started(self) -> None:
         worker = self._persistence

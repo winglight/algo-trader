@@ -156,7 +156,7 @@ class _StubBackfillManager(BackfillManager):
 
 @pytest.fixture()
 def data_app(tmp_path) -> Iterator[Tuple[TestClient, TaskQueue]]:
-    market_root = tmp_path / "market_data"
+    market_root = tmp_path / "market-data"
     (market_root / "bars" / "AAPL").mkdir(parents=True)
     (market_root / "bars" / "AAPL" / "AAPL_20240101_20240102.parquet").write_text("data")
     (market_root / "bars" / "AAPL" / "AAPL_20240201.parquet").write_text("data")

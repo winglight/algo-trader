@@ -122,7 +122,7 @@ class AppSettings:
     managed_services: Tuple[ManagedServiceConfig, ...] = field(default_factory=tuple)
     service_health_timeout: float = 2.0
     service_restart_timeout: float = 30.0
-    market_data_path: str = "data/market_data"
+    market_data_path: str = "data/market-data"
     backfill_queue_name: str | None = None
     service_discovery_enabled: bool = True
     service_discovery_registry_key: str = "services:registry"
