@@ -5,6 +5,7 @@ import type {
   MarketBar,
   MarketFallbackMode,
   MarketKlineSnapshot,
+  MarketSubscriptionState,
   MarketTickerSnapshot,
   SymbolInfo,
   TimeframeOption
@@ -26,6 +27,7 @@ interface MarketState {
   fallbackMode: MarketFallbackMode | null;
   status: RequestStatus;
   error?: string;
+  subscription: MarketSubscriptionState;
 }
 
 const initialState: MarketState = {
@@ -38,7 +40,12 @@ const initialState: MarketState = {
   availability: null,
   ticker: null,
   fallbackMode: null,
-  status: 'idle'
+  status: 'idle',
+  subscription: {
+    status: 'idle',
+    metadata: null,
+    error: null
+  }
 };
 
 interface UpsertMarketBarPayload {
@@ -114,6 +121,68 @@ const marketSlice = createSlice({
     },
     setFallbackMode(state, action: PayloadAction<MarketFallbackMode | null>) {
       state.fallbackMode = action.payload;
+    },
+    setMarketSubscriptionPending(
+      state,
+      action: PayloadAction<{ symbol: string | null; timeframe: string | null; topics: string[] }>
+    ) {
+      state.subscription = {
+        status: 'pending',
+        error: null,
+        metadata: {
+          id: null,
+          symbol: action.payload.symbol,
+          timeframe: action.payload.timeframe,
+          topics: action.payload.topics,
+          capabilities: null
+        }
+      };
+    },
+    setMarketSubscriptionReady(
+      state,
+      action: PayloadAction<{
+        id: string | null;
+        symbol: string | null;
+        timeframe: string | null;
+        topics: string[];
+        capabilities?: Record<string, unknown> | null;
+      }>
+    ) {
+      state.subscription = {
+        status: 'ready',
+        error: null,
+        metadata: {
+          id: action.payload.id,
+          symbol: action.payload.symbol,
+          timeframe: action.payload.timeframe,
+          topics: action.payload.topics,
+          capabilities: action.payload.capabilities ?? null
+        }
+      };
+    },
+    setMarketSubscriptionFailed(
+      state,
+      action: PayloadAction<{ error: string; symbol: string | null; timeframe: string | null }>
+    ) {
+      const previousTopics = state.subscription.metadata?.topics ?? [];
+      state.subscription = {
+        status: 'failed',
+        error: action.payload.error,
+        metadata: {
+          id: null,
+          symbol: action.payload.symbol,
+          timeframe: action.payload.timeframe,
+          topics: previousTopics,
+          capabilities: null
+        }
+      };
+    },
+    resetMarketSubscription(state) {
+      state.subscription = {
+        status: 'idle',
+        error: null,
+        metadata: null
+      };
     }
   },
   extraReducers: (builder) => {
@@ -166,7 +235,11 @@ export const {
   setMarketAvailability,
   setTickerSnapshot,
   upsertMarketBar,
-  setFallbackMode
+  setFallbackMode,
+  setMarketSubscriptionPending,
+  setMarketSubscriptionReady,
+  setMarketSubscriptionFailed,
+  resetMarketSubscription
 } = marketSlice.actions;
 
 export default marketSlice.reducer;
