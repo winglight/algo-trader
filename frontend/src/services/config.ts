@@ -111,7 +111,44 @@ export const ensureLeadingSlash = (path: string): string => {
 const joinPath = (basePath: string, path: string): string => {
   const normalizedBase = basePath.endsWith('/') ? basePath.slice(0, -1) : basePath;
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  if (!normalizedBase) {
+    return normalizedPath;
+  }
+  if (!normalizedPath) {
+    return normalizedBase;
+  }
   return `${normalizedBase}${normalizedPath}`;
+};
+
+const stripApiSuffix = (pathname: string): string => {
+  if (!pathname || pathname === '/') {
+    return '';
+  }
+  const segments = pathname.split('/').filter(Boolean);
+  if (!segments.length) {
+    return '';
+  }
+  const last = segments[segments.length - 1];
+  if (last && last.toLowerCase() === 'api') {
+    segments.pop();
+  }
+  if (!segments.length) {
+    return '';
+  }
+  return `/${segments.join('/')}`;
+};
+
+const buildWsUrlFromHttpBase = (value: string, path: string): string | null => {
+  try {
+    const url = new URL(value);
+    const scheme = url.protocol === 'https:' ? 'wss' : 'ws';
+    const basePath = stripApiSuffix(url.pathname ?? '');
+    const base = `${scheme}://${url.host}${basePath}`;
+    return joinPath(base, path);
+  } catch (error) {
+    console.warn('Failed to resolve WebSocket URL from base', value, error);
+    return null;
+  }
 };
 
 export const getApiBaseUrl = (): string => {
@@ -154,19 +191,19 @@ export const resolveWsUrl = (path: string): string => {
       return joinPath(configured, path);
     }
     if (configured.startsWith('http://') || configured.startsWith('https://')) {
-      const url = new URL(configured);
-      const scheme = url.protocol === 'https:' ? 'wss' : 'ws';
-      const prefix = `${scheme}://${url.host}`;
-      return joinPath(`${prefix}${url.pathname}`, path);
+      const resolved = buildWsUrlFromHttpBase(configured, path);
+      if (resolved) {
+        return resolved;
+      }
     }
   }
 
   const apiBase = getApiBaseUrl();
   if (apiBase && (apiBase.startsWith('http://') || apiBase.startsWith('https://'))) {
-    const url = new URL(apiBase);
-    const scheme = url.protocol === 'https:' ? 'wss' : 'ws';
-    const prefix = `${scheme}://${url.host}`;
-    return joinPath(`${prefix}${url.pathname}`, path);
+    const resolved = buildWsUrlFromHttpBase(apiBase, path);
+    if (resolved) {
+      return resolved;
+    }
   }
 
   if (typeof window !== 'undefined' && window.location) {
