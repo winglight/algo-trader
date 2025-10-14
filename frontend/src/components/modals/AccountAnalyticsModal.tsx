@@ -352,6 +352,20 @@ function AccountAnalyticsModal({ open, onClose, data, currency }: AccountAnalyti
                   stroke="rgba(56, 189, 248, 0.9)"
                   strokeWidth={2.5}
                 />
+                {currentPoints.map((point, index) => {
+                  const x = chartMetrics.scaleX(index);
+                  return (
+                    <circle
+                      key={`equity-point-${point.date}`}
+                      cx={x}
+                      cy={chartMetrics.scaleEquity(point.equity)}
+                      r={4.5}
+                      fill="rgba(15, 23, 42, 0.95)"
+                      stroke="rgba(56, 189, 248, 0.9)"
+                      strokeWidth={2}
+                    />
+                  );
+                })}
                 <path
                   d={chartMetrics.pnlPath}
                   fill="none"
@@ -359,6 +373,20 @@ function AccountAnalyticsModal({ open, onClose, data, currency }: AccountAnalyti
                   strokeWidth={2}
                   strokeDasharray="4 4"
                 />
+                {currentPoints.map((point, index) => {
+                  const x = chartMetrics.scaleX(index);
+                  return (
+                    <circle
+                      key={`pnl-point-${point.date}`}
+                      cx={x}
+                      cy={chartMetrics.scalePnl(point.pnl)}
+                      r={3.5}
+                      fill="rgba(15, 23, 42, 0.95)"
+                      stroke="rgba(248, 113, 113, 0.9)"
+                      strokeWidth={1.8}
+                    />
+                  );
+                })}
 
                 {chartMetrics.xTickIndexes.map((index) => {
                   const point = currentPoints[index];

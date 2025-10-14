@@ -15,7 +15,10 @@ from ..database.settings import DatabaseSettings
 from ..server.docs_ui import configure_redoc_docs
 from ..server.middleware import RequestIdMiddleware
 from ..strategy.registry import StrategyRegistrationError
-from ..strategy.repository import StrategyRepository
+from ..strategy.repository import (
+    StrategyRepository,
+    StrategyRiskSettingsRepository,
+)
 from ..strategy.resources import StrategyServiceResources
 from ..strategy.routes import include_routes
 from .config import StrategyServiceSettings, load_strategy_service_settings
@@ -73,6 +76,7 @@ def create_app(
         metrics_scheduler = resources.metrics_scheduler
         performance_service = resources.performance_service
         repository = resources.repository
+        risk_repository = resources.risk_repository
 
         database_engine: AsyncEngine | None = None
         if repository is None and _should_auto_configure_database(os.environ):
@@ -81,10 +85,17 @@ def create_app(
                 session_factory = database_engine.session_factory()
                 repository = StrategyRepository(session_factory)
                 resources.repository = repository
+                if risk_repository is None:
+                    risk_repository = StrategyRiskSettingsRepository(session_factory)
+                    resources.risk_repository = risk_repository
             else:
                 LOGGER.warning(
                     "Strategy repository was not provided and automatic configuration failed",
                 )
+
+        if repository is not None and risk_repository is None:
+            risk_repository = StrategyRiskSettingsRepository(repository.session_factory)
+            resources.risk_repository = risk_repository
 
         if repository is not None:
             try:
@@ -111,6 +122,7 @@ def create_app(
         app.state.strategy_performance = performance_service
         app.state.strategy_metrics_scheduler = metrics_scheduler
         app.state.strategy_repository = repository
+        app.state.strategy_risk_repository = risk_repository
         app.state.strategy_resources = resources
         app.state.strategy_settings = settings
 
