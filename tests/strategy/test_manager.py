@@ -33,6 +33,11 @@ class DummyStrategy(BaseStrategy):
         return stopped
 
 
+class FailingStartStrategy(DummyStrategy):
+    def start(self) -> bool:  # pragma: no cover - behaviour under test
+        raise StrategyError("boom")
+
+
 def make_manager(now: datetime) -> StrategyManager:
     return StrategyManager(clock=lambda: now)
 
@@ -110,6 +115,25 @@ def test_synchronize_starts_and_stops_by_schedule() -> None:
     actions = manager.synchronize(moment=later)
     assert actions == {"demo": "stopped"}
     assert strategy.active is False
+
+
+def test_synchronize_handles_start_errors_gracefully(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level("WARNING")
+    strategy = FailingStartStrategy("demo")
+    strategy.runtime_config.update_schedule(
+        windows=[(time(9, 0), time(10, 0))],
+        skip_weekends=False,
+    )
+    manager = make_manager(datetime(2024, 4, 15, 9, 30))
+    manager.register(strategy)
+
+    actions = manager.synchronize()
+
+    assert actions == {}
+    assert strategy.active is False
+    assert any(
+        "Failed to start 'demo' during synchronize" in message for message in caplog.messages
+    )
 
 
 def test_disable_stops_running_strategy() -> None:
