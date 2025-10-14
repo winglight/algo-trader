@@ -448,6 +448,13 @@ export class MarketRealtimeClient {
       if (this.isRecord(candidate)) {
         return candidate;
       }
+      if (this.isRecord(snapshots.subscription)) {
+        const nested = snapshots.subscription as Record<string, unknown>;
+        const nestedCandidate = nested.capabilities;
+        if (this.isRecord(nestedCandidate)) {
+          return nestedCandidate;
+        }
+      }
     }
     if (this.isRecord(payload.payload)) {
       const nestedPayload = payload.payload as Record<string, unknown>;
@@ -460,6 +467,13 @@ export class MarketRealtimeClient {
         const nestedCandidate = nestedSnapshots.capabilities;
         if (this.isRecord(nestedCandidate)) {
           return nestedCandidate;
+        }
+        if (this.isRecord(nestedSnapshots.subscription)) {
+          const nestedSubscription = nestedSnapshots.subscription as Record<string, unknown>;
+          const subscriptionCandidate = nestedSubscription.capabilities;
+          if (this.isRecord(subscriptionCandidate)) {
+            return subscriptionCandidate;
+          }
         }
       }
     }
