@@ -60,7 +60,8 @@ function PositionsPanel({ positions, symbols, onSelectSymbol, onConfigureRiskRul
                   <span className={styles.detailLabel}>均价</span>
                   <span className={styles.detailValue}>
                     {formatPriceWithTick(position.avgPrice, position.symbol, {
-                      tickSize: resolveTickSize(position.symbol, symbols)
+                      tickSize: resolveTickSize(position.symbol, symbols),
+                      reference: position.markPrice ?? undefined
                     })}
                   </span>
                 </div>

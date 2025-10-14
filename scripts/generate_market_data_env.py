@@ -118,7 +118,7 @@ def _default_content() -> str:
             # Local persistence configuration
             MARKET_DATA_PERSISTENCE_ENABLED={str(service_settings.persistence.enabled).lower()}
             MARKET_DATA_PERSISTENCE_BASE_PATH="{service_settings.persistence.base_path}"
-            MARKET_DATA_PERSISTENCE_BARS_SUBDIR="{service_settings.persistence.bars_subdirectory}"
+            MARKET_DATA_PERSISTENCE_BARS_SUBDIR="{service_settings.persistence.bars_subdirectory or ''}"
             MARKET_DATA_PERSISTENCE_DOM_SUBDIR="{service_settings.persistence.dom_subdirectory}"
             MARKET_DATA_PERSISTENCE_FLUSH_INTERVAL_SECONDS={service_settings.persistence.flush_interval_seconds}
             MARKET_DATA_PERSISTENCE_MAX_BATCH_SIZE={service_settings.persistence.max_batch_size}

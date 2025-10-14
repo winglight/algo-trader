@@ -17,6 +17,7 @@
     "src/services/strategyRealtime.integration.test.ts",
     "src/store/slices/strategiesSlice.detail.test.ts",
     "src/features/strategies/components/StrategyDetailPanel.integration.test.tsx",
+    "src/features/strategies/components/runtimeMetrics.test.ts",
     "src/features/strategies/components/visualUtils.test.ts",
     "types/**/*.d.ts"
   ],

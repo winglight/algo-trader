@@ -20,7 +20,7 @@ def test_seed_database_executes_statements(tmp_path: Path):
     sql_file.write_text(
         """
         -- comment line
-        CREATE TABLE example (id INTEGER PRIMARY KEY, name TEXT);
+        CREATE TABLE example (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT);
         INSERT INTO example (id, name) VALUES (1, 'alice');
         """.strip(),
         encoding="utf-8",
@@ -57,7 +57,14 @@ def test_seed_default_config_inserts_missing_keys():
 
         async with engine.begin() as session:
             await session.execute(
-                "CREATE TABLE config (config_key TEXT PRIMARY KEY, config_value TEXT, description TEXT)"
+                (
+                    "CREATE TABLE config ("
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                    "config_key TEXT NOT NULL UNIQUE,"
+                    "config_value TEXT,"
+                    "description TEXT"
+                    ")"
+                )
             )
 
         entries = [
@@ -74,6 +81,11 @@ def test_seed_default_config_inserts_missing_keys():
         async with session_factory() as session:
             result = await session.execute("SELECT COUNT(*) as count FROM config")
             assert result.fetchone()["count"] == 2
+            inserted_row = await session.execute(
+                "SELECT id FROM config WHERE config_key = ?",
+                ("feature.enabled",),
+            )
+            assert inserted_row.fetchone()["id"] == 1
 
         await engine.dispose()
 
@@ -85,7 +97,8 @@ def test_initialize_database_runs_full_bootstrap(tmp_path: Path):
     schema_file.write_text(
         """
         CREATE TABLE IF NOT EXISTS config (
-            config_key TEXT PRIMARY KEY,
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            config_key TEXT NOT NULL UNIQUE,
             config_value TEXT,
             description TEXT
         );
@@ -126,6 +139,11 @@ def test_initialize_database_runs_full_bootstrap(tmp_path: Path):
                 ("migrated.flag",),
             )
             assert result.fetchone()["config_value"] == "1"
+            identifier = await session.execute(
+                "SELECT id FROM config WHERE config_key = ?",
+                ("migrated.flag",),
+            )
+            assert identifier.fetchone()["id"] is not None
 
         await engine.dispose()
 

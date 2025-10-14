@@ -96,18 +96,41 @@ export function normalizePriceByTick(
         return;
       }
       const absolute = Math.abs(candidate);
-      if (!absolute) {
+      if (!absolute || absolute < absoluteValue) {
+        return;
+      }
+      if (absolute > absoluteValue * 200) {
         return;
       }
       candidateSet.add(absolute);
     };
 
-    consider(absoluteValue * tickSize);
-    consider(absoluteValue / tickSize);
+    const ensureFactor = (factor: number | null | undefined) => {
+      if (!isFiniteNumber(factor)) {
+        return null;
+      }
+      const magnitude = Math.abs(factor);
+      if (magnitude <= 1) {
+        return null;
+      }
+      return magnitude;
+    };
 
-    if (tickValue && tickValue > 1) {
-      consider(absoluteValue * tickValue);
-      consider(absoluteValue / tickValue);
+    const primaryFactor = ensureFactor(tickSize > 1 ? tickSize : 1 / tickSize);
+    if (primaryFactor) {
+      consider(absoluteValue * primaryFactor);
+    }
+
+    const secondaryFactor = ensureFactor(tickValue);
+    if (secondaryFactor) {
+      consider(absoluteValue * secondaryFactor);
+    }
+
+    if (primaryFactor && secondaryFactor) {
+      const combined = ensureFactor(primaryFactor * secondaryFactor);
+      if (combined) {
+        consider(absoluteValue * combined);
+      }
     }
 
     let best = absoluteValue;
@@ -115,7 +138,7 @@ export function normalizePriceByTick(
 
     for (const candidate of candidateSet) {
       const error = Math.abs(candidate - reference);
-      if (error < bestError * 0.6) {
+      if (error < bestError * 0.4) {
         best = candidate;
         bestError = error;
       }
