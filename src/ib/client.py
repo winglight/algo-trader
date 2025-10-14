@@ -416,6 +416,8 @@ class IBAsyncClient:
         except Exception as exc:  # pragma: no cover - network failure
             raise IBMarketDataError("Failed to subscribe to market depth") from exc
 
+        cancel_arg = _resolve_market_data_cancel_arg(ib, ticker, contract, tick_type="mktDepth")
+
         def handle(_ticker: Any) -> None:
             snapshot = _build_dom_snapshot(ticker, exchanges)
             loop.call_soon_threadsafe(_queue_offer, queue, snapshot)
@@ -427,7 +429,6 @@ class IBAsyncClient:
                 yield await queue.get()
         finally:
             ticker.updateEvent -= handle  # type: ignore[attr-defined]
-            cancel_arg = _resolve_market_data_cancel_arg(ib, ticker, contract, tick_type="mktDepth")
             await self._run_with_ib(lambda client: client.cancelMktDepth(cancel_arg))
 
     async def stream_real_time_price(
@@ -453,6 +454,9 @@ class IBAsyncClient:
 
         reference_ticker = _resolve_reference_ticker(ib, contract, ticker)
         pending_event = getattr(ib, "pendingTickersEvent", None)
+        cancel_arg = _resolve_market_data_cancel_arg(
+            ib, reference_ticker, contract, tick_type="mktData"
+        )
 
         def handle_pending(pending: Any) -> None:
             for candidate in _iter_tickers(pending):
@@ -486,9 +490,6 @@ class IBAsyncClient:
                 pending_event -= handle_pending  # type: ignore[attr-defined]
             else:  # pragma: no cover - fallback when pending event unavailable
                 ticker.updateEvent -= handle_update  # type: ignore[attr-defined]
-            cancel_arg = _resolve_market_data_cancel_arg(
-                ib, reference_ticker, contract, tick_type="mktData"
-            )
             await self._run_with_ib(lambda client: client.cancelMktData(cancel_arg))
 
     async def stream_tick_by_tick_data(
