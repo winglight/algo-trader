@@ -266,7 +266,8 @@ assert(mismatchedDepth === null, 'normalizeDepthPayload should ignore depth when
     dispatch,
     tokenProvider: () => 'token',
     symbolProvider: () => 'MNQM4',
-    timeframeProvider: () => '1m'
+    timeframeProvider: () => '1m',
+    symbolMetadataProvider: () => ({ tickSize: 0.25 })
   });
 
   const ackBar = {

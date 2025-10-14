@@ -1,4 +1,5 @@
 import type { AccountSummary, PositionItem } from '@features/dashboard/types';
+import { normalizePriceByTick } from '@features/dashboard/utils/priceFormatting';
 import { resolveRequestUrl } from './config.js';
 
 export interface AccountSummaryPayload {
@@ -152,13 +153,24 @@ export const mapAccountPositions = (payload: AccountPositionsPayload): PositionI
       parseNumber(position.last_price) ??
       parseNumber(position.lastPrice);
 
+    const normalizedAvg =
+      normalizePriceByTick(avgCost, position.symbol, {
+        reference: markPriceCandidate ?? undefined
+      }) ?? avgCost;
+
+    const normalizedMark =
+      normalizePriceByTick(markPriceCandidate, position.symbol, {
+        reference: normalizedAvg || undefined
+      }) ?? markPriceCandidate ?? null;
+
     const unrealized =
       parseNumber(position.unrealized_pnl) ?? parseNumber(position.unrealizedPnL);
 
-    const markPrice = markPriceCandidate ?? null;
+    const markPrice = normalizedMark;
+    const effectiveAvg = normalizedAvg;
     const pnl = unrealized ??
       (markPrice != null
-        ? (markPrice - avgCost) * quantity * (direction === 'long' ? 1 : -1)
+        ? (markPrice - effectiveAvg) * quantity * (direction === 'long' ? 1 : -1)
         : 0);
 
     return {
@@ -166,7 +178,7 @@ export const mapAccountPositions = (payload: AccountPositionsPayload): PositionI
       symbol: position.symbol ?? '—',
       direction,
       quantity,
-      avgPrice: avgCost,
+      avgPrice: effectiveAvg,
       markPrice,
       pnl
     };

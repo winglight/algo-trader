@@ -13,6 +13,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
 
 from ..security import InvalidTokenError, TokenExpiredError
 from ..websocket import WebSocketHub, authenticate_websocket
+from ..market_stream import MarketSubscriptionStreamManager
 from ..market_subscriptions import MarketSubscriptionCoordinator, SubscriptionDetails
 from ..market_data import MarketDataServiceError, MarketDataServiceResponseError
 
@@ -29,6 +30,9 @@ async def websocket_events(websocket: WebSocket) -> None:
     hub: WebSocketHub | None = getattr(app.state, "websocket_hub", None)
     coordinator: MarketSubscriptionCoordinator | None = getattr(
         app.state, "market_subscription_coordinator", None
+    )
+    stream_manager: MarketSubscriptionStreamManager | None = getattr(
+        app.state, "market_stream_manager", None
     )
     if settings is None or hub is None:
         await websocket.close(code=status.WS_1011_INTERNAL_ERROR, reason="Server not ready")
@@ -140,6 +144,8 @@ async def websocket_events(websocket: WebSocket) -> None:
 
                     if details is not None:
                         response.update(_build_subscription_ack(details))
+                        if stream_manager is not None:
+                            await stream_manager.register_subscription(client_id, details)
 
             if (
                 coordinator
@@ -153,7 +159,11 @@ async def websocket_events(websocket: WebSocket) -> None:
                     client_id,
                     ", ".join(topics) if topics else "<none>",
                 )
-                await coordinator.unsubscribe(client_id, topics)
+                to_stop = await coordinator.unsubscribe(client_id, topics)
+                if stream_manager is not None:
+                    await stream_manager.remove_topics(client_id, topics)
+                    if to_stop:
+                        await stream_manager.stop_streams(to_stop)
 
             LOGGER.info("Sending WebSocket response to %s: %s", client_id, response)
             await _send_json_safe(websocket, response)
@@ -163,6 +173,8 @@ async def websocket_events(websocket: WebSocket) -> None:
     finally:
         LOGGER.info("Cleaning up WebSocket client %s", client_id)
         await hub.unregister_client(client_id)
+        if stream_manager is not None:
+            await stream_manager.release_client(client_id)
         if coordinator is not None:
             await coordinator.release_client(client_id)
 
@@ -179,10 +191,11 @@ def _build_subscription_ack(
             "enable_ticker": record.enable_ticker,
             "enable_bars": record.enable_bars,
         },
-        "metadata": dict(record.metadata),
     }
     if record.timeframe is not None:
         payload["timeframe"] = record.timeframe
+    if record.metadata:
+        payload["metadata"] = dict(record.metadata)
 
     snapshots: dict[str, Any] = {}
     dom_snapshot = details.snapshots.get("dom") if details.snapshots else None

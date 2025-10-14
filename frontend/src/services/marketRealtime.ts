@@ -6,7 +6,7 @@ import type {
   MarketKlineSnapshot,
   MarketTickerSnapshot
 } from '@features/dashboard/types';
-import { extractRootSymbol } from '@features/dashboard/utils/priceFormatting';
+import { extractRootSymbol, normalizePriceByTick } from '@features/dashboard/utils/priceFormatting';
 
 import {
   resetMarketSubscription,
@@ -57,6 +57,7 @@ interface MarketRealtimeClientOptions {
   symbolProvider: () => string | null;
   timeframeProvider: () => string | null;
   pollIntervalMs?: number;
+  symbolMetadataProvider?: (symbol: string | null) => { tickSize?: number | null } | null;
 }
 
 interface WebSocketEventPayload {
@@ -109,6 +110,8 @@ const DEFAULT_SUBSCRIPTION_TOPICS = [
 ] as const;
 
 const DEFAULT_POLL_INTERVAL = 20000;
+const HEARTBEAT_INTERVAL_MS = 10000;
+const HEARTBEAT_TIMEOUT_MS = 20000;
 const LOG_PREFIX = '[MarketRealtime]';
 
 export class MarketRealtimeClient {
@@ -117,6 +120,7 @@ export class MarketRealtimeClient {
   private readonly symbolProvider: () => string | null;
   private readonly timeframeProvider: () => string | null;
   private readonly pollIntervalMs: number;
+  private readonly symbolMetadataProvider?: (symbol: string | null) => { tickSize?: number | null } | null;
   private socketHandle: WebSocketSubscription | null = null;
   private pollTimer: number | null = null;
   private pollingPromise: Promise<void> | null = null;
@@ -124,6 +128,9 @@ export class MarketRealtimeClient {
   private lastSubscribedSymbol: string | null = null;
   private lastSubscribedTimeframe: string | null = null;
   private httpSubscriptionTask: Promise<void> | null = null;
+  private lastActivityAt = Date.now();
+  private heartbeatTimer: number | null = null;
+  private lastSubscribedTopics: string[] = [];
 
   constructor(options: MarketRealtimeClientOptions) {
     this.dispatch = options.dispatch;
@@ -131,6 +138,8 @@ export class MarketRealtimeClient {
     this.symbolProvider = options.symbolProvider;
     this.timeframeProvider = options.timeframeProvider;
     this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL;
+    this.symbolMetadataProvider = options.symbolMetadataProvider;
+    this.lastSubscribedTopics = this.getDefaultTopics();
   }
 
   async connect() {
@@ -146,11 +155,160 @@ export class MarketRealtimeClient {
     this.started = false;
     this.log('disconnect requested');
     this.stopPolling();
+    this.stopHeartbeat();
     this.socketHandle?.dispose();
     this.socketHandle = null;
     this.lastSubscribedSymbol = null;
     this.lastSubscribedTimeframe = null;
+    this.lastSubscribedTopics = this.getDefaultTopics();
     this.dispatch(resetMarketSubscription());
+  }
+
+  private touchActivity() {
+    this.lastActivityAt = Date.now();
+  }
+
+  private startHeartbeat() {
+    if (this.heartbeatTimer) {
+      return;
+    }
+    this.heartbeatTimer = window.setInterval(() => {
+      void this.checkHeartbeat();
+    }, HEARTBEAT_INTERVAL_MS);
+  }
+
+  private stopHeartbeat() {
+    if (this.heartbeatTimer) {
+      window.clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+  }
+
+  private async checkHeartbeat() {
+    if (!this.started) {
+      return;
+    }
+    const now = Date.now();
+    const elapsed = now - this.lastActivityAt;
+    if (elapsed < HEARTBEAT_TIMEOUT_MS) {
+      return;
+    }
+    const symbol = this.lastSubscribedSymbol ?? this.symbolProvider();
+    if (!symbol) {
+      this.lastActivityAt = now;
+      return;
+    }
+    const timeframe = this.lastSubscribedTimeframe ?? this.timeframeProvider();
+    const topics = this.lastSubscribedTopics.length ? this.lastSubscribedTopics : this.getDefaultTopics();
+    this.log('heartbeat timeout detected, refreshing via HTTP snapshot', {
+      inactivityMs: elapsed,
+      symbol,
+      timeframe,
+      topics
+    });
+    this.lastActivityAt = now;
+    await this.ensureHttpSubscription({
+      symbol,
+      timeframe: timeframe ?? null,
+      topics
+    });
+  }
+
+  private resolveSymbolMetadata(symbol: string | null) {
+    if (!this.symbolMetadataProvider) {
+      return null;
+    }
+    try {
+      return this.symbolMetadataProvider(symbol) ?? null;
+    } catch (error) {
+      this.warn('symbolMetadataProvider error', error);
+      return null;
+    }
+  }
+
+  private normalizeRealtimePrice(
+    symbol: string | null,
+    price: number | null | undefined,
+    reference?: number | null,
+  ): number | null {
+    if (!isFiniteNumber(price)) {
+      return null;
+    }
+    const metadata = this.resolveSymbolMetadata(symbol);
+    const normalized =
+      normalizePriceByTick(price, symbol ?? undefined, {
+        tickSize: metadata?.tickSize ?? undefined,
+        reference: reference ?? undefined
+      }) ?? price;
+    return normalized;
+  }
+
+  private normalizeTickerSnapshot(
+    ticker: MarketTickerSnapshot,
+    fallbackSymbol?: string | null,
+  ): MarketTickerSnapshot {
+    const hintSymbol = fallbackSymbol ?? null;
+    const resolvedSymbol = ticker.symbol ?? hintSymbol ?? this.symbolProvider() ?? '';
+    const metadata = this.resolveSymbolMetadata(resolvedSymbol);
+    const tickSize = metadata?.tickSize ?? undefined;
+
+    const normalizedLast = normalizePriceByTick(ticker.last, resolvedSymbol, {
+      tickSize,
+      reference: ticker.close ?? undefined
+    });
+    const normalizedClose = normalizePriceByTick(ticker.close, resolvedSymbol, {
+      tickSize,
+      reference: normalizedLast ?? ticker.last ?? undefined
+    });
+    const reference = normalizedLast ?? normalizedClose ?? undefined;
+    const normalizedBid = normalizePriceByTick(ticker.bid, resolvedSymbol, {
+      tickSize,
+      reference
+    });
+    const normalizedAsk = normalizePriceByTick(ticker.ask, resolvedSymbol, {
+      tickSize,
+      reference
+    });
+    const normalizedMid = normalizePriceByTick(ticker.midPrice, resolvedSymbol, {
+      tickSize,
+      reference
+    });
+
+    const result: MarketTickerSnapshot = {
+      ...ticker,
+      symbol: resolvedSymbol
+    };
+
+    if (normalizedLast != null) {
+      result.last = normalizedLast;
+    }
+    if (normalizedClose != null) {
+      result.close = normalizedClose;
+    }
+    if (normalizedBid != null) {
+      result.bid = normalizedBid;
+    }
+    if (normalizedAsk != null) {
+      result.ask = normalizedAsk;
+    }
+    if (normalizedMid != null) {
+      result.midPrice = normalizedMid;
+    }
+
+    if (isFiniteNumber(result.bid) && isFiniteNumber(result.ask)) {
+      const mid = Number((((result.bid as number) + (result.ask as number)) / 2).toFixed(6));
+      result.midPrice = mid;
+      result.spread = Number(Math.abs((result.ask as number) - (result.bid as number)).toFixed(6));
+    }
+
+    if (isFiniteNumber(result.last) && isFiniteNumber(result.close)) {
+      const change = Number(((result.last as number) - (result.close as number)).toFixed(6));
+      result.change = change;
+      const denominator = Math.abs(result.close as number);
+      result.changePercent = denominator > 1e-6 ? Number(((change / (result.close as number)) * 100).toFixed(6)) : null;
+    }
+
+    return result;
   }
 
   private openSocket() {
@@ -173,19 +331,23 @@ export class MarketRealtimeClient {
         this.log('WebSocket opened');
         this.dispatch(setFallbackMode('websocket'));
         this.stopPolling();
+        this.touchActivity();
+        this.startHeartbeat();
         this.subscribeToTopics({ force: true });
       },
       onMessage: (data) => {
-        this.log('WebSocket message received', { raw: data });
-        this.handleMessage(data);
-      },
+      this.log('WebSocket message received', { raw: data });
+      this.handleMessage(data);
+    },
       onError: () => {
         this.warn('WebSocket error encountered, switching to polling');
         this.dispatch(setFallbackMode('http-polling'));
+        this.stopHeartbeat();
         this.startPolling();
       },
       onClose: (event) => {
         this.warn('WebSocket closed', event);
+        this.stopHeartbeat();
         if (isAuthenticationFailureCloseEvent(event)) {
           this.dispatch(logout());
           return;
@@ -261,6 +423,7 @@ export class MarketRealtimeClient {
         hasPayload:
           payload.payload != null || payload.data != null || (payload as SubscriptionAckPayload).snapshots != null
       });
+      this.touchActivity();
       switch (payload.type) {
         case 'event':
           this.handleEvent(payload);
@@ -346,6 +509,7 @@ export class MarketRealtimeClient {
         capabilities
       })
     );
+    this.lastSubscribedTopics = resolvedTopics;
     this.log('subscription ready', {
       subscriptionId,
       topics: resolvedTopics,
@@ -950,11 +1114,13 @@ export class MarketRealtimeClient {
     const targetSymbol = this.symbolProvider();
     const ticker = normalizeTickerPayload(data, targetSymbol);
     if (ticker) {
-      this.log('dispatching ticker snapshot', ticker);
-      this.dispatch(setTickerSnapshot(ticker));
-      const price = this.derivePriceFromTicker(ticker);
-      if (ticker.symbol && price !== null) {
-        this.dispatch(updatePositionPricing({ symbol: ticker.symbol, price }));
+      const normalizedTicker = this.normalizeTickerSnapshot(ticker, targetSymbol);
+      this.log('dispatching ticker snapshot', normalizedTicker);
+      this.dispatch(setTickerSnapshot(normalizedTicker));
+      const price = this.derivePriceFromTicker(normalizedTicker);
+      const pricingSymbol = normalizedTicker.symbol ?? ticker.symbol ?? targetSymbol ?? null;
+      if (pricingSymbol && price !== null) {
+        this.dispatch(updatePositionPricing({ symbol: pricingSymbol, price }));
       }
     } else {
       this.log('ticker payload ignored after normalization');
@@ -963,21 +1129,27 @@ export class MarketRealtimeClient {
 
   private derivePriceFromDepth(snapshot: DepthSnapshot): number | null {
     const mid = this.pickFirstFinite(snapshot.midPrice);
+    const symbol = snapshot.symbol ?? this.symbolProvider();
     if (mid !== null) {
-      return mid;
+      const normalizedMid = this.normalizeRealtimePrice(symbol ?? null, mid, snapshot.midPrice ?? mid);
+      if (normalizedMid !== null) {
+        return normalizedMid;
+      }
     }
     const bestBid = snapshot.bids?.[0]?.price;
     const bestAsk = snapshot.asks?.[0]?.price;
+    let candidate: number | null = null;
     if (isFiniteNumber(bestBid) && isFiniteNumber(bestAsk)) {
-      return Number(((bestBid + bestAsk) / 2).toFixed(4));
+      candidate = Number(((bestBid + bestAsk) / 2).toFixed(6));
+    } else if (isFiniteNumber(bestBid)) {
+      candidate = bestBid;
+    } else if (isFiniteNumber(bestAsk)) {
+      candidate = bestAsk;
     }
-    if (isFiniteNumber(bestBid)) {
-      return bestBid;
+    if (candidate === null) {
+      return null;
     }
-    if (isFiniteNumber(bestAsk)) {
-      return bestAsk;
-    }
-    return null;
+    return this.normalizeRealtimePrice(symbol ?? null, candidate, mid ?? snapshot.midPrice ?? candidate);
   }
 
   private derivePriceFromTicker(ticker: MarketTickerSnapshot): number | null {
@@ -985,7 +1157,11 @@ export class MarketRealtimeClient {
       isFiniteNumber(ticker.bid) && isFiniteNumber(ticker.ask)
         ? Number(((ticker.bid + ticker.ask) / 2).toFixed(4))
         : null;
-    return this.pickFirstFinite(ticker.last, ticker.midPrice, ticker.close, bidAskMid);
+    const candidate = this.pickFirstFinite(ticker.last, ticker.midPrice, ticker.close, bidAskMid);
+    if (candidate === null) {
+      return null;
+    }
+    return this.normalizeRealtimePrice(ticker.symbol ?? this.symbolProvider(), candidate, ticker.close ?? ticker.midPrice ?? candidate);
   }
 
   private pickFirstFinite(...values: Array<number | null | undefined>): number | null {
@@ -1196,6 +1372,7 @@ export class MarketRealtimeClient {
           capabilities
         })
       );
+      this.lastSubscribedTopics = topics;
       this.log('HTTP subscription ready', { subscriptionId, topics, symbol, timeframe, capabilities });
       this.dispatch(setFallbackMode('websocket'));
       this.stopPolling();
@@ -1306,6 +1483,7 @@ export class MarketRealtimeClient {
       );
       this.lastSubscribedSymbol = normalizedSymbol;
       this.lastSubscribedTimeframe = normalizedTimeframe;
+      this.lastSubscribedTopics = topics;
     } else {
       this.warn('failed to send subscription request');
     }
