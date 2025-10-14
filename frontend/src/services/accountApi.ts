@@ -98,6 +98,7 @@ export const mapAccountSummary = (payload: AccountSummaryPayload): AccountSummar
   const realized = metric(metrics, ['RealizedPnL']);
   const unrealized = metric(metrics, ['UnrealizedPnL']);
   const daily = metric(metrics, ['DailyPnL', 'RealizedPnL']);
+  const marginRatio = equity > 0 ? marginUsed / equity : 0;
 
   return {
     accountId: payload.account,
@@ -108,6 +109,9 @@ export const mapAccountSummary = (payload: AccountSummaryPayload): AccountSummar
     marginUsed,
     pnlDaily: daily,
     pnlTotal: realized + unrealized,
+    pnlRealized: realized,
+    pnlUnrealized: unrealized,
+    marginRatio,
     updatedAt: payload.updated_at
   };
 };
