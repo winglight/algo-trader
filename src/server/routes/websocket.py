@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import uuid
+from datetime import date, datetime, time
+from decimal import Decimal
 from typing import Any
+from collections.abc import Mapping, Sequence
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
 
@@ -46,24 +49,29 @@ async def websocket_events(websocket: WebSocket) -> None:
     await hub.register_client(client_id, websocket, user=metadata)
 
     try:
-        await websocket.send_json(
+        await _send_json_safe(
+            websocket,
             {
                 "type": "welcome",
                 "client_id": client_id,
                 "username": metadata.get("username"),
                 "roles": metadata.get("roles", []),
                 "topics": await hub.list_subscriptions(client_id),
-            }
+            },
         )
 
         while True:
             try:
                 payload = await websocket.receive_json()
             except ValueError:
-                await websocket.send_json({"type": "error", "message": "Invalid JSON payload"})
+                await _send_json_safe(
+                    websocket, {"type": "error", "message": "Invalid JSON payload"}
+                )
                 continue
             if not isinstance(payload, dict):
-                await websocket.send_json({"type": "error", "message": "Payload must be an object"})
+                await _send_json_safe(
+                    websocket, {"type": "error", "message": "Payload must be an object"}
+                )
                 continue
 
             response = await hub.route_message(client_id, payload)
@@ -88,12 +96,13 @@ async def websocket_events(websocket: WebSocket) -> None:
                 topics = response.get("topics") or []
                 if not symbol:
                     await hub.unsubscribe(client_id, topics)
-                    await websocket.send_json(
+                    await _send_json_safe(
+                        websocket,
                         {
                             "type": "error",
                             "action": "subscribe",
                             "message": "Symbol is required for market data subscriptions",
-                        }
+                        },
                     )
                     continue
                 try:
@@ -110,12 +119,13 @@ async def websocket_events(websocket: WebSocket) -> None:
                         if isinstance(exc, MarketDataServiceResponseError)
                         else str(exc)
                     )
-                    await websocket.send_json(
+                    await _send_json_safe(
+                        websocket,
                         {
                             "type": "error",
                             "action": "subscribe",
                             "message": message or "Failed to start market data subscription",
-                        }
+                        },
                     )
                     continue
 
@@ -131,7 +141,7 @@ async def websocket_events(websocket: WebSocket) -> None:
                 topics = response.get("topics") or []
                 await coordinator.unsubscribe(client_id, topics)
 
-            await websocket.send_json(response)
+            await _send_json_safe(websocket, response)
     except WebSocketDisconnect:
         pass
     finally:
@@ -172,6 +182,30 @@ def _build_subscription_ack(
     if history is not None:
         snapshots["historical_bars"] = history
     if snapshots:
-        payload["snapshots"] = snapshots
+        payload["snapshots"] = _json_safe(snapshots)
 
     return payload
+
+
+async def _send_json_safe(websocket: WebSocket, data: Any) -> None:
+    await websocket.send_json(_json_safe(data))
+
+
+def _json_safe(value: Any) -> Any:
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, (date, time)):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, uuid.UUID):
+        return str(value)
+    if isinstance(value, Mapping):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (set, frozenset)):
+        return [_json_safe(item) for item in value]
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        return [_json_safe(item) for item in value]
+    return str(value)
