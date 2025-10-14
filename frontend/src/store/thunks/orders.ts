@@ -7,6 +7,8 @@ import {
   cancelOrder as cancelOrderRequest,
   cancelAllOrders as cancelAllOrdersRequest,
   createOrder as createOrderRequest,
+  closePosition as closePositionRequest,
+  reversePosition as reversePositionRequest,
   type OrderListResult,
   type CancelAllOrdersResponse,
   type CreateOrderRequest
@@ -32,6 +34,14 @@ export interface FetchOrdersResult extends OrderListResult {
 }
 
 export interface CreateOrderArgs extends CreateOrderRequest {}
+
+export interface ClosePositionArgs {
+  symbol: string;
+}
+
+export interface ReversePositionArgs {
+  symbol: string;
+}
 
 export const fetchOrders = createAsyncThunk<FetchOrdersResult, FetchOrdersArgs | undefined, { state: RootState }>(
   'orders/fetchOrders',
@@ -117,6 +127,40 @@ export const submitOrder = createAsyncThunk<OrderItem, CreateOrderArgs, { state:
 
     try {
       return await createOrderRequest(token, payload);
+    } catch (error) {
+      if (error instanceof OrdersApiError) {
+        throw new Error(error.message);
+      }
+      throw error;
+    }
+  }
+);
+
+export const closePosition = createAsyncThunk<OrderItem, ClosePositionArgs, { state: RootState }>(
+  'orders/closePosition',
+  async ({ symbol }: ClosePositionArgs, thunkAPI) => {
+    const state = thunkAPI.getState();
+    const token = requireToken(state);
+
+    try {
+      return await closePositionRequest(token, symbol);
+    } catch (error) {
+      if (error instanceof OrdersApiError) {
+        throw new Error(error.message);
+      }
+      throw error;
+    }
+  }
+);
+
+export const reversePosition = createAsyncThunk<OrderItem, ReversePositionArgs, { state: RootState }>(
+  'orders/reversePosition',
+  async ({ symbol }: ReversePositionArgs, thunkAPI) => {
+    const state = thunkAPI.getState();
+    const token = requireToken(state);
+
+    try {
+      return await reversePositionRequest(token, symbol);
     } catch (error) {
       if (error instanceof OrdersApiError) {
         throw new Error(error.message);

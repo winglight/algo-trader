@@ -479,3 +479,38 @@ export const createOrder = async (
 
   return mapOrderRecord(response.order);
 };
+
+const ensureOrderResponse = (response: OrderResponsePayload | null | undefined): OrderItem => {
+  if (!response || typeof response !== 'object' || !response.order) {
+    throw new OrdersApiError('订单服务返回的结构异常');
+  }
+  return mapOrderRecord(response.order);
+};
+
+export const closePosition = async (token: string, symbol: string): Promise<OrderItem> => {
+  const response = await requestJson<OrderResponsePayload>(
+    '/orders/close_position',
+    token,
+    {
+      method: 'POST',
+      body: JSON.stringify({ symbol })
+    },
+    { errorMessage: '平仓失败' }
+  );
+
+  return ensureOrderResponse(response);
+};
+
+export const reversePosition = async (token: string, symbol: string): Promise<OrderItem> => {
+  const response = await requestJson<OrderResponsePayload>(
+    '/orders/reverse_position',
+    token,
+    {
+      method: 'POST',
+      body: JSON.stringify({ symbol })
+    },
+    { errorMessage: '反向下单失败' }
+  );
+
+  return ensureOrderResponse(response);
+};
