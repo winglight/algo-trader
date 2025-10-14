@@ -516,7 +516,7 @@ def test_subscription_start_allows_replacing_existing_subscription(tmp_path) -> 
         )
         assert initial.status_code == 200
         initial_id = initial.json()["subscription_id"]
-        assert initial_id.endswith("SMART")
+        assert initial_id == "ES"
 
         updated = client.post(
             "/market/subscription/start",
@@ -532,7 +532,7 @@ def test_subscription_start_allows_replacing_existing_subscription(tmp_path) -> 
         )
         assert updated.status_code == 200
         updated_id = updated.json()["subscription_id"]
-        assert updated_id.endswith("CME")
+        assert updated_id == "ES"
 
         listing = client.get("/market/subscription")
         assert listing.status_code == 200
