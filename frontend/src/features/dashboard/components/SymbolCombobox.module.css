@@ -27,15 +27,16 @@
   padding: 0.45rem 0.75rem;
   font-size: 0.9rem;
   outline: none;
-  width: 6ch;
+  width: 12ch;
 }
 
 .toggleButton {
   border: none;
-  background: #f1f5ff;
+  background: transparent;
   color: var(--color-text-secondary);
   width: 2.2rem;
   height: 100%;
+  aspect-ratio: 1 / 1;
   cursor: pointer;
   display: flex;
   align-items: center;
