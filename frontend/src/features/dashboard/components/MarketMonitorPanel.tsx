@@ -5,6 +5,7 @@ import type {
   MarketAvailability,
   MarketBar,
   MarketFallbackMode,
+  MarketSubscriptionState,
   MarketTickerSnapshot,
   PositionItem,
   RiskRuleItem,
@@ -27,6 +28,7 @@ interface MarketMonitorPanelProps {
   ticker: MarketTickerSnapshot | null;
   availability: MarketAvailability | null;
   fallbackMode: MarketFallbackMode | null;
+  subscription: MarketSubscriptionState;
   monitorActive: boolean;
   domSeries: DomTrendPoint[];
   signals: DomSignal[];
@@ -232,6 +234,7 @@ function MarketMonitorPanel({
   ticker,
   availability,
   fallbackMode,
+  subscription,
   monitorActive,
   domSeries,
   signals,
@@ -256,6 +259,9 @@ function MarketMonitorPanel({
   const referencePrice = ticker?.close ?? previousBar?.close ?? latestBar?.open ?? null;
   const fallbackPrice = position?.markPrice ?? null;
   const effectiveLastPrice = lastPrice ?? fallbackPrice;
+  const subscriptionMeta = subscription.metadata;
+  const subscriptionStatus = subscription.status;
+  const subscriptionError = subscription.error;
   const changeValue =
     ticker?.change ??
     (effectiveLastPrice !== null && referencePrice !== null ? effectiveLastPrice - referencePrice : null);
@@ -809,7 +815,31 @@ function MarketMonitorPanel({
         <div className={styles.chartStack}>
           <div className={styles.chartHeader}>
             <span>价格蜡烛图（含成交量）</span>
-            <span>{fallbackMode === 'http-polling' ? '实时性降低：已切换为 HTTP 轮询' : '实时模式：WebSocket'}</span>
+            <div className={styles.subscriptionStatusBlock}>
+              <span>
+                {fallbackMode === 'http-polling'
+                  ? '实时性降低：已切换为 HTTP 轮询'
+                  : '实时模式：WebSocket'}
+              </span>
+              {subscriptionStatus === 'pending' ? (
+                <span className={styles.subscriptionPending}>
+                  正在订阅 {subscriptionMeta?.symbol ?? selectedSymbol}…
+                </span>
+              ) : null}
+              {subscriptionStatus === 'ready' ? (
+                <span className={styles.subscriptionMeta}>
+                  实时订阅已激活
+                  {subscriptionMeta?.symbol ? ` · ${subscriptionMeta.symbol}` : ''}
+                  {subscriptionMeta?.timeframe ? ` · ${subscriptionMeta.timeframe}` : ''}
+                  {subscriptionMeta?.id ? ` · ID ${subscriptionMeta.id}` : ''}
+                </span>
+              ) : null}
+              {subscriptionStatus === 'failed' ? (
+                <span className={styles.subscriptionError}>
+                  订阅失败：{subscriptionError ?? '请切换至轮询或稍后再试'}
+                </span>
+              ) : null}
+            </div>
           </div>
           <CandlestickChart bars={bars} overlays={overlays} />
           <div className={styles.availability}>{formatTimeRange(availability)}</div>
