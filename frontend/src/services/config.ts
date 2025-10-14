@@ -120,6 +120,36 @@ const joinPath = (basePath: string, path: string): string => {
   return `${normalizedBase}${normalizedPath}`;
 };
 
+const normalizeUrlPath = (value: string): string => {
+  if (!value) {
+    return '';
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return '';
+  }
+  const withLeadingSlash = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  if (withLeadingSlash === '/') {
+    return '/';
+  }
+  return withLeadingSlash.endsWith('/') ? withLeadingSlash.slice(0, -1) : withLeadingSlash;
+};
+
+const combineUrlPaths = (basePath: string, path: string): string => {
+  const normalizedBase = normalizeUrlPath(basePath);
+  const normalizedPath = normalizeUrlPath(path);
+  if (!normalizedBase) {
+    return normalizedPath || '/';
+  }
+  if (!normalizedPath || normalizedPath === '/') {
+    return normalizedBase;
+  }
+  if (normalizedBase === '/' || normalizedBase === normalizedPath) {
+    return normalizedBase === '/' ? normalizedPath : normalizedBase;
+  }
+  return joinPath(normalizedBase, normalizedPath);
+};
+
 const stripApiSuffix = (pathname: string): string => {
   if (!pathname || pathname === '/') {
     return '';
@@ -145,6 +175,20 @@ const buildWsUrlFromHttpBase = (value: string, path: string): string | null => {
     const basePath = stripApiSuffix(url.pathname ?? '');
     const base = `${scheme}://${url.host}${basePath}`;
     return joinPath(base, path);
+  } catch (error) {
+    console.warn('Failed to resolve WebSocket URL from base', value, error);
+    return null;
+  }
+};
+
+const buildWsUrlFromWsBase = (value: string, path: string): string | null => {
+  try {
+    const url = new URL(value);
+    if (path && path.trim()) {
+      const combinedPath = combineUrlPaths(url.pathname ?? '', path);
+      url.pathname = combinedPath || '/';
+    }
+    return url.toString();
   } catch (error) {
     console.warn('Failed to resolve WebSocket URL from base', value, error);
     return null;
@@ -188,6 +232,10 @@ export const resolveWsUrl = (path: string): string => {
   const configured = getWsBaseUrl();
   if (configured) {
     if (configured.startsWith('ws://') || configured.startsWith('wss://')) {
+      const resolved = buildWsUrlFromWsBase(configured, path);
+      if (resolved) {
+        return resolved;
+      }
       return joinPath(configured, path);
     }
     if (configured.startsWith('http://') || configured.startsWith('https://')) {
