@@ -356,17 +356,174 @@
   cursor: not-allowed;
 }
 
-.runtimeList {
+.runtimeMetricsGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px 16px;
+}
+
+.runtimeMetric {
+  background: rgba(255, 255, 255, 0.82);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.runtimeMetricLabel {
+  font-size: 0.75rem;
+  letter-spacing: 0.04em;
+  color: var(--color-text-tertiary);
+  text-transform: uppercase;
+}
+
+.runtimeMetricValue {
+  font-size: 1.05rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  word-break: break-word;
+}
+
+.runtimeMetricPositive {
+  color: #22c55e;
+}
+
+.runtimeMetricWarning {
+  color: #facc15;
+}
+
+.runtimeMetricNegative {
+  color: #f87171;
+}
+
+.runtimeLogSection {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border-top: 1px solid rgba(148, 163, 184, 0.18);
+  padding-top: 12px;
+}
+
+.runtimeLogHeaderRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.runtimeLogTitle {
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  color: var(--color-text-secondary);
+  text-transform: uppercase;
+}
+
+.runtimeLogHint {
+  font-size: 0.75rem;
+  color: var(--color-text-tertiary);
+}
+
+.runtimeLogList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
 
-.runtimeItem {
+.runtimeLogItem {
+  background: rgba(255, 255, 255, 0.82);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
   display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.runtimeLogHeader {
+  display: flex;
+  align-items: center;
   justify-content: space-between;
+  gap: 12px;
+}
+
+.runtimeLogLevel {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  background: rgba(148, 163, 184, 0.18);
+  color: rgba(71, 85, 105, 0.92);
+}
+
+.runtimeLogLevelInfo {
+  background: rgba(59, 130, 246, 0.18);
+  color: #93c5fd;
+}
+
+.runtimeLogLevelWarning {
+  background: rgba(250, 204, 21, 0.18);
+  color: #facc15;
+}
+
+.runtimeLogLevelError {
+  background: rgba(248, 113, 113, 0.18);
+  color: #f87171;
+}
+
+.runtimeLogLevelSuccess {
+  background: rgba(34, 197, 94, 0.18);
+  color: #4ade80;
+}
+
+.runtimeLogLevelDebug {
+  background: rgba(148, 163, 184, 0.18);
+  color: rgba(148, 163, 184, 0.9);
+}
+
+.runtimeLogTimestamp {
+  font-size: 0.75rem;
+  color: var(--color-text-tertiary);
+}
+
+.runtimeLogMessage {
   font-size: 0.85rem;
   color: var(--color-text-secondary);
+  line-height: 1.4;
+}
+
+.runtimeLogDetails {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 12px;
+  margin: 0;
+}
+
+.runtimeLogDetail {
+  display: contents;
+}
+
+.runtimeLogDetailKey {
+  font-weight: 600;
+  font-size: 0.75rem;
+  color: var(--color-text-tertiary);
+  margin: 0;
+}
+
+.runtimeLogDetailValue {
+  font-size: 0.75rem;
+  color: var(--color-text-secondary);
+  word-break: break-all;
+  margin: 0;
 }
 
 .formGrid {
@@ -750,5 +907,9 @@
 
   .runtimeCard {
     min-width: 0;
+  }
+
+  .runtimeMetricsGrid {
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
   }
 }
