@@ -32,6 +32,7 @@ from ..ib.market_data import DOMLevel, DOMSnapshot, HistoricalBar, RealTimePrice
 from ..redis_client.pubsub import PubSubChannel
 from .config import MarketDataServiceSettings, MarketDataSubscription
 from .dom_metrics import DOMAnalyticsProcessor
+from .pricing import PriceNormalizationContext, PriceNormalizer
 from .storage import DataUnavailableError, HistoricalDataProvider
 from .persistence import ParquetPersistenceWorker
 
@@ -489,6 +490,9 @@ class MarketDataService:
         self._bar_watermarks: dict[str, str] = {}
         self._passive_configs: dict[str, MarketDataSubscription] = {}
         self._dom_processors: dict[str, DOMAnalyticsProcessor] = {}
+        self._price_normalizer = PriceNormalizer(
+            rules=settings.price_normalization_rules
+        )
 
     async def startup(self) -> None:
         """Optionally warm up the IB connection."""
@@ -912,11 +916,20 @@ class MarketDataService:
                         new_bars.append(record)
 
         combined_bars = _merge_bar_history(local_bars, new_bars)
+        normalization_context = self._normalization_context(handle.config)
+        normalised_combined: list[dict[str, Any]] = []
+        for record in combined_bars:
+            normalised, _ = self._normalise_bar_values(
+                handle.config,
+                dict(record),
+                context=normalization_context,
+            )
+            normalised_combined.append(normalised)
 
         async with self._state_lock:
-            self._historical_bars[handle.config.subscription_id] = list(combined_bars)
-            if combined_bars:
-                latest = combined_bars[-1]
+            self._historical_bars[handle.config.subscription_id] = list(normalised_combined)
+            if normalised_combined:
+                latest = normalised_combined[-1]
                 self._latest_bar[handle.config.subscription_id] = latest
                 self._bar_watermarks[handle.config.subscription_id] = latest["timestamp"]
             else:
@@ -1000,14 +1013,15 @@ class MarketDataService:
         timestamp = bar_dict["timestamp"]
         watermark = self._bar_watermarks.get(handle.config.subscription_id)
         is_new_bar = watermark is None or (timestamp is not None and timestamp > watermark)
-        payload = self._serialize_bar_update(handle, bar_dict)
+        bar_dict, context = self._normalise_bar_values(handle.config, bar_dict)
+        payload = self._serialize_bar_update(handle, bar_dict, context=context)
         async with self._state_lock:
-            self._latest_bar[handle.config.subscription_id] = bar_dict
+            self._latest_bar[handle.config.subscription_id] = dict(bar_dict)
             history = self._historical_bars.setdefault(handle.config.subscription_id, [])
             if history and history[-1].get("timestamp") == timestamp:
-                history[-1] = bar_dict
+                history[-1] = dict(bar_dict)
             else:
-                history.append(bar_dict)
+                history.append(dict(bar_dict))
             self._bar_watermarks[handle.config.subscription_id] = timestamp
         if is_new_bar:
             await self._persist_bars(handle, [bar_dict])
@@ -1162,11 +1176,22 @@ class MarketDataService:
                 reason="ib_no_data",
             )
 
-        bar_dicts = [_bar_to_dict(bar) for bar in bars]
+        normalization_context = self._normalization_context(snapshot_config)
+        bar_dicts: list[dict[str, Any]] = []
+        for bar in bars:
+            record = _bar_to_dict(bar)
+            normalised, _ = self._normalise_bar_values(
+                snapshot_config,
+                record,
+                context=normalization_context,
+            )
+            bar_dicts.append(normalised)
         latest = bar_dicts[-1]
         async with self._state_lock:
-            self._historical_bars[snapshot_config.subscription_id] = list(bar_dicts)
-            self._latest_bar[snapshot_config.subscription_id] = latest
+            self._historical_bars[snapshot_config.subscription_id] = [
+                dict(record) for record in bar_dicts
+            ]
+            self._latest_bar[snapshot_config.subscription_id] = dict(latest)
         if not is_active:
             await self._store_passive_config(snapshot_config)
         return latest
@@ -1238,6 +1263,13 @@ class MarketDataService:
             filtered.append(record)
 
         filtered.sort(key=lambda item: item["timestamp"])
+        normalization_context = self._normalization_context(config)
+        for record in filtered:
+            self._normalise_bar_values(
+                config,
+                record,
+                context=normalization_context,
+            )
         return filtered
 
     async def _fetch_dom_snapshot(
@@ -1641,6 +1673,49 @@ class MarketDataService:
             return self.settings.default_forex_currency
         return self.settings.default_stock_currency
 
+    def _normalization_context(
+        self,
+        config: MarketDataSubscription,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> PriceNormalizationContext:
+        base_metadata = dict(config.metadata or {})
+        if metadata:
+            base_metadata.update(metadata)
+        return self._price_normalizer.resolve(
+            config.symbol,
+            config.sec_type,
+            base_metadata,
+        )
+
+    @staticmethod
+    def _apply_price_annotations(
+        metadata: dict[str, Any],
+        context: PriceNormalizationContext,
+    ) -> None:
+        metadata["price_scale"] = context.scale
+        metadata["price_scale_source"] = context.source
+
+    def _normalise_bar_values(
+        self,
+        config: MarketDataSubscription,
+        record: dict[str, Any],
+        *,
+        context: PriceNormalizationContext | None = None,
+    ) -> tuple[dict[str, Any], PriceNormalizationContext]:
+        ctx = context or self._normalization_context(config)
+        for field in ("open", "high", "low", "close", "wap"):
+            value = record.get(field)
+            if value is None:
+                continue
+            normalised = ctx.apply(value)
+            if normalised is not None:
+                record[field] = normalised
+        return record, ctx
+
+    @staticmethod
+    def _export_bar(record: Mapping[str, Any]) -> dict[str, Any]:
+        return {key: value for key, value in record.items()}
+
 
     async def _persist_bars(
         self, handle: _SubscriptionHandle, bars: Iterable[Mapping[str, Any]]
@@ -1780,6 +1855,17 @@ class MarketDataService:
     ) -> Mapping[str, Any]:
         bids = [_dom_level_to_dict(level) for level in snapshot.bids]
         asks = [_dom_level_to_dict(level) for level in snapshot.asks]
+        metadata = dict(handle.config.metadata or {})
+        context = self._normalization_context(handle.config, metadata)
+        self._apply_price_annotations(metadata, context)
+
+        for collection in (bids, asks):
+            for level in collection:
+                price = level.get("price")
+                normalised = context.apply(price)
+                if normalised is not None:
+                    level["price"] = normalised
+
         best_bid = bids[0] if bids else None
         best_ask = asks[0] if asks else None
         mid_price = _compute_mid_price(best_bid, best_ask)
@@ -1802,17 +1888,31 @@ class MarketDataService:
             "spread": spread,
             "total_bid_size": total_bid,
             "total_ask_size": total_ask,
-            "metadata": dict(handle.config.metadata or {}),
+            "metadata": metadata,
             "exchanges": [dict(exchange) for exchange in snapshot.exchanges],
+            "price_scale": context.scale,
+            "price_scale_source": context.source,
         }
         return payload
 
     def _serialize_price_tick(
         self, handle: _SubscriptionHandle, tick: RealTimePrice
     ) -> Mapping[str, Any]:
-        best_bid = _maybe_price_dict(tick.bid, tick.bid_size)
-        best_ask = _maybe_price_dict(tick.ask, tick.ask_size)
-        mid_price = _compute_mid_value(tick.bid, tick.ask)
+        metadata = dict(handle.config.metadata or {})
+        context = self._normalization_context(handle.config, metadata)
+        self._apply_price_annotations(metadata, context)
+
+        bid = context.apply(tick.bid)
+        ask = context.apply(tick.ask)
+        last = context.apply(tick.last)
+        close = context.apply(tick.close)
+        open_price = context.apply(tick.open)
+        high = context.apply(tick.high)
+        low = context.apply(tick.low)
+        mid_price = _compute_mid_value(bid, ask)
+
+        best_bid = _maybe_price_dict(bid, tick.bid_size)
+        best_ask = _maybe_price_dict(ask, tick.ask_size)
         spread = _compute_spread(best_bid, best_ask)
         payload = {
             "subscription_id": handle.config.subscription_id,
@@ -1821,26 +1921,32 @@ class MarketDataService:
             "exchange": handle.config.exchange,
             "currency": handle.config.currency,
             "timestamp": _to_iso(tick.timestamp),
-            "bid": tick.bid,
-            "ask": tick.ask,
-            "last": tick.last,
+            "bid": bid,
+            "ask": ask,
+            "last": last,
             "last_size": tick.last_size,
-            "close": tick.close,
+            "close": close,
             "bid_size": tick.bid_size,
             "ask_size": tick.ask_size,
-            "open": tick.open,
-            "high": tick.high,
-            "low": tick.low,
+            "open": open_price,
+            "high": high,
+            "low": low,
             "volume": tick.volume,
             "mid_price": mid_price,
             "spread": spread,
-            "metadata": dict(handle.config.metadata or {}),
+            "metadata": metadata,
+            "price_scale": context.scale,
+            "price_scale_source": context.source,
         }
         return payload
 
     def _serialize_bar_snapshot(
         self, handle: _SubscriptionHandle, bars: list[Mapping[str, Any]]
     ) -> Mapping[str, Any]:
+        metadata = dict(handle.config.metadata or {})
+        context = self._normalization_context(handle.config, metadata)
+        self._apply_price_annotations(metadata, context)
+        bar_payload = [self._export_bar(record) for record in bars]
         return {
             "subscription_id": handle.config.subscription_id,
             "symbol": handle.config.symbol,
@@ -1850,14 +1956,24 @@ class MarketDataService:
             "timeframe": handle.config.resolved_bar_timeframe(self.settings),
             "bar_size": handle.config.resolved_bar_size(self.settings),
             "duration": handle.config.resolved_bar_duration(self.settings),
-            "bars": bars,
+            "bars": bar_payload,
             "is_snapshot": True,
-            "metadata": dict(handle.config.metadata or {}),
+            "metadata": metadata,
+            "price_scale": context.scale,
+            "price_scale_source": context.source,
         }
 
     def _serialize_bar_update(
-        self, handle: _SubscriptionHandle, bar: Mapping[str, Any]
+        self,
+        handle: _SubscriptionHandle,
+        bar: Mapping[str, Any],
+        *,
+        context: PriceNormalizationContext | None = None,
     ) -> Mapping[str, Any]:
+        metadata = dict(handle.config.metadata or {})
+        ctx = context or self._normalization_context(handle.config, metadata)
+        self._apply_price_annotations(metadata, ctx)
+        bar_payload = self._export_bar(bar)
         payload = {
             "subscription_id": handle.config.subscription_id,
             "symbol": handle.config.symbol,
@@ -1867,9 +1983,11 @@ class MarketDataService:
             "timeframe": handle.config.resolved_bar_timeframe(self.settings),
             "bar_size": handle.config.resolved_bar_size(self.settings),
             "duration": handle.config.resolved_bar_duration(self.settings),
-            "bar": bar,
+            "bar": bar_payload,
             "is_snapshot": False,
-            "metadata": dict(handle.config.metadata or {}),
+            "metadata": metadata,
+            "price_scale": ctx.scale,
+            "price_scale_source": ctx.source,
         }
         return payload
 

@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence
 
 from ..ib.client import AccountSummaryItem, IBAsyncClient, PositionItem
+from ..market_data.pricing import PriceNormalizationContext, PriceNormalizer
 from ..queue_manager.queue import QueueMessage, TaskQueue
 from ..queue_manager.worker import QueueWorker
 from ..redis_client.manager import RedisClientManager
@@ -104,9 +105,17 @@ class PositionSnapshot:
     currency: str | None
     position: float
     avg_cost: float
+    price_scale: float
+    price_scale_source: str
 
     @classmethod
-    def from_ib(cls, item: PositionItem) -> "PositionSnapshot":
+    def from_ib(
+        cls, item: PositionItem, *, context: PriceNormalizationContext | None = None
+    ) -> "PositionSnapshot":
+        ctx = context or PriceNormalizationContext(scale=1.0, source="default")
+        normalized_cost = ctx.apply(item.avg_cost)
+        if normalized_cost is None:
+            normalized_cost = float(item.avg_cost)
         return cls(
             account=item.account,
             contract_id=item.contract_id,
@@ -115,7 +124,9 @@ class PositionSnapshot:
             exchange=item.exchange,
             currency=item.currency,
             position=float(item.position),
-            avg_cost=float(item.avg_cost),
+            avg_cost=float(normalized_cost),
+            price_scale=float(ctx.scale),
+            price_scale_source=str(ctx.source),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -128,6 +139,8 @@ class PositionSnapshot:
             "currency": self.currency,
             "position": self.position,
             "avg_cost": self.avg_cost,
+            "price_scale": self.price_scale,
+            "price_scale_source": self.price_scale_source,
         }
 
 
@@ -272,6 +285,9 @@ class AccountDataService:
         prefix = settings.redis_channel_prefix or ""
         self._account_channel = f"{prefix}{settings.redis_account_channel}"
         self._positions_channel = f"{prefix}{settings.redis_positions_channel}"
+        self._price_normalizer = PriceNormalizer(
+            rules=settings.price_normalization_rules
+        )
 
     @property
     def active_subscriptions(self) -> int:
@@ -343,7 +359,13 @@ class AccountDataService:
                 raise AccountDataUnavailable("Failed to retrieve account data") from exc
 
         account_snapshot = AccountSnapshot.from_summary(summary)
-        position_snapshots = tuple(PositionSnapshot.from_ib(item) for item in positions)
+        position_snapshots = tuple(
+            PositionSnapshot.from_ib(
+                item,
+                context=self._price_normalizer.resolve(item.symbol, item.sec_type),
+            )
+            for item in positions
+        )
         await self._cache.update(account_snapshot, position_snapshots)
         return account_snapshot, position_snapshots
 
