@@ -124,11 +124,10 @@ class ManagedWebSocket {
   }
 
   private open() {
-    if (this.socket || this.inFailureCooldown || !this.shouldReconnect) {
+    if (this.socket) {
       return;
     }
 
-    this.shouldReconnect = true;
     const token = this.resolveToken();
     if (!token) {
       this.scheduleReconnect();
@@ -138,6 +137,11 @@ class ManagedWebSocket {
     if (this.lastResolvedToken !== token) {
       this.resetFailureState();
       this.lastResolvedToken = token;
+    }
+
+    if (!this.shouldReconnect || this.inFailureCooldown) {
+      this.scheduleReconnect();
+      return;
     }
 
     const resolved = this.resolveSocketUrl(token);
