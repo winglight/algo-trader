@@ -109,6 +109,10 @@ class RiskRulePayload(BaseModel):
     )
     rule_type: str = Field("fixed", description="Rule classification, e.g. fixed or trailing")
     notes: str | None = None
+    db_id: int | None = Field(
+        None,
+        description="Database-generated identifier for the persisted rule",
+    )
 
     def to_domain(self) -> RiskRule:
         return RiskRule(
@@ -128,6 +132,7 @@ class RiskRulePayload(BaseModel):
             atr_params=dict(self.atr_params) if self.atr_params is not None else None,
             rule_type=self.rule_type,
             notes=self.notes,
+            db_id=self.db_id,
         )
 
     @classmethod
@@ -149,6 +154,7 @@ class RiskRulePayload(BaseModel):
             atr_params=dict(rule.atr_params) if rule.atr_params is not None else None,
             rule_type=rule.rule_type,
             notes=rule.notes,
+            db_id=rule.db_id,
         )
 
 

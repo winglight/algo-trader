@@ -57,7 +57,7 @@ async def seed_default_config(
     async with engine.begin() as session:
         for key, value, description in entries:
             existing = await session.execute(
-                "SELECT 1 FROM config WHERE config_key = ?",
+                "SELECT id FROM config WHERE config_key = ?",
                 (key,),
             )
             if existing.fetchone() is not None:
