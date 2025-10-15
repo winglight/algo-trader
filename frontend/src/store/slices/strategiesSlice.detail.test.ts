@@ -37,7 +37,8 @@ import {
   loadStrategyRuntime,
   updateStrategySummarySettings,
   saveStrategyRiskSettings,
-  loadStrategyCandles
+  loadStrategyCandles,
+  updateStrategyParameters
 } from '@store/thunks/strategies';
 import type {
   StrategyDetailSummary,
@@ -85,7 +86,21 @@ const detailSnapshot: StrategyDetailSummary = {
   lastTriggeredAt: '2024-05-01T00:00:00Z',
   updatedAt: '2024-05-01T00:05:00Z',
   schedule: null,
-  parameters: { fast: 5 }
+  parameters: { fast: 5 },
+  parameterDefinitions: [
+    {
+      name: 'fast',
+      label: 'Fast',
+      type: 'number',
+      value: 5,
+      defaultValue: 3,
+      description: 'Fast moving average length',
+      options: null,
+      min: 1,
+      max: 50,
+      step: 1
+    }
+  ]
 };
 
 const runtimeSnapshot: StrategyRuntimeDetail = {
@@ -271,37 +286,94 @@ assert(riskFulfilled.riskSaveError['alpha'] === undefined, 'risk save error shou
 assertDeepEqual(riskFulfilled.risk['alpha'], savedRisk, 'risk settings should persist latest save response');
 assert(getStatus(riskFulfilled.riskStatus, 'alpha') === 'succeeded', 'risk status should reflect successful save');
 
-const runtimeRejected = reducer(
+const parametersPending = reducer(
   riskFulfilled,
-  loadStrategyRuntime.rejected(new Error('runtime failed'), 'req-5', { strategyId: 'alpha' })
+  updateStrategyParameters.pending('req-5', {
+    strategyId: 'alpha',
+    parameters: { fast: 8, slow: 21 }
+  })
+);
+
+assert(
+  getStatus(parametersPending.parameterStatus, 'alpha') === 'loading',
+  'parameter status should be loading while submitting'
+);
+assert(
+  parametersPending.parameterError['alpha'] === undefined,
+  'parameter error should clear on new submission'
+);
+
+const parametersFulfilled = reducer(
+  parametersPending,
+  updateStrategyParameters.fulfilled(
+    { id: 'alpha', parameters: { fast: 8, slow: 21 } },
+    'req-5',
+    {
+      strategyId: 'alpha',
+      parameters: { fast: 8, slow: 21 }
+    }
+  )
+);
+
+assert(
+  getStatus(parametersFulfilled.parameterStatus, 'alpha') === 'succeeded',
+  'parameter status should succeed after save'
+);
+assert(parametersFulfilled.parameterError['alpha'] === undefined, 'parameter error should remain cleared after success');
+assertDeepEqual(
+  parametersFulfilled.details['alpha']?.parameters,
+  { fast: 8, slow: 21 },
+  'detail parameters should merge updated values'
+);
+
+const parametersRejected = reducer(
+  parametersFulfilled,
+  updateStrategyParameters.rejected(new Error('parameter failed'), 'req-6', {
+    strategyId: 'alpha',
+    parameters: { fast: 10 }
+  })
+);
+
+assert(
+  getStatus(parametersRejected.parameterStatus, 'alpha') === 'failed',
+  'parameter status should be failed on rejection'
+);
+assert(
+  parametersRejected.parameterError['alpha'] === 'parameter failed',
+  'parameter error should store rejection message'
+);
+
+const runtimeRejected = reducer(
+  parametersRejected,
+  loadStrategyRuntime.rejected(new Error('runtime failed'), 'req-7', { strategyId: 'alpha' })
 );
 assert(getStatus(runtimeRejected.runtimeStatus, 'alpha') === 'failed', 'runtime status should be failed on rejection');
 assert(runtimeRejected.runtimeError['alpha'] === 'runtime failed', 'runtime error should be captured on rejection');
 
 const summaryRejected = reducer(
   runtimeRejected,
-  updateStrategySummarySettings.rejected(new Error('summary failed'), 'req-6', summaryParams)
+  updateStrategySummarySettings.rejected(new Error('summary failed'), 'req-8', summaryParams)
 );
 assert(getStatus(summaryRejected.summaryStatus, 'alpha') === 'failed', 'summary status should be failed on rejection');
 assert(summaryRejected.summaryError['alpha'] === 'summary failed', 'summary error should store rejection message');
 
 const riskRejected = reducer(
   summaryRejected,
-  saveStrategyRiskSettings.rejected(new Error('risk failed'), 'req-7', { strategyId: 'alpha' })
+  saveStrategyRiskSettings.rejected(new Error('risk failed'), 'req-9', { strategyId: 'alpha' })
 );
 assert(getStatus(riskRejected.riskSaveStatus, 'alpha') === 'failed', 'risk save status should be failed on rejection');
 assert(riskRejected.riskSaveError['alpha'] === 'risk failed', 'risk save error should store rejection message');
 
 const detailRejected = reducer(
   riskRejected,
-  loadStrategyDetail.rejected(new Error('detail failed'), 'req-8', { strategyId: 'alpha' })
+  loadStrategyDetail.rejected(new Error('detail failed'), 'req-10', { strategyId: 'alpha' })
 );
 assert(getStatus(detailRejected.detailStatus, 'alpha') === 'failed', 'detail status should be failed on rejection');
 assert(detailRejected.detailError['alpha'] === 'detail failed', 'detail error should store rejection message');
 
 const candlesPending = reducer(
   detailRejected,
-  loadStrategyCandles.pending('req-9', { strategyId: 'alpha', interval: '5m' })
+  loadStrategyCandles.pending('req-11', { strategyId: 'alpha', interval: '5m' })
 );
 assert(getStatus(candlesPending.candlesStatus, 'alpha') === 'loading', 'candles status should be loading while requesting');
 assertDeepEqual(
@@ -312,7 +384,7 @@ assertDeepEqual(
 
 const candlesFulfilled = reducer(
   candlesPending,
-  loadStrategyCandles.fulfilled({ id: 'alpha', candles: candleSnapshot }, 'req-9', {
+  loadStrategyCandles.fulfilled({ id: 'alpha', candles: candleSnapshot }, 'req-11', {
     strategyId: 'alpha',
     interval: '5m'
   })
@@ -327,7 +399,7 @@ assertDeepEqual(
 
 const candlesRejected = reducer(
   candlesFulfilled,
-  loadStrategyCandles.rejected(new Error('candles failed'), 'req-10', {
+  loadStrategyCandles.rejected(new Error('candles failed'), 'req-12', {
     strategyId: 'alpha',
     interval: '5m'
   })

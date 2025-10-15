@@ -257,9 +257,49 @@ export interface StrategyItem {
   lastTriggeredAt?: string | null;
 }
 
+export interface StrategyRuntimeLogEntry {
+  id: string;
+  level?: string | null;
+  tone?: string | null;
+  timestamp?: string | null;
+  message?: string | null;
+  details?: unknown;
+}
+
+export interface StrategyRuntimeDataPush {
+  symbol?: string | null;
+  subscription?: string | null;
+  last_data_timestamp?: string | null;
+  status_reason?: string | null;
+  is_receiving_data?: boolean | null;
+  [key: string]: unknown;
+}
+
+export interface StrategyRuntimeStopLevels {
+  stop_loss_enabled?: boolean | null;
+  stop_loss_price?: number | null;
+  take_profit_enabled?: boolean | null;
+  take_profit_price?: number | null;
+  [key: string]: unknown;
+}
+
+export interface StrategyRuntimeSummary {
+  is_receiving_data?: boolean | null;
+  awaiting_data?: boolean | null;
+  runtime_seconds?: number | null;
+  processed_count?: number | null;
+  threshold_hits?: number | null;
+  buy_signals?: number | null;
+  sell_signals?: number | null;
+  [key: string]: string | number | boolean | null | undefined;
+}
+
 export interface StrategyRuntimeSnapshotData {
-  summary: Record<string, number | string | null>;
+  summary: StrategyRuntimeSummary;
   refreshedAt?: string | null;
+  data_push?: StrategyRuntimeDataPush | null;
+  stop_levels?: StrategyRuntimeStopLevels | null;
+  logs?: StrategyRuntimeLogEntry[] | null;
   [key: string]: unknown;
 }
 
@@ -285,6 +325,7 @@ export interface StrategyDetailSummary {
   createdAt?: string | null;
   updatedAt?: string | null;
   parameters?: Record<string, unknown> | null;
+  parameterDefinitions?: StrategyParameterConfig[] | null;
 }
 
 export interface StrategyRiskSettings {

@@ -1,0 +1,302 @@
+"""Runtime telemetry collection for DOM-driven strategies."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Dict, List, Mapping, MutableMapping, Optional
+
+__all__ = ["DomRuntimeTelemetryService"]
+
+
+@dataclass(slots=True)
+class _LogEntry:
+    """Internal representation of a telemetry log entry."""
+
+    id: str
+    level: str
+    tone: str
+    timestamp: datetime
+    message: str
+    details: Mapping[str, Any] | None
+
+    def as_dict(self) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {
+            "id": self.id,
+            "level": self.level,
+            "tone": self.tone,
+            "timestamp": self.timestamp.isoformat(),
+            "message": self.message,
+        }
+        if self.details is not None:
+            payload["details"] = dict(self.details)
+        return payload
+
+
+@dataclass(slots=True)
+class _Session:
+    """Mutable session state for an individual strategy."""
+
+    strategy_id: str
+    subscription_id: str | None
+    symbol: str | None
+    start_time: datetime
+    active: bool = True
+    last_dom_at: datetime | None = None
+    processed_count: int = 0
+    threshold_hits: int = 0
+    buy_signals: int = 0
+    sell_signals: int = 0
+    status_reason: str | None = None
+    stop_loss_enabled: bool = False
+    stop_loss_price: float | None = None
+    take_profit_enabled: bool = False
+    take_profit_price: float | None = None
+    _log_sequence: int = 0
+    _logs: List[_LogEntry] = field(default_factory=list)
+    stale_logged: bool = False
+
+    def append_log(self, entry: _LogEntry, *, max_logs: int) -> None:
+        self._logs.append(entry)
+        if len(self._logs) > max_logs:
+            # Retain only the latest ``max_logs`` entries.
+            self._logs[:] = self._logs[-max_logs:]
+
+    def next_log_id(self) -> str:
+        self._log_sequence += 1
+        return str(self._log_sequence)
+
+    def iter_logs(self) -> List[_LogEntry]:
+        return list(self._logs)
+
+
+class DomRuntimeTelemetryService:
+    """Collects and exposes runtime telemetry for DOM subscription strategies."""
+
+    def __init__(
+        self,
+        *,
+        clock: Callable[[], datetime] | None = None,
+        stale_after: timedelta | float = timedelta(seconds=5),
+        max_logs: int = 20,
+    ) -> None:
+        self._clock = clock or self._default_clock
+        if isinstance(stale_after, (int, float)):
+            stale_after = timedelta(seconds=float(stale_after))
+        if stale_after <= timedelta(0):
+            raise ValueError("stale_after must be positive")
+        if max_logs <= 0:
+            raise ValueError("max_logs must be positive")
+        self._stale_after = stale_after
+        self._max_logs = max_logs
+        self._sessions: MutableMapping[str, _Session] = {}
+
+    @staticmethod
+    def _default_clock() -> datetime:
+        now = datetime.now(timezone.utc)
+        return now
+
+    def _now(self) -> datetime:
+        current = self._clock()
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=timezone.utc)
+        else:
+            current = current.astimezone(timezone.utc)
+        return current
+
+    def start_session(
+        self,
+        strategy_id: str,
+        *,
+        subscription_id: str | None = None,
+        symbol: str | None = None,
+    ) -> None:
+        """Start a telemetry session for the given strategy."""
+
+        now = self._now()
+        session = _Session(
+            strategy_id=strategy_id,
+            subscription_id=subscription_id,
+            symbol=symbol,
+            start_time=now,
+            status_reason="Awaiting first DOM snapshot",
+        )
+        self._sessions[strategy_id] = session
+        self.log_event(
+            strategy_id,
+            "DOM telemetry session started",
+            level="INFO",
+            tone="neutral",
+        )
+
+    def stop_session(self, strategy_id: str, *, reason: str | None = None) -> None:
+        session = self._require_session(strategy_id)
+        session.active = False
+        session.status_reason = reason or "DOM telemetry session stopped"
+        self.log_event(
+            strategy_id,
+            session.status_reason,
+            level="INFO",
+            tone="neutral",
+        )
+
+    def record_dom_snapshot(
+        self,
+        strategy_id: str,
+        *,
+        timestamp: datetime | None = None,
+        subscription_id: str | None = None,
+        symbol: str | None = None,
+    ) -> None:
+        session = self._require_session(strategy_id)
+        session.active = True
+        now = self._normalise_timestamp(timestamp)
+        session.last_dom_at = now
+        session.processed_count += 1
+        if subscription_id is not None:
+            session.subscription_id = subscription_id
+        if symbol is not None:
+            session.symbol = symbol
+        session.status_reason = None
+        session.stale_logged = False
+
+    def record_threshold_hit(self, strategy_id: str) -> None:
+        session = self._require_session(strategy_id)
+        session.threshold_hits += 1
+
+    def record_signal(self, strategy_id: str, side: str) -> None:
+        session = self._require_session(strategy_id)
+        normalised = side.upper()
+        if normalised == "BUY":
+            session.buy_signals += 1
+        elif normalised == "SELL":
+            session.sell_signals += 1
+        else:
+            raise ValueError(f"Unsupported signal side: {side!r}")
+
+    def record_stop_levels(
+        self,
+        strategy_id: str,
+        *,
+        stop_loss_enabled: bool | None = None,
+        stop_loss_price: float | None = None,
+        take_profit_enabled: bool | None = None,
+        take_profit_price: float | None = None,
+    ) -> None:
+        session = self._require_session(strategy_id)
+        if stop_loss_enabled is not None:
+            session.stop_loss_enabled = stop_loss_enabled
+        if stop_loss_price is not None or stop_loss_enabled is False:
+            session.stop_loss_price = stop_loss_price
+        if take_profit_enabled is not None:
+            session.take_profit_enabled = take_profit_enabled
+        if take_profit_price is not None or take_profit_enabled is False:
+            session.take_profit_price = take_profit_price
+
+    def log_event(
+        self,
+        strategy_id: str,
+        message: str,
+        *,
+        level: str = "INFO",
+        tone: str = "neutral",
+        details: Mapping[str, Any] | None = None,
+        timestamp: datetime | None = None,
+    ) -> None:
+        session = self._require_session(strategy_id)
+        ts = self._normalise_timestamp(timestamp)
+        entry = _LogEntry(
+            id=session.next_log_id(),
+            level=level,
+            tone=tone,
+            timestamp=ts,
+            message=message,
+            details=details,
+        )
+        session.append_log(entry, max_logs=self._max_logs)
+
+    def snapshot(self, strategy_id: str) -> Mapping[str, Any]:
+        session = self._require_session(strategy_id)
+        now = self._now()
+        receiving, awaiting, reason = self._compute_data_status(session, now)
+        if reason is not None:
+            session.status_reason = reason
+            if awaiting and session.last_dom_at is not None and not session.stale_logged:
+                entry = _LogEntry(
+                    id=session.next_log_id(),
+                    level="WARN",
+                    tone="warning",
+                    timestamp=now,
+                    message=reason,
+                    details=None,
+                )
+                session.append_log(entry, max_logs=self._max_logs)
+                session.stale_logged = True
+        summary = {
+            "is_receiving_data": receiving,
+            "awaiting_data": awaiting,
+            "runtime_seconds": max((now - session.start_time).total_seconds(), 0.0),
+            "processed_count": session.processed_count,
+            "threshold_hits": session.threshold_hits,
+            "buy_signals": session.buy_signals,
+            "sell_signals": session.sell_signals,
+        }
+        data_push = {
+            "symbol": session.symbol,
+            "subscription": session.subscription_id,
+            "last_data_timestamp": session.last_dom_at.isoformat()
+            if session.last_dom_at is not None
+            else None,
+            "status_reason": session.status_reason,
+        }
+        stop_levels = {
+            "stop_loss_enabled": session.stop_loss_enabled,
+            "stop_loss_price": session.stop_loss_price,
+            "take_profit_enabled": session.take_profit_enabled,
+            "take_profit_price": session.take_profit_price,
+        }
+        logs = [entry.as_dict() for entry in session.iter_logs()]
+        return {
+            "summary": summary,
+            "data_push": data_push,
+            "stop_levels": stop_levels,
+            "logs": logs,
+        }
+
+    # ------------------------------------------------------------------
+    # Internal helpers
+    # ------------------------------------------------------------------
+    def _require_session(self, strategy_id: str) -> _Session:
+        session = self._sessions.get(strategy_id)
+        if session is None:
+            raise KeyError(f"No telemetry session for strategy {strategy_id!r}")
+        return session
+
+    def _normalise_timestamp(self, timestamp: datetime | None) -> datetime:
+        if timestamp is None:
+            return self._now()
+        if timestamp.tzinfo is None:
+            return timestamp.replace(tzinfo=timezone.utc)
+        return timestamp.astimezone(timezone.utc)
+
+    def _compute_data_status(
+        self, session: _Session, now: datetime
+    ) -> tuple[bool, bool, Optional[str]]:
+        if not session.active:
+            return False, False, session.status_reason
+        if session.last_dom_at is None:
+            return False, True, "Awaiting first DOM snapshot"
+        delta = now - session.last_dom_at
+        if delta > self._stale_after:
+            seconds = round(delta.total_seconds(), 1)
+            return (
+                False,
+                True,
+                f"No DOM data received for {seconds} seconds",
+            )
+        return True, False, None
+
+    # Convenience for tests to clear sessions
+    def reset(self) -> None:
+        self._sessions.clear()
+

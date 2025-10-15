@@ -267,6 +267,7 @@ def create_app(
         app.state.strategy_risk_repository = risk_repository
         app.state.strategy_resources = resources
         app.state.strategy_settings = settings
+        app.state.strategy_runtime_telemetry = resources.runtime_telemetry
 
         try:
             yield
