@@ -7,6 +7,7 @@ import type {
 } from '@features/dashboard/types';
 import { extractRootSymbol } from '@features/dashboard/utils/priceFormatting';
 import { mapMarketBar } from './marketApi';
+import { normalizeTimestampToUtc } from '../utils/timezone.js';
 
 type NullableNumber = number | string | null | undefined;
 
@@ -262,7 +263,7 @@ export const normalizeDepthPayload = (
     midPrice,
     spread,
     symbol,
-    updatedAt: payload.timestamp ?? new Date().toISOString(),
+    updatedAt: normalizeTimestampToUtc(payload.timestamp) ?? new Date().toISOString(),
     totalBidSize: totalBidSize ?? null,
     totalAskSize: totalAskSize ?? null
   };
@@ -327,7 +328,7 @@ export const normalizeTickerPayload = (
     spread,
     change,
     changePercent,
-    updatedAt: payload.timestamp ?? new Date().toISOString()
+    updatedAt: normalizeTimestampToUtc(payload.timestamp) ?? new Date().toISOString()
   };
 };
 
