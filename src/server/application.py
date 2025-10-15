@@ -68,7 +68,6 @@ from .resources import AppResources
 from .docs_ui import configure_docs_ui
 from .services import ServiceController, ServiceHealthChecker, ServiceRegistry
 from .discovery import RedisServiceDiscovery, ServiceDiscovery, ServiceDiscoveryError
-from .pricing import PriceNormalizer
 from .websocket import WebSocketHub, forward_redis_events
 from .routes import include_routes
 
@@ -359,7 +358,6 @@ def create_app(
                     stop_event=redis_forward_stop,
                     channel_prefix=settings.websocket_channel_prefix,
                     channel_mappings=channel_mappings or None,
-                    price_normalizer=getattr(app.state, "price_normalizer", None),
                 )
             )
 
@@ -409,12 +407,8 @@ def create_app(
         openapi_url=settings.openapi_url,
         lifespan=lifespan,
     )
-
     app.state.settings = settings
     app.state.resources = resources
-    app.state.price_normalizer = PriceNormalizer(
-        rules=settings.price_normalization_rules
-    )
 
     hub = resources.websocket_hub or WebSocketHub()
     allowed_topics: set[str] = set()
@@ -573,7 +567,6 @@ def create_app(
         risk_client = RiskServiceClient(
             settings.risk_service_url,
             timeout=settings.risk_request_timeout,
-            price_normalizer=getattr(app.state, "price_normalizer", None),
         )
     app.state.risk_client = risk_client
 

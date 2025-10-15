@@ -14,7 +14,6 @@ from ..app_logging.environment import build_logging_config
 from ..app_logging.setup import setup_logging
 from ..database.engine import AsyncEngine, create_async_engine
 from ..database.settings import DatabaseSettings
-from ..market_data.pricing import PriceNormalizer
 from ..redis_client.manager import RedisDependencyError
 from ..redis_client.pubsub import PubSubChannel
 from ..redis_client.service_registry import (
@@ -78,10 +77,6 @@ def create_app(
     settings = settings or RiskServiceSettings()
     provided_resources = resources
     resources = resources or RiskServiceResources()
-    normalizer = resources.price_normalizer
-    if normalizer is None:
-        normalizer = PriceNormalizer(rules=settings.price_normalization_rules)
-        resources.price_normalizer = normalizer
 
     if provided_resources is None and resources.logging_config is None:
         resources.logging_config = build_logging_config(
@@ -167,10 +162,8 @@ def create_app(
 
         state_store = resources.state_store
         if state_store is None:
-            state_store = RiskStateStore(normalizer=normalizer)
+            state_store = RiskStateStore()
             resources.state_store = state_store
-        else:
-            state_store.set_normalizer(normalizer)
         risk_service.set_state_store(state_store)
 
         if monitor is None and pubsub_channel is not None:
