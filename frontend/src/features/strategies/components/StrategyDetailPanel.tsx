@@ -639,10 +639,10 @@ function StrategyDetailPanel({
     if (!strategy?.id) {
       return { symbol: '', source: '', origin: '' };
     }
-    const symbol = detail?.primarySymbol ?? strategy.symbol ?? '';
-    const dataSourceRaw = detail?.dataSource ?? strategy.dataSource ?? null;
+    const symbol = detail?.primarySymbol ?? strategy?.symbol ?? '';
+    const dataSourceRaw = detail?.dataSource ?? strategy?.dataSource ?? null;
     const source = parseDataSourceValue(dataSourceRaw);
-    const origin = (detail?.strategyOrigin ?? strategy.strategyOrigin ?? '').toLowerCase();
+    const origin = (detail?.strategyOrigin ?? strategy?.strategyOrigin ?? '').toLowerCase();
     return {
       symbol,
       source,
@@ -1364,7 +1364,7 @@ function StrategyDetailPanel({
       <header className={styles.panelHeader}>
         <div className={styles.headerMeta}>
           <h2 className={styles.panelTitle}>
-            {strategy.name} - {strategy.symbol}
+            {strategy?.name ?? ''} - {strategy?.symbol ?? ''}
           </h2>
           <div className={styles.metaGrid}>
             <div className={styles.metaItem}>
@@ -1948,7 +1948,7 @@ function StrategyDetailPanel({
                     performance.orders.map((order) => (
                       <tr key={order.id}>
                         <td>{order.id}</td>
-                        <td>{strategy.symbol}</td>
+                        <td>{strategy?.symbol ?? '—'}</td>
                         <td>{order.side}</td>
                         <td>{formatNumber(order.quantity, 4)}</td>
                         <td>{formatNumber(order.price, 4)}</td>
