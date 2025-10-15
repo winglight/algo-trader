@@ -86,6 +86,22 @@ const formatPercent = (value: number | null | undefined): string => {
   return `${sign}${value.toFixed(2)}%`;
 };
 
+const formatSignedNumber = (value: number | null | undefined, fractionDigits = 2): string => {
+  if (value === null || value === undefined || Number.isNaN(value)) {
+    return '—';
+  }
+  const absValue = Math.abs(value);
+  const formatted =
+    fractionDigits === 2 ? numberFormatter.format(absValue) : absValue.toFixed(fractionDigits);
+  if (value > 0) {
+    return `+${formatted}`;
+  }
+  if (value < 0) {
+    return `-${formatted}`;
+  }
+  return formatted;
+};
+
 const formatCurrency = (value: number | null | undefined): string => {
   if (value === null || value === undefined || Number.isNaN(value)) {
     return '—';
@@ -157,7 +173,8 @@ const pickMetricValue = (rule: RiskRuleItem | null, keys: string[]): number | nu
 const resolveRiskPrice = (
   rule: RiskRuleItem | null,
   type: 'stopLoss' | 'takeProfit',
-  position: PositionItem | null
+  position: PositionItem | null,
+  currentPrice: number | null
 ): number | null => {
   if (!rule) {
     return null;
@@ -167,6 +184,39 @@ const resolveRiskPrice = (
     : ['take_profit_price', 'tp_price', 'take_profit']);
   if (metric != null) {
     return metric;
+  }
+  if (rule.type === 'trailing') {
+    if (!position) {
+      return null;
+    }
+    const basisPrice = (() => {
+      if (currentPrice != null && !Number.isNaN(currentPrice)) {
+        return currentPrice;
+      }
+      if (position?.markPrice != null && !Number.isNaN(position.markPrice)) {
+        return position.markPrice;
+      }
+      if (position?.avgPrice != null && !Number.isNaN(position.avgPrice)) {
+        return position.avgPrice;
+      }
+      return null;
+    })();
+    if (basisPrice != null) {
+      const distance = (() => {
+        if (rule.trailingDistance != null && Number.isFinite(rule.trailingDistance)) {
+          return Math.abs(rule.trailingDistance);
+        }
+        if (rule.trailingPercent != null && Number.isFinite(rule.trailingPercent)) {
+          return Math.abs(basisPrice) * Math.abs(rule.trailingPercent);
+        }
+        return null;
+      })();
+      if (distance != null) {
+        const direction = position?.direction === 'short' ? -1 : 1;
+        const signedDistance = distance * direction;
+        return type === 'stopLoss' ? basisPrice - signedDistance : basisPrice + signedDistance;
+      }
+    }
   }
   const base = position?.avgPrice;
   if (base == null || Number.isNaN(base)) {
@@ -397,8 +447,80 @@ function MarketMonitorPanel({
     return symbols.find((item) => item.symbol.toUpperCase() === root) ?? null;
   }, [positionSymbol, selectedSymbol, symbols]);
   const priceTickSize = symbolMetadata?.tickSize ?? undefined;
-  const stopLossPercent = avgPrice && stopLossPrice != null ? ((stopLossPrice - avgPrice) / avgPrice) * 100 : null;
-  const takeProfitPercent = avgPrice && takeProfitPrice != null ? ((takeProfitPrice - avgPrice) / avgPrice) * 100 : null;
+  const stopLossPercent =
+    avgPrice && stopLossPrice != null ? ((stopLossPrice - avgPrice) / avgPrice) * 100 : null;
+  const takeProfitPercent =
+    avgPrice && takeProfitPrice != null ? ((takeProfitPrice - avgPrice) / avgPrice) * 100 : null;
+  const stopLossDelta =
+    avgPrice != null && stopLossPrice != null ? stopLossPrice - avgPrice : null;
+  const takeProfitDelta =
+    avgPrice != null && takeProfitPrice != null ? takeProfitPrice - avgPrice : null;
+
+  const positionQuantity = position ? Math.abs(position.quantity ?? 0) : null;
+  const positionDirection = position?.direction === 'short' ? -1 : 1;
+
+  const stopLossExpectation =
+    stopLossPrice != null && markPrice != null && positionQuantity
+      ? (stopLossPrice - markPrice) * positionQuantity * positionDirection
+      : null;
+  const takeProfitExpectation =
+    takeProfitPrice != null && markPrice != null && positionQuantity
+      ? (takeProfitPrice - markPrice) * positionQuantity * positionDirection
+      : null;
+
+  const riskRewardRatio =
+    stopLossExpectation != null && takeProfitExpectation != null && stopLossExpectation !== 0
+      ? Math.abs(takeProfitExpectation / stopLossExpectation)
+      : null;
+  const stopLossDeltaClass =
+    stopLossDelta == null || Number.isNaN(stopLossDelta)
+      ? ''
+      : stopLossDelta > 0
+        ? styles.riskPositive
+        : stopLossDelta < 0
+          ? styles.riskNegative
+          : styles.riskNeutral;
+  const takeProfitDeltaClass =
+    takeProfitDelta == null || Number.isNaN(takeProfitDelta)
+      ? ''
+      : takeProfitDelta > 0
+        ? styles.riskPositive
+        : takeProfitDelta < 0
+          ? styles.riskNegative
+          : styles.riskNeutral;
+  const stopLossPercentClass =
+    stopLossPercent == null || Number.isNaN(stopLossPercent)
+      ? ''
+      : stopLossPercent > 0
+        ? styles.riskPositive
+        : stopLossPercent < 0
+          ? styles.riskNegative
+          : styles.riskNeutral;
+  const takeProfitPercentClass =
+    takeProfitPercent == null || Number.isNaN(takeProfitPercent)
+      ? ''
+      : takeProfitPercent > 0
+        ? styles.riskPositive
+        : takeProfitPercent < 0
+          ? styles.riskNegative
+          : styles.riskNeutral;
+  const stopLossExpectationClass =
+    stopLossExpectation == null || Number.isNaN(stopLossExpectation)
+      ? styles.riskNeutralValue
+      : stopLossExpectation < 0
+        ? styles.riskLossValue
+        : stopLossExpectation > 0
+          ? styles.riskProfitValue
+          : styles.riskNeutralValue;
+  const takeProfitExpectationClass =
+    takeProfitExpectation == null || Number.isNaN(takeProfitExpectation)
+      ? styles.riskNeutralValue
+      : takeProfitExpectation < 0
+        ? styles.riskLossValue
+        : takeProfitExpectation > 0
+          ? styles.riskProfitValue
+          : styles.riskNeutralValue;
+  const riskRewardDisplay = riskRewardRatio != null ? `${riskRewardRatio.toFixed(2)}:1` : '—';
 
   const formattedLastPrice = formatPriceWithTick(effectiveClosePrice, positionSymbol, {
     tickSize: priceTickSize
@@ -754,7 +876,7 @@ function MarketMonitorPanel({
           </section>
           <div className={styles.riskCard}>
             <div className={styles.riskHeader}>
-              <span>Risk Rules</span>
+              <span>风险规则</span>
               <label className={styles.switch}>
                 <input
                   type="checkbox"
@@ -762,7 +884,7 @@ function MarketMonitorPanel({
                   onChange={handleToggleRule}
                   disabled={!riskRule}
                 />
-                <span>Activate</span>
+                <span>激活</span>
               </label>
             </div>
             <div className={styles.riskMeta}>
@@ -771,9 +893,9 @@ function MarketMonitorPanel({
                 : '当前未配置专属风险规则'}
             </div>
             <div className={styles.riskFields}>
-              <div className={styles.riskField}>
-                <span className={styles.riskLabel}>Stop-loss</span>
-                <div className={styles.riskControl}>
+              <div className={`${styles.riskField} ${styles.riskStopLoss}`}>
+                <span className={styles.riskFieldLabel}>止损</span>
+                <div className={styles.riskFieldValue}>
                   {fixedRule ? (
                     <input
                       type="number"
@@ -790,12 +912,15 @@ function MarketMonitorPanel({
                   ) : (
                     <span className={styles.readonlyValue}>{formatNumber(resolvedStopLoss)}</span>
                   )}
-                  <span className={styles.riskPercent}>{formatPercent(stopLossPercent)}</span>
+                </div>
+                <div className={styles.riskFieldDelta}>
+                  <span className={stopLossDeltaClass}>{formatSignedNumber(stopLossDelta)}</span>
+                  <span className={stopLossPercentClass}>{formatPercent(stopLossPercent)}</span>
                 </div>
               </div>
-              <div className={styles.riskField}>
-                <span className={styles.riskLabel}>Take-profit</span>
-                <div className={styles.riskControl}>
+              <div className={`${styles.riskField} ${styles.riskTakeProfit}`}>
+                <span className={styles.riskFieldLabel}>止盈</span>
+                <div className={styles.riskFieldValue}>
                   {fixedRule ? (
                     <input
                       type="number"
@@ -812,8 +937,29 @@ function MarketMonitorPanel({
                   ) : (
                     <span className={styles.readonlyValue}>{formatNumber(resolvedTakeProfit)}</span>
                   )}
-                  <span className={styles.riskPercent}>{formatPercent(takeProfitPercent)}</span>
                 </div>
+                <div className={styles.riskFieldDelta}>
+                  <span className={takeProfitDeltaClass}>{formatSignedNumber(takeProfitDelta)}</span>
+                  <span className={takeProfitPercentClass}>{formatPercent(takeProfitPercent)}</span>
+                </div>
+              </div>
+            </div>
+            <div className={styles.riskSummary}>
+              <div className={`${styles.riskSummaryItem} ${styles.riskSummaryLoss}`}>
+                <span className={styles.riskSummaryLabel}>止损预期</span>
+                <span className={`${styles.riskSummaryValue} ${stopLossExpectationClass}`}>
+                  {formatCurrency(stopLossExpectation)}
+                </span>
+              </div>
+              <div className={`${styles.riskSummaryItem} ${styles.riskSummaryCenter}`}>
+                <span className={styles.riskSummaryLabel}>RRR</span>
+                <span className={styles.riskSummaryValue}>{riskRewardDisplay}</span>
+              </div>
+              <div className={`${styles.riskSummaryItem} ${styles.riskSummaryProfit}`}>
+                <span className={styles.riskSummaryLabel}>止盈预期</span>
+                <span className={`${styles.riskSummaryValue} ${takeProfitExpectationClass}`}>
+                  {formatCurrency(takeProfitExpectation)}
+                </span>
               </div>
             </div>
             <div className={styles.riskActions}>
@@ -823,7 +969,7 @@ function MarketMonitorPanel({
                 onClick={handleSaveRules}
                 disabled={!canSave || riskRuleSaving}
               >
-                Save Rules
+                保存规则
               </button>
             </div>
           </div>
