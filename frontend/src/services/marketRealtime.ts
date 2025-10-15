@@ -56,6 +56,7 @@ interface MarketRealtimeClientOptions {
   tokenProvider: () => string | null;
   symbolProvider: () => string | null;
   timeframeProvider: () => string | null;
+  durationProvider?: () => number | null;
   pollIntervalMs?: number;
   symbolMetadataProvider?: (symbol: string | null) => { tickSize?: number | null } | null;
 }
@@ -119,6 +120,7 @@ export class MarketRealtimeClient {
   private readonly tokenProvider: () => string | null;
   private readonly symbolProvider: () => string | null;
   private readonly timeframeProvider: () => string | null;
+  private readonly durationProvider?: () => number | null;
   private readonly pollIntervalMs: number;
   private readonly symbolMetadataProvider?: (symbol: string | null) => { tickSize?: number | null } | null;
   private socketHandle: WebSocketSubscription | null = null;
@@ -137,6 +139,7 @@ export class MarketRealtimeClient {
     this.tokenProvider = options.tokenProvider;
     this.symbolProvider = options.symbolProvider;
     this.timeframeProvider = options.timeframeProvider;
+    this.durationProvider = options.durationProvider;
     this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL;
     this.symbolMetadataProvider = options.symbolMetadataProvider;
     this.lastSubscribedTopics = this.getDefaultTopics();
@@ -397,10 +400,12 @@ export class MarketRealtimeClient {
       return;
     }
     try {
-      this.log('polling latest market snapshot', { symbol, timeframe });
+      const durationSeconds = this.durationProvider?.() ?? null;
+      this.log('polling latest market snapshot', { symbol, timeframe, durationSeconds });
       const snapshot = await loadMarketSnapshot(token, {
         symbol,
         timeframe,
+        durationSeconds: durationSeconds ?? undefined,
         refreshAvailability: false
       });
       if (snapshot.kline) {
@@ -944,7 +949,8 @@ export class MarketRealtimeClient {
       context.intervalSeconds = aggregationWindow.intervalSeconds;
     }
     if (!context.durationSeconds) {
-      context.durationSeconds = aggregationWindow.durationSeconds;
+      const requestedDuration = this.durationProvider?.();
+      context.durationSeconds = requestedDuration ?? aggregationWindow.durationSeconds;
     }
     return context;
   }
@@ -1273,11 +1279,12 @@ export class MarketRealtimeClient {
     const symbol = this.symbolProvider();
     const timeframe = this.timeframeProvider();
     const window = resolveAggregationWindow(timeframe ?? null);
+    const requestedDuration = this.durationProvider?.() ?? null;
     const normalized = normalizeBarEventPayload(data, {
       symbol,
       timeframe,
       intervalSeconds: window.intervalSeconds,
-      durationSeconds: window.durationSeconds
+      durationSeconds: requestedDuration ?? window.durationSeconds
     });
     if (!normalized) {
       this.log('bar payload ignored after normalization');
@@ -1385,7 +1392,8 @@ export class MarketRealtimeClient {
     const timeframe = context.timeframe ?? this.timeframeProvider();
     const window = resolveAggregationWindow(timeframe ?? null);
     const intervalSeconds = context.intervalSeconds ?? window.intervalSeconds;
-    const durationSeconds = context.durationSeconds ?? window.durationSeconds;
+    const durationSeconds =
+      context.durationSeconds ?? this.durationProvider?.() ?? window.durationSeconds;
     const symbol = context.symbol ?? this.symbolProvider() ?? '';
 
     this.log('dispatching historical bars snapshot', {
