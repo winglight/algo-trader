@@ -506,3 +506,46 @@ async def test_positions_endpoint_applies_normalization_rules() -> None:
         assert aapl["avg_cost"] == pytest.approx(190.0)
         assert aapl["price_scale"] == pytest.approx(1.0)
         assert aapl["price_scale_source"] == "default"
+
+
+@pytest.mark.anyio("asyncio")
+async def test_positions_endpoint_uses_default_normalization_rules() -> None:
+    redis_manager = DummyRedisManager()
+    account_id = "DU777777"
+    ib_client = DummyIBClient(
+        _build_summary(account_id),
+        [
+            PositionItem(
+                account=account_id,
+                contract_id=42,
+                symbol="MNQ",
+                sec_type="FUT",
+                exchange="CME",
+                currency="USD",
+                position=1.0,
+                avg_cost=15800.0,
+            )
+        ],
+    )
+
+    resources = AccountServiceResources(
+        redis_manager=redis_manager,
+        ib_client_factory=lambda: ib_client,  # type: ignore[arg-type]
+    )
+
+    settings = AccountServiceSettings(
+        cors_enabled=False,
+        publish_on_startup=False,
+    )
+
+    app = create_app(settings=settings, resources=resources)
+
+    with TestClient(app) as client:
+        response = client.get("/positions")
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["count"] == 1
+        mnq = payload["positions"][0]
+        assert mnq["avg_cost"] == pytest.approx(7900.0)
+        assert mnq["price_scale"] == pytest.approx(0.5)
+        assert mnq["price_scale_source"].startswith("rule.")

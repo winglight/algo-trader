@@ -159,6 +159,18 @@ async def websocket_events(websocket: WebSocket) -> None:
                                 normalizer=price_normalizer,
                             )
                         )
+                        if stream_manager is not None:
+                            try:
+                                await stream_manager.register_subscription(
+                                    client_id,
+                                    details,
+                                )
+                            except Exception as exc:  # pragma: no cover - defensive
+                                LOGGER.warning(
+                                    "Failed to register polling stream for subscription %s: %s",
+                                    details.record.subscription_id,
+                                    exc,
+                                )
 
             if (
                 coordinator

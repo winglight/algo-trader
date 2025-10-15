@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from src.common import DEFAULT_PRICE_NORMALIZATION_RULES
 from src.risk_service.config import load_risk_service_settings
 
 
@@ -12,7 +13,9 @@ def test_risk_settings_include_market_channels() -> None:
     assert settings.market_data_bar_channel == "market.bar"
     assert settings.account_channel_prefix == ""
     assert settings.account_positions_channel == "account.positions"
-    assert settings.price_normalization_rules == {}
+    assert settings.price_normalization_rules == dict(
+        DEFAULT_PRICE_NORMALIZATION_RULES
+    )
 
 
 def test_risk_settings_respect_market_channel_overrides() -> None:
@@ -33,7 +36,9 @@ def test_risk_settings_respect_market_channel_overrides() -> None:
     assert settings.market_data_bar_channel == "qa.market.bar"
     assert settings.account_channel_prefix == "qa."
     assert settings.account_positions_channel == "qa.account.positions"
-    assert settings.price_normalization_rules == {}
+    assert settings.price_normalization_rules == dict(
+        DEFAULT_PRICE_NORMALIZATION_RULES
+    )
 
 
 def test_risk_settings_parse_price_rules() -> None:

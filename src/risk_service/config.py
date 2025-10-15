@@ -6,6 +6,8 @@ import os
 from dataclasses import dataclass, field
 from typing import Mapping, Tuple
 
+from ..common.pricing_defaults import DEFAULT_PRICE_NORMALIZATION_RULES
+
 __all__ = ["RiskServiceSettings", "load_risk_service_settings"]
 
 
@@ -43,7 +45,9 @@ class RiskServiceSettings:
     market_data_bar_channel: str = "market.bar"
     account_channel_prefix: str = ""
     account_positions_channel: str = "account.positions"
-    price_normalization_rules: Mapping[str, float] = field(default_factory=dict)
+    price_normalization_rules: Mapping[str, float] = field(
+        default_factory=lambda: dict(DEFAULT_PRICE_NORMALIZATION_RULES)
+    )
 
 
 def _split_env_list(value: str | None) -> tuple[str, ...]:
