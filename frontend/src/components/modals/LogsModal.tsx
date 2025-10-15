@@ -101,6 +101,34 @@ function LogsModal({ open, onClose }: LogsModalProps) {
   const [customEnd, setCustomEnd] = useState(toInputValue(logsState.filters.end));
   const logStreamRef = useRef<HTMLDivElement | null>(null);
 
+  const filtersSnapshotRef = useRef<{
+    moduleSelect: string;
+    rangeSelect: 'today' | 'week' | 'custom';
+    levelSelect: string;
+    requestInput: string;
+    searchInput: string;
+    customStart: string;
+    customEnd: string;
+  }>({
+    moduleSelect,
+    rangeSelect,
+    levelSelect,
+    requestInput,
+    searchInput,
+    customStart,
+    customEnd
+  });
+
+  filtersSnapshotRef.current = {
+    moduleSelect,
+    rangeSelect,
+    levelSelect,
+    requestInput,
+    searchInput,
+    customStart,
+    customEnd
+  };
+
   useEffect(() => {
     if (!open) {
       return;
@@ -258,14 +286,24 @@ function LogsModal({ open, onClose }: LogsModalProps) {
   const loading = logsState.status === 'loading';
 
   const handleApplyFilters = useCallback(() => {
-    const trimmedSearch = searchInput.trim();
-    const trimmedRequest = requestInput.trim();
-    const { start, end } = resolveRange(rangeSelect, customStart, customEnd);
-    const baseLevels = levelSelect === 'all' ? [] : [levelSelect.toUpperCase()];
-    const expandedLevels = expandLevels(baseLevels);
-    const selectedModule = moduleSelect || 'all';
+    const {
+      searchInput: currentSearch,
+      requestInput: currentRequest,
+      rangeSelect: currentRange,
+      customStart: currentCustomStart,
+      customEnd: currentCustomEnd,
+      levelSelect: currentLevel,
+      moduleSelect: currentModule
+    } = filtersSnapshotRef.current;
 
-    dispatch(setRange(rangeSelect));
+    const trimmedSearch = currentSearch.trim();
+    const trimmedRequest = currentRequest.trim();
+    const { start, end } = resolveRange(currentRange, currentCustomStart, currentCustomEnd);
+    const baseLevels = currentLevel === 'all' ? [] : [currentLevel.toUpperCase()];
+    const expandedLevels = expandLevels(baseLevels);
+    const selectedModule = currentModule || 'all';
+
+    dispatch(setRange(currentRange));
     dispatch(setModule(selectedModule));
     dispatch(setRequestId(trimmedRequest));
     dispatch(setSearch(trimmedSearch));
@@ -282,16 +320,7 @@ function LogsModal({ open, onClose }: LogsModalProps) {
         module: selectedModule
       })
     );
-  }, [
-    customEnd,
-    customStart,
-    dispatch,
-    levelSelect,
-    moduleSelect,
-    rangeSelect,
-    requestInput,
-    searchInput
-  ]);
+  }, [dispatch]);
 
   const applyDebounceRef = useRef<number | null>(null);
 
