@@ -17,7 +17,7 @@ import {
 import { listOrders } from '@services/ordersApi';
 import { listNotifications } from '@services/notificationsApi';
 import { fetchMarketDirectory } from '@services/marketDirectoryApi';
-import { loadMarketSnapshot } from '@services/marketApi';
+import { loadMarketSnapshot, resolveDurationSeconds } from '@services/marketApi';
 import {
   fetchRiskEvents,
   fetchRiskMetrics,
@@ -35,9 +35,23 @@ const fallbackTimeframes: TimeframeOption[] = [
   { value: '1m', label: '1分' },
   { value: '5m', label: '5分' },
   { value: '15m', label: '15分' },
-  { value: '1h', label: '1小时' },
-  { value: '1d', label: '日线' }
+  { value: '1h', label: '1小时' }
 ];
+const preferredDefaultTimeframe = '5m';
+const preferredDefaultDuration = '1D';
+const allowedTimeframeOrder = ['1m', '5m', '15m', '1h'] as const;
+
+const ensureAllowedTimeframes = (options: TimeframeOption[]): TimeframeOption[] => {
+  const provided = new Map<string, TimeframeOption>();
+  for (const option of options) {
+    if (allowedTimeframeOrder.includes(option.value as (typeof allowedTimeframeOrder)[number])) {
+      provided.set(option.value, option);
+    }
+  }
+  return allowedTimeframeOrder
+    .map((value) => provided.get(value) ?? fallbackTimeframes.find((item) => item.value === value) ?? null)
+    .filter((item): item is TimeframeOption => Boolean(item));
+};
 
 const createDepthSnapshot = (symbol: string | null): DepthSnapshot => ({
   bids: [],
@@ -203,13 +217,15 @@ export const initializeDashboard = createAsyncThunk<DashboardInitializationPaylo
     try {
       const directory = await fetchMarketDirectory(token);
       symbols = directory.symbols;
-      timeframes = directory.timeframes;
+      timeframes = ensureAllowedTimeframes(directory.timeframes);
     } catch (error) {
       console.warn('加载行情目录失败，将使用默认周期选项：', error);
     }
 
     if (!timeframes.length) {
-      timeframes = fallbackTimeframes;
+      timeframes = ensureAllowedTimeframes(fallbackTimeframes);
+    } else {
+      timeframes = ensureAllowedTimeframes(timeframes);
     }
 
     const candidateSymbol =
@@ -229,7 +245,11 @@ export const initializeDashboard = createAsyncThunk<DashboardInitializationPaylo
     thunkAPI.dispatch(setPositions(positions));
 
     const selectedSymbol = candidateSymbol ?? symbols[0]?.symbol ?? null;
-    const selectedTimeframe = timeframes[0]?.value ?? fallbackTimeframes[0].value;
+    const selectedTimeframe =
+      timeframes.find((item) => item.value === preferredDefaultTimeframe)?.value ??
+      timeframes[0]?.value ??
+      fallbackTimeframes.find((item) => item.value === preferredDefaultTimeframe)?.value ??
+      fallbackTimeframes[0].value;
 
     let marketKline: DashboardData['marketKline'] = null;
     let marketAvailability: DashboardData['marketAvailability'] = null;
@@ -239,7 +259,8 @@ export const initializeDashboard = createAsyncThunk<DashboardInitializationPaylo
       try {
         const marketSnapshot = await loadMarketSnapshot(token, {
           symbol: selectedSymbol,
-          timeframe: selectedTimeframe
+          timeframe: selectedTimeframe,
+          durationSeconds: resolveDurationSeconds(preferredDefaultDuration) ?? undefined
         });
         marketKline = marketSnapshot.kline ?? null;
         marketAvailability = marketSnapshot.availability ?? null;
