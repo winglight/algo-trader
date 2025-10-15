@@ -402,7 +402,12 @@ export interface MarketTickerSnapshot {
   updatedAt?: string;
 }
 
-export type MarketFallbackMode = 'websocket' | 'http-polling';
+export type MarketConnectionStatus =
+  | 'idle'
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'failed';
 
 export type MarketSubscriptionStatus = 'idle' | 'pending' | 'ready' | 'failed';
 
@@ -418,6 +423,7 @@ export interface MarketSubscriptionState {
   status: MarketSubscriptionStatus;
   metadata: MarketSubscriptionMetadata | null;
   error: string | null;
+  connectionStatus: MarketConnectionStatus;
 }
 
 export interface DashboardData {
