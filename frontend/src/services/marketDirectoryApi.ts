@@ -89,6 +89,8 @@ const normaliseTimeframeValue = (value: string | null | undefined): string | nul
 
 const timeframeLikePattern = /^(?:bar_)?\d+[smhdw]s?$/i;
 
+const hasAlphabeticCharacter = (value: string): boolean => /[A-Za-z]/.test(value);
+
 const normaliseSymbolValue = (value: string | null | undefined): string | null => {
   if (!value) {
     return null;
@@ -101,7 +103,8 @@ const normaliseSymbolValue = (value: string | null | undefined): string | null =
   if (
     timeframeLikePattern.test(withoutPrefix) ||
     withoutPrefix.toLowerCase() === 'bars' ||
-    withoutPrefix.includes('=')
+    withoutPrefix.includes('=') ||
+    !hasAlphabeticCharacter(withoutPrefix)
   ) {
     return null;
   }
@@ -206,4 +209,9 @@ export const fetchMarketDirectory = async (token: string): Promise<MarketDirecto
     timeframes,
     lastRefreshed: payload.last_refreshed ?? null
   };
+};
+
+export const __TESTING__ = {
+  normaliseSymbolValue,
+  extractSymbolFromPath
 };
