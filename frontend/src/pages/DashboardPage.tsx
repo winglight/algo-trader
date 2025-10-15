@@ -34,7 +34,7 @@ import { useAppDispatch, useAppSelector } from '@store/hooks';
 import type { RootState } from '@store/index';
 import { initializeDashboard } from '@store/thunks/initializeDashboard';
 import { fetchMarketSnapshot } from '@store/thunks/fetchMarketSnapshot';
-import { setSelectedSymbol, setSelectedTimeframe, updateDepthSnapshot } from '@store/slices/marketSlice';
+import { setSelectedSymbol, updateDepthSnapshot } from '@store/slices/marketSlice';
 import { fetchNotifications } from '@store/thunks/notifications';
 import { refreshAccountSummary, refreshAccountPositions } from '@store/thunks/account';
 import { cancelOrderById, closePosition, fetchOrders, reversePosition, submitOrder } from '@store/thunks/orders';
@@ -57,7 +57,7 @@ import styles from './DashboardPage.module.css';
 import { resetOrderCreation } from '@store/slices/ordersSlice';
 import { resetRiskRuleSave } from '@store/slices/riskSlice';
 import { resetStrategySave } from '@store/slices/strategiesSlice';
-import { setMonitorActive as setMonitorActiveAction, setMonitorDuration } from '@store/slices/monitorSlice';
+import { setMonitorActive as setMonitorActiveAction } from '@store/slices/monitorSlice';
 import type { UpsertRiskRuleInput } from '@services/riskApi';
 import { computeRiskTargets } from '../utils/riskDefaults';
 import { toUpsertInputFromRule } from '../utils/riskRules';
@@ -158,16 +158,49 @@ function DashboardPage() {
   const token = useAppSelector((state) => state.auth.token);
   const riskDefaults = useAppSelector((state) => state.system.info?.riskDefaults ?? null);
 
-  const monitorDurationSeconds = useMemo(() => {
-    const resolved = resolveDurationSeconds(monitorDuration);
-    return resolved ?? undefined;
-  }, [monitorDuration]);
-
-  const effectiveSymbol = useMemo(() => selectedSymbol ?? symbols[0]?.symbol ?? '', [selectedSymbol, symbols]);
-  const effectiveTimeframe = useMemo(
-    () => selectedTimeframe ?? timeframes[0]?.value ?? '',
+  const fallbackTimeframe = useMemo(
+    () => selectedTimeframe ?? timeframes[0]?.value ?? '5m',
     [selectedTimeframe, timeframes]
   );
+  const fallbackDuration = useMemo(() => monitorDuration ?? '1D', [monitorDuration]);
+  const [chartTimeframe, setChartTimeframe] = useState<string>(fallbackTimeframe);
+  const [chartDuration, setChartDuration] = useState<string>(fallbackDuration);
+
+  useEffect(() => {
+    const available = new Set(timeframes.map((item) => item.value));
+    setChartTimeframe((previous) => {
+      if (!previous) {
+        return fallbackTimeframe;
+      }
+      if (available.size > 0 && !available.has(previous)) {
+        return fallbackTimeframe;
+      }
+      return previous;
+    });
+  }, [fallbackTimeframe, timeframes]);
+
+  useEffect(() => {
+    setChartDuration((previous) => {
+      if (previous) {
+        const resolved = resolveDurationSeconds(previous);
+        if (resolved != null) {
+          return previous;
+        }
+      }
+      return fallbackDuration;
+    });
+  }, [fallbackDuration]);
+
+  const chartDurationSeconds = useMemo(() => {
+    const resolved = resolveDurationSeconds(chartDuration);
+    if (resolved != null) {
+      return resolved;
+    }
+    const fallbackResolved = resolveDurationSeconds(fallbackDuration);
+    return fallbackResolved ?? undefined;
+  }, [chartDuration, fallbackDuration]);
+
+  const effectiveSymbol = useMemo(() => selectedSymbol ?? symbols[0]?.symbol ?? '', [selectedSymbol, symbols]);
   const selectedPosition = useMemo(
     () => positions.find((item) => item.symbol === effectiveSymbol) ?? null,
     [positions, effectiveSymbol]
@@ -188,6 +221,8 @@ function DashboardPage() {
   const ordersReady = ordersState.status === 'succeeded' || ordersState.status === 'loading';
   const notificationsReady = notificationsStatus === 'succeeded' || notificationsStatus === 'loading';
 
+  const chartTimeframeRef = useRef<string | null>(chartTimeframe || null);
+  const chartDurationSecondsRef = useRef<number | null>(chartDurationSeconds ?? null);
   const marketRealtimeRef = useRef<MarketRealtimeClient | null>(null);
   const riskRealtimeRef = useRef<RiskRealtimeClient | null>(null);
   const ordersRealtimeRef = useRef<OrdersRealtimeClient | null>(null);
@@ -213,6 +248,14 @@ function DashboardPage() {
   const orderCreationError = ordersState.createError ?? null;
   const riskRuleSaveStatus = riskState.saveStatus;
   const riskRuleSaveError = riskState.saveError ?? null;
+
+  useEffect(() => {
+    chartTimeframeRef.current = chartTimeframe || null;
+  }, [chartTimeframe]);
+
+  useEffect(() => {
+    chartDurationSecondsRef.current = chartDurationSeconds ?? null;
+  }, [chartDurationSeconds]);
 
   useEffect(() => {
     if (accountStatus === 'idle' && token) {
@@ -249,8 +292,13 @@ function DashboardPage() {
       dispatch,
       tokenProvider: () => store.getState().auth.token,
       symbolProvider: () => store.getState().market.selectedSymbol ?? null,
-      timeframeProvider: () => store.getState().market.selectedTimeframe ?? null,
+      timeframeProvider: () =>
+        chartTimeframeRef.current ?? store.getState().market.selectedTimeframe ?? null,
       durationProvider: () => {
+        const duration = chartDurationSecondsRef.current;
+        if (duration != null) {
+          return duration;
+        }
         const state = store.getState();
         const resolved = resolveDurationSeconds(state.monitor.duration ?? null);
         return resolved ?? null;
@@ -286,11 +334,12 @@ function DashboardPage() {
   }, [dispatch, marketStatus, monitorActive, store, token]);
 
   useEffect(() => {
-    if (!monitorActive || !selectedSymbol || !selectedTimeframe) {
+    const timeframeForSubscription = chartTimeframe || selectedTimeframe;
+    if (!monitorActive || !selectedSymbol || !timeframeForSubscription) {
       return;
     }
     marketRealtimeRef.current?.refreshSubscription();
-  }, [monitorActive, selectedSymbol, selectedTimeframe]);
+  }, [chartTimeframe, monitorActive, selectedSymbol, selectedTimeframe]);
 
   const formatSubscriptionNotice = useCallback((symbolHint?: string | null, timeframeHint?: string | null) => {
     const detail = [symbolHint, timeframeHint]
@@ -305,6 +354,7 @@ function DashboardPage() {
         marketSubscription.metadata?.symbol ?? selectedSymbol ?? symbols[0]?.symbol ?? null;
       const timeframeHint =
         marketSubscription.metadata?.timeframe ??
+        chartTimeframe ??
         selectedTimeframe ??
         timeframes[0]?.value ??
         null;
@@ -317,6 +367,7 @@ function DashboardPage() {
     marketSubscription.metadata?.symbol,
     marketSubscription.metadata?.timeframe,
     marketSubscription.status,
+    chartTimeframe,
     selectedSymbol,
     selectedTimeframe,
     symbols,
@@ -448,24 +499,18 @@ function DashboardPage() {
   }, [dispatch, store, strategiesStatus, token]);
 
   useEffect(() => {
-    if (!monitorActive || !selectedSymbol || !selectedTimeframe || !token) {
+    if (!monitorActive || !selectedSymbol || !chartTimeframe || !token) {
       return;
     }
     void dispatch(
       fetchMarketSnapshot({
         symbol: selectedSymbol,
-        timeframe: selectedTimeframe,
-        durationSeconds: monitorDurationSeconds
+        timeframe: chartTimeframe,
+        durationSeconds: chartDurationSeconds,
+        refreshAvailability: true
       })
     );
-  }, [
-    dispatch,
-    monitorActive,
-    monitorDurationSeconds,
-    selectedSymbol,
-    selectedTimeframe,
-    token
-  ]);
+  }, [chartDurationSeconds, chartTimeframe, dispatch, monitorActive, selectedSymbol, token]);
 
   useEffect(() => {
     if (notificationsStatus === 'idle' && token) {
@@ -504,17 +549,17 @@ function DashboardPage() {
       if (marketSubscription.status !== 'ready') {
         marketRealtimeRef.current?.refreshSubscription();
         setSubscriptionNotice(
-          formatSubscriptionNotice(symbol, selectedTimeframe ?? timeframes[0]?.value ?? null)
+          formatSubscriptionNotice(symbol, chartTimeframe ?? timeframes[0]?.value ?? null)
         );
       }
 
       if (symbol === selectedSymbol) {
-        if (selectedTimeframe) {
+        if (chartTimeframe) {
           void dispatch(
             fetchMarketSnapshot({
               symbol,
-              timeframe: selectedTimeframe,
-              durationSeconds: monitorDurationSeconds,
+              timeframe: chartTimeframe,
+              durationSeconds: chartDurationSeconds,
               refreshAvailability: true
             })
           );
@@ -534,12 +579,12 @@ function DashboardPage() {
       }
     },
     [
+      chartDurationSeconds,
+      chartTimeframe,
       dispatch,
       formatSubscriptionNotice,
       marketSubscription.status,
-      monitorDurationSeconds,
       selectedSymbol,
-      selectedTimeframe,
       timeframes
     ]
   );
@@ -547,80 +592,49 @@ function DashboardPage() {
   const handleTimeframeChange = useCallback(
     (timeframe: string) => {
       dispatch(setMonitorActiveAction(true));
+      setChartTimeframe(timeframe);
 
       if (marketSubscription.status !== 'ready') {
-        marketRealtimeRef.current?.refreshSubscription();
         setSubscriptionNotice(
           formatSubscriptionNotice(selectedSymbol ?? symbols[0]?.symbol ?? null, timeframe ?? null)
         );
       }
-      if (selectedSymbol) {
-        void dispatch(
-          fetchMarketSnapshot({
-            symbol: selectedSymbol,
-            timeframe,
-            durationSeconds: monitorDurationSeconds,
-            refreshAvailability: true
-          })
-        );
-      }
-
-      if (timeframe !== selectedTimeframe) {
-        dispatch(setSelectedTimeframe(timeframe));
-      }
     },
-    [
-      dispatch,
-      formatSubscriptionNotice,
-      marketSubscription.status,
-      monitorDurationSeconds,
-      selectedSymbol,
-      selectedTimeframe,
-      symbols
-    ]
+    [dispatch, formatSubscriptionNotice, marketSubscription.status, selectedSymbol, symbols]
   );
 
   const handleToggleMonitor = useCallback(() => {
     const next = !monitorActive;
     dispatch(setMonitorActiveAction(next));
-    if (next && selectedSymbol && selectedTimeframe) {
+    if (next && selectedSymbol && chartTimeframe) {
       void dispatch(
         fetchMarketSnapshot({
           symbol: selectedSymbol,
-          timeframe: selectedTimeframe,
-          durationSeconds: monitorDurationSeconds,
+          timeframe: chartTimeframe,
+          durationSeconds: chartDurationSeconds,
           refreshAvailability: true
         })
       );
     }
-  }, [
-    dispatch,
-    monitorActive,
-    monitorDurationSeconds,
-    selectedSymbol,
-    selectedTimeframe
-  ]);
+  }, [chartDurationSeconds, chartTimeframe, dispatch, monitorActive, selectedSymbol]);
 
-  const handleDurationChange = useCallback(
-    (duration: string) => {
-      dispatch(setMonitorDuration(duration));
-    },
-    [dispatch]
-  );
+  const handleDurationChange = useCallback((duration: string) => {
+    setChartDuration(duration);
+  }, []);
 
   const handleRefreshMonitor = useCallback(() => {
-    if (!selectedSymbol || !selectedTimeframe) {
+    if (!selectedSymbol || !chartTimeframe) {
       return;
     }
     void dispatch(
       fetchMarketSnapshot({
         symbol: selectedSymbol,
-        timeframe: selectedTimeframe,
-        durationSeconds: monitorDurationSeconds,
+        timeframe: chartTimeframe,
+        durationSeconds: chartDurationSeconds,
         refreshAvailability: true
       })
     );
-  }, [dispatch, monitorDurationSeconds, selectedSymbol, selectedTimeframe]);
+  }, [chartDurationSeconds, chartTimeframe, dispatch, selectedSymbol]);
 
   const handleRetryRealtimeConnection = useCallback(() => {
     const client = marketRealtimeRef.current;
@@ -1017,7 +1031,7 @@ function DashboardPage() {
             symbols={symbols}
             selectedSymbol={effectiveSymbol}
             timeframes={timeframes}
-            selectedTimeframe={effectiveTimeframe}
+            selectedTimeframe={chartTimeframe}
             bars={kline?.bars ?? []}
             ticker={ticker ?? null}
             availability={availability ?? null}
@@ -1027,7 +1041,7 @@ function DashboardPage() {
             monitorActive={monitorActive}
             domSeries={domSeries}
             signals={domSignals}
-            selectedDuration={monitorDuration}
+            selectedDuration={chartDuration}
             position={selectedPosition}
             riskRule={inlineRiskRule}
             riskRuleSaving={riskRuleSaveStatus === 'loading'}
