@@ -22,6 +22,7 @@ from ..redis_client.pubsub import PubSubChannel
 from ..server.docs_ui import configure_redoc_docs
 from ..server.middleware import RequestIdMiddleware
 from .config import MarketDataApiSettings, load_market_data_settings
+from .environment import ensure_market_data_env_loaded
 from .persistence import ParquetPersistenceWorker
 from .query import MarketDataQueryService
 from .resources import MarketDataApiResources
@@ -67,6 +68,8 @@ def create_app(
     resources: MarketDataApiResources | None = None,
 ) -> FastAPI:
     """Create and configure the Market Data API FastAPI application."""
+
+    ensure_market_data_env_loaded()
 
     settings = settings or MarketDataApiSettings()
     provided_resources = resources
