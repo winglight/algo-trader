@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Callable, Mapping, TYPE_CHECKING
 
 from .discovery import discover_strategy_templates
@@ -176,7 +176,7 @@ class StrategyServiceResources:
         if self.performance_service is None:
             return
 
-        timestamp = datetime.utcnow()
+        timestamp = datetime.now(timezone.utc)
         for index, order in enumerate(orders):
             try:
                 quantity = float(order.get("quantity", 0.0))

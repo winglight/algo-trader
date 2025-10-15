@@ -20,6 +20,7 @@ import type {
   StrategyDistributionPoint
 } from '@features/dashboard/types';
 import { resolveRequestUrl } from './config.js';
+import { normalizeTimestampToUtc } from '../utils/timezone.js';
 
 export interface StrategyTemplatePayload {
   identifier: string;
@@ -635,7 +636,7 @@ const mapMetricsSnapshot = (
   const period = (payload as StrategyMetricsResponse).period ?? fallbackPeriod ?? null;
   return {
     metrics: normalized,
-    updatedAt: typeof updatedAt === 'string' ? updatedAt : null,
+    updatedAt: typeof updatedAt === 'string' ? normalizeTimestampToUtc(updatedAt) ?? null : null,
     period
   };
 };
@@ -655,7 +656,10 @@ const mapOrderItem = (payload: StrategyOrderPayload, index: number, strategyId: 
   }
   return {
     id: typeof orderId === 'string' ? orderId : `${strategyId}-${index}`,
-    timestamp: typeof timestampRaw === 'string' ? timestampRaw : new Date().toISOString(),
+    timestamp:
+      typeof timestampRaw === 'string'
+        ? normalizeTimestampToUtc(timestampRaw) ?? new Date().toISOString()
+        : new Date().toISOString(),
     side: typeof payload.side === 'string' ? payload.side : 'UNKNOWN',
     quantity,
     price,
@@ -700,7 +704,11 @@ const mapPerformancePoint = (entry: unknown): StrategyPerformancePoint | null =>
   if (typeof timestampRaw !== 'string' || value === null) {
     return null;
   }
-  return { timestamp: timestampRaw, value };
+  const timestamp = normalizeTimestampToUtc(String(timestampRaw));
+  if (!timestamp) {
+    return null;
+  }
+  return { timestamp, value };
 };
 
 const mapDistributionPoint = (entry: unknown): StrategyDistributionPoint | null => {
@@ -806,7 +814,8 @@ const mapCandlesSnapshot = (payload: StrategyCandlesResponse): StrategyCandlesSn
       continue;
     }
     const candle = entry as Record<string, unknown>;
-    const timestamp = typeof candle.timestamp === 'string' ? candle.timestamp : null;
+    const timestampRaw = typeof candle.timestamp === 'string' ? candle.timestamp : null;
+    const timestamp = timestampRaw ? normalizeTimestampToUtc(timestampRaw) : null;
     const open = toNumber(candle.open);
     const high = toNumber(candle.high);
     const low = toNumber(candle.low);
@@ -825,7 +834,8 @@ const mapCandlesSnapshot = (payload: StrategyCandlesResponse): StrategyCandlesSn
       continue;
     }
     const signal = entry as Record<string, unknown>;
-    const timestamp = typeof signal.timestamp === 'string' ? signal.timestamp : null;
+    const timestampRaw = typeof signal.timestamp === 'string' ? signal.timestamp : null;
+    const timestamp = timestampRaw ? normalizeTimestampToUtc(timestampRaw) : null;
     const price = toNumber(signal.price ?? signal.value ?? signal.level);
     const sideRaw = signal.side ?? signal.type ?? null;
     const pnl = toNumber(signal.pnl ?? signal.delta ?? null);

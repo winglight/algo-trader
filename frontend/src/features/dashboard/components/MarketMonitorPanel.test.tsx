@@ -1,6 +1,7 @@
 import React from 'react';
 import { renderToString } from 'react-dom/server';
 import MarketMonitorPanel from './MarketMonitorPanel';
+import { normalizeTimestampToUtc } from '../../../utils/timezone.js';
 import type {
   DomSignal,
   DomTrendPoint,
@@ -199,6 +200,23 @@ const renderPanel = (
   });
   assert(markup.includes('实时订阅已激活'), 'ready status should indicate active subscription');
   assert(markup.includes('sub-123'), 'ready status should include subscription identifier');
+})();
+
+(() => {
+  const normalized = normalizeTimestampToUtc('2024-06-12T05:00:00');
+  assert(normalized === '2024-06-12T05:00:00.000Z', 'naive ISO timestamps should normalise to UTC');
+  const normalizedWithSpace = normalizeTimestampToUtc('2024-06-12 05:00:00');
+  assert(
+    normalizedWithSpace === '2024-06-12T05:00:00.000Z',
+    'timestamps using space separator should normalise to UTC'
+  );
+  const normalizedWithOffset = normalizeTimestampToUtc('2024-06-12T05:00:00+02:00');
+  assert(
+    normalizedWithOffset === '2024-06-12T03:00:00.000Z',
+    'timestamps with offsets should convert to UTC'
+  );
+  const invalid = normalizeTimestampToUtc('not-a-timestamp');
+  assert(invalid === null, 'invalid timestamps should return null');
 })();
 
 (() => {
