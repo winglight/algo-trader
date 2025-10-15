@@ -27,9 +27,15 @@ const assertDeepEqual = (left: unknown, right: unknown, message: string): void =
   }
 };
 
-const globalContext = globalThis as typeof globalThis & { window?: typeof globalThis };
+const globalContext = globalThis as typeof globalThis & {
+  window?: Window & typeof globalThis;
+  name?: string;
+};
+if (typeof globalContext.name !== 'string') {
+  globalContext.name = '';
+}
 if (!globalContext.window) {
-  globalContext.window = globalContext;
+  globalContext.window = globalContext as Window & typeof globalThis;
 }
 
 import type { AnyAction } from '@reduxjs/toolkit';
@@ -350,7 +356,7 @@ await (async () => {
   assertDeepEqual(upsertPayload.bar, ackBar, 'upsertMarketBar should forward normalized bar');
 })();
 
-(() => {
+void (async () => {
   const dispatched: AnyAction[] = [];
   const dispatch: AppDispatch = ((action: Parameters<AppDispatch>[0]) => {
     if (typeof action === 'function') {

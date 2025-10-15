@@ -6,6 +6,7 @@ import type {
   DomTrendPoint,
   MarketAvailability,
   MarketBar,
+  MarketSubscriptionMetadata,
   MarketSubscriptionState,
   MarketTickerSnapshot,
   PositionItem,
@@ -90,14 +91,16 @@ const baseDomSeries: DomTrendPoint[] = [
   { timestamp: Date.parse('2024-05-01T00:01:00Z'), imbalanceRatio: -0.1, momentum: -0.05 }
 ];
 
+const baseMetadata: MarketSubscriptionMetadata = {
+  id: null,
+  symbol: 'ES',
+  timeframe: '1m',
+  topics: ['market.dom', 'market.ticker']
+};
+
 const baseSubscription: MarketSubscriptionState = {
   status: 'pending',
-  metadata: {
-    id: null,
-    symbol: 'ES',
-    timeframe: '1m',
-    topics: ['market.dom', 'market.ticker']
-  },
+  metadata: baseMetadata,
   error: null,
   connectionStatus: 'connecting'
 };
@@ -110,13 +113,21 @@ const renderPanel = (
   subscriptionOverrides: Partial<MarketSubscriptionState>,
   subscriptionNotice?: string | null
 ) => {
+  const overrideMetadata = subscriptionOverrides.metadata;
+  const metadata: MarketSubscriptionMetadata | null =
+    overrideMetadata === undefined
+      ? baseSubscription.metadata
+      : overrideMetadata === null
+        ? null
+        : {
+            ...baseSubscription.metadata!,
+            ...overrideMetadata
+          };
+
   const subscription: MarketSubscriptionState = {
     ...baseSubscription,
     ...subscriptionOverrides,
-    metadata: {
-      ...baseSubscription.metadata,
-      ...subscriptionOverrides.metadata
-    },
+    metadata,
     connectionStatus
   };
 
