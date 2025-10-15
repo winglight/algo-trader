@@ -521,39 +521,58 @@
   color: var(--color-text-secondary);
 }
 
+
 .riskFields {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: 0.85rem;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 1rem;
 }
 
 .riskField {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 0.4rem;
+  gap: 0.65rem;
+  padding: 1rem 1.05rem;
+  border-radius: 16px;
+  background: linear-gradient(135deg, rgba(59, 130, 246, 0.08), rgba(37, 99, 235, 0.05));
+  border: 1px solid rgba(37, 99, 235, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28);
 }
 
-.riskLabel {
-  font-size: 0.75rem;
-  color: var(--color-text-tertiary);
+.riskStopLoss {
+  background: linear-gradient(135deg, rgba(248, 113, 113, 0.1), rgba(239, 68, 68, 0.05));
+  border-color: rgba(239, 68, 68, 0.24);
+}
+
+.riskTakeProfit {
+  background: linear-gradient(135deg, rgba(34, 197, 94, 0.12), rgba(16, 185, 129, 0.05));
+  border-color: rgba(34, 197, 94, 0.24);
+}
+
+.riskFieldLabel {
+  font-size: 0.8rem;
+  font-weight: 600;
   letter-spacing: 0.05em;
   text-transform: uppercase;
+  color: var(--color-text-secondary);
 }
 
-.riskControl {
+.riskFieldValue {
   display: flex;
   align-items: center;
-  gap: 0.55rem;
 }
 
 .riskInput {
-  flex: 1;
-  background: #f8fafc;
-  border: 1px solid var(--color-border-subtle);
-  border-radius: 10px;
-  padding: 0.45rem 0.65rem;
+  width: 100%;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  border-radius: 12px;
+  padding: 0.65rem 0.75rem;
+  font-size: 1.25rem;
+  font-weight: 600;
   color: var(--color-text-primary);
-  font-size: 0.9rem;
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.08);
 }
 
 .riskInput:disabled {
@@ -562,34 +581,110 @@
 }
 
 .readonlyValue {
-  font-size: 0.95rem;
+  font-size: 1.28rem;
+  font-weight: 600;
   color: var(--color-text-primary);
 }
 
-.riskPercent {
-  min-width: 70px;
-  text-align: right;
-  font-size: 0.78rem;
+.riskFieldDelta {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 0.8rem;
+  gap: 0.5rem;
   color: var(--color-text-tertiary);
+}
+
+.riskPositive {
+  color: #047857;
+}
+
+.riskNegative {
+  color: #b91c1c;
+}
+
+.riskNeutral {
+  color: var(--color-text-tertiary);
+}
+
+.riskSummary {
+  margin-top: 0.5rem;
+  background: linear-gradient(135deg, rgba(250, 204, 21, 0.25), rgba(253, 224, 71, 0.18));
+  border-radius: 14px;
+  padding: 0.85rem 1.1rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 0.9rem;
+  align-items: center;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4);
+}
+
+.riskSummaryItem {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.riskSummaryLabel {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #92400e;
+}
+
+.riskSummaryValue {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--color-text-primary);
+}
+
+.riskLossValue {
+  color: #b91c1c;
+}
+
+.riskProfitValue {
+  color: #047857;
+}
+
+.riskNeutralValue {
+  color: var(--color-text-primary);
+}
+
+.riskSummaryCenter {
+  align-items: center;
+  text-align: center;
+}
+
+.riskSummaryCenter .riskSummaryValue {
+  font-size: 1.15rem;
+}
+
+.riskSummaryLoss {
+  align-items: flex-start;
+}
+
+.riskSummaryProfit {
+  align-items: flex-start;
 }
 
 .riskActions {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.75rem;
-  justify-content: space-between;
-  align-items: center;
+  justify-content: center;
+  padding-top: 0.75rem;
 }
 
 .saveButton {
   border: none;
   border-radius: 999px;
-  padding: 0.45rem 1.4rem;
+  padding: 0.65rem 1.4rem;
   background: linear-gradient(135deg, #60a5fa, #2563eb);
   color: #fff;
   font-weight: 600;
   cursor: pointer;
   transition: transform 0.15s ease, opacity 0.2s ease;
+  width: 100%;
+  max-width: 320px;
 }
 
 .saveButton:disabled {
