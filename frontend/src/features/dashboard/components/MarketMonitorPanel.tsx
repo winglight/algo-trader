@@ -218,6 +218,13 @@ const DISTRIBUTION_LABEL_MAP: Record<DistributionMarker['key'], string> = {
   high: 'High'
 };
 
+const DISTRIBUTION_SORT_WEIGHT: Record<DistributionMarker['key'], number> = {
+  low: 0,
+  close: 1,
+  open: 2,
+  high: 3
+};
+
 type EnrichedDistributionMarker = DistributionMarker & {
   displayValue: string;
   accessibleLabel: string;
@@ -474,6 +481,9 @@ function MarketMonitorPanel({
         ? styles.metricPositive
         : styles.metricNegative
       : '';
+  const changePercentDisplay = formatPercent(changePercent);
+  const changePercentInline =
+    changePercentDisplay === '—' ? changePercentDisplay : `(${changePercentDisplay})`;
 
   const overlays = useMemo<PriceOverlay[]>(() => {
     const next: PriceOverlay[] = [];
@@ -529,8 +539,14 @@ function MarketMonitorPanel({
   }, [effectiveLastPrice, fixedRule, position, stopLossPrice, takeProfitPrice]);
 
   const distributionMarkers = useMemo<EnrichedDistributionMarker[]>(
-    () =>
-      distribution.markers.map((marker) => {
+    () => {
+      const sorted = [...distribution.markers].sort((a, b) => {
+        if (a.percent !== b.percent) {
+          return a.percent - b.percent;
+        }
+        return DISTRIBUTION_SORT_WEIGHT[a.key] - DISTRIBUTION_SORT_WEIGHT[b.key];
+      });
+      return sorted.map((marker) => {
         let value: string;
         if (marker.key === 'low') {
           value = formattedLow;
@@ -551,8 +567,16 @@ function MarketMonitorPanel({
           accessibleLabel: `${markerLabel} ${tooltipValue}`,
           tooltip: `${markerLabel}: ${tooltipValue}`
         };
-      }),
-    [distribution.markers, formattedHigh, formattedLastPrice, formattedLow, positionSymbol]
+      });
+    },
+    [
+      distribution.markers,
+      formattedHigh,
+      formattedLastPrice,
+      formattedLow,
+      positionSymbol,
+      priceTickSize
+    ]
   );
 
   const distributionOpenMarker = distribution.markers.find((marker) => marker.key === 'open') ?? null;
@@ -734,26 +758,22 @@ function MarketMonitorPanel({
         <div className={styles.summaryGrid}>
           <section className={styles.performanceCard}>
             <div className={styles.performanceHeader}>
-              <div className={styles.performanceMetric}>
+              <div className={styles.todaysChangeRow}>
                 <span className={styles.summaryLabel}>Today&apos;s change</span>
-                <div className={styles.performanceValues}>
+                <div className={styles.todaysChangeValues}>
                   <span className={`${styles.summaryValuePrimary} ${changeValueClass}`.trim()}>
                     {formatCurrency(changeValue)}
                   </span>
-                  <span className={`${styles.summaryValueSecondary} ${changePercentClass}`.trim()}>
-                    {formatPercent(changePercent)}
+                  <span
+                    className={`${styles.summaryValueSecondary} ${styles.summaryInlinePercent} ${changePercentClass}`.trim()}
+                  >
+                    {changePercentInline}
                   </span>
                 </div>
               </div>
-              <div className={styles.performanceMetric}>
-                <span className={styles.summaryLabel}>Intraday price distribution</span>
-                <div className={styles.performanceValues}>
-                  <span className={styles.summaryValueSecondary}>{formattedLow}</span>
-                  <span className={styles.summaryValueSecondary} aria-hidden="true">
-                    —
-                  </span>
-                  <span className={styles.summaryValueSecondary}>{formattedHigh}</span>
-                </div>
+              <div className={styles.intradayHeading}>
+                <span className={styles.intradayTitle}>Intraday price distribution</span>
+                <span className={styles.intradaySubtitle}>(low to high)</span>
               </div>
             </div>
             <div className={styles.performanceDistribution}>
@@ -780,21 +800,27 @@ function MarketMonitorPanel({
                 ))}
               </div>
               <div className={styles.distributionMarkers}>
-                {distributionMarkers.map((marker) => (
-                  <div
-                    key={marker.key}
-                    className={styles.distributionMarker}
-                    aria-label={marker.accessibleLabel}
-                    title={marker.tooltip}
-                  >
-                    <span className={styles.distributionMarkerLabel} aria-hidden="true">
-                      {marker.label}
-                    </span>
-                    <span className={styles.distributionMarkerValue} aria-hidden="true">
-                      {marker.displayValue}
-                    </span>
-                  </div>
-                ))}
+                {distributionMarkers.map((marker) => {
+                  const variantKey = `distributionMarker${
+                    marker.key.charAt(0).toUpperCase() + marker.key.slice(1)
+                  }` as keyof typeof styles;
+                  const variantClass = styles[variantKey] ?? '';
+                  return (
+                    <div
+                      key={marker.key}
+                      className={`${styles.distributionMarker} ${variantClass}`.trim()}
+                      aria-label={marker.accessibleLabel}
+                      title={marker.tooltip}
+                    >
+                      <span className={styles.distributionMarkerLabel} aria-hidden="true">
+                        {marker.label}:
+                      </span>
+                      <span className={styles.distributionMarkerValue} aria-hidden="true">
+                        {marker.displayValue}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           </section>
