@@ -51,11 +51,11 @@ interface MarketMonitorPanelProps {
 }
 
 const DURATION_OPTIONS = [
-  { value: '6H', label: '近 6 小时' },
-  { value: '12H', label: '近 12 小时' },
-  { value: '1D', label: '近 1 天' },
-  { value: '1W', label: '近 1 周' },
-  { value: '1M', label: '近 1 个月' }
+  { value: '1H', label: '1 小时' },
+  { value: '3H', label: '3 小时' },
+  { value: '1D', label: '1 天' },
+  { value: '1W', label: '1 周' },
+  { value: '1M', label: '1 个月' }
 ];
 
 const numberFormatter = new Intl.NumberFormat('en-US', {
