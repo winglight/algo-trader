@@ -524,16 +524,23 @@ export class MarketRealtimeClient {
 
     const expectsDepth = this.shouldExpectDepthSnapshot(resolvedTopics, capabilities);
     const expectsBars = this.shouldExpectBarSnapshot(resolvedTopics, capabilities);
-    let requireHttpSubscription = Boolean(effectiveSymbol && !subscriptionId);
-    if (expectsDepth && !ackResult.depthApplied && effectiveSymbol) {
-      this.log('ACK 缺少 DOM 快照，启动 HTTP 兜底', { capabilities, topics: resolvedTopics });
-      requireHttpSubscription = true;
+    const missingDepthSnapshot = expectsDepth && !ackResult.depthApplied && Boolean(effectiveSymbol);
+    const missingBarSnapshot =
+      expectsBars && !ackResult.historyApplied && !ackResult.barApplied && Boolean(effectiveSymbol);
+    if (missingDepthSnapshot) {
+      this.log('ACK 缺少 DOM 快照，继续等待 WebSocket 更新', {
+        capabilities,
+        topics: resolvedTopics
+      });
     }
-    if (expectsBars && !ackResult.historyApplied && !ackResult.barApplied && effectiveSymbol) {
-      this.log('ACK 缺少 K 线快照，启动 HTTP 兜底', { capabilities, topics: resolvedTopics });
-      requireHttpSubscription = true;
+    if (missingBarSnapshot) {
+      this.log('ACK 缺少 K 线快照，继续等待 WebSocket 更新', {
+        capabilities,
+        topics: resolvedTopics
+      });
     }
 
+    const requireHttpSubscription = Boolean(effectiveSymbol && !subscriptionId);
     if (requireHttpSubscription && effectiveSymbol) {
       this.log('ensuring HTTP subscription after ACK', {
         symbol: effectiveSymbol,
