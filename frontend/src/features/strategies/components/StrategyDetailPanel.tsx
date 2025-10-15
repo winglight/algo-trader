@@ -1779,13 +1779,18 @@ function StrategyDetailPanel({
                 </div>
                 {domRuntimeMetrics.dataFeedLogs.length ? (
                   <ul className={styles.runtimeLogList}>
-                    {domRuntimeMetrics.dataFeedLogs.map((log) => (
-                      <li key={log.id} className={styles.runtimeLogItem}>
-                        <div className={styles.runtimeLogHeader}>
-                          <span
-                            className={clsx(
-                              styles.runtimeLogLevel,
-                              RUNTIME_LOG_LEVEL_CLASS[log.tone]
+                    {domRuntimeMetrics.dataFeedLogs.map((log, index) => {
+                      const keyParts = [log.id, log.timestamp, index].filter(
+                        (part) => part !== null && part !== undefined && part !== ''
+                      );
+                      const itemKey = keyParts.length ? keyParts.join('-') : `log-${index}`;
+                      return (
+                        <li key={itemKey} className={styles.runtimeLogItem}>
+                          <div className={styles.runtimeLogHeader}>
+                            <span
+                              className={clsx(
+                                styles.runtimeLogLevel,
+                                RUNTIME_LOG_LEVEL_CLASS[log.tone]
                             )}
                           >
                             {log.level}
