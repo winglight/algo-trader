@@ -1,6 +1,6 @@
 import type { StrategyRuntimeDetail } from '@features/dashboard/types';
 
-export type RuntimeLogTone = 'info' | 'warning' | 'error' | 'success' | 'debug';
+export type RuntimeLogTone = 'info' | 'warning' | 'error' | 'success' | 'debug' | 'neutral';
 
 export interface RuntimeLogDetailEntry {
   key: string;
@@ -20,13 +20,11 @@ export interface DomRuntimeMetricsViewModel {
   isReceivingData: boolean | null;
   receivingReason: string | null;
   awaitingData: boolean;
-  dataPushActive: boolean;
-  dataPushEnabled: boolean;
   dataPushSubscription: string | null;
   dataPushSymbol: string | null;
   dataPushLastTimestamp: string | null;
   runtimeSeconds: number | null;
-  processedCount: number | null;
+  domMessages: number | null;
   thresholdHits: number | null;
   buySignals: number | null;
   sellSignals: number | null;
@@ -132,8 +130,14 @@ const pickString = (...values: unknown[]): string | null => {
   return null;
 };
 
-const normalizeLogTone = (level: string): RuntimeLogTone => {
-  const normalized = level.trim().toLowerCase();
+const normalizeLogTone = (value: string | null | undefined): RuntimeLogTone => {
+  if (!value) {
+    return 'info';
+  }
+  const normalized = value.trim().toLowerCase();
+  if (!normalized) {
+    return 'info';
+  }
   if (['error', 'err', 'fatal', 'critical', 'severe'].includes(normalized)) {
     return 'error';
   }
@@ -145,6 +149,9 @@ const normalizeLogTone = (level: string): RuntimeLogTone => {
   }
   if (['debug', 'trace', 'verbose'].includes(normalized)) {
     return 'debug';
+  }
+  if (['neutral', 'info', 'notice'].includes(normalized)) {
+    return normalized === 'neutral' ? 'neutral' : 'info';
   }
   return 'info';
 };
@@ -238,13 +245,13 @@ const parseDataFeedLogs = (...sources: unknown[]): RuntimeLogEntry[] => {
         continue;
       }
       const record = item as Record<string, unknown>;
-      const levelText = toStringOrNull(record.level) ?? 'info';
-      const tone = normalizeLogTone(levelText);
+      const levelText = toStringOrNull(record.level) ?? 'INFO';
+      const tone = normalizeLogTone((record.tone as string | null | undefined) ?? levelText);
       const timestamp = parseLogTimestamp(record.timestamp);
       const message = toStringOrNull(record.message) ?? '';
       const details = parseLogDetails(record.details);
       entries.push({
-        id: `log-${entries.length}`,
+        id: toStringOrNull(record.id) ?? `log-${entries.length}`,
         level: levelText.toUpperCase(),
         tone,
         timestamp,
@@ -315,18 +322,16 @@ export const formatReceivingStatus = (metrics: DomRuntimeMetricsViewModel): stri
 export const formatDataFeedHint = (metrics: DomRuntimeMetricsViewModel): string | null => {
   const parts: string[] = [];
 
-  if (metrics.dataPushActive) {
-    parts.push('推送中');
-  } else if (metrics.dataPushEnabled) {
-    parts.push('待激活');
+  if (metrics.isReceivingData === true) {
+    parts.push('接收中');
+  } else if (metrics.awaitingData) {
+    parts.push('等待DOM数据…');
   } else {
-    parts.push('未启用');
+    parts.push('未接收');
   }
 
-  if (metrics.awaitingData) {
-    parts.push('等待DOM数据…');
-  } else if (!metrics.dataPushActive && metrics.receivingReason) {
-    parts.push(`原因 ${metrics.receivingReason}`);
+  if (metrics.receivingReason) {
+    parts.push(metrics.awaitingData ? `原因 ${metrics.receivingReason}` : metrics.receivingReason);
   }
 
   if (metrics.dataPushSubscription) {
@@ -342,27 +347,23 @@ export const formatDataFeedHint = (metrics: DomRuntimeMetricsViewModel): string 
   }
 
   if (metrics.dataFeedLogs.length) {
-    parts.push(`最新 ${metrics.dataFeedLogs.length} 条`);
+    parts.push(`最近 ${metrics.dataFeedLogs.length} 条`);
   }
 
-  if (!parts.length) {
-    return null;
-  }
-
-  return parts.join(' · ');
+  return parts.length ? parts.join(' · ') : null;
 };
 
 export const buildDomRuntimeMetrics = (
   runtime: StrategyRuntimeDetail | null
 ): DomRuntimeMetricsViewModel => {
   const snapshot = runtime?.snapshot ?? null;
-  const summary = (snapshot?.summary ?? null) as Record<string, unknown> | null;
+  const summary = snapshot?.summary ?? null;
   const getSummaryValue = (key: string): unknown => (summary ? summary[key] : undefined);
-  const dataPush =
-    snapshot && typeof snapshot.data_push === 'object' && snapshot.data_push !== null
-      ? (snapshot.data_push as Record<string, unknown>)
-      : null;
+  const dataPush = snapshot?.data_push ?? null;
   const getDataPushValue = (key: string): unknown => (dataPush ? dataPush[key] : undefined);
+  const stopLevels = snapshot?.stop_levels ?? null;
+  const getStopLevelValue = (key: string): unknown => (stopLevels ? stopLevels[key] : undefined);
+  const logsSource = Array.isArray(snapshot?.logs) ? (snapshot?.logs as unknown[]) : undefined;
 
   const isReceivingData = pickBoolean(
     getSummaryValue('is_receiving_data'),
@@ -372,35 +373,18 @@ export const buildDomRuntimeMetrics = (
   );
 
   const receivingReason = pickString(
-    snapshot?.data_push_reason,
     getDataPushValue('status_reason'),
     getSummaryValue('data_push_reason'),
     getSummaryValue('receiving_reason')
   );
 
-  const dataPushActive =
-    pickBoolean(
-      getDataPushValue('active'),
-      getDataPushValue('enabled'),
-      getSummaryValue('data_push_active'),
-      getSummaryValue('data_push_enabled')
-    ) ?? false;
-
-  const dataPushEnabled =
-    pickBoolean(
-      getDataPushValue('enabled'),
-      getSummaryValue('data_push_enabled'),
-      getSummaryValue('data_push_active')
-    ) ?? dataPushActive;
-
   const awaitingDataRaw =
     pickBoolean(
-      getDataPushValue('awaiting_data'),
       snapshot?.awaiting_data,
       getSummaryValue('awaiting_data')
     ) ?? false;
 
-  const awaitingData = awaitingDataRaw && dataPushActive && isReceivingData !== true;
+  const awaitingData = awaitingDataRaw && isReceivingData !== true;
 
   const dataPushSubscription = pickString(
     getDataPushValue('subscription'),
@@ -423,7 +407,7 @@ export const buildDomRuntimeMetrics = (
     getSummaryValue('runtimeSeconds')
   );
 
-  const processedCount = pickNumber(
+  const domMessages = pickNumber(
     getSummaryValue('processed_count'),
     snapshot?.processed_count,
     getSummaryValue('signals_processed'),
@@ -451,30 +435,35 @@ export const buildDomRuntimeMetrics = (
   );
 
   const stopLossEnabled = pickBoolean(
+    getStopLevelValue('stop_loss_enabled'),
     getSummaryValue('sl_enabled'),
     snapshot?.sl_enabled,
     getSummaryValue('stop_loss_enabled')
   );
 
   const stopLossPrice = pickNumber(
+    getStopLevelValue('stop_loss_price'),
     getSummaryValue('sl_price'),
     snapshot?.sl_price,
     getSummaryValue('stop_loss_price')
   );
 
   const takeProfitEnabled = pickBoolean(
+    getStopLevelValue('take_profit_enabled'),
     getSummaryValue('tp_enabled'),
     snapshot?.tp_enabled,
     getSummaryValue('take_profit_enabled')
   );
 
   const takeProfitPrice = pickNumber(
+    getStopLevelValue('take_profit_price'),
     getSummaryValue('tp_price'),
     snapshot?.tp_price,
     getSummaryValue('take_profit_price')
   );
 
   const dataFeedLogsRaw = parseDataFeedLogs(
+    logsSource,
     snapshot?.data_push_logs,
     getDataPushValue('logs'),
     getSummaryValue('data_push_logs'),
@@ -488,13 +477,11 @@ export const buildDomRuntimeMetrics = (
     isReceivingData,
     receivingReason,
     awaitingData,
-    dataPushActive,
-    dataPushEnabled,
     dataPushSubscription,
     dataPushSymbol,
     dataPushLastTimestamp,
     runtimeSeconds,
-    processedCount,
+    domMessages,
     thresholdHits,
     buySignals,
     sellSignals,

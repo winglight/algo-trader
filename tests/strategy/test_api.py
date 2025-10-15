@@ -1,8 +1,13 @@
 import asyncio
+from datetime import datetime, timezone
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from src.database.engine import create_async_engine, create_session_factory
+from src.database.settings import DatabaseSettings
+from src.strategy.registry import StrategyConfigModel
+from src.strategy.repository import STRATEGIES_SCHEMA, StrategyRepository
 from src.strategy.resources import StrategyServiceResources
 from src.strategy.routes import include_routes
 from src.strategy_service.config import StrategyServiceSettings
@@ -37,6 +42,7 @@ def _create_app() -> tuple[TestClient, StrategyServiceResources, FastAPI]:
     app.state.strategy_metrics_scheduler = resources.metrics_scheduler
     app.state.strategy_settings = settings
     app.state.strategy_resources = resources
+    app.state.strategy_runtime_telemetry = resources.runtime_telemetry
 
     client = TestClient(app)
     return client, resources, app
@@ -73,6 +79,14 @@ def test_strategy_routes_crud_flow():
         strategy = created.json()["strategy"]
         assert strategy["name"] == "strat1"
 
+        detail_initial = client.get("/strategies/strat1")
+        assert detail_initial.status_code == 200
+        config_initial = detail_initial.json()["config"]
+        parameters_initial = config_initial["parameter_definitions"]
+        assert isinstance(parameters_initial, list) and parameters_initial
+        parameter_map = {entry["name"]: entry for entry in parameters_initial}
+        assert parameter_map["trend_threshold"]["value"] == 0.8
+
         update = client.post(
             "/strategies/strat1/parameters",
             json={"parameters": {"cooldown_seconds": 30.0}},
@@ -80,12 +94,135 @@ def test_strategy_routes_crud_flow():
         assert update.status_code == 200
         assert update.json()["parameters"]["cooldown_seconds"] == 30.0
 
+        detail_updated = client.get("/strategies/strat1")
+        assert detail_updated.status_code == 200
+        parameters_updated = detail_updated.json()["config"]["parameter_definitions"]
+        updated_map = {entry["name"]: entry for entry in parameters_updated}
+        assert updated_map["cooldown_seconds"]["value"] == 30.0
+
         perf = client.get("/strategies/strat1/performance")
         assert perf.status_code == 200
         assert "summary" in perf.json()
 
         delete = client.delete("/strategies/strat1")
         assert delete.status_code == 200
+
+    asyncio.run(runner.shutdown())
+    asyncio.run(resources.metrics_scheduler.shutdown())
+
+
+def test_strategy_detail_includes_parameter_definitions_for_persisted_record() -> None:
+    settings = StrategyServiceSettings()
+    db_settings = DatabaseSettings(dsn="sqlite+memory://")
+    engine = create_async_engine(db_settings)
+    session_factory = create_session_factory(engine)
+
+    async def _prepare() -> None:
+        async with session_factory() as session:
+            await session.execute(STRATEGIES_SCHEMA)
+
+    asyncio.run(_prepare())
+
+    repository = StrategyRepository(session_factory)
+    resources = StrategyServiceResources(repository=repository)
+    resources.initialise(settings)
+    runner = resources.create_runner()
+
+    app = FastAPI()
+    include_routes(app)
+
+    app.state.strategy_manager = resources.manager
+    app.state.strategy_registry = resources.registry
+    app.state.strategy_runner = runner
+    app.state.strategy_performance = resources.performance_service
+    app.state.strategy_metrics_scheduler = resources.metrics_scheduler
+    app.state.strategy_repository = repository
+    app.state.strategy_settings = settings
+    app.state.strategy_resources = resources
+    app.state.strategy_runtime_telemetry = resources.runtime_telemetry
+
+    client = TestClient(app)
+
+    persisted_config = StrategyConfigModel(
+        strategy_id="persisted-only",
+        strategy_type="dom_momentum",
+        title="Persisted Only",
+        description="Persisted strategy",
+        enabled=True,
+        parameters={
+            "symbol": "ES",
+            "pressure_threshold": 125.0,
+            "order_quantity": 2.0,
+        },
+    )
+    asyncio.run(repository.save(persisted_config))
+
+    with client:
+        detail = client.get("/strategies/persisted-only")
+        assert detail.status_code == 200
+        payload = detail.json()
+        parameter_definitions = payload["config"].get("parameter_definitions")
+        assert isinstance(parameter_definitions, list) and parameter_definitions
+        param_map = {entry["name"]: entry for entry in parameter_definitions}
+        assert param_map["pressure_threshold"]["value"] == 125.0
+        assert param_map["order_quantity"]["value"] == 2.0
+
+    asyncio.run(runner.shutdown())
+    asyncio.run(resources.metrics_scheduler.shutdown())
+
+
+def test_strategy_runtime_endpoint_prefers_dom_telemetry():
+    client, resources, app = _create_app()
+    runner = app.state.strategy_runner
+    telemetry = resources.runtime_telemetry
+    assert telemetry is not None
+    telemetry.reset()
+
+    with client:
+        create_payload = {
+            "strategy_id": "telemetry-test",
+            "strategy_type": "test_dom_1",
+            "title": "DOM Strategy",
+            "enabled": True,
+            "parameters": {"symbol": "ES"},
+            "auto_start": False,
+        }
+        created = client.post("/strategies", json=create_payload)
+        assert created.status_code == 201
+
+        telemetry.start_session(
+            "telemetry-test",
+            subscription_id="ES",
+            symbol="ES",
+        )
+        telemetry.record_dom_snapshot(
+            "telemetry-test",
+            timestamp=datetime(2024, 1, 1, 12, 0, tzinfo=timezone.utc),
+            subscription_id="ES",
+            symbol="ES",
+        )
+        telemetry.record_threshold_hit("telemetry-test")
+        telemetry.record_signal("telemetry-test", "BUY")
+
+        response = client.get("/strategies/telemetry-test/runtime")
+        assert response.status_code == 200
+        payload = response.json()
+        summary = payload["snapshot"]["summary"]
+        assert summary["processed_count"] == 1
+        assert summary["threshold_hits"] == 1
+        assert summary["buy_signals"] == 1
+
+        data_push = payload["snapshot"]["data_push"]
+        assert data_push["subscription"] == "ES"
+        assert data_push["symbol"] == "ES"
+        assert payload["snapshot"]["refreshed_at"]
+
+        refreshed = client.get(
+            "/strategies/telemetry-test/runtime", params={"refresh": "true"}
+        )
+        assert refreshed.status_code == 200
+        refreshed_summary = refreshed.json()["snapshot"]["summary"]
+        assert refreshed_summary["processed_count"] == 1
 
     asyncio.run(runner.shutdown())
     asyncio.run(resources.metrics_scheduler.shutdown())
