@@ -121,6 +121,11 @@ const logsSlice = createSlice({
         state.sourcePaths = [];
       })
       .addCase(fetchLogs.fulfilled, (state, action: PayloadAction<LogQueryResult>) => {
+        const previousFilters = state.filters;
+        const requestedModule =
+          (typeof action.meta.arg?.module === 'string' && action.meta.arg.module.trim()
+            ? action.meta.arg.module.trim()
+            : undefined) ?? previousFilters.module ?? 'all';
         state.status = 'succeeded';
         state.entries = action.payload.entries;
         state.total = action.payload.total;
@@ -130,7 +135,8 @@ const logsSlice = createSlice({
         state.availableLevels = action.payload.availableLevels;
         state.availableModules = action.payload.availableModules;
         state.filters = {
-          ...state.filters,
+          ...previousFilters,
+          module: requestedModule,
           levels: compressLevels(action.payload.filters.levels ?? []),
           start: action.payload.filters.start,
           end: action.payload.filters.end,
