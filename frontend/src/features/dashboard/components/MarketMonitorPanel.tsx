@@ -45,8 +45,6 @@ interface MarketMonitorPanelProps {
   onDurationChange: (duration: string) => void;
   onSaveRiskRule: (input: SaveRiskRuleArgs) => void;
   onToggleRiskRule: (rule: RiskRuleItem, enabled: boolean) => void;
-  onQuickClosePosition?: (symbol: string, position: PositionItem) => void;
-  onQuickReversePosition?: (symbol: string, position: PositionItem) => void;
   onRetryConnection: () => void;
 }
 
@@ -326,8 +324,6 @@ function MarketMonitorPanel({
   onDurationChange,
   onSaveRiskRule,
   onToggleRiskRule,
-  onQuickClosePosition,
-  onQuickReversePosition,
   onRetryConnection
 }: MarketMonitorPanelProps) {
   const latestBar = bars.length > 0 ? bars[bars.length - 1] : undefined;
@@ -452,16 +448,8 @@ function MarketMonitorPanel({
   const positionNotional =
     position && markPrice != null ? markPrice * Math.abs(position.quantity ?? 0) : null;
 
-  const formattedMarkPrice = formatPriceWithTick(markPrice, positionSymbol, {
-    tickSize: priceTickSize,
-    reference: effectiveClosePrice ?? undefined
-  });
   const formattedLastPrice = formatPriceWithTick(effectiveClosePrice, positionSymbol, {
     tickSize: priceTickSize
-  });
-  const formattedAvgPrice = formatPriceWithTick(avgPrice, positionSymbol, {
-    tickSize: priceTickSize,
-    reference: markPrice ?? undefined
   });
   const formattedLow = formatPriceWithTick(distribution.low, positionSymbol, {
     tickSize: priceTickSize
@@ -683,18 +671,6 @@ function MarketMonitorPanel({
     onToggleRiskRule(riskRule, !riskRule.enabled);
   };
 
-  const handleQuickClose = () => {
-    if (position && onQuickClosePosition) {
-      onQuickClosePosition(selectedSymbol, position);
-    }
-  };
-
-  const handleQuickReverse = () => {
-    if (position && onQuickReversePosition) {
-      onQuickReversePosition(selectedSymbol, position);
-    }
-  };
-
   return (
     <section className={styles.panel}>
       <div className={styles.toolbar}>
@@ -838,21 +814,11 @@ function MarketMonitorPanel({
                 <span className={styles.summaryValueSecondary}>{formatCurrency(positionNotional)}</span>
               </div>
             </div>
-            <div className={styles.positionLines}>
-              <div className={styles.positionLine}>
-                <span>Current Price</span>
-                <span className={styles.positionLineValue}>
-                  <span className={styles.currentPriceValue}>{formattedMarkPrice}</span>
-                </span>
+            <div className={styles.positionOverview}>
+              <div className={styles.positionMetricRow}>
+                <span className={styles.positionMetricLabel}>持仓名义</span>
+                <span className={styles.positionMetricValue}>{formatCurrency(positionNotional)}</span>
               </div>
-              <div className={styles.positionLine}>
-                <span>Average cost</span>
-                <span className={styles.positionLineValue}>
-                  <span className={styles.averagePriceValue}>{formattedAvgPrice}</span>
-                </span>
-              </div>
-            </div>
-            <div className={styles.positionMetrics}>
               <div className={styles.positionMetricRow}>
                 <span className={styles.positionMetricLabel}>浮动盈亏</span>
                 <div className={styles.positionMetricValueGroup}>
@@ -875,26 +841,7 @@ function MarketMonitorPanel({
                 <span className={styles.positionMetricValue}>{formattedLastPrice}</span>
               </div>
             </div>
-            <div className={styles.positionActions}>
-              <button
-                type="button"
-                className={styles.quickButton}
-                onClick={handleQuickClose}
-                disabled={!position}
-                aria-label="快速平仓"
-              >
-                平仓
-              </button>
-              <button
-                type="button"
-                className={styles.quickButton}
-                onClick={handleQuickReverse}
-                disabled={!position}
-                aria-label="快速反手"
-              >
-                反手
-              </button>
-            </div>
+            <p className={styles.positionHint}>详细数据与快捷操作已移动到左侧持仓卡片。</p>
           </section>
           <div className={styles.riskCard}>
             <div className={styles.riskHeader}>

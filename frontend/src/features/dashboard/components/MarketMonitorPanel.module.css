@@ -374,42 +374,8 @@
   box-shadow: 0 0 0 3px rgba(168, 85, 247, 0.18);
 }
 
-.positionLines {
-  display: flex;
-  flex-direction: column;
-  gap: 0.4rem;
-  font-size: 0.82rem;
-}
-
-.positionLine {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 0.5rem;
-  color: var(--color-text-primary);
-  font-variant-numeric: tabular-nums;
-}
-
-.positionLineValue {
-  display: inline-flex;
-  align-items: baseline;
-  justify-content: flex-end;
-  gap: 0.25rem;
-  text-align: right;
-}
-
-.currentPriceValue {
-  color: #facc15;
-  font-weight: 600;
-}
-
-.averagePriceValue {
-  color: #c084fc;
-  font-weight: 600;
-}
-
-.positionMetrics {
-  margin-top: 0.85rem;
+.positionOverview {
+  margin-top: 0.65rem;
   display: flex;
   flex-direction: column;
   gap: 0.65rem;
@@ -457,6 +423,12 @@
 
 .pnlNegative {
   color: #f87171;
+}
+
+.positionHint {
+  margin-top: 0.4rem;
+  font-size: 0.78rem;
+  color: var(--color-text-tertiary);
 }
 
 .riskCard {
@@ -625,27 +597,6 @@
   cursor: not-allowed;
 }
 
-.quickButton {
-  border: 1px solid var(--color-border-subtle);
-  border-radius: 999px;
-  padding: 0.4rem 1.1rem;
-  background: #e9f0ff;
-  color: var(--color-text-primary);
-  font-size: 0.82rem;
-  cursor: pointer;
-}
-
-.quickButton:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.positionActions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.6rem;
-  justify-content: flex-end;
-}
 
 .metrics {
   display: grid;
