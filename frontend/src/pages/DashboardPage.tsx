@@ -994,6 +994,21 @@ function DashboardPage() {
             onRefresh={handleRefreshOrders}
             onCreateOrder={handleOpenOrderEntry}
           />
+          <RiskRulesPanel
+            rules={riskRules}
+            onViewRule={setSelectedRiskRule}
+            onEditRule={handleEditRiskRule}
+            onToggleRule={handleToggleRiskRule}
+            onRefresh={handleRefreshRiskRules}
+          />
+          <StrategiesPanel
+            strategies={strategies}
+            onInspect={handleInspectStrategy}
+            onEdit={handleEditStrategy}
+            onToggle={handleToggleStrategy}
+            onCreate={handleCreateStrategy}
+            onRefresh={handleRefreshStrategies}
+          />
         </div>
         <div className={styles.centerColumn}>
           <MarketMonitorPanel
@@ -1025,23 +1040,6 @@ function DashboardPage() {
             onQuickClosePosition={handleQuickClosePosition}
             onQuickReversePosition={handleQuickReversePosition}
             onRetryConnection={handleRetryRealtimeConnection}
-          />
-        </div>
-        <div className={styles.rightColumn}>
-          <RiskRulesPanel
-            rules={riskRules}
-            onViewRule={setSelectedRiskRule}
-            onEditRule={handleEditRiskRule}
-            onToggleRule={handleToggleRiskRule}
-            onRefresh={handleRefreshRiskRules}
-          />
-          <StrategiesPanel
-            strategies={strategies}
-            onInspect={handleInspectStrategy}
-            onEdit={handleEditStrategy}
-            onToggle={handleToggleStrategy}
-            onCreate={handleCreateStrategy}
-            onRefresh={handleRefreshStrategies}
           />
         </div>
       </div>
