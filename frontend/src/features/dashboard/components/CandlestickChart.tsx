@@ -183,17 +183,52 @@ function CandlestickChart({ bars, height = 320, overlays = [] }: CandlestickChar
         stroke="rgba(148, 163, 184, 0.25)"
         strokeDasharray="6 6"
       />
-      {overlays
-        .filter((overlay) => Number.isFinite(overlay.price))
-        .map((overlay) => {
-          const y = yForPrice(overlay.price);
+      {(() => {
+        const overlayEntries = overlays
+          .filter((overlay) => Number.isFinite(overlay.price))
+          .map((overlay) => {
+            const y = yForPrice(overlay.price);
+            return {
+              overlay,
+              y,
+              labelLength: overlay.label?.length ?? 0
+            };
+          });
+
+        const sortedByY = overlayEntries.slice().sort((a, b) => a.y - b.y);
+        const MIN_VERTICAL_GAP = 18;
+        const LONG_LABEL_THRESHOLD = 12;
+        let lastY: number | null = null;
+        let lastPlacement: 'above' | 'below' = 'below';
+        const placementMap = new Map<string, { y: number; placement: 'above' | 'below' }>();
+
+        for (const entry of sortedByY) {
+          const isCluster = lastY !== null && Math.abs(entry.y - lastY) < MIN_VERTICAL_GAP;
+          const shouldAlternate = isCluster || entry.labelLength >= LONG_LABEL_THRESHOLD;
+          const placement: 'above' | 'below' = shouldAlternate
+            ? lastPlacement === 'above'
+              ? 'below'
+              : 'above'
+            : 'above';
+
+          placementMap.set(entry.overlay.id, { y: entry.y, placement });
+          lastY = entry.y;
+          lastPlacement = placement;
+        }
+
+        return overlayEntries.map(({ overlay }) => {
+          const layout = placementMap.get(overlay.id);
+          if (!layout) {
+            return null;
+          }
+          const textY = layout.placement === 'above' ? layout.y - 6 : layout.y + 14;
           return (
             <g key={overlay.id}>
               <line
                 x1={0}
                 x2={chartWidth}
-                y1={y}
-                y2={y}
+                y1={layout.y}
+                y2={layout.y}
                 stroke={overlay.color}
                 strokeWidth={1.6}
                 strokeDasharray={overlay.dashed ? '6 6' : undefined}
@@ -203,18 +238,19 @@ function CandlestickChart({ bars, height = 320, overlays = [] }: CandlestickChar
               />
               <text
                 x={chartWidth - 8}
-                y={y - 6}
+                y={textY}
                 textAnchor="end"
                 fontSize={11}
                 fill={overlay.color}
                 fontWeight={600}
+                dominantBaseline={layout.placement === 'above' ? 'alphabetic' : 'hanging'}
               >
                 {overlay.label}
               </text>
               {overlay.draggable ? (
                 <circle
                   cx={chartWidth - 12}
-                  cy={y}
+                  cy={layout.y}
                   r={5.5}
                   fill={overlay.color}
                   opacity={0.85}
@@ -223,7 +259,8 @@ function CandlestickChart({ bars, height = 320, overlays = [] }: CandlestickChar
               ) : null}
             </g>
           );
-        })}
+        });
+      })()}
     </svg>
   );
 }
