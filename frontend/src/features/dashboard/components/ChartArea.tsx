@@ -1,7 +1,6 @@
 import type {
   MarketAvailability,
   MarketBar,
-  MarketFallbackMode,
   MarketTickerSnapshot
 } from '../types';
 import PanelCard, { PanelAction } from './PanelCard';
@@ -13,7 +12,6 @@ interface ChartAreaProps {
   bars: MarketBar[];
   ticker: MarketTickerSnapshot | null;
   availability: MarketAvailability | null;
-  fallbackMode: MarketFallbackMode | null;
 }
 
 const formatNumber = (value: number | null | undefined, fractionDigits = 2): string => {
@@ -67,7 +65,7 @@ const formatTimeShort = (value: string | undefined | null): string => {
   }
 };
 
-function ChartArea({ symbol, timeframe, bars, ticker, availability, fallbackMode }: ChartAreaProps) {
+function ChartArea({ symbol, timeframe, bars, ticker, availability }: ChartAreaProps) {
   const latestBar = bars.length > 0 ? bars[bars.length - 1] : undefined;
   const previousBar = bars.length > 1 ? bars[bars.length - 2] : undefined;
   const lastPrice = ticker?.last ?? latestBar?.close ?? null;
@@ -129,11 +127,6 @@ function ChartArea({ symbol, timeframe, bars, ticker, availability, fallbackMode
           <span>标的：{symbol}</span>
           <span>周期：{timeframe}</span>
         </div>
-        {fallbackMode === 'http-polling' ? (
-          <div className={styles.fallbackNotice}>
-            WebSocket 暂不可用，已回退为 HTTP 轮询更新行情（实时性会略有降低）。
-          </div>
-        ) : null}
         <div className={styles.metricsRow}>
           <div className={styles.metric}>
             <span className={styles.metricLabel}>最新价</span>
