@@ -1,5 +1,5 @@
-import { useMemo, useRef } from 'react';
-import type { PointerEvent as ReactPointerEvent } from 'react';
+import { useMemo, useRef, useState, useCallback, useEffect } from 'react';
+import type { PointerEvent as ReactPointerEvent, WheelEvent } from 'react';
 import type { MarketBar } from '../types';
 import styles from './ChartArea.module.css';
 
@@ -20,32 +20,155 @@ interface CandlestickChartProps {
 }
 
 const mapRange = (value: number, minValue: number, maxValue: number, size: number): number => {
-  if (maxValue === minValue) {
+  if (minValue === maxValue) {
     return size / 2;
   }
-  return ((maxValue - value) / (maxValue - minValue)) * size;
+  return ((maxValue - value) / (maxValue - minValue)) * size; // 恢复原始的Y轴映射逻辑
 };
 
 const clamp = (value: number, min: number, max: number): number => {
-  return Math.min(Math.max(value, min), max);
+  return Math.max(min, Math.min(max, value));
+};
+
+// 格式化时间显示
+const formatTime = (timestamp: string | number): string => {
+  const date = new Date(timestamp);
+  const now = new Date();
+  const diffDays = Math.abs(now.getTime() - date.getTime()) / (1000 * 60 * 60 * 24);
+  
+  if (diffDays > 1) {
+    // 显示日期
+    return date.toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' });
+  } else {
+    // 显示时间
+    return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+  }
+};
+
+// 生成价格刻度
+const generatePriceTicks = (minPrice: number, maxPrice: number, tickCount: number = 8): number[] => {
+  const range = maxPrice - minPrice;
+  const step = range / (tickCount - 1);
+  const ticks: number[] = [];
+  
+  for (let i = 0; i < tickCount; i++) {
+    ticks.push(minPrice + step * i);
+  }
+  
+  return ticks;
 };
 
 const PRICE_AREA_PADDING = 8;
 const SKELETON_COLUMN_COUNT = 8;
+const DEFAULT_CANDLE_WIDTH = 12;
+const MIN_CANDLE_WIDTH = 4;
+const MAX_CANDLE_WIDTH = 40;
+const DEFAULT_VISIBLE_BARS = 50;
+const Y_AXIS_WIDTH = 80; // Y轴区域宽度
+const X_AXIS_HEIGHT = 30; // X轴区域高度
 
-function CandlestickChart({ bars, height = 320, overlays = [] }: CandlestickChartProps) {
-  const svgRef = useRef<SVGSVGElement | null>(null);
-  const data = useMemo(() => {
-    if (!Array.isArray(bars) || bars.length === 0) {
-      return [] as MarketBar[];
+function CandlestickChart({ bars, height = 400, overlays = [] }: CandlestickChartProps) { // 恢复合理的默认高度
+  const svgRef = useRef<SVGSVGElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  
+  // 状态管理
+  const [candleWidth, setCandleWidth] = useState(DEFAULT_CANDLE_WIDTH);
+  const [scrollOffset, setScrollOffset] = useState(0);
+  const [visibleBars, setVisibleBars] = useState(DEFAULT_VISIBLE_BARS);
+  const [isDragging, setIsDragging] = useState(false);
+  const [lastPointerX, setLastPointerX] = useState(0);
+
+  const data = useMemo(() => bars || [], [bars]);
+
+  // 计算可见数据范围
+  const { visibleData, maxScrollOffset } = useMemo(() => {
+    if (data.length === 0) {
+      return { visibleData: [], maxScrollOffset: 0 };
     }
-    return bars;
-  }, [bars]);
+
+    const maxOffset = Math.max(0, data.length - visibleBars);
+    const clampedOffset = clamp(scrollOffset, 0, maxOffset);
+    const startIndex = Math.max(0, data.length - visibleBars - clampedOffset);
+    const endIndex = Math.min(data.length, startIndex + visibleBars);
+    
+    return {
+      visibleData: data.slice(startIndex, endIndex),
+      maxScrollOffset: maxOffset
+    };
+  }, [data, visibleBars, scrollOffset]);
+
+  // 自动调整可见bar数量基于容器宽度
+  useEffect(() => {
+    const updateVisibleBars = () => {
+      if (containerRef.current) {
+        const containerWidth = containerRef.current.clientWidth - Y_AXIS_WIDTH;
+        const gap = 2;
+        const calculatedBars = Math.floor(containerWidth / (candleWidth + gap));
+        const newVisibleBars = Math.max(20, Math.min(200, calculatedBars));
+        setVisibleBars(newVisibleBars);
+      }
+    };
+
+    updateVisibleBars();
+    window.addEventListener('resize', updateVisibleBars);
+    return () => window.removeEventListener('resize', updateVisibleBars);
+  }, [candleWidth]);
+
+  // 滚轮缩放和滚动处理
+  const handleWheel = useCallback((event: WheelEvent) => {
+    event.preventDefault();
+    
+    if (event.ctrlKey || event.metaKey) {
+      // 缩放功能
+      const zoomFactor = event.deltaY > 0 ? 0.9 : 1.1;
+      const newWidth = clamp(candleWidth * zoomFactor, MIN_CANDLE_WIDTH, MAX_CANDLE_WIDTH);
+      setCandleWidth(newWidth);
+    } else {
+      // 滚动功能
+      const scrollSpeed = 3;
+      const deltaScroll = event.deltaY > 0 ? scrollSpeed : -scrollSpeed;
+      setScrollOffset(prev => clamp(prev + deltaScroll, 0, maxScrollOffset));
+    }
+  }, [candleWidth, maxScrollOffset]);
+
+  // 拖拽滚动处理
+  const handlePointerDown = useCallback((event: ReactPointerEvent) => {
+    if (event.button === 0) { // 左键
+      setIsDragging(true);
+      setLastPointerX(event.clientX);
+      event.preventDefault();
+    }
+  }, []);
+
+  const handlePointerMove = useCallback((event: PointerEvent) => {
+    if (isDragging) {
+      const deltaX = event.clientX - lastPointerX;
+      const scrollSpeed = 0.5;
+      const deltaScroll = -deltaX * scrollSpeed;
+      setScrollOffset(prev => clamp(prev + deltaScroll, 0, maxScrollOffset));
+      setLastPointerX(event.clientX);
+    }
+  }, [isDragging, lastPointerX, maxScrollOffset]);
+
+  const handlePointerUp = useCallback(() => {
+    setIsDragging(false);
+  }, []);
+
+  useEffect(() => {
+    if (isDragging) {
+      window.addEventListener('pointermove', handlePointerMove);
+      window.addEventListener('pointerup', handlePointerUp);
+      return () => {
+        window.removeEventListener('pointermove', handlePointerMove);
+        window.removeEventListener('pointerup', handlePointerUp);
+      };
+    }
+  }, [isDragging, handlePointerMove, handlePointerUp]);
 
   if (data.length === 0) {
     return (
-      <div className={styles.emptyPlaceholder} aria-live="polite">
-        暂无 K 线数据，等待历史查询返回结果。
+      <div className={styles.loadingState} role="status" aria-live="polite" aria-busy="false">
+        <p>暂无数据</p>
       </div>
     );
   }
@@ -64,13 +187,12 @@ function CandlestickChart({ bars, height = 320, overlays = [] }: CandlestickChar
     );
   }
 
-  const priceHeight = height * 0.7;
+  const priceHeight = height * 0.7 - X_AXIS_HEIGHT; // 调整价格区域高度
   const volumeHeight = height * 0.3;
-  const gap = 4;
-  const baseWidth = Math.max(360, data.length * 14 + gap * 2);
-  const candleWidth = Math.max(6, Math.min(16, Math.floor((baseWidth - gap * (data.length + 1)) / data.length)));
-  const chartWidth = Math.max(data.length * (candleWidth + gap) + gap, baseWidth);
-  const prices = data
+  const gap = 2;
+  const chartWidth = visibleData.length * (candleWidth + gap) + gap + Y_AXIS_WIDTH;
+  
+  const prices = visibleData
     .flatMap((bar) => [bar.high ?? null, bar.low ?? null])
     .filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
   const overlayPrices = overlays
@@ -79,22 +201,26 @@ function CandlestickChart({ bars, height = 320, overlays = [] }: CandlestickChar
   const combined = [...prices, ...overlayPrices];
   const maxPrice = combined.length ? Math.max(...combined) : Math.max(...prices);
   const minPrice = combined.length ? Math.min(...combined) : Math.min(...prices);
-  const maxVolume = Math.max(...data.map((bar) => bar.volume ?? 0));
+  const maxVolume = Math.max(...visibleData.map((bar) => bar.volume ?? 0));
 
   const effectiveMax = maxPrice === minPrice ? maxPrice + 1 : maxPrice;
   const effectiveMin = maxPrice === minPrice ? minPrice - 1 : minPrice;
 
+  // 生成价格刻度
+  const priceTicks = generatePriceTicks(effectiveMin, effectiveMax, 8);
+
   const yForPrice = (value: number) => mapRange(value, effectiveMin, effectiveMax, priceHeight) + PRICE_AREA_PADDING;
   const priceForY = (value: number) => {
-    const ratio = clamp(value, 0, priceHeight) / priceHeight;
+    const ratio = clamp(value - PRICE_AREA_PADDING, 0, priceHeight) / priceHeight;
     return effectiveMax - (effectiveMax - effectiveMin) * ratio;
   };
 
-  const handlePointerDown = (overlay: PriceOverlay) => (event: ReactPointerEvent<SVGLineElement | SVGCircleElement>) => {
+  const handleOverlayPointerDown = (overlay: PriceOverlay) => (event: ReactPointerEvent<SVGLineElement | SVGCircleElement>) => {
     if (!overlay.draggable || !overlay.onDrag) {
       return;
     }
     event.preventDefault();
+    event.stopPropagation();
     const svg = svgRef.current;
     if (!svg) {
       return;
@@ -124,144 +250,301 @@ function CandlestickChart({ bars, height = 320, overlays = [] }: CandlestickChar
   };
 
   return (
-    <svg
-      ref={svgRef}
-      width="100%"
-      viewBox={`0 0 ${chartWidth} ${height}`}
-      preserveAspectRatio="none"
-      role="img"
-      aria-label="K线图"
+    <div 
+      ref={containerRef}
+      style={{ 
+        width: '100%', 
+        height: `${height}px`, 
+        overflow: 'hidden',
+        cursor: isDragging ? 'grabbing' : 'grab',
+        userSelect: 'none',
+        position: 'relative'
+      }}
+      onWheel={handleWheel}
+      onPointerDown={handlePointerDown}
     >
-      {data.map((bar, index) => {
-        const x = index * (candleWidth + gap) + gap;
-        const open = bar.open ?? bar.close ?? 0;
-        const close = bar.close ?? bar.open ?? 0;
-        const high = bar.high ?? Math.max(open, close);
-        const low = bar.low ?? Math.min(open, close);
-        const yHigh = mapRange(high, effectiveMin, effectiveMax, priceHeight);
-        const yLow = mapRange(low, effectiveMin, effectiveMax, priceHeight);
-        const yOpen = mapRange(open, effectiveMin, effectiveMax, priceHeight);
-        const yClose = mapRange(close, effectiveMin, effectiveMax, priceHeight);
-        const positive = close >= open;
-        const volume = bar.volume ?? 0;
-        const volumeHeightScaled = maxVolume > 0 ? (volume / maxVolume) * (volumeHeight - 12) : 0;
-        return (
-          <g key={bar.timestamp ?? index}>
-            <line
-              x1={x + candleWidth / 2}
-              x2={x + candleWidth / 2}
-              y1={yHigh + PRICE_AREA_PADDING}
-              y2={yLow + PRICE_AREA_PADDING}
-              stroke={positive ? '#4ade80' : '#f87171'}
-              strokeWidth={1.2}
-            />
-            <rect
-              x={x}
-              y={Math.min(yOpen, yClose) + PRICE_AREA_PADDING}
-              width={candleWidth}
-              height={Math.max(Math.abs(yClose - yOpen), 2)}
-              fill={positive ? 'rgba(74, 222, 128, 0.8)' : 'rgba(248, 113, 113, 0.8)'}
-              stroke={positive ? '#16a34a' : '#dc2626'}
-              strokeWidth={0.8}
-              rx={1.6}
-            />
-            <rect
-              x={x}
-              y={priceHeight + 20 + (volumeHeight - volumeHeightScaled)}
-              width={candleWidth}
-              height={Math.max(volumeHeightScaled, 1.5)}
-              fill={positive ? 'rgba(59, 130, 246, 0.45)' : 'rgba(236, 72, 153, 0.4)'}
-            />
-          </g>
-        );
-      })}
-      <line
-        x1={0}
-        x2={chartWidth}
-        y1={priceHeight + PRICE_AREA_PADDING + 6}
-        y2={priceHeight + PRICE_AREA_PADDING + 6}
-        stroke="rgba(148, 163, 184, 0.25)"
-        strokeDasharray="6 6"
-      />
-      {(() => {
-        const overlayEntries = overlays
-          .filter((overlay) => Number.isFinite(overlay.price))
-          .map((overlay) => {
-            const y = yForPrice(overlay.price);
-            return {
-              overlay,
-              y,
-              labelLength: overlay.label?.length ?? 0
-            };
-          });
+      <svg
+        ref={svgRef}
+        width="100%"
+        height="100%"
+        viewBox={`0 0 ${chartWidth} ${height}`}
+        preserveAspectRatio="none"
+        role="img"
+        aria-label="K线图"
+        style={{ display: 'block' }}
+      >
+        {/* 价格区域背景 */}
+        <rect
+          x={Y_AXIS_WIDTH}
+          y={0}
+          width={chartWidth - Y_AXIS_WIDTH}
+          height={priceHeight + PRICE_AREA_PADDING * 2}
+          fill="rgba(248, 250, 252, 0.5)"
+          stroke="rgba(148, 163, 184, 0.2)"
+        />
+        
+        {/* 成交量区域背景 */}
+        <rect
+          x={Y_AXIS_WIDTH}
+          y={priceHeight + PRICE_AREA_PADDING * 2 + 10}
+          width={chartWidth - Y_AXIS_WIDTH}
+          height={volumeHeight}
+          fill="rgba(241, 245, 249, 0.5)"
+          stroke="rgba(148, 163, 184, 0.2)"
+        />
 
-        const sortedByY = overlayEntries.slice().sort((a, b) => a.y - b.y);
-        const MIN_VERTICAL_GAP = 18;
-        const LONG_LABEL_THRESHOLD = 12;
-        let lastY: number | null = null;
-        let lastPlacement: 'above' | 'below' = 'below';
-        const placementMap = new Map<string, { y: number; placement: 'above' | 'below' }>();
-
-        for (const entry of sortedByY) {
-          const isCluster = lastY !== null && Math.abs(entry.y - lastY) < MIN_VERTICAL_GAP;
-          const shouldAlternate = isCluster || entry.labelLength >= LONG_LABEL_THRESHOLD;
-          const placement: 'above' | 'below' = shouldAlternate
-            ? lastPlacement === 'above'
-              ? 'below'
-              : 'above'
-            : 'above';
-
-          placementMap.set(entry.overlay.id, { y: entry.y, placement });
-          lastY = entry.y;
-          lastPlacement = placement;
-        }
-
-        return overlayEntries.map(({ overlay }) => {
-          const layout = placementMap.get(overlay.id);
-          if (!layout) {
-            return null;
-          }
-          const textY = layout.placement === 'above' ? layout.y - 6 : layout.y + 14;
+        {/* Y轴价格刻度 */}
+        {priceTicks.map((price, index) => {
+          const y = yForPrice(price);
           return (
-            <g key={overlay.id}>
+            <g key={index}>
               <line
-                x1={0}
+                x1={Y_AXIS_WIDTH - 5}
+                x2={Y_AXIS_WIDTH}
+                y1={y}
+                y2={y}
+                stroke="rgba(148, 163, 184, 0.6)"
+                strokeWidth={1}
+              />
+              <line
+                x1={Y_AXIS_WIDTH}
                 x2={chartWidth}
-                y1={layout.y}
-                y2={layout.y}
-                stroke={overlay.color}
-                strokeWidth={1.6}
-                strokeDasharray={overlay.dashed ? '6 6' : undefined}
-                opacity={overlay.dashed ? 0.85 : 1}
-                cursor={overlay.draggable ? 'ns-resize' : 'default'}
-                onPointerDown={handlePointerDown(overlay)}
+                y1={y}
+                y2={y}
+                stroke="rgba(148, 163, 184, 0.1)"
+                strokeWidth={1}
               />
               <text
-                x={chartWidth - 8}
-                y={textY}
+                x={Y_AXIS_WIDTH - 8}
+                y={y + 4}
                 textAnchor="end"
-                fontSize={11}
-                fill={overlay.color}
-                fontWeight={600}
-                dominantBaseline={layout.placement === 'above' ? 'alphabetic' : 'hanging'}
+                fontSize={10}
+                fill="rgba(71, 85, 105, 0.8)"
+                fontFamily="monospace"
               >
-                {overlay.label}
+                {price.toFixed(2)}
               </text>
-              {overlay.draggable ? (
-                <circle
-                  cx={chartWidth - 12}
-                  cy={layout.y}
-                  r={5.5}
-                  fill={overlay.color}
-                  opacity={0.85}
-                  onPointerDown={handlePointerDown(overlay)}
-                />
-              ) : null}
             </g>
           );
-        });
-      })()}
-    </svg>
+        })}
+
+        {/* X轴时间刻度 */}
+        {visibleData.map((bar, index) => {
+          if (index % Math.max(1, Math.floor(visibleData.length / 6)) !== 0) return null;
+          const x = Y_AXIS_WIDTH + index * (candleWidth + gap) + gap + candleWidth / 2;
+          const timeY = height - 5;
+          return (
+            <g key={`time-${index}`}>
+              <line
+                x1={x}
+                x2={x}
+                y1={priceHeight + PRICE_AREA_PADDING * 2}
+                y2={priceHeight + PRICE_AREA_PADDING * 2 + 5}
+                stroke="rgba(148, 163, 184, 0.6)"
+                strokeWidth={1}
+              />
+              <text
+                x={x}
+                y={timeY}
+                textAnchor="middle"
+                fontSize={10}
+                fill="rgba(71, 85, 105, 0.8)"
+                fontFamily="monospace"
+              >
+                {formatTime(bar.timestamp)}
+              </text>
+            </g>
+          );
+        })}
+
+        {/* K线数据 */}
+        {visibleData.map((bar, index) => {
+          const x = Y_AXIS_WIDTH + index * (candleWidth + gap) + gap;
+          const open = bar.open ?? bar.close ?? 0;
+          const close = bar.close ?? bar.open ?? 0;
+          const high = bar.high ?? Math.max(open, close);
+          const low = bar.low ?? Math.min(open, close);
+          const yHigh = mapRange(high, effectiveMin, effectiveMax, priceHeight);
+          const yLow = mapRange(low, effectiveMin, effectiveMax, priceHeight);
+          const yOpen = mapRange(open, effectiveMin, effectiveMax, priceHeight);
+          const yClose = mapRange(close, effectiveMin, effectiveMax, priceHeight);
+          const positive = close >= open;
+          const volume = bar.volume ?? 0;
+          const volumeHeightScaled = maxVolume > 0 ? (volume / maxVolume) * (volumeHeight - 12) : 0;
+          const volumeY = priceHeight + PRICE_AREA_PADDING * 2 + 20 + (volumeHeight - volumeHeightScaled - 12);
+          
+          return (
+            <g key={bar.timestamp ?? index}>
+              {/* 价格线 */}
+              <line
+                x1={x + candleWidth / 2}
+                x2={x + candleWidth / 2}
+                y1={yHigh + PRICE_AREA_PADDING}
+                y2={yLow + PRICE_AREA_PADDING}
+                stroke={positive ? '#4ade80' : '#f87171'}
+                strokeWidth={1.2}
+              />
+              {/* 价格矩形 */}
+              <rect
+                x={x}
+                y={Math.min(yOpen, yClose) + PRICE_AREA_PADDING}
+                width={candleWidth}
+                height={Math.max(Math.abs(yClose - yOpen), 2)}
+                fill={positive ? 'rgba(74, 222, 128, 0.8)' : 'rgba(248, 113, 113, 0.8)'}
+                stroke={positive ? '#16a34a' : '#dc2626'}
+                strokeWidth={0.8}
+                rx={1.6}
+              />
+              {/* 成交量柱 */}
+              <rect
+                x={x}
+                y={volumeY}
+                width={candleWidth}
+                height={Math.max(volumeHeightScaled, 1.5)}
+                fill={positive ? 'rgba(59, 130, 246, 0.45)' : 'rgba(236, 72, 153, 0.4)'}
+              />
+            </g>
+          );
+        })}
+
+        {/* 价格和成交量区域分隔线 */}
+        <line
+          x1={Y_AXIS_WIDTH}
+          x2={chartWidth}
+          y1={priceHeight + PRICE_AREA_PADDING * 2 + 10}
+          y2={priceHeight + PRICE_AREA_PADDING * 2 + 10}
+          stroke="rgba(148, 163, 184, 0.4)"
+          strokeWidth={1}
+        />
+
+        {/* 覆盖层（水平线等） */}
+        {(() => {
+          const overlayEntries = overlays
+            .filter((overlay) => Number.isFinite(overlay.price))
+            .map((overlay) => {
+              const y = yForPrice(overlay.price);
+              return {
+                overlay,
+                y,
+                labelLength: overlay.label?.length ?? 0
+              };
+            });
+
+          const sortedByY = overlayEntries.slice().sort((a, b) => a.y - b.y);
+          const MIN_VERTICAL_GAP = 18;
+          const LONG_LABEL_THRESHOLD = 12;
+          let lastY: number | null = null;
+          let lastPlacement: 'above' | 'below' = 'below';
+          const placementMap = new Map<string, { y: number; placement: 'above' | 'below' }>();
+
+          for (const entry of sortedByY) {
+            const isCluster = lastY !== null && Math.abs(entry.y - lastY) < MIN_VERTICAL_GAP;
+            const shouldAlternate = isCluster || entry.labelLength >= LONG_LABEL_THRESHOLD;
+            const placement: 'above' | 'below' = shouldAlternate
+              ? lastPlacement === 'above'
+                ? 'below'
+                : 'above'
+              : 'above';
+
+            placementMap.set(entry.overlay.id, { y: entry.y, placement });
+            lastY = entry.y;
+            lastPlacement = placement;
+          }
+
+          return overlayEntries.map(({ overlay }) => {
+            const layout = placementMap.get(overlay.id);
+            if (!layout) {
+              return null;
+            }
+            const textY = layout.placement === 'above' ? layout.y - 6 : layout.y + 14;
+            return (
+              <g key={overlay.id}>
+                <line
+                  x1={Y_AXIS_WIDTH}
+                  x2={chartWidth}
+                  y1={layout.y}
+                  y2={layout.y}
+                  stroke={overlay.color}
+                  strokeWidth={1.6}
+                  strokeDasharray={overlay.dashed ? '6 6' : undefined}
+                  opacity={overlay.dashed ? 0.85 : 1}
+                  cursor={overlay.draggable ? 'ns-resize' : 'default'}
+                  onPointerDown={handleOverlayPointerDown(overlay)}
+                />
+                <text
+                  x={chartWidth - 8}
+                  y={textY}
+                  textAnchor="end"
+                  fontSize={11}
+                  fill={overlay.color}
+                  fontWeight={600}
+                  dominantBaseline={layout.placement === 'above' ? 'alphabetic' : 'hanging'}
+                >
+                  {overlay.label}
+                </text>
+                {overlay.draggable ? (
+                  <circle
+                    cx={chartWidth - 12}
+                    cy={layout.y}
+                    r={5.5}
+                    fill={overlay.color}
+                    opacity={0.85}
+                    onPointerDown={handleOverlayPointerDown(overlay)}
+                  />
+                ) : null}
+              </g>
+            );
+          });
+        })()}
+
+        {/* Y轴标签 */}
+        <text
+          x={15}
+          y={priceHeight / 2}
+          textAnchor="middle"
+          fontSize={12}
+          fill="rgba(71, 85, 105, 0.7)"
+          fontWeight={600}
+          transform={`rotate(-90, 15, ${priceHeight / 2})`}
+        >
+          价格
+        </text>
+        
+        <text
+          x={15}
+          y={priceHeight + PRICE_AREA_PADDING * 2 + 30 + volumeHeight / 2}
+          textAnchor="middle"
+          fontSize={12}
+          fill="rgba(71, 85, 105, 0.7)"
+          fontWeight={600}
+          transform={`rotate(-90, 15, ${priceHeight + PRICE_AREA_PADDING * 2 + 30 + volumeHeight / 2})`}
+        >
+          成交量
+        </text>
+      </svg>
+      
+      {/* 控制面板 */}
+      <div style={{
+        position: 'absolute',
+        top: '10px',
+        right: '10px',
+        background: 'rgba(0, 0, 0, 0.7)',
+        color: 'white',
+        padding: '8px 12px',
+        borderRadius: '6px',
+        fontSize: '12px',
+        fontFamily: 'monospace',
+        pointerEvents: 'none',
+        zIndex: 10
+      }}>
+        <div>显示: {visibleData.length}/{data.length} bars</div>
+        <div>宽度: {candleWidth.toFixed(1)}px</div>
+        <div>滚动: {scrollOffset}/{maxScrollOffset}</div>
+        <div style={{ marginTop: '4px', fontSize: '10px', opacity: 0.8 }}>
+          Ctrl+滚轮: 缩放 | 滚轮: 滚动 | 拖拽: 平移
+        </div>
+      </div>
+    </div>
   );
 }
 

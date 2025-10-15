@@ -1022,7 +1022,7 @@ function StrategyDetailPanel({
               ? '主符号已更新'
               : isEditingSymbol
                 ? 'Enter 保存，Esc 取消。'
-                : '双击主符号即可编辑。';
+                : '双击或点击“编辑”修改主符号。';
 
   const riskMessage = riskSaving
     ? '保存中...'
@@ -1814,7 +1814,8 @@ function StrategyDetailPanel({
                           </dl>
                         ) : null}
                       </li>
-                    ))}
+                      );
+                    })}
                   </ul>
                 ) : (
                   <div className={styles.emptyBody}>No records yet</div>
