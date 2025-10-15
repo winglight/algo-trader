@@ -4,7 +4,7 @@ import type {
   DomTrendPoint,
   MarketAvailability,
   MarketBar,
-  MarketFallbackMode,
+  MarketConnectionStatus,
   MarketSubscriptionState,
   MarketTickerSnapshot,
   PositionItem,
@@ -27,8 +27,8 @@ interface MarketMonitorPanelProps {
   bars: MarketBar[];
   ticker: MarketTickerSnapshot | null;
   availability: MarketAvailability | null;
-  fallbackMode: MarketFallbackMode | null;
   subscription: MarketSubscriptionState;
+  connectionStatus: MarketConnectionStatus;
   subscriptionNotice?: string | null;
   monitorActive: boolean;
   domSeries: DomTrendPoint[];
@@ -47,6 +47,7 @@ interface MarketMonitorPanelProps {
   onToggleRiskRule: (rule: RiskRuleItem, enabled: boolean) => void;
   onQuickClosePosition?: (symbol: string, position: PositionItem) => void;
   onQuickReversePosition?: (symbol: string, position: PositionItem) => void;
+  onRetryConnection: () => void;
 }
 
 const DURATION_OPTIONS = [
@@ -300,8 +301,8 @@ function MarketMonitorPanel({
   bars,
   ticker,
   availability,
-  fallbackMode,
   subscription,
+  connectionStatus: realtimeConnectionStatus,
   subscriptionNotice = null,
   monitorActive,
   domSeries,
@@ -319,7 +320,8 @@ function MarketMonitorPanel({
   onSaveRiskRule,
   onToggleRiskRule,
   onQuickClosePosition,
-  onQuickReversePosition
+  onQuickReversePosition,
+  onRetryConnection
 }: MarketMonitorPanelProps) {
   const latestBar = bars.length > 0 ? bars[bars.length - 1] : undefined;
   const previousBar = bars.length > 1 ? bars[bars.length - 2] : undefined;
@@ -1018,10 +1020,29 @@ function MarketMonitorPanel({
             <span>价格蜡烛图（含成交量）</span>
             <div className={styles.subscriptionStatusBlock}>
               <span>
-                {fallbackMode === 'http-polling'
-                  ? '实时性降低：已切换为 HTTP 轮询'
-                  : '实时模式：WebSocket'}
+                实时模式：WebSocket 推送
               </span>
+              {realtimeConnectionStatus === 'connecting' ? (
+                <span className={styles.subscriptionPending}>正在连接行情 WebSocket…</span>
+              ) : null}
+              {realtimeConnectionStatus === 'reconnecting' ? (
+                <span className={styles.subscriptionPending}>连接中断，正在尝试重新连接…</span>
+              ) : null}
+              {realtimeConnectionStatus === 'failed' ? (
+                <div className={styles.connectionFailedRow}>
+                  <span className={styles.subscriptionError}>
+                    行情 WebSocket 连接失败
+                    {subscriptionError ? `：${subscriptionError}` : ''}
+                  </span>
+                  <button
+                    type="button"
+                    className={styles.connectionRetryButton}
+                    onClick={onRetryConnection}
+                  >
+                    重试连接
+                  </button>
+                </div>
+              ) : null}
               {subscriptionNotice ? (
                 <span className={styles.subscriptionHint}>{subscriptionNotice}</span>
               ) : null}
@@ -1038,9 +1059,9 @@ function MarketMonitorPanel({
                   {subscriptionMeta?.id ? ` · ID ${subscriptionMeta.id}` : ''}
                 </span>
               ) : null}
-              {subscriptionStatus === 'failed' ? (
+              {subscriptionStatus === 'failed' && realtimeConnectionStatus !== 'failed' ? (
                 <span className={styles.subscriptionError}>
-                  订阅失败：{subscriptionError ?? '请切换至轮询或稍后再试'}
+                  订阅失败：{subscriptionError ?? '请稍后再试或联系运维'}
                 </span>
               ) : null}
             </div>

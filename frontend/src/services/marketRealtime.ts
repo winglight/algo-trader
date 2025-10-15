@@ -3,6 +3,7 @@ import type {
   DepthSnapshot,
   MarketAvailability,
   MarketBar,
+  MarketConnectionStatus,
   MarketKlineSnapshot,
   MarketTickerSnapshot
 } from '@features/dashboard/types';
@@ -10,7 +11,7 @@ import { extractRootSymbol, normalizePriceByTick } from '@features/dashboard/uti
 
 import {
   resetMarketSubscription,
-  setFallbackMode,
+  setMarketConnectionStatus,
   setMarketAvailability,
   setMarketKlineSnapshot,
   setMarketSubscriptionFailed,
@@ -29,13 +30,8 @@ import {
   type NormalizeBarEventContext,
   type NormalizedBarEvent
 } from './marketNormalization';
-import {
-  loadMarketSnapshot,
-  resolveAggregationWindow,
-  startMarketSubscription,
-  type MarketSubscriptionResponsePayload,
-  MarketApiError
-} from './marketApi';
+import { emitMarketRealtimeMetric } from './marketTelemetry';
+import { resolveAggregationWindow } from './marketApi';
 const isFiniteNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value);
 import {
@@ -56,8 +52,6 @@ interface MarketRealtimeClientOptions {
   tokenProvider: () => string | null;
   symbolProvider: () => string | null;
   timeframeProvider: () => string | null;
-  durationProvider?: () => number | null;
-  pollIntervalMs?: number;
   symbolMetadataProvider?: (symbol: string | null) => { tickSize?: number | null } | null;
 }
 
@@ -110,60 +104,79 @@ const DEFAULT_SUBSCRIPTION_TOPICS = [
   'market.bar'
 ] as const;
 
-const DEFAULT_POLL_INTERVAL = 20000;
 const HEARTBEAT_INTERVAL_MS = 10000;
 const HEARTBEAT_TIMEOUT_MS = 20000;
+const RECONNECT_BASE_DELAY_MS = 1000;
+const RECONNECT_MAX_DELAY_MS = 30000;
 const LOG_PREFIX = '[MarketRealtime]';
+
+type TimerHost = Pick<
+  typeof globalThis,
+  'setInterval' | 'clearInterval' | 'setTimeout' | 'clearTimeout'
+>;
 
 export class MarketRealtimeClient {
   private readonly dispatch: AppDispatch;
   private readonly tokenProvider: () => string | null;
   private readonly symbolProvider: () => string | null;
   private readonly timeframeProvider: () => string | null;
-  private readonly durationProvider?: () => number | null;
-  private readonly pollIntervalMs: number;
   private readonly symbolMetadataProvider?: (symbol: string | null) => { tickSize?: number | null } | null;
   private socketHandle: WebSocketSubscription | null = null;
-  private pollTimer: number | null = null;
-  private pollingPromise: Promise<void> | null = null;
   private started = false;
   private lastSubscribedSymbol: string | null = null;
   private lastSubscribedTimeframe: string | null = null;
-  private httpSubscriptionTask: Promise<void> | null = null;
+  private lastRequestedSymbol: string | null = null;
+  private lastRequestedTimeframe: string | null = null;
   private lastActivityAt = Date.now();
   private heartbeatTimer: number | null = null;
+  private reconnectTimer: number | null = null;
+  private reconnectAttempt = 0;
   private lastSubscribedTopics: string[] = [];
+  private lastSubscriptionRequestedAt: number | null = null;
+  private lastConnectionOpenedAt: number | null = null;
 
   constructor(options: MarketRealtimeClientOptions) {
     this.dispatch = options.dispatch;
     this.tokenProvider = options.tokenProvider;
     this.symbolProvider = options.symbolProvider;
     this.timeframeProvider = options.timeframeProvider;
-    this.durationProvider = options.durationProvider;
-    this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL;
     this.symbolMetadataProvider = options.symbolMetadataProvider;
     this.lastSubscribedTopics = this.getDefaultTopics();
   }
 
-  async connect() {
-    if (this.started) {
+  async connect(options: { force?: boolean } = {}) {
+    if (this.started && !options.force) {
       return;
     }
+    this.log('connect requested', { force: options.force === true });
     this.started = true;
-    this.log('connect requested');
+    if (options.force) {
+      this.stopHeartbeat();
+      this.socketHandle?.dispose();
+      this.socketHandle = null;
+    }
+    this.clearReconnectTimer();
+    this.reconnectAttempt = 0;
+    this.updateConnectionStatus('connecting');
     this.openSocket();
   }
 
   async disconnect() {
     this.started = false;
     this.log('disconnect requested');
-    this.stopPolling();
     this.stopHeartbeat();
+    this.clearReconnectTimer();
+    this.reconnectAttempt = 0;
     this.socketHandle?.dispose();
     this.socketHandle = null;
     this.lastSubscribedSymbol = null;
     this.lastSubscribedTimeframe = null;
+    this.lastRequestedSymbol = null;
+    this.lastRequestedTimeframe = null;
     this.lastSubscribedTopics = this.getDefaultTopics();
+    this.lastSubscriptionRequestedAt = null;
+    this.lastConnectionOpenedAt = null;
+    emitMarketRealtimeMetric({ type: 'market.realtime.socket.closed', reason: 'manual' });
     this.dispatch(resetMarketSubscription());
   }
 
@@ -171,18 +184,75 @@ export class MarketRealtimeClient {
     this.lastActivityAt = Date.now();
   }
 
+  private getTimerHost(): TimerHost {
+    return (typeof window !== 'undefined' ? window : globalThis) as TimerHost;
+  }
+
+  private clearReconnectTimer() {
+    if (this.reconnectTimer) {
+      this.getTimerHost().clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private updateConnectionStatus(status: MarketConnectionStatus, error?: string | null) {
+    this.dispatch(
+      setMarketConnectionStatus({
+        status,
+        error: error ?? null
+      })
+    );
+    emitMarketRealtimeMetric({ type: 'market.realtime.connection_status', status, error: error ?? null });
+  }
+
+  private scheduleReconnect({ reason, immediate }: { reason: string; immediate?: boolean }) {
+    if (!this.started) {
+      return;
+    }
+    if (this.reconnectTimer) {
+      return;
+    }
+    this.reconnectAttempt += 1;
+    const delay = immediate
+      ? 0
+      : Math.min(
+          RECONNECT_MAX_DELAY_MS,
+          RECONNECT_BASE_DELAY_MS * Math.pow(2, Math.max(0, this.reconnectAttempt - 1))
+        );
+    this.log('scheduling WebSocket reconnect', { reason, attempt: this.reconnectAttempt, delay });
+    emitMarketRealtimeMetric({
+      type: 'market.realtime.reconnect_scheduled',
+      reason,
+      attempt: this.reconnectAttempt,
+      delayMs: delay
+    });
+    this.stopHeartbeat();
+    this.socketHandle?.dispose();
+    this.socketHandle = null;
+    this.updateConnectionStatus('reconnecting');
+    const timerHost = this.getTimerHost();
+    this.reconnectTimer = timerHost.setTimeout(() => {
+      this.reconnectTimer = null;
+      if (!this.started) {
+        return;
+      }
+      this.openSocket();
+    }, delay) as unknown as number;
+  }
+
   private startHeartbeat() {
     if (this.heartbeatTimer) {
       return;
     }
-    this.heartbeatTimer = window.setInterval(() => {
+    const timerHost = this.getTimerHost();
+    this.heartbeatTimer = timerHost.setInterval(() => {
       void this.checkHeartbeat();
     }, HEARTBEAT_INTERVAL_MS);
   }
 
   private stopHeartbeat() {
     if (this.heartbeatTimer) {
-      window.clearInterval(this.heartbeatTimer);
+      this.getTimerHost().clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
     }
   }
@@ -203,18 +273,21 @@ export class MarketRealtimeClient {
     }
     const timeframe = this.lastSubscribedTimeframe ?? this.timeframeProvider();
     const topics = this.lastSubscribedTopics.length ? this.lastSubscribedTopics : this.getDefaultTopics();
-    this.log('heartbeat timeout detected, refreshing via HTTP snapshot', {
+    this.log('heartbeat timeout detected, scheduling reconnect', {
+      inactivityMs: elapsed,
+      symbol,
+      timeframe,
+      topics
+    });
+    emitMarketRealtimeMetric({
+      type: 'market.realtime.heartbeat_timeout',
       inactivityMs: elapsed,
       symbol,
       timeframe,
       topics
     });
     this.lastActivityAt = now;
-    await this.ensureHttpSubscription({
-      symbol,
-      timeframe: timeframe ?? null,
-      topics
-    });
+    this.scheduleReconnect({ reason: 'heartbeat-timeout' });
   }
 
   private resolveSymbolMetadata(symbol: string | null) {
@@ -317,105 +390,67 @@ export class MarketRealtimeClient {
   private openSocket() {
     const token = this.tokenProvider();
     if (!token) {
-      this.log('no token available, falling back to HTTP polling');
+      this.log('no token available, unable to open WebSocket');
       this.dispatch(resetMarketSubscription());
-      this.dispatch(setFallbackMode('http-polling'));
-      this.startPolling();
+      this.updateConnectionStatus('failed', '缺少行情访问令牌');
+      this.started = false;
       return;
     }
     const symbolName = this.symbolProvider() ?? undefined;
     const connectionName = symbolName && symbolName.trim() ? symbolName.trim() : 'ws';
     this.socketHandle?.dispose();
     this.log('opening WebSocket connection', { connectionName, symbolName });
+    this.clearReconnectTimer();
+    this.updateConnectionStatus('connecting');
+    this.lastConnectionOpenedAt = Date.now();
     this.socketHandle = subscribeWebSocket({
       name: connectionName,
       tokenProvider: this.tokenProvider,
       onOpen: () => {
         this.log('WebSocket opened');
-        this.dispatch(setFallbackMode('websocket'));
-        this.stopPolling();
         this.touchActivity();
         this.startHeartbeat();
+        this.clearReconnectTimer();
+        const attempt = this.reconnectAttempt;
+        const latency = this.lastConnectionOpenedAt != null ? Date.now() - this.lastConnectionOpenedAt : null;
+        this.reconnectAttempt = 0;
+        this.updateConnectionStatus('connected');
+        emitMarketRealtimeMetric({
+          type: 'market.realtime.socket.opened',
+          attempt,
+          latencyMs: latency
+        });
         this.subscribeToTopics({ force: true });
       },
       onMessage: (data) => {
-      this.log('WebSocket message received', { raw: data });
-      this.handleMessage(data);
-    },
+        this.log('WebSocket message received', { raw: data });
+        this.handleMessage(data);
+      },
       onError: () => {
-        this.warn('WebSocket error encountered, switching to polling');
-        this.dispatch(setFallbackMode('http-polling'));
+        this.warn('WebSocket error encountered');
         this.stopHeartbeat();
-        this.startPolling();
+        emitMarketRealtimeMetric({ type: 'market.realtime.socket.error', reason: 'socket-error' });
+        this.scheduleReconnect({ reason: 'socket-error' });
       },
       onClose: (event) => {
         this.warn('WebSocket closed', event);
         this.stopHeartbeat();
+        emitMarketRealtimeMetric({
+          type: 'market.realtime.socket.closed',
+          reason: isAuthenticationFailureCloseEvent(event) ? 'authentication-failure' : 'socket-close',
+          code: typeof event?.code === 'number' ? event.code : null
+        });
         if (isAuthenticationFailureCloseEvent(event)) {
           this.dispatch(logout());
           return;
         }
-        this.dispatch(setFallbackMode('http-polling'));
-        if (this.started) {
-          this.startPolling();
-        }
+        this.scheduleReconnect({ reason: 'socket-close' });
       }
     });
   }
 
   refreshSubscription() {
     this.subscribeToTopics({ force: false });
-  }
-
-  private startPolling() {
-    if (this.pollTimer || !this.started) {
-      return;
-    }
-    this.dispatch(setFallbackMode('http-polling'));
-    this.log('starting HTTP polling loop');
-    this.pollTimer = window.setInterval(() => {
-      if (!this.pollingPromise) {
-        this.pollingPromise = this.pollOnce().finally(() => {
-          this.pollingPromise = null;
-        });
-      }
-    }, this.pollIntervalMs);
-    void this.pollOnce();
-  }
-
-  private stopPolling() {
-    if (this.pollTimer) {
-      window.clearInterval(this.pollTimer);
-      this.pollTimer = null;
-      this.log('stopped HTTP polling loop');
-    }
-  }
-
-  private async pollOnce() {
-    const token = this.tokenProvider();
-    const symbol = this.symbolProvider();
-    const timeframe = this.timeframeProvider();
-    if (!token || !symbol || !timeframe) {
-      this.log('skipping HTTP poll due to missing parameters', { tokenPresent: Boolean(token), symbol, timeframe });
-      return;
-    }
-    try {
-      const durationSeconds = this.durationProvider?.() ?? null;
-      this.log('polling latest market snapshot', { symbol, timeframe, durationSeconds });
-      const snapshot = await loadMarketSnapshot(token, {
-        symbol,
-        timeframe,
-        durationSeconds: durationSeconds ?? undefined,
-        refreshAvailability: false
-      });
-      if (snapshot.kline) {
-        this.dispatch(setMarketKlineSnapshot(snapshot.kline));
-      }
-      this.dispatch(setMarketAvailability(snapshot.availability ?? null));
-      this.dispatch(setTickerSnapshot(snapshot.ticker ?? null));
-    } catch (error) {
-      this.warn('轮询行情数据失败：', error);
-    }
   }
 
   private handleMessage(raw: string) {
@@ -486,10 +521,23 @@ export class MarketRealtimeClient {
           timeframe
         })
       );
-      this.dispatch(setFallbackMode('http-polling'));
-      this.startPolling();
+      this.updateConnectionStatus('failed', errorMessage);
+      this.stopHeartbeat();
+      this.clearReconnectTimer();
+      this.socketHandle?.dispose();
+      this.socketHandle = null;
+      this.started = false;
       this.lastSubscribedSymbol = null;
       this.lastSubscribedTimeframe = null;
+      this.lastRequestedSymbol = null;
+      this.lastRequestedTimeframe = null;
+      this.lastSubscriptionRequestedAt = null;
+      emitMarketRealtimeMetric({
+        type: 'market.realtime.subscribe.failed',
+        symbol: symbol ?? null,
+        timeframe: timeframe ?? null,
+        error: errorMessage
+      });
       return;
     }
 
@@ -514,6 +562,15 @@ export class MarketRealtimeClient {
         capabilities
       })
     );
+    const latency = this.lastSubscriptionRequestedAt != null ? Date.now() - this.lastSubscriptionRequestedAt : null;
+    emitMarketRealtimeMetric({
+      type: 'market.realtime.subscribe.ack',
+      symbol: effectiveSymbol ?? null,
+      timeframe: effectiveTimeframe ?? null,
+      latencyMs: latency,
+      capabilities: capabilities ?? null
+    });
+    this.lastSubscriptionRequestedAt = null;
     this.lastSubscribedTopics = resolvedTopics;
     this.log('subscription ready', {
       subscriptionId,
@@ -522,40 +579,23 @@ export class MarketRealtimeClient {
       timeframe: effectiveTimeframe,
       capabilities
     });
-    this.dispatch(setFallbackMode('websocket'));
-    this.stopPolling();
 
     const ackResult = this.ingestAckSnapshot(payload);
 
     const expectsDepth = this.shouldExpectDepthSnapshot(resolvedTopics, capabilities);
     const expectsBars = this.shouldExpectBarSnapshot(resolvedTopics, capabilities);
-    const missingDepthSnapshot = expectsDepth && !ackResult.depthApplied && Boolean(effectiveSymbol);
-    const missingBarSnapshot =
-      expectsBars && !ackResult.historyApplied && !ackResult.barApplied && Boolean(effectiveSymbol);
-    if (missingDepthSnapshot) {
-      this.log('ACK 缺少 DOM 快照，继续等待 WebSocket 更新', {
+    if (expectsDepth && !ackResult.depthApplied && effectiveSymbol) {
+      this.warn('订阅 ACK 缺少 DOM 快照，等待后续推送恢复', {
         capabilities,
-        topics: resolvedTopics
+        topics: resolvedTopics,
+        symbol: effectiveSymbol
       });
     }
-    if (missingBarSnapshot) {
-      this.log('ACK 缺少 K 线快照，继续等待 WebSocket 更新', {
+    if (expectsBars && !ackResult.historyApplied && !ackResult.barApplied && effectiveSymbol) {
+      this.warn('订阅 ACK 缺少 K 线快照，等待后续推送恢复', {
         capabilities,
-        topics: resolvedTopics
-      });
-    }
-
-    const requireHttpSubscription = Boolean(effectiveSymbol && !subscriptionId);
-    if (requireHttpSubscription && effectiveSymbol) {
-      this.log('ensuring HTTP subscription after ACK', {
-        symbol: effectiveSymbol,
-        timeframe: effectiveTimeframe,
-        topics: resolvedTopics
-      });
-      await this.ensureHttpSubscription({
-        symbol: effectiveSymbol,
-        timeframe: effectiveTimeframe ?? null,
-        topics: resolvedTopics
+        topics: resolvedTopics,
+        symbol: effectiveSymbol
       });
     }
   }
@@ -1415,118 +1455,6 @@ export class MarketRealtimeClient {
     return true;
   }
 
-  private async ensureHttpSubscription(args: {
-    symbol: string;
-    timeframe: string | null;
-    topics: string[];
-  }) {
-    if (this.httpSubscriptionTask) {
-      this.log('HTTP subscription already in progress, reusing task');
-      return this.httpSubscriptionTask;
-    }
-    this.log('ensuring HTTP subscription fallback', args);
-    const task = this.startHttpSubscription(args).finally(() => {
-      this.httpSubscriptionTask = null;
-    });
-    this.httpSubscriptionTask = task;
-    return task;
-  }
-
-  private async startHttpSubscription({
-    symbol,
-    timeframe,
-    topics
-  }: {
-    symbol: string;
-    timeframe: string | null;
-    topics: string[];
-  }) {
-    const token = this.tokenProvider();
-    if (!token) {
-      return;
-    }
-    const enableDom = topics.some((topic) => topic === 'market.dom' || topic === 'market.depth');
-    const enableTicker = topics.includes('market.ticker');
-    const enableBars = topics.includes('market.bar');
-    try {
-      this.log('starting HTTP market subscription', { symbol, timeframe, topics });
-      const response = await startMarketSubscription(token, {
-        symbol,
-        enable_dom: enableDom,
-        enable_ticker: enableTicker,
-        enable_bars: enableBars,
-        metadata: timeframe ? { timeframe } : undefined
-      });
-      const subscriptionId =
-        typeof response.subscription_id === 'string' && response.subscription_id.trim()
-          ? response.subscription_id.trim()
-          : null;
-      const capabilities: Record<string, unknown> = {
-        enable_dom: enableDom,
-        enable_ticker: enableTicker,
-        enable_bars: enableBars
-      };
-      this.dispatch(
-        setMarketSubscriptionReady({
-          id: subscriptionId,
-          symbol,
-          timeframe,
-          topics,
-          capabilities
-        })
-      );
-      this.lastSubscribedTopics = topics;
-      this.log('HTTP subscription ready', { subscriptionId, topics, symbol, timeframe, capabilities });
-      this.dispatch(setFallbackMode('websocket'));
-      this.stopPolling();
-      const snapshot = this.buildSnapshotFromHttpResponse(response);
-      if (snapshot) {
-        this.log('applying HTTP subscription snapshot', { keys: Object.keys(snapshot) });
-      }
-      this.applyAckSnapshot(snapshot);
-    } catch (error) {
-      let message = '行情订阅创建失败';
-      if (error instanceof MarketApiError) {
-        message = error.message;
-      } else if (error instanceof Error && typeof error.message === 'string') {
-        message = error.message;
-      }
-      this.warn('HTTP subscription failed', message);
-      this.dispatch(
-        setMarketSubscriptionFailed({
-          error: message,
-          symbol,
-          timeframe
-        })
-      );
-      this.dispatch(setFallbackMode('http-polling'));
-      this.startPolling();
-    }
-  }
-
-  private buildSnapshotFromHttpResponse(
-    response: MarketSubscriptionResponsePayload | null | undefined
-  ): Record<string, unknown> | null {
-    if (!response || typeof response !== 'object') {
-      return null;
-    }
-    const snapshot: Record<string, unknown> = {};
-    if (response.latest_dom) {
-      snapshot['market.dom'] = response.latest_dom;
-      snapshot['market.depth'] = response.latest_dom;
-    }
-    if (response.latest_ticker) {
-      snapshot['market.ticker'] = response.latest_ticker;
-    }
-    if (response.latest_bar) {
-      snapshot['market.bar'] = response.latest_bar;
-    }
-    if (Array.isArray(response.historical_bars) && response.historical_bars.length) {
-      snapshot['historical_bars'] = response.historical_bars;
-    }
-    return Object.keys(snapshot).length ? snapshot : null;
-  }
-
   private send(message: Record<string, unknown>) {
     this.socketHandle?.send(message);
   }
@@ -1556,8 +1484,8 @@ export class MarketRealtimeClient {
 
     if (
       !force &&
-      normalizedSymbol === this.lastSubscribedSymbol &&
-      normalizedTimeframe === this.lastSubscribedTimeframe
+      normalizedSymbol === this.lastRequestedSymbol &&
+      normalizedTimeframe === this.lastRequestedTimeframe
     ) {
       this.log('subscription skipped because symbol/timeframe unchanged');
       return;
@@ -1584,9 +1512,18 @@ export class MarketRealtimeClient {
           topics
         })
       );
+      emitMarketRealtimeMetric({
+        type: 'market.realtime.subscribe.requested',
+        symbol: normalizedSymbol,
+        timeframe: normalizedTimeframe,
+        topics
+      });
+      this.lastRequestedSymbol = normalizedSymbol;
+      this.lastRequestedTimeframe = normalizedTimeframe;
       this.lastSubscribedSymbol = normalizedSymbol;
       this.lastSubscribedTimeframe = normalizedTimeframe;
       this.lastSubscribedTopics = topics;
+      this.lastSubscriptionRequestedAt = Date.now();
     } else {
       this.warn('failed to send subscription request');
     }

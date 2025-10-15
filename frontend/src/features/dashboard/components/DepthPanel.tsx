@@ -1,10 +1,9 @@
 import PanelCard, { PanelAction } from './PanelCard';
 import styles from './DepthPanel.module.css';
-import type { DepthSnapshot, MarketFallbackMode } from '../types';
+import type { DepthSnapshot } from '../types';
 
 interface DepthPanelProps {
   depth: DepthSnapshot;
-  fallbackMode?: MarketFallbackMode | null;
 }
 
 const formatNumber = (value: number | null | undefined): string => {
@@ -25,7 +24,7 @@ const formatTimestamp = (value: string | undefined): string => {
   }
 };
 
-function DepthPanel({ depth, fallbackMode }: DepthPanelProps) {
+function DepthPanel({ depth }: DepthPanelProps) {
   const actions: PanelAction[] = [{ label: '订阅 DOM' }];
 
   return (
@@ -44,9 +43,6 @@ function DepthPanel({ depth, fallbackMode }: DepthPanelProps) {
             <span className={styles.summaryLabel}>更新时间</span>
             <span className={styles.summaryValue}>{formatTimestamp(depth.updatedAt)}</span>
           </div>
-          {fallbackMode === 'http-polling' ? (
-            <div className={styles.fallbackTip}>DOM 使用最近一次快照，若需更实时深度请等待推送恢复。</div>
-          ) : null}
         </div>
         <div className={styles.tablesRow}>
           <div className={styles.tableWrapper}>
