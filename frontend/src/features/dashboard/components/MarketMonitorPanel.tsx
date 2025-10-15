@@ -385,8 +385,14 @@ function MarketMonitorPanel({
       previousBar?.open
     ]
   );
-  const resolvedStopLoss = useMemo(() => resolveRiskPrice(riskRule, 'stopLoss', position), [riskRule, position]);
-  const resolvedTakeProfit = useMemo(() => resolveRiskPrice(riskRule, 'takeProfit', position), [riskRule, position]);
+  const resolvedStopLoss = useMemo(
+    () => resolveRiskPrice(riskRule, 'stopLoss', position, effectiveLastPrice ?? null),
+    [riskRule, position, effectiveLastPrice]
+  );
+  const resolvedTakeProfit = useMemo(
+    () => resolveRiskPrice(riskRule, 'takeProfit', position, effectiveLastPrice ?? null),
+    [riskRule, position, effectiveLastPrice]
+  );
 
   const [stopLossInput, setStopLossInput] = useState('');
   const [takeProfitInput, setTakeProfitInput] = useState('');
@@ -433,6 +439,7 @@ function MarketMonitorPanel({
   const takeProfitPrice = fixedRule ? parsePrice(takeProfitInput) : resolvedTakeProfit;
 
   const avgPrice = position?.avgPrice ?? null;
+  const markPrice = position?.markPrice ?? effectiveLastPrice ?? null;
   const positionSymbol = position?.symbol ?? selectedSymbol;
   const symbolMetadata = useMemo(() => {
     const target = positionSymbol?.toUpperCase() ?? selectedSymbol?.toUpperCase();
