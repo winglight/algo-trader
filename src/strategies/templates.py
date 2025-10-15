@@ -97,15 +97,18 @@ class DomStructureStrategy(StrategyTemplate):
         "structure windows, and loss streak controls."
     )
     symbol: str = ""
-    trend_threshold: float | None = 0.5
+    # Shared defaults (fit the "common" section in the UI screenshot).
     cooldown_seconds: float = 15.0
     max_loss_streak: int = 3
-    structure_window_seconds: float = 10.0
-    structure_tolerance_ticks: float = 2.0
-    min_signal_conditions: int = 3
     signal_frequency_seconds: float = 60.0
     default_quantity: float = 1.0
     min_processing_interval: float = 0.05
+
+    # DOM specific defaults (Strategy Parameters section in the screenshot).
+    trend_threshold: float | None = 0.5
+    structure_window_seconds: float = 10.0
+    structure_tolerance_ticks: float = 2.0
+    min_signal_conditions: int = 3
     depth_levels: int = 10
     stacking_intensity_threshold: float = 15.0
     ofi_threshold: float = 6.0
@@ -115,22 +118,14 @@ class DomStructureStrategy(StrategyTemplate):
     momentum_tick_threshold: float = 0.25
 
     strategy_type = "dom_structure"
-    parameter_definitions = {
+
+    COMMON_PARAMETER_DEFINITIONS: ClassVar[Mapping[str, Mapping[str, Any]]] = {
         "symbol": {
             "type": "str",
             "allow_null": True,
             "default": "ES",
             "label": "Primary Symbol",
             "description": "Ticker routed through the DOM service.",
-        },
-        "trend_threshold": {
-            "type": "float",
-            "allow_null": True,
-            "default": 0.5,
-            "min": 0.0,
-            "max": 5.0,
-            "label": "Trend Score Threshold",
-            "description": "Minimum DOM trend score (OBI-based) required; set null to disable.",
         },
         "cooldown_seconds": {
             "type": "float",
@@ -147,30 +142,6 @@ class DomStructureStrategy(StrategyTemplate):
             "max": 10,
             "label": "Breaker (Max Loss Streak)",
             "description": "Number of consecutive losing trades allowed before pausing signals.",
-        },
-        "structure_window_seconds": {
-            "type": "float",
-            "default": 10.0,
-            "min": 1.0,
-            "max": 120.0,
-            "label": "Structure Window (s)",
-            "description": "Lookback window used to derive support/resistance zones.",
-        },
-        "structure_tolerance_ticks": {
-            "type": "float",
-            "default": 2.0,
-            "min": 0.0,
-            "max": 10.0,
-            "label": "Zone Tolerance (ticks)",
-            "description": "Tick offset accepted when matching mid price to structure levels.",
-        },
-        "min_signal_conditions": {
-            "type": "int",
-            "default": 3,
-            "min": 1,
-            "max": 6,
-            "label": "Confirmation Count",
-            "description": "Number of confirmation conditions that must hold before signalling.",
         },
         "signal_frequency_seconds": {
             "type": "float",
@@ -195,6 +166,42 @@ class DomStructureStrategy(StrategyTemplate):
             "max": 1.0,
             "label": "Metrics Sampling Interval (s)",
             "description": "Throttle interval for processing incoming DOM snapshots.",
+        },
+    }
+
+    DOM_PARAMETER_DEFINITIONS: ClassVar[Mapping[str, Mapping[str, Any]]] = {
+        "trend_threshold": {
+            "type": "float",
+            "allow_null": True,
+            "default": 0.5,
+            "min": 0.0,
+            "max": 5.0,
+            "label": "Trend Score Threshold",
+            "description": "Minimum DOM trend score (OBI-based) required; set null to disable.",
+        },
+        "structure_window_seconds": {
+            "type": "float",
+            "default": 10.0,
+            "min": 1.0,
+            "max": 120.0,
+            "label": "Structure Window (s)",
+            "description": "Lookback window used to derive support/resistance zones.",
+        },
+        "structure_tolerance_ticks": {
+            "type": "float",
+            "default": 2.0,
+            "min": 0.0,
+            "max": 10.0,
+            "label": "Zone Tolerance (ticks)",
+            "description": "Tick offset accepted when matching mid price to structure levels.",
+        },
+        "min_signal_conditions": {
+            "type": "int",
+            "default": 3,
+            "min": 1,
+            "max": 6,
+            "label": "Confirmation Count",
+            "description": "Number of confirmation conditions that must hold before signalling.",
         },
         "depth_levels": {
             "type": "int",
@@ -257,17 +264,26 @@ class DomStructureStrategy(StrategyTemplate):
             "description": "Required mid-price change (in ticks) since the previous snapshot.",
         },
     }
-    default_parameters = {
+
+    parameter_definitions = {
+        **COMMON_PARAMETER_DEFINITIONS,
+        **DOM_PARAMETER_DEFINITIONS,
+    }
+
+    COMMON_DEFAULTS: ClassVar[Mapping[str, Any]] = {
         "symbol": "ES",
-        "trend_threshold": 0.5,
         "cooldown_seconds": 15.0,
         "max_loss_streak": 3,
-        "structure_window_seconds": 10.0,
-        "structure_tolerance_ticks": 2.0,
-        "min_signal_conditions": 3,
         "signal_frequency_seconds": 60.0,
         "default_quantity": 1.0,
         "min_processing_interval": 0.05,
+    }
+
+    DOM_DEFAULTS: ClassVar[Mapping[str, Any]] = {
+        "trend_threshold": 0.5,
+        "structure_window_seconds": 10.0,
+        "structure_tolerance_ticks": 2.0,
+        "min_signal_conditions": 3,
         "depth_levels": 10,
         "stacking_intensity_threshold": 15.0,
         "ofi_threshold": 6.0,
@@ -275,6 +291,10 @@ class DomStructureStrategy(StrategyTemplate):
         "obi_short_threshold": 0.42,
         "fake_breakout_max": 0.6,
         "momentum_tick_threshold": 0.25,
+    }
+    default_parameters = {
+        **COMMON_DEFAULTS,
+        **DOM_DEFAULTS,
     }
 
     _dom_service: Any = field(default=None, init=False, repr=False)

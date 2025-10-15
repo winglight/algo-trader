@@ -20,6 +20,8 @@ def test_dom_strategy_generation(tmp_path: Path) -> None:
     assert result.module == "custom.strategies.sample_dom_strategy"
     assert result.compliant is True
     assert result.diagnostics == ()
+    assert result.diagnostics == ()
+    assert result.diagnostics == ()
 
     with pytest.raises(FileExistsError):
         generator.generate(request)

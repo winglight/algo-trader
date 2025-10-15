@@ -94,11 +94,7 @@ class {class_name}(DomStrategy):
     strategy_type = "{strategy_type}"
     default_parameters = dict(
         DomStrategy.default_parameters,
-        symbol="{symbol}",
-        stacking_intensity_threshold=12.0,
-        ofi_threshold=4.0,
-        fake_breakout_max=0.55,
-        momentum_tick_threshold=0.2,
+        symbol="{symbol}"
     )
 
     async def on_market_event(self, event: Mapping[str, object]) -> None:
