@@ -554,7 +554,7 @@ class DomStructureStrategy(StrategyTemplate):
         trend_score = self._trend_score(imbalance, total_bid, total_ask)
         momentum = self._compute_momentum(mid_price)
         metrics = self._update_metrics(snapshot, mid_price, spread)
-        conditions = self._evaluate_conditions(
+        condition_flags = self._evaluate_conditions(
             zone=zone,
             imbalance=imbalance,
             spread=spread,
@@ -562,8 +562,17 @@ class DomStructureStrategy(StrategyTemplate):
             momentum=momentum,
             metrics=metrics,
         )
-        condition_hits = sum(conditions)
+        condition_hits = sum(1 for value in condition_flags.values() if value)
         if condition_hits < self.min_signal_conditions:
+            self._telemetry_log(
+                "DOM confirmations below threshold",
+                tone="neutral",
+                details={
+                    "hits": condition_hits,
+                    "required": self.min_signal_conditions,
+                    "conditions": dict(condition_flags),
+                },
+            )
             return
         self._telemetry_record_threshold_hit()
         now_monotonic = time.monotonic()
@@ -623,7 +632,7 @@ class DomStructureStrategy(StrategyTemplate):
                 "imbalance_ratio": metrics.get("imbalance_ratio"),
                 "fake_breakout_prob": metrics.get("fake_breakout_prob"),
             },
-            "conditions": conditions,
+            "conditions": dict(condition_flags),
         }
         signal = StrategySignal(
             side=side,
@@ -832,51 +841,53 @@ class DomStructureStrategy(StrategyTemplate):
         trend_score: float,
         momentum: float,
         metrics: Mapping[str, float],
-    ) -> Iterable[bool]:
-        conditions: list[bool] = [True]  # zone alignment
+    ) -> Mapping[str, bool]:
         tick = self._tick_size()
+        results: Dict[str, bool] = {"zone_match": True}
         stacking_key = "stacking_intensity_buy" if zone == "support" else "stacking_intensity_sell"
         stacking_threshold = self.stacking_intensity_threshold
         if stacking_threshold > 0.0:
             stacking_value = float(metrics.get(stacking_key, 0.0) or 0.0)
-            conditions.append(stacking_value >= stacking_threshold)
+            results["stacking_condition"] = stacking_value >= stacking_threshold
         else:
-            conditions.append(True)
+            results["stacking_condition"] = True
         obi_value = float(metrics.get("obi", 0.5) or 0.5)
         if zone == "support":
-            conditions.append(obi_value >= self.obi_long_threshold)
+            results["obi_condition"] = obi_value >= self.obi_long_threshold
         else:
-            conditions.append(obi_value <= self.obi_short_threshold)
+            results["obi_condition"] = obi_value <= self.obi_short_threshold
         ofi_threshold = self.ofi_threshold
         if ofi_threshold > 0.0:
             ofi_value = float(metrics.get("ofi", 0.0) or 0.0)
-            conditions.append(ofi_value >= ofi_threshold if zone == "support" else ofi_value <= -ofi_threshold)
+            results["ofi_condition"] = (
+                ofi_value >= ofi_threshold if zone == "support" else ofi_value <= -ofi_threshold
+            )
         else:
-            conditions.append(True)
+            results["ofi_condition"] = True
         if spread is not None:
             tolerance = max(tick, self.structure_tolerance_ticks * tick)
-            conditions.append(spread <= tolerance)
+            results["spread_condition"] = spread <= tolerance
         else:
-            conditions.append(False)
+            results["spread_condition"] = False
         threshold = self.trend_threshold
         if threshold is None:
-            conditions.append(True)
+            results["trend_condition"] = True
         else:
-            conditions.append(abs(trend_score) >= float(threshold))
+            results["trend_condition"] = abs(trend_score) >= float(threshold)
         fake_breakout_max = self.fake_breakout_max
         if fake_breakout_max is None:
-            conditions.append(True)
+            results["fake_breakout_filter"] = True
         else:
             fake_prob = float(metrics.get("fake_breakout_prob", 0.0) or 0.0)
-            conditions.append(fake_prob <= float(fake_breakout_max))
+            results["fake_breakout_filter"] = fake_prob <= float(fake_breakout_max)
         if self.momentum_tick_threshold > 0.0 and tick > 0.0:
-            conditions.append(
+            results["momentum_condition"] = (
                 (self._momentum_ready and abs(momentum) >= tick * self.momentum_tick_threshold)
                 or not self._momentum_ready
             )
         else:
-            conditions.append(True)
-        return conditions
+            results["momentum_condition"] = True
+        return results
 
     # ------------------------------------------------------------------
     def apply_parameter_updates(self, updates: Mapping[str, Any]) -> Dict[str, Any]:
