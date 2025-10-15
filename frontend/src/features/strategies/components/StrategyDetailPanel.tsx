@@ -1,5 +1,5 @@
 import type { ChangeEvent, KeyboardEvent } from 'react';
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import clsx from 'clsx';
 import type {
   StrategyFallbackMode,
@@ -618,6 +618,7 @@ function StrategyDetailPanel({
   );
 
   const [summarySymbol, setSummarySymbol] = useState<string>('');
+  const [isEditingSymbol, setIsEditingSymbol] = useState<boolean>(false);
 
   const [riskMaxPosition, setRiskMaxPosition] = useState<string>('');
   const [riskLossThreshold, setRiskLossThreshold] = useState<string>('');
@@ -632,6 +633,7 @@ function StrategyDetailPanel({
     { tone: 'info' | 'success' | 'error'; text: string } | null
   >(null);
   const parameterEditorRef = useRef<HTMLInputElement | HTMLSelectElement | null>(null);
+  const symbolEditorRef = useRef<HTMLInputElement | null>(null);
 
   const baselineSummary = useMemo(() => {
     if (!strategy?.id) {
@@ -659,10 +661,20 @@ function StrategyDetailPanel({
   useEffect(() => {
     if (!strategy?.id) {
       setSummarySymbol('');
+      setIsEditingSymbol(false);
       return;
     }
-    setSummarySymbol(baselineSummary.symbol);
-  }, [strategy?.id, baselineSummary.symbol]);
+    if (!isEditingSymbol) {
+      setSummarySymbol(baselineSummary.symbol);
+    }
+  }, [strategy?.id, baselineSummary.symbol, isEditingSymbol]);
+
+  useEffect(() => {
+    if (isEditingSymbol && symbolEditorRef.current) {
+      symbolEditorRef.current.focus();
+      symbolEditorRef.current.select();
+    }
+  }, [isEditingSymbol]);
 
   const baselineRisk = useMemo(() => {
     const settings = riskSettings ?? null;
@@ -709,15 +721,6 @@ function StrategyDetailPanel({
     setParameterBanner(null);
   }, [strategy?.id]);
 
-  const summaryDirty = useMemo(() => {
-    if (!strategy?.id) {
-      return false;
-    }
-    const normalizedSymbol = summarySymbol.trim();
-    const normalizedBaselineSymbol = baselineSummary.symbol.trim();
-    return normalizedSymbol !== normalizedBaselineSymbol;
-  }, [strategy?.id, summarySymbol, baselineSummary.symbol]);
-
   const detailParameters: Record<string, unknown> | null = detail?.parameters ?? null;
   const parameterTemplate =
     detailParameters && typeof detailParameters['strategy_type'] === 'string'
@@ -744,9 +747,6 @@ function StrategyDetailPanel({
   };
 
   const parameterDataSource = getParameterValue('data_source');
-  const parameterDomChannel = getParameterValue('dom_channel');
-  const rawSubscriptionId = getParameterValue('subscription_id');
-  const rawRedisChannelPrefix = getParameterValue('redis_channel_prefix');
 
   const resolvedTemplate = useMemo(() => {
     const fromDetail = detail?.strategyType;
@@ -787,33 +787,6 @@ function StrategyDetailPanel({
     }
     return 'Market Data Feed';
   }, [detail?.dataSource, strategy?.dataSource, parameterDataSource, resolvedTemplate]);
-
-  const subscriptionId =
-    rawSubscriptionId && rawSubscriptionId.trim()
-      ? rawSubscriptionId.trim()
-      : detail?.primarySymbol ?? strategy?.symbol ?? strategy?.id ?? null;
-
-  const redisChannelPrefix = useMemo(() => {
-    if (rawRedisChannelPrefix && rawRedisChannelPrefix.trim()) {
-      return rawRedisChannelPrefix.trim();
-    }
-    if (parameterDomChannel && parameterDomChannel.includes('.')) {
-      const [prefix] = parameterDomChannel.split('.', 1);
-      if (prefix.trim()) {
-        return `${prefix.trim()}.`;
-      }
-    }
-    if (strategy?.id) {
-      const slug = strategy.id
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '');
-      if (slug) {
-        return `strategy:${slug}:`;
-      }
-    }
-    return null;
-  }, [rawRedisChannelPrefix, parameterDomChannel, strategy?.id]);
 
   const selectedPeriodLabel = useMemo(() => {
     const option = PERIOD_OPTIONS.find((item) => item.value === selectedPeriod);
@@ -950,7 +923,6 @@ function StrategyDetailPanel({
   const summarySaving = summaryStatus === 'loading';
   const summarySucceeded = summaryStatus === 'succeeded';
   const summaryFailed = summaryStatus === 'failed';
-  const summaryDisabled = summarySaving || detailStatus === 'loading';
   const runtimeLoading = runtimeStatus === 'loading';
   const riskLoading = riskStatus === 'loading' && !riskSettings;
   const riskSaving = riskSaveStatus === 'loading';
@@ -965,17 +937,92 @@ function StrategyDetailPanel({
         : '未启用'
     : '未加载';
 
-  const summaryMessage = summarySaving
-    ? '保存中...'
-    : summaryFailed
-      ? summaryError ?? '保存摘要信息失败'
-      : detailStatus === 'loading' && !detail
-        ? '正在加载策略详情...'
-        : summarySucceeded
-          ? '摘要设置已更新'
+  const startSymbolEdit = useCallback(() => {
+    if (!strategy?.id || summarySaving || detailStatus === 'loading') {
+      return;
+    }
+    setSummarySymbol((current) => (current ? current : baselineSummary.symbol));
+    setIsEditingSymbol(true);
+  }, [strategy?.id, summarySaving, detailStatus, baselineSummary.symbol]);
+
+  const handleSymbolInputChange = useCallback(
+    (event: ChangeEvent<HTMLInputElement>) => {
+      setSummarySymbol(event.target.value.toUpperCase());
+    },
+    []
+  );
+
+  const submitSummarySymbol = useCallback(async () => {
+    if (!strategy?.id) {
+      return;
+    }
+    const trimmed = summarySymbol.trim();
+    const normalized = trimmed ? trimmed.toUpperCase() : '';
+    const baselineUpper = baselineSummary.symbol.trim().toUpperCase();
+    if (normalized === baselineUpper) {
+      setSummarySymbol(baselineSummary.symbol);
+      setIsEditingSymbol(false);
+      return;
+    }
+    try {
+      await dispatch(
+        updateStrategySummarySettings({
+          strategyId: strategy.id,
+          primarySymbol: normalized ? normalized : null
+        })
+      ).unwrap();
+      setSummarySymbol(normalized || '');
+      setIsEditingSymbol(false);
+    } catch {
+      setSummarySymbol(normalized);
+      setIsEditingSymbol(true);
+    }
+  }, [strategy?.id, summarySymbol, baselineSummary.symbol, dispatch]);
+
+  const handleSymbolKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLInputElement>) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        void submitSummarySymbol();
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        setSummarySymbol(baselineSummary.symbol);
+        setIsEditingSymbol(false);
+      }
+    },
+    [submitSummarySymbol, baselineSummary.symbol]
+  );
+
+  const handleSymbolBlur = useCallback(() => {
+    if (summarySaving) {
+      return;
+    }
+    setSummarySymbol(baselineSummary.symbol);
+    setIsEditingSymbol(false);
+  }, [summarySaving, baselineSummary.symbol]);
+
+  const summaryStatusTone = summarySaving
+    ? 'info'
+    : summaryFailed || detailError
+      ? 'error'
+      : summarySucceeded
+        ? 'success'
+        : 'neutral';
+
+  const summaryMessage =
+    summarySaving
+      ? '主符号保存中...'
+      : summaryFailed
+        ? summaryError ?? '保存主符号失败'
+        : detailStatus === 'loading' && !detail
+          ? '正在加载策略详情...'
           : detailError
             ? detailError
-            : '更新主符号后请保存。';
+            : summarySucceeded
+              ? '主符号已更新'
+              : isEditingSymbol
+                ? 'Enter 保存，Esc 取消。'
+                : '双击主符号即可编辑。';
 
   const riskMessage = riskSaving
     ? '保存中...'
@@ -988,6 +1035,36 @@ function StrategyDetailPanel({
           : '配置策略级风险阈值以限制持仓和损失。';
   const candlesLoading = candlesStatus === 'loading';
   const candlesFailed = candlesStatus === 'failed';
+
+  const strategyFilePath = strategy.filePath ?? null;
+
+  const optimizerAssessment = useMemo(() => {
+    const origin = (detail?.strategyOrigin ?? strategy?.strategyOrigin ?? '').toLowerCase();
+    if (origin !== 'optimizer') {
+      return null;
+    }
+    const templateRaw = detail?.strategyType ?? strategy?.templateId ?? '';
+    const normalizedTemplate = typeof templateRaw === 'string' ? templateRaw.toLowerCase() : '';
+    const templateMatches =
+      normalizedTemplate.includes('dom') || normalizedTemplate.includes('candle');
+    const normalizedFilePath = strategyFilePath ? strategyFilePath.replace(/\\/g, '/') : null;
+    const issues: string[] = [];
+    if (!templateMatches) {
+      issues.push('优化器生成的策略未继承最新 DOM 模板（DomStrategy），请重新生成。');
+    }
+    if (!normalizedFilePath) {
+      issues.push('未检测到策略文件路径，建议确认文件已保存到 src/strategies。');
+    } else if (!normalizedFilePath.startsWith('src/strategies/')) {
+      issues.push(`策略文件不在 src/strategies 目录：${normalizedFilePath}`);
+    }
+    return {
+      filePath: normalizedFilePath,
+      issues
+    };
+  }, [detail?.strategyOrigin, detail?.strategyType, strategy?.strategyOrigin, strategy?.templateId, strategyFilePath]);
+
+  const resolvedPrimarySymbol =
+    summarySymbol || detail?.primarySymbol || strategy.symbol || '';
 
   const handleRefreshRuntime = () => {
     if (!strategy?.id) {
@@ -1408,7 +1485,29 @@ function StrategyDetailPanel({
                 <div className={styles.detailGrid}>
                   <div>
                     <div className={styles.detailLabel}>Primary Symbol</div>
-                    <div className={styles.detailValue}>{detail?.primarySymbol ?? strategy.symbol}</div>
+                    <div
+                      className={clsx(
+                        styles.detailValue,
+                        styles.detailValueEditable,
+                        isEditingSymbol && styles.detailValueEditing
+                      )}
+                      onDoubleClick={startSymbolEdit}
+                    >
+                      {isEditingSymbol ? (
+                        <input
+                          ref={symbolEditorRef}
+                          className={styles.detailInlineInput}
+                          value={summarySymbol}
+                          onChange={handleSymbolInputChange}
+                          onKeyDown={handleSymbolKeyDown}
+                          onBlur={handleSymbolBlur}
+                          disabled={summarySaving}
+                          placeholder="例如：MNQ"
+                        />
+                      ) : (
+                        (resolvedPrimarySymbol && resolvedPrimarySymbol.trim()) || '—'
+                      )}
+                    </div>
                   </div>
                   <div>
                     <div className={styles.detailLabel}>Schedule</div>
@@ -1434,6 +1533,31 @@ function StrategyDetailPanel({
                         {window.start} → {window.end}
                       </span>
                     ))}
+                  </div>
+                ) : null}
+                {summaryMessage ? (
+                  <div
+                    className={clsx(
+                      styles.statusMessage,
+                      summaryStatusTone === 'success' && styles.statusSuccess,
+                      summaryStatusTone === 'error' && styles.statusError
+                    )}
+                  >
+                    {summaryMessage}
+                  </div>
+                ) : null}
+                {optimizerAssessment ? (
+                  <div
+                    className={clsx(
+                      styles.statusMessage,
+                      optimizerAssessment.issues.length
+                        ? styles.statusError
+                        : styles.statusSuccess
+                    )}
+                  >
+                    {optimizerAssessment.issues.length
+                      ? optimizerAssessment.issues.join('；')
+                      : `优化器输出已保存：${optimizerAssessment.filePath}`}
                   </div>
                 ) : null}
               </div>
@@ -1534,70 +1658,6 @@ function StrategyDetailPanel({
                 ) : (
                   <div className={styles.emptyBody}>尚未配置参数。</div>
                 )}
-              </div>
-
-              <div className={styles.sectionCard}>
-                <div className={styles.sectionHeader}>Data Subscription</div>
-                <div className={styles.formRow}>
-                  <label htmlFor="summary-primary-symbol">Primary Symbol</label>
-                  <input
-                    id="summary-primary-symbol"
-                    type="text"
-                    value={summarySymbol}
-                    onChange={(event) => setSummarySymbol(event.target.value)}
-                    disabled={summaryDisabled || !strategy.id}
-                  />
-                </div>
-                <div className={styles.detailGrid}>
-                  <div>
-                    <div className={styles.detailLabel}>Data Source</div>
-                    <div className={styles.detailValue}>{resolvedDataSourceLabel ?? '—'}</div>
-                  </div>
-                  <div>
-                    <div className={styles.detailLabel}>Subscription ID</div>
-                    <div className={styles.detailValue}>{subscriptionId ?? '—'}</div>
-                  </div>
-                  <div>
-                    <div className={styles.detailLabel}>Redis Channel Prefix</div>
-                    <div className={styles.detailValue}>{redisChannelPrefix ?? '—'}</div>
-                  </div>
-                </div>
-                <div className={styles.formActions}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSummarySymbol(baselineSummary.symbol);
-                    }}
-                    disabled={!summaryDirty || summaryDisabled}
-                  >
-                    Reset
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!strategy?.id) {
-                        return;
-                      }
-                      const payload = {
-                        strategyId: strategy.id,
-                        primarySymbol: summarySymbol.trim() || null
-                      };
-                      void dispatch(updateStrategySummarySettings(payload));
-                    }}
-                    disabled={!summaryDirty || summaryDisabled || !strategy.id}
-                  >
-                    Save Changes
-                  </button>
-                </div>
-                <div
-                  className={clsx(
-                    styles.statusMessage,
-                    summarySucceeded && styles.statusSuccess,
-                    (summaryFailed || detailError) && styles.statusError
-                  )}
-                >
-                  {summaryMessage}
-                </div>
               </div>
 
               <div className={styles.sectionCard}>

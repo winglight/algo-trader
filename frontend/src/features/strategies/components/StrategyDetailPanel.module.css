@@ -258,6 +258,32 @@
   line-height: 1.4;
 }
 
+.detailValueEditable {
+  cursor: text;
+}
+
+.detailValueEditing {
+  display: inline-block;
+  min-width: 96px;
+}
+
+.detailInlineInput {
+  width: 100%;
+  padding: 2px 6px;
+  border: 1px solid rgba(148, 163, 184, 0.5);
+  border-radius: var(--radius-sm);
+  font-size: 0.95rem;
+  color: var(--color-text-primary);
+  background: #ffffff;
+  box-shadow: none;
+}
+
+.detailInlineInput:focus {
+  outline: none;
+  border-color: rgba(37, 99, 235, 0.6);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.16);
+}
+
 .scheduleList {
   display: flex;
   flex-wrap: wrap;

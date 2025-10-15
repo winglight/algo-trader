@@ -25,6 +25,17 @@ router = APIRouter()
 LOGGER = logging.getLogger(__name__)
 
 
+@router.websocket("/ws")
+async def websocket_legacy(websocket: WebSocket) -> None:
+    """Legacy WebSocket endpoint that redirects to /ws/events."""
+    # Accept the connection first, then immediately close with redirect message
+    await websocket.accept()
+    await websocket.close(
+        code=status.WS_1014_BAD_GATEWAY, 
+        reason="Please connect to /ws/events instead"
+    )
+
+
 @router.websocket("/ws/events")
 async def websocket_events(websocket: WebSocket) -> None:
     """Handle incoming WebSocket connections for real-time events."""

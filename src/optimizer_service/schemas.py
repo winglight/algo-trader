@@ -191,6 +191,8 @@ class StrategyGenerationResponse(BaseModel):
     module: str
     template: str
     strategy_type: str
+    compliant: bool
+    diagnostics: list[str] = Field(default_factory=list)
 
     @classmethod
     def from_domain(cls, result: StrategyGenerationResult) -> "StrategyGenerationResponse":
@@ -200,6 +202,8 @@ class StrategyGenerationResponse(BaseModel):
             module=result.module,
             template=result.template,
             strategy_type=result.strategy_type,
+            compliant=result.compliant,
+            diagnostics=list(result.diagnostics),
         )
 
 
@@ -353,4 +357,3 @@ class OptimizerStrategyCreation(BaseModel):
             symbol=str(self.base_parameters.get("symbol") or "ES"),
             overwrite=True,
         )
-
