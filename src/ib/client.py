@@ -405,8 +405,13 @@ class IBAsyncClient:
         finally:
             bars.updateEvent -= handle  # type: ignore[attr-defined]
             if bars is not None:
-                async def _cancel(ib: IB) -> None:
-                    _cancel_historical_data(ib, bars)
+                async def _cancel(
+                    ib: IB,
+                    *,
+                    _cancel_fn: Callable[[Any, Any], None] = _cancel_historical_data,
+                    _bars: Any = bars,
+                ) -> None:
+                    _cancel_fn(ib, _bars)
 
                 await self._run_with_ib_async(_cancel)
 
@@ -450,8 +455,15 @@ class IBAsyncClient:
                 yield await queue.get()
         finally:
             ticker.updateEvent -= handle  # type: ignore[attr-defined]
-            def _cancel_depth(client: Any) -> None:
-                _cancel_market_depth(client, ticker, contract)
+
+            def _cancel_depth(
+                client: Any,
+                *,
+                _cancel_fn: Callable[[Any, Any, Any], None] = _cancel_market_depth,
+                _ticker: Any = ticker,
+                _contract: Any = contract,
+            ) -> None:
+                _cancel_fn(client, _ticker, _contract)
 
             await self._run_with_ib(_cancel_depth)
 
@@ -694,7 +706,7 @@ def _cancel_historical_data(client: Any, bars: Any) -> None:
     cancel = getattr(client, "cancelHistoricalData", None)
     if not callable(cancel) or bars is None:
         return
-    handles = list(_iter_unique_candidates(getattr(bars, "reqId", None), bars))
+    handles = list(_iter_unique_candidates(bars, getattr(bars, "reqId", None)))
     if not handles:
         return
     variants = [((handle,), {}) for handle in handles]
@@ -711,10 +723,10 @@ def _cancel_market_data(client: Any, ticker: Any, contract: Any) -> None:
         return
     handles = list(
         _iter_unique_candidates(
-            getattr(ticker, "reqId", None),
-            ticker,
-            getattr(ticker, "contract", None),
             contract,
+            getattr(ticker, "contract", None),
+            ticker,
+            getattr(ticker, "reqId", None),
         )
     )
     if not handles:
@@ -739,10 +751,10 @@ def _cancel_market_depth(client: Any, ticker: Any, contract: Any) -> None:
     is_smart_depth = getattr(ticker, "isSmartDepth", False)
     handles = list(
         _iter_unique_candidates(
-            getattr(ticker, "reqId", None),
-            ticker,
-            getattr(ticker, "contract", None),
             contract,
+            getattr(ticker, "contract", None),
+            ticker,
+            getattr(ticker, "reqId", None),
         )
     )
     if not handles:
@@ -768,10 +780,10 @@ def _cancel_tick_by_tick(client: Any, ticker: Any, contract: Any, tick_type: str
         return
     handles = list(
         _iter_unique_candidates(
-            getattr(ticker, "reqId", None),
-            ticker,
-            getattr(ticker, "contract", None),
             contract,
+            getattr(ticker, "contract", None),
+            ticker,
+            getattr(ticker, "reqId", None),
         )
     )
     if not handles:
@@ -812,7 +824,10 @@ def _call_with_variants(
 ) -> bool:
     attempted: set[tuple[tuple[Any, ...], tuple[tuple[str, Any], ...]]] = set()
     for args, kwargs in variants:
-        key = (args, tuple(sorted(kwargs.items())))
+        key = (
+            tuple(_hashable_marker(arg) for arg in args),
+            tuple(sorted((name, _hashable_marker(value)) for name, value in kwargs.items())),
+        )
         if key in attempted:
             continue
         attempted.add(key)
@@ -822,6 +837,15 @@ def _call_with_variants(
             continue
         return True
     return False
+
+
+def _hashable_marker(value: Any) -> Any:
+    try:
+        hash(value)
+    except TypeError:
+        return id(value)
+    else:
+        return value
 
 
 def _run_with_new_event_loop(func: Callable[[IB], T], ib: IB) -> T:
