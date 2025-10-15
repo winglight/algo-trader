@@ -272,39 +272,142 @@
   font-size: 0.75rem;
 }
 
-.parameterList {
+.sectionHeaderRow {
   display: flex;
-  flex-direction: column;
-  gap: 14px;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
 }
 
-.parameterRow {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding-bottom: 12px;
-  border-bottom: 1px dashed rgba(148, 163, 184, 0.2);
+.parameterCount {
+  font-size: 0.75rem;
+  color: var(--color-text-tertiary);
 }
 
-.parameterRow:last-child {
-  border-bottom: none;
-  padding-bottom: 0;
+.parameterTableWrapper {
+  margin-top: 16px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: var(--radius-md);
+  overflow: hidden;
 }
 
-.parameterName {
-  font-size: 0.85rem;
-  font-weight: 600;
+.parameterTable {
+  width: 100%;
+  min-width: 640px;
+  border-collapse: collapse;
+  background: #ffffff;
+}
+
+.parameterTable thead th {
+  text-align: left;
+  font-size: 0.75rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--color-text-tertiary);
+  padding: 12px 14px;
+  background: rgba(15, 23, 42, 0.04);
+}
+
+.parameterTable tbody td {
+  padding: 12px 14px;
+  border-top: 1px solid rgba(148, 163, 184, 0.18);
+  vertical-align: top;
+  font-size: 0.9rem;
   color: var(--color-text-secondary);
 }
 
-.parameterValue {
-  font-size: 0.95rem;
+.parameterTableRow td {
+  transition: background 0.16s ease;
+}
+
+.parameterTableRow:hover td {
+  background: rgba(59, 130, 246, 0.08);
+}
+
+.parameterRowEditing td {
+  background: rgba(59, 130, 246, 0.12);
+}
+
+.parameterRowSaving td {
+  position: relative;
+  background: rgba(59, 130, 246, 0.18);
+}
+
+.parameterNameCell {
+  font-weight: 600;
+  color: var(--color-text-primary);
+  width: 18%;
+}
+
+.parameterValueCell {
+  width: 20%;
+  cursor: pointer;
+}
+
+.parameterValueCellEditing {
+  cursor: default;
+  background: rgba(59, 130, 246, 0.16);
+}
+
+.parameterValueDisplay {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
   color: var(--color-text-primary);
 }
 
-.parameterDescription {
+.parameterRangeCell,
+.parameterDefaultCell {
+  width: 18%;
+  color: var(--color-text-secondary);
+  font-size: 0.85rem;
+}
+
+.parameterDescriptionCell {
+  width: 26%;
+  color: var(--color-text-tertiary);
+  font-size: 0.8rem;
+}
+
+.parameterEditorControl {
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  background: rgba(15, 23, 42, 0.12);
+  color: var(--color-text-primary);
+  font-size: 0.9rem;
+}
+
+.parameterEditorControl:disabled {
+  opacity: 0.7;
+  cursor: not-allowed;
+}
+
+.parameterFooter {
+  margin-top: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.parameterHint {
   font-size: 0.75rem;
   color: var(--color-text-tertiary);
+}
+
+.parameterErrorRow td {
+  padding-top: 0;
+  padding-bottom: 12px;
+  border-top: none;
+}
+
+.parameterInlineError {
+  font-size: 0.8rem;
+  color: #f87171;
 }
 
 .runtimeCard {

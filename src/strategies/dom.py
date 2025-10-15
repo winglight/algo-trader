@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, ClassVar, Mapping
 
 from src.strategy.base import BaseStrategy, StrategyError
+from src.strategy.runtime import DomRuntimeTelemetryService
 
 try:  # pragma: no cover - optional typing dependency
     from src.redis_client.pubsub import PubSubChannel
@@ -74,6 +76,10 @@ class DOMSubscriptionStrategy(BaseStrategy):
     _latest_snapshot: Mapping[str, Any] | None = field(
         default=None, init=False, repr=False
     )
+    runtime_telemetry: DomRuntimeTelemetryService | None = field(
+        default=None, init=False, repr=False
+    )
+    _last_runtime_status: str | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:  # noqa: D401 - defer to parent docstring
         super().__post_init__()
@@ -103,6 +109,7 @@ class DOMSubscriptionStrategy(BaseStrategy):
         *,
         pubsub: PubSubChannel | None = None,
         event_dispatcher: Callable[[str, Mapping[str, Any]], Awaitable[None]] | None = None,
+        runtime_telemetry: DomRuntimeTelemetryService | None = None,
         **dependencies: Any,
     ) -> None:
         """Inject Redis pubsub and event dispatcher dependencies."""
@@ -116,6 +123,8 @@ class DOMSubscriptionStrategy(BaseStrategy):
                 if asyncio.iscoroutine(result):
                     await result
             self._dispatch_event = _dispatch
+        if runtime_telemetry is not None:
+            self.runtime_telemetry = runtime_telemetry
 
     # ------------------------------------------------------------------
     def start(self) -> bool:
@@ -133,6 +142,7 @@ class DOMSubscriptionStrategy(BaseStrategy):
             )
             self.logger.warning(message)
             raise StrategyError(message)
+        self._telemetry_start_session()
         loop = asyncio.get_running_loop()
         self._listener_task = loop.create_task(
             self._run_listener(), name=f"{self.name}-dom-listener"
@@ -144,6 +154,7 @@ class DOMSubscriptionStrategy(BaseStrategy):
         stopped = super().stop()
         if stopped:
             self._cancel_listener()
+            self._telemetry_stop_session("DOM subscription stopped")
         return stopped
 
     # ------------------------------------------------------------------
@@ -171,18 +182,34 @@ class DOMSubscriptionStrategy(BaseStrategy):
                 if not self._accept_snapshot(message):
                     continue
                 snapshot = dict(message)
+                self._telemetry_record_snapshot(snapshot)
                 self._latest_snapshot = snapshot
                 event = self._build_dom_event(snapshot)
                 try:
                     await dispatcher(event)
                 except Exception:  # pragma: no cover - downstream errors
                     self.logger.exception("DOM event dispatch failed")
+                    self._telemetry_log(
+                        "DOM event dispatch failed",
+                        level="ERROR",
+                        tone="negative",
+                    )
         except asyncio.CancelledError:
             raise
         except Exception:  # pragma: no cover - runtime listener failure
             self.logger.exception("DOM listener crashed")
+            self._telemetry_log(
+                "DOM listener crashed",
+                level="ERROR",
+                tone="negative",
+            )
         finally:
             self._listener_task = None
+            self._telemetry_log(
+                "DOM listener stopped",
+                level="INFO",
+                tone="neutral",
+            )
 
     # ------------------------------------------------------------------
     def _resolve_channel(self, name: str) -> str:
@@ -233,4 +260,100 @@ class DOMSubscriptionStrategy(BaseStrategy):
         if snapshot is None:
             return None
         return dict(snapshot)
+
+    # ------------------------------------------------------------------
+    def _telemetry(self) -> DomRuntimeTelemetryService | None:
+        return self.runtime_telemetry
+
+    def _telemetry_start_session(self) -> None:
+        telemetry = self._telemetry()
+        if telemetry is None:
+            return
+        try:
+            telemetry.start_session(
+                self.name,
+                subscription_id=self.subscription_id,
+                symbol=self.symbol or None,
+            )
+        except Exception:  # pragma: no cover - defensive
+            self.logger.exception("Failed to start telemetry session")
+
+    def _telemetry_stop_session(self, reason: str | None = None) -> None:
+        telemetry = self._telemetry()
+        if telemetry is None:
+            return
+        try:
+            telemetry.stop_session(self.name, reason=reason)
+        except KeyError:
+            return
+        except Exception:  # pragma: no cover - defensive
+            self.logger.exception("Failed to stop telemetry session")
+
+    def _telemetry_record_snapshot(self, snapshot: Mapping[str, Any]) -> None:
+        telemetry = self._telemetry()
+        if telemetry is None:
+            return
+        timestamp = self._parse_timestamp(snapshot.get("timestamp"))
+        subscription_id = snapshot.get("subscription_id") or self.subscription_id
+        symbol = snapshot.get("symbol") or self.symbol or None
+        if subscription_id is not None:
+            subscription_id = str(subscription_id)
+        if symbol is not None:
+            symbol = str(symbol)
+        try:
+            telemetry.record_dom_snapshot(
+                self.name,
+                timestamp=timestamp,
+                subscription_id=subscription_id,
+                symbol=symbol,
+            )
+        except KeyError:
+            return
+        except Exception:  # pragma: no cover - defensive
+            self.logger.exception("Failed to record DOM snapshot telemetry")
+
+    def _telemetry_log(
+        self,
+        message: str,
+        *,
+        level: str = "INFO",
+        tone: str = "neutral",
+        deduplicate: bool = True,
+    ) -> None:
+        telemetry = self._telemetry()
+        if telemetry is None:
+            return
+        if deduplicate and message == self._last_runtime_status:
+            return
+        try:
+            telemetry.log_event(self.name, message, level=level, tone=tone)
+            if deduplicate:
+                self._last_runtime_status = message
+            else:
+                self._last_runtime_status = None
+        except KeyError:
+            return
+        except Exception:  # pragma: no cover - defensive
+            self.logger.exception("Failed to log telemetry event")
+
+    @staticmethod
+    def _parse_timestamp(value: Any) -> datetime | None:
+        if isinstance(value, datetime):
+            if value.tzinfo is None:
+                return value.replace(tzinfo=timezone.utc)
+            return value.astimezone(timezone.utc)
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return None
+            if text.endswith("Z"):
+                text = text[:-1] + "+00:00"
+            try:
+                parsed = datetime.fromisoformat(text)
+            except ValueError:
+                return None
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed.astimezone(timezone.utc)
+        return None
 

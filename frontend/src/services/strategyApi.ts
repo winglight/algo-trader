@@ -162,6 +162,7 @@ export interface StrategyConfigResponsePayload {
   description?: string | null;
   enabled?: boolean;
   parameters?: Record<string, unknown> | null;
+  parameter_definitions?: Array<Record<string, unknown>> | null;
   schedule?: {
     skip_weekends?: boolean | null;
     windows?: Array<Record<string, unknown>> | null;
@@ -225,6 +226,10 @@ export interface StrategyRiskSettingsResponse {
   risk_settings?: StrategyRiskSettingsPayload | null;
 }
 
+export interface StrategyParameterUpdateResponse {
+  parameters?: Record<string, unknown> | null;
+}
+
 export interface StrategyRuntimeParams {
   strategyId: string;
   refresh?: boolean;
@@ -237,6 +242,11 @@ export interface StrategySummaryUpdateParams {
   triggerCount?: number | null;
   lastTriggeredAt?: string | null;
   strategyOrigin?: string | null;
+}
+
+export interface StrategyParameterUpdateParams {
+  strategyId: string;
+  parameters: Record<string, unknown>;
 }
 
 export interface StrategyRiskSettingsMutation {
@@ -405,6 +415,47 @@ const toBoolean = (value: unknown, fallback: boolean): boolean => {
     return value !== 0;
   }
   return fallback;
+};
+
+const toBooleanOrNull = (value: unknown): boolean | null => {
+  if (typeof value === 'boolean') {
+    return value;
+  }
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (!normalized) {
+      return null;
+    }
+    if (['true', '1', 'yes', 'y', 'on', 'enabled', 'active'].includes(normalized)) {
+      return true;
+    }
+    if (['false', '0', 'no', 'n', 'off', 'disabled', 'inactive'].includes(normalized)) {
+      return false;
+    }
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      return null;
+    }
+    if (value === 1) {
+      return true;
+    }
+    if (value === 0) {
+      return false;
+    }
+  }
+  return null;
+};
+
+const toStringOrNull = (value: unknown): string | null => {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed ? trimmed : null;
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value.toString();
+  }
+  return null;
 };
 
 const mapParameter = (payload: Record<string, unknown>): StrategyParameterConfig => {
@@ -841,6 +892,26 @@ const mapScheduleFromConfig = (
   };
 };
 
+const mapParameterDefinitionsFromConfig = (
+  payload: StrategyConfigResponsePayload
+): StrategyParameterConfig[] | null => {
+  const entries = Array.isArray(payload.parameter_definitions)
+    ? payload.parameter_definitions
+    : null;
+  if (!entries?.length) {
+    return null;
+  }
+  const parameters = entries
+    .map((entry) => {
+      if (!entry) {
+        return null;
+      }
+      return mapParameter(entry as Record<string, unknown>);
+    })
+    .filter((value): value is StrategyParameterConfig => Boolean(value));
+  return parameters.length ? parameters : null;
+};
+
 const mapStrategyDetailSummary = (
   payload: StrategyConfigResponsePayload
 ): StrategyDetailSummary => {
@@ -870,18 +941,142 @@ const mapStrategyDetailSummary = (
     schedule: mapScheduleFromConfig(payload),
     createdAt: typeof payload.created_at === 'string' ? payload.created_at : null,
     updatedAt: typeof payload.updated_at === 'string' ? payload.updated_at : null,
-    parameters: payload.parameters ?? null
+    parameters: payload.parameters ?? null,
+    parameterDefinitions: mapParameterDefinitionsFromConfig(payload)
   };
   return summary;
+};
+
+const mapRuntimeSummary = (
+  payload: Record<string, unknown> | null | undefined
+): StrategyRuntimeSnapshotData['summary'] => {
+  if (!payload) {
+    return {};
+  }
+  const summary: StrategyRuntimeSnapshotData['summary'] = {};
+  for (const [key, value] of Object.entries(payload)) {
+    switch (key) {
+      case 'is_receiving_data':
+      case 'awaiting_data': {
+        summary[key] = toBooleanOrNull(value);
+        break;
+      }
+      case 'runtime_seconds':
+      case 'processed_count':
+      case 'threshold_hits':
+      case 'buy_signals':
+      case 'sell_signals': {
+        const parsed = toNumber(value);
+        summary[key] = parsed !== null ? parsed : null;
+        break;
+      }
+      default: {
+        if (value === null || value === undefined) {
+          summary[key] = null;
+        } else if (typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string') {
+          summary[key] = value;
+        } else {
+          summary[key] = String(value);
+        }
+      }
+    }
+  }
+  return summary;
+};
+
+const mapRuntimeDataPush = (payload: unknown): StrategyRuntimeSnapshotData['data_push'] => {
+  if (!payload || typeof payload !== 'object') {
+    return null;
+  }
+  const record = payload as Record<string, unknown>;
+  const dataPush: StrategyRuntimeSnapshotData['data_push'] = {};
+  for (const [key, value] of Object.entries(record)) {
+    switch (key) {
+      case 'symbol':
+      case 'subscription':
+      case 'status_reason': {
+        dataPush[key] = toStringOrNull(value);
+        break;
+      }
+      case 'last_data_timestamp': {
+        const timestamp = toStringOrNull(value);
+        dataPush.last_data_timestamp = timestamp ?? (value == null ? null : String(value));
+        break;
+      }
+      case 'is_receiving_data': {
+        dataPush.is_receiving_data = toBooleanOrNull(value);
+        break;
+      }
+      default: {
+        dataPush[key] = value;
+      }
+    }
+  }
+  return Object.keys(dataPush).length ? dataPush : null;
+};
+
+const mapRuntimeStopLevels = (payload: unknown): StrategyRuntimeSnapshotData['stop_levels'] => {
+  if (!payload || typeof payload !== 'object') {
+    return null;
+  }
+  const record = payload as Record<string, unknown>;
+  const stopLevels: StrategyRuntimeSnapshotData['stop_levels'] = {};
+  for (const [key, value] of Object.entries(record)) {
+    switch (key) {
+      case 'stop_loss_enabled':
+      case 'take_profit_enabled': {
+        stopLevels[key] = toBooleanOrNull(value);
+        break;
+      }
+      case 'stop_loss_price':
+      case 'take_profit_price': {
+        const parsed = toNumber(value);
+        stopLevels[key] = parsed !== null ? parsed : null;
+        break;
+      }
+      default: {
+        stopLevels[key] = value;
+      }
+    }
+  }
+  return Object.keys(stopLevels).length ? stopLevels : null;
+};
+
+const mapRuntimeLogs = (payload: unknown): StrategyRuntimeSnapshotData['logs'] => {
+  if (!Array.isArray(payload)) {
+    return null;
+  }
+  const entries = payload
+    .map((item, index) => {
+      if (!item || typeof item !== 'object') {
+        return null;
+      }
+      const record = item as Record<string, unknown>;
+      const id = toStringOrNull(record.id) ?? `log-${index}`;
+      const level = toStringOrNull(record.level);
+      const tone = toStringOrNull(record.tone);
+      const timestamp = toStringOrNull(record.timestamp);
+      const message = toStringOrNull(record.message);
+      const entry = {
+        id,
+        level,
+        tone,
+        timestamp,
+        message,
+        details: record.details
+      };
+      return entry;
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
+  return entries.length ? entries : null;
 };
 
 const mapRuntimeSnapshot = (
   payload: Record<string, unknown> | null | undefined
 ): StrategyRuntimeSnapshotData => {
   const summaryPayload = (payload?.summary ?? null) as Record<string, unknown> | null;
-  const summary = mapPerformanceSummary(summaryPayload);
   const snapshot: StrategyRuntimeSnapshotData = {
-    summary,
+    summary: mapRuntimeSummary(summaryPayload),
     refreshedAt:
       typeof payload?.refreshed_at === 'string'
         ? payload.refreshed_at
@@ -889,9 +1084,27 @@ const mapRuntimeSnapshot = (
           ? payload.updated_at
           : null
   };
+
   if (payload) {
+    if ('data_push' in payload) {
+      snapshot.data_push = mapRuntimeDataPush(payload.data_push);
+    }
+    if ('stop_levels' in payload) {
+      snapshot.stop_levels = mapRuntimeStopLevels(payload.stop_levels);
+    }
+    if ('logs' in payload) {
+      snapshot.logs = mapRuntimeLogs(payload.logs);
+    }
+
     for (const [key, value] of Object.entries(payload)) {
-      if (key === 'summary' || key === 'refreshed_at' || key === 'updated_at') {
+      if (
+        key === 'summary' ||
+        key === 'refreshed_at' ||
+        key === 'updated_at' ||
+        key === 'data_push' ||
+        key === 'stop_levels' ||
+        key === 'logs'
+      ) {
         continue;
       }
       snapshot[key] = value;
@@ -1202,6 +1415,52 @@ export const postStrategySummaryUpdate = async (
   );
 };
 
+const sanitizeParameterOverrides = (
+  overrides: Record<string, unknown>
+): Record<string, unknown> => {
+  return Object.entries(overrides).reduce<Record<string, unknown>>((accumulator, [key, value]) => {
+    if (!key) {
+      return accumulator;
+    }
+    if (value !== undefined) {
+      accumulator[key] = value;
+    }
+    return accumulator;
+  }, {});
+};
+
+export const postStrategyParameterUpdate = async (
+  token: string,
+  params: StrategyParameterUpdateParams
+): Promise<StrategyParameterUpdateResponse> => {
+  const body = {
+    parameters: sanitizeParameterOverrides(params.parameters ?? {})
+  };
+  return requestJson<StrategyParameterUpdateResponse>(
+    `/strategy/${params.strategyId}/parameters`,
+    token,
+    {
+      method: 'POST',
+      body: JSON.stringify(body)
+    }
+  );
+};
+
+export const updateStrategyParametersRequest = async (
+  token: string,
+  params: StrategyParameterUpdateParams
+): Promise<Record<string, unknown>> => {
+  const response = await postStrategyParameterUpdate(token, params);
+  const applied = response.parameters ?? {};
+  return Object.entries(applied).reduce<Record<string, unknown>>((accumulator, [key, value]) => {
+    if (!key) {
+      return accumulator;
+    }
+    accumulator[key] = value;
+    return accumulator;
+  }, {});
+};
+
 export const postStrategyRiskSettings = async (
   token: string,
   params: StrategyRiskSettingsMutation
@@ -1477,7 +1736,8 @@ export const getStrategyDetailSnapshot = async (
             accumulator[parameter.name] = parameter.value ?? parameter.defaultValue ?? null;
             return accumulator;
           }, {})
-        : null
+        : null,
+      parameterDefinitions: record.parameters ?? null
     };
   } else {
     detail = {
@@ -1493,7 +1753,8 @@ export const getStrategyDetailSnapshot = async (
       schedule: null,
       createdAt: null,
       updatedAt: null,
-      parameters: null
+      parameters: null,
+      parameterDefinitions: null
     };
   }
 
