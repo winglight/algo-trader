@@ -32,7 +32,7 @@ from ..ib.market_data import DOMLevel, DOMSnapshot, HistoricalBar, RealTimePrice
 from ..redis_client.pubsub import PubSubChannel
 from .config import MarketDataServiceSettings, MarketDataSubscription
 from .dom_metrics import DOMAnalyticsProcessor
-from .pricing import PriceNormalizationContext, PriceNormalizer
+from .pricing import PriceNormalizationContext
 from .storage import DataUnavailableError, HistoricalDataProvider
 from .persistence import ParquetPersistenceWorker
 
@@ -490,9 +490,6 @@ class MarketDataService:
         self._bar_watermarks: dict[str, str] = {}
         self._passive_configs: dict[str, MarketDataSubscription] = {}
         self._dom_processors: dict[str, DOMAnalyticsProcessor] = {}
-        self._price_normalizer = PriceNormalizer(
-            rules=settings.price_normalization_rules
-        )
 
     async def startup(self) -> None:
         """Optionally warm up the IB connection."""
@@ -1678,22 +1675,12 @@ class MarketDataService:
         config: MarketDataSubscription,
         metadata: Mapping[str, Any] | None = None,
     ) -> PriceNormalizationContext:
-        base_metadata = dict(config.metadata or {})
-        if metadata:
-            base_metadata.update(metadata)
-        return self._price_normalizer.resolve(
-            config.symbol,
-            config.sec_type,
-            base_metadata,
-        )
+        return PriceNormalizationContext(scale=1.0, source="default")
 
     @staticmethod
-    def _apply_price_annotations(
-        metadata: dict[str, Any],
-        context: PriceNormalizationContext,
-    ) -> None:
-        metadata["price_scale"] = context.scale
-        metadata["price_scale_source"] = context.source
+    def _strip_price_annotations(metadata: dict[str, Any]) -> None:
+        metadata.pop("price_scale", None)
+        metadata.pop("price_scale_source", None)
 
     def _normalise_bar_values(
         self,
@@ -1856,9 +1843,8 @@ class MarketDataService:
         bids = [_dom_level_to_dict(level) for level in snapshot.bids]
         asks = [_dom_level_to_dict(level) for level in snapshot.asks]
         metadata = dict(handle.config.metadata or {})
+        self._strip_price_annotations(metadata)
         context = self._normalization_context(handle.config, metadata)
-        self._apply_price_annotations(metadata, context)
-
         for collection in (bids, asks):
             for level in collection:
                 price = level.get("price")
@@ -1890,8 +1876,6 @@ class MarketDataService:
             "total_ask_size": total_ask,
             "metadata": metadata,
             "exchanges": [dict(exchange) for exchange in snapshot.exchanges],
-            "price_scale": context.scale,
-            "price_scale_source": context.source,
         }
         return payload
 
@@ -1899,8 +1883,8 @@ class MarketDataService:
         self, handle: _SubscriptionHandle, tick: RealTimePrice
     ) -> Mapping[str, Any]:
         metadata = dict(handle.config.metadata or {})
+        self._strip_price_annotations(metadata)
         context = self._normalization_context(handle.config, metadata)
-        self._apply_price_annotations(metadata, context)
 
         bid = context.apply(tick.bid)
         ask = context.apply(tick.ask)
@@ -1935,8 +1919,6 @@ class MarketDataService:
             "mid_price": mid_price,
             "spread": spread,
             "metadata": metadata,
-            "price_scale": context.scale,
-            "price_scale_source": context.source,
         }
         return payload
 
@@ -1944,8 +1926,8 @@ class MarketDataService:
         self, handle: _SubscriptionHandle, bars: list[Mapping[str, Any]]
     ) -> Mapping[str, Any]:
         metadata = dict(handle.config.metadata or {})
+        self._strip_price_annotations(metadata)
         context = self._normalization_context(handle.config, metadata)
-        self._apply_price_annotations(metadata, context)
         bar_payload = [self._export_bar(record) for record in bars]
         return {
             "subscription_id": handle.config.subscription_id,
@@ -1959,8 +1941,6 @@ class MarketDataService:
             "bars": bar_payload,
             "is_snapshot": True,
             "metadata": metadata,
-            "price_scale": context.scale,
-            "price_scale_source": context.source,
         }
 
     def _serialize_bar_update(
@@ -1971,8 +1951,8 @@ class MarketDataService:
         context: PriceNormalizationContext | None = None,
     ) -> Mapping[str, Any]:
         metadata = dict(handle.config.metadata or {})
+        self._strip_price_annotations(metadata)
         ctx = context or self._normalization_context(handle.config, metadata)
-        self._apply_price_annotations(metadata, ctx)
         bar_payload = self._export_bar(bar)
         payload = {
             "subscription_id": handle.config.subscription_id,
@@ -1986,8 +1966,6 @@ class MarketDataService:
             "bar": bar_payload,
             "is_snapshot": False,
             "metadata": metadata,
-            "price_scale": ctx.scale,
-            "price_scale_source": ctx.source,
         }
         return payload
 
