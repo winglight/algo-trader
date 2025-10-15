@@ -92,6 +92,12 @@ async def _run_emits_signal() -> None:
         trend_threshold=0.1,
         cooldown_seconds=0.0,
         signal_frequency_seconds=0.0,
+        stacking_intensity_threshold=0.0,
+        ofi_threshold=0.0,
+        obi_long_threshold=0.0,
+        obi_short_threshold=1.0,
+        fake_breakout_max=None,
+        momentum_tick_threshold=0.0,
     )
     strategy.set_dependencies(dom_service=service)
 
@@ -126,6 +132,12 @@ async def _run_respects_risk_block() -> None:
         trend_threshold=0.1,
         cooldown_seconds=0.0,
         signal_frequency_seconds=0.0,
+        stacking_intensity_threshold=0.0,
+        ofi_threshold=0.0,
+        obi_long_threshold=0.0,
+        obi_short_threshold=1.0,
+        fake_breakout_max=None,
+        momentum_tick_threshold=0.0,
     )
     strategy.set_dependencies(dom_service=service, risk_engine=BlockingRiskEngine())
 
@@ -158,6 +170,12 @@ async def _run_cooldown_prevents_duplicates() -> None:
         trend_threshold=0.1,
         cooldown_seconds=5.0,
         signal_frequency_seconds=0.0,
+        stacking_intensity_threshold=0.0,
+        ofi_threshold=0.0,
+        obi_long_threshold=0.0,
+        obi_short_threshold=1.0,
+        fake_breakout_max=None,
+        momentum_tick_threshold=0.0,
     )
     strategy.set_dependencies(dom_service=service)
 

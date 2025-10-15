@@ -12,6 +12,7 @@ from typing import Any, Awaitable, Callable, ClassVar, Deque, Dict, Iterable, Ma
 
 from src.strategy.base import BaseStrategy
 from src.strategy.runtime import DomRuntimeTelemetryService
+from src.market_data.dom_metrics import DOMAnalyticsProcessor
 
 from src.dom import DomSymbolConfig
 from src.orders.models import OrderSide
@@ -106,6 +107,12 @@ class DomStructureStrategy(StrategyTemplate):
     default_quantity: float = 1.0
     min_processing_interval: float = 0.05
     depth_levels: int = 10
+    stacking_intensity_threshold: float = 15.0
+    ofi_threshold: float = 6.0
+    obi_long_threshold: float = 0.58
+    obi_short_threshold: float = 0.42
+    fake_breakout_max: float | None = 0.6
+    momentum_tick_threshold: float = 0.25
 
     strategy_type = "dom_structure"
     parameter_definitions = {
@@ -113,7 +120,8 @@ class DomStructureStrategy(StrategyTemplate):
             "type": "str",
             "allow_null": True,
             "default": "ES",
-            "description": "Symbol to orchestrate via the DOM service.",
+            "label": "Primary Symbol",
+            "description": "Ticker routed through the DOM service.",
         },
         "trend_threshold": {
             "type": "float",
@@ -121,70 +129,132 @@ class DomStructureStrategy(StrategyTemplate):
             "default": 0.5,
             "min": 0.0,
             "max": 5.0,
-            "description": "Minimum trend score derived from DOM imbalance.",
+            "label": "Trend Score Threshold",
+            "description": "Minimum DOM trend score (OBI-based) required; set null to disable.",
         },
         "cooldown_seconds": {
             "type": "float",
             "default": 15.0,
             "min": 0.0,
             "max": 900.0,
-            "description": "Cooldown enforced after emitting an order signal.",
+            "label": "Signal Cooldown (s)",
+            "description": "Seconds to wait after signalling before evaluating again.",
         },
         "max_loss_streak": {
             "type": "int",
             "default": 3,
             "min": 1,
             "max": 10,
-            "description": "Breaker trips after this many consecutive losses.",
+            "label": "Breaker (Max Loss Streak)",
+            "description": "Number of consecutive losing trades allowed before pausing signals.",
         },
         "structure_window_seconds": {
             "type": "float",
             "default": 10.0,
             "min": 1.0,
             "max": 120.0,
-            "description": "Lookback window for support/resistance detection.",
+            "label": "Structure Window (s)",
+            "description": "Lookback window used to derive support/resistance zones.",
         },
         "structure_tolerance_ticks": {
             "type": "float",
             "default": 2.0,
             "min": 0.0,
             "max": 10.0,
-            "description": "Tick tolerance when matching support/resistance zones.",
+            "label": "Zone Tolerance (ticks)",
+            "description": "Tick offset accepted when matching mid price to structure levels.",
         },
         "min_signal_conditions": {
             "type": "int",
             "default": 3,
             "min": 1,
-            "max": 5,
-            "description": "Number of DOM conditions required to signal.",
+            "max": 6,
+            "label": "Confirmation Count",
+            "description": "Number of confirmation conditions that must hold before signalling.",
         },
         "signal_frequency_seconds": {
             "type": "float",
             "default": 60.0,
             "min": 0.0,
             "max": 1800.0,
-            "description": "Minimum spacing between emitted order signals.",
+            "label": "Execution Frequency (s)",
+            "description": "Minimum spacing in seconds between emitted signals.",
         },
         "default_quantity": {
             "type": "float",
             "default": 1.0,
             "min": 0.1,
             "max": 100.0,
-            "description": "Fallback order quantity when risk manager has no guidance.",
+            "label": "Fallback Quantity",
+            "description": "Order size used when risk controls do not override position sizing.",
         },
         "min_processing_interval": {
             "type": "float",
             "default": 0.05,
             "min": 0.0,
             "max": 1.0,
-            "description": "Throttle interval for processing DOM snapshots (seconds).",
+            "label": "Metrics Sampling Interval (s)",
+            "description": "Throttle interval for processing incoming DOM snapshots.",
         },
         "depth_levels": {
             "type": "int",
             "default": 10,
             "min": 1,
             "max": 40,
-            "description": "Depth levels requested from the DOM service subscriber.",
+            "label": "Depth Levels",
+            "description": "Number of DOM levels requested from the service.",
+        },
+        "stacking_intensity_threshold": {
+            "type": "float",
+            "default": 15.0,
+            "min": 0.0,
+            "max": 500.0,
+            "label": "Stacking Threshold (contracts)",
+            "description": "Minimum increase in resting depth on the signal side within the structure window.",
+        },
+        "ofi_threshold": {
+            "type": "float",
+            "default": 6.0,
+            "min": 0.0,
+            "max": 500.0,
+            "label": "Order Flow Threshold",
+            "description": "Absolute order flow imbalance required in favour of the trade direction.",
+        },
+        "obi_long_threshold": {
+            "type": "float",
+            "default": 0.58,
+            "min": 0.0,
+            "max": 1.0,
+            "step": 0.01,
+            "label": "Long OBI Threshold",
+            "description": "Minimum order book imbalance ratio (0-1) favouring bids before going long.",
+        },
+        "obi_short_threshold": {
+            "type": "float",
+            "default": 0.42,
+            "min": 0.0,
+            "max": 1.0,
+            "step": 0.01,
+            "label": "Short OBI Threshold",
+            "description": "Maximum order book imbalance ratio permitted when entering short positions.",
+        },
+        "fake_breakout_max": {
+            "type": "float",
+            "allow_null": True,
+            "default": 0.6,
+            "min": 0.0,
+            "max": 1.0,
+            "step": 0.01,
+            "label": "Fake Breakout Limit",
+            "description": "Upper bound for the fake breakout probability metric; null disables the filter.",
+        },
+        "momentum_tick_threshold": {
+            "type": "float",
+            "default": 0.25,
+            "min": 0.0,
+            "max": 5.0,
+            "label": "Momentum Threshold (ticks)",
+            "description": "Required mid-price change (in ticks) since the previous snapshot.",
         },
     }
     default_parameters = {
@@ -199,6 +269,12 @@ class DomStructureStrategy(StrategyTemplate):
         "default_quantity": 1.0,
         "min_processing_interval": 0.05,
         "depth_levels": 10,
+        "stacking_intensity_threshold": 15.0,
+        "ofi_threshold": 6.0,
+        "obi_long_threshold": 0.58,
+        "obi_short_threshold": 0.42,
+        "fake_breakout_max": 0.6,
+        "momentum_tick_threshold": 0.25,
     }
 
     _dom_service: Any = field(default=None, init=False, repr=False)
@@ -219,6 +295,13 @@ class DomStructureStrategy(StrategyTemplate):
     _signals: Deque[StrategySignal] = field(
         default_factory=lambda: deque(maxlen=64), init=False, repr=False
     )
+    _analytics: DOMAnalyticsProcessor | None = field(
+        default=None, init=False, repr=False
+    )
+    _latest_metrics: Dict[str, float] = field(
+        default_factory=dict, init=False, repr=False
+    )
+    _momentum_ready: bool = field(default=False, init=False, repr=False)
     _last_mid_price: float | None = field(default=None, init=False, repr=False)
     _last_process_monotonic: float = field(default=0.0, init=False, repr=False)
     _last_signal_monotonic: float = field(default=0.0, init=False, repr=False)
@@ -254,6 +337,17 @@ class DomStructureStrategy(StrategyTemplate):
         self.default_quantity = max(0.0, float(self.default_quantity))
         self.min_processing_interval = max(0.0, float(self.min_processing_interval))
         self.depth_levels = max(1, int(self.depth_levels))
+        self.stacking_intensity_threshold = max(
+            0.0, float(self.stacking_intensity_threshold)
+        )
+        self.ofi_threshold = max(0.0, float(self.ofi_threshold))
+        self.obi_long_threshold = max(0.0, min(1.0, float(self.obi_long_threshold)))
+        self.obi_short_threshold = max(0.0, min(1.0, float(self.obi_short_threshold)))
+        if self.fake_breakout_max is not None:
+            self.fake_breakout_max = max(0.0, min(1.0, float(self.fake_breakout_max)))
+        self.momentum_tick_threshold = max(0.0, float(self.momentum_tick_threshold))
+        self._ensure_analytics(reset=True)
+        self._momentum_ready = False
 
     # ------------------------------------------------------------------
     def set_dependencies(
@@ -459,14 +553,17 @@ class DomStructureStrategy(StrategyTemplate):
             return
         trend_score = self._trend_score(imbalance, total_bid, total_ask)
         momentum = self._compute_momentum(mid_price)
+        metrics = self._update_metrics(snapshot, mid_price, spread)
         conditions = self._evaluate_conditions(
             zone=zone,
             imbalance=imbalance,
             spread=spread,
             trend_score=trend_score,
             momentum=momentum,
+            metrics=metrics,
         )
-        if sum(conditions) < self.min_signal_conditions:
+        condition_hits = sum(conditions)
+        if condition_hits < self.min_signal_conditions:
             return
         self._telemetry_record_threshold_hit()
         now_monotonic = time.monotonic()
@@ -502,6 +599,8 @@ class DomStructureStrategy(StrategyTemplate):
                 tone="warning",
             )
             return
+        tick_size = self._tick_size()
+        stacking_key = "stacking_intensity_buy" if zone == "support" else "stacking_intensity_sell"
         metadata = {
             "zone": zone,
             "mid_price": mid_price,
@@ -511,6 +610,20 @@ class DomStructureStrategy(StrategyTemplate):
             "trend_score": trend_score,
             "momentum": momentum,
             "spread": spread,
+            "condition_hits": condition_hits,
+            "obi": metrics.get("obi"),
+            "ofi": metrics.get("ofi"),
+            "stacking_intensity": metrics.get(stacking_key),
+            "fake_breakout_prob": metrics.get("fake_breakout_prob"),
+            "momentum_ticks": (momentum / tick_size) if tick_size else momentum,
+            "metrics_snapshot": {
+                "obi": metrics.get("obi"),
+                "ofi": metrics.get("ofi"),
+                "stacking": metrics.get(stacking_key),
+                "imbalance_ratio": metrics.get("imbalance_ratio"),
+                "fake_breakout_prob": metrics.get("fake_breakout_prob"),
+            },
+            "conditions": conditions,
         }
         signal = StrategySignal(
             side=side,
@@ -658,8 +771,56 @@ class DomStructureStrategy(StrategyTemplate):
         previous = self._last_mid_price
         self._last_mid_price = mid_price
         if previous is None:
+            self._momentum_ready = False
             return 0.0
+        self._momentum_ready = True
         return mid_price - previous
+
+    # ------------------------------------------------------------------
+    def _ensure_analytics(self, *, reset: bool = False) -> DOMAnalyticsProcessor:
+        if reset or self._analytics is None:
+            self._analytics = DOMAnalyticsProcessor(depth_levels=self.depth_levels)
+            self._latest_metrics = {}
+        return self._analytics
+
+    # ------------------------------------------------------------------
+    def _update_metrics(
+        self, snapshot: DomSnapshot, mid_price: float | None, spread: float | None
+    ) -> Mapping[str, float]:
+        analytics = self._ensure_analytics()
+        payload = {
+            "timestamp": snapshot.received_at.isoformat(),
+            "mid_price": mid_price,
+            "spread": spread,
+            "bids": [
+                {
+                    "price": float(getattr(level, "price", 0.0)),
+                    "size": float(getattr(level, "size", 0.0)),
+                }
+                for level in tuple(snapshot.bids)[: self.depth_levels]
+            ],
+            "asks": [
+                {
+                    "price": float(getattr(level, "price", 0.0)),
+                    "size": float(getattr(level, "size", 0.0)),
+                }
+                for level in tuple(snapshot.asks)[: self.depth_levels]
+            ],
+        }
+        try:
+            metrics = analytics.update(payload)
+        except Exception:
+            metrics = {}
+        if metrics:
+            normalised: Dict[str, float] = {}
+            for key, value in metrics.items():
+                try:
+                    normalised[key] = float(value)  # type: ignore[arg-type]
+                except (TypeError, ValueError):
+                    continue
+            if normalised:
+                self._latest_metrics.update(normalised)
+        return dict(self._latest_metrics)
 
     # ------------------------------------------------------------------
     def _evaluate_conditions(
@@ -670,12 +831,31 @@ class DomStructureStrategy(StrategyTemplate):
         spread: float | None,
         trend_score: float,
         momentum: float,
+        metrics: Mapping[str, float],
     ) -> Iterable[bool]:
-        conditions = [True]  # zone alignment
-        conditions.append(abs(imbalance) > 0.0)
+        conditions: list[bool] = [True]  # zone alignment
+        tick = self._tick_size()
+        stacking_key = "stacking_intensity_buy" if zone == "support" else "stacking_intensity_sell"
+        stacking_threshold = self.stacking_intensity_threshold
+        if stacking_threshold > 0.0:
+            stacking_value = float(metrics.get(stacking_key, 0.0) or 0.0)
+            conditions.append(stacking_value >= stacking_threshold)
+        else:
+            conditions.append(True)
+        obi_value = float(metrics.get("obi", 0.5) or 0.5)
+        if zone == "support":
+            conditions.append(obi_value >= self.obi_long_threshold)
+        else:
+            conditions.append(obi_value <= self.obi_short_threshold)
+        ofi_threshold = self.ofi_threshold
+        if ofi_threshold > 0.0:
+            ofi_value = float(metrics.get("ofi", 0.0) or 0.0)
+            conditions.append(ofi_value >= ofi_threshold if zone == "support" else ofi_value <= -ofi_threshold)
+        else:
+            conditions.append(True)
         if spread is not None:
-            tick = self._tick_size()
-            conditions.append(spread <= max(tick, self.structure_tolerance_ticks * tick))
+            tolerance = max(tick, self.structure_tolerance_ticks * tick)
+            conditions.append(spread <= tolerance)
         else:
             conditions.append(False)
         threshold = self.trend_threshold
@@ -683,8 +863,46 @@ class DomStructureStrategy(StrategyTemplate):
             conditions.append(True)
         else:
             conditions.append(abs(trend_score) >= float(threshold))
-        conditions.append(abs(momentum) >= self._tick_size() * 0.1)
+        fake_breakout_max = self.fake_breakout_max
+        if fake_breakout_max is None:
+            conditions.append(True)
+        else:
+            fake_prob = float(metrics.get("fake_breakout_prob", 0.0) or 0.0)
+            conditions.append(fake_prob <= float(fake_breakout_max))
+        if self.momentum_tick_threshold > 0.0 and tick > 0.0:
+            conditions.append(
+                (self._momentum_ready and abs(momentum) >= tick * self.momentum_tick_threshold)
+                or not self._momentum_ready
+            )
+        else:
+            conditions.append(True)
         return conditions
+
+    # ------------------------------------------------------------------
+    def apply_parameter_updates(self, updates: Mapping[str, Any]) -> Dict[str, Any]:
+        applied = super().apply_parameter_updates(updates)
+        if "depth_levels" in applied:
+            self.depth_levels = max(1, int(self.depth_levels))
+            self._ensure_analytics(reset=True)
+            self._momentum_ready = False
+        if "stacking_intensity_threshold" in applied:
+            self.stacking_intensity_threshold = max(
+                0.0, float(self.stacking_intensity_threshold)
+            )
+        if "ofi_threshold" in applied:
+            self.ofi_threshold = max(0.0, float(self.ofi_threshold))
+        if "obi_long_threshold" in applied:
+            self.obi_long_threshold = max(0.0, min(1.0, float(self.obi_long_threshold)))
+        if "obi_short_threshold" in applied:
+            self.obi_short_threshold = max(0.0, min(1.0, float(self.obi_short_threshold)))
+        if "fake_breakout_max" in applied and self.fake_breakout_max is not None:
+            self.fake_breakout_max = max(
+                0.0, min(1.0, float(self.fake_breakout_max))
+            )
+        if "momentum_tick_threshold" in applied:
+            self.momentum_tick_threshold = max(0.0, float(self.momentum_tick_threshold))
+            self._momentum_ready = False
+        return applied
 
     # ------------------------------------------------------------------
     def _resolve_side(self, zone: str, imbalance: float) -> str | None:
@@ -949,4 +1167,3 @@ class MeanReversionStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             signal = await self._pending_orders.get()
             orders.append(signal.as_dict())
         return orders
-

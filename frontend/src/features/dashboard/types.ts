@@ -252,6 +252,7 @@ export interface StrategyItem {
   active?: boolean;
   tags?: string[] | null;
   dataSource?: string | null;
+  filePath?: string | null;
   strategyOrigin?: string | null;
   triggerCount?: number | null;
   lastTriggeredAt?: string | null;
