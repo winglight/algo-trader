@@ -253,3 +253,66 @@ async def test_coordinator_rejects_unknown_symbol() -> None:
     assert "INVALID" in (error.detail or "")
 
     await client.aclose()
+
+
+@pytest.mark.anyio()
+async def test_coordinator_allows_subscription_when_templates_unavailable() -> None:
+    calls: dict[str, int] = defaultdict(int)
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/market/subscription":
+            calls["list"] += 1
+            return httpx.Response(503, json={"detail": "Service unavailable"})
+        if path == "/market/subscription/start":
+            calls["start"] += 1
+            payload = json.loads(request.content.decode())
+            assert payload["symbol"] == "ES"
+            return httpx.Response(
+                200,
+                json={
+                    "subscription_id": "ES",
+                    "historical_bars": [],
+                    "latest_dom": None,
+                    "latest_ticker": None,
+                    "latest_bar": None,
+                },
+            )
+        if path == "/market/ticker/latest":
+            calls["ticker"] += 1
+            params = dict(request.url.params)
+            assert params["subscription_id"] == "ES"
+            return httpx.Response(
+                200,
+                json={
+                    "subscription_id": "ES",
+                    "symbol": "ES",
+                    "timestamp": "2024-01-01T00:00:00+00:00",
+                    "last": 100.0,
+                },
+            )
+        if path == "/market/subscription/stop":
+            calls["stop"] += 1
+            return httpx.Response(202, json={"subscription_id": "ES"})
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    transport = httpx.MockTransport(handler)
+    client = MarketDataServiceClient("http://market", transport=transport)
+    coordinator = MarketSubscriptionCoordinator(client)
+
+    details = await coordinator.subscribe(
+        "client-y",
+        symbol="ES",
+        timeframe="1m",
+        topics=["market.ticker"],
+    )
+
+    assert details is not None
+    assert details.record.subscription_id == "ES"
+    assert calls["list"] == 1
+    assert calls["start"] == 1
+
+    await coordinator.release_client("client-y")
+    assert calls["stop"] == 1
+
+    await client.aclose()

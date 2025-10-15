@@ -114,6 +114,7 @@ class MarketSubscriptionCoordinator:
         self._templates: MutableMapping[str, MarketDataSubscriptionConfig] = {}
         self._templates_ready = asyncio.Event()
         self._templates_lock = asyncio.Lock()
+        self._templates_available = False
 
     def topics_require_symbol(self, topics: Iterable[str]) -> bool:
         """Return ``True`` if any of the topics require a market data symbol."""
@@ -123,10 +124,10 @@ class MarketSubscriptionCoordinator:
     async def ensure_templates_loaded(self) -> None:
         """Fetch existing subscription templates from the market data service."""
 
-        if self._templates_ready.is_set():
+        if self._templates_ready.is_set() and self._templates_available:
             return
         async with self._templates_lock:
-            if self._templates_ready.is_set():
+            if self._templates_ready.is_set() and self._templates_available:
                 return
             try:
                 templates = await self._client.list_subscriptions()
@@ -134,8 +135,10 @@ class MarketSubscriptionCoordinator:
                 LOGGER.warning(
                     "Unable to preload market data subscriptions: %s", exc
                 )
+                self._templates_available = False
                 self._templates_ready.set()
                 return
+            self._templates.clear()
             for config in templates:
                 symbol = (config.symbol or "").strip()
                 if not symbol:
@@ -150,6 +153,7 @@ class MarketSubscriptionCoordinator:
                     and isinstance(config.metadata, Mapping)
                 ):
                     self._templates[key] = config
+            self._templates_available = True
             self._templates_ready.set()
 
     async def subscribe(
@@ -306,13 +310,22 @@ class MarketSubscriptionCoordinator:
 
         await self.ensure_templates_loaded()
 
-        if normalized in self._templates or normalized in self._default_contracts:
+        if normalized in self._default_contracts:
             return
 
-        raise MarketDataServiceResponseError(
-            HTTPStatus.NOT_FOUND,
-            f"未找到符号 {normalized} 的行情订阅配置",
-        )
+        if normalized in self._templates:
+            return
+
+        if self._templates_available:
+            raise MarketDataServiceResponseError(
+                HTTPStatus.NOT_FOUND,
+                f"未找到符号 {normalized} 的行情订阅配置",
+            )
+
+        # When templates are unavailable due to preload failures, allow the
+        # downstream market data service to perform validation so that
+        # transient errors do not block subscriptions entirely.
+        return
 
     async def unsubscribe(self, client_id: str, topics: Iterable[str]) -> list[str]:
         """Release subscriptions when the client unsubscribes from topics."""
