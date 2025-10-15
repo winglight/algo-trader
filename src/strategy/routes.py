@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable, Mapping
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
 from .metrics import StrategyMetricsScheduler, StrategyPerformanceService
+from .runtime import DomRuntimeTelemetryService
 from .registry import StrategyConfigModel, StrategyRegistry, StrategyScheduleModel, TimeWindowModel
 from .repository import (
     StrategyRecord,
@@ -179,6 +181,70 @@ def _serialize_strategy_record(record: StrategyRecord) -> dict[str, Any]:
     return payload
 
 
+def _normalise_parameter_definitions(
+    entries: Iterable[Mapping[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    """Convert strategy parameter metadata into a JSON-friendly payload."""
+
+    normalised: list[dict[str, Any]] = []
+    if entries is None:
+        return normalised
+    for raw in entries:
+        if not isinstance(raw, Mapping):
+            continue
+        entry = dict(raw)
+        name = entry.get("name")
+        if not name:
+            continue
+        entry["name"] = str(name)
+        label = entry.get("label")
+        if label is not None and not isinstance(label, str):
+            entry["label"] = str(label)
+        param_type = entry.get("type")
+        if param_type is not None and not isinstance(param_type, str):
+            entry["type"] = str(param_type)
+        if "default" in entry and "defaultValue" not in entry:
+            entry["defaultValue"] = entry["default"]
+        options = entry.get("options")
+        if isinstance(options, Mapping):
+            entry["options"] = [dict(options)]
+        elif isinstance(options, Iterable) and not isinstance(options, (str, bytes)):
+            normalised_options: list[Any] = []
+            for option in options:
+                if isinstance(option, Mapping):
+                    normalised_options.append(dict(option))
+                else:
+                    normalised_options.append(option)
+            entry["options"] = normalised_options
+        normalised.append(entry)
+    return normalised
+
+
+def _resolve_parameter_definitions(
+    *,
+    strategy: BaseStrategy | None,
+    config: StrategyConfigModel,
+    registry: StrategyRegistry | None,
+) -> list[dict[str, Any]]:
+    if strategy is not None:
+        return _normalise_parameter_definitions(strategy.describe_parameters())
+
+    entries: Iterable[Mapping[str, Any]] | None = None
+    template: BaseStrategy | None = None
+    if registry is not None:
+        try:
+            template = registry.create_instance(config.model_copy())
+        except StrategyRegistrationError:
+            template = None
+    if template is not None:
+        entries = template.describe_parameters()
+    elif config.parameters:
+        entries = (
+            {"name": name, "value": value} for name, value in config.parameters.items()
+        )
+    return _normalise_parameter_definitions(entries)
+
+
 def _serialize_risk_settings(
     settings: StrategyRiskSettingsModel | None,
 ) -> dict[str, Any] | None:
@@ -266,6 +332,10 @@ def _get_performance(request: Request) -> StrategyPerformanceService:
     if service is None:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Performance service unavailable")
     return service
+
+
+def _get_runtime_telemetry(request: Request) -> DomRuntimeTelemetryService | None:
+    return getattr(request.app.state, "strategy_runtime_telemetry", None)
 
 
 def _get_repository(request: Request) -> StrategyRepository | None:
@@ -436,6 +506,7 @@ async def get_strategy_detail(strategy_id: str, request: Request) -> dict[str, A
     repository = _get_repository(request)
     performance = _get_performance(request)
     risk_repository = _get_risk_repository(request)
+    registry = _resolve_registry(request)
 
     record = await repository.get_record(strategy_id) if repository is not None else None
     strategy: BaseStrategy | None
@@ -458,6 +529,13 @@ async def get_strategy_detail(strategy_id: str, request: Request) -> dict[str, A
         config_payload = _serialize_strategy_config(config_model)
     else:  # pragma: no cover - defensive
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Strategy not found")
+
+    parameter_definitions = _resolve_parameter_definitions(
+        strategy=strategy,
+        config=config_model,
+        registry=registry,
+    )
+    config_payload["parameter_definitions"] = parameter_definitions
 
     runtime_snapshot = await performance.get_runtime_snapshot(strategy_id)
     runtime_payload: dict[str, Any] = dict(runtime_snapshot or {})
@@ -770,6 +848,7 @@ async def get_strategy_runtime(
     manager = _get_manager(request)
     repository = _get_repository(request)
     performance = _get_performance(request)
+    telemetry = _get_runtime_telemetry(request)
 
     record = await repository.get_record(strategy_id) if repository is not None else None
     try:
@@ -787,24 +866,35 @@ async def get_strategy_runtime(
     else:  # pragma: no cover - defensive
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Strategy not found")
 
-    if refresh:
-        snapshot = await performance.refresh_runtime_snapshot(strategy_id)
+    telemetry_snapshot: Mapping[str, Any] | None = None
+    if telemetry is not None:
+        with suppress(KeyError):
+            telemetry_snapshot = telemetry.snapshot(strategy_id)
+
+    if telemetry_snapshot is not None:
+        refreshed_at = _current_time_iso(performance)
+        snapshot = dict(telemetry_snapshot)
+        snapshot["refreshed_at"] = refreshed_at
+        await performance.publish_runtime_snapshot(strategy_id, snapshot)
     else:
-        snapshot = await performance.get_runtime_snapshot(strategy_id)
-        if snapshot is None:
-            realtime = await performance.get_realtime_metrics(strategy_id)
-            if realtime is not None:
-                snapshot = {
-                    "summary": dict(realtime),
-                    "refreshed_at": _current_time_iso(performance),
-                }
-                await performance.publish_runtime_snapshot(strategy_id, snapshot)
-            else:
-                snapshot = {
-                    "summary": {},
-                    "refreshed_at": _current_time_iso(performance),
-                }
-                await performance.publish_runtime_snapshot(strategy_id, snapshot)
+        if refresh:
+            snapshot = await performance.refresh_runtime_snapshot(strategy_id)
+        else:
+            snapshot = await performance.get_runtime_snapshot(strategy_id)
+            if snapshot is None:
+                realtime = await performance.get_realtime_metrics(strategy_id)
+                if realtime is not None:
+                    snapshot = {
+                        "summary": dict(realtime),
+                        "refreshed_at": _current_time_iso(performance),
+                    }
+                    await performance.publish_runtime_snapshot(strategy_id, snapshot)
+                else:
+                    snapshot = {
+                        "summary": {},
+                        "refreshed_at": _current_time_iso(performance),
+                    }
+                    await performance.publish_runtime_snapshot(strategy_id, snapshot)
 
     runtime_status = {
         "active": strategy.active if strategy is not None else False,

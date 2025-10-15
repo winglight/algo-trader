@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import type { ChangeEvent, KeyboardEvent } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import clsx from 'clsx';
 import type {
   StrategyFallbackMode,
@@ -6,6 +7,7 @@ import type {
   StrategyMetricsSnapshot,
   StrategyPerformanceSnapshot,
   StrategyDetailSummary,
+  StrategyParameterConfig,
   StrategyRiskSettings,
   StrategyRuntimeDetail,
   StrategyPerformancePoint,
@@ -21,7 +23,8 @@ import {
   updateStrategySummarySettings,
   loadStrategyRiskSettings,
   saveStrategyRiskSettings,
-  loadStrategyCandles
+  loadStrategyCandles,
+  updateStrategyParameters
 } from '@store/thunks/strategies';
 import styles from './StrategyDetailPanel.module.css';
 import { buildSparklinePath, buildMonthCells } from './visualUtils';
@@ -100,7 +103,8 @@ const RUNTIME_LOG_LEVEL_CLASS: Record<RuntimeLogTone, string> = {
   warning: styles.runtimeLogLevelWarning,
   error: styles.runtimeLogLevelError,
   success: styles.runtimeLogLevelSuccess,
-  debug: styles.runtimeLogLevelDebug
+  debug: styles.runtimeLogLevelDebug,
+  neutral: styles.runtimeLogLevelInfo
 };
 
 const formatNumber = (value: MetricValue, fractionDigits = 2): string => {
@@ -199,6 +203,153 @@ const formatTimestamp = (value: string | null | undefined): string => {
   } catch (error) {
     return value;
   }
+};
+
+const optionValueToString = (value: string | number | boolean): string => {
+  if (typeof value === 'boolean') {
+    return value ? 'true' : 'false';
+  }
+  return String(value);
+};
+
+const normalizeParameterType = (definition: StrategyParameterConfig): string => {
+  const explicit = definition.type;
+  if (typeof explicit === 'string' && explicit.trim()) {
+    return explicit.trim().toLowerCase();
+  }
+  const candidate = definition.value ?? definition.defaultValue ?? null;
+  if (typeof candidate === 'number') {
+    return Number.isInteger(candidate) ? 'integer' : 'float';
+  }
+  if (typeof candidate === 'boolean') {
+    return 'boolean';
+  }
+  return 'string';
+};
+
+const toParameterInputString = (value: unknown): string => {
+  if (value === null || value === undefined) {
+    return '';
+  }
+  if (typeof value === 'boolean') {
+    return value ? 'true' : 'false';
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      return '';
+    }
+    return String(value);
+  }
+  return String(value);
+};
+
+const formatParameterValueDisplay = (value: unknown): string => {
+  if (value === null || value === undefined) {
+    return '—';
+  }
+  if (typeof value === 'boolean') {
+    return value ? 'True' : 'False';
+  }
+  if (typeof value === 'number') {
+    return Number.isInteger(value) ? formatNumber(value, 0) : formatNumber(value, 4);
+  }
+  if (Array.isArray(value)) {
+    if (!value.length) {
+      return '—';
+    }
+    return value
+      .map((entry) => (entry === null || entry === undefined ? '—' : String(entry)))
+      .join(', ');
+  }
+  return String(value);
+};
+
+const formatParameterRange = (definition: StrategyParameterConfig): string => {
+  const parts: string[] = [];
+  const { min, max, step } = definition;
+  const hasMin = typeof min === 'number' && Number.isFinite(min);
+  const hasMax = typeof max === 'number' && Number.isFinite(max);
+  const formatBound = (value: number) =>
+    Number.isInteger(value) ? formatNumber(value, 0) : formatNumber(value, 4);
+
+  if (hasMin && hasMax) {
+    parts.push(`${formatBound(min!)} – ${formatBound(max!)}`);
+  } else if (hasMin) {
+    parts.push(`≥ ${formatBound(min!)}`);
+  } else if (hasMax) {
+    parts.push(`≤ ${formatBound(max!)}`);
+  }
+
+  if (typeof step === 'number' && Number.isFinite(step) && step > 0) {
+    const stepLabel = Number.isInteger(step) ? formatNumber(step, 0) : formatNumber(step, 4);
+    parts.push(`步长 ${stepLabel}`);
+  }
+
+  return parts.length ? parts.join(' · ') : '—';
+};
+
+const parseParameterInputValue = (
+  definition: StrategyParameterConfig,
+  rawValue: string
+): unknown => {
+  const trimmed = rawValue.trim();
+  if (!trimmed) {
+    return null;
+  }
+
+  if (definition.options && definition.options.length) {
+    const matched = definition.options.find(
+      (option) => optionValueToString(option.value) === trimmed
+    );
+    if (matched) {
+      return matched.value;
+    }
+    throw new Error('请选择列表中的有效值');
+  }
+
+  const normalizedType = normalizeParameterType(definition);
+  if (normalizedType.includes('bool')) {
+    const lowered = trimmed.toLowerCase();
+    if (['true', '1', 'yes', 'y', 'on'].includes(lowered)) {
+      return true;
+    }
+    if (['false', '0', 'no', 'n', 'off'].includes(lowered)) {
+      return false;
+    }
+    throw new Error('请输入布尔值（true/false）');
+  }
+
+  if (normalizedType.includes('int')) {
+    const parsed = Number.parseInt(trimmed, 10);
+    if (Number.isNaN(parsed)) {
+      throw new Error('请输入有效的整数');
+    }
+    return parsed;
+  }
+
+  if (
+    normalizedType.includes('float') ||
+    normalizedType.includes('decimal') ||
+    normalizedType.includes('number')
+  ) {
+    const parsed = Number.parseFloat(trimmed);
+    if (!Number.isFinite(parsed)) {
+      throw new Error('请输入有效的数字');
+    }
+    return parsed;
+  }
+
+  return trimmed;
+};
+
+const parameterValuesAreEqual = (left: unknown, right: unknown): boolean => {
+  if (typeof left === 'number' && typeof right === 'number') {
+    if (!Number.isFinite(left) || !Number.isFinite(right)) {
+      return Object.is(left, right);
+    }
+    return Math.abs(left - right) < 1e-9;
+  }
+  return Object.is(left, right);
 };
 
 const resolveMetricValue = (
@@ -444,6 +595,12 @@ function StrategyDetailPanel({
   const summaryError = useAppSelector((state) =>
     strategy?.id ? state.strategies.summaryError[strategy.id] : undefined
   );
+  const parameterStatus = useAppSelector((state) =>
+    strategy?.id ? state.strategies.parameterStatus[strategy.id] ?? 'idle' : 'idle'
+  );
+  const parameterError = useAppSelector((state) =>
+    strategy?.id ? state.strategies.parameterError[strategy.id] : undefined
+  );
   const riskSaveStatus = useAppSelector((state) =>
     strategy?.id ? state.strategies.riskSaveStatus[strategy.id] ?? 'idle' : 'idle'
   );
@@ -467,6 +624,14 @@ function StrategyDetailPanel({
   const [riskLossDuration, setRiskLossDuration] = useState<string>('');
   const [riskForbidPyramiding, setRiskForbidPyramiding] = useState<boolean>(false);
   const [riskNotifyOnBreach, setRiskNotifyOnBreach] = useState<boolean>(true);
+  const [editingParameter, setEditingParameter] = useState<string | null>(null);
+  const [editingDraftValue, setEditingDraftValue] = useState<string>('');
+  const [parameterInlineError, setParameterInlineError] = useState<string | null>(null);
+  const [pendingParameter, setPendingParameter] = useState<string | null>(null);
+  const [parameterBanner, setParameterBanner] = useState<
+    { tone: 'info' | 'success' | 'error'; text: string } | null
+  >(null);
+  const parameterEditorRef = useRef<HTMLInputElement | HTMLSelectElement | null>(null);
 
   const baselineSummary = useMemo(() => {
     if (!strategy?.id) {
@@ -535,6 +700,14 @@ function StrategyDetailPanel({
     baselineRisk.forbidPyramiding,
     baselineRisk.notifyOnBreach
   ]);
+
+  useEffect(() => {
+    setEditingParameter(null);
+    setEditingDraftValue('');
+    setParameterInlineError(null);
+    setPendingParameter(null);
+    setParameterBanner(null);
+  }, [strategy?.id]);
 
   const summaryDirty = useMemo(() => {
     if (!strategy?.id) {
@@ -858,15 +1031,34 @@ function StrategyDetailPanel({
   const scheduleWindows = scheduleConfig?.windows ?? [];
   const scheduleTimezone = scheduleConfig?.timezone ?? '本地时区';
 
-  const parameterList = useMemo(() => {
-    if (strategy.parameters && strategy.parameters.length) {
-      return strategy.parameters;
+  const parameterDefinitions = useMemo(() => {
+    const definitions: StrategyParameterConfig[] | null =
+      detail?.parameterDefinitions ?? strategy?.parameters ?? null;
+    if (definitions && definitions.length) {
+      return definitions.map((definition) => {
+        const override =
+          detailParameters && Object.prototype.hasOwnProperty.call(detailParameters, definition.name)
+            ? detailParameters[definition.name]
+            : undefined;
+        return {
+          ...definition,
+          value:
+            override !== undefined
+              ? override
+              : definition.value ?? definition.defaultValue ?? null
+        };
+      });
     }
     if (detailParameters) {
       return Object.entries(detailParameters).map(([name, value]) => ({
         name,
         label: name,
-        type: null,
+        type:
+          typeof value === 'number'
+            ? 'number'
+            : typeof value === 'boolean'
+              ? 'boolean'
+              : 'string',
         value,
         defaultValue: null,
         description: null,
@@ -877,7 +1069,218 @@ function StrategyDetailPanel({
       }));
     }
     return [];
-  }, [strategy.parameters, detailParameters]);
+  }, [detail?.parameterDefinitions, strategy?.parameters, detailParameters]);
+
+  const parameterCount = parameterDefinitions.length;
+
+  const beginParameterEdit = (definition: StrategyParameterConfig) => {
+    if (!definition?.name) {
+      return;
+    }
+    if (parameterStatus === 'loading' && pendingParameter) {
+      return;
+    }
+    setEditingParameter(definition.name);
+    const initial = toParameterInputString(definition.value ?? null);
+    setEditingDraftValue(initial);
+    setParameterInlineError(null);
+    setParameterBanner(null);
+    parameterEditorRef.current = null;
+  };
+
+  const cancelParameterEdit = () => {
+    setEditingParameter(null);
+    setEditingDraftValue('');
+    setParameterInlineError(null);
+    setPendingParameter(null);
+    parameterEditorRef.current = null;
+  };
+
+  const handleParameterBlur = (name: string) => {
+    if (pendingParameter === name && parameterStatus === 'loading') {
+      return;
+    }
+    cancelParameterEdit();
+  };
+
+  const handleParameterInputChange = (event: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
+    setEditingDraftValue(event.target.value);
+  };
+
+  const handleParameterInputKeyDown = (
+    event: KeyboardEvent<HTMLInputElement | HTMLSelectElement>
+  ) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      void handleParameterSubmit();
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      cancelParameterEdit();
+    }
+  };
+
+  const handleParameterSubmit = async () => {
+    if (!strategy?.id || !editingParameter) {
+      return;
+    }
+    const definition = parameterDefinitions.find((item) => item.name === editingParameter);
+    if (!definition) {
+      setParameterInlineError('无法找到参数定义');
+      return;
+    }
+    try {
+      const parsed = parseParameterInputValue(definition, editingDraftValue);
+      if (parameterValuesAreEqual(parsed, definition.value ?? null)) {
+        cancelParameterEdit();
+        return;
+      }
+      setPendingParameter(editingParameter);
+      setParameterInlineError(null);
+      await dispatch(
+        updateStrategyParameters({
+          strategyId: strategy.id,
+          parameters: { [definition.name]: parsed }
+        })
+      ).unwrap();
+      cancelParameterEdit();
+    } catch (error) {
+      setPendingParameter(null);
+      if (error instanceof Error && error.message) {
+        setParameterInlineError(error.message);
+      } else {
+        setParameterInlineError('保存参数失败');
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (!editingParameter) {
+      parameterEditorRef.current = null;
+      return;
+    }
+    const node = parameterEditorRef.current;
+    if (!node) {
+      return;
+    }
+    if (typeof node.focus === 'function') {
+      node.focus();
+    }
+    if ('select' in node && typeof node.select === 'function') {
+      (node as HTMLInputElement | HTMLTextAreaElement).select();
+    }
+  }, [editingParameter]);
+
+  useEffect(() => {
+    if (parameterStatus === 'idle') {
+      if (!pendingParameter) {
+        setParameterBanner(null);
+      }
+      return;
+    }
+    if (parameterStatus === 'loading' && pendingParameter) {
+      setParameterBanner({ tone: 'info', text: '保存参数中...' });
+      return;
+    }
+    if (parameterStatus === 'succeeded') {
+      setParameterBanner({ tone: 'success', text: '参数已保存' });
+      return;
+    }
+    if (parameterStatus === 'failed') {
+      setParameterBanner({ tone: 'error', text: parameterError ?? '更新策略参数失败' });
+    }
+  }, [parameterStatus, parameterError, pendingParameter]);
+
+  const renderParameterEditor = (
+    definition: StrategyParameterConfig,
+    isSaving: boolean
+  ): JSX.Element => {
+    const normalizedType = normalizeParameterType(definition);
+
+    if (definition.options && definition.options.length) {
+      const value = editingDraftValue || '';
+      return (
+        <select
+          ref={(node) => {
+            parameterEditorRef.current = node;
+          }}
+          className={styles.parameterEditorControl}
+          value={value}
+          onChange={handleParameterInputChange}
+          onBlur={() => handleParameterBlur(definition.name)}
+          onKeyDown={handleParameterInputKeyDown}
+          disabled={isSaving}
+        >
+          {definition.options.map((option) => {
+            const optionValue = optionValueToString(option.value);
+            return (
+              <option key={optionValue} value={optionValue}>
+                {option.label}
+              </option>
+            );
+          })}
+        </select>
+      );
+    }
+
+    if (normalizedType.includes('bool')) {
+      const value = editingDraftValue || '';
+      return (
+        <select
+          ref={(node) => {
+            parameterEditorRef.current = node;
+          }}
+          className={styles.parameterEditorControl}
+          value={value}
+          onChange={handleParameterInputChange}
+          onBlur={() => handleParameterBlur(definition.name)}
+          onKeyDown={handleParameterInputKeyDown}
+          disabled={isSaving}
+        >
+          <option value="true">True</option>
+          <option value="false">False</option>
+        </select>
+      );
+    }
+
+    const isNumeric =
+      normalizedType.includes('int') ||
+      normalizedType.includes('float') ||
+      normalizedType.includes('decimal') ||
+      normalizedType.includes('number');
+
+    const inputProps: Record<string, string | number | undefined> = {};
+    if (isNumeric) {
+      inputProps.type = 'number';
+      if (typeof definition.min === 'number') {
+        inputProps.min = definition.min;
+      }
+      if (typeof definition.max === 'number') {
+        inputProps.max = definition.max;
+      }
+      if (typeof definition.step === 'number') {
+        inputProps.step = definition.step;
+      } else {
+        inputProps.step = 'any';
+      }
+    } else {
+      inputProps.type = 'text';
+    }
+
+    return (
+      <input
+        ref={(node) => {
+          parameterEditorRef.current = node;
+        }}
+        className={styles.parameterEditorControl}
+        value={editingDraftValue}
+        onChange={handleParameterInputChange}
+        onBlur={() => handleParameterBlur(definition.name)}
+        onKeyDown={handleParameterInputKeyDown}
+        disabled={isSaving}
+        {...inputProps}
+      />
+    );
+  };
 
   return (
     <div className={styles.panel}>
@@ -1036,25 +1439,98 @@ function StrategyDetailPanel({
               </div>
 
               <div className={styles.sectionCard}>
-                <div className={styles.sectionHeader}>Strategy Parameters</div>
-                {parameterList.length ? (
-                  <div className={styles.parameterList}>
-                    {parameterList.map((parameter) => (
-                      <div key={parameter.name} className={styles.parameterRow}>
-                        <div className={styles.parameterName}>{parameter.label ?? parameter.name}</div>
-                        <div className={styles.parameterValue}>
-                          {typeof parameter.value === 'number' || typeof parameter.value === 'string'
-                            ? parameter.value
-                            : parameter.value === null || parameter.value === undefined
-                              ? '—'
-                              : String(parameter.value)}
+                <div className={styles.sectionHeaderRow}>
+                  <div className={styles.sectionHeader}>Strategy Parameters</div>
+                  {parameterCount ? (
+                    <span className={styles.parameterCount}>共 {parameterCount} 项</span>
+                  ) : null}
+                </div>
+                {parameterCount ? (
+                  <>
+                    <div className={styles.parameterTableWrapper}>
+                      <table className={styles.parameterTable}>
+                        <thead>
+                          <tr>
+                            <th>Parameter</th>
+                            <th>Value</th>
+                            <th>Range</th>
+                            <th>Default</th>
+                            <th>Description</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {parameterDefinitions.map((definition, index) => {
+                            const key = definition.name || definition.label || `parameter-${index}`;
+                            const isEditing = editingParameter === definition.name;
+                            const isSaving =
+                              parameterStatus === 'loading' && pendingParameter === definition.name;
+                            const rangeText = formatParameterRange(definition);
+                            const defaultValueText = formatParameterValueDisplay(
+                              definition.defaultValue ?? null
+                            );
+                            const descriptionText =
+                              definition.description && definition.description.trim()
+                                ? definition.description
+                                : '—';
+                            return (
+                              <Fragment key={key}>
+                                <tr
+                                  className={clsx(
+                                    styles.parameterTableRow,
+                                    isEditing && styles.parameterRowEditing,
+                                    isSaving && styles.parameterRowSaving
+                                  )}
+                                >
+                                  <td className={styles.parameterNameCell}>
+                                    {definition.label ?? definition.name}
+                                  </td>
+                                  <td
+                                    className={clsx(
+                                      styles.parameterValueCell,
+                                      isEditing && styles.parameterValueCellEditing
+                                    )}
+                                    onDoubleClick={() => beginParameterEdit(definition)}
+                                  >
+                                    {isEditing
+                                      ? renderParameterEditor(definition, isSaving)
+                                      : (
+                                          <span className={styles.parameterValueDisplay}>
+                                            {formatParameterValueDisplay(definition.value)}
+                                          </span>
+                                        )}
+                                  </td>
+                                  <td className={styles.parameterRangeCell}>{rangeText}</td>
+                                  <td className={styles.parameterDefaultCell}>{defaultValueText}</td>
+                                  <td className={styles.parameterDescriptionCell}>{descriptionText}</td>
+                                </tr>
+                                {isEditing && parameterInlineError ? (
+                                  <tr className={styles.parameterErrorRow}>
+                                    <td className={styles.parameterInlineError} colSpan={5}>
+                                      {parameterInlineError}
+                                    </td>
+                                  </tr>
+                                ) : null}
+                              </Fragment>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                    <div className={styles.parameterFooter}>
+                      <div className={styles.parameterHint}>双击参数值即可编辑，Enter 保存，Esc 取消。</div>
+                      {parameterBanner ? (
+                        <div
+                          className={clsx(
+                            styles.statusMessage,
+                            parameterBanner.tone === 'success' && styles.statusSuccess,
+                            parameterBanner.tone === 'error' && styles.statusError
+                          )}
+                        >
+                          {parameterBanner.text}
                         </div>
-                        {parameter.description ? (
-                          <div className={styles.parameterDescription}>{parameter.description}</div>
-                        ) : null}
-                      </div>
-                    ))}
-                  </div>
+                      ) : null}
+                    </div>
+                  </>
                 ) : (
                   <div className={styles.emptyBody}>尚未配置参数。</div>
                 )}
@@ -1184,9 +1660,9 @@ function StrategyDetailPanel({
                   </div>
                 </div>
                 <div className={styles.runtimeMetric}>
-                  <div className={styles.runtimeMetricLabel}>Snapshots Processed</div>
+                  <div className={styles.runtimeMetricLabel}>DOM Messages</div>
                   <div className={styles.runtimeMetricValue}>
-                    {formatNumber(domRuntimeMetrics.processedCount, 0)}
+                    {formatNumber(domRuntimeMetrics.domMessages, 0)}
                   </div>
                 </div>
                 <div className={styles.runtimeMetric}>

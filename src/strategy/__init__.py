@@ -15,6 +15,7 @@ from .metrics import (
     StrategyMetricsScheduler,
     StrategyPerformanceService,
 )
+from .runtime import DomRuntimeTelemetryService
 from .playback import PlaybackEvent, StrategyPlaybackEngine, StrategyPlaybackReport
 
 if TYPE_CHECKING:  # pragma: no cover - import only for typing to avoid circular deps
@@ -42,6 +43,7 @@ __all__ = [
     "InMemoryMetricsStore",
     "StrategyMetricsScheduler",
     "StrategyPerformanceService",
+    "DomRuntimeTelemetryService",
 ]
 
 

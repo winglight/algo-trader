@@ -39,7 +39,9 @@ import {
   type StrategySummaryUpdateParams,
   type StrategyRiskSettingsMutation,
   getStrategyCandlesSnapshot,
-  type StrategyCandlesParams
+  type StrategyCandlesParams,
+  updateStrategyParametersRequest,
+  type StrategyParameterUpdateParams
 } from '@services/strategyApi';
 
 export const loadStrategies = createAsyncThunk<StrategyItem[], void, { state: RootState }>(
@@ -179,6 +181,19 @@ export const loadStrategyCandles = createAsyncThunk<
   }
   const candles = await getStrategyCandlesSnapshot(token, params);
   return { id: params.strategyId, candles };
+});
+
+export const updateStrategyParameters = createAsyncThunk<
+  { id: string; parameters: Record<string, unknown> },
+  StrategyParameterUpdateParams,
+  { state: RootState }
+>('strategies/updateParameters', async (params, thunkAPI) => {
+  const token = thunkAPI.getState().auth.token;
+  if (!token) {
+    throw new Error('缺少访问令牌，无法更新策略参数');
+  }
+  const parameters = await updateStrategyParametersRequest(token, params);
+  return { id: params.strategyId, parameters };
 });
 
 const mapRecordToItem = (record: StrategyRecordPayload): StrategyItem => {
