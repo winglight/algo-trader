@@ -8,6 +8,8 @@ interface PositionsPanelProps {
   symbols?: SymbolInfo[];
   onSelectSymbol: (symbol: string) => void;
   onConfigureRiskRule: (position: PositionItem) => void;
+  onQuickClosePosition?: (symbol: string, position: PositionItem) => void;
+  onQuickReversePosition?: (symbol: string, position: PositionItem) => void;
   onRefresh?: () => void;
 }
 
@@ -24,7 +26,15 @@ const resolveTickSize = (symbol: string, symbols?: SymbolInfo[]) => {
   return symbols.find((item) => item.symbol.toUpperCase() === root)?.tickSize ?? undefined;
 };
 
-function PositionsPanel({ positions, symbols, onSelectSymbol, onConfigureRiskRule, onRefresh }: PositionsPanelProps) {
+function PositionsPanel({
+  positions,
+  symbols,
+  onSelectSymbol,
+  onConfigureRiskRule,
+  onQuickClosePosition,
+  onQuickReversePosition,
+  onRefresh
+}: PositionsPanelProps) {
   const actions: PanelAction[] = [onRefresh ? { label: '刷新', onClick: onRefresh } : null].filter(Boolean) as PanelAction[];
 
   return (
@@ -85,6 +95,28 @@ function PositionsPanel({ positions, symbols, onSelectSymbol, onConfigureRiskRul
                 </div>
               </div>
               <div className={styles.cardFooter}>
+                {(onQuickClosePosition || onQuickReversePosition) && (
+                  <div className={styles.quickActions}>
+                    {onQuickClosePosition && (
+                      <button
+                        type="button"
+                        className={styles.quickButton}
+                        onClick={() => onQuickClosePosition(position.symbol, position)}
+                      >
+                        平仓
+                      </button>
+                    )}
+                    {onQuickReversePosition && (
+                      <button
+                        type="button"
+                        className={styles.quickButton}
+                        onClick={() => onQuickReversePosition(position.symbol, position)}
+                      >
+                        反手
+                      </button>
+                    )}
+                  </div>
+                )}
                 <button
                   type="button"
                   className={styles.riskButton}
