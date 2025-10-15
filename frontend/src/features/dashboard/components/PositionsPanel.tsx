@@ -26,6 +26,14 @@ const resolveTickSize = (symbol: string, symbols?: SymbolInfo[]) => {
   return symbols.find((item) => item.symbol.toUpperCase() === root)?.tickSize ?? undefined;
 };
 
+const formatPercent = (value: number | null): string => {
+  if (value === null || Number.isNaN(value)) {
+    return '—';
+  }
+  const sign = value > 0 ? '+' : '';
+  return `${sign}${value.toFixed(2)}%`;
+};
+
 function PositionsPanel({
   positions,
   symbols,
@@ -43,90 +51,99 @@ function PositionsPanel({
         <div className={styles.emptyState}>暂无持仓记录</div>
       ) : (
         <div className={styles.cardsList}>
-          {positions.map((position) => (
-            <article key={position.id} className={styles.positionCard}>
-              <div className={styles.positionHeader}>
-                <button
-                  type="button"
-                  className={styles.symbolButton}
-                  onClick={() => onSelectSymbol(position.symbol)}
-                >
-                  {position.symbol}
-                </button>
-                <span
-                  className={`${styles.directionTag} ${
-                    position.direction === 'long' ? styles.directionLong : styles.directionShort
-                  }`}
-                >
-                  {position.direction === 'long' ? '多头' : '空头'}
-                </span>
-              </div>
-              <div className={styles.positionDetails}>
-                <div className={styles.detailItem}>
-                  <span className={styles.detailLabel}>数量</span>
-                  <span className={styles.detailValue}>{position.quantity.toLocaleString()}</span>
-                </div>
-                <div className={styles.detailItem}>
-                  <span className={styles.detailLabel}>均价</span>
-                  <span className={styles.detailValue}>
-                    {formatPriceWithTick(position.avgPrice, position.symbol, {
-                      tickSize: resolveTickSize(position.symbol, symbols),
-                      reference: position.markPrice ?? undefined
-                    })}
-                  </span>
-                </div>
-                <div className={styles.detailItem}>
-                  <span className={styles.detailLabel}>最新价</span>
-                  <span className={styles.detailValue}>
-                    {formatPriceWithTick(position.markPrice, position.symbol, {
-                      tickSize: resolveTickSize(position.symbol, symbols)
-                    })}
-                  </span>
-                </div>
-                <div className={`${styles.detailItem} ${styles.pnlItem}`}>
-                  <span className={styles.detailLabel}>浮动盈亏</span>
+          {positions.map((position) => {
+            const quantity = Math.abs(position.quantity ?? 0);
+            const avgPrice = position.avgPrice ?? 0;
+            const notional = quantity && avgPrice ? quantity * avgPrice : null;
+            const pnlPercent = notional ? (position.pnl / notional) * 100 : null;
+            const formattedPnlPercent = formatPercent(pnlPercent);
+
+            return (
+              <article key={position.id} className={styles.positionCard}>
+                <div className={styles.positionHeader}>
+                  <button
+                    type="button"
+                    className={styles.symbolButton}
+                    onClick={() => onSelectSymbol(position.symbol)}
+                  >
+                    {position.symbol}
+                  </button>
                   <span
-                    className={`${styles.detailValue} ${
-                      position.pnl >= 0 ? styles.pnlPositive : styles.pnlNegative
+                    className={`${styles.directionTag} ${
+                      position.direction === 'long' ? styles.directionLong : styles.directionShort
                     }`}
                   >
-                    {position.pnl.toFixed(2)}
+                    {position.direction === 'long' ? '多头' : '空头'}
                   </span>
                 </div>
-              </div>
-              <div className={styles.cardFooter}>
-                {(onQuickClosePosition || onQuickReversePosition) && (
-                  <div className={styles.quickActions}>
-                    {onQuickClosePosition && (
-                      <button
-                        type="button"
-                        className={styles.quickButton}
-                        onClick={() => onQuickClosePosition(position.symbol, position)}
-                      >
-                        平仓
-                      </button>
-                    )}
-                    {onQuickReversePosition && (
-                      <button
-                        type="button"
-                        className={styles.quickButton}
-                        onClick={() => onQuickReversePosition(position.symbol, position)}
-                      >
-                        反手
-                      </button>
-                    )}
+                <div className={styles.positionDetails}>
+                  <div className={styles.detailItem}>
+                    <span className={styles.detailLabel}>数量</span>
+                    <span className={styles.detailValue}>{position.quantity.toLocaleString()}</span>
                   </div>
-                )}
-                <button
-                  type="button"
-                  className={styles.riskButton}
-                  onClick={() => onConfigureRiskRule(position)}
-                >
-                  设置风控
-                </button>
-              </div>
-            </article>
-          ))}
+                  <div className={styles.detailItem}>
+                    <span className={styles.detailLabel}>均价</span>
+                    <span className={styles.detailValue}>
+                      {formatPriceWithTick(position.avgPrice, position.symbol, {
+                        tickSize: resolveTickSize(position.symbol, symbols),
+                        reference: position.markPrice ?? undefined
+                      })}
+                    </span>
+                  </div>
+                  <div className={styles.detailItem}>
+                    <span className={styles.detailLabel}>最新价</span>
+                    <span className={styles.detailValue}>
+                      {formatPriceWithTick(position.markPrice, position.symbol, {
+                        tickSize: resolveTickSize(position.symbol, symbols)
+                      })}
+                    </span>
+                  </div>
+                  <div className={`${styles.detailItem} ${styles.pnlItem}`}>
+                    <span className={styles.detailLabel}>浮动盈亏</span>
+                    <span
+                      className={`${styles.detailValue} ${
+                        position.pnl >= 0 ? styles.pnlPositive : styles.pnlNegative
+                      }`}
+                    >
+                      {position.pnl.toFixed(2)}{' '}
+                      <span className={styles.pnlPercent}>({formattedPnlPercent})</span>
+                    </span>
+                  </div>
+                </div>
+                <div className={styles.cardFooter}>
+                  {(onQuickClosePosition || onQuickReversePosition) && (
+                    <div className={styles.quickActions}>
+                      {onQuickClosePosition && (
+                        <button
+                          type="button"
+                          className={styles.quickButton}
+                          onClick={() => onQuickClosePosition(position.symbol, position)}
+                        >
+                          平仓
+                        </button>
+                      )}
+                      {onQuickReversePosition && (
+                        <button
+                          type="button"
+                          className={styles.quickButton}
+                          onClick={() => onQuickReversePosition(position.symbol, position)}
+                        >
+                          反手
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    className={styles.riskButton}
+                    onClick={() => onConfigureRiskRule(position)}
+                  >
+                    设置风控
+                  </button>
+                </div>
+              </article>
+            );
+          })}
         </div>
       )}
     </PanelCard>
