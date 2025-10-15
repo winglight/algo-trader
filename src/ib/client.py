@@ -613,6 +613,8 @@ class IBAsyncClient:
             return await self._run_with_ib_async(qualify)
         except IBMarketDataError:
             raise
+        except IBConnectionError as exc:
+            raise IBMarketDataError("Failed to qualify contract: IB connection lost") from exc
         except Exception as exc:  # pragma: no cover - network failure
             raise IBMarketDataError("Failed to qualify contract") from exc
 
@@ -639,27 +641,57 @@ class IBAsyncClient:
         )
 
     async def _run_with_ib(self, func: Callable[[IB], T]) -> T:
-        ib = await self.ensure_connected()
-        if self._call_runner is not None:
-            return await self._call_runner(func, ib)
-        # Execute blocking ib_async calls in a background thread so that any
-        # nested event loops (``IB._run``) do not interfere with the currently
-        # running asyncio loop. The synchronous ``ib_async`` helpers expect an
-        # event loop to be present in the executing thread. ``asyncio.to_thread``
-        # runs the callable in a worker thread that lacks a loop by default,
-        # which leads to ``RuntimeError: There is no current event loop`` when
-        # ``ib_async.util.run`` internally calls ``asyncio.ensure_future``.
-        #
-        # To keep the behaviour thread-safe we spin up a dedicated event loop
-        # for the worker thread, invoke the callable, and then tear the loop
-        # down again. This mirrors the expectations of the ``ib_async`` sync
-        # APIs without blocking the main asyncio loop.
-        return await asyncio.to_thread(_run_with_new_event_loop, func, ib)
+        return await self._execute_with_reconnect_sync(func)
 
     async def _run_with_ib_async(self, func: Callable[[IB], Awaitable[T]]) -> T:
-        ib = await self.ensure_connected()
-        # For async functions, we can call them directly since we're already in an async context
-        return await func(ib)
+        return await self._execute_with_reconnect_async(func)
+
+    async def _execute_with_reconnect_sync(self, func: Callable[[IB], T]) -> T:
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            ib = await self.ensure_connected()
+            try:
+                if self._call_runner is not None:
+                    return await self._call_runner(func, ib)
+                # Execute blocking ib_async calls in a background thread so that any
+                # nested event loops (``IB._run``) do not interfere with the currently
+                # running asyncio loop. The synchronous ``ib_async`` helpers expect an
+                # event loop to be present in the executing thread. ``asyncio.to_thread``
+                # runs the callable in a worker thread that lacks a loop by default,
+                # which leads to ``RuntimeError: There is no current event loop`` when
+                # ``ib_async.util.run`` internally calls ``asyncio.ensure_future``.
+                #
+                # To keep the behaviour thread-safe we spin up a dedicated event loop
+                # for the worker thread, invoke the callable, and then tear the loop
+                # down again. This mirrors the expectations of the ``ib_async`` sync
+                # APIs without blocking the main asyncio loop.
+                return await asyncio.to_thread(_run_with_new_event_loop, func, ib)
+            except ConnectionError as exc:
+                last_exc = exc
+                LOGGER.warning(
+                    "IB call failed due to connection error; reconnecting (attempt %s)",
+                    attempt + 1,
+                )
+                await self.reconnect()
+        assert last_exc is not None
+        raise IBConnectionError("Lost connection to IB gateway") from last_exc
+
+    async def _execute_with_reconnect_async(self, func: Callable[[IB], Awaitable[T]]) -> T:
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            ib = await self.ensure_connected()
+            try:
+                # For async functions, we can call them directly since we're already in an async context
+                return await func(ib)
+            except ConnectionError as exc:
+                last_exc = exc
+                LOGGER.warning(
+                    "IB call failed due to connection error; reconnecting (attempt %s)",
+                    attempt + 1,
+                )
+                await self.reconnect()
+        assert last_exc is not None
+        raise IBConnectionError("Lost connection to IB gateway") from last_exc
 
 
 def _run_with_new_event_loop(func: Callable[[IB], T], ib: IB) -> T:
