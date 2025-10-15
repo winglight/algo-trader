@@ -9,6 +9,10 @@ from .config import (
     load_market_data_api_settings,
     load_market_data_settings,
 )
+from .environment import (
+    ensure_market_data_env_loaded,
+    load_market_data_environment,
+)
 from .query import MarketDataQueryService
 from .resources import MarketDataApiResources
 from .service import (
@@ -41,6 +45,8 @@ __all__ = [
     "MarketDataQueryService",
     "load_market_data_api_settings",
     "load_market_data_settings",
+    "load_market_data_environment",
+    "ensure_market_data_env_loaded",
     "ParquetPersistenceWorker",
     "HistoricalBar",
     "HistoricalDataProvider",
