@@ -27,6 +27,11 @@ const assertDeepEqual = (left: unknown, right: unknown, message: string): void =
   }
 };
 
+const globalContext = globalThis as typeof globalThis & { window?: typeof globalThis };
+if (!globalContext.window) {
+  globalContext.window = globalContext;
+}
+
 import type { AnyAction } from '@reduxjs/toolkit';
 import type { AppDispatch } from '@store/index';
 import { normalizePriceByTick } from '@features/dashboard/utils/priceFormatting';
@@ -36,6 +41,8 @@ import {
   normalizeTickerPayload
 } from './marketNormalization.js';
 import { MarketRealtimeClient } from './marketRealtime.js';
+import { subscribeMarketRealtimeMetrics } from './marketTelemetry.js';
+import type { MarketRealtimeMetricEvent } from './marketTelemetry.js';
 
 type NormalizeBarEventContext = Parameters<typeof normalizeBarEventPayload>[1];
 
@@ -271,7 +278,7 @@ const mismatchedDepth = normalizeDepthPayload(
 
 assert(mismatchedDepth === null, 'normalizeDepthPayload should ignore depth when root symbols differ');
 
-(() => {
+await (async () => {
   const dispatched: AnyAction[] = [];
   const dispatch: AppDispatch = ((action: Parameters<AppDispatch>[0]) => {
     if (typeof action === 'function') {
@@ -341,6 +348,330 @@ assert(mismatchedDepth === null, 'normalizeDepthPayload should ignore depth when
   assert(upsertPayload.symbol === 'MNQM4', 'upsertMarketBar should annotate symbol context');
   assert(upsertPayload.timeframe === '1m', 'upsertMarketBar should annotate timeframe context');
   assertDeepEqual(upsertPayload.bar, ackBar, 'upsertMarketBar should forward normalized bar');
+})();
+
+(() => {
+  const dispatched: AnyAction[] = [];
+  const dispatch: AppDispatch = ((action: Parameters<AppDispatch>[0]) => {
+    if (typeof action === 'function') {
+      throw new Error('Thunk actions are not supported in this test harness');
+    }
+    dispatched.push(action as AnyAction);
+    return action;
+  }) as AppDispatch;
+
+  const client = new MarketRealtimeClient({
+    dispatch,
+    tokenProvider: () => 'token',
+    symbolProvider: () => 'ES',
+    timeframeProvider: () => '1m'
+  });
+
+  const internal = client as unknown as Record<string, unknown>;
+  internal['started'] = true;
+  let disposeCount = 0;
+  internal['socketHandle'] = {
+    isOpen: () => true,
+    send: () => true,
+    dispose: () => {
+      disposeCount += 1;
+    }
+  };
+
+  const ackHandler = client as unknown as {
+    handleSubscribeAck: (payload: unknown) => Promise<void>;
+  };
+
+  const events: MarketRealtimeMetricEvent[] = [];
+  const unsubscribe = subscribeMarketRealtimeMetrics((event) => {
+    events.push(event);
+  });
+
+  try {
+    await ackHandler.handleSubscribeAck({
+      action: 'subscribe',
+      topics: ['market.ticker'],
+      symbol: 'ES',
+      timeframe: '1m',
+      error: '订阅拒绝'
+    });
+  } finally {
+    unsubscribe();
+  }
+
+  const statusAction = dispatched.find((action) => action.type === 'market/setMarketConnectionStatus');
+  if (!statusAction) {
+    throw new Error('connection failure should dispatch connection status update');
+  }
+  assert(statusAction.payload?.status === 'failed', 'connection status should be marked as failed');
+  const failureAction = dispatched.find((action) => action.type === 'market/setMarketSubscriptionFailed');
+  if (!failureAction) {
+    throw new Error('subscription failure action should be dispatched');
+  }
+  assert(disposeCount === 1, 'socket handle should be disposed after subscription failure');
+  assert(internal['started'] === false, 'client should stop after subscription failure');
+  const failureEvent = events.find((event) => event.type === 'market.realtime.subscribe.failed');
+  if (!failureEvent) {
+    throw new Error('subscription failure should emit telemetry event');
+  }
+  assert(failureEvent.symbol === 'ES', 'telemetry failure event should include symbol context');
+  assert(failureEvent.timeframe === '1m', 'telemetry failure event should include timeframe context');
+  assert(failureEvent.error === '订阅拒绝', 'telemetry failure event should include failure reason');
+})();
+
+
+(() => {
+  const dispatched: AnyAction[] = [];
+  const dispatch: AppDispatch = ((action: Parameters<AppDispatch>[0]) => {
+    if (typeof action === 'function') {
+      throw new Error('Thunk actions are not supported in this test harness');
+    }
+    dispatched.push(action as AnyAction);
+    return action;
+  }) as AppDispatch;
+
+  const sendPayloads: Record<string, unknown>[] = [];
+  const client = new MarketRealtimeClient({
+    dispatch,
+    tokenProvider: () => 'token',
+    symbolProvider: () => 'ES',
+    timeframeProvider: () => '1m'
+  });
+
+  const internal = client as unknown as Record<string, unknown>;
+  internal['socketHandle'] = {
+    isOpen: () => true,
+    send: (payload: Record<string, unknown>) => {
+      sendPayloads.push(payload);
+      return true;
+    },
+    dispose: () => {
+      /* noop */
+    }
+  };
+
+  const events: MarketRealtimeMetricEvent[] = [];
+  const unsubscribe = subscribeMarketRealtimeMetrics((event) => {
+    events.push(event);
+  });
+
+  try {
+    client.refreshSubscription();
+    assert(sendPayloads.length === 1, 'refreshSubscription should send initial subscribe payload');
+    const requestEvents = events.filter((event) => event.type === 'market.realtime.subscribe.requested');
+    assert(requestEvents.length === 1, 'subscription request should emit telemetry event exactly once');
+    const firstEvent = requestEvents[0];
+    assert(firstEvent?.symbol === 'ES', 'telemetry event should include subscription symbol');
+    assert(firstEvent?.timeframe === '1m', 'telemetry event should include subscription timeframe');
+
+    client.refreshSubscription();
+    assert(
+      sendPayloads.length === 1,
+      'refreshSubscription should not resend subscription when parameters unchanged'
+    );
+    const requestEventsAfterNoop = events.filter(
+      (event) => event.type === 'market.realtime.subscribe.requested'
+    );
+    assert(
+      requestEventsAfterNoop.length === 1,
+      'subscription telemetry should not fire when parameters do not change'
+    );
+
+    internal['timeframeProvider'] = () => '5m';
+    client.refreshSubscription();
+    assert(
+      sendPayloads.length === 2,
+      'refreshSubscription should send new subscription when timeframe changes'
+    );
+    const secondPayload = sendPayloads[1] as Record<string, unknown>;
+    assert(
+      secondPayload['timeframe'] === '5m',
+      'subscription payload should include updated timeframe when parameters change'
+    );
+    const requestEventsAfterChange = events.filter(
+      (event) => event.type === 'market.realtime.subscribe.requested'
+    );
+    assert(
+      requestEventsAfterChange.length === 2,
+      'subscription telemetry should record the second request after timeframe change'
+    );
+    const secondEvent = requestEventsAfterChange[1];
+    assert(secondEvent?.timeframe === '5m', 'second telemetry event should record updated timeframe');
+  } finally {
+    unsubscribe();
+  }
+})();
+
+await (async () => {
+  const dispatched: AnyAction[] = [];
+  const dispatch: AppDispatch = ((action: Parameters<AppDispatch>[0]) => {
+    if (typeof action === 'function') {
+      throw new Error('Thunk actions are not supported in this test harness');
+    }
+    dispatched.push(action as AnyAction);
+    return action;
+  }) as AppDispatch;
+
+  const sendPayloads: Record<string, unknown>[] = [];
+  const timerHost = globalContext.window as unknown as {
+    setTimeout: typeof setTimeout;
+    clearTimeout: typeof clearTimeout;
+  };
+  const timeouts: number[] = [];
+  const originalSetTimeout = timerHost.setTimeout;
+  const originalClearTimeout = timerHost.clearTimeout;
+  timerHost.setTimeout = ((callback: TimerHandler, delay?: number | string) => {
+    timeouts.push(Number(delay ?? 0));
+    return timeouts.length as unknown as ReturnType<typeof setTimeout>;
+  }) as typeof setTimeout;
+  timerHost.clearTimeout = ((id: ReturnType<typeof setTimeout>) => {
+    /* noop */
+  }) as typeof clearTimeout;
+
+  const events: MarketRealtimeMetricEvent[] = [];
+  const unsubscribe = subscribeMarketRealtimeMetrics((event) => {
+    events.push(event);
+  });
+
+  try {
+    const client = new MarketRealtimeClient({
+      dispatch,
+      tokenProvider: () => 'token',
+      symbolProvider: () => 'ES',
+      timeframeProvider: () => '1m'
+    });
+    const internal = client as unknown as Record<string, unknown>;
+    let disposeCalled = false;
+    internal['socketHandle'] = {
+      isOpen: () => true,
+      send: (payload: Record<string, unknown>) => {
+        sendPayloads.push(payload);
+        return true;
+      },
+      dispose: () => {
+        disposeCalled = true;
+      }
+    };
+    internal['started'] = true;
+    internal['lastActivityAt'] = Date.now() - 60000;
+    internal['lastSubscribedSymbol'] = 'ES';
+    internal['lastSubscribedTimeframe'] = '1m';
+    internal['lastSubscribedTopics'] = ['market.ticker'];
+
+    const heartbeat = client as unknown as { checkHeartbeat: () => Promise<void> };
+    await heartbeat.checkHeartbeat();
+    assert(disposeCalled, 'heartbeat timeout should dispose existing socket before reconnecting');
+    assert(
+      sendPayloads.length === 0,
+      'heartbeat timeout should schedule a reconnect instead of resending subscription payloads'
+    );
+    assert(timeouts.length === 1, 'heartbeat timeout should schedule exactly one reconnect timer');
+    assert(timeouts[0] === 1000, 'first reconnect attempt should use 1s backoff delay');
+    assert(
+      dispatched.some(
+        (action) =>
+          action?.type === 'market/setMarketConnectionStatus' &&
+          action.payload?.status === 'reconnecting'
+      ),
+      'heartbeat timeout should dispatch reconnecting connection status'
+    );
+    assert(
+      internal['reconnectAttempt'] === 1,
+      'heartbeat timeout should increment reconnect attempt counter'
+    );
+    assert(
+      typeof internal['reconnectTimer'] === 'number',
+      'heartbeat timeout should retain reconnect timer handle'
+    );
+    const heartbeatEvent = events.find((event) => event.type === 'market.realtime.heartbeat_timeout');
+    if (!heartbeatEvent) {
+      throw new Error('heartbeat timeout should emit telemetry event');
+    }
+    assert(
+      heartbeatEvent.inactivityMs >= 60000,
+      'heartbeat telemetry should include inactivity duration'
+    );
+    assert(heartbeatEvent.symbol === 'ES', 'heartbeat telemetry should include symbol context');
+    assert(heartbeatEvent.timeframe === '1m', 'heartbeat telemetry should include timeframe context');
+    const reconnectEvent = events.find((event) => event.type === 'market.realtime.reconnect_scheduled');
+    if (!reconnectEvent) {
+      throw new Error('heartbeat timeout should schedule reconnect telemetry event');
+    }
+    assert(reconnectEvent.attempt === 1, 'reconnect telemetry should record attempt count');
+    assert(reconnectEvent.delayMs === 1000, 'reconnect telemetry should include backoff delay');
+  } finally {
+    timerHost.setTimeout = originalSetTimeout;
+    timerHost.clearTimeout = originalClearTimeout;
+    unsubscribe();
+  }
+})();
+
+await (async () => {
+  const dispatched: AnyAction[] = [];
+  const dispatch: AppDispatch = ((action: Parameters<AppDispatch>[0]) => {
+    if (typeof action === 'function') {
+      throw new Error('Thunk actions are not supported in this test harness');
+    }
+    dispatched.push(action as AnyAction);
+    return action;
+  }) as AppDispatch;
+
+  const client = new MarketRealtimeClient({
+    dispatch,
+    tokenProvider: () => 'token',
+    symbolProvider: () => 'ES',
+    timeframeProvider: () => '1m'
+  });
+
+  const internal = client as unknown as Record<string, unknown>;
+  const sendPayloads: Record<string, unknown>[] = [];
+  internal['socketHandle'] = {
+    isOpen: () => true,
+    send: (payload: Record<string, unknown>) => {
+      sendPayloads.push(payload);
+      return true;
+    },
+    dispose: () => {
+      /* noop */
+    }
+  };
+  internal['started'] = true;
+
+  const ackHandler = client as unknown as {
+    handleSubscribeAck: (payload: unknown) => Promise<void>;
+  };
+
+  const events: MarketRealtimeMetricEvent[] = [];
+  const unsubscribe = subscribeMarketRealtimeMetrics((event) => {
+    events.push(event);
+  });
+
+  const originalDateNow = Date.now;
+  try {
+    Date.now = () => 1000;
+    client.refreshSubscription();
+    Date.now = () => 1600;
+    await ackHandler.handleSubscribeAck({
+      action: 'subscribe',
+      topics: ['market.ticker'],
+      symbol: 'ES',
+      timeframe: '1m',
+      ok: true
+    });
+  } finally {
+    Date.now = originalDateNow;
+    unsubscribe();
+  }
+
+  const ackEvent = events.find((event) => event.type === 'market.realtime.subscribe.ack');
+  if (!ackEvent) {
+    throw new Error('subscription ACK should emit telemetry event');
+  }
+  assert(ackEvent.symbol === 'ES', 'ACK telemetry should include symbol context');
+  assert(ackEvent.timeframe === '1m', 'ACK telemetry should include timeframe context');
+  assert(ackEvent.latencyMs === 600, 'ACK telemetry should record subscribe latency');
+  const requestEvents = events.filter((event) => event.type === 'market.realtime.subscribe.requested');
+  assert(requestEvents.length === 1, 'subscription request telemetry should only fire once before ACK');
 })();
 
 console.log('marketRealtime normalization helpers tests passed');
