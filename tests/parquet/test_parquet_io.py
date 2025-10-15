@@ -153,6 +153,38 @@ def test_writer_handles_corrupted_existing_file(
     assert any("unreadable Parquet file" in message for message in caplog.messages)
 
 
+def test_writer_uses_atomic_replacement(
+    tmp_path: Path, price_schema: pa.Schema, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    writer = ParquetWriter(tmp_path / "prices", price_schema, partition_columns=["symbol", "date"])
+    partition = {"symbol": "AAPL"}
+    target_dir = tmp_path / "prices" / "AAPL" / "2024" / "04" / "18"
+
+    write_calls: list[Path] = []
+    original_write_table = pq.write_table
+
+    def _tracking_write_table(table: pa.Table, where, *args, **kwargs):
+        write_calls.append(Path(where))
+        return original_write_table(table, where, *args, **kwargs)
+
+    monkeypatch.setattr(pq, "write_table", _tracking_write_table)
+
+    writer.write_batch(
+        _sample_records("AAPL", datetime(2024, 4, 18, 9, 30)),
+        partition,
+    )
+    writer.close()
+
+    assert write_calls, "Expected Parquet writes to be recorded"
+    final_path = target_dir / "data.parquet"
+    assert final_path.exists()
+    assert write_calls[0] != final_path
+    assert write_calls[0].parent == target_dir
+    assert write_calls[0].name.startswith(".data.parquet.")
+    assert write_calls[0].suffix == ".tmp"
+    assert all(path.suffix != ".tmp" for path in target_dir.iterdir())
+
+
 def test_reader_filters_by_time_range(tmp_path: Path, price_schema: pa.Schema) -> None:
     dataset_root = tmp_path / "prices"
     writer = ParquetWriter(dataset_root, price_schema, partition_columns=["symbol"])
