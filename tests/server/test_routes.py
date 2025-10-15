@@ -230,8 +230,7 @@ def logs_app(tmp_path) -> Iterator[Tuple[TestClient, Path]]:
         yield client, log_path
 
 
-@pytest.fixture()
-def market_app() -> Iterator[TestClient]:
+def _build_market_transport() -> httpx.MockTransport:
     subscription_start_payload = {
         "subscription_id": "ES",
         "historical_bars": [
@@ -405,7 +404,12 @@ def market_app() -> Iterator[TestClient]:
             return httpx.Response(200, json=payload)
         raise AssertionError(f"unexpected request path: {request.url.path}")
 
-    transport = httpx.MockTransport(handler)
+    return httpx.MockTransport(handler)
+
+
+@pytest.fixture()
+def market_app() -> Iterator[TestClient]:
+    transport = _build_market_transport()
     client = MarketDataServiceClient(
         "http://market-service",
         transport=transport,
@@ -1937,6 +1941,25 @@ def test_market_data_settings_websocket_defaults() -> None:
     assert mappings["market.bar"] == "market.bar"
 
 
+def test_market_data_settings_websocket_with_prefix() -> None:
+    settings = AppSettings(
+        market_data_service_url="http://market-service/api",
+        websocket_channel_prefix="stream.",
+    )
+    channels = set(settings.websocket_channels)
+    base_topics = {"market.ticker", "market.dom", "market.depth", "market.bar"}
+    prefixed_topics = {f"stream.{topic}" for topic in base_topics}
+    assert base_topics.issubset(channels)
+    assert prefixed_topics.issubset(channels)
+
+    mappings = {
+        mapping.source: mapping.target for mapping in settings.websocket_channel_mappings
+    }
+    for topic in base_topics:
+        assert mappings[topic] == topic
+        assert mappings[f"stream.{topic}"] == topic
+
+
 def test_websocket_subscription_and_broadcast(app: TestClient) -> None:
     token = _login_token(app)
 
@@ -2019,6 +2042,63 @@ def test_websocket_market_subscription_ack(market_app: TestClient) -> None:
         assert "historical_bars" in snapshots
         assert snapshots["historical_bars"][0]["close"] == pytest.approx(100.5)
 
+
+class _RecordingStreamManager:
+    def __init__(self) -> None:
+        self.registered: list[tuple[str, Any]] = []
+        self.removed: list[tuple[str, list[str] | None]] = []
+        self.released: list[str] = []
+        self.stopped: list[tuple[str, ...]] = []
+
+    async def register_subscription(self, client_id: str, details: Any) -> None:
+        self.registered.append((client_id, details))
+
+    async def remove_topics(self, client_id: str, topics: Iterable[str] | None) -> None:
+        self.removed.append((client_id, list(topics) if topics is not None else None))
+
+    async def stop_streams(self, subscription_ids: Iterable[str]) -> None:
+        self.stopped.append(tuple(subscription_ids))
+
+    async def release_client(self, client_id: str) -> None:
+        self.released.append(client_id)
+
+
+def test_websocket_registers_stream_manager() -> None:
+    transport = _build_market_transport()
+    client = MarketDataServiceClient("http://market-service", transport=transport)
+    stream_manager = _RecordingStreamManager()
+    resources = AppResources(
+        market_data_client=client,
+        market_stream_manager=stream_manager,
+    )
+    settings = AppSettings(market_data_service_url="http://market-service")
+    application = create_app(settings=settings, resources=resources)
+
+    with TestClient(application) as test_client:
+        token = _login_token(test_client)
+        with test_client.websocket_connect(f"/ws/events?token={token}") as websocket:
+            welcome = websocket.receive_json()
+            assert welcome["type"] == "welcome"
+
+            websocket.send_json(
+                {
+                    "action": "subscribe",
+                    "topics": ["market.dom", "market.ticker"],
+                    "symbol": "ES",
+                    "timeframe": "1m",
+                }
+            )
+            ack = websocket.receive_json()
+            assert ack["type"] == "ack"
+            assert stream_manager.registered, "stream manager was not registered"
+
+            client_id, details = stream_manager.registered[-1]
+            assert client_id == welcome["client_id"]
+            assert getattr(details.record, "subscription_id", None) == "ES"
+            assert getattr(details.record, "symbol", None) == "ES"
+
+        # Client disconnect should trigger release
+        assert stream_manager.released == [client_id]
 
 def test_notification_crud_and_listing(app: TestClient) -> None:
     token = _login_token(app)

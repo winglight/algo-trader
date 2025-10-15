@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 import re
 from typing import Any, Mapping
 
+from ..common.pricing_defaults import DEFAULT_PRICE_NORMALIZATION_RULES
+
 __all__ = [
     "MarketDataApiSettings",
     "MarketDataServiceSettings",
@@ -135,7 +137,9 @@ class MarketDataServiceSettings:
     default_future_currency: str = "USD"
     default_index_exchange: str = "CBOE"
     default_index_currency: str = "USD"
-    price_normalization_rules: Mapping[str, float] = field(default_factory=dict)
+    price_normalization_rules: Mapping[str, float] = field(
+        default_factory=lambda: dict(DEFAULT_PRICE_NORMALIZATION_RULES)
+    )
     persistence: MarketDataPersistenceSettings = field(
         default_factory=MarketDataPersistenceSettings
     )
