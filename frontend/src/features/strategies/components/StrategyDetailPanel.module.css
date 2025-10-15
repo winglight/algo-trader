@@ -258,6 +258,12 @@
   line-height: 1.4;
 }
 
+.detailValueRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .detailValueEditable {
   cursor: text;
 }
@@ -282,6 +288,27 @@
   outline: none;
   border-color: rgba(37, 99, 235, 0.6);
   box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.16);
+}
+
+.detailEditButton {
+  padding: 2px 8px;
+  font-size: 0.75rem;
+  color: var(--color-text-tertiary);
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+.detailEditButton:hover:not(:disabled) {
+  background: rgba(37, 99, 235, 0.08);
+  color: var(--color-text-primary);
+}
+
+.detailEditButton:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .scheduleList {

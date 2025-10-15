@@ -65,6 +65,7 @@ class DummyTicker:
         self.low = None
         self.volume = None
         self.tickByTicks: list = []
+        self.isSmartDepth = False  # Add this attribute for cancellation tests
 
     def push_dom(self, bids, asks):
         self.domBids = bids
@@ -182,7 +183,7 @@ class FakeIB:
         self._tickers_by_id[id(contract)] = ticker
         return ticker
 
-    def cancelMktDepth(self, contract):
+    def cancelMktDepth(self, contract, isSmartDepth=False):
         self.cancel_depth.append(contract)
 
     def reqMktDepthExchanges(self):
