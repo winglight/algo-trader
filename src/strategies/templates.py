@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from statistics import mean
 import time
 from typing import Any, Awaitable, Callable, ClassVar, Deque, Dict, Iterable, Mapping, Sequence
 
 from src.strategy.base import BaseStrategy
+from src.strategy.runtime import DomRuntimeTelemetryService
 
 from src.dom import DomSymbolConfig
 from src.orders.models import OrderSide
@@ -225,6 +226,10 @@ class DomStructureStrategy(StrategyTemplate):
     _cooldown_until: float = field(default=0.0, init=False, repr=False)
     loss_streak: int = field(default=0, init=False)
     breaker_tripped: bool = field(default=False, init=False)
+    runtime_telemetry: DomRuntimeTelemetryService | None = field(
+        default=None, init=False, repr=False
+    )
+    _last_runtime_status: str | None = field(default=None, init=False, repr=False)
 
     _TICK_SIZES: ClassVar[Mapping[str, float]] = {
         "ES": 0.25,
@@ -257,6 +262,7 @@ class DomStructureStrategy(StrategyTemplate):
         dom_service: Any | None = None,
         risk_engine: Any | None = None,
         position_provider: Callable[[str], float] | None = None,
+        runtime_telemetry: DomRuntimeTelemetryService | None = None,
         **dependencies: Any,
     ) -> None:
         super().set_dependencies(**dependencies)
@@ -266,6 +272,8 @@ class DomStructureStrategy(StrategyTemplate):
             self._risk_engine = risk_engine
         if position_provider is not None:
             self._position_provider = position_provider
+        if runtime_telemetry is not None:
+            self.runtime_telemetry = runtime_telemetry
 
     # ------------------------------------------------------------------
     def start(self) -> bool:
@@ -278,6 +286,7 @@ class DomStructureStrategy(StrategyTemplate):
         started = super().start()
         if not started:
             return False
+        self._telemetry_start_session()
         self._listener_remove = self._dom_service.register_listener(
             self._on_dom_snapshot
         )
@@ -293,6 +302,7 @@ class DomStructureStrategy(StrategyTemplate):
         if self._subscription_active and self._dom_service is not None:
             self._submit_async(self._dom_service.stop_symbol(self.symbol))
             self._subscription_active = False
+        self._telemetry_stop_session("DOM structure strategy stopped")
         return True
 
     # ------------------------------------------------------------------
@@ -301,9 +311,125 @@ class DomStructureStrategy(StrategyTemplate):
             self.loss_streak += 1
             if self.loss_streak >= max(1, self.max_loss_streak):
                 self.breaker_tripped = True
+                self._telemetry_status(
+                    "Loss breaker tripped",
+                    level="WARN",
+                    tone="warning",
+                )
         else:
             self.loss_streak = 0
             self.breaker_tripped = False
+            self._telemetry_status("Loss breaker reset", tone="neutral")
+
+    # ------------------------------------------------------------------
+    def _telemetry(self) -> DomRuntimeTelemetryService | None:
+        return self.runtime_telemetry
+
+    def _telemetry_start_session(self) -> None:
+        telemetry = self._telemetry()
+        if telemetry is None:
+            return
+        try:
+            telemetry.start_session(
+                self.name,
+                subscription_id=self.symbol or None,
+                symbol=self.symbol or None,
+            )
+        except Exception:  # pragma: no cover - defensive
+            self.logger.exception("Failed to start DOM runtime telemetry session")
+
+    def _telemetry_stop_session(self, reason: str | None = None) -> None:
+        telemetry = self._telemetry()
+        if telemetry is None:
+            return
+        try:
+            telemetry.stop_session(self.name, reason=reason)
+        except KeyError:
+            return
+        except Exception:  # pragma: no cover - defensive
+            self.logger.exception("Failed to stop DOM runtime telemetry session")
+
+    def _telemetry_record_snapshot(self, snapshot: DomSnapshot) -> None:
+        telemetry = self._telemetry()
+        if telemetry is None:
+            return
+        subscription_id = snapshot.metadata.get("subscription_id") or self.symbol or None
+        timestamp = snapshot.received_at
+        if timestamp.tzinfo is None:
+            timestamp = timestamp.replace(tzinfo=timezone.utc)
+        try:
+            telemetry.record_dom_snapshot(
+                self.name,
+                timestamp=timestamp,
+                subscription_id=subscription_id,
+                symbol=snapshot.symbol,
+            )
+        except KeyError:
+            return
+        except Exception:  # pragma: no cover - defensive
+            self.logger.exception("Failed to record DOM snapshot telemetry")
+
+    def _telemetry_record_threshold_hit(self) -> None:
+        telemetry = self._telemetry()
+        if telemetry is None:
+            return
+        try:
+            telemetry.record_threshold_hit(self.name)
+        except KeyError:
+            return
+        except Exception:  # pragma: no cover - defensive
+            self.logger.exception("Failed to record threshold hit telemetry")
+
+    def _telemetry_record_signal(self, side: str) -> None:
+        telemetry = self._telemetry()
+        if telemetry is None:
+            return
+        try:
+            telemetry.record_signal(self.name, side)
+        except KeyError:
+            return
+        except Exception:  # pragma: no cover - defensive
+            self.logger.exception("Failed to record signal telemetry")
+
+    def _telemetry_log(
+        self,
+        message: str,
+        *,
+        level: str = "INFO",
+        tone: str = "neutral",
+        details: Mapping[str, Any] | None = None,
+        deduplicate: bool = True,
+    ) -> None:
+        telemetry = self._telemetry()
+        if telemetry is None:
+            return
+        if deduplicate and message == self._last_runtime_status:
+            return
+        try:
+            telemetry.log_event(
+                self.name,
+                message,
+                level=level,
+                tone=tone,
+                details=details,
+            )
+            if deduplicate:
+                self._last_runtime_status = message
+            else:
+                self._last_runtime_status = None
+        except KeyError:
+            return
+        except Exception:  # pragma: no cover - defensive
+            self.logger.exception("Failed to log telemetry event")
+
+    def _telemetry_status(
+        self,
+        message: str,
+        *,
+        level: str = "INFO",
+        tone: str = "neutral",
+    ) -> None:
+        self._telemetry_log(message, level=level, tone=tone, deduplicate=True)
 
     # ------------------------------------------------------------------
     async def _on_dom_snapshot(self, snapshot: DomSnapshot) -> None:
@@ -311,6 +437,7 @@ class DomStructureStrategy(StrategyTemplate):
             return
         if snapshot.symbol.upper() != self.symbol:
             return
+        self._telemetry_record_snapshot(snapshot)
         now_monotonic = time.monotonic()
         if (
             self.min_processing_interval > 0.0
@@ -341,23 +468,39 @@ class DomStructureStrategy(StrategyTemplate):
         )
         if sum(conditions) < self.min_signal_conditions:
             return
+        self._telemetry_record_threshold_hit()
         now_monotonic = time.monotonic()
         if now_monotonic < self._cooldown_until:
+            self._telemetry_status("Cooling down before next signal", tone="warning")
             return
         if self.breaker_tripped:
+            self._telemetry_status(
+                "Breaker tripped due to loss streak",
+                tone="warning",
+            )
             return
         if (
             self.signal_frequency_seconds > 0.0
             and now_wall - self._last_signal_wall < self.signal_frequency_seconds
         ):
+            self._telemetry_status(
+                "Signal suppressed by frequency guard",
+                tone="warning",
+            )
             return
         side = self._resolve_side(zone, imbalance)
         if side is None:
+            self._telemetry_status("No valid signal side resolved", tone="neutral")
             return
         quantity = self.default_quantity or 0.0
         if quantity <= 0.0:
+            self._telemetry_status("Default quantity is zero", tone="warning")
             return
         if not self._passes_risk(side, quantity):
+            self._telemetry_status(
+                "Signal blocked by risk controls",
+                tone="warning",
+            )
             return
         metadata = {
             "zone": zone,
@@ -379,6 +522,14 @@ class DomStructureStrategy(StrategyTemplate):
         self._last_signal_monotonic = now_monotonic
         self._last_signal_wall = now_wall
         self._cooldown_until = now_monotonic + self.cooldown_seconds
+        self._telemetry_record_signal(side)
+        self._telemetry_log(
+            "Signal generated",
+            level="INFO",
+            tone="positive",
+            details=metadata,
+            deduplicate=False,
+        )
 
     # ------------------------------------------------------------------
     async def on_start(self) -> None:  # pragma: no cover - logging hook

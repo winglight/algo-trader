@@ -14,6 +14,7 @@ from .metrics import (
     StrategyMetricsScheduler,
     StrategyPerformanceService,
 )
+from .runtime import DomRuntimeTelemetryService
 from .registry import StrategyRegistry
 from .repository import StrategyRepository, StrategyRiskSettingsRepository
 from .runner import StrategyRunner
@@ -48,6 +49,7 @@ class StrategyServiceResources:
     redis_manager: RedisClientManager | None = None
     pubsub_channel: PubSubChannel | None = None
     logging_config: LoggingConfig | None = None
+    runtime_telemetry: DomRuntimeTelemetryService | None = None
     _settings: "StrategyServiceSettings | None" = field(
         default=None, init=False, repr=False
     )
@@ -82,6 +84,9 @@ class StrategyServiceResources:
             self.performance_service = StrategyPerformanceService(store)
         if self.metrics_scheduler is None:
             self.metrics_scheduler = StrategyMetricsScheduler(self.performance_service)
+        if self.runtime_telemetry is None:
+            self.runtime_telemetry = DomRuntimeTelemetryService()
+        self.shared_dependencies.setdefault("runtime_telemetry", self.runtime_telemetry)
         if self.repository is not None and self.risk_repository is None:
             self.risk_repository = StrategyRiskSettingsRepository(
                 self.repository.session_factory
