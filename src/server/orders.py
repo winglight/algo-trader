@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Mapping
@@ -68,10 +69,18 @@ class OrderServiceResponseError(OrderServiceError):
     """Raised when the downstream service responds with an error."""
 
     status_code: int
-    detail: str | None = None
+    detail: Any = None
 
     def __str__(self) -> str:  # pragma: no cover - trivial formatting helper
-        message = self.detail or "Orders service returned an error"
+        if self.detail is None:
+            message = "Orders service returned an error"
+        elif isinstance(self.detail, str):
+            message = self.detail or "Orders service returned an error"
+        else:
+            try:
+                message = json.dumps(self.detail, ensure_ascii=False)
+            except TypeError:
+                message = str(self.detail)
         return f"{message} (status={self.status_code})"
 
 
@@ -191,13 +200,36 @@ class OrderServiceClient:
         return data
 
     @staticmethod
-    def _extract_error_detail(response: httpx.Response) -> str | None:
+    def _extract_error_detail(response: httpx.Response) -> Any:
         try:
             payload = response.json()
         except ValueError:
-            return response.text or None
+            return _maybe_parse_json(response.text)
+
         if isinstance(payload, Mapping):
             detail = payload.get("detail")
-            if isinstance(detail, str):
-                return detail
+            parsed = _maybe_parse_json(detail)
+            if parsed is not None:
+                return parsed
+            return payload
+
+        parsed_payload = _maybe_parse_json(payload)
+        if parsed_payload is not None:
+            return parsed_payload
         return response.text or None
+
+
+def _maybe_parse_json(value: Any) -> Any:
+    if isinstance(value, (dict, list)):
+        return value
+    if not isinstance(value, str):
+        return value
+    text = value.strip()
+    if not text:
+        return None
+    if text[0] in "{[":
+        try:
+            return json.loads(text)
+        except (json.JSONDecodeError, ValueError):
+            return value
+    return value

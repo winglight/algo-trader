@@ -38,7 +38,7 @@ def _default_content() -> str:
     mariadb_retry_attempts = shared_env.get("MARIADB_RETRY_ATTEMPTS", "3") or "3"
     mariadb_retry_base_delay = shared_env.get("MARIADB_RETRY_BASE_DELAY", "0.2") or "0.2"
     log_dir = shared_env.get("LOG_DIR", "logs")
-    log_level = shared_env.get("LOG_LEVEL", "INFO") or "INFO"
+    log_level = shared_env.get("LOG_LEVEL", "WARNING") or "WARNING"
     log_stream = shared_env.get("LOG_STREAM", "1") or "1"
 
     base_ib = IBGatewaySettings()

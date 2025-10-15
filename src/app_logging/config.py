@@ -54,7 +54,7 @@ class LoggingConfig:
 
     module_name: str
     log_dir: Union[str, Path]
-    level: LogLevel = "INFO"
+    level: LogLevel = "WARNING"
     rotation: RotationPolicy = "midnight"
     retention_days: int = 7
     json_format: bool = True

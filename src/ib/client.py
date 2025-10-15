@@ -7,7 +7,7 @@ import sys
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, AsyncIterator, Awaitable, Callable, TypeVar
+from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, TypeVar
 
 from ib_async import IB, Order
 
@@ -372,6 +372,7 @@ class IBAsyncClient:
                 keepUpToDate=keep_up_to_date,
             )
 
+        bars: Any | None = None
         try:
             bars = await self._run_with_ib_async(subscribe)
         except Exception as exc:  # pragma: no cover - network failure
@@ -405,7 +406,7 @@ class IBAsyncClient:
             bars.updateEvent -= handle  # type: ignore[attr-defined]
             if bars is not None:
                 async def _cancel(ib: IB) -> None:
-                    ib.cancelHistoricalData(bars)
+                    _cancel_historical_data(ib, bars)
 
                 await self._run_with_ib_async(_cancel)
 
@@ -432,6 +433,7 @@ class IBAsyncClient:
         else:
             exchanges = _build_depth_exchanges(raw_exchanges, contract)
 
+        ticker: Any | None = None
         try:
             ticker = await self._run_with_ib(lambda client: client.reqMktDepth(contract, numRows=depth_rows))
         except Exception as exc:  # pragma: no cover - network failure
@@ -448,16 +450,8 @@ class IBAsyncClient:
                 yield await queue.get()
         finally:
             ticker.updateEvent -= handle  # type: ignore[attr-defined]
-            cancel_contract = getattr(ticker, "contract", None) or contract
-            is_smart_depth = getattr(ticker, "isSmartDepth", False)
-
-            def _cancel_depth(client: Any) -> Any:
-                try:
-                    return client.cancelMktDepth(
-                        cancel_contract, isSmartDepth=is_smart_depth
-                    )
-                except TypeError:
-                    return client.cancelMktDepth(cancel_contract)
+            def _cancel_depth(client: Any) -> None:
+                _cancel_market_depth(client, ticker, contract)
 
             await self._run_with_ib(_cancel_depth)
 
@@ -483,6 +477,7 @@ class IBAsyncClient:
                 "snapshot": snapshot,
             },
         )
+        ticker: Any | None = None
         try:
             ticker = await self._run_with_ib(
                 lambda client: client.reqMktData(contract, "", snapshot, False)
@@ -531,7 +526,7 @@ class IBAsyncClient:
                 pending_event -= handle_pending  # type: ignore[attr-defined]
             else:  # pragma: no cover - fallback when pending event unavailable
                 ticker.updateEvent -= handle_update  # type: ignore[attr-defined]
-            await self._run_with_ib(lambda client: client.cancelMktData(contract))
+            await self._run_with_ib(lambda client: _cancel_market_data(client, ticker, contract))
 
     async def stream_tick_by_tick_data(
         self,
@@ -551,6 +546,7 @@ class IBAsyncClient:
         ib = await self.ensure_connected()
         loop = self._loop or asyncio.get_running_loop()
 
+        ticker: Any | None = None
         try:
             ticker = await self._run_with_ib(
                 lambda client: client.reqTickByTickData(
@@ -597,7 +593,7 @@ class IBAsyncClient:
             if handle_pending is not None and pending_event is not None:
                 pending_event -= handle_pending  # type: ignore[attr-defined]
             await self._run_with_ib(
-                lambda client: client.cancelTickByTickData(contract, tick_type)
+                lambda client: _cancel_tick_by_tick(client, ticker, contract, tick_type)
             )
 
     async def qualify_contract(self, contract: Any) -> Any:
@@ -692,6 +688,140 @@ class IBAsyncClient:
                 await self.reconnect()
         assert last_exc is not None
         raise IBConnectionError("Lost connection to IB gateway") from last_exc
+
+
+def _cancel_historical_data(client: Any, bars: Any) -> None:
+    cancel = getattr(client, "cancelHistoricalData", None)
+    if not callable(cancel) or bars is None:
+        return
+    handles = list(_iter_unique_candidates(getattr(bars, "reqId", None), bars))
+    if not handles:
+        return
+    variants = [((handle,), {}) for handle in handles]
+    if not _call_with_variants(cancel, variants):
+        LOGGER.debug(
+            "Unable to cancel historical data subscription cleanly",
+            extra={"req_id": getattr(bars, "reqId", None)},
+        )
+
+
+def _cancel_market_data(client: Any, ticker: Any, contract: Any) -> None:
+    cancel = getattr(client, "cancelMktData", None)
+    if not callable(cancel):
+        return
+    handles = list(
+        _iter_unique_candidates(
+            getattr(ticker, "reqId", None),
+            ticker,
+            getattr(ticker, "contract", None),
+            contract,
+        )
+    )
+    if not handles:
+        return
+    variants = [((handle,), {}) for handle in handles]
+    if not _call_with_variants(cancel, variants):
+        LOGGER.debug(
+            "Unable to cancel market data stream cleanly",
+            extra={
+                "req_id": getattr(ticker, "reqId", None),
+                "contract": getattr(getattr(ticker, "contract", None), "conId", None)
+                if ticker is not None
+                else getattr(contract, "conId", None),
+            },
+        )
+
+
+def _cancel_market_depth(client: Any, ticker: Any, contract: Any) -> None:
+    cancel = getattr(client, "cancelMktDepth", None)
+    if not callable(cancel):
+        return
+    is_smart_depth = getattr(ticker, "isSmartDepth", False)
+    handles = list(
+        _iter_unique_candidates(
+            getattr(ticker, "reqId", None),
+            ticker,
+            getattr(ticker, "contract", None),
+            contract,
+        )
+    )
+    if not handles:
+        return
+    variants = []
+    for handle in handles:
+        variants.append(((handle,), {}))
+        variants.append(((handle, is_smart_depth), {}))
+        variants.append(((handle,), {"isSmartDepth": is_smart_depth}))
+    if not _call_with_variants(cancel, variants):
+        LOGGER.debug(
+            "Unable to cancel market depth stream cleanly",
+            extra={
+                "req_id": getattr(ticker, "reqId", None),
+                "is_smart_depth": is_smart_depth,
+            },
+        )
+
+
+def _cancel_tick_by_tick(client: Any, ticker: Any, contract: Any, tick_type: str) -> None:
+    cancel = getattr(client, "cancelTickByTickData", None)
+    if not callable(cancel):
+        return
+    handles = list(
+        _iter_unique_candidates(
+            getattr(ticker, "reqId", None),
+            ticker,
+            getattr(ticker, "contract", None),
+            contract,
+        )
+    )
+    if not handles:
+        return
+    variants = []
+    for handle in handles:
+        variants.append(((handle,), {}))
+        variants.append(((handle, tick_type), {}))
+        variants.append(((handle,), {"tickType": tick_type}))
+    if not _call_with_variants(cancel, variants):
+        LOGGER.debug(
+            "Unable to cancel tick-by-tick stream cleanly",
+            extra={
+                "req_id": getattr(ticker, "reqId", None),
+                "tick_type": tick_type,
+            },
+        )
+
+
+def _iter_unique_candidates(*candidates: Any) -> Iterable[Any]:
+    seen: set[Any] = set()
+    for candidate in candidates:
+        if candidate is None:
+            continue
+        if isinstance(candidate, (str, bytes, int)):
+            marker: Any = (type(candidate), candidate)
+        else:
+            marker = id(candidate)
+        if marker in seen:
+            continue
+        seen.add(marker)
+        yield candidate
+
+
+def _call_with_variants(
+    func: Callable[..., Any],
+    variants: list[tuple[tuple[Any, ...], dict[str, Any]]],
+) -> bool:
+    attempted: set[tuple[tuple[Any, ...], tuple[tuple[str, Any], ...]]] = set()
+    for args, kwargs in variants:
+        key = (args, tuple(sorted(kwargs.items())))
+        if key in attempted:
+            continue
+        attempted.add(key)
+        try:
+            func(*args, **kwargs)
+        except TypeError:
+            continue
+        return True
+    return False
 
 
 def _run_with_new_event_loop(func: Callable[[IB], T], ib: IB) -> T:

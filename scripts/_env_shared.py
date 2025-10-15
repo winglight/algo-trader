@@ -27,7 +27,7 @@ _SHARED_DEFAULTS: dict[str, str] = {
     "MARIADB_RETRY_ATTEMPTS": "3",
     "MARIADB_RETRY_BASE_DELAY": "0.2",
     "LOG_DIR": "logs",
-    "LOG_LEVEL": "INFO",
+    "LOG_LEVEL": "WARNING",
     "LOG_STREAM": "1",
     "BACKFILL_QUEUE_NAME": "backfill",
 }

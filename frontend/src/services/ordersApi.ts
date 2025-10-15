@@ -203,20 +203,41 @@ const normalizeStatus = (value: string | null | undefined): OrderItem['status'] 
 };
 
 const resolveSource = (payload: OrderRecordPayload): string => {
-  const fields = [
-    payload.order_source,
-    payload.source,
-    payload.strategy_name,
-    payload.strategy,
-    typeof payload.metadata === 'object' && payload.metadata
-      ? (payload.metadata as Record<string, unknown>).source as string | undefined
-      : undefined
-  ];
-  for (const entry of fields) {
-    if (entry && typeof entry === 'string' && entry.trim()) {
-      return entry.trim();
+  const normalize = (value: unknown): string | null => {
+    if (typeof value !== 'string') {
+      return null;
     }
+    const text = value.trim();
+    return text.length > 0 ? text : null;
+  };
+
+  const explicitSource = normalize(payload.source);
+  if (explicitSource) {
+    return explicitSource;
   }
+
+  const metadataSource =
+    typeof payload.metadata === 'object' && payload.metadata
+      ? normalize((payload.metadata as Record<string, unknown>).source)
+      : null;
+  if (metadataSource) {
+    return metadataSource;
+  }
+
+  const strategyName = normalize(payload.strategy_name);
+  if (strategyName) {
+    return strategyName;
+  }
+  const strategy = normalize(payload.strategy);
+  if (strategy) {
+    return strategy;
+  }
+
+  const orderSource = normalize(payload.order_source);
+  if (orderSource) {
+    return orderSource;
+  }
+
   return '—';
 };
 
