@@ -6,7 +6,7 @@ import uuid
 from datetime import date, datetime, time
 from decimal import Decimal
 import logging
-from typing import Any, TYPE_CHECKING
+from typing import Any
 from collections.abc import Mapping, Sequence
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
@@ -17,11 +17,6 @@ from ..websocket import (
     _ensure_market_payload_normalized,
     authenticate_websocket,
 )
-
-if TYPE_CHECKING:
-    from .pricing import PriceNormalizer
-else:  # pragma: no cover - fallback typing when pricing module unavailable
-    PriceNormalizer = Any  # type: ignore[misc,assignment]
 from ..market_subscriptions import MarketSubscriptionCoordinator, SubscriptionDetails
 from ..market_stream import MarketSubscriptionStreamManager
 from ..market_data import MarketDataServiceError, MarketDataServiceResponseError
@@ -43,7 +38,6 @@ async def websocket_events(websocket: WebSocket) -> None:
     stream_manager: MarketSubscriptionStreamManager | None = getattr(
         app.state, "market_stream_manager", None
     )
-    price_normalizer = getattr(app.state, "price_normalizer", None)
     if settings is None or hub is None:
         await websocket.close(code=status.WS_1011_INTERNAL_ERROR, reason="Server not ready")
         return
@@ -154,10 +148,7 @@ async def websocket_events(websocket: WebSocket) -> None:
 
                     if details is not None:
                         response.update(
-                            _build_subscription_ack(
-                                details,
-                                normalizer=price_normalizer,
-                            )
+                            _build_subscription_ack(details)
                         )
                         if stream_manager is not None:
                             try:
@@ -204,11 +195,7 @@ async def websocket_events(websocket: WebSocket) -> None:
             await coordinator.release_client(client_id)
 
 
-def _build_subscription_ack(
-    details: SubscriptionDetails,
-    *,
-    normalizer: PriceNormalizer | None = None,
-) -> dict[str, object]:
+def _build_subscription_ack(details: SubscriptionDetails) -> dict[str, object]:
     record = details.record
     payload: dict[str, object] = {
         "subscription_id": record.subscription_id,
@@ -225,48 +212,58 @@ def _build_subscription_ack(
         payload["metadata"] = dict(record.metadata)
 
     snapshots: dict[str, Any] = {}
-    dom_snapshot = details.snapshots.get("dom") if details.snapshots else None
+    snapshots_payload = details.snapshots or {}
+
+    def _prepare_snapshot(snapshot_key: str) -> dict[str, Any] | None:
+        snapshot = snapshots_payload.get(snapshot_key)
+        if not isinstance(snapshot, Mapping):
+            return None
+        prepared = {key: snapshot[key] for key in snapshot.keys()}
+        metadata: dict[str, Any] = {}
+        raw_metadata = snapshot.get("metadata")
+        if isinstance(raw_metadata, Mapping):
+            metadata.update(raw_metadata)
+        if isinstance(record.metadata, Mapping):
+            metadata.update(record.metadata)
+        if metadata:
+            prepared["metadata"] = metadata
+        else:
+            prepared.pop("metadata", None)
+        if record.symbol and "symbol" not in prepared:
+            prepared["symbol"] = record.symbol
+        if record.sec_type and "sec_type" not in prepared:
+            prepared["sec_type"] = record.sec_type
+        return prepared
+
+    dom_snapshot = _prepare_snapshot("dom")
     if dom_snapshot is not None:
         snapshots["market.dom"] = _ensure_market_payload_normalized(
             "market.dom",
             dom_snapshot,
-            normalizer=normalizer,
-            symbol_hint=record.symbol,
-            sec_type_hint=record.sec_type,
-            metadata_hint=record.metadata,
         )
         snapshots["market.depth"] = _ensure_market_payload_normalized(
             "market.depth",
             dom_snapshot,
-            normalizer=normalizer,
-            symbol_hint=record.symbol,
-            sec_type_hint=record.sec_type,
-            metadata_hint=record.metadata,
         )
-    ticker_snapshot = details.snapshots.get("ticker") if details.snapshots else None
+
+    ticker_snapshot = _prepare_snapshot("ticker")
     if ticker_snapshot is not None:
         snapshots["market.ticker"] = _ensure_market_payload_normalized(
             "market.ticker",
             ticker_snapshot,
-            normalizer=normalizer,
-            symbol_hint=record.symbol,
-            sec_type_hint=record.sec_type,
-            metadata_hint=record.metadata,
         )
-    bar_snapshot = details.snapshots.get("bars") if details.snapshots else None
+
+    bar_snapshot = _prepare_snapshot("bars")
     if bar_snapshot is not None:
         snapshots["market.bar"] = _ensure_market_payload_normalized(
             "market.bar",
             bar_snapshot,
-            normalizer=normalizer,
-            symbol_hint=record.symbol,
-            sec_type_hint=record.sec_type,
-            metadata_hint=record.metadata,
         )
         bar_metadata = snapshots["market.bar"].get("metadata")
     else:
         bar_metadata = record.metadata
-    history = details.snapshots.get("historical_bars") if details.snapshots else None
+
+    history = snapshots_payload.get("historical_bars")
     if history is not None:
         history_metadata: dict[str, Any] = {}
         if isinstance(record.metadata, Mapping):
@@ -280,10 +277,6 @@ def _build_subscription_ack(
         normalized_history = _ensure_market_payload_normalized(
             "market.bar",
             history_payload,
-            normalizer=normalizer,
-            symbol_hint=record.symbol,
-            sec_type_hint=record.sec_type,
-            metadata_hint=record.metadata,
         )
         if isinstance(normalized_history, Mapping):
             bars = normalized_history.get("bars")

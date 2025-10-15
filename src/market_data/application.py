@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 import logging
+import os
 from pathlib import Path
+from typing import Mapping
+from urllib.parse import parse_qs, urlparse
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,13 +15,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from ..app_logging.environment import build_logging_config
 from ..app_logging.setup import setup_logging
 from ..ib import IBAsyncClient, IBGatewaySettings
-from ..redis_client.manager import RedisDependencyError
+from ..redis_client.manager import RedisClientManager, RedisDependencyError
 from ..redis_client.service_registry import (
     ServiceRegistrar,
     ServiceRegistrationConfig,
     ServiceRegistrationError,
 )
 from ..redis_client.pubsub import PubSubChannel
+from ..redis_client.settings import RedisSettings
 from ..server.docs_ui import configure_redoc_docs
 from ..server.middleware import RequestIdMiddleware
 from .config import MarketDataApiSettings, load_market_data_settings
@@ -34,6 +38,120 @@ __all__ = ["create_app"]
 
 
 LOGGER = logging.getLogger(__name__)
+
+_TRUTHY = {"1", "true", "yes", "on"}
+_FALSY = {"0", "false", "no", "off"}
+
+
+def _redis_settings_from_url(url: str) -> RedisSettings:
+    parsed = urlparse(url)
+    if parsed.scheme not in {"redis", "rediss"}:
+        raise ValueError("Redis URL must use redis:// or rediss:// scheme")
+    if not parsed.hostname:
+        raise ValueError("Redis URL must include a hostname")
+
+    settings = RedisSettings()
+    settings.host = parsed.hostname
+    if parsed.port:
+        settings.port = parsed.port
+    if parsed.password:
+        settings.password = parsed.password
+    if parsed.username and parsed.password:
+        settings.extra_options["username"] = parsed.username
+    if parsed.path and parsed.path.strip("/"):
+        db_segment = parsed.path.strip("/")
+        try:
+            settings.db = int(db_segment)
+        except ValueError as exc:
+            raise ValueError("Redis URL database must be an integer") from exc
+
+    settings.use_ssl = parsed.scheme == "rediss"
+
+    query = parse_qs(parsed.query, keep_blank_values=True)
+    for raw_key, raw_values in query.items():
+        if not raw_key:
+            continue
+        value = raw_values[-1] if raw_values else ""
+        key = raw_key.strip()
+        normalized = key.lower()
+        bool_value = None
+        if value:
+            candidate = value.strip().lower()
+            if candidate in _TRUTHY:
+                bool_value = True
+            elif candidate in _FALSY:
+                bool_value = False
+        if normalized in {"ssl", "tls"} and bool_value is not None:
+            settings.use_ssl = bool_value
+            continue
+        if normalized == "decode_responses" and bool_value is not None:
+            settings.decode_responses = bool_value
+            continue
+        if normalized == "socket_timeout":
+            try:
+                settings.socket_timeout = float(value)
+            except ValueError:
+                LOGGER.warning("Invalid socket_timeout value in REDIS_URL: %s", value)
+            continue
+        if normalized == "health_check_interval":
+            try:
+                settings.health_check_interval = float(value)
+            except ValueError:
+                LOGGER.warning(
+                    "Invalid health_check_interval value in REDIS_URL: %s", value
+                )
+            continue
+        if normalized == "db":
+            try:
+                settings.db = int(value)
+            except ValueError:
+                LOGGER.warning("Invalid db value in REDIS_URL query: %s", value)
+            continue
+        settings.extra_options[key] = value
+
+    return settings
+
+
+def _should_auto_configure_redis(env: Mapping[str, str]) -> bool:
+    flag = env.get("MARKET_DATA_AUTO_CONFIGURE_REDIS")
+    if flag is None:
+        return "MARKET_DATA_REDIS_URL" in env or "REDIS_URL" in env
+
+    normalized = flag.strip().lower()
+    if not normalized:
+        return True
+    if normalized in _TRUTHY:
+        return True
+    if normalized in _FALSY:
+        return False
+    return True
+
+
+def _auto_configure_redis_manager(
+    resources: MarketDataApiResources,
+    env: Mapping[str, str],
+) -> None:
+    if resources.redis_manager is not None:
+        return
+    if not _should_auto_configure_redis(env):
+        return
+
+    redis_url = env.get("MARKET_DATA_REDIS_URL") or env.get("REDIS_URL")
+    if not redis_url:
+        return
+
+    redis_url = redis_url.strip()
+    if not redis_url:
+        return
+
+    try:
+        settings = _redis_settings_from_url(redis_url)
+    except ValueError as exc:
+        LOGGER.warning("Skipping Redis auto-configuration: %s", exc)
+        return
+
+    resources.redis_manager = RedisClientManager(settings)
+    LOGGER.info("Configured RedisClientManager from %s", redis_url)
 
 
 def _ensure_indexer(resources: MarketDataApiResources) -> LocalDataIndexer:
@@ -74,6 +192,8 @@ def create_app(
     settings = settings or MarketDataApiSettings()
     provided_resources = resources
     resources = resources or MarketDataApiResources()
+    if provided_resources is None:
+        _auto_configure_redis_manager(resources, os.environ)
 
     if provided_resources is None and resources.logging_config is None:
         resources.logging_config = build_logging_config(
@@ -244,4 +364,3 @@ def create_app(
     )
 
     return app
-
