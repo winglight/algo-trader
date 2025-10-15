@@ -249,7 +249,7 @@ async def test_coordinator_rejects_unknown_symbol() -> None:
         )
 
     error = excinfo.value
-    assert error.status_code == HTTPStatus.NOT_FOUND
+    assert error.status_code == HTTPStatus.BAD_REQUEST
     assert "INVALID" in (error.detail or "")
 
     await client.aclose()

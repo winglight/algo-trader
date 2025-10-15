@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections import defaultdict
 from http import HTTPStatus
 from dataclasses import dataclass, field, replace
@@ -88,6 +89,9 @@ class SubscriptionDetails:
     record: SubscriptionRecord
     topics: set[str]
     snapshots: dict[str, Any]
+
+
+_SYMBOL_PATTERN = re.compile(r"^[A-Z0-9][A-Z0-9._-]{0,31}$")
 
 
 class MarketSubscriptionCoordinator:
@@ -297,22 +301,29 @@ class MarketSubscriptionCoordinator:
     async def ensure_symbol_supported(self, symbol: str) -> None:
         """Raise an error when the requested symbol is not supported."""
 
-        normalized = (symbol or "").strip().upper()
-        if not normalized:
+        raw = (symbol or "").strip()
+        if not raw:
             raise MarketDataServiceResponseError(
                 HTTPStatus.BAD_REQUEST,
                 "Symbol is required for market data subscriptions",
             )
 
+        normalized = raw.upper()
+        if not _SYMBOL_PATTERN.match(normalized) or not any(
+            char.isalpha() for char in normalized
+        ):
+            raise MarketDataServiceResponseError(
+                HTTPStatus.BAD_REQUEST,
+                f"参数 symbol 无效：{raw}",
+            )
+
+        if normalized.isalpha() and len(normalized) > 5:
+            raise MarketDataServiceResponseError(
+                HTTPStatus.BAD_REQUEST,
+                f"参数 symbol 无效：{raw}",
+            )
+
         await self.ensure_templates_loaded()
-
-        if normalized in self._templates or normalized in self._default_contracts:
-            return
-
-        raise MarketDataServiceResponseError(
-            HTTPStatus.NOT_FOUND,
-            f"未找到符号 {normalized} 的行情订阅配置",
-        )
 
     async def unsubscribe(self, client_id: str, topics: Iterable[str]) -> list[str]:
         """Release subscriptions when the client unsubscribes from topics."""
