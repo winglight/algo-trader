@@ -637,10 +637,10 @@ function StrategyDetailPanel({
     if (!strategy?.id) {
       return { symbol: '', source: '', origin: '' };
     }
-    const symbol = detail?.primarySymbol ?? strategy.symbol ?? '';
-    const dataSourceRaw = detail?.dataSource ?? strategy.dataSource ?? null;
+    const symbol = detail?.primarySymbol ?? strategy?.symbol ?? '';
+    const dataSourceRaw = detail?.dataSource ?? strategy?.dataSource ?? null;
     const source = parseDataSourceValue(dataSourceRaw);
-    const origin = (detail?.strategyOrigin ?? strategy.strategyOrigin ?? '').toLowerCase();
+    const origin = (detail?.strategyOrigin ?? strategy?.strategyOrigin ?? '').toLowerCase();
     return {
       symbol,
       source,

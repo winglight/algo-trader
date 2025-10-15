@@ -164,7 +164,8 @@ const pickMetricValue = (rule: RiskRuleItem | null, keys: string[]): number | nu
 const resolveRiskPrice = (
   rule: RiskRuleItem | null,
   type: 'stopLoss' | 'takeProfit',
-  position: PositionItem | null
+  position: PositionItem | null,
+  currentPrice: number | null
 ): number | null => {
   if (!rule) {
     return null;
@@ -175,8 +176,16 @@ const resolveRiskPrice = (
   if (metric != null) {
     return metric;
   }
-  const base = position?.avgPrice;
-  if (base == null || Number.isNaN(base)) {
+  const base = (() => {
+    if (position?.avgPrice != null && !Number.isNaN(position.avgPrice)) {
+      return position.avgPrice;
+    }
+    if (currentPrice != null && !Number.isNaN(currentPrice)) {
+      return currentPrice;
+    }
+    return null;
+  })();
+  if (base == null) {
     return null;
   }
   const offset = type === 'stopLoss' ? rule.stopLossOffset : rule.takeProfitOffset;
@@ -380,8 +389,14 @@ function MarketMonitorPanel({
     return (livePnlValue / base) * 100;
   }, [computedPnl.percent, livePnlValue, position]);
 
-  const resolvedStopLoss = useMemo(() => resolveRiskPrice(riskRule, 'stopLoss', position), [riskRule, position]);
-  const resolvedTakeProfit = useMemo(() => resolveRiskPrice(riskRule, 'takeProfit', position), [riskRule, position]);
+  const resolvedStopLoss = useMemo(
+    () => resolveRiskPrice(riskRule, 'stopLoss', position, markPrice),
+    [markPrice, position, riskRule]
+  );
+  const resolvedTakeProfit = useMemo(
+    () => resolveRiskPrice(riskRule, 'takeProfit', position, markPrice),
+    [markPrice, position, riskRule]
+  );
 
   const [stopLossInput, setStopLossInput] = useState('');
   const [takeProfitInput, setTakeProfitInput] = useState('');
@@ -428,6 +443,8 @@ function MarketMonitorPanel({
   const takeProfitPrice = fixedRule ? parsePrice(takeProfitInput) : resolvedTakeProfit;
 
   const avgPrice = position?.avgPrice ?? null;
+  const positionQuantity = position ? Math.abs(position.quantity ?? 0) : 0;
+  const positionDirection = position?.direction === 'short' ? -1 : 1;
   const positionSymbol = position?.symbol ?? selectedSymbol;
   const symbolMetadata = useMemo(() => {
     const target = positionSymbol?.toUpperCase() ?? selectedSymbol?.toUpperCase();
@@ -447,6 +464,20 @@ function MarketMonitorPanel({
 
   const positionNotional =
     position && markPrice != null ? markPrice * Math.abs(position.quantity ?? 0) : null;
+
+  const stopLossRisk = useMemo(() => {
+    if (stopLossPrice == null || markPrice == null || !positionQuantity) {
+      return null;
+    }
+    return (stopLossPrice - markPrice) * positionQuantity * positionDirection;
+  }, [markPrice, positionDirection, positionQuantity, stopLossPrice]);
+
+  const takeProfitPotential = useMemo(() => {
+    if (takeProfitPrice == null || markPrice == null || !positionQuantity) {
+      return null;
+    }
+    return (takeProfitPrice - markPrice) * positionQuantity * positionDirection;
+  }, [markPrice, positionDirection, positionQuantity, takeProfitPrice]);
 
   const formattedLastPrice = formatPriceWithTick(effectiveClosePrice, positionSymbol, {
     tickSize: priceTickSize
@@ -906,6 +937,14 @@ function MarketMonitorPanel({
                   <span className={styles.riskPercent}>{formatPercent(takeProfitPercent)}</span>
                 </div>
               </div>
+            </div>
+            <div className={styles.positionMetricRow}>
+              <span className={styles.positionMetricLabel}>止损风险</span>
+              <span className={styles.positionMetricValue}>{formatCurrency(stopLossRisk)}</span>
+            </div>
+            <div className={styles.positionMetricRow}>
+              <span className={styles.positionMetricLabel}>止盈潜力</span>
+              <span className={styles.positionMetricValue}>{formatCurrency(takeProfitPotential)}</span>
             </div>
             <div className={styles.riskActions}>
               <button
