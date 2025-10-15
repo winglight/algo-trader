@@ -340,6 +340,22 @@ const timeframeWindow: Record<string, { intervalSeconds: number; durationSeconds
   '1d': { intervalSeconds: 24 * 3600, durationSeconds: 180 * 24 * 60 * 60 }
 };
 
+const durationPresetSeconds: Record<string, number> = {
+  '1H': 60 * 60,
+  '3H': 3 * 60 * 60,
+  '1D': 24 * 60 * 60,
+  '1W': 7 * 24 * 60 * 60,
+  '1M': 30 * 24 * 60 * 60
+};
+
+export const resolveDurationSeconds = (value: string | null | undefined): number | null => {
+  if (!value) {
+    return null;
+  }
+  const upper = value.toUpperCase();
+  return durationPresetSeconds[upper] ?? null;
+};
+
 export const resolveAggregationWindow = (
   timeframe: string | null | undefined
 ): { intervalSeconds: number; durationSeconds: number } => {

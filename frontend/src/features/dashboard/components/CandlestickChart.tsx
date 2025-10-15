@@ -39,7 +39,7 @@ function CandlestickChart({ bars, height = 320, overlays = [] }: CandlestickChar
     if (!Array.isArray(bars) || bars.length === 0) {
       return [] as MarketBar[];
     }
-    return bars.slice(-80);
+    return bars;
   }, [bars]);
 
   if (data.length === 0) {
