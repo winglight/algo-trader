@@ -198,15 +198,14 @@ export const dashboardMockData: DashboardData = {
     { value: '1m', label: '1分' },
     { value: '5m', label: '5分' },
     { value: '15m', label: '15分' },
-    { value: '1h', label: '1小时' },
-    { value: '1d', label: '日线' }
+    { value: '1h', label: '1小时' }
   ],
   selectedTimeframe: '5m',
   marketKline: {
     symbol: 'AAPL',
     timeframe: '5m',
     intervalSeconds: 300,
-    durationSeconds: 3600,
+    durationSeconds: 24 * 60 * 60,
     end: '2024-04-29T09:25:00Z',
     bars: [
       { timestamp: '2024-04-29T08:30:00Z', open: 174.92, high: 175.4, low: 174.8, close: 175.15, volume: 128340 },

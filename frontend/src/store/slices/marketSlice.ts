@@ -15,7 +15,7 @@ import { fetchMarketSnapshot } from '@store/thunks/fetchMarketSnapshot';
 
 type RequestStatus = 'idle' | 'loading' | 'succeeded' | 'failed';
 
-const MAX_KLINE_POINTS = 300;
+const MAX_KLINE_POINTS = Number.POSITIVE_INFINITY;
 
 interface MarketState {
   depth: DepthSnapshot | null;
@@ -78,7 +78,7 @@ const marketSlice = createSlice({
       }
       const nextBars = [...(snapshot.bars ?? [])];
       nextBars.sort((left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp));
-      if (nextBars.length > MAX_KLINE_POINTS) {
+      if (Number.isFinite(MAX_KLINE_POINTS) && nextBars.length > MAX_KLINE_POINTS) {
         nextBars.splice(0, nextBars.length - MAX_KLINE_POINTS);
       }
       const normalizedSnapshot: MarketKlineSnapshot = {
@@ -101,7 +101,7 @@ const marketSlice = createSlice({
         const mergedBars = Array.from(merged.values()).sort(
           (left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp)
         );
-        if (mergedBars.length > MAX_KLINE_POINTS) {
+        if (Number.isFinite(MAX_KLINE_POINTS) && mergedBars.length > MAX_KLINE_POINTS) {
           mergedBars.splice(0, mergedBars.length - MAX_KLINE_POINTS);
         }
         state.kline = {
@@ -156,7 +156,7 @@ const marketSlice = createSlice({
         nextBars = [...snapshot.bars, bar];
       }
       nextBars.sort((left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp));
-      if (nextBars.length > MAX_KLINE_POINTS) {
+      if (Number.isFinite(MAX_KLINE_POINTS) && nextBars.length > MAX_KLINE_POINTS) {
         nextBars = nextBars.slice(nextBars.length - MAX_KLINE_POINTS);
       }
       snapshot.bars = nextBars;

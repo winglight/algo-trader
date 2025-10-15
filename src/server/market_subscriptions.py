@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections import defaultdict
+from http import HTTPStatus
 from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Mapping, MutableMapping, Sequence
 
@@ -14,6 +16,7 @@ from .market_data import (
     MarketDataSubscriptionConfig,
     MarketDataSubscriptionResponse,
     MarketDataSubscriptionStartRequest,
+    MarketDataServiceResponseError,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -32,6 +35,8 @@ _TOPIC_FEATURE = {
     "market.ticker": "ticker",
     "market.bar": "bars",
 }
+
+_VALID_SYMBOL_PATTERN = re.compile(r"^[A-Z0-9._/-]+$")
 
 
 @dataclass(slots=True, frozen=True)
@@ -112,6 +117,7 @@ class MarketSubscriptionCoordinator:
         self._templates: MutableMapping[str, MarketDataSubscriptionConfig] = {}
         self._templates_ready = asyncio.Event()
         self._templates_lock = asyncio.Lock()
+        self._templates_available = False
 
     def topics_require_symbol(self, topics: Iterable[str]) -> bool:
         """Return ``True`` if any of the topics require a market data symbol."""
@@ -121,10 +127,10 @@ class MarketSubscriptionCoordinator:
     async def ensure_templates_loaded(self) -> None:
         """Fetch existing subscription templates from the market data service."""
 
-        if self._templates_ready.is_set():
+        if self._templates_ready.is_set() and self._templates_available:
             return
         async with self._templates_lock:
-            if self._templates_ready.is_set():
+            if self._templates_ready.is_set() and self._templates_available:
                 return
             try:
                 templates = await self._client.list_subscriptions()
@@ -132,8 +138,10 @@ class MarketSubscriptionCoordinator:
                 LOGGER.warning(
                     "Unable to preload market data subscriptions: %s", exc
                 )
+                self._templates_available = False
                 self._templates_ready.set()
                 return
+            self._templates.clear()
             for config in templates:
                 symbol = (config.symbol or "").strip()
                 if not symbol:
@@ -148,6 +156,7 @@ class MarketSubscriptionCoordinator:
                     and isinstance(config.metadata, Mapping)
                 ):
                     self._templates[key] = config
+            self._templates_available = True
             self._templates_ready.set()
 
     async def subscribe(
@@ -166,7 +175,7 @@ class MarketSubscriptionCoordinator:
         if not normalized_topics:
             return None
 
-        await self.ensure_templates_loaded()
+        await self.ensure_symbol_supported(symbol)
 
         key = SubscriptionKey(symbol=symbol, timeframe=timeframe)
         requested_features = {
@@ -291,6 +300,38 @@ class MarketSubscriptionCoordinator:
             )
 
         return SubscriptionDetails(record=record, topics=normalized_topics, snapshots=snapshots)
+
+    async def ensure_symbol_supported(self, symbol: str) -> None:
+        """Validate the requested symbol before establishing subscriptions."""
+
+        raw_symbol = (symbol or "").strip()
+        normalized = raw_symbol.upper()
+        if not normalized:
+            raise MarketDataServiceResponseError(
+                HTTPStatus.BAD_REQUEST,
+                "Symbol is required for market data subscriptions",
+            )
+
+        await self.ensure_templates_loaded()
+
+        if normalized in self._default_contracts:
+            return
+
+        if normalized in self._templates:
+            return
+
+        if not _VALID_SYMBOL_PATTERN.match(normalized) or not any(
+            ch.isalpha() for ch in normalized
+        ):
+            raise MarketDataServiceResponseError(
+                HTTPStatus.BAD_REQUEST,
+                f"无效的行情订阅符号：{raw_symbol}",
+            )
+
+        # When templates are unavailable due to preload failures, allow the
+        # downstream market data service to perform validation so that
+        # transient errors do not block subscriptions entirely.
+        return
 
     async def unsubscribe(self, client_id: str, topics: Iterable[str]) -> list[str]:
         """Release subscriptions when the client unsubscribes from topics."""
