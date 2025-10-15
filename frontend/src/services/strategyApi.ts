@@ -78,6 +78,7 @@ export interface StrategyRecordPayload {
   name: string;
   title?: string | null;
   description?: string | null;
+  file_path?: string | null;
   enabled: boolean;
   active: boolean;
   skip_weekends?: boolean | null;
@@ -1178,6 +1179,10 @@ export const mapStrategyRecord = (payload: StrategyRecordPayload): StrategyItem 
     dataSource:
       typeof payload.data_source === 'string' && payload.data_source.trim()
         ? payload.data_source.trim()
+        : null,
+    filePath:
+      typeof payload.file_path === 'string' && payload.file_path.trim()
+        ? payload.file_path.trim()
         : null,
     strategyOrigin:
       typeof payload.strategy_origin === 'string' && payload.strategy_origin.trim()

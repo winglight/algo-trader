@@ -41,6 +41,8 @@ class StrategyGenerationResult:
     module: str
     template: str
     strategy_type: str
+    compliant: bool = True
+    diagnostics: tuple[str, ...] = tuple()
 
 
 @dataclass(slots=True)
@@ -73,7 +75,7 @@ def _to_camel_case(name: str) -> str:
 
 _DOM_TEMPLATE = _TemplateSpec(
     identifier="dom",
-    description="DOM subscription strategy skeleton",
+    description="DOM structure strategy skeleton",
     body='''
 """Auto-generated DOM strategy template."""
 
@@ -81,52 +83,28 @@ from __future__ import annotations
 
 from typing import Mapping
 
-from src.strategies.dom import DOMSubscriptionStrategy
-from src.strategies.templates import StrategyTemplate
+from src.strategies.dom_strategy import DomStrategy
 
 __all__ = ["{class_name}"]
 
 
-class {class_name}(DOMSubscriptionStrategy, StrategyTemplate):
+class {class_name}(DomStrategy):
     """{description}"""
 
     strategy_type = "{strategy_type}"
-    default_parameters = {{
-        "symbol": "{symbol}",
-        "pressure_threshold": 150.0,
-        "order_quantity": 1.0,
-        "cooldown_seconds": 5.0,
-    }}
-    parameter_definitions = {{
-        "symbol": {{
-            "type": "str",
-            "default": "{symbol}",
-            "description": "Trading symbol used for DOM subscription.",
-        }},
-        "pressure_threshold": {{
-            "type": "float",
-            "default": 150.0,
-            "min": 0.0,
-            "description": "Minimum DOM pressure difference required for signals.",
-        }},
-        "order_quantity": {{
-            "type": "float",
-            "default": 1.0,
-            "min": 0.1,
-            "description": "Order quantity to submit per signal.",
-        }},
-        "cooldown_seconds": {{
-            "type": "float",
-            "default": 5.0,
-            "min": 0.0,
-            "description": "Cooldown in seconds between consecutive orders.",
-        }},
-    }}
+    default_parameters = dict(
+        DomStrategy.default_parameters,
+        symbol="{symbol}",
+        stacking_intensity_threshold=12.0,
+        ofi_threshold=4.0,
+        fake_breakout_max=0.55,
+        momentum_tick_threshold=0.2,
+    )
 
     async def on_market_event(self, event: Mapping[str, object]) -> None:
-        if event.get("type") != "dom":
+        if event.get("type") not in {None, "dom"}:
             return
-        # TODO: implement DOM-driven trading logic.
+        # TODO: implement DOM-driven signal evaluation.
 """
 ''',
 )
@@ -255,17 +233,34 @@ class StrategyGenerator:
         }
         code = spec.render(context)
 
-        target = self.output_dir / file_name
+        output_root = self.output_dir.resolve()
+        target = (output_root / file_name).resolve()
+        try:
+            target.relative_to(output_root)
+        except ValueError as exc:
+            raise StrategyGenerationError(
+                f"Strategy file {target} must reside within {output_root}"
+            ) from exc
         target.parent.mkdir(parents=True, exist_ok=True)
         if target.exists() and not request.overwrite:
             raise FileExistsError(f"Strategy file {target} already exists")
         target.write_text(code, encoding="utf-8")
 
         module = ".".join(part for part in (self.package, file_stem) if part)
+        diagnostics: list[str] = []
+        if spec.identifier == "dom":
+            if f"class {class_name}(DomStrategy" not in code:
+                diagnostics.append(
+                    "Generated DOM strategy must inherit DomStrategy."
+                )
+        compliant = not diagnostics
+
         return StrategyGenerationResult(
             class_name=class_name,
             file_path=target,
             module=module,
             template=spec.identifier,
             strategy_type=strategy_type,
+            compliant=compliant,
+            diagnostics=tuple(diagnostics),
         )

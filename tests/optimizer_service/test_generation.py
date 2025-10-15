@@ -16,8 +16,10 @@ def test_dom_strategy_generation(tmp_path: Path) -> None:
     assert result.file_path.exists()
     code = result.file_path.read_text(encoding="utf-8")
     assert "class SampleDomStrategy" in code
-    assert "DOMSubscriptionStrategy" in code
+    assert "DomStrategy" in code
     assert result.module == "custom.strategies.sample_dom_strategy"
+    assert result.compliant is True
+    assert result.diagnostics == ()
 
     with pytest.raises(FileExistsError):
         generator.generate(request)
@@ -30,6 +32,7 @@ def test_dom_strategy_generation(tmp_path: Path) -> None:
     )
     overwrite_result = generator.generate(overwrite_request)
     assert overwrite_result.file_path == result.file_path
+    assert overwrite_result.compliant is True
 
 
 def test_candle_strategy_generation(tmp_path: Path) -> None:
@@ -42,3 +45,4 @@ def test_candle_strategy_generation(tmp_path: Path) -> None:
     assert "class MeanReversion" in code
     assert "CandleSubscriptionStrategy" in code
     assert result.module.startswith("pkg.strategies")
+    assert result.compliant is True
