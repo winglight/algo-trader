@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import defaultdict
+from http import HTTPStatus
 from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Mapping, MutableMapping, Sequence
 
@@ -14,6 +15,7 @@ from .market_data import (
     MarketDataSubscriptionConfig,
     MarketDataSubscriptionResponse,
     MarketDataSubscriptionStartRequest,
+    MarketDataServiceResponseError,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -166,7 +168,7 @@ class MarketSubscriptionCoordinator:
         if not normalized_topics:
             return None
 
-        await self.ensure_templates_loaded()
+        await self.ensure_symbol_supported(symbol)
 
         key = SubscriptionKey(symbol=symbol, timeframe=timeframe)
         requested_features = {
@@ -291,6 +293,26 @@ class MarketSubscriptionCoordinator:
             )
 
         return SubscriptionDetails(record=record, topics=normalized_topics, snapshots=snapshots)
+
+    async def ensure_symbol_supported(self, symbol: str) -> None:
+        """Raise an error when the requested symbol is not supported."""
+
+        normalized = (symbol or "").strip().upper()
+        if not normalized:
+            raise MarketDataServiceResponseError(
+                HTTPStatus.BAD_REQUEST,
+                "Symbol is required for market data subscriptions",
+            )
+
+        await self.ensure_templates_loaded()
+
+        if normalized in self._templates or normalized in self._default_contracts:
+            return
+
+        raise MarketDataServiceResponseError(
+            HTTPStatus.NOT_FOUND,
+            f"未找到符号 {normalized} 的行情订阅配置",
+        )
 
     async def unsubscribe(self, client_id: str, topics: Iterable[str]) -> list[str]:
         """Release subscriptions when the client unsubscribes from topics."""

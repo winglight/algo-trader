@@ -25,6 +25,7 @@ from ..market_data import (
     MarketLatestDOMResponse,
     MarketLatestTickerResponse,
 )
+from ..market_subscriptions import MarketSubscriptionCoordinator
 from ..security import AuthenticatedUser, get_current_user
 
 __all__ = ["router", "compat_router"]
@@ -70,6 +71,12 @@ async def start_market_subscription(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> MarketDataSubscriptionResponse:
     client = _get_market_client(request)
+    coordinator = getattr(request.app.state, "market_subscription_coordinator", None)
+    if isinstance(coordinator, MarketSubscriptionCoordinator):
+        try:
+            await coordinator.ensure_symbol_supported(payload.symbol)
+        except MarketDataServiceResponseError as exc:
+            raise _handle_response_error(exc) from exc
     try:
         return await client.start_subscription(payload)
     except MarketDataServiceUnavailable as exc:
