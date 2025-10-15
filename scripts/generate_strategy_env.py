@@ -44,7 +44,7 @@ def _default_content() -> str:
     )
     redis_url = shared_env["REDIS_URL"]
     log_dir = shared_env.get("LOG_DIR", "logs")
-    log_level = shared_env.get("LOG_LEVEL", "WARNING") or "WARNING"
+    log_level = shared_env.get("LOG_LEVEL", "INFO") or "INFO"
     log_stream = shared_env.get("LOG_STREAM", "1") or "1"
     mariadb_url = env.get("MARIADB_URL") or shared_env_with_quotes["MARIADB_URL"]
     mariadb_pool_size = env.get("MARIADB_POOL_SIZE", "5")
