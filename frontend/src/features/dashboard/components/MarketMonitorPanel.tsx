@@ -759,34 +759,6 @@ function MarketMonitorPanel({
           <div className={styles.symbolCluster}>
             <SymbolCombobox value={selectedSymbol} symbols={symbols} onChange={onSymbolChange} />
           </div>
-          <div className={styles.toolbarGroup}>
-            {timeframes.map((timeframe) => (
-              <button
-                key={timeframe.value}
-                type="button"
-                className={`${styles.compactButton} ${
-                  timeframe.value === selectedTimeframe ? styles.compactButtonActive : ''
-                }`.trim()}
-                onClick={() => onTimeframeChange(timeframe.value)}
-              >
-                {timeframe.label}
-              </button>
-            ))}
-          </div>
-          <div className={styles.toolbarGroup}>
-            {DURATION_OPTIONS.map((option) => (
-              <button
-                key={option.value}
-                type="button"
-                className={`${styles.compactButton} ${
-                  option.value === selectedDuration ? styles.compactButtonActive : ''
-                }`.trim()}
-                onClick={() => onDurationChange(option.value)}
-              >
-                {option.label}
-              </button>
-            ))}
-          </div>
         </div>
         <div className={styles.toolbarActions}>
           <button type="button" className={styles.actionButton} onClick={onRefresh}>
@@ -1052,7 +1024,39 @@ function MarketMonitorPanel({
         </div>
         <div className={styles.chartStack}>
           <div className={styles.chartHeader}>
-            <span>价格蜡烛图（含成交量）</span>
+            <div className={styles.chartHeaderTop}>
+              <span>价格蜡烛图（含成交量）</span>
+              <div className={styles.chartControls}>
+                <div className={styles.chartControlGroup}>
+                  {timeframes.map((timeframe) => (
+                    <button
+                      key={timeframe.value}
+                      type="button"
+                      className={`${styles.compactButton} ${
+                        timeframe.value === selectedTimeframe ? styles.compactButtonActive : ''
+                      }`.trim()}
+                      onClick={() => onTimeframeChange(timeframe.value)}
+                    >
+                      {timeframe.label}
+                    </button>
+                  ))}
+                </div>
+                <div className={styles.chartControlGroup}>
+                  {DURATION_OPTIONS.map((option) => (
+                    <button
+                      key={option.value}
+                      type="button"
+                      className={`${styles.compactButton} ${
+                        option.value === selectedDuration ? styles.compactButtonActive : ''
+                      }`.trim()}
+                      onClick={() => onDurationChange(option.value)}
+                    >
+                      {option.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
             <div className={styles.subscriptionStatusBlock}>
               <span>
                 实时模式：WebSocket 推送
