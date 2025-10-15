@@ -109,13 +109,6 @@ const formatCurrency = (value: number | null | undefined): string => {
   return currencyFormatter.format(value);
 };
 
-const formatQuantity = (value: number | null | undefined): string => {
-  if (value === null || value === undefined || Number.isNaN(value)) {
-    return '—';
-  }
-  return value.toLocaleString();
-};
-
 const formatVolume = (value: number | null | undefined): string => {
   if (value === null || value === undefined || Number.isNaN(value)) {
     return '—';
@@ -234,22 +227,6 @@ const resolveRiskPrice = (
     return null;
   }
   return base + offset;
-};
-
-const computePnl = (position: PositionItem | null, currentPrice: number | null) => {
-  if (!position || currentPrice === null || Number.isNaN(currentPrice)) {
-    return { value: null as number | null, percent: null as number | null };
-  }
-  const quantity = Math.abs(position.quantity ?? 0);
-  if (!quantity) {
-    return { value: null, percent: null };
-  }
-  const avgPrice = position.avgPrice ?? 0;
-  const direction = position.direction === 'long' ? 1 : -1;
-  const pnlValue = (currentPrice - avgPrice) * quantity * direction;
-  const base = avgPrice * quantity;
-  const pnlPercent = base > 0 ? (pnlValue / base) * 100 : null;
-  return { value: pnlValue, percent: pnlPercent };
 };
 
 interface DistributionMarker {
@@ -392,7 +369,6 @@ function MarketMonitorPanel({
     ticker?.changePercent ?? (changeValue !== null && referencePrice ? (changeValue / referencePrice) * 100 : null);
 
   const effectiveClosePrice = ticker?.last ?? latestBar?.close ?? null;
-  const markPrice = position?.markPrice ?? effectiveClosePrice;
   const distribution = useMemo(
     () =>
       computeDistribution(bars, {
@@ -409,35 +385,8 @@ function MarketMonitorPanel({
       previousBar?.open
     ]
   );
-  const computedPnl = useMemo(() => computePnl(position, markPrice), [position, markPrice]);
-  const livePnlValue = position?.pnl ?? computedPnl.value;
-  const livePnlPercent = useMemo(() => {
-    if (!position || livePnlValue == null || Number.isNaN(livePnlValue)) {
-      return computedPnl.percent;
-    }
-    const quantity = Math.abs(position.quantity ?? 0);
-    if (!quantity) {
-      return computedPnl.percent;
-    }
-    const avg = position.avgPrice ?? null;
-    if (avg == null || Number.isNaN(avg) || avg === 0) {
-      return computedPnl.percent;
-    }
-    const base = avg * quantity;
-    if (base === 0) {
-      return computedPnl.percent;
-    }
-    return (livePnlValue / base) * 100;
-  }, [computedPnl.percent, livePnlValue, position]);
-
-  const resolvedStopLoss = useMemo(
-    () => resolveRiskPrice(riskRule, 'stopLoss', position, markPrice),
-    [markPrice, position, riskRule]
-  );
-  const resolvedTakeProfit = useMemo(
-    () => resolveRiskPrice(riskRule, 'takeProfit', position, markPrice),
-    [markPrice, position, riskRule]
-  );
+  const resolvedStopLoss = useMemo(() => resolveRiskPrice(riskRule, 'stopLoss', position), [riskRule, position]);
+  const resolvedTakeProfit = useMemo(() => resolveRiskPrice(riskRule, 'takeProfit', position), [riskRule, position]);
 
   const [stopLossInput, setStopLossInput] = useState('');
   const [takeProfitInput, setTakeProfitInput] = useState('');
@@ -572,9 +521,6 @@ function MarketMonitorPanel({
           ? styles.riskProfitValue
           : styles.riskNeutralValue;
   const riskRewardDisplay = riskRewardRatio != null ? `${riskRewardRatio.toFixed(2)}:1` : '—';
-
-  const positionNotional =
-    position && markPrice != null ? markPrice * Math.abs(position.quantity ?? 0) : null;
 
   const formattedLastPrice = formatPriceWithTick(effectiveClosePrice, positionSymbol, {
     tickSize: priceTickSize
@@ -927,49 +873,6 @@ function MarketMonitorPanel({
                 })}
               </div>
             </div>
-          </section>
-          <section className={styles.positionCard}>
-            <div className={styles.summaryHeader}>
-              <span className={styles.summaryLabel}>Position</span>
-              <div className={styles.summaryValues}>
-                <span className={styles.summaryValuePrimary}>
-                  {position
-                    ? `${position.direction === 'long' ? 'Long' : 'Short'} ${formatQuantity(
-                        Math.abs(position.quantity ?? 0)
-                      )}`
-                    : 'No position'}
-                </span>
-                <span className={styles.summaryValueSecondary}>{formatCurrency(positionNotional)}</span>
-              </div>
-            </div>
-            <div className={styles.positionOverview}>
-              <div className={styles.positionMetricRow}>
-                <span className={styles.positionMetricLabel}>持仓名义</span>
-                <span className={styles.positionMetricValue}>{formatCurrency(positionNotional)}</span>
-              </div>
-              <div className={styles.positionMetricRow}>
-                <span className={styles.positionMetricLabel}>浮动盈亏</span>
-                <div className={styles.positionMetricValueGroup}>
-                  <span
-                    className={`${styles.pnlValue} ${
-                      livePnlValue == null
-                        ? ''
-                        : livePnlValue >= 0
-                          ? styles.pnlPositive
-                          : styles.pnlNegative
-                    }`.trim()}
-                  >
-                    {formatCurrency(livePnlValue)}
-                  </span>
-                  <span className={styles.pnlPercent}>{formatPercent(livePnlPercent)}</span>
-                </div>
-              </div>
-              <div className={styles.positionMetricRow}>
-                <span className={styles.positionMetricLabel}>最新价</span>
-                <span className={styles.positionMetricValue}>{formattedLastPrice}</span>
-              </div>
-            </div>
-            <p className={styles.positionHint}>详细数据与快捷操作已移动到左侧持仓卡片。</p>
           </section>
           <div className={styles.riskCard}>
             <div className={styles.riskHeader}>
