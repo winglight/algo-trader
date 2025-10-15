@@ -32,7 +32,7 @@ from .query import MarketDataQueryService
 from .resources import MarketDataApiResources
 from .service import MarketDataService
 from .routes import include_routes
-from .storage import HistoricalDataProvider, LocalDataIndexer
+from .storage import DataUnavailableError, HistoricalDataProvider, LocalDataIndexer
 
 __all__ = ["create_app"]
 
@@ -41,6 +41,36 @@ LOGGER = logging.getLogger(__name__)
 
 _TRUTHY = {"1", "true", "yes", "on"}
 _FALSY = {"0", "false", "no", "off"}
+
+
+class _UnavailableHistoricalDataProvider:
+    """Fallback provider used when optional ``pyarrow`` dependency is missing."""
+
+    def __init__(self) -> None:
+        self._message = (
+            "Cached market data is unavailable because the optional pyarrow dependency "
+            "is not installed."
+        )
+        self._hint = (
+            "Install the 'pyarrow' (or 'parquet-io') optional dependency to enable cached "
+            "market data queries."
+        )
+
+    def _raise(self) -> None:
+        raise DataUnavailableError(
+            self._message,
+            reason="dataset_missing",
+            hint=self._hint,
+        )
+
+    async def fetch_bars(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+        self._raise()
+
+    async def aggregate_bars(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+        self._raise()
+
+    async def cache_bars(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+        self._raise()
 
 
 def _redis_settings_from_url(url: str) -> RedisSettings:
@@ -167,7 +197,13 @@ def _ensure_provider(
 ) -> HistoricalDataProvider:
     if resources.provider is not None:
         return resources.provider
-    provider = HistoricalDataProvider(resources.base_path, indexer=indexer)
+    try:
+        provider = HistoricalDataProvider(resources.base_path, indexer=indexer)
+    except ImportError:
+        LOGGER.warning(
+            "pyarrow dependency not available; cached market data will be disabled",
+        )
+        provider = _UnavailableHistoricalDataProvider()  # type: ignore[assignment]
     resources.provider = provider
     return provider
 
