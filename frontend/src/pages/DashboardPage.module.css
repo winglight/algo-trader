@@ -9,14 +9,13 @@
 
 .layout {
   display: grid;
-  grid-template-columns: minmax(260px, 320px) minmax(540px, 1fr) minmax(260px, 340px);
+  grid-template-columns: minmax(260px, 320px) minmax(540px, 1fr);
   gap: 1.25rem;
   align-items: start;
 }
 
 .leftColumn,
-.centerColumn,
-.rightColumn {
+.centerColumn {
   display: flex;
   flex-direction: column;
   gap: 1rem;
@@ -25,10 +24,6 @@
 @media (max-width: 1380px) {
   .layout {
     grid-template-columns: minmax(260px, 320px) minmax(0, 1fr);
-  }
-
-  .rightColumn {
-    grid-column: 1 / -1;
   }
 }
 
@@ -42,8 +37,7 @@
   }
 
   .leftColumn,
-  .centerColumn,
-  .rightColumn {
+  .centerColumn {
     gap: 0.85rem;
   }
 }
