@@ -25,6 +25,7 @@ import RiskRuleEditorModal, { type RiskRuleEditorContext } from '@components/mod
 import AccountAnalyticsModal from '@components/modals/AccountAnalyticsModal';
 import { AccountRealtimeClient } from '@services/accountRealtime';
 import { MarketRealtimeClient } from '@services/marketRealtime';
+import { resolveDurationSeconds } from '@services/marketApi';
 import { RiskRealtimeClient } from '@services/riskRealtime';
 import OrdersRealtimeClient from '@services/ordersRealtime';
 import NotificationsRealtimeClient from '@services/notificationsRealtime';
@@ -158,6 +159,11 @@ function DashboardPage() {
   const token = useAppSelector((state) => state.auth.token);
   const riskDefaults = useAppSelector((state) => state.system.info?.riskDefaults ?? null);
 
+  const monitorDurationSeconds = useMemo(() => {
+    const resolved = resolveDurationSeconds(monitorDuration);
+    return resolved ?? undefined;
+  }, [monitorDuration]);
+
   const effectiveSymbol = useMemo(() => selectedSymbol ?? symbols[0]?.symbol ?? '', [selectedSymbol, symbols]);
   const effectiveTimeframe = useMemo(
     () => selectedTimeframe ?? timeframes[0]?.value ?? '',
@@ -242,6 +248,11 @@ function DashboardPage() {
       tokenProvider: () => store.getState().auth.token,
       symbolProvider: () => store.getState().market.selectedSymbol ?? null,
       timeframeProvider: () => store.getState().market.selectedTimeframe ?? null,
+      durationProvider: () => {
+        const state = store.getState();
+        const resolved = resolveDurationSeconds(state.monitor.duration ?? null);
+        return resolved ?? null;
+      },
       symbolMetadataProvider: (symbol) => {
         const state = store.getState();
         const symbolsList = state.market.symbols ?? [];
@@ -436,8 +447,21 @@ function DashboardPage() {
     if (!monitorActive || !selectedSymbol || !selectedTimeframe || !token) {
       return;
     }
-    void dispatch(fetchMarketSnapshot({ symbol: selectedSymbol, timeframe: selectedTimeframe }));
-  }, [dispatch, monitorActive, selectedSymbol, selectedTimeframe, token]);
+    void dispatch(
+      fetchMarketSnapshot({
+        symbol: selectedSymbol,
+        timeframe: selectedTimeframe,
+        durationSeconds: monitorDurationSeconds
+      })
+    );
+  }, [
+    dispatch,
+    monitorActive,
+    monitorDurationSeconds,
+    selectedSymbol,
+    selectedTimeframe,
+    token
+  ]);
 
   useEffect(() => {
     if (notificationsStatus === 'idle' && token) {
@@ -483,7 +507,12 @@ function DashboardPage() {
       if (symbol === selectedSymbol) {
         if (selectedTimeframe) {
           void dispatch(
-            fetchMarketSnapshot({ symbol, timeframe: selectedTimeframe, refreshAvailability: true })
+            fetchMarketSnapshot({
+              symbol,
+              timeframe: selectedTimeframe,
+              durationSeconds: monitorDurationSeconds,
+              refreshAvailability: true
+            })
           );
         }
       } else {
@@ -504,6 +533,7 @@ function DashboardPage() {
       dispatch,
       formatSubscriptionNotice,
       marketSubscription.status,
+      monitorDurationSeconds,
       selectedSymbol,
       selectedTimeframe,
       timeframes
@@ -522,7 +552,12 @@ function DashboardPage() {
       }
       if (selectedSymbol) {
         void dispatch(
-          fetchMarketSnapshot({ symbol: selectedSymbol, timeframe, refreshAvailability: true })
+          fetchMarketSnapshot({
+            symbol: selectedSymbol,
+            timeframe,
+            durationSeconds: monitorDurationSeconds,
+            refreshAvailability: true
+          })
         );
       }
 
@@ -534,6 +569,7 @@ function DashboardPage() {
       dispatch,
       formatSubscriptionNotice,
       marketSubscription.status,
+      monitorDurationSeconds,
       selectedSymbol,
       selectedTimeframe,
       symbols
@@ -548,11 +584,18 @@ function DashboardPage() {
         fetchMarketSnapshot({
           symbol: selectedSymbol,
           timeframe: selectedTimeframe,
+          durationSeconds: monitorDurationSeconds,
           refreshAvailability: true
         })
       );
     }
-  }, [dispatch, monitorActive, selectedSymbol, selectedTimeframe]);
+  }, [
+    dispatch,
+    monitorActive,
+    monitorDurationSeconds,
+    selectedSymbol,
+    selectedTimeframe
+  ]);
 
   const handleDurationChange = useCallback(
     (duration: string) => {
@@ -566,9 +609,14 @@ function DashboardPage() {
       return;
     }
     void dispatch(
-      fetchMarketSnapshot({ symbol: selectedSymbol, timeframe: selectedTimeframe, refreshAvailability: true })
+      fetchMarketSnapshot({
+        symbol: selectedSymbol,
+        timeframe: selectedTimeframe,
+        durationSeconds: monitorDurationSeconds,
+        refreshAvailability: true
+      })
     );
-  }, [dispatch, selectedSymbol, selectedTimeframe]);
+  }, [dispatch, monitorDurationSeconds, selectedSymbol, selectedTimeframe]);
 
   const handleRefreshAccount = useCallback(() => {
     void dispatch(refreshAccountSummary());
