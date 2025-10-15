@@ -6,6 +6,8 @@ import os
 from dataclasses import dataclass, field
 from typing import Mapping, Tuple
 
+from ..common.pricing_defaults import DEFAULT_PRICE_NORMALIZATION_RULES
+
 __all__ = ["AccountServiceSettings", "load_account_settings"]
 
 
@@ -38,7 +40,9 @@ class AccountServiceSettings:
     service_registry_url: str | None = None
     service_registry_key: str = "services:registry"
     service_registry_heartbeat: float = 30.0
-    price_normalization_rules: Mapping[str, float] = field(default_factory=dict)
+    price_normalization_rules: Mapping[str, float] = field(
+        default_factory=lambda: dict(DEFAULT_PRICE_NORMALIZATION_RULES)
+    )
 
 
 def _split_env_list(value: str | None) -> tuple[str, ...]:
