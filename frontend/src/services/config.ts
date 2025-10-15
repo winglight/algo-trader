@@ -147,6 +147,9 @@ const combineUrlPaths = (basePath: string, path: string): string => {
   if (normalizedBase === '/' || normalizedBase === normalizedPath) {
     return normalizedBase === '/' ? normalizedPath : normalizedBase;
   }
+  if (normalizedBase !== '/' && normalizedPath.startsWith(`${normalizedBase}/`)) {
+    return normalizedPath;
+  }
   return joinPath(normalizedBase, normalizedPath);
 };
 
@@ -171,10 +174,13 @@ const stripApiSuffix = (pathname: string): string => {
 const buildWsUrlFromHttpBase = (value: string, path: string): string | null => {
   try {
     const url = new URL(value);
-    const scheme = url.protocol === 'https:' ? 'wss' : 'ws';
-    const basePath = stripApiSuffix(url.pathname ?? '');
-    const base = `${scheme}://${url.host}${basePath}`;
-    return joinPath(base, path);
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    if (path && path.trim()) {
+      const basePath = stripApiSuffix(url.pathname ?? '');
+      const combinedPath = combineUrlPaths(basePath, path);
+      url.pathname = combinedPath || '/';
+    }
+    return url.toString();
   } catch (error) {
     console.warn('Failed to resolve WebSocket URL from base', value, error);
     return null;
@@ -261,4 +267,3 @@ export const resolveWsUrl = (path: string): string => {
 
   return path;
 };
-

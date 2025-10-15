@@ -180,7 +180,8 @@ def _build_order_from_position(
         "type": "MKT",
         "order_type": "MKT",
         "transmit": True,
-        "order_source": source_tag,
+        "order_source": "manual",
+        "source": source_tag,
     }
 
     sec_type = (position.sec_type or "STK").strip().upper()

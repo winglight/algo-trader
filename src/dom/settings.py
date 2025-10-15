@@ -122,10 +122,10 @@ def get_logging_settings() -> DOMLoggingSettings:
     """Return logging configuration for DOM modules."""
 
     verbose = _env_flag(_VERBOSE_LOGGING_ENV, False)
-    level = os.getenv(_LOG_LEVEL_ENV, "INFO").strip().upper()
+    level = os.getenv(_LOG_LEVEL_ENV, "WARNING").strip().upper()
     return DOMLoggingSettings(
         verbose_penalty_logs=verbose,
-        log_level=level or "INFO",
+        log_level=level or "WARNING",
     )
 
 
