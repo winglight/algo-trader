@@ -74,7 +74,7 @@ def build_logging_config(
 
     log_dir = Path(base_directory) / module_slug
 
-    level = env_mapping.get("LOG_LEVEL", "WARNING")
+    level = env_mapping.get("LOG_LEVEL", "INFO")
     rotation = env_mapping.get("LOG_ROTATION", "midnight")
     retention_days = _coerce_int(env_mapping.get("LOG_RETENTION_DAYS"), 7)
     json_format = _coerce_bool(env_mapping.get("LOG_JSON"), True)
