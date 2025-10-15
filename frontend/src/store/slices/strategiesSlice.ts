@@ -27,7 +27,8 @@ import {
   updateStrategySummarySettings,
   loadStrategyRiskSettings,
   saveStrategyRiskSettings,
-  loadStrategyCandles
+  loadStrategyCandles,
+  updateStrategyParameters
 } from '@store/thunks/strategies';
 
 export type RequestStatus = 'idle' | 'loading' | 'succeeded' | 'failed';
@@ -72,6 +73,8 @@ interface StrategiesState {
   candlesStatus: Record<string, RequestStatus>;
   candlesError: Record<string, string | undefined>;
   candlesRequest: Record<string, StrategyCandlesRequestState | undefined>;
+  parameterStatus: Record<string, RequestStatus>;
+  parameterError: Record<string, string | undefined>;
 }
 
 const createStrategyItem = (
@@ -140,7 +143,9 @@ const initialState: StrategiesState = {
   candles: {},
   candlesStatus: {},
   candlesError: {},
-  candlesRequest: {}
+  candlesRequest: {},
+  parameterStatus: {},
+  parameterError: {}
 };
 
 const strategiesSlice = createSlice({
@@ -203,6 +208,8 @@ const strategiesSlice = createSlice({
       delete state.candlesStatus[action.payload];
       delete state.candlesError[action.payload];
       delete state.candlesRequest[action.payload];
+      delete state.parameterStatus[action.payload];
+      delete state.parameterError[action.payload];
       if (state.selectedId === action.payload) {
         state.selectedId = state.items[0]?.id ?? null;
       }
@@ -343,6 +350,8 @@ const strategiesSlice = createSlice({
         state.summaryError[id] = undefined;
         state.riskSaveStatus[id] = 'idle';
         state.riskSaveError[id] = undefined;
+        state.parameterStatus[id] = 'idle';
+        state.parameterError[id] = undefined;
         const index = state.items.findIndex((strategy) => strategy.id === id);
         if (index !== -1) {
           state.items[index] = mergeStrategyItem(state.items[index], {
@@ -487,6 +496,29 @@ const strategiesSlice = createSlice({
         const id = action.meta.arg.strategyId;
         state.candlesStatus[id] = 'failed';
         state.candlesError[id] = action.error.message;
+      })
+      .addCase(updateStrategyParameters.pending, (state, action) => {
+        const id = action.meta.arg.strategyId;
+        state.parameterStatus[id] = 'loading';
+        state.parameterError[id] = undefined;
+      })
+      .addCase(updateStrategyParameters.fulfilled, (state, action) => {
+        const { id, parameters } = action.payload;
+        state.parameterStatus[id] = 'succeeded';
+        state.parameterError[id] = undefined;
+        const detail = state.details[id];
+        if (detail) {
+          const nextParameters = { ...(detail.parameters ?? {}) };
+          for (const [key, value] of Object.entries(parameters)) {
+            nextParameters[key] = value;
+          }
+          state.details[id] = { ...detail, parameters: nextParameters };
+        }
+      })
+      .addCase(updateStrategyParameters.rejected, (state, action) => {
+        const id = action.meta.arg.strategyId;
+        state.parameterStatus[id] = 'failed';
+        state.parameterError[id] = action.error.message ?? '更新策略参数失败';
       })
       .addCase(loadStrategyPerformance.fulfilled, (state, action) => {
         state.performance[action.payload.id] = action.payload.performance;

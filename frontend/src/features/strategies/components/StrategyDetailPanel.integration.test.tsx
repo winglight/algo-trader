@@ -186,7 +186,47 @@ const dependenciesFactory = () => {
     schedule: baseStrategy.schedule,
     createdAt: '2024-04-01T00:00:00Z',
     updatedAt: '2024-05-01T00:00:00Z',
-    parameters: { interval: '5m' }
+    parameters: {
+      interval: '5m',
+      imbalance_threshold: 0.62,
+      signal_cooldown_seconds: 45,
+      failure_limit: 2
+    },
+    parameterDefinitions: [
+      {
+        name: 'imbalance_threshold',
+        label: 'Imbalance Threshold',
+        type: 'float',
+        value: 0.6,
+        defaultValue: 0.55,
+        description: 'DOM 失衡阈值',
+        min: 0,
+        max: 1,
+        step: 0.05
+      },
+      {
+        name: 'signal_cooldown_seconds',
+        label: 'Signal Cooldown (s)',
+        type: 'integer',
+        value: 30,
+        defaultValue: 30,
+        description: '信号冷却时间 (秒)',
+        min: 0,
+        max: 300,
+        step: 5
+      },
+      {
+        name: 'failure_limit',
+        label: 'Failure Limit',
+        type: 'integer',
+        value: 3,
+        defaultValue: 3,
+        description: '连续失败次数上限',
+        min: 1,
+        max: 10,
+        step: 1
+      }
+    ]
   };
 
   const runtime: StrategyRuntimeDetail = {
@@ -359,6 +399,16 @@ const dependenciesFactory = () => {
   assert(
     initialSummaryHtml.includes('55.00%'),
     'Initial render should display the base win rate KPI'
+  );
+  assert(
+    initialSummaryHtml.includes('Imbalance Threshold') &&
+      initialSummaryHtml.includes('Signal Cooldown (s)') &&
+      initialSummaryHtml.includes('Failure Limit'),
+    'Parameter table should render DOM-specific parameter labels'
+  );
+  assert(
+    initialSummaryHtml.includes('0.62') && initialSummaryHtml.includes('45'),
+    'Parameter table should render the current parameter values'
   );
   assert(
     !initialSummaryHtml.includes('已进入 HTTP 轮询模式'),
