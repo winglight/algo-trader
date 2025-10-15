@@ -1036,7 +1036,7 @@ function StrategyDetailPanel({
   const candlesLoading = candlesStatus === 'loading';
   const candlesFailed = candlesStatus === 'failed';
 
-  const strategyFilePath = strategy.filePath ?? null;
+  const strategyFilePath = strategy?.filePath ?? null;
 
   const optimizerAssessment = useMemo(() => {
     const origin = (detail?.strategyOrigin ?? strategy?.strategyOrigin ?? '').toLowerCase();
@@ -1064,7 +1064,7 @@ function StrategyDetailPanel({
   }, [detail?.strategyOrigin, detail?.strategyType, strategy?.strategyOrigin, strategy?.templateId, strategyFilePath]);
 
   const resolvedPrimarySymbol =
-    summarySymbol || detail?.primarySymbol || strategy.symbol || '';
+    summarySymbol || detail?.primarySymbol || strategy?.symbol || '';
 
   const handleRefreshRuntime = () => {
     if (!strategy?.id) {
@@ -1485,28 +1485,39 @@ function StrategyDetailPanel({
                 <div className={styles.detailGrid}>
                   <div>
                     <div className={styles.detailLabel}>Primary Symbol</div>
-                    <div
-                      className={clsx(
-                        styles.detailValue,
-                        styles.detailValueEditable,
-                        isEditingSymbol && styles.detailValueEditing
-                      )}
-                      onDoubleClick={startSymbolEdit}
-                    >
-                      {isEditingSymbol ? (
-                        <input
-                          ref={symbolEditorRef}
-                          className={styles.detailInlineInput}
-                          value={summarySymbol}
-                          onChange={handleSymbolInputChange}
-                          onKeyDown={handleSymbolKeyDown}
-                          onBlur={handleSymbolBlur}
-                          disabled={summarySaving}
-                          placeholder="例如：MNQ"
-                        />
-                      ) : (
-                        (resolvedPrimarySymbol && resolvedPrimarySymbol.trim()) || '—'
-                      )}
+                    <div className={styles.detailValueRow}>
+                      <div
+                        className={clsx(
+                          styles.detailValue,
+                          styles.detailValueEditable,
+                          isEditingSymbol && styles.detailValueEditing
+                        )}
+                        onDoubleClick={startSymbolEdit}
+                      >
+                        {isEditingSymbol ? (
+                          <input
+                            ref={symbolEditorRef}
+                            className={styles.detailInlineInput}
+                            value={summarySymbol}
+                            onChange={handleSymbolInputChange}
+                            onKeyDown={handleSymbolKeyDown}
+                            onBlur={handleSymbolBlur}
+                            disabled={summarySaving}
+                            placeholder="例如：MNQ"
+                          />
+                        ) : (
+                          (resolvedPrimarySymbol && resolvedPrimarySymbol.trim()) || '—'
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        className={styles.detailEditButton}
+                        onClick={startSymbolEdit}
+                        disabled={summarySaving || isEditingSymbol || !strategy?.id}
+                        aria-label="编辑主符号"
+                      >
+                        编辑
+                      </button>
                     </div>
                   </div>
                   <div>
