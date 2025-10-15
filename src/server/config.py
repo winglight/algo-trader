@@ -6,6 +6,8 @@ import os
 from dataclasses import dataclass, field
 from typing import Mapping, Tuple
 
+from ..common.pricing_defaults import DEFAULT_PRICE_NORMALIZATION_RULES
+
 from .services import ManagedServiceConfig, parse_managed_services
 
 __all__ = [
@@ -144,7 +146,9 @@ class AppSettings:
     optimizer_service_url: str | None = None
     optimizer_request_timeout: float = 5.0
     risk_defaults: RiskDefaults = field(default_factory=RiskDefaults)
-    price_normalization_rules: Mapping[str, float] = field(default_factory=dict)
+    price_normalization_rules: Mapping[str, float] = field(
+        default_factory=lambda: dict(DEFAULT_PRICE_NORMALIZATION_RULES)
+    )
 
     def __post_init__(self) -> None:
         """Augment configuration with sensible defaults based on provided URLs."""
@@ -187,9 +191,16 @@ class AppSettings:
                     docs.append(
                         ServiceDocConfig(name="market-data", openapi_url=openapi_url)
                     )
-        websocket_channels.update(
-            {"market.ticker", "market.dom", "market.depth", "market.bar"}
-        )
+        default_market_topics = {"market.ticker", "market.dom", "market.depth", "market.bar"}
+        websocket_channels.update(default_market_topics)
+        if self.websocket_channel_prefix:
+            prefixed_topics = {
+                f"{self.websocket_channel_prefix}{topic}" for topic in default_market_topics
+            }
+            websocket_channels.update(prefixed_topics)
+            for topic in default_market_topics:
+                prefixed = f"{self.websocket_channel_prefix}{topic}"
+                channel_mappings.setdefault(prefixed, channel_mappings.get(topic, topic))
         channel_mappings.setdefault("market.ticker", "market.ticker")
         channel_mappings.setdefault("market.dom", "market.dom")
         channel_mappings.setdefault("market.depth", "market.depth")
