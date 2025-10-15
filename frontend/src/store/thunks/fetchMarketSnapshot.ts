@@ -6,6 +6,7 @@ import { loadMarketSnapshot } from '@services/marketApi';
 export interface FetchMarketSnapshotArgs {
   symbol: string;
   timeframe: string;
+  durationSeconds?: number;
   refreshAvailability?: boolean;
 }
 
@@ -18,7 +19,9 @@ export const fetchMarketSnapshot = createAsyncThunk<
   FetchMarketSnapshotPayload,
   FetchMarketSnapshotArgs,
   { state: RootState }
->('market/fetchSnapshot', async ({ symbol, timeframe, refreshAvailability }, thunkAPI) => {
+>(
+  'market/fetchSnapshot',
+  async ({ symbol, timeframe, durationSeconds, refreshAvailability }, thunkAPI) => {
   const state = thunkAPI.getState();
   const token = state.auth.token;
   if (!token) {
@@ -28,6 +31,7 @@ export const fetchMarketSnapshot = createAsyncThunk<
   const snapshot = await loadMarketSnapshot(token, {
     symbol,
     timeframe,
+    durationSeconds,
     refreshAvailability
   });
 
@@ -36,4 +40,5 @@ export const fetchMarketSnapshot = createAsyncThunk<
     symbol,
     timeframe
   };
-});
+}
+);

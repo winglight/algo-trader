@@ -448,8 +448,19 @@ class StrategyRiskSettingsRepository(BaseRepository):
         session_factory,
         retry_policy=None,
         *,
-        ensure_schema: bool = True,
+        ensure_schema: bool = False,
     ) -> None:
+        """Create repository.
+
+        Parameters
+        ----------
+        ensure_schema:
+            When set to ``True`` the repository will attempt to create the
+            ``strategy_risk_settings`` table on first use.  The default is
+            ``False`` so that production deployments rely on migrations to
+            manage the schema and avoid executing SQLite-flavoured DDL against
+            MariaDB.
+        """
         super().__init__(session_factory, retry_policy)
         self._ensure_schema_enabled = ensure_schema
         self._schema_initialized = False

@@ -340,6 +340,22 @@ const timeframeWindow: Record<string, { intervalSeconds: number; durationSeconds
   '1d': { intervalSeconds: 24 * 3600, durationSeconds: 180 * 24 * 60 * 60 }
 };
 
+const durationPresetSeconds: Record<string, number> = {
+  '1H': 60 * 60,
+  '3H': 3 * 60 * 60,
+  '1D': 24 * 60 * 60,
+  '1W': 7 * 24 * 60 * 60,
+  '1M': 30 * 24 * 60 * 60
+};
+
+export const resolveDurationSeconds = (value: string | null | undefined): number | null => {
+  if (!value) {
+    return null;
+  }
+  const upper = value.toUpperCase();
+  return durationPresetSeconds[upper] ?? null;
+};
+
 export const resolveAggregationWindow = (
   timeframe: string | null | undefined
 ): { intervalSeconds: number; durationSeconds: number } => {
@@ -368,30 +384,43 @@ export const loadMarketSnapshot = async (
   const subscriptionPromise = ensureInitialMarketSubscription(token, {
     symbol: params.symbol,
     timeframe: params.timeframe ?? null
-  }).catch((error) => {
-    console.warn('启动行情订阅失败，将继续使用快照数据：', error);
-    return null;
   });
 
-  const [klinePayload, subscriptionPayload] = await Promise.all([
-    (async () => {
-      try {
-        return await fetchMarketKline(token, {
-          symbol: params.symbol,
-          intervalSeconds,
-          durationSeconds,
-          timeframe: params.timeframe ?? null
-        });
-      } catch (error) {
-        if (error instanceof MarketApiError && error.status === 404) {
-          datasetMissing = true;
-          return null;
-        }
-        throw error;
+  const klinePromise = (async () => {
+    try {
+      return await fetchMarketKline(token, {
+        symbol: params.symbol,
+        intervalSeconds,
+        durationSeconds,
+        timeframe: params.timeframe ?? null
+      });
+    } catch (error) {
+      if (error instanceof MarketApiError && error.status === 404) {
+        datasetMissing = true;
+        return null;
       }
-    })(),
-    subscriptionPromise
-  ]);
+      throw error;
+    }
+  })();
+
+  let subscriptionPayload: MarketSubscriptionResponsePayload | null = null;
+  let klinePayload: MarketDataKlineResponsePayload | null = null;
+
+  try {
+    const [resolvedKline, resolvedSubscription] = await Promise.all([
+      klinePromise,
+      subscriptionPromise
+    ]);
+    klinePayload = resolvedKline;
+    subscriptionPayload = resolvedSubscription;
+  } catch (error) {
+    if (error instanceof MarketApiError) {
+      console.warn('启动行情订阅失败：', error.message);
+    } else {
+      console.warn('启动行情订阅失败：', error);
+    }
+    throw error;
+  }
 
   let kline = klinePayload ? mapMarketKline(klinePayload) : null;
 

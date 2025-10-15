@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -10,6 +11,7 @@ from typing import Iterable, Mapping, Optional, Sequence
 try:
     import pyarrow as pa
     import pyarrow.parquet as pq
+    from pyarrow.lib import ArrowInvalid
 except ImportError as exc:  # pragma: no cover - import guard
     raise ImportError("parquet_io requires the 'pyarrow' package to be installed") from exc
 
@@ -27,6 +29,7 @@ class ParquetWriter:
     legacy_file_prefixes: Sequence[str] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
+        self._logger = logging.getLogger(__name__)
         self._base_path = Path(self.base_path)
         self._base_path.mkdir(parents=True, exist_ok=True)
         self._closed = False
@@ -60,8 +63,21 @@ class ParquetWriter:
             self._maybe_consolidate_legacy_files(target_directory, file_path)
             tables: list[pa.Table] = [day_table]
             if file_path.exists():
-                existing_table = pq.read_table(file_path, schema=self.schema)
-                tables.insert(0, existing_table)
+                try:
+                    existing_table = pq.read_table(file_path, schema=self.schema)
+                except (ArrowInvalid, ValueError, OSError) as exc:
+                    backup_path = file_path.with_suffix(file_path.suffix + ".corrupted")
+                    with contextlib.suppress(OSError):
+                        file_path.replace(backup_path)
+                    self._logger.warning(
+                        "Detected unreadable Parquet file at %s; renamed to %s and regenerating."
+                        " Error: %s",
+                        file_path,
+                        backup_path,
+                        exc,
+                    )
+                else:
+                    tables.insert(0, existing_table)
             combined = pa.concat_tables(tables).combine_chunks()
             with contextlib.suppress(AttributeError):
                 combined = combined.drop_duplicates()
