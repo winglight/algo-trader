@@ -145,7 +145,6 @@ function DashboardPage() {
   const kline = useAppSelector((state) => state.market.kline);
   const availability = useAppSelector((state) => state.market.availability);
   const ticker = useAppSelector((state) => state.market.ticker);
-  const fallbackMode = useAppSelector((state) => state.market.fallbackMode);
   const marketStatus = useAppSelector((state) => state.market.status);
   const marketError = useAppSelector((state) => state.market.error);
   const marketSubscription = useAppSelector((state) => state.market.subscription);
@@ -237,6 +236,9 @@ function DashboardPage() {
       }
       return;
     }
+    if (marketRealtimeRef.current) {
+      return;
+    }
     const client = new MarketRealtimeClient({
       dispatch,
       tokenProvider: () => store.getState().auth.token,
@@ -265,7 +267,9 @@ function DashboardPage() {
     marketRealtimeRef.current = client;
     void client.connect();
     return () => {
-      marketRealtimeRef.current = null;
+      if (marketRealtimeRef.current === client) {
+        marketRealtimeRef.current = null;
+      }
       void client.disconnect();
     };
   }, [dispatch, marketStatus, monitorActive, store, token]);
@@ -569,6 +573,14 @@ function DashboardPage() {
       fetchMarketSnapshot({ symbol: selectedSymbol, timeframe: selectedTimeframe, refreshAvailability: true })
     );
   }, [dispatch, selectedSymbol, selectedTimeframe]);
+
+  const handleRetryRealtimeConnection = useCallback(() => {
+    const client = marketRealtimeRef.current;
+    if (!client) {
+      return;
+    }
+    void client.connect({ force: true });
+  }, []);
 
   const handleRefreshAccount = useCallback(() => {
     void dispatch(refreshAccountSummary());
@@ -944,8 +956,8 @@ function DashboardPage() {
             bars={kline?.bars ?? []}
             ticker={ticker ?? null}
             availability={availability ?? null}
-            fallbackMode={fallbackMode ?? null}
             subscription={marketSubscription}
+            connectionStatus={marketSubscription.connectionStatus}
             subscriptionNotice={subscriptionNotice}
             monitorActive={monitorActive}
             domSeries={domSeries}
@@ -964,6 +976,7 @@ function DashboardPage() {
             onToggleRiskRule={handleToggleInlineRiskRule}
             onQuickClosePosition={handleQuickClosePosition}
             onQuickReversePosition={handleQuickReversePosition}
+            onRetryConnection={handleRetryRealtimeConnection}
           />
         </div>
         <div className={styles.rightColumn}>

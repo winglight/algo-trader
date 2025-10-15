@@ -1,0 +1,205 @@
+import React from 'react';
+import { renderToString } from 'react-dom/server';
+import MarketMonitorPanel from './MarketMonitorPanel';
+import type {
+  DomSignal,
+  DomTrendPoint,
+  MarketAvailability,
+  MarketBar,
+  MarketSubscriptionState,
+  MarketTickerSnapshot,
+  PositionItem,
+  RiskRuleItem,
+  SymbolInfo,
+  TimeframeOption,
+  MarketConnectionStatus
+} from '../types';
+
+const assert = (condition: unknown, message: string): void => {
+  if (!condition) {
+    throw new Error(message);
+  }
+};
+
+const noop = () => undefined;
+
+const baseSymbols: SymbolInfo[] = [
+  { symbol: 'ES', description: 'E-mini S&P 500', exchange: 'CME' },
+  { symbol: 'NQ', description: 'E-mini Nasdaq 100', exchange: 'CME' }
+];
+
+const baseTimeframes: TimeframeOption[] = [
+  { value: '1m', label: '1 分钟' },
+  { value: '5m', label: '5 分钟' }
+];
+
+const baseBars: MarketBar[] = [
+  {
+    timestamp: '2024-05-01T00:00:00Z',
+    open: 4200,
+    high: 4210,
+    low: 4195,
+    close: 4205,
+    volume: 1200
+  },
+  {
+    timestamp: '2024-05-01T00:01:00Z',
+    open: 4205,
+    high: 4208,
+    low: 4202,
+    close: 4206,
+    volume: 900
+  },
+  {
+    timestamp: '2024-05-01T00:02:00Z',
+    open: 4206,
+    high: 4212,
+    low: 4204,
+    close: 4210,
+    volume: 1500
+  }
+];
+
+const baseTicker: MarketTickerSnapshot = {
+  symbol: 'ES',
+  bid: 4205,
+  ask: 4206,
+  last: 4205.5,
+  lastSize: 12,
+  close: 4200,
+  change: 5.5,
+  changePercent: (5.5 / 4200) * 100,
+  midPrice: 4205.5,
+  spread: 1,
+  updatedAt: '2024-05-01T00:02:00Z'
+};
+
+const baseAvailability: MarketAvailability = {
+  symbol: 'ES',
+  timeframe: '1m',
+  fileCount: 12,
+  totalSize: 1024,
+  start: '2024-04-30T00:00:00Z',
+  end: '2024-05-01T00:00:00Z',
+  status: 'ready'
+};
+
+const baseSignals: DomSignal[] = [];
+const baseDomSeries: DomTrendPoint[] = [
+  { timestamp: Date.parse('2024-05-01T00:00:00Z'), imbalanceRatio: 0.2, momentum: 0.3 },
+  { timestamp: Date.parse('2024-05-01T00:01:00Z'), imbalanceRatio: -0.1, momentum: -0.05 }
+];
+
+const baseSubscription: MarketSubscriptionState = {
+  status: 'pending',
+  metadata: {
+    id: null,
+    symbol: 'ES',
+    timeframe: '1m',
+    topics: ['market.dom', 'market.ticker']
+  },
+  error: null,
+  connectionStatus: 'connecting'
+};
+
+const basePosition: PositionItem | null = null;
+const baseRiskRule: RiskRuleItem | null = null;
+
+const renderPanel = (
+  connectionStatus: MarketConnectionStatus,
+  subscriptionOverrides: Partial<MarketSubscriptionState>,
+  subscriptionNotice?: string | null
+) => {
+  const subscription: MarketSubscriptionState = {
+    ...baseSubscription,
+    ...subscriptionOverrides,
+    metadata: {
+      ...baseSubscription.metadata,
+      ...subscriptionOverrides.metadata
+    },
+    connectionStatus
+  };
+
+  return renderToString(
+    <MarketMonitorPanel
+      symbols={baseSymbols}
+      selectedSymbol="ES"
+      timeframes={baseTimeframes}
+      selectedTimeframe="1m"
+      bars={baseBars}
+      ticker={baseTicker}
+      availability={baseAvailability}
+      subscription={subscription}
+      connectionStatus={connectionStatus}
+      subscriptionNotice={subscriptionNotice ?? null}
+      monitorActive
+      domSeries={baseDomSeries}
+      signals={baseSignals}
+      selectedDuration="6H"
+      position={basePosition}
+      riskRule={baseRiskRule}
+      riskRuleSaving={false}
+      onSymbolChange={noop}
+      onTimeframeChange={noop}
+      onToggleMonitor={noop}
+      onRefresh={noop}
+      onDurationChange={noop}
+      onSaveRiskRule={noop}
+      onToggleRiskRule={noop}
+      onRetryConnection={noop}
+    />
+  );
+};
+
+(() => {
+  const markup = renderPanel('connecting', { status: 'pending', error: null });
+  assert(
+    markup.includes('正在连接行情 WebSocket…'),
+    'connecting status should render connecting message'
+  );
+})();
+
+(() => {
+  const markup = renderPanel('reconnecting', { status: 'pending', error: null });
+  assert(
+    markup.includes('连接中断，正在尝试重新连接…'),
+    'reconnecting status should render reconnecting message'
+  );
+})();
+
+(() => {
+  const markup = renderPanel('failed', {
+    status: 'failed',
+    error: '网络错误',
+    metadata: { id: null, symbol: 'ES', timeframe: '1m', topics: ['market.ticker'] }
+  });
+  assert(
+    markup.includes('行情 WebSocket 连接失败：网络错误'),
+    'failed status should include error reason'
+  );
+  assert(markup.includes('重试连接'), 'failed status should render retry button');
+})();
+
+(() => {
+  const markup = renderPanel('connected', {
+    status: 'ready',
+    error: null,
+    metadata: { id: 'sub-123', symbol: 'ES', timeframe: '1m', topics: ['market.dom'] }
+  });
+  assert(markup.includes('实时订阅已激活'), 'ready status should indicate active subscription');
+  assert(markup.includes('sub-123'), 'ready status should include subscription identifier');
+})();
+
+(() => {
+  const markup = renderPanel('connected', {
+    status: 'failed',
+    error: '权限不足',
+    metadata: { id: null, symbol: 'ES', timeframe: '1m', topics: [] }
+  });
+  assert(
+    markup.includes('订阅失败：权限不足'),
+    'failed subscription with connected socket should show subscription failure message'
+  );
+})();
+
+console.log('MarketMonitorPanel connection state tests passed');
