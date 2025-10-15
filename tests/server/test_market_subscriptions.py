@@ -1,11 +1,15 @@
 import json
 from collections import defaultdict
+from http import HTTPStatus
 
 import httpx
 import pytest
 from typing import cast
 
-from src.server.market_data import MarketDataServiceClient
+from src.server.market_data import (
+    MarketDataServiceClient,
+    MarketDataServiceResponseError,
+)
 from src.server.market_subscriptions import MarketSubscriptionCoordinator
 
 
@@ -223,3 +227,29 @@ def test_topics_require_symbol() -> None:
     assert coordinator.topics_require_symbol(["market.ticker"]) is True
     assert coordinator.topics_require_symbol(["orders.status"]) is False
     assert coordinator.topics_require_symbol(["orders.status", "market.dom"]) is True
+
+
+@pytest.mark.anyio()
+async def test_coordinator_rejects_unknown_symbol() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/market/subscription":
+            return httpx.Response(200, json=[])
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    transport = httpx.MockTransport(handler)
+    client = MarketDataServiceClient("http://market", transport=transport)
+    coordinator = MarketSubscriptionCoordinator(client)
+
+    with pytest.raises(MarketDataServiceResponseError) as excinfo:
+        await coordinator.subscribe(
+            "client-z",
+            symbol="INVALID",
+            timeframe="1m",
+            topics=["market.ticker"],
+        )
+
+    error = excinfo.value
+    assert error.status_code == HTTPStatus.NOT_FOUND
+    assert "INVALID" in (error.detail or "")
+
+    await client.aclose()
