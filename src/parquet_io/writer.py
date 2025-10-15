@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Iterable, Mapping, Optional, Sequence
+from uuid import uuid4
 
 try:
     import pyarrow as pa
@@ -81,7 +82,7 @@ class ParquetWriter:
             combined = pa.concat_tables(tables).combine_chunks()
             with contextlib.suppress(AttributeError):
                 combined = combined.drop_duplicates()
-            pq.write_table(combined, file_path)
+            self._write_table_atomically(combined, file_path)
             written_paths.append(file_path)
 
         return written_paths
@@ -189,3 +190,17 @@ class ParquetWriter:
     @staticmethod
     def _sanitize_partition_value(value: object) -> str:
         return str(value).replace("/", "_")
+
+    def _write_table_atomically(self, table: pa.Table, destination: Path) -> None:
+        """Write ``table`` to ``destination`` using an atomic replace."""
+
+        temp_name = f".{destination.name}.{uuid4().hex}.tmp"
+        temp_path = destination.with_name(temp_name)
+
+        try:
+            pq.write_table(table, temp_path)
+            temp_path.replace(destination)
+        except Exception:
+            with contextlib.suppress(OSError):
+                temp_path.unlink()
+            raise
