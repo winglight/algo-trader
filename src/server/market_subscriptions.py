@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections import defaultdict
 from http import HTTPStatus
 from dataclasses import dataclass, field, replace
@@ -34,6 +35,8 @@ _TOPIC_FEATURE = {
     "market.ticker": "ticker",
     "market.bar": "bars",
 }
+
+_VALID_SYMBOL_PATTERN = re.compile(r"^[A-Z0-9._/-]+$")
 
 
 @dataclass(slots=True, frozen=True)
@@ -299,9 +302,10 @@ class MarketSubscriptionCoordinator:
         return SubscriptionDetails(record=record, topics=normalized_topics, snapshots=snapshots)
 
     async def ensure_symbol_supported(self, symbol: str) -> None:
-        """Raise an error when the requested symbol is not supported."""
+        """Validate the requested symbol before establishing subscriptions."""
 
-        normalized = (symbol or "").strip().upper()
+        raw_symbol = (symbol or "").strip()
+        normalized = raw_symbol.upper()
         if not normalized:
             raise MarketDataServiceResponseError(
                 HTTPStatus.BAD_REQUEST,
@@ -316,10 +320,12 @@ class MarketSubscriptionCoordinator:
         if normalized in self._templates:
             return
 
-        if self._templates_available:
+        if not _VALID_SYMBOL_PATTERN.match(normalized) or not any(
+            ch.isalpha() for ch in normalized
+        ):
             raise MarketDataServiceResponseError(
-                HTTPStatus.NOT_FOUND,
-                f"未找到符号 {normalized} 的行情订阅配置",
+                HTTPStatus.BAD_REQUEST,
+                f"无效的行情订阅符号：{raw_symbol}",
             )
 
         # When templates are unavailable due to preload failures, allow the
