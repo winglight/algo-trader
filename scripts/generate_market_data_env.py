@@ -50,7 +50,7 @@ def _default_content() -> str:
     shared_env = load_shared_env_values()
     redis_url = shared_env["REDIS_URL"]
     log_dir = shared_env.get("LOG_DIR", "logs")
-    log_level = shared_env.get("LOG_LEVEL", "INFO") or "INFO"
+    log_level = shared_env.get("LOG_LEVEL", "WARNING") or "WARNING"
     log_stream = shared_env.get("LOG_STREAM", "1") or "1"
 
     base_ib = IBGatewaySettings()

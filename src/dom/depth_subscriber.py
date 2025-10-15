@@ -226,12 +226,35 @@ class DepthSubscriber:
             if ib is None:
                 return
             try:
-                if stream.contract is None:
-                    LOGGER.debug(
-                        "No contract available for depth stream on %s", symbol
-                    )
-                    return
-                ib.cancelMktDepth(stream.contract, isSmartDepth=False)
+                handles = [
+                    getattr(stream.ticker, "reqId", None),
+                    stream.ticker,
+                    getattr(stream.ticker, "contract", None),
+                    stream.contract,
+                ]
+                is_smart_depth = getattr(stream.ticker, "isSmartDepth", False)
+                attempted: set[tuple[tuple[Any, ...], tuple[tuple[str, Any], ...]]] = set()
+                for handle in handles:
+                    if handle is None:
+                        continue
+                    for args, kwargs in (
+                        ((handle,), {}),
+                        ((handle, is_smart_depth), {}),
+                        ((handle,), {"isSmartDepth": is_smart_depth}),
+                    ):
+                        key = (args, tuple(sorted(kwargs.items())))
+                        if key in attempted:
+                            continue
+                        attempted.add(key)
+                        try:
+                            ib.cancelMktDepth(*args, **kwargs)
+                        except TypeError:
+                            continue
+                        return
+                LOGGER.debug(
+                    "Unable to cancel market depth stream for %s with available handles",
+                    symbol,
+                )
             except Exception as exc:  # pragma: no cover - network interaction
                 LOGGER.error("cancelMktDepth error for %s: %s", symbol, exc)
 
@@ -338,4 +361,3 @@ def _to_decimal(value: Any) -> Decimal:
 
 
 __all__ = ["DepthSubscriber", "DepthSubscriptionError"]
-
