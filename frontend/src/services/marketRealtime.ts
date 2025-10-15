@@ -52,6 +52,7 @@ interface MarketRealtimeClientOptions {
   tokenProvider: () => string | null;
   symbolProvider: () => string | null;
   timeframeProvider: () => string | null;
+  durationProvider?: () => number | null;
   symbolMetadataProvider?: (symbol: string | null) => { tickSize?: number | null } | null;
 }
 
@@ -120,6 +121,7 @@ export class MarketRealtimeClient {
   private readonly tokenProvider: () => string | null;
   private readonly symbolProvider: () => string | null;
   private readonly timeframeProvider: () => string | null;
+  private readonly durationProvider?: () => number | null;
   private readonly symbolMetadataProvider?: (symbol: string | null) => { tickSize?: number | null } | null;
   private socketHandle: WebSocketSubscription | null = null;
   private started = false;
@@ -140,6 +142,7 @@ export class MarketRealtimeClient {
     this.tokenProvider = options.tokenProvider;
     this.symbolProvider = options.symbolProvider;
     this.timeframeProvider = options.timeframeProvider;
+    this.durationProvider = options.durationProvider;
     this.symbolMetadataProvider = options.symbolMetadataProvider;
     this.lastSubscribedTopics = this.getDefaultTopics();
   }
