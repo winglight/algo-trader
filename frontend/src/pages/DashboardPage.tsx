@@ -984,6 +984,8 @@ function DashboardPage() {
             symbols={symbols}
             onSelectSymbol={handleSelectSymbol}
             onConfigureRiskRule={handleConfigureRiskRule}
+            onQuickClosePosition={handleQuickClosePosition}
+            onQuickReversePosition={handleQuickReversePosition}
             onRefresh={handleRefreshPositions}
           />
           <OrdersPanel
@@ -1037,8 +1039,6 @@ function DashboardPage() {
             onDurationChange={handleDurationChange}
             onSaveRiskRule={handleSubmitRiskRule}
             onToggleRiskRule={handleToggleInlineRiskRule}
-            onQuickClosePosition={handleQuickClosePosition}
-            onQuickReversePosition={handleQuickReversePosition}
             onRetryConnection={handleRetryRealtimeConnection}
           />
         </div>
