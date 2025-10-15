@@ -33,10 +33,10 @@ const runtimeDetail: StrategyRuntimeDetail = {
   status: { active: true, enabled: true },
   snapshot: {
     summary: {
-      is_receiving_data: 'true',
+      is_receiving_data: true,
       awaiting_data: false,
-      runtime_seconds: '15',
-      processed_count: '50',
+      runtime_seconds: 15,
+      processed_count: 50,
       threshold_hits: 3,
       buy_signals: 2,
       sell_signals: 1,
@@ -49,9 +49,9 @@ const runtimeDetail: StrategyRuntimeDetail = {
       status_reason: '连接正常'
     },
     stop_levels: {
-      stop_loss_enabled: 'true',
-      stop_loss_price: '101.23',
-      take_profit_enabled: 'false',
+      stop_loss_enabled: true,
+      stop_loss_price: 101.23,
+      take_profit_enabled: false,
       take_profit_price: null
     },
     logs: runtimeLogs
@@ -133,7 +133,7 @@ assertEqual(formatStopPrice(true, Number.POSITIVE_INFINITY), 'Infinity', 'Non-fi
 const awaitingDetail = JSON.parse(JSON.stringify(runtimeDetail)) as StrategyRuntimeDetail;
 awaitingDetail.snapshot.summary = {
   ...awaitingDetail.snapshot.summary,
-  is_receiving_data: 'false',
+  is_receiving_data: false,
   awaiting_data: true
 };
 const awaitingDomMetrics = buildDomRuntimeMetrics(awaitingDetail);
