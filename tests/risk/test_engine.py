@@ -105,6 +105,53 @@ def test_trailing_stop_generates_event_after_retrace() -> None:
     assert "retraced" in event.message
 
 
+def test_trailing_stop_percent_tracks_profit_for_longs() -> None:
+    settings = RiskEngineSettings(trailing_cooldown_seconds=0)
+    engine = RiskEngine(settings=settings)
+    rule = RiskRule(
+        rule_id="trail-percent",
+        symbol="ES",
+        trailing_stop=TrailingStopConfig(percent=0.25),
+    )
+    engine.upsert_rule(rule)
+
+    baseline = PositionRiskContext(
+        symbol="ES",
+        quantity=2,
+        avg_cost=100.0,
+        market_price=100.0,
+    )
+    engine.evaluate_position(baseline)
+
+    rally = PositionRiskContext(
+        symbol="ES",
+        quantity=2,
+        avg_cost=100.0,
+        market_price=120.0,
+    )
+    engine.evaluate_position(rally)
+
+    shallow_pullback = PositionRiskContext(
+        symbol="ES",
+        quantity=2,
+        avg_cost=100.0,
+        market_price=116.0,
+    )
+    assert not engine.evaluate_position(shallow_pullback)
+
+    deep_pullback = PositionRiskContext(
+        symbol="ES",
+        quantity=2,
+        avg_cost=100.0,
+        market_price=114.0,
+    )
+    events = engine.evaluate_position(deep_pullback)
+    assert events
+    event = events[0]
+    assert event.rule_id == "trail-percent"
+    assert event.actions[0].action is RiskActionType.CLOSE_POSITION
+
+
 def test_take_profit_uses_warning_level() -> None:
     engine = RiskEngine()
     rule = RiskRule(

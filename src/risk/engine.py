@@ -377,7 +377,9 @@ class RiskEngine:
             if trailing.price_distance:
                 threshold = max(threshold, trailing.price_distance)
             if trailing.percent:
-                threshold = max(threshold, state.peak_price * trailing.percent)
+                profit = state.peak_price - context.avg_cost
+                if profit > 0:
+                    threshold = max(threshold, profit * trailing.percent)
             if threshold > 0 and state.peak_price - price >= threshold - 1e-9:
                 events.append(
                     self._build_close_event(
@@ -394,7 +396,9 @@ class RiskEngine:
             if trailing.price_distance:
                 threshold = max(threshold, trailing.price_distance)
             if trailing.percent and state.trough_price is not None:
-                threshold = max(threshold, abs(state.trough_price) * trailing.percent)
+                profit = context.avg_cost - state.trough_price
+                if profit > 0:
+                    threshold = max(threshold, profit * trailing.percent)
             if (
                 threshold > 0
                 and state.trough_price is not None
