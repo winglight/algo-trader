@@ -5,6 +5,7 @@ import type {
   MarketTickerSnapshot
 } from '@features/dashboard/types';
 import { resolveRequestUrl } from './config.js';
+import { normalizeTimestampToUtc } from '../utils/timezone.js';
 
 export interface MarketDataBarPayload {
   timestamp: string;
@@ -253,7 +254,7 @@ const buildKlineFromHistoricalBars = (
   }
   const normalizedBars = bars
     .map((item) => mapMarketBar(item as MarketDataBarPayload))
-    .filter((bar) => Boolean(bar));
+    .filter((bar): bar is MarketBar => Boolean(bar));
   if (!normalizedBars.length) {
     return null;
   }
@@ -267,23 +268,34 @@ const buildKlineFromHistoricalBars = (
   };
 };
 
-export const mapMarketBar = (payload: MarketDataBarPayload): MarketBar => ({
-  timestamp: payload.timestamp,
-  open: Number(payload.open ?? 0),
-  high: Number(payload.high ?? payload.open ?? 0),
-  low: Number(payload.low ?? payload.open ?? 0),
-  close: Number(payload.close ?? payload.open ?? 0),
-  volume: payload.volume ?? null
-});
+export const mapMarketBar = (payload: MarketDataBarPayload): MarketBar | null => {
+  const timestamp = normalizeTimestampToUtc(payload.timestamp);
+  if (!timestamp) {
+    return null;
+  }
+  return {
+    timestamp,
+    open: Number(payload.open ?? 0),
+    high: Number(payload.high ?? payload.open ?? 0),
+    low: Number(payload.low ?? payload.open ?? 0),
+    close: Number(payload.close ?? payload.open ?? 0),
+    volume: payload.volume ?? null
+  };
+};
 
-export const mapMarketKline = (payload: MarketDataKlineResponsePayload): MarketKlineSnapshot => ({
-  symbol: payload.symbol,
-  timeframe: payload.timeframe,
-  intervalSeconds: payload.interval_seconds,
-  durationSeconds: payload.duration_seconds,
-  bars: (payload.items ?? []).map(mapMarketBar),
-  end: payload.end ?? null
-});
+export const mapMarketKline = (payload: MarketDataKlineResponsePayload): MarketKlineSnapshot => {
+  const bars = (payload.items ?? [])
+    .map(mapMarketBar)
+    .filter((bar): bar is MarketBar => Boolean(bar));
+  return {
+    symbol: payload.symbol,
+    timeframe: payload.timeframe,
+    intervalSeconds: payload.interval_seconds,
+    durationSeconds: payload.duration_seconds,
+    bars,
+    end: normalizeTimestampToUtc(payload.end) ?? (bars.length ? bars[bars.length - 1]!.timestamp : null)
+  };
+};
 
 export const mapMarketAvailability = (
   payload: MarketDataAvailabilityPayload,
@@ -293,12 +305,12 @@ export const mapMarketAvailability = (
   timeframe: payload.data_type,
   fileCount: payload.file_count,
   totalSize: payload.total_size,
-  start: payload.start ?? null,
-  end: payload.end ?? null,
+  start: normalizeTimestampToUtc(payload.start) ?? null,
+  end: normalizeTimestampToUtc(payload.end) ?? null,
   refreshedAt: refreshedAt.toISOString(),
   status: (payload.status ?? 'ready') as MarketAvailability['status'],
-  suggestedStart: payload.suggested_start ?? null,
-  suggestedEnd: payload.suggested_end ?? null,
+  suggestedStart: normalizeTimestampToUtc(payload.suggested_start) ?? null,
+  suggestedEnd: normalizeTimestampToUtc(payload.suggested_end) ?? null,
   pendingBackfill: payload.pending_backfill ?? false,
   backfillJobId: payload.backfill_job_id ?? null
 });

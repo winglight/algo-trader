@@ -1033,7 +1033,7 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
         bid_pressure = float(event.get("bid_volume", 0.0))
         ask_pressure = float(event.get("ask_volume", 0.0))
         imbalance = bid_pressure - ask_pressure
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
 
         if self._last_signal_time is not None:
             cooldown = timedelta(seconds=float(getattr(self, "cooldown_seconds", 0)))

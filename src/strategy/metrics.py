@@ -141,7 +141,7 @@ class StrategyPerformanceService:
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._store = store
-        self._clock = clock or datetime.utcnow
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
 
     def current_time(self) -> datetime:
         """Expose the clock used for metrics calculations."""
