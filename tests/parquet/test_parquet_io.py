@@ -126,6 +126,33 @@ def test_writer_deduplicates_records(tmp_path: Path, price_schema: pa.Schema) ->
     assert table.num_rows == 5
 
 
+def test_writer_handles_corrupted_existing_file(
+    tmp_path: Path, price_schema: pa.Schema, caplog: pytest.LogCaptureFixture
+) -> None:
+    writer = ParquetWriter(tmp_path / "prices", price_schema, partition_columns=["symbol", "date"])
+    partition = {"symbol": "AAPL"}
+    target_dir = tmp_path / "prices" / "AAPL" / "2024" / "04" / "18"
+    target_dir.mkdir(parents=True)
+    existing_file = target_dir / "data.parquet"
+    existing_file.write_text("not a parquet file")
+
+    with caplog.at_level("WARNING"):
+        paths = writer.write_batch(
+            _sample_records("AAPL", datetime(2024, 4, 18, 9, 30)),
+            partition,
+        )
+
+    writer.close()
+
+    assert paths == [existing_file]
+    backup_file = existing_file.with_suffix(existing_file.suffix + ".corrupted")
+    assert backup_file.exists()
+
+    table = pq.read_table(existing_file, schema=price_schema)
+    assert table.num_rows == 3
+    assert any("unreadable Parquet file" in message for message in caplog.messages)
+
+
 def test_reader_filters_by_time_range(tmp_path: Path, price_schema: pa.Schema) -> None:
     dataset_root = tmp_path / "prices"
     writer = ParquetWriter(dataset_root, price_schema, partition_columns=["symbol"])
