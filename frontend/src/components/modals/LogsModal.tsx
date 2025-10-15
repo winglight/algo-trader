@@ -158,8 +158,16 @@ function LogsModal({ open, onClose }: LogsModalProps) {
       }
     });
     const sorted = Array.from(unique.values()).sort((a, b) => a.localeCompare(b));
-    return ['all', ...sorted];
-  }, [logsState.availableModules]);
+    const currentModule = logsState.filters.module;
+    if (currentModule && currentModule !== 'all') {
+      unique.add(currentModule);
+    }
+    if (moduleSelect && moduleSelect !== 'all') {
+      unique.add(moduleSelect);
+    }
+    const sortedWithCurrent = Array.from(unique.values()).sort((a, b) => a.localeCompare(b));
+    return ['all', ...sortedWithCurrent];
+  }, [logsState.availableModules, logsState.filters.module, moduleSelect]);
 
   const totalPages = useMemo(() => {
     if (logsState.pageSize <= 0) {
@@ -346,13 +354,7 @@ function LogsModal({ open, onClose }: LogsModalProps) {
   };
 
   return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title="日志面板"
-      subtitle="参考 demo 布局，支持模块与时间段筛选的流式日志视图"
-      size="lg"
-    >
+    <Modal open={open} onClose={onClose} title="日志面板" size="lg">
       <div className={styles.container}>
         <div className={styles.controlSection}>
           <div className={styles.controlRow}>
