@@ -1,5 +1,5 @@
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
-import type { LogEntry, LogQueryResult } from '@services/logsApi';
+import type { LogEntry } from '@services/logsApi';
 import { fetchLogs, pollLogs } from '@store/thunks/logs';
 import { compressLevels } from '../../utils/logLevels';
 
@@ -120,7 +120,7 @@ const logsSlice = createSlice({
         state.streamError = null;
         state.sourcePaths = [];
       })
-      .addCase(fetchLogs.fulfilled, (state, action: PayloadAction<LogQueryResult>) => {
+      .addCase(fetchLogs.fulfilled, (state, action) => {
         const previousFilters = state.filters;
         const requestedModule =
           (typeof action.meta.arg?.module === 'string' && action.meta.arg.module.trim()
