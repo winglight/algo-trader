@@ -7,6 +7,7 @@ import pytest
 from src.ib import (
     IBAsyncClient,
     IBGatewaySettings,
+    IBConnectionError,
     IBOrderError,
     FutureOrderRequest,
     StockOrderRequest,
@@ -274,6 +275,26 @@ def test_connect_and_disconnect():
         assert fake_ib.connect_calls == [("ib", 4002, 7, settings.connect_timeout, settings.read_only)]
         await client.disconnect()
         assert fake_ib.disconnect_called
+
+    asyncio.run(main())
+
+
+def test_connect_failure_disconnects_client():
+    async def main():
+        settings = IBGatewaySettings()
+
+        class FailingIB(FakeIB):
+            async def connectAsync(self, host, port, clientId, timeout, readonly):  # type: ignore[override]
+                await super().connectAsync(host, port, clientId, timeout, readonly)
+                raise TimeoutError("connect timeout")
+
+        failing_ib = FailingIB()
+        client = IBAsyncClient(settings, ib_factory=lambda: failing_ib)
+
+        with pytest.raises(IBConnectionError):
+            await client.connect()
+
+        assert failing_ib.disconnect_called
 
     asyncio.run(main())
 
