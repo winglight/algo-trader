@@ -290,12 +290,15 @@
 }
 
 .previewRow {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 1rem;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 0.75rem;
 }
 
 .previewCard {
+  flex: 0 0 clamp(140px, 38%, 220px);
+  max-width: clamp(140px, 38%, 220px);
   padding: 0.85rem 1rem;
   border-radius: 16px;
   display: flex;
