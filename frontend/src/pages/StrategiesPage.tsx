@@ -16,7 +16,6 @@ import {
   loadStrategyFiles,
   startStrategy,
   stopStrategy,
-  deleteStrategy,
   createStrategy,
   updateStrategy,
   type SaveStrategyArgs
@@ -224,6 +223,8 @@ function StrategiesPage() {
           strategies={strategies}
           selectedId={selectedId}
           operations={operations}
+          metricsById={metricsMap}
+          performanceById={performanceMap}
           onSelect={(id) => dispatch(selectStrategy(id))}
           onStart={(id) => {
             void dispatch(startStrategy({ strategyId: id }));
@@ -231,9 +232,7 @@ function StrategiesPage() {
           onStop={(id) => {
             void dispatch(stopStrategy({ strategyId: id }));
           }}
-          onDelete={(id) => {
-            void dispatch(deleteStrategy({ strategyId: id }));
-          }}
+          onEdit={handleOpenEdit}
         />
         <StrategyDetailPanel
           strategy={selectedStrategy}

@@ -1,6 +1,10 @@
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent } from 'react';
 import PanelCard from '@features/dashboard/components/PanelCard';
-import type { StrategyItem } from '@features/dashboard/types';
+import type {
+  StrategyItem,
+  StrategyMetricsSnapshot,
+  StrategyPerformanceSnapshot
+} from '@features/dashboard/types';
 import type { RequestStatus } from '@store/slices/strategiesSlice';
 import styles from './StrategyListCard.module.css';
 
@@ -8,17 +12,13 @@ interface StrategyListCardProps {
   strategies: StrategyItem[];
   selectedId: string | null;
   operations: Record<string, RequestStatus>;
+  metricsById?: Record<string, StrategyMetricsSnapshot | null>;
+  performanceById?: Record<string, StrategyPerformanceSnapshot | null>;
   onSelect: (strategyId: string) => void;
   onStart: (strategyId: string) => void;
   onStop: (strategyId: string) => void;
-  onDelete: (strategyId: string) => void;
+  onEdit: (strategyId: string) => void;
 }
-
-const modeLabel: Record<StrategyItem['mode'], string> = {
-  live: '实盘',
-  paper: '模拟盘',
-  backtest: '回测'
-};
 
 const statusBadge = (status: StrategyItem['status']) => {
   switch (status) {
@@ -34,24 +34,126 @@ const statusBadge = (status: StrategyItem['status']) => {
   }
 };
 
-const formatReturnRate = (value: number): string => {
-  const rate = Number.isFinite(value) ? value : 0;
-  const percent = rate * 100;
+const parseNumeric = (value: unknown): number | null => {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value;
+  }
+  if (typeof value === 'string') {
+    const normalized = value.replace(/,/g, '');
+    const parsed = Number(normalized);
+    if (Number.isFinite(parsed)) {
+      return parsed;
+    }
+  }
+  return null;
+};
+
+const pickNumericValue = (
+  source: Record<string, number | string | null | undefined> | undefined,
+  keys: string[]
+): number | null => {
+  if (!source) {
+    return null;
+  }
+  for (const key of keys) {
+    if (key in source) {
+      const value = parseNumeric(source[key]);
+      if (value !== null) {
+        return value;
+      }
+    }
+  }
+  return null;
+};
+
+const getDailyStats = (
+  strategy: StrategyItem,
+  metricsById: Record<string, StrategyMetricsSnapshot | null>,
+  performanceById: Record<string, StrategyPerformanceSnapshot | null>
+) => {
+  const performanceSnapshot = performanceById[strategy.id] ?? strategy.performanceSnapshot ?? null;
+  const metricsSnapshot = metricsById[strategy.id] ?? strategy.metricsSnapshot ?? null;
+
+  const isDailyPerformance = performanceSnapshot?.period === 'day' ? performanceSnapshot : null;
+
+  const pnlKeys = [
+    'dailyPnl',
+    'daily_pnl',
+    'intradayPnl',
+    'intraday_pnl',
+    'pnl',
+    'todayPnl',
+    'today_pnl'
+  ];
+  const tradesKeys = [
+    'dailyTrades',
+    'daily_trades',
+    'intradayTrades',
+    'intraday_trades',
+    'tradeCount',
+    'trades',
+    'orderCount',
+    'orders',
+    'daily_order_count'
+  ];
+
+  let dailyPnl = isDailyPerformance
+    ? pickNumericValue(isDailyPerformance.summary as Record<string, number | string | null>, pnlKeys)
+    : null;
+
+  let dailyTrades = isDailyPerformance
+    ? pickNumericValue(
+        isDailyPerformance.summary as Record<string, number | string | null>,
+        tradesKeys
+      )
+    : null;
+
+  if (dailyTrades === null && typeof isDailyPerformance?.totalOrders === 'number') {
+    dailyTrades = isDailyPerformance.totalOrders;
+  }
+
+  if (dailyPnl === null && metricsSnapshot) {
+    dailyPnl = pickNumericValue(metricsSnapshot.metrics, pnlKeys);
+  }
+
+  if (dailyTrades === null && metricsSnapshot) {
+    dailyTrades = pickNumericValue(metricsSnapshot.metrics, tradesKeys);
+  }
+
+  return {
+    dailyPnl,
+    dailyTrades: dailyTrades !== null ? Math.round(dailyTrades) : null
+  };
+};
+
+const formatPnl = (value: number | null): string => {
+  if (value === null) {
+    return '—';
+  }
   const formatter = new Intl.NumberFormat('zh-CN', {
-    maximumFractionDigits: 2,
-    minimumFractionDigits: percent === 0 ? 0 : 2
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
   });
-  return `${formatter.format(percent)}%`;
+  return formatter.format(value);
+};
+
+const formatTrades = (value: number | null): string => {
+  if (value === null) {
+    return '—';
+  }
+  return value.toString();
 };
 
 function StrategyListCard({
   strategies,
   selectedId,
   operations,
+  metricsById = {},
+  performanceById = {},
   onSelect,
   onStart,
   onStop,
-  onDelete
+  onEdit
 }: StrategyListCardProps) {
   return (
     <PanelCard title="策略列表">
@@ -64,6 +166,11 @@ function StrategyListCard({
             const operationStatus = operations[strategy.id] ?? 'idle';
             const isLoading = operationStatus === 'loading';
             const isSelected = strategy.id === selectedId;
+            const { dailyPnl, dailyTrades } = getDailyStats(
+              strategy,
+              metricsById,
+              performanceById
+            );
             const handleStartStop = (event: MouseEvent<HTMLButtonElement>) => {
               event.stopPropagation();
               if (isLoading) {
@@ -75,16 +182,12 @@ function StrategyListCard({
                 onStart(strategy.id);
               }
             };
-            const handleDelete = (event: MouseEvent<HTMLButtonElement>) => {
+            const handleEdit = (event: MouseEvent<HTMLButtonElement>) => {
               event.stopPropagation();
               if (isLoading) {
                 return;
               }
-              const confirmed = window.confirm(`确认删除策略 ${strategy.name}? 删除后不可恢复。`);
-              if (!confirmed) {
-                return;
-              }
-              onDelete(strategy.id);
+              onEdit(strategy.id);
             };
             const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
               if (event.key === 'Enter' || event.key === ' ') {
@@ -95,58 +198,57 @@ function StrategyListCard({
             return (
               <div
                 key={strategy.id}
-                className={`${styles.item} ${isSelected ? styles.selected : ''}`}
+                className={`${styles.card} ${isSelected ? styles.selected : ''}`}
                 onClick={() => onSelect(strategy.id)}
                 onKeyDown={handleKeyDown}
                 role="button"
                 tabIndex={0}
               >
-                <div className={styles.details}>
-                  <div className={styles.nameRow}>
-                    <span className={styles.name}>{strategy.name}</span>
+                <div className={styles.cardContent}>
+                  <div className={styles.cardHeader}>
+                    <div className={styles.titleGroup}>
+                      <span className={styles.name}>{strategy.name}</span>
+                      <span className={styles.symbol}>{strategy.symbol}</span>
+                    </div>
                     <span className={badge.className}>{badge.label}</span>
                   </div>
-                  <div className={styles.meta}>
-                    <span>{strategy.symbol}</span>
-                    <span className={styles.separator}>·</span>
-                    <span>{modeLabel[strategy.mode] ?? strategy.mode}</span>
-                    {strategy.lastSignal ? (
-                      <>
-                        <span className={styles.separator}>·</span>
-                        <span>最新信号：{strategy.lastSignal}</span>
-                      </>
-                    ) : null}
+                  <div className={styles.metrics}>
+                    <div className={styles.metricItem}>
+                      <span className={styles.metricLabel}>日内 PnL</span>
+                      <span
+                        className={`${styles.metricValue} ${
+                          dailyPnl === null
+                            ? ''
+                            : dailyPnl >= 0
+                            ? styles.valuePositive
+                            : styles.valueNegative
+                        }`}
+                      >
+                        {formatPnl(dailyPnl)}
+                      </span>
+                    </div>
+                    <div className={styles.metricItem}>
+                      <span className={styles.metricLabel}>日内交易次数</span>
+                      <span className={styles.metricValue}>{formatTrades(dailyTrades)}</span>
+                    </div>
                   </div>
-                  <div className={styles.statsRow}>
-                    <span className={styles.returnLabel}>年化收益</span>
-                    <span
-                      className={
-                        strategy.returnRate >= 0 ? styles.returnPositive : styles.returnNegative
-                      }
-                    >
-                      {formatReturnRate(strategy.returnRate)}
-                    </span>
-                  </div>
-                  {strategy.lastUpdatedAt ? (
-                    <div className={styles.updatedAt}>更新于 {strategy.lastUpdatedAt}</div>
-                  ) : null}
                 </div>
-                <div className={styles.actions}>
+                <div className={styles.actionsRow}>
                   <button
                     type="button"
-                    className={styles.actionButton}
+                    className={`${styles.actionButton} ${styles.secondaryButton}`}
+                    onClick={handleEdit}
+                    disabled={isLoading}
+                  >
+                    编辑
+                  </button>
+                  <button
+                    type="button"
+                    className={`${styles.actionButton} ${styles.primaryButton}`}
                     onClick={handleStartStop}
                     disabled={isLoading}
                   >
                     {isLoading ? '处理中...' : strategy.status === 'running' ? '停止' : '启动'}
-                  </button>
-                  <button
-                    type="button"
-                    className={`${styles.actionButton} ${styles.deleteButton}`}
-                    onClick={handleDelete}
-                    disabled={isLoading}
-                  >
-                    删除
                   </button>
                 </div>
               </div>
