@@ -240,6 +240,7 @@ class BaseStrategy:
             "parameters": self.describe_parameters(),
             "symbol": getattr(self, "symbol", None),
             "instrument": getattr(self, "instrument", None),
+            "file_path": getattr(self, "file_path", None),
         }
 
 
