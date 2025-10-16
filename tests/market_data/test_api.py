@@ -10,6 +10,8 @@ import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
 
+import src.market_data.service as service_module
+
 from src.market_data import (
     HistoricalBar,
     HistoricalDataProvider,
@@ -20,7 +22,9 @@ from src.market_data import (
     RealTimeDataUnavailableError,
     create_app,
 )
+from src.market_data.config import MarketDataServiceSettings
 from src.market_data.service import (
+    MarketDataService,
     SubscriptionNotFoundError,
     SymbolSubscriptionAmbiguousError,
     SymbolSubscriptionNotFoundError,
@@ -56,6 +60,7 @@ class StubMarketDataService:
         self.latest_dom: dict[str, dict[str, Any]] = {}
         self.latest_ticker: dict[str, dict[str, Any]] = {}
         self.direct_bars_payload: list[dict[str, Any]] = []
+        self.owners: dict[str, set[str]] = {}
 
     async def startup(self) -> None:  # pragma: no cover - stub
         return None
@@ -68,15 +73,20 @@ class StubMarketDataService:
         config: MarketDataSubscription,
         *,
         replace_subscription_id: str | None = None,
+        owner_id: str | None = None,
     ) -> str:
+        owner_key = owner_id or "__default__"
         if replace_subscription_id:
             self.configs.pop(replace_subscription_id, None)
             self.historical.pop(replace_subscription_id, None)
             self.latest_bar.pop(replace_subscription_id, None)
             self.latest_dom.pop(replace_subscription_id, None)
             self.latest_ticker.pop(replace_subscription_id, None)
+            self.owners.pop(replace_subscription_id, None)
 
         self.configs[config.subscription_id] = config
+        owners = self.owners.setdefault(config.subscription_id, set())
+        owners.add(owner_key)
         snapshot = {
             "timestamp": datetime(2024, 1, 1, tzinfo=UTC).isoformat(),
             "open": 100.0,
@@ -93,7 +103,14 @@ class StubMarketDataService:
         self.latest_ticker[config.subscription_id] = {"last": 100.5}
         return config.subscription_id
 
-    async def remove_subscription(self, subscription_id: str) -> None:
+    async def remove_subscription(
+        self, subscription_id: str, *, owner_id: str | None = None
+    ) -> None:
+        owner_key = owner_id or "__default__"
+        owners = self.owners.setdefault(subscription_id, set())
+        owners.discard(owner_key)
+        if owners:
+            return
         if subscription_id not in self.configs:
             raise SubscriptionNotFoundError(f"subscription {subscription_id} not found")
         self.configs.pop(subscription_id, None)
@@ -101,6 +118,7 @@ class StubMarketDataService:
         self.latest_bar.pop(subscription_id, None)
         self.latest_dom.pop(subscription_id, None)
         self.latest_ticker.pop(subscription_id, None)
+        self.owners.pop(subscription_id, None)
 
     async def list_active(self) -> list[MarketDataSubscription]:
         return list(self.configs.values())
@@ -573,6 +591,190 @@ def test_latest_routes_report_realtime_failures(tmp_path, endpoint, method_name)
 
     assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
     payload = response.json()
-    assert payload["message"] == "IB failure"
-    assert payload["reason"] == "ib_request_failed"
+    detail = payload["detail"]
+    assert detail["message"] == "IB failure"
+    assert detail["reason"] == "ib_request_failed"
+
+
+@pytest.mark.anyio()
+async def test_upsert_subscription_adds_new_owner_without_restart(monkeypatch) -> None:
+    settings = MarketDataServiceSettings()
+    service = MarketDataService(settings)
+
+    bootstrap_calls: list[str] = []
+    start_calls: list[str] = []
+    stop_calls: list[str] = []
+
+    async def fake_bootstrap(self: MarketDataService, handle: service_module._SubscriptionHandle) -> None:
+        bootstrap_calls.append(handle.config.subscription_id)
+
+    async def fake_start(self: service_module._SubscriptionHandle) -> None:
+        start_calls.append(self.config.subscription_id)
+
+    async def fake_stop(self: service_module._SubscriptionHandle) -> None:
+        stop_calls.append(self.config.subscription_id)
+
+    async def fake_resolve_contract(self: MarketDataService, config: MarketDataSubscription) -> object:
+        return object()
+
+    monkeypatch.setattr(
+        service_module.MarketDataService,
+        "_bootstrap_subscription",
+        fake_bootstrap,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        service_module.MarketDataService,
+        "_resolve_contract",
+        fake_resolve_contract,
+        raising=False,
+    )
+    monkeypatch.setattr(service_module._SubscriptionHandle, "start", fake_start, raising=False)
+    monkeypatch.setattr(service_module._SubscriptionHandle, "stop", fake_stop, raising=False)
+
+    config_a = MarketDataSubscription(
+        symbol="ES", enable_ticker=True, enable_dom=False, enable_bars=False
+    )
+    await service.upsert_subscription(config_a, owner_id="owner-a")
+
+    assert start_calls == ["ES"]
+    assert bootstrap_calls == ["ES"]
+    assert stop_calls == []
+
+    config_b = MarketDataSubscription(
+        symbol="ES", enable_ticker=True, enable_dom=False, enable_bars=False
+    )
+    await service.upsert_subscription(config_b, owner_id="owner-b")
+
+    assert start_calls == ["ES"]
+    assert bootstrap_calls == ["ES"]
+    assert stop_calls == []
+    assert service._subscription_owners["ES"] == {"owner-a", "owner-b"}
+
+
+@pytest.mark.anyio()
+async def test_upsert_subscription_upgrades_features_in_place(monkeypatch) -> None:
+    settings = MarketDataServiceSettings()
+    service = MarketDataService(settings)
+
+    bootstrap_calls: list[str] = []
+    start_calls: list[str] = []
+    stop_calls: list[str] = []
+    bar_calls: list[str] = []
+
+    async def fake_bootstrap(self: MarketDataService, handle: service_module._SubscriptionHandle) -> None:
+        bootstrap_calls.append(handle.config.subscription_id)
+
+    async def fake_start(self: service_module._SubscriptionHandle) -> None:
+        start_calls.append(self.config.subscription_id)
+
+    async def fake_stop(self: service_module._SubscriptionHandle) -> None:
+        stop_calls.append(self.config.subscription_id)
+
+    async def fake_resolve_contract(self: MarketDataService, config: MarketDataSubscription) -> object:
+        return object()
+
+    def fake_bar_start(self: service_module._SubscriptionHandle) -> None:
+        bar_calls.append(self.config.subscription_id)
+
+    monkeypatch.setattr(
+        service_module.MarketDataService,
+        "_bootstrap_subscription",
+        fake_bootstrap,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        service_module.MarketDataService,
+        "_resolve_contract",
+        fake_resolve_contract,
+        raising=False,
+    )
+    monkeypatch.setattr(service_module._SubscriptionHandle, "start", fake_start, raising=False)
+    monkeypatch.setattr(service_module._SubscriptionHandle, "stop", fake_stop, raising=False)
+    monkeypatch.setattr(
+        service_module._SubscriptionHandle,
+        "ensure_bar_stream_started",
+        fake_bar_start,
+        raising=False,
+    )
+
+    initial = MarketDataSubscription(
+        symbol="ES", enable_ticker=True, enable_dom=False, enable_bars=False
+    )
+    await service.upsert_subscription(initial, owner_id="alpha")
+
+    upgrade = MarketDataSubscription(
+        symbol="ES", enable_ticker=True, enable_dom=False, enable_bars=True
+    )
+    await service.upsert_subscription(upgrade, owner_id="alpha")
+
+    assert start_calls == ["ES"]
+    assert bar_calls == ["ES"]
+    assert stop_calls == []
+    assert bootstrap_calls == ["ES", "ES"]
+    handle = service._subscriptions["ES"]
+    assert handle.config.enable_bars is True
+    assert handle.config.enable_ticker is True
+
+
+@pytest.mark.anyio()
+async def test_remove_subscription_only_stops_on_last_owner(monkeypatch) -> None:
+    settings = MarketDataServiceSettings()
+    service = MarketDataService(settings)
+
+    bootstrap_calls: list[str] = []
+    start_calls: list[str] = []
+    stop_calls: list[str] = []
+
+    async def fake_bootstrap(self: MarketDataService, handle: service_module._SubscriptionHandle) -> None:
+        bootstrap_calls.append(handle.config.subscription_id)
+
+    async def fake_start(self: service_module._SubscriptionHandle) -> None:
+        start_calls.append(self.config.subscription_id)
+
+    async def fake_stop(self: service_module._SubscriptionHandle) -> None:
+        stop_calls.append(self.config.subscription_id)
+
+    async def fake_resolve_contract(self: MarketDataService, config: MarketDataSubscription) -> object:
+        return object()
+
+    monkeypatch.setattr(
+        service_module.MarketDataService,
+        "_bootstrap_subscription",
+        fake_bootstrap,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        service_module.MarketDataService,
+        "_resolve_contract",
+        fake_resolve_contract,
+        raising=False,
+    )
+    monkeypatch.setattr(service_module._SubscriptionHandle, "start", fake_start, raising=False)
+    monkeypatch.setattr(service_module._SubscriptionHandle, "stop", fake_stop, raising=False)
+
+    config = MarketDataSubscription(
+        symbol="ES", enable_ticker=True, enable_dom=False, enable_bars=False
+    )
+    await service.upsert_subscription(config, owner_id="owner-a")
+    await service.upsert_subscription(
+        MarketDataSubscription(
+            symbol="ES", enable_ticker=True, enable_dom=False, enable_bars=False
+        ),
+        owner_id="owner-b",
+    )
+
+    await service.remove_subscription("ES", owner_id="owner-a")
+
+    assert stop_calls == []
+    assert "ES" in service._subscriptions
+    assert service._subscription_owners["ES"] == {"owner-b"}
+
+    await service.remove_subscription("ES", owner_id="owner-b")
+
+    assert stop_calls == ["ES"]
+    assert "ES" not in service._subscriptions
+    passive_record = service._passive_configs.get("ES")
+    assert passive_record is not None
+    assert passive_record.config.subscription_id == "ES"
 
