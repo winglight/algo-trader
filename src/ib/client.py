@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import logging
+from collections import deque
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -69,6 +70,9 @@ class PositionItem:
 
 LOGGER = logging.getLogger(__name__)
 
+CLIENT_ID_CONFLICT_CODES = {326}
+_AUTO_CLIENT_ID_RETRY_LIMIT = 4
+
 
 class IBAsyncClient:
     """High level convenience wrapper around :class:`ib_async.IB`."""
@@ -87,10 +91,15 @@ class IBAsyncClient:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._connect_lock = asyncio.Lock()
         self._connected = asyncio.Event()
+        self._client_id = settings.client_id
 
     @property
     def is_connected(self) -> bool:
         return self._connected.is_set()
+
+    @property
+    def client_id(self) -> int:
+        return self._client_id
 
     async def connect(self) -> None:
         """Connect to the configured IB gateway."""
@@ -100,44 +109,126 @@ class IBAsyncClient:
                 return
 
             self._settings.validate()
-            LOGGER.debug(
-                "Attempting IB gateway connection: host=%s port=%s client_id=%s timeout=%s read_only=%s account=%s",
-                self._settings.host,
-                self._settings.port,
-                self._settings.client_id,
-                self._settings.connect_timeout,
-                self._settings.read_only,
-                self._settings.account,
-            )
-            ib = self._ib_factory()
-            try:
-                await ib.connectAsync(
-                    self._settings.host,
-                    self._settings.port,
-                    clientId=self._settings.client_id,
-                    timeout=self._settings.connect_timeout,
-                    readonly=self._settings.read_only,
-                )
-            except Exception as exc:  # pragma: no cover - network failure
-                LOGGER.exception(
-                    "IB gateway connection failed: host=%s port=%s client_id=%s",
-                    self._settings.host,
-                    self._settings.port,
-                    self._settings.client_id,
-                )
-                with suppress(Exception):
-                    await asyncio.to_thread(ib.disconnect)
-                raise IBConnectionError("Unable to connect to IB gateway") from exc
+            base_client_id = self._settings.client_id
+            candidate_queue: deque[int] = deque()
+            seen_ids: set[int] = set()
 
-            self._ib = ib
-            self._loop = asyncio.get_running_loop()
-            self._connected.set()
-            LOGGER.debug(
-                "Connected to IB gateway: host=%s port=%s client_id=%s",
-                self._settings.host,
-                self._settings.port,
-                self._settings.client_id,
-            )
+            def enqueue(candidate: int) -> bool:
+                if candidate < 0 or candidate in seen_ids:
+                    return False
+                seen_ids.add(candidate)
+                candidate_queue.append(candidate)
+                return True
+
+            enqueue(base_client_id)
+            for fallback in getattr(self._settings, "client_id_fallbacks", ()):
+                enqueue(fallback)
+
+            attempts: list[int] = []
+            last_exc: Exception | None = None
+            auto_offset = 1
+
+            while candidate_queue:
+                client_id = candidate_queue.popleft()
+                attempts.append(client_id)
+                LOGGER.debug(
+                    "Attempting IB gateway connection: host=%s port=%s client_id=%s timeout=%s read_only=%s account=%s",
+                    self._settings.host,
+                    self._settings.port,
+                    client_id,
+                    self._settings.connect_timeout,
+                    self._settings.read_only,
+                    self._settings.account,
+                )
+
+                ib = self._ib_factory()
+                error_records: list[tuple[int | None, str]] = []
+                error_handler: Callable[..., None] | None = None
+                error_event = getattr(ib, "errorEvent", None)
+
+                if error_event is not None:
+                    def _capture_error(req_id: Any, code: Any, message: Any, misc: Any) -> None:
+                        try:
+                            code_int = int(code) if code is not None else None
+                        except Exception:
+                            code_int = None
+                        error_records.append((code_int, str(message)))
+
+                    try:
+                        error_event += _capture_error  # type: ignore[operator]
+                        error_handler = _capture_error
+                    except Exception:  # pragma: no cover - defensive; errorEvent may be immutable
+                        error_handler = None
+
+                try:
+                    await ib.connectAsync(
+                        self._settings.host,
+                        self._settings.port,
+                        clientId=client_id,
+                        timeout=self._settings.connect_timeout,
+                        readonly=self._settings.read_only,
+                    )
+                except Exception as exc:  # pragma: no cover - network failure
+                    last_exc = exc
+                    if error_handler is not None and error_event is not None:
+                        with suppress(Exception):
+                            error_event -= error_handler  # type: ignore[operator]
+                    with suppress(Exception):
+                        await asyncio.to_thread(ib.disconnect)
+
+                    if self._should_retry_with_client_id_fallback(error_records, exc):
+                        if auto_offset <= _AUTO_CLIENT_ID_RETRY_LIMIT:
+                            enqueue(base_client_id + auto_offset)
+                            auto_offset += 1
+                        if candidate_queue:
+                            LOGGER.warning(
+                                "IB client id %s appears to be in use; retrying with alternative client id %s",
+                                client_id,
+                                candidate_queue[0],
+                            )
+                        else:
+                            LOGGER.warning(
+                                "IB client id %s appears to be in use but no alternative client ids are available",
+                                client_id,
+                            )
+                        continue
+
+                    failure_ids = ", ".join(str(value) for value in attempts)
+                    LOGGER.exception(
+                        "IB gateway connection failed: host=%s port=%s attempted_client_ids=[%s]",
+                        self._settings.host,
+                        self._settings.port,
+                        failure_ids or str(client_id),
+                    )
+                    raise IBConnectionError("Unable to connect to IB gateway") from exc
+
+                if error_handler is not None and error_event is not None:
+                    with suppress(Exception):
+                        error_event -= error_handler  # type: ignore[operator]
+
+                self._ib = ib
+                self._loop = asyncio.get_running_loop()
+                self._connected.set()
+                self._client_id = client_id
+                LOGGER.debug(
+                    "Connected to IB gateway: host=%s port=%s client_id=%s",
+                    self._settings.host,
+                    self._settings.port,
+                    client_id,
+                )
+                return
+
+            if last_exc is not None:
+                failure_ids = ", ".join(str(value) for value in attempts) or "none"
+                LOGGER.exception(
+                    "IB gateway connection failed after exhausting client id candidates: host=%s port=%s attempted_client_ids=[%s]",
+                    self._settings.host,
+                    self._settings.port,
+                    failure_ids,
+                )
+                raise IBConnectionError("Unable to connect to IB gateway") from last_exc
+
+            raise IBConnectionError("Unable to connect to IB gateway")
 
     async def disconnect(self) -> None:
         """Disconnect from the gateway."""
@@ -156,7 +247,7 @@ class IBAsyncClient:
                 "Disconnected from IB gateway: host=%s port=%s client_id=%s",
                 self._settings.host,
                 self._settings.port,
-                self._settings.client_id,
+                self._client_id,
             )
 
     async def reconnect(self) -> None:
@@ -164,7 +255,7 @@ class IBAsyncClient:
             "Reconnecting to IB gateway: host=%s port=%s client_id=%s",
             self._settings.host,
             self._settings.port,
-            self._settings.client_id,
+            self._client_id,
         )
         await self.disconnect()
         await self.connect()
@@ -175,11 +266,29 @@ class IBAsyncClient:
                 "IB gateway client is not connected; establishing connection: host=%s port=%s client_id=%s",
                 self._settings.host,
                 self._settings.port,
-                self._settings.client_id,
+                self._client_id,
             )
             await self.connect()
         assert self._ib is not None
         return self._ib
+
+    @staticmethod
+    def _should_retry_with_client_id_fallback(
+        error_records: Iterable[tuple[int | None, str]],
+        exc: Exception,
+    ) -> bool:
+        for code, message in error_records:
+            if code in CLIENT_ID_CONFLICT_CODES:
+                return True
+            lowered = message.lower()
+            if "client id" in lowered and "in use" in lowered:
+                return True
+        text = str(exc)
+        if text:
+            lowered_exc = text.lower()
+            if "client id" in lowered_exc and "in use" in lowered_exc:
+                return True
+        return False
 
     async def get_account_summary(self, account: str | None = None) -> list[AccountSummaryItem]:
         """Fetch account summary information."""

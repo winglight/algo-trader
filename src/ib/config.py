@@ -13,6 +13,7 @@ class IBGatewaySettings:
     host: str = "127.0.0.1"
     port: int = 4001
     client_id: int = 1
+    client_id_fallbacks: tuple[int, ...] = ()
     connect_timeout: float = 15.0
     read_only: bool = False
     account: str | None = None
@@ -28,6 +29,13 @@ class IBGatewaySettings:
             raise ValueError("IB gateway port must be positive")
         if self.client_id < 0:
             raise ValueError("IB client id must be non-negative")
+        seen_ids: set[int] = set()
+        for fallback in self.client_id_fallbacks:
+            if fallback < 0:
+                raise ValueError("IB client id fallbacks must be non-negative")
+            if fallback in seen_ids or fallback == self.client_id:
+                raise ValueError("IB client id fallbacks must be unique and differ from the primary client id")
+            seen_ids.add(fallback)
         if self.connect_timeout <= 0:
             raise ValueError("Connection timeout must be positive")
         if self.market_data_depth_rows <= 0:
@@ -61,6 +69,14 @@ class IBGatewaySettings:
                 continue
             kwargs[field] = caster(value)
 
+        fallback_key = f"{prefix}CLIENT_ID_FALLBACKS"
+        fallback_value = os.getenv(fallback_key)
+        if not fallback_value:
+            gateway_key = f"{prefix}GATEWAY_CLIENT_ID_FALLBACKS"
+            fallback_value = os.getenv(gateway_key)
+        if fallback_value:
+            kwargs["client_id_fallbacks"] = _parse_client_id_fallbacks(fallback_value)
+
         settings = cls(**kwargs)  # type: ignore[arg-type]
         settings.validate()
         return settings
@@ -75,3 +91,21 @@ def _parse_bool(value: str) -> bool:
     if lowered in falsy:
         return False
     raise ValueError(f"Unable to parse boolean value from '{value}'")
+
+
+def _parse_client_id_fallbacks(value: str) -> tuple[int, ...]:
+    items = []
+    for token in value.split(","):
+        candidate = token.strip()
+        if not candidate:
+            continue
+        try:
+            parsed = int(candidate)
+        except ValueError:
+            continue
+        if parsed < 0:
+            continue
+        if parsed in items:
+            continue
+        items.append(parsed)
+    return tuple(items)
