@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
 import type { OptimizerPlan } from './types';
+import { getStrategyLabel } from './utils';
 import styles from './OptimizerPlanList.module.css';
 
 interface OptimizerPlanListProps {
@@ -53,7 +54,7 @@ function OptimizerPlanList({ plans, selectedId, onSelect, onCreate }: OptimizerP
                   onClick={() => onSelect?.(plan.id)}
                 >
                   <td>{plan.name}</td>
-                  <td>{plan.strategy}</td>
+                  <td>{getStrategyLabel(plan.strategy)}</td>
                   <td>{plan.symbol}</td>
                   <td>
                     <span className={plan.isActive ? styles.active : styles.inactive}>
