@@ -20,6 +20,7 @@ import {
   loadStrategyFiles,
   startStrategy,
   stopStrategy,
+  deleteStrategy,
   createStrategy,
   updateStrategy,
   loadStrategyDetail,
@@ -639,6 +640,26 @@ const strategiesSlice = createSlice({
           state.operations[strategyId] = 'failed';
           state.error = action.error.message;
         }
+      })
+      .addCase(deleteStrategy.pending, (state, action) => {
+        const strategyId = action.meta.arg?.strategyId;
+        if (strategyId) {
+          state.operations[strategyId] = 'loading';
+        }
+      })
+      .addCase(deleteStrategy.fulfilled, (state, action) => {
+        const strategyId = action.payload;
+        strategiesSlice.caseReducers.removeStrategy(state, {
+          type: 'strategies/removeStrategy',
+          payload: strategyId
+        });
+      })
+      .addCase(deleteStrategy.rejected, (state, action) => {
+        const strategyId = action.meta.arg?.strategyId;
+        if (strategyId) {
+          state.operations[strategyId] = 'failed';
+        }
+        state.error = action.error.message;
       });
   }
 });
