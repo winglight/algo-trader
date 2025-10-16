@@ -209,7 +209,7 @@ function OptimizerJobDetail({
   return (
     <PanelCard title="任务详情" actions={actions.length ? actions : undefined}>
       {!job ? (
-        <div className={styles.empty}>请选择左侧任务或提交新的优化任务。</div>
+        <div className={styles.empty}>请选择左侧任务，计划执行后会在此自动同步详细信息。</div>
       ) : (
         <div className={styles.detailGrid}>
           <section className={styles.section}>
