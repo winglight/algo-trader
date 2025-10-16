@@ -15,10 +15,12 @@
 
 ## 4. 路由聚合
 - 新增 `src/server/routes/optimizer.py` 将 `/api/optimizer/tasks`、`/api/optimizer/tasks/{job_id}`、`/api/optimizer/tasks/{job_id}/result` 代理到下游服务，复用主程序鉴权逻辑，并将下游异常映射为相应的 HTTP 状态码。【F:src/server/routes/optimizer.py†L1-L134】
+- 新增 `/optimizer/dom/coverage` 代理，透传 `symbol`、`limit` 查询参数并返回 DOM 覆盖快照列表，失败时保持下游状态码用于排查。【F:src/server/routes/optimizer.py†L1-L183】
 - `include_routes()` 已注册 Optimizer 路由，使其自动出现在主程序 OpenAPI 文档中。【F:src/server/routes/__init__.py†L6-L39】
 
 ## 5. 测试覆盖
-- `tests/server/test_routes.py` 通过 `httpx.MockTransport` 模拟 Optimizer 服务，验证任务提交流程、列表/详情/结果查询、Bearer Token 校验以及参数空间透传；测试同时断言应用设置自动注册 OpenAPI 与 WebSocket 频道。【F:tests/server/test_routes.py†L1-L720】
+- `tests/server/test_routes.py` 通过 `httpx.MockTransport` 模拟 Optimizer 服务，验证任务提交流程、列表/详情/结果查询、DOM 覆盖查询、Bearer Token 校验以及参数空间透传；测试同时断言应用设置自动注册 OpenAPI 与 WebSocket 频道。【F:tests/server/test_routes.py†L930-L1560】
+- 前端补充 `loadOptimizerDomCoverage` thunk 与 `OptimizerJobList` 组件测试，覆盖 DOM 覆盖加载成功/失败分支，确保新卡片在不同状态下提示一致。【F:frontend/src/store/thunks/optimizer.domCoverage.test.ts†L1-L92】【F:frontend/src/features/optimizer/components/OptimizerJobList.test.tsx†L1-L63】
 
 ## 6. 配置与计划联动
 - 《项目开发计划》已将“Optimizer | 主程序聚合与推送对接”标记为完成，记录代理、推送注册与测试补充情况。【F:docs/开发计划.md†L72-L75】
@@ -26,5 +28,5 @@
 
 ## 7. 前端改造要点
 - 主程序前端新增 “策略优化中心” 页面 `frontend/src/pages/OptimizerPage.tsx`，整合任务提交表单、任务列表与详情面板，通过 `OptimizerRealtimeClient` 优先消费 WebSocket 推送并在断开时回退 `loadOptimizerJobs` 轮询。【F:frontend/src/pages/OptimizerPage.tsx†L1-L130】【F:frontend/src/services/optimizerRealtime.ts†L1-L288】
-- 列表组件展示任务状态、进度与更新时间，并带有 WebSocket/HTTP 模式徽章；详情面板解析 `_last_progress` 元数据与寻优结果，统一展示参数空间、指标与错误信息。【F:frontend/src/features/optimizer/components/OptimizerJobList.tsx†L1-L106】【F:frontend/src/features/optimizer/components/OptimizerJobDetail.tsx†L1-L214】
+- 列表组件新增 DOM 覆盖信息卡，展示状态、时间范围与样本数，并支持一键刷新；详情面板同步显示覆盖摘要，便于跳转分析。【F:frontend/src/features/optimizer/components/OptimizerJobList.tsx†L1-L196】【F:frontend/src/features/optimizer/components/OptimizerJobDetail.tsx†L1-L228】
 - 任务表单支持 JSON 参数空间与元数据输入，提交后自动触发列表刷新并提示回退信息，便于与后端 `/api/optimizer/tasks` 流程对齐。【F:frontend/src/features/optimizer/components/OptimizerJobForm.tsx†L1-L217】

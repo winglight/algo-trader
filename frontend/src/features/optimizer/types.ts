@@ -28,3 +28,12 @@ export interface OptimizerJobProgressDetail {
   lastParameters?: Record<string, unknown> | null;
   [key: string]: unknown;
 }
+
+export interface OptimizerDomCoverageEntry {
+  symbol: string;
+  status: string;
+  samples: number;
+  startAt: string | null;
+  endAt: string | null;
+  generatedAt: string | null;
+}

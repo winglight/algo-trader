@@ -5,8 +5,6 @@
 }
 
 .summaryRow {
-  display: flex;
-  justify-content: space-between;
   font-size: 12px;
   color: rgba(226, 232, 240, 0.72);
 }
@@ -137,4 +135,71 @@
   font-size: 13px;
   border-radius: 10px;
   background-color: rgba(255, 255, 255, 0.04);
+}
+
+.coverageCard {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(86, 141, 255, 0.16), rgba(140, 82, 255, 0.1));
+  border: 1px solid rgba(86, 141, 255, 0.35);
+  color: #f5f6fa;
+}
+
+.coverageHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.coverageTitle {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.coverageSubtitle {
+  font-size: 12px;
+  opacity: 0.7;
+}
+
+.coverageAction {
+  padding: 6px 12px;
+  font-size: 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f5f6fa;
+  cursor: pointer;
+  transition: background-color 0.2s ease, border-color 0.2s ease;
+}
+
+.coverageAction:hover {
+  background: rgba(255, 255, 255, 0.15);
+  border-color: rgba(255, 255, 255, 0.35);
+}
+
+.coverageBody {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 12px;
+}
+
+.coverageLabel {
+  display: block;
+  font-size: 12px;
+  opacity: 0.75;
+  margin-bottom: 4px;
+}
+
+.coverageValue {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.coverageFooter {
+  font-size: 12px;
+  color: rgba(226, 232, 240, 0.82);
 }
