@@ -44,6 +44,7 @@ async def test_strategy_repository_persistence_roundtrip(anyio_backend: str) -> 
         enabled=True,
         parameters={"pressure_threshold": 120.0, "order_quantity": 2.0},
         schedule=schedule,
+        file_path="strategies/custom_alpha.py",
         primary_symbol="MNQ",
         data_source="md-feed",
         trigger_count=5,
@@ -55,6 +56,7 @@ async def test_strategy_repository_persistence_roundtrip(anyio_backend: str) -> 
     assert record.schedule is not None
     assert record.parameters["pressure_threshold"] == 120.0
     assert record.strategy_origin == "external"
+    assert record.file_path == "strategies/custom_alpha.py"
     assert record.primary_symbol == "MNQ"
     assert record.data_source == "md-feed"
     assert record.trigger_count == 5
@@ -67,6 +69,7 @@ async def test_strategy_repository_persistence_roundtrip(anyio_backend: str) -> 
     assert fetched.schedule.windows[0].start == "09:30:00"
     assert fetched.primary_symbol == "MNQ"
     assert fetched.strategy_origin == "external"
+    assert fetched.file_path == "strategies/custom_alpha.py"
 
     updated = fetched.model_copy(
         update={
@@ -77,6 +80,7 @@ async def test_strategy_repository_persistence_roundtrip(anyio_backend: str) -> 
             "data_source": "alt-feed",
             "trigger_count": 12,
             "last_triggered_at": datetime(2024, 5, 1, tzinfo=timezone.utc),
+            "file_path": "strategies/custom_alpha_updated.py",
         }
     )
     await repository.save(updated)
@@ -90,6 +94,7 @@ async def test_strategy_repository_persistence_roundtrip(anyio_backend: str) -> 
     assert refreshed.data_source == "alt-feed"
     assert refreshed.trigger_count == 12
     assert refreshed.last_triggered_at == datetime(2024, 5, 1, tzinfo=timezone.utc)
+    assert refreshed.file_path == "strategies/custom_alpha_updated.py"
 
     records = await repository.list()
     assert len(records) == 1
@@ -124,6 +129,7 @@ def test_row_to_record_handles_sqlalchemy_style_rows() -> None:
             "strategy_origin": "internal",
             "title": "Gamma",
             "description": None,
+            "file_path": "strategies/gamma.py",
             "enabled": 1,
             "parameters": json.dumps({"threshold": 1}),
             "schedule": json.dumps(schedule_payload),
@@ -146,6 +152,7 @@ def test_row_to_record_handles_sqlalchemy_style_rows() -> None:
     assert record.data_source == "historical"
     assert record.trigger_count == 7
     assert record.last_triggered_at == datetime(2024, 2, 2, tzinfo=timezone.utc)
+    assert record.file_path == "strategies/gamma.py"
 
 
 @pytest.mark.anyio
@@ -223,6 +230,7 @@ def test_serialize_strategy_record_exposes_db_id() -> None:
         strategy_origin="internal",
         title="Gamma",
         description=None,
+        file_path="strategies/gamma.py",
         enabled=True,
         parameters={"threshold": 5},
         schedule=None,
