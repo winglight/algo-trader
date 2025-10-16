@@ -264,9 +264,7 @@ const renderPanel = (
       if (lastStop != null) {
         assert(stop >= lastStop - 1e-6, 'long trailing stop should not move downward');
       }
-      if (takeProfit != null) {
-        assert(takeProfit > stop, 'take profit should remain above stop loss for long positions');
-      }
+      assert(takeProfit === null, 'take profit should be null for trailing long rules');
       lastStop = stop;
     }
   }
@@ -301,9 +299,7 @@ const renderPanel = (
       if (lastStop != null) {
         assert(stop <= lastStop + 1e-6, 'short trailing stop should not move upward');
       }
-      if (takeProfit != null) {
-        assert(takeProfit < stop, 'take profit should remain below stop loss for short positions');
-      }
+      assert(takeProfit === null, 'take profit should be null for trailing short rules');
       lastStop = stop;
     }
   }
