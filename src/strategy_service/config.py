@@ -42,6 +42,11 @@ class StrategyServiceSettings:
     market_data_dom_throttle_seconds: float | None = 0.05
     market_data_ticker_throttle_seconds: float | None = 0.05
     market_data_bar_throttle_seconds: float | None = 1.0
+    orders_service_base_url: str | None = "http://127.0.0.1:8101"
+    orders_service_timeout: float = 10.0
+    orders_channel_prefix: str = ""
+    orders_status_channel: str = "orders.status"
+    orders_fill_channel: str = "orders.fill"
 
 
 def _split_env_list(value: str | None) -> tuple[str, ...]:
@@ -196,6 +201,24 @@ def load_strategy_service_settings(
         env.get("STRATEGY_MARKET_DATA_BAR_THROTTLE_SECONDS"),
         default=defaults.market_data_bar_throttle_seconds,
     )
+    orders_service_base_url = env.get(
+        "STRATEGY_ORDERS_BASE_URL", defaults.orders_service_base_url or ""
+    ) or None
+    orders_service_timeout = _coerce_optional_float(
+        env.get("STRATEGY_ORDERS_TIMEOUT"),
+        default=defaults.orders_service_timeout,
+    )
+    if orders_service_timeout is None or orders_service_timeout <= 0:
+        orders_service_timeout = defaults.orders_service_timeout
+    orders_channel_prefix = env.get(
+        "STRATEGY_ORDERS_CHANNEL_PREFIX", defaults.orders_channel_prefix
+    )
+    orders_status_channel = env.get(
+        "STRATEGY_ORDERS_STATUS_CHANNEL", defaults.orders_status_channel
+    )
+    orders_fill_channel = env.get(
+        "STRATEGY_ORDERS_FILL_CHANNEL", defaults.orders_fill_channel
+    )
 
     return StrategyServiceSettings(
         app_name=app_name,
@@ -229,4 +252,9 @@ def load_strategy_service_settings(
         market_data_dom_throttle_seconds=dom_throttle_seconds,
         market_data_ticker_throttle_seconds=ticker_throttle_seconds,
         market_data_bar_throttle_seconds=bar_throttle_seconds,
+        orders_service_base_url=orders_service_base_url,
+        orders_service_timeout=orders_service_timeout,
+        orders_channel_prefix=orders_channel_prefix,
+        orders_status_channel=orders_status_channel,
+        orders_fill_channel=orders_fill_channel,
     )

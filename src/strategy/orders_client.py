@@ -1,0 +1,636 @@
+"""Async orders client and execution helpers for strategy automation."""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import suppress
+from dataclasses import dataclass, fields
+from datetime import datetime, timezone
+import logging
+from typing import Any, Awaitable, Callable, Mapping, MutableMapping
+
+import httpx
+
+from ..orders.models import OrderSide, OrderSource, OrderType
+from ..risk.engine import RiskDecision
+from ..risk.strategy_manager import (
+    StrategyOrderRequest,
+    StrategyRiskDecision,
+    StrategyRiskManager,
+)
+from ..redis_client.pubsub import PubSubChannel
+from .base import BaseStrategy
+from .metrics import FillEvent, StrategyPerformanceService
+
+__all__ = [
+    "OrderSubmissionRequest",
+    "OrdersClientError",
+    "OrdersClientResponseError",
+    "OrdersClientUnavailable",
+    "AsyncOrdersClient",
+    "StrategyOrderExecutor",
+    "OrdersEventBridge",
+]
+
+
+LOGGER = logging.getLogger(__name__)
+
+
+class OrdersClientError(RuntimeError):
+    """Base exception raised for downstream orders client failures."""
+
+
+@dataclass(slots=True)
+class OrdersClientResponseError(OrdersClientError):
+    """Raised when the downstream orders service returns an error response."""
+
+    status_code: int
+    detail: Any = None
+
+    def __str__(self) -> str:  # pragma: no cover - formatting helper
+        if isinstance(self.detail, str) and self.detail:
+            message = self.detail
+        elif self.detail is None:
+            message = "Orders service returned an error"
+        else:
+            message = str(self.detail)
+        return f"{message} (status={self.status_code})"
+
+
+class OrdersClientUnavailable(OrdersClientError):
+    """Raised when the downstream orders service cannot be reached."""
+
+
+@dataclass(slots=True)
+class OrderSubmissionRequest:
+    """Dataclass mirroring the orders service submission payload."""
+
+    symbol: str
+    side: OrderSide
+    quantity: float
+    order_type: OrderType = OrderType.MARKET
+    limit_price: float | None = None
+    stop_price: float | None = None
+    tif: str | None = None
+    exchange: str | None = None
+    currency: str | None = None
+    account: str | None = None
+    sec_type: str = "STK"
+    last_trade_date: str | None = None
+    multiplier: str | None = None
+    local_symbol: str | None = None
+    trading_class: str | None = None
+    command_id: str | None = None
+    client_order_id: str | None = None
+    order_id: str | None = None
+    order_source: OrderSource = OrderSource.STRATEGY
+    strategy: str | None = None
+    strategy_name: str | None = None
+    rule_id: str | None = None
+    parent_order_id: str | None = None
+    notes: str | None = None
+    raw_payload: Mapping[str, Any] | None = None
+    invoker: str | None = None
+    invoker_type: str | None = None
+    invoker_price: float | None = None
+
+    def as_payload(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        for field in fields(self):
+            value = getattr(self, field.name)
+            if value is None:
+                continue
+            if isinstance(value, (OrderSide, OrderType, OrderSource)):
+                payload[field.name] = value.value
+            else:
+                payload[field.name] = value
+        return payload
+
+
+class AsyncOrdersClient:
+    """Minimal async HTTP client targeting the orders service API."""
+
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        timeout: float = 10.0,
+        headers: Mapping[str, str] | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._base_url = base_url.rstrip("/")
+        self._timeout = timeout
+        self._headers = dict(headers or {})
+        self._transport = transport
+        self._client: httpx.AsyncClient | None = None
+
+    async def aclose(self) -> None:
+        """Close the underlying HTTP client if it has been created."""
+
+        client = self._client
+        self._client = None
+        if client is not None:
+            await client.aclose()
+
+    async def submit_order(self, submission: OrderSubmissionRequest) -> Mapping[str, Any]:
+        """Submit an order and return the orders service response."""
+
+        payload = submission.as_payload()
+        response = await self._request("POST", "/orders", json=payload)
+        record = response.get("order") if isinstance(response, Mapping) else None
+        if not isinstance(record, Mapping):
+            raise OrdersClientResponseError(
+                502, "Orders service returned an unexpected payload",
+            )
+        return record
+
+    async def _ensure_client(self) -> httpx.AsyncClient:
+        if self._client is None:
+            self._client = httpx.AsyncClient(
+                base_url=self._base_url,
+                timeout=self._timeout,
+                headers=dict(self._headers),
+                transport=self._transport,
+            )
+        return self._client
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        json: Mapping[str, Any] | None = None,
+    ) -> Mapping[str, Any]:
+        client = await self._ensure_client()
+        try:
+            response = await client.request(method, path, params=params, json=json)
+        except httpx.RequestError as exc:  # pragma: no cover - network failure path
+            raise OrdersClientUnavailable("Orders service request failed") from exc
+
+        if response.status_code >= 400:
+            detail = self._extract_error_detail(response)
+            raise OrdersClientResponseError(response.status_code, detail)
+
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise OrdersClientResponseError(
+                response.status_code, "Orders service returned invalid JSON",
+            ) from exc
+
+        if not isinstance(data, Mapping):
+            raise OrdersClientResponseError(
+                response.status_code, "Orders service response is not a JSON object",
+            )
+        return data
+
+    @staticmethod
+    def _extract_error_detail(response: httpx.Response) -> Any:
+        try:
+            payload = response.json()
+        except ValueError:
+            return response.text or None
+        detail = payload.get("detail") if isinstance(payload, Mapping) else None
+        return detail or payload
+
+
+RiskEvaluator = Callable[[str, OrderSubmissionRequest], Awaitable[RiskDecision]]
+PositionProvider = Callable[..., float]
+StrategyMetadataProvider = Callable[[BaseStrategy], Mapping[str, Any]]
+
+
+class StrategyOrderExecutor:
+    """Translate strategy signals into order submissions."""
+
+    def __init__(
+        self,
+        client: AsyncOrdersClient,
+        *,
+        risk_manager: StrategyRiskManager | None = None,
+        risk_evaluator: RiskEvaluator | None = None,
+        metadata_provider: StrategyMetadataProvider | None = None,
+        position_provider: PositionProvider | None = None,
+    ) -> None:
+        self._client = client
+        self._risk_manager = risk_manager
+        self._risk_evaluator = risk_evaluator
+        self._metadata_provider = metadata_provider or (lambda strategy: {})
+        self._position_provider = position_provider
+
+    async def handle_orders(
+        self, strategy: BaseStrategy, orders: list[Mapping[str, Any]]
+    ) -> None:
+        for order in orders:
+            submission = self._build_submission(strategy, order)
+            if submission is None:
+                continue
+
+            if not await self._passes_risk(strategy, submission, order):
+                continue
+
+            try:
+                await self._client.submit_order(submission)
+            except OrdersClientError:
+                strategy.logger.exception(
+                    "Failed to submit order for strategy %s", strategy.name
+                )
+
+    async def _passes_risk(
+        self,
+        strategy: BaseStrategy,
+        submission: OrderSubmissionRequest,
+        order: Mapping[str, Any],
+    ) -> bool:
+        permitted = True
+        reason: str | None = None
+
+        risk_manager = self._risk_manager
+        state: Mapping[str, Any] | None = None
+        current_position = 0.0
+        realized: float | None = None
+        unrealized: float | None = None
+
+        if risk_manager is not None:
+            state = risk_manager.current_state(strategy.name)
+            if state is not None:
+                try:
+                    current_position = float(state.get("net_position", 0.0) or 0.0)
+                except (TypeError, ValueError):
+                    current_position = 0.0
+                realized = _coerce_float(state.get("realized_pnl"))
+                unrealized = _coerce_float(state.get("unrealized_pnl"))
+
+        provider = self._position_provider
+        if provider is not None:
+            try:
+                current_position = float(provider(strategy.name, submission.symbol))
+            except TypeError:
+                try:
+                    current_position = float(provider(submission.symbol))  # type: ignore[misc]
+                except Exception:  # pragma: no cover - defensive logging only
+                    LOGGER.exception(
+                        "Position provider failed for %s on %s", strategy.name, submission.symbol
+                    )
+            except Exception:  # pragma: no cover - defensive logging only
+                LOGGER.exception(
+                    "Position provider failed for %s on %s", strategy.name, submission.symbol
+                )
+
+        if risk_manager is not None:
+            request = StrategyOrderRequest(
+                symbol=submission.symbol,
+                side=submission.side,
+                quantity=submission.quantity,
+                current_position=current_position,
+                realized_pnl=realized,
+                unrealized_pnl=unrealized,
+            )
+            decision: StrategyRiskDecision = risk_manager.assess_order(
+                strategy.name, request
+            )
+            permitted = decision.permitted
+            reason = decision.reason
+
+        evaluator = self._risk_evaluator
+        if permitted and evaluator is not None:
+            try:
+                decision = await evaluator(strategy.name, submission)
+            except Exception:  # pragma: no cover - network/remote error path
+                LOGGER.exception("Risk evaluation failed for %s", strategy.name)
+            else:
+                permitted = getattr(decision, "permitted", bool(decision))
+                reason = getattr(decision, "reason", reason)
+
+        if not permitted:
+            self._log_violation(strategy, reason, order)
+            return False
+        return True
+
+    def _log_violation(
+        self,
+        strategy: BaseStrategy,
+        reason: str | None,
+        order: Mapping[str, Any],
+    ) -> None:
+        message = reason or "Order blocked by risk manager"
+        strategy.logger.warning("%s - order=%s", message, order)
+        telemetry = getattr(strategy, "runtime_telemetry", None)
+        if telemetry is not None:
+            try:
+                telemetry.log_event(
+                    strategy.name,
+                    message,
+                    level="WARN",
+                    tone="warning",
+                    details={"order": dict(order)},
+                )
+            except Exception:  # pragma: no cover - defensive logging
+                LOGGER.exception("Failed to record telemetry violation for %s", strategy.name)
+
+    def _build_submission(
+        self, strategy: BaseStrategy, order: Mapping[str, Any]
+    ) -> OrderSubmissionRequest | None:
+        side_raw = order.get("side")
+        quantity_raw = order.get("quantity")
+        symbol = self._resolve_symbol(strategy, order)
+
+        try:
+            side = OrderSide(str(side_raw).upper())
+        except Exception:
+            strategy.logger.warning("Invalid order side for strategy %s: %r", strategy.name, side_raw)
+            return None
+
+        quantity = _coerce_float(quantity_raw)
+        if quantity is None or quantity <= 0:
+            strategy.logger.debug("Skipping non-positive quantity order for %s", strategy.name)
+            return None
+
+        if not symbol:
+            strategy.logger.warning("Skipping order without symbol for strategy %s", strategy.name)
+            return None
+
+        order_type = _resolve_order_type(order.get("order_type"))
+        limit_price = _coerce_float(
+            order.get("limit_price")
+            or _get_metadata_value(order, "limit_price")
+            or order.get("price")
+        )
+        stop_price = _coerce_float(
+            order.get("stop_price") or _get_metadata_value(order, "stop_price")
+        )
+        notes = order.get("reason")
+        metadata = _ensure_mapping(order.get("metadata"))
+        raw_payload = dict(order)
+        if metadata is not None:
+            raw_payload["metadata"] = dict(metadata)
+
+        submission = OrderSubmissionRequest(
+            symbol=str(symbol),
+            side=side,
+            quantity=float(quantity),
+            order_type=order_type,
+            limit_price=limit_price,
+            stop_price=stop_price,
+            notes=str(notes) if notes else None,
+            raw_payload=raw_payload,
+        )
+
+        metadata_overrides = self._metadata_provider(strategy)
+        strategy_identifier = metadata_overrides.get("strategy_id") or strategy.name
+        if strategy_identifier is not None:
+            submission.strategy = str(strategy_identifier)
+        strategy_name = (
+            metadata_overrides.get("strategy_name")
+            or getattr(strategy, "description", None)
+            or strategy_identifier
+        )
+        submission.strategy_name = str(strategy_name) if strategy_name else None
+        submission.client_order_id = order.get("client_order_id") or _get_metadata_value(order, "client_order_id")
+        submission.command_id = order.get("command_id") or _get_metadata_value(order, "command_id")
+        submission.order_source = OrderSource.STRATEGY
+
+        exchange = order.get("exchange") or _get_metadata_value(order, "exchange")
+        if exchange:
+            submission.exchange = str(exchange)
+        account = order.get("account") or _get_metadata_value(order, "account")
+        if account:
+            submission.account = str(account)
+
+        order_sec_type = order.get("sec_type") or _get_metadata_value(order, "sec_type")
+        if order_sec_type:
+            submission.sec_type = str(order_sec_type)
+
+        return submission
+
+    def _resolve_symbol(self, strategy: BaseStrategy, order: Mapping[str, Any]) -> str | None:
+        symbol = order.get("symbol")
+        if isinstance(symbol, str) and symbol.strip():
+            return symbol.strip().upper()
+        metadata_symbol = _get_metadata_value(order, "symbol")
+        if isinstance(metadata_symbol, str) and metadata_symbol.strip():
+            return metadata_symbol.strip().upper()
+        strategy_symbol = getattr(strategy, "symbol", None)
+        if isinstance(strategy_symbol, str) and strategy_symbol.strip():
+            return strategy_symbol.strip().upper()
+        runtime_config = getattr(strategy, "runtime_config", None)
+        runtime_symbol = getattr(runtime_config, "primary_symbol", None)
+        if isinstance(runtime_symbol, str) and runtime_symbol.strip():
+            return runtime_symbol.strip().upper()
+        return None
+
+
+class OrdersEventBridge:
+    """Subscribe to downstream order events and propagate fills to metrics."""
+
+    def __init__(
+        self,
+        pubsub: PubSubChannel,
+        performance_service: StrategyPerformanceService,
+        *,
+        status_channel: str,
+        fill_channel: str,
+        channel_prefix: str = "",
+        risk_manager: StrategyRiskManager | None = None,
+    ) -> None:
+        self._pubsub = pubsub
+        self._performance = performance_service
+        self._status_channel = status_channel
+        self._fill_channel = fill_channel
+        self._channel_prefix = channel_prefix or ""
+        self._risk_manager = risk_manager
+        self._tasks: list[asyncio.Task[None]] = []
+        self._orders_by_id: dict[str, dict[str, Any]] = {}
+        self._orders_by_ib: dict[str, dict[str, Any]] = {}
+        self._positions: dict[str, float] = {}
+
+    async def start(self) -> None:
+        if self._tasks:
+            return
+        self._tasks = [
+            asyncio.create_task(self._consume_status(), name="orders-status-listener"),
+            asyncio.create_task(self._consume_fills(), name="orders-fill-listener"),
+        ]
+
+    async def stop(self) -> None:
+        if not self._tasks:
+            return
+        for task in list(self._tasks):
+            task.cancel()
+        for task in list(self._tasks):
+            with suppress(asyncio.CancelledError):
+                await task
+        self._tasks.clear()
+
+    async def _consume_status(self) -> None:
+        channel = self._channel(self._status_channel)
+        iterator = await self._pubsub.listen(channel)
+        try:
+            async for message in iterator:
+                await self._handle_status(message)
+        except asyncio.CancelledError:  # pragma: no cover - cooperative cancel path
+            raise
+        except Exception:  # pragma: no cover - defensive logging
+            LOGGER.exception("Orders status listener crashed")
+
+    async def _consume_fills(self) -> None:
+        channel = self._channel(self._fill_channel)
+        iterator = await self._pubsub.listen(channel)
+        try:
+            async for message in iterator:
+                await self._handle_fill(message)
+        except asyncio.CancelledError:  # pragma: no cover - cooperative cancel path
+            raise
+        except Exception:  # pragma: no cover - defensive logging
+            LOGGER.exception("Orders fill listener crashed")
+
+    async def _handle_status(self, message: Any) -> None:
+        payload = _ensure_mapping(message)
+        if payload is None:
+            return
+        order_id = _normalise_key(payload.get("id"))
+        if not order_id:
+            return
+        info = self._orders_by_id.setdefault(order_id, {})
+        strategy_id = payload.get("strategy") or payload.get("strategy_id")
+        if strategy_id:
+            info["strategy_id"] = str(strategy_id)
+        if payload.get("side"):
+            info["side"] = str(payload.get("side"))
+        if payload.get("symbol"):
+            info["symbol"] = str(payload.get("symbol"))
+        ib_id = _normalise_key(payload.get("ib_order_id"))
+        if ib_id:
+            self._orders_by_ib[ib_id] = info
+
+    async def _handle_fill(self, message: Any) -> None:
+        payload = _ensure_mapping(message)
+        if payload is None:
+            return
+        order_id = _normalise_key(payload.get("id"))
+        ib_id = _normalise_key(payload.get("ib_order_id"))
+        info = None
+        if order_id and order_id in self._orders_by_id:
+            info = self._orders_by_id[order_id]
+        elif ib_id and ib_id in self._orders_by_ib:
+            info = self._orders_by_ib[ib_id]
+        if not info:
+            return
+        strategy_id = info.get("strategy_id")
+        if not strategy_id:
+            return
+        quantity = _coerce_float(payload.get("fill_delta"))
+        if quantity is None or abs(quantity) < 1e-9:
+            return
+        side = info.get("side")
+        if not side:
+            side = "SELL" if quantity < 0 else "BUY"
+        price = (
+            _coerce_float(payload.get("fill_price"))
+            or _coerce_float(payload.get("last_fill_price"))
+            or _coerce_float(payload.get("avg_fill_price"))
+            or 0.0
+        )
+        timestamp = _parse_timestamp(payload.get("timestamp"))
+        metadata: dict[str, Any] = {
+            "order_id": payload.get("id"),
+            "ib_order_id": payload.get("ib_order_id"),
+            "status": payload.get("status"),
+        }
+        symbol = info.get("symbol")
+        if symbol:
+            metadata["symbol"] = symbol
+        fill_event = FillEvent(
+            strategy_id=str(strategy_id),
+            timestamp=timestamp,
+            quantity=abs(quantity),
+            price=price or 0.0,
+            side=str(side).upper(),
+            pnl=0.0,
+            metadata=metadata,
+        )
+        await self._performance.update_on_fill(str(strategy_id), fill_event)
+        risk_manager = self._risk_manager
+        if risk_manager is not None and symbol:
+            side_norm = str(side).upper()
+            signed = abs(quantity) if side_norm == "BUY" else -abs(quantity)
+            net = self._positions.get(str(strategy_id), 0.0) + signed
+            if abs(net) < 1e-9:
+                self._positions.pop(str(strategy_id), None)
+            else:
+                self._positions[str(strategy_id)] = net
+            try:
+                await risk_manager.record_execution(
+                    str(strategy_id),
+                    symbol=str(symbol),
+                    net_position=net,
+                )
+            except Exception:  # pragma: no cover - defensive logging
+                LOGGER.exception(
+                    "Failed to record execution for strategy %s", strategy_id
+                )
+
+    def _channel(self, name: str) -> str:
+        if self._channel_prefix:
+            return f"{self._channel_prefix}{name}"
+        return name
+
+
+def _ensure_mapping(value: Any) -> MutableMapping[str, Any] | None:
+    if isinstance(value, MutableMapping):
+        return value
+    if isinstance(value, Mapping):
+        return dict(value)
+    return None
+
+
+def _get_metadata_value(order: Mapping[str, Any], key: str) -> Any:
+    metadata = order.get("metadata")
+    if isinstance(metadata, Mapping):
+        return metadata.get(key)
+    return None
+
+
+def _resolve_order_type(value: Any) -> OrderType:
+    if isinstance(value, OrderType):
+        return value
+    if isinstance(value, str) and value:
+        try:
+            return OrderType(value.upper())
+        except ValueError:
+            pass
+    return OrderType.MARKET
+
+
+def _coerce_float(value: Any) -> float | None:
+    try:
+        if value is None:
+            return None
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _normalise_key(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _parse_timestamp(value: Any) -> datetime:
+    if isinstance(value, datetime):
+        timestamp = value
+    elif isinstance(value, str) and value:
+        try:
+            timestamp = datetime.fromisoformat(value)
+        except ValueError:
+            timestamp = datetime.now(timezone.utc)
+    else:
+        timestamp = datetime.now(timezone.utc)
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.replace(tzinfo=timezone.utc)
+    else:
+        timestamp = timestamp.astimezone(timezone.utc)
+    return timestamp
+
