@@ -704,7 +704,7 @@ function RiskRuleEditorModal({
       },
       notes: form.notes.trim() || null,
       atrConfig:
-        form.type === 'trailing'
+        form.type === 'trailing' || form.type === 'atr_trailing'
           ? {
               lookback: parseNullableNumber(form.atrConfig.lookback),
               barMinutes: parseNullableNumber(form.atrConfig.barMinutes),
@@ -780,7 +780,8 @@ function RiskRuleEditorModal({
                 }}
               >
                 <option value="fixed">固定</option>
-                <option value="trailing">跟踪 (ATR)</option>
+                <option value="trailing">价格跟踪</option>
+                <option value="atr_trailing">ATR 跟踪</option>
               </select>
             </label>
           </div>
@@ -798,7 +799,11 @@ function RiskRuleEditorModal({
         <section className={styles.section}>
           <div className={styles.sectionHeader}>
             <h3 className={styles.sectionTitle}>
-              {form.type === 'fixed' ? '固定止损 / 止盈' : '跟踪参数'}
+              {form.type === 'fixed'
+                ? '固定止损 / 止盈'
+                : form.type === 'atr_trailing'
+                  ? 'ATR 跟踪参数'
+                  : '跟踪参数'}
             </h3>
           </div>
 
