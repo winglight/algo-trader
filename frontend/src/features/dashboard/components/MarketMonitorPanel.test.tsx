@@ -1,6 +1,10 @@
 import React from 'react';
 import { renderToString } from 'react-dom/server';
-import MarketMonitorPanel from './MarketMonitorPanel';
+import MarketMonitorPanel, {
+  advanceTrailingSnapshot,
+  resolveRiskPrice,
+  type TrailingSnapshot
+} from './MarketMonitorPanel';
 import { normalizeTimestampToUtc } from '../../../utils/timezone.js';
 import type {
   DomSignal,
@@ -231,4 +235,78 @@ const renderPanel = (
   );
 })();
 
-console.log('MarketMonitorPanel connection state tests passed');
+(() => {
+  const rule: RiskRuleItem = {
+    id: 'rule-long',
+    symbol: 'ES',
+    type: 'trailing',
+    enabled: true,
+    trailingDistance: 0.5,
+    trailingPercent: 0.4
+  };
+  const position: PositionItem = {
+    id: 'pos-long',
+    symbol: 'ES',
+    direction: 'long',
+    quantity: 2,
+    avgPrice: 100,
+    markPrice: null,
+    pnl: 0
+  };
+  const prices = [100, 101.2, 100.8, 102.5, 101.7, 103, 102.2];
+  let snapshot: TrailingSnapshot | null = null;
+  let lastStop: number | null = null;
+  for (const price of prices) {
+    snapshot = advanceTrailingSnapshot(snapshot, position, price);
+    const stop = resolveRiskPrice(rule, 'stopLoss', position, price, snapshot);
+    const takeProfit = resolveRiskPrice(rule, 'takeProfit', position, price, snapshot);
+    if (stop != null) {
+      if (lastStop != null) {
+        assert(stop >= lastStop - 1e-6, 'long trailing stop should not move downward');
+      }
+      if (takeProfit != null) {
+        assert(takeProfit > stop, 'take profit should remain above stop loss for long positions');
+      }
+      lastStop = stop;
+    }
+  }
+})();
+
+(() => {
+  const rule: RiskRuleItem = {
+    id: 'rule-short',
+    symbol: 'ES',
+    type: 'trailing',
+    enabled: true,
+    trailingDistance: 0.75,
+    trailingPercent: 0.3
+  };
+  const position: PositionItem = {
+    id: 'pos-short',
+    symbol: 'ES',
+    direction: 'short',
+    quantity: -1,
+    avgPrice: 150,
+    markPrice: null,
+    pnl: 0
+  };
+  const prices = [150, 149.2, 150.4, 148.5, 149.1, 147.8, 148.6];
+  let snapshot: TrailingSnapshot | null = null;
+  let lastStop: number | null = null;
+  for (const price of prices) {
+    snapshot = advanceTrailingSnapshot(snapshot, position, price);
+    const stop = resolveRiskPrice(rule, 'stopLoss', position, price, snapshot);
+    const takeProfit = resolveRiskPrice(rule, 'takeProfit', position, price, snapshot);
+    if (stop != null) {
+      if (lastStop != null) {
+        assert(stop <= lastStop + 1e-6, 'short trailing stop should not move upward');
+      }
+      if (takeProfit != null) {
+        assert(takeProfit < stop, 'take profit should remain below stop loss for short positions');
+      }
+      lastStop = stop;
+    }
+  }
+})();
+
+console.log('MarketMonitorPanel connection state and trailing logic tests passed');
