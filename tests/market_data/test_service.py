@@ -160,6 +160,42 @@ class FakeIBClient:
         await self.bar_streams[contract].put(_STOP)
 
 
+def test_subscription_resolved_bar_size_uses_metadata_timeframe() -> None:
+    settings = MarketDataServiceSettings(default_bar_size="1 min")
+    subscription = MarketDataSubscription(
+        symbol="ES",
+        enable_bars=True,
+        metadata={"timeframe": "5m"},
+    )
+
+    assert subscription.resolved_bar_timeframe(settings) == "bar_5m"
+    assert subscription.resolved_bar_size(settings) == "5 mins"
+
+
+def test_subscription_resolved_bar_size_uses_bar_timeframe_field() -> None:
+    settings = MarketDataServiceSettings(default_bar_size="1 min")
+    subscription = MarketDataSubscription(
+        symbol="ES",
+        enable_bars=True,
+        bar_timeframe="bar_1h",
+    )
+
+    assert subscription.resolved_bar_timeframe(settings) == "bar_1h"
+    assert subscription.resolved_bar_size(settings) == "1 hour"
+
+
+def test_subscription_resolved_bar_size_falls_back_to_default_on_invalid_timeframe() -> None:
+    settings = MarketDataServiceSettings(default_bar_size="2 mins")
+    subscription = MarketDataSubscription(
+        symbol="ES",
+        enable_bars=True,
+        metadata={"timeframe": "invalid"},
+    )
+
+    assert subscription.resolved_bar_timeframe(settings) == "bar_1s"
+    assert subscription.resolved_bar_size(settings) == settings.default_bar_size
+
+
 class StubHistoricalProvider:
     def __init__(self, bars: list[dict[str, Any]]) -> None:
         self.bars = bars
