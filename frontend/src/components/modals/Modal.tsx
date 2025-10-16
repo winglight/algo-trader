@@ -76,14 +76,21 @@ function Modal({
       >
         {isFrameless ? (
           <div className={clsx(styles.header, styles.framelessHeader)}>
-            <button
-              type="button"
-              className={clsx(styles.closeButton, styles.framelessCloseButton)}
-              onClick={onClose}
-              aria-label="关闭"
-            >
-              ×
-            </button>
+            <div className={clsx(styles.headerControls, styles.framelessHeaderControls)}>
+              {headerActions ? (
+                <div className={clsx(styles.headerActions, styles.framelessHeaderActions)}>
+                  {headerActions}
+                </div>
+              ) : null}
+              <button
+                type="button"
+                className={clsx(styles.closeButton, styles.framelessCloseButton)}
+                onClick={onClose}
+                aria-label="关闭"
+              >
+                ×
+              </button>
+            </div>
           </div>
         ) : (
           <div className={styles.header}>
