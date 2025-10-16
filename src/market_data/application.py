@@ -202,6 +202,12 @@ def create_app(
             fallback_module_name="market_data_service",
         )
 
+    if (
+        resources.logging_config is not None
+        and resources.logging_config.handler_logger_name is None
+    ):
+        resources.logging_config.handler_logger_name = "src.market_data"
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         logger_handle = None
