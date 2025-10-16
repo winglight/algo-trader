@@ -972,6 +972,26 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
         "end_at": "2024-06-14T00:00:00+00:00",
         "generated_at": "2024-06-14T00:05:30+00:00",
     }
+    plan_state: dict[str, Any] = {
+        "id": "plan-1",
+        "name": "Plan Alpha",
+        "strategy": "mean-reversion",
+        "symbol": "ESM4",
+        "algorithm": "grid",
+        "base_metrics": ["sharpe"],
+        "feature_metrics": ["drawdown"],
+        "parameters": {"lookback": 5},
+        "start_date": "2024-06-01",
+        "end_date": "2024-06-14",
+        "frequency_minutes": 60,
+        "iterations": 100,
+        "created_at": "2024-06-14T00:00:00+00:00",
+        "updated_at": "2024-06-14T00:00:00+00:00",
+        "is_active": False,
+        "last_run_at": None,
+    }
+    plan_deleted = {"value": False}
+    plan_reports: list[dict[str, Any]] = []
 
     captured: list[dict[str, Any]] = []
 
@@ -1004,6 +1024,77 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
             if symbol != "ESM4":
                 return httpx.Response(404, json={"detail": "missing"})
             return httpx.Response(200, json={"items": [coverage_payload]})
+        if request.url.path == "/optimize/plans" and request.method == "GET":
+            if plan_deleted["value"]:
+                return httpx.Response(200, json={"plans": []})
+            return httpx.Response(200, json={"plans": [plan_state]})
+        if request.url.path == "/optimize/plans" and request.method == "POST":
+            payload = entry.get("json", {})
+            plan_state.update(
+                {
+                    "name": payload.get("name", plan_state["name"]),
+                    "strategy": payload.get("strategy", plan_state["strategy"]),
+                    "symbol": payload.get("symbol", plan_state["symbol"]),
+                    "algorithm": payload.get("algorithm", plan_state["algorithm"]),
+                    "base_metrics": payload.get("base_metrics", plan_state["base_metrics"]),
+                    "feature_metrics": payload.get("feature_metrics", plan_state["feature_metrics"]),
+                    "parameters": payload.get("parameters", plan_state["parameters"]),
+                    "frequency_minutes": payload.get("frequency_minutes", plan_state["frequency_minutes"]),
+                    "iterations": payload.get("iterations", plan_state["iterations"]),
+                }
+            )
+            plan_state["created_at"] = "2024-06-14T00:00:00+00:00"
+            plan_state["updated_at"] = "2024-06-14T00:00:00+00:00"
+            plan_state["is_active"] = False
+            plan_state["last_run_at"] = None
+            plan_deleted["value"] = False
+            return httpx.Response(201, json={"plan": plan_state})
+        if request.url.path.startswith("/optimize/plans/") and request.method == "PATCH":
+            payload = entry.get("json", {})
+            plan_state.update({key: value for key, value in payload.items() if value is not None})
+            plan_state["updated_at"] = "2024-06-14T00:10:00+00:00"
+            return httpx.Response(200, json={"plan": plan_state})
+        if request.url.path.endswith("/start") and request.method == "POST":
+            plan_state["is_active"] = True
+            plan_state["updated_at"] = "2024-06-14T00:15:00+00:00"
+            return httpx.Response(200, json={"plan": plan_state})
+        if request.url.path.endswith("/stop") and request.method == "POST":
+            plan_state["is_active"] = False
+            plan_state["updated_at"] = "2024-06-14T00:20:00+00:00"
+            return httpx.Response(200, json={"plan": plan_state})
+        if request.url.path.endswith("/run") and request.method == "POST":
+            plan_state["last_run_at"] = "2024-06-14T00:25:00+00:00"
+            plan_state["updated_at"] = "2024-06-14T00:25:00+00:00"
+            report = {
+                "task_id": "task-1",
+                "state": "running",
+                "created_at": "2024-06-14T00:25:00+00:00",
+                "completed_at": None,
+                "report": {
+                    "combinations": [
+                        {
+                            "index": 1,
+                            "feature": "base",
+                            "parameters": {"lookback": 5},
+                            "metrics": {
+                                "sharpe_ratio": 1.5,
+                                "max_drawdown": 0.1,
+                                "total_return": 0.2,
+                                "score": 90,
+                            },
+                        }
+                    ]
+                },
+                "runtime": {"status": "running"},
+                "message": None,
+            }
+            plan_reports.insert(0, report)
+            return httpx.Response(200, json={"plan": plan_state, "report": report})
+        if request.url.path.endswith("/reports") and request.method == "GET":
+            return httpx.Response(200, json={"reports": plan_reports})
+        if request.url.path.startswith("/optimize/plans/") and request.method == "DELETE":
+            plan_deleted["value"] = True
+            return httpx.Response(200, json={"deleted": True})
         raise AssertionError(f"unexpected optimizer request: {request.url.path}")
 
     transport = httpx.MockTransport(handler)
@@ -1564,6 +1655,58 @@ def test_optimizer_proxy_routes(
     assert coverage_fail.status_code == 502
     assert coverage_fail.json()["detail"] == "downstream error"
 
+    created_plan = client.post(
+        "/optimizer/plans",
+        json={
+            "name": "Plan Beta",
+            "strategy": "mean-reversion",
+            "symbol": "ESM4",
+            "frequency_minutes": 30,
+        },
+        headers=headers,
+    )
+    assert created_plan.status_code == 201
+    plan_id = created_plan.json()["plan"]["id"]
+    assert created_plan.json()["plan"]["name"] == "Plan Beta"
+
+    plan_listing = client.get("/optimizer/plans", headers=headers)
+    assert plan_listing.status_code == 200
+    assert plan_listing.json()["plans"][0]["id"] == plan_id
+
+    plan_update = client.patch(
+        f"/optimizer/plans/{plan_id}",
+        json={"iterations": 200},
+        headers=headers,
+    )
+    assert plan_update.status_code == 200
+    assert plan_update.json()["plan"]["iterations"] == 200
+
+    plan_start = client.post(f"/optimizer/plans/{plan_id}/start", headers=headers)
+    assert plan_start.status_code == 200
+    assert plan_start.json()["plan"]["is_active"] is True
+
+    plan_run = client.post(f"/optimizer/plans/{plan_id}/run", headers=headers)
+    assert plan_run.status_code == 200
+    assert plan_run.json()["report"]["task_id"] == "task-1"
+
+    plan_reports = client.get(
+        f"/optimizer/plans/{plan_id}/reports", headers=headers
+    )
+    assert plan_reports.status_code == 200
+    assert plan_reports.json()["reports"][0]["state"] == "running"
+
+    plan_stop = client.post(f"/optimizer/plans/{plan_id}/stop", headers=headers)
+    assert plan_stop.status_code == 200
+    assert plan_stop.json()["plan"]["is_active"] is False
+
+    plan_delete = client.delete(f"/optimizer/plans/{plan_id}", headers=headers)
+    assert plan_delete.status_code == 200
+    assert plan_delete.json()["deleted"] is True
+
+    after_delete = client.get("/optimizer/plans", headers=headers)
+    assert after_delete.status_code == 200
+    assert after_delete.json()["plans"] == []
+
     compat_listing = client.get("/api/optimizer/tasks", headers=headers)
     assert compat_listing.status_code == 200
 
@@ -1586,6 +1729,20 @@ def test_optimizer_proxy_routes(
     )
     assert coverage_entry["params"]["symbol"] == "ESM4"
     assert coverage_entry["params"]["limit"] == "10"
+
+    plan_create_entry = next(
+        entry
+        for entry in captured
+        if entry["path"] == "/optimize/plans" and entry["method"] == "POST"
+    )
+    assert plan_create_entry["json"]["name"] == "Plan Beta"
+
+    plan_run_entry = next(
+        entry
+        for entry in captured
+        if entry["path"] == f"/optimize/plans/{plan_id}/run" and entry["method"] == "POST"
+    )
+    assert plan_run_entry["path"].endswith("/run")
 
     settings = client.app.state.settings  # type: ignore[attr-defined]
     assert any(doc.name == "optimizer" for doc in settings.service_docs)

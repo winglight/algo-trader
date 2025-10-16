@@ -1,0 +1,252 @@
+import type { OptimizerPlan, OptimizerPlanReport } from './types';
+import type { RequestStatus } from '@store/slices/optimizerSlice';
+import { downloadCombinationsAsCsv, downloadCombinationsAsJson } from '@features/optimizer/utils/export';
+import styles from './OptimizerPlanDetail.module.css';
+
+interface OptimizerPlanDetailProps {
+  plan: OptimizerPlan | null;
+  reports: OptimizerPlanReport[];
+  reportsStatus: RequestStatus;
+  runStatus: RequestStatus;
+  onRefreshReports?: () => void;
+  onStart?: () => void;
+  onStop?: () => void;
+  onRun?: () => void;
+  onDelete?: () => void;
+  onEdit?: () => void;
+}
+
+const formatTimestamp = (value: string | null): string => {
+  if (!value) {
+    return '—';
+  }
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return value;
+  }
+  return date.toISOString();
+};
+
+const formatRecord = (record: Record<string, unknown>): Array<[string, string]> => {
+  return Object.entries(record).map(([key, value]) => [key, typeof value === 'object' ? JSON.stringify(value) : String(value)]);
+};
+
+function OptimizerPlanDetail({
+  plan,
+  reports,
+  reportsStatus,
+  runStatus,
+  onRefreshReports,
+  onStart,
+  onStop,
+  onRun,
+  onDelete,
+  onEdit
+}: OptimizerPlanDetailProps) {
+  const latestReport = reports[0] ?? null;
+  const combinations = latestReport?.combinations ?? [];
+
+  const handleExportJson = () => {
+    if (!plan || combinations.length === 0) {
+      return;
+    }
+    downloadCombinationsAsJson(combinations, `${plan.id}-combinations.json`);
+  };
+
+  const handleExportCsv = () => {
+    if (!plan || combinations.length === 0) {
+      return;
+    }
+    downloadCombinationsAsCsv(combinations, `${plan.id}-combinations.csv`);
+  };
+
+  return (
+    <div className={styles.wrapper}>
+      {!plan ? (
+        <p className={styles.empty}>请选择左侧计划查看详情，或创建新的计划。</p>
+      ) : (
+        <div className={styles.content}>
+          <div className={styles.header}>
+            <div>
+              <h2 className={styles.title}>{plan.name}</h2>
+              <p className={styles.subtitle}>策略：{plan.strategy} · 标的：{plan.symbol}</p>
+            </div>
+            <div className={styles.actions}>
+              <button type="button" onClick={onEdit} className={styles.actionButton}>
+                编辑
+              </button>
+              <button type="button" onClick={onStart} className={styles.actionButton} disabled={plan.isActive}>
+                启动
+              </button>
+              <button type="button" onClick={onStop} className={styles.actionButton} disabled={!plan.isActive}>
+                停止
+              </button>
+              <button type="button" onClick={onRun} className={styles.primaryButton} disabled={runStatus === 'loading'}>
+                {runStatus === 'loading' ? '执行中...' : '立即执行'}
+              </button>
+              <button type="button" onClick={onDelete} className={styles.dangerButton}>
+                删除
+              </button>
+            </div>
+          </div>
+
+          <section className={styles.section}>
+            <h3 className={styles.sectionTitle}>调度设置</h3>
+            <dl className={styles.definitionList}>
+              <div>
+                <dt>运行频率</dt>
+                <dd>{plan.frequencyMinutes ? `${plan.frequencyMinutes} 分钟/次` : '手动触发'}</dd>
+              </div>
+              <div>
+                <dt>迭代次数</dt>
+                <dd>{plan.iterations ?? '默认'}</dd>
+              </div>
+              <div>
+                <dt>回测区间</dt>
+                <dd>
+                  {plan.startDate ?? '—'} 至 {plan.endDate ?? '—'}
+                </dd>
+              </div>
+              <div>
+                <dt>创建时间</dt>
+                <dd>{formatTimestamp(plan.createdAt)}</dd>
+              </div>
+              <div>
+                <dt>最近更新</dt>
+                <dd>{formatTimestamp(plan.updatedAt)}</dd>
+              </div>
+              <div>
+                <dt>最近运行</dt>
+                <dd>{formatTimestamp(plan.lastRunAt)}</dd>
+              </div>
+            </dl>
+          </section>
+
+          <section className={styles.section}>
+            <h3 className={styles.sectionTitle}>指标配置</h3>
+            <div className={styles.metrics}>
+              <div>
+                <h4>基础指标</h4>
+                <ul>
+                  {plan.baseMetrics.length === 0 ? <li>未设置</li> : plan.baseMetrics.map((metric) => <li key={metric}>{metric}</li>)}
+                </ul>
+              </div>
+              <div>
+                <h4>特征指标</h4>
+                <ul>
+                  {plan.featureMetrics.length === 0 ? <li>未设置</li> : plan.featureMetrics.map((metric) => <li key={metric}>{metric}</li>)}
+                </ul>
+              </div>
+            </div>
+          </section>
+
+          <section className={styles.section}>
+            <h3 className={styles.sectionTitle}>参数</h3>
+            {Object.keys(plan.parameters).length === 0 ? (
+              <p className={styles.placeholder}>暂无参数覆盖。</p>
+            ) : (
+              <ul className={styles.parameters}>
+                {formatRecord(plan.parameters).map(([key, value]) => (
+                  <li key={key}>
+                    <span className={styles.paramKey}>{key}</span>
+                    <span className={styles.paramValue}>{value}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section className={styles.section}>
+            <div className={styles.sectionHeader}>
+              <h3 className={styles.sectionTitle}>最近执行记录</h3>
+              <div className={styles.sectionActions}>
+                <button type="button" className={styles.actionButton} onClick={onRefreshReports}>
+                  刷新
+                </button>
+                <span className={styles.statusLabel}>
+                  {reportsStatus === 'loading'
+                    ? '加载中'
+                    : reportsStatus === 'failed'
+                      ? '加载失败'
+                      : `${reports.length} 条记录`}
+                </span>
+              </div>
+            </div>
+            {reports.length === 0 ? (
+              <p className={styles.placeholder}>暂无执行记录，请先运行该计划。</p>
+            ) : (
+              <div className={styles.reportsWrapper}>
+                <table className={styles.reportsTable}>
+                  <thead>
+                    <tr>
+                      <th>任务 ID</th>
+                      <th>状态</th>
+                      <th>创建时间</th>
+                      <th>完成时间</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {reports.map((report) => (
+                      <tr key={report.taskId}>
+                        <td>{report.taskId}</td>
+                        <td>{report.state}</td>
+                        <td>{formatTimestamp(report.createdAt)}</td>
+                        <td>{formatTimestamp(report.completedAt)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+
+          <section className={styles.section}>
+            <div className={styles.sectionHeader}>
+              <h3 className={styles.sectionTitle}>组合结果</h3>
+              <div className={styles.sectionActions}>
+                <button type="button" className={styles.actionButton} onClick={handleExportJson} disabled={combinations.length === 0}>
+                  导出 JSON
+                </button>
+                <button type="button" className={styles.actionButton} onClick={handleExportCsv} disabled={combinations.length === 0}>
+                  导出 CSV
+                </button>
+              </div>
+            </div>
+            {combinations.length === 0 ? (
+              <p className={styles.placeholder}>当前暂无组合评估结果。</p>
+            ) : (
+              <div className={styles.tableWrapper}>
+                <table className={styles.combinationTable}>
+                  <thead>
+                    <tr>
+                      <th>序号</th>
+                      <th>特征</th>
+                      <th>夏普比率</th>
+                      <th>最大回撤</th>
+                      <th>总收益率</th>
+                      <th>评分</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {combinations.map((combo) => (
+                      <tr key={combo.index}>
+                        <td>{combo.index}</td>
+                        <td>{combo.feature ?? 'base'}</td>
+                        <td>{combo.metrics.sharpeRatio}</td>
+                        <td>{combo.metrics.maxDrawdown}</td>
+                        <td>{combo.metrics.totalReturn}</td>
+                        <td>{combo.metrics.score}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default OptimizerPlanDetail;
