@@ -749,6 +749,8 @@
   flex-direction: column;
   gap: 0.75rem;
   min-height: 0;
+  --signal-card-height: 5.5rem;
+  --signal-list-gap: 0.65rem;
 }
 
 .inlineRiskCard {
@@ -774,16 +776,18 @@
 .signalList {
   display: flex;
   flex-direction: column;
-  gap: 0.65rem;
+  gap: var(--signal-list-gap);
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  max-height: calc((var(--signal-card-height) + var(--signal-list-gap)) * 3 - var(--signal-list-gap));
 }
 
 .signalItem {
   border-radius: 12px;
   padding: 0.65rem 0.75rem;
   background: #f2f6fc;
+  min-height: var(--signal-card-height);
 }
 
 .signalBuy {
