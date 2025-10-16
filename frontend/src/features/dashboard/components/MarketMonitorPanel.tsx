@@ -115,8 +115,8 @@ const selectBestTickerPrice = (
   if (!snapshot) {
     return null;
   }
-  const { midPrice, last, close, bid, ask } = snapshot;
-  for (const candidate of [midPrice, last, close, bid, ask]) {
+  const { midPrice, last, bid, ask, close } = snapshot;
+  for (const candidate of [midPrice, last, bid, ask, close]) {
     if (candidate != null && Number.isFinite(candidate)) {
       return candidate;
     }
