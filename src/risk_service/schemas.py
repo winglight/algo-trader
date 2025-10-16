@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict
 from datetime import datetime
+from dataclasses import asdict
 from typing import Any, Callable, Mapping, Sequence
 from uuid import uuid4
 
@@ -12,6 +13,7 @@ from pydantic import BaseModel, Field
 from ..orders.models import OrderSide
 from ..risk.engine import OrderEvaluationContext, PositionRiskContext, RiskDecision
 from ..risk.models import (
+    AtrTrailingConfig,
     LossLimit,
     PositionLimit,
     RiskAction,
@@ -26,6 +28,7 @@ __all__ = [
     "PositionLimitModel",
     "LossLimitModel",
     "TrailingStopConfigModel",
+    "AtrTrailingConfigModel",
     "RiskRulePayload",
     "RiskRuleCreatePayload",
     "RiskRuleResponse",
@@ -69,6 +72,9 @@ class LossLimitModel(BaseModel):
 class TrailingStopConfigModel(BaseModel):
     price_distance: float | None = None
     percent: float | None = Field(None, description="Percentage expressed as 0-1 range")
+    atr_multiplier: float | None = Field(
+        None, description="ATR multiplier used to derive trailing distance"
+    )
 
     def to_domain(self) -> TrailingStopConfig:
         return TrailingStopConfig(**self.model_dump())
@@ -78,6 +84,41 @@ class TrailingStopConfigModel(BaseModel):
         if config is None:
             return None
         return cls.model_validate(asdict(config))
+
+
+class AtrTrailingConfigModel(BaseModel):
+    multiplier: float | None = Field(None, description="ATR multiplier for stop-loss")
+    take_profit_multiplier: float | None = Field(
+        None, description="ATR multiplier guiding take-profit management"
+    )
+    lookback: int | None = Field(None, description="ATR lookback window length")
+    bar_minutes: int | None = Field(None, description="Bar size in minutes for ATR feed")
+    stream_interval: int | None = Field(
+        None, description="Streaming interval in seconds for ATR updates"
+    )
+    update_throttle: float | None = Field(
+        None, description="Minimum seconds between ATR updates"
+    )
+    delta_threshold: float | None = Field(
+        None, description="Minimum ATR delta required to refresh trailing stop"
+    )
+
+    def to_domain(self) -> AtrTrailingConfig:
+        return AtrTrailingConfig(**self.model_dump())
+
+    @classmethod
+    def from_domain(
+        cls, config: AtrTrailingConfig | Mapping[str, Any] | None
+    ) -> "AtrTrailingConfigModel | None":
+        if config is None:
+            return None
+        if isinstance(config, AtrTrailingConfig):
+            data = asdict(config)
+        elif isinstance(config, Mapping):
+            data = dict(config)
+        else:  # pragma: no cover - defensive
+            return None
+        return cls.model_validate(data)
 
 
 class RiskRulePayload(BaseModel):
@@ -104,7 +145,7 @@ class RiskRulePayload(BaseModel):
     auto_trailing: bool = Field(
         False, description="Whether ATR-based trailing logic should be auto-managed"
     )
-    atr_params: dict[str, Any] | None = Field(
+    atr_params: AtrTrailingConfigModel | None = Field(
         None, description="Optional ATR configuration blob for trailing rules"
     )
     rule_type: str = Field("fixed", description="Rule classification, e.g. fixed or trailing")
@@ -129,7 +170,7 @@ class RiskRulePayload(BaseModel):
             max_time_span=self.max_time_span,
             trailing_stop=self.trailing_stop.to_domain() if self.trailing_stop else None,
             auto_trailing=self.auto_trailing,
-            atr_params=dict(self.atr_params) if self.atr_params is not None else None,
+            atr_params=self.atr_params.to_domain() if self.atr_params else None,
             rule_type=self.rule_type,
             notes=self.notes,
             db_id=self.db_id,
@@ -151,7 +192,7 @@ class RiskRulePayload(BaseModel):
             max_loss_percent=rule.max_loss_percent,
             max_time_span=rule.max_time_span,
             auto_trailing=rule.auto_trailing,
-            atr_params=dict(rule.atr_params) if rule.atr_params is not None else None,
+            atr_params=AtrTrailingConfigModel.from_domain(rule.atr_params),
             rule_type=rule.rule_type,
             notes=rule.notes,
             db_id=rule.db_id,
