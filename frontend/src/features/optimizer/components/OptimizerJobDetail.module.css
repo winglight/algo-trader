@@ -207,6 +207,11 @@
   box-shadow: 0 10px 22px rgba(59, 130, 246, 0.25);
 }
 
+.exportGroup {
+  display: flex;
+  gap: 8px;
+}
+
 .tableWrapper {
   overflow-x: auto;
 }

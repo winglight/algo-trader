@@ -7,6 +7,11 @@ import type {
   OptimizerParameterSpace,
   OptimizerResultRankings
 } from '@features/optimizer/types';
+import type {
+  OptimizerPlan,
+  OptimizerPlanReport,
+  OptimizerPlanRunResult
+} from '@features/optimizerPlans/types';
 import { resolveRequestUrl } from './config.js';
 
 export interface OptimizerParameterSpacePayload {
@@ -61,6 +66,66 @@ export interface OptimizerDomCoveragePayload {
 
 export interface OptimizerDomCoverageResponse {
   items?: OptimizerDomCoveragePayload[] | null;
+}
+
+export interface OptimizerPlanPayload {
+  id?: string;
+  name?: string;
+  strategy?: string;
+  symbol?: string;
+  algorithm?: string;
+  base_metrics?: string[] | null;
+  feature_metrics?: string[] | null;
+  parameters?: Record<string, unknown> | null;
+  start_date?: string | null;
+  end_date?: string | null;
+  frequency_minutes?: number | string | null;
+  iterations?: number | string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+  is_active?: boolean | string | null;
+  last_run_at?: string | null;
+}
+
+export interface OptimizerPlanResponsePayload {
+  plan?: OptimizerPlanPayload | null;
+}
+
+export interface OptimizerPlanListResponsePayload {
+  plans?: OptimizerPlanPayload[] | null;
+}
+
+export interface OptimizerPlanReportPayload {
+  task_id?: string;
+  state?: string;
+  created_at?: string | null;
+  completed_at?: string | null;
+  report?: Record<string, unknown> | null;
+  runtime?: Record<string, unknown> | null;
+  message?: string | null;
+}
+
+export interface OptimizerPlanReportListResponsePayload {
+  reports?: OptimizerPlanReportPayload[] | null;
+}
+
+export interface OptimizerPlanRunResponsePayload {
+  plan?: OptimizerPlanPayload | null;
+  report?: OptimizerPlanReportPayload | null;
+}
+
+export interface OptimizerPlanMutationParams {
+  name?: string;
+  strategy?: string;
+  symbol?: string;
+  algorithm?: string;
+  baseMetrics?: string[];
+  featureMetrics?: string[];
+  parameters?: Record<string, unknown>;
+  startDate?: string | null;
+  endDate?: string | null;
+  frequencyMinutes?: number | null;
+  iterations?: number | null;
 }
 
 export interface OptimizerJobSubmissionParams {
@@ -275,6 +340,84 @@ const normalizeRankings = (value: unknown): OptimizerResultRankings => {
   };
 };
 
+const toNullableNumber = (value: unknown): number | null => {
+  if (value === null || value === undefined || value === '') {
+    return null;
+  }
+  const numeric = toNumber(value, Number.NaN);
+  return Number.isNaN(numeric) ? null : numeric;
+};
+
+const toBooleanValue = (value: unknown): boolean => {
+  if (typeof value === 'boolean') {
+    return value;
+  }
+  if (typeof value === 'string') {
+    const normalised = value.trim().toLowerCase();
+    if (normalised === 'true') {
+      return true;
+    }
+    if (normalised === 'false') {
+      return false;
+    }
+  }
+  if (typeof value === 'number') {
+    return value !== 0;
+  }
+  return false;
+};
+
+const normalizeString = (value: unknown): string | null => {
+  if (typeof value === 'string' && value.trim()) {
+    return value.trim();
+  }
+  return null;
+};
+
+const normalizeStringArray = (value: unknown): string[] => {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value
+    .map((entry) => (typeof entry === 'string' ? entry : String(entry)))
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+};
+
+const extractPlanCombinations = (
+  report: Record<string, unknown> | null | undefined
+): OptimizerCombinationResult[] => {
+  if (!report) {
+    return [];
+  }
+  const record = report as Record<string, unknown>;
+  const candidates: unknown[] = [];
+  const topLevel = record.combinations;
+  if (Array.isArray(topLevel)) {
+    candidates.push(...topLevel);
+  }
+  const summary = record.summary;
+  if (summary && typeof summary === 'object') {
+    const summaryRecord = summary as Record<string, unknown>;
+    if (Array.isArray(summaryRecord.combinations)) {
+      candidates.push(...summaryRecord.combinations);
+    }
+  }
+  const metrics = record.metrics;
+  if (metrics && typeof metrics === 'object') {
+    const metricsRecord = metrics as Record<string, unknown>;
+    if (Array.isArray(metricsRecord.combinations)) {
+      candidates.push(...metricsRecord.combinations);
+    }
+  }
+  if (candidates.length === 0) {
+    return [];
+  }
+  return candidates
+    .map((entry, index) => mapCombinationEntry(entry, index + 1))
+    .filter((entry): entry is OptimizerCombinationResult => Boolean(entry));
+};
+
 const mapResult = (payload: OptimizerJobResultPayload | null | undefined): OptimizerJobResultSnapshot | null => {
   if (!payload) {
     return null;
@@ -370,6 +513,81 @@ const mapJobList = (items: OptimizerJobPayload[] | null | undefined): OptimizerJ
   return items.map((item) => mapJobPayload(item));
 };
 
+const mapPlanPayload = (payload: OptimizerPlanPayload): OptimizerPlan => {
+  const planId = typeof payload.id === 'string' && payload.id ? payload.id : 'plan-unknown';
+  const createdAt = normalizeTimestamp(payload.created_at) ?? new Date().toISOString();
+  const updatedAt = normalizeTimestamp(payload.updated_at) ?? createdAt;
+  return {
+    id: planId,
+    name: normalizeString(payload.name) ?? '未命名计划',
+    strategy: normalizeString(payload.strategy) ?? 'unknown-strategy',
+    symbol: normalizeString(payload.symbol)?.toUpperCase() ?? 'UNKNOWN',
+    algorithm: normalizeString(payload.algorithm) ?? 'grid',
+    baseMetrics: normalizeStringArray(payload.base_metrics ?? []),
+    featureMetrics: normalizeStringArray(payload.feature_metrics ?? []),
+    parameters: normalizeRecord(payload.parameters ?? {}),
+    startDate: normalizeString(payload.start_date),
+    endDate: normalizeString(payload.end_date),
+    frequencyMinutes: toNullableNumber(payload.frequency_minutes),
+    iterations: toNullableNumber(payload.iterations),
+    createdAt,
+    updatedAt,
+    isActive: toBooleanValue(payload.is_active),
+    lastRunAt: normalizeTimestamp(payload.last_run_at),
+  };
+};
+
+const mapPlanReportPayload = (payload: OptimizerPlanReportPayload): OptimizerPlanReport => {
+  return {
+    taskId: normalizeString(payload.task_id) ?? 'unknown-task',
+    state: normalizeString(payload.state) ?? 'unknown',
+    createdAt: normalizeTimestamp(payload.created_at) ?? new Date().toISOString(),
+    completedAt: normalizeTimestamp(payload.completed_at),
+    report: payload.report ? normalizeRecord(payload.report) : null,
+    runtime: payload.runtime ? normalizeRecord(payload.runtime) : null,
+    message: normalizeString(payload.message),
+    combinations: extractPlanCombinations(payload.report ?? null),
+  };
+};
+
+const serializePlanMutation = (params: OptimizerPlanMutationParams): Record<string, unknown> => {
+  const payload: Record<string, unknown> = {};
+  if (params.name !== undefined) {
+    payload.name = params.name;
+  }
+  if (params.strategy !== undefined) {
+    payload.strategy = params.strategy;
+  }
+  if (params.symbol !== undefined) {
+    payload.symbol = params.symbol;
+  }
+  if (params.algorithm !== undefined) {
+    payload.algorithm = params.algorithm;
+  }
+  if (params.baseMetrics !== undefined) {
+    payload.base_metrics = params.baseMetrics;
+  }
+  if (params.featureMetrics !== undefined) {
+    payload.feature_metrics = params.featureMetrics;
+  }
+  if (params.parameters !== undefined) {
+    payload.parameters = params.parameters;
+  }
+  if (params.startDate !== undefined) {
+    payload.start_date = params.startDate;
+  }
+  if (params.endDate !== undefined) {
+    payload.end_date = params.endDate;
+  }
+  if (params.frequencyMinutes !== undefined) {
+    payload.frequency_minutes = params.frequencyMinutes;
+  }
+  if (params.iterations !== undefined) {
+    payload.iterations = params.iterations;
+  }
+  return payload;
+};
+
 const sortJobsByUpdatedAt = (jobs: OptimizerJobItem[]): OptimizerJobItem[] => {
   return [...jobs].sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
 };
@@ -455,4 +673,110 @@ export const fetchOptimizerDomCoverage = async (
   );
   const items = Array.isArray(response.items) ? response.items : [];
   return items.map((item) => mapDomCoverage(item ?? {}));
+};
+
+export const listOptimizerPlans = async (token: string): Promise<OptimizerPlan[]> => {
+  const response = await requestJson<OptimizerPlanListResponsePayload>('/optimizer/plans', token);
+  const plans = Array.isArray(response.plans) ? response.plans : [];
+  return plans.map((item) => mapPlanPayload(item ?? {}));
+};
+
+export const createOptimizerPlan = async (
+  token: string,
+  params: OptimizerPlanMutationParams
+): Promise<OptimizerPlan> => {
+  const response = await requestJson<OptimizerPlanResponsePayload>(
+    '/optimizer/plans',
+    token,
+    {
+      method: 'POST',
+      body: JSON.stringify(serializePlanMutation(params))
+    }
+  );
+  if (!response.plan) {
+    throw new OptimizerApiError('优化器服务未返回计划信息');
+  }
+  return mapPlanPayload(response.plan);
+};
+
+export const updateOptimizerPlan = async (
+  token: string,
+  planId: string,
+  params: OptimizerPlanMutationParams
+): Promise<OptimizerPlan> => {
+  const response = await requestJson<OptimizerPlanResponsePayload>(
+    `/optimizer/plans/${encodeURIComponent(planId)}`,
+    token,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(serializePlanMutation(params))
+    }
+  );
+  if (!response.plan) {
+    throw new OptimizerApiError('优化器服务未返回计划信息');
+  }
+  return mapPlanPayload(response.plan);
+};
+
+export const deleteOptimizerPlan = async (token: string, planId: string): Promise<boolean> => {
+  const response = await requestJson<{ deleted?: boolean }>(
+    `/optimizer/plans/${encodeURIComponent(planId)}`,
+    token,
+    { method: 'DELETE' }
+  );
+  if (typeof response.deleted !== 'boolean') {
+    throw new OptimizerApiError('优化器服务未确认计划删除状态');
+  }
+  return response.deleted;
+};
+
+export const startOptimizerPlan = async (token: string, planId: string): Promise<OptimizerPlan> => {
+  const response = await requestJson<OptimizerPlanResponsePayload>(
+    `/optimizer/plans/${encodeURIComponent(planId)}/start`,
+    token,
+    { method: 'POST' }
+  );
+  if (!response.plan) {
+    throw new OptimizerApiError('优化器服务未返回计划信息');
+  }
+  return mapPlanPayload(response.plan);
+};
+
+export const stopOptimizerPlan = async (token: string, planId: string): Promise<OptimizerPlan> => {
+  const response = await requestJson<OptimizerPlanResponsePayload>(
+    `/optimizer/plans/${encodeURIComponent(planId)}/stop`,
+    token,
+    { method: 'POST' }
+  );
+  if (!response.plan) {
+    throw new OptimizerApiError('优化器服务未返回计划信息');
+  }
+  return mapPlanPayload(response.plan);
+};
+
+export const runOptimizerPlan = async (token: string, planId: string): Promise<OptimizerPlanRunResult> => {
+  const response = await requestJson<OptimizerPlanRunResponsePayload>(
+    `/optimizer/plans/${encodeURIComponent(planId)}/run`,
+    token,
+    { method: 'POST' }
+  );
+  if (!response.plan || !response.report) {
+    throw new OptimizerApiError('优化器服务未返回计划运行结果');
+  }
+  return {
+    plan: mapPlanPayload(response.plan),
+    report: mapPlanReportPayload(response.report)
+  };
+};
+
+export const listOptimizerPlanReports = async (
+  token: string,
+  planId: string
+): Promise<OptimizerPlanReport[]> => {
+  const response = await requestJson<OptimizerPlanReportListResponsePayload>(
+    `/optimizer/plans/${encodeURIComponent(planId)}/reports`,
+    token
+  );
+  const reports = Array.isArray(response.reports) ? response.reports : [];
+  return reports.map((item) => mapPlanReportPayload(item ?? {}));
 };

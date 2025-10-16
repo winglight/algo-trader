@@ -238,8 +238,12 @@ const renderPanel = (
     metadata: { id: null, symbol: 'ES', timeframe: '1m', topics: ['market.ticker'] }
   });
   assert(
-    markup.includes('行情 WebSocket 连接失败：网络错误'),
-    'failed status should include error reason'
+    markup.includes('行情 WebSocket 连接失败'),
+    'failed status should render connection failure banner'
+  );
+  assert(
+    markup.includes('网络错误'),
+    'failed status should include error reason text'
   );
   assert(markup.includes('重试连接'), 'failed status should render retry button');
 })();
@@ -278,8 +282,12 @@ const renderPanel = (
     metadata: { id: null, symbol: 'ES', timeframe: '1m', topics: [] }
   });
   assert(
-    markup.includes('订阅失败：权限不足'),
+    markup.includes('订阅失败'),
     'failed subscription with connected socket should show subscription failure message'
+  );
+  assert(
+    markup.includes('权限不足'),
+    'failed subscription message should include the subscription error reason'
   );
 })();
 

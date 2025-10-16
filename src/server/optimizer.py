@@ -17,6 +17,12 @@ __all__ = [
     "OptimizerJobResultPayload",
     "OptimizerJobResultResponse",
     "OptimizerParameterSpacePayload",
+    "OptimizerPlanPayload",
+    "OptimizerPlanListResponse",
+    "OptimizerPlanReportPayload",
+    "OptimizerPlanReportListResponse",
+    "OptimizerPlanResponse",
+    "OptimizerPlanRunResponse",
     "OptimizerServiceClient",
     "OptimizerServiceError",
     "OptimizerServiceResponseError",
@@ -179,6 +185,78 @@ class OptimizerJobResultResponse(BaseModel):
     error: str | None = Field(None, description="Optional failure description")
 
 
+class OptimizerPlanPayload(BaseModel):
+    """Representation of optimisation plan metadata."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: str = Field(..., description="Unique identifier of the optimisation plan")
+    name: str = Field(..., description="Display name of the plan")
+    strategy: str = Field(..., description="Strategy identifier associated with the plan")
+    symbol: str = Field(..., description="Primary trading symbol for the plan")
+    algorithm: str = Field(..., description="Optimisation algorithm to execute")
+    base_metrics: list[str] = Field(default_factory=list, description="Base metrics to track")
+    feature_metrics: list[str] = Field(
+        default_factory=list,
+        description="Feature metrics used for extended evaluation",
+    )
+    parameters: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Optimiser parameter overrides for the plan",
+    )
+    start_date: str | None = Field(None, description="Inclusive backtest start date")
+    end_date: str | None = Field(None, description="Inclusive backtest end date")
+    frequency_minutes: int | None = Field(
+        None, description="Minutes between successive plan executions"
+    )
+    iterations: int | None = Field(None, description="Maximum number of optimisation iterations")
+    created_at: datetime = Field(..., description="Plan creation timestamp")
+    updated_at: datetime = Field(..., description="Timestamp of the last plan modification")
+    is_active: bool = Field(..., description="Whether the plan is currently scheduled")
+    last_run_at: datetime | None = Field(
+        None, description="Timestamp of the most recent plan execution"
+    )
+
+
+class OptimizerPlanResponse(BaseModel):
+    """Envelope returned when querying a single plan."""
+
+    plan: OptimizerPlanPayload
+
+
+class OptimizerPlanListResponse(BaseModel):
+    """Response payload returned when listing plans."""
+
+    plans: list[OptimizerPlanPayload] = Field(default_factory=list)
+
+
+class OptimizerPlanReportPayload(BaseModel):
+    """Representation of an optimisation plan execution report."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    task_id: str = Field(..., description="Identifier of the execution task")
+    state: str = Field(..., description="Current task state")
+    created_at: datetime = Field(..., description="Task creation timestamp")
+    completed_at: datetime | None = Field(None, description="Task completion timestamp")
+    report: dict[str, Any] | None = Field(None, description="Structured optimisation result")
+    runtime: dict[str, Any] | None = Field(None, description="Runtime metrics snapshot")
+    message: str | None = Field(None, description="Optional status message")
+
+
+class OptimizerPlanReportListResponse(BaseModel):
+    """Envelope wrapping a collection of plan execution reports."""
+
+    reports: list[OptimizerPlanReportPayload] = Field(default_factory=list)
+
+
+class OptimizerPlanRunResponse(BaseModel):
+    """Response payload returned when triggering a plan execution."""
+
+    plan: OptimizerPlanPayload
+    report: OptimizerPlanReportPayload
+
+
 class OptimizerServiceError(RuntimeError):
     """Base exception raised for optimizer proxy failures."""
 
@@ -290,6 +368,91 @@ class OptimizerServiceClient:
             if isinstance(item, Mapping):
                 coverage.append(OptimizerDomCoveragePayload.model_validate(item))
         return coverage
+
+    async def list_plans(self) -> OptimizerPlanListResponse:
+        """Retrieve all optimisation plans."""
+
+        response = await self._request("GET", "/optimize/plans")
+        return OptimizerPlanListResponse.model_validate(response)
+
+    async def create_plan(self, payload: Mapping[str, Any]) -> OptimizerPlanPayload:
+        """Create a new optimisation plan."""
+
+        response = await self._request("POST", "/optimize/plans", json=dict(payload))
+        plan = response.get("plan") if isinstance(response, Mapping) else None
+        if not isinstance(plan, Mapping):
+            raise OptimizerServiceResponseError(
+                502,
+                "Optimizer service returned an unexpected payload",
+            )
+        return OptimizerPlanPayload.model_validate(plan)
+
+    async def update_plan(
+        self, plan_id: str, payload: Mapping[str, Any]
+    ) -> OptimizerPlanPayload:
+        """Update an existing optimisation plan."""
+
+        response = await self._request(
+            "PATCH", f"/optimize/plans/{plan_id}", json=dict(payload)
+        )
+        plan = response.get("plan") if isinstance(response, Mapping) else None
+        if not isinstance(plan, Mapping):
+            raise OptimizerServiceResponseError(
+                502,
+                "Optimizer service returned an unexpected payload",
+            )
+        return OptimizerPlanPayload.model_validate(plan)
+
+    async def delete_plan(self, plan_id: str) -> bool:
+        """Delete a plan by identifier."""
+
+        response = await self._request("DELETE", f"/optimize/plans/{plan_id}")
+        if isinstance(response, Mapping):
+            deleted = response.get("deleted")
+            if isinstance(deleted, bool):
+                return deleted
+        raise OptimizerServiceResponseError(
+            502,
+            "Optimizer service returned an unexpected payload",
+        )
+
+    async def start_plan(self, plan_id: str) -> OptimizerPlanPayload:
+        """Mark a plan as active."""
+
+        response = await self._request("POST", f"/optimize/plans/{plan_id}/start")
+        plan = response.get("plan") if isinstance(response, Mapping) else None
+        if not isinstance(plan, Mapping):
+            raise OptimizerServiceResponseError(
+                502,
+                "Optimizer service returned an unexpected payload",
+            )
+        return OptimizerPlanPayload.model_validate(plan)
+
+    async def stop_plan(self, plan_id: str) -> OptimizerPlanPayload:
+        """Mark a plan as inactive."""
+
+        response = await self._request("POST", f"/optimize/plans/{plan_id}/stop")
+        plan = response.get("plan") if isinstance(response, Mapping) else None
+        if not isinstance(plan, Mapping):
+            raise OptimizerServiceResponseError(
+                502,
+                "Optimizer service returned an unexpected payload",
+            )
+        return OptimizerPlanPayload.model_validate(plan)
+
+    async def run_plan(self, plan_id: str) -> OptimizerPlanRunResponse:
+        """Trigger plan execution and return the resulting snapshot."""
+
+        response = await self._request("POST", f"/optimize/plans/{plan_id}/run")
+        return OptimizerPlanRunResponse.model_validate(response)
+
+    async def list_plan_reports(self, plan_id: str) -> OptimizerPlanReportListResponse:
+        """List execution reports for a plan."""
+
+        response = await self._request(
+            "GET", f"/optimize/plans/{plan_id}/reports"
+        )
+        return OptimizerPlanReportListResponse.model_validate(response)
 
     async def _ensure_client(self) -> httpx.AsyncClient:
         if self._client is None:
