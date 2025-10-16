@@ -9,6 +9,7 @@ import type { RootState } from '@store/index';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import {
   loadOptimizerJobResult,
+  loadOptimizerDomCoverage,
   loadOptimizerJobs,
   refreshOptimizerJob,
   submitOptimizerJob
@@ -29,6 +30,9 @@ function OptimizerPage() {
   const fallbackMode = useAppSelector((state) => state.optimizer.fallbackMode);
   const submissionStatus = useAppSelector((state) => state.optimizer.submissionStatus);
   const submissionError = useAppSelector((state) => state.optimizer.submissionError);
+  const domCoverage = useAppSelector((state) => state.optimizer.domCoverage);
+  const domCoverageStatus = useAppSelector((state) => state.optimizer.domCoverageStatus);
+  const domCoverageError = useAppSelector((state) => state.optimizer.domCoverageError);
   const token = useAppSelector((state) => state.auth.token);
 
   const realtimeRef = useRef<OptimizerRealtimeClient | null>(null);
@@ -62,6 +66,12 @@ function OptimizerPage() {
     () => jobs.find((job) => job.id === selectedId) ?? null,
     [jobs, selectedId]
   );
+
+  useEffect(() => {
+    if (selectedJob) {
+      void dispatch(loadOptimizerDomCoverage({ jobId: selectedJob.id }));
+    }
+  }, [dispatch, selectedJob?.id, selectedJob?.updatedAt]);
 
   if ((status === 'loading' && jobs.length === 0) || (status === 'idle' && !token)) {
     return <LoadingIndicator message="正在加载优化任务..." />;
@@ -113,12 +123,24 @@ function OptimizerPage() {
           jobs={jobs}
           selectedId={selectedId}
           fallbackMode={fallbackMode}
+          domCoverage={domCoverage}
+          domCoverageStatus={domCoverageStatus}
+          domCoverageError={domCoverageError}
+          onReloadDomCoverage={
+            selectedId ? () => dispatch(loadOptimizerDomCoverage({ jobId: selectedId })) : undefined
+          }
           onSelect={(jobId) => {
             dispatch(selectOptimizerJob(jobId));
           }}
         />
         <OptimizerJobDetail
           job={selectedJob}
+          domCoverage={domCoverage}
+          domCoverageStatus={domCoverageStatus}
+          domCoverageError={domCoverageError}
+          onReloadDomCoverage={
+            selectedId ? () => dispatch(loadOptimizerDomCoverage({ jobId: selectedId })) : undefined
+          }
           onRefresh={selectedId ? () => dispatch(refreshOptimizerJob({ jobId: selectedId })) : undefined}
           onLoadResult={selectedId ? () => dispatch(loadOptimizerJobResult({ jobId: selectedId })) : undefined}
         />
