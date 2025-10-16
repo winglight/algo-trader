@@ -17,15 +17,21 @@ from .metrics import (
 from .runtime import DomRuntimeTelemetryService
 from .dom_service import RedisDomService
 from .registry import StrategyRegistry
-from .repository import StrategyRepository, StrategyRiskSettingsRepository
+from .repository import (
+    StrategyRepository,
+    StrategyRiskSettingsRecord,
+    StrategyRiskSettingsRepository,
+)
 from .runner import StrategyRunner
-from .base import StrategyManager, StrategyRegistrationError
+from .base import BaseStrategy, StrategyManager, StrategyRegistrationError
 from .templates import DomMomentumStrategy, MeanReversionStrategy
+from .orders_client import AsyncOrdersClient, StrategyOrderExecutor
 
 from ..app_logging.config import LoggingConfig
 from ..redis_client.manager import RedisClientManager
 from ..redis_client.pubsub import PubSubChannel
 from ..common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
+from ..risk.strategy_manager import StrategyRiskConfig, StrategyRiskManager
 
 __all__ = ["StrategyServiceResources"]
 
@@ -54,6 +60,9 @@ class StrategyServiceResources:
     runtime_telemetry: DomRuntimeTelemetryService | None = None
     market_data_bootstrapper: MarketDataSubscriptionBootstrapper | None = None
     dom_service: RedisDomService | None = None
+    risk_manager: StrategyRiskManager | None = None
+    orders_client: AsyncOrdersClient | None = None
+    order_executor: StrategyOrderExecutor | None = None
     _settings: "StrategyServiceSettings | None" = field(
         default=None, init=False, repr=False
     )
@@ -98,13 +107,46 @@ class StrategyServiceResources:
         if self.runtime_telemetry is None:
             self.runtime_telemetry = DomRuntimeTelemetryService()
         self.shared_dependencies.setdefault("runtime_telemetry", self.runtime_telemetry)
+        if self.risk_manager is None:
+            self.risk_manager = StrategyRiskManager()
+        self.shared_dependencies.setdefault("risk_manager", self.risk_manager)
         if self.repository is not None and self.risk_repository is None:
             self.risk_repository = StrategyRiskSettingsRepository(
                 self.repository.session_factory
             )
+        if (
+            self.orders_client is None
+            and settings is not None
+            and settings.orders_service_base_url
+        ):
+            self.orders_client = AsyncOrdersClient(
+                settings.orders_service_base_url,
+                timeout=settings.orders_service_timeout,
+            )
+        if self.order_executor is None and self.orders_client is not None:
+            metadata_provider = self._build_strategy_metadata
+            position_provider = self.shared_dependencies.get("position_provider")
+            if position_provider is not None and not callable(position_provider):
+                position_provider = None
+            risk_evaluator = self.shared_dependencies.get("risk_evaluator")
+            evaluator_callable = (
+                risk_evaluator if callable(risk_evaluator) else None
+            )
+            self.order_executor = StrategyOrderExecutor(
+                self.orders_client,
+                risk_manager=self.risk_manager,
+                risk_evaluator=evaluator_callable,
+                metadata_provider=metadata_provider,
+                position_provider=position_provider,
+            )
         if self.runner_factory is None:
+            handler = (
+                self.order_executor.handle_orders
+                if self.order_executor is not None
+                else self._default_order_handler
+            )
             self.runner_factory = lambda manager: StrategyRunner(
-                manager, order_handler=self._default_order_handler
+                manager, order_handler=handler
             )
         for template in (DomMomentumStrategy, MeanReversionStrategy):
             try:
@@ -124,6 +166,16 @@ class StrategyServiceResources:
         self.shared_dependencies["event_dispatcher"] = runner.dispatch_market_event
         self.manager.set_shared_dependencies(**self.shared_dependencies)
         return runner
+
+    def _build_strategy_metadata(self, strategy: BaseStrategy) -> Mapping[str, Any]:
+        metadata: dict[str, Any] = {}
+        strategy_id = getattr(strategy, "name", None)
+        if strategy_id:
+            metadata["strategy_id"] = strategy_id
+        description = getattr(strategy, "description", None)
+        if description:
+            metadata["strategy_name"] = description
+        return metadata
 
     def set_market_data_dependencies(
         self,
@@ -166,7 +218,19 @@ class StrategyServiceResources:
             except StrategyRegistrationError:
                 continue
             loaded.append(strategy.name)
+        await self.refresh_risk_settings()
         return loaded
+
+    async def refresh_risk_settings(self) -> None:
+        if self.risk_repository is None or self.risk_manager is None:
+            return
+        records = await self.risk_repository.list()
+        configs = [
+            _record_to_risk_config(record)
+            for record in records
+            if record is not None
+        ]
+        self.risk_manager.configure_strategies(configs)
 
     def refresh_templates(self) -> None:
         """Discover and register strategy templates from the configured package."""
@@ -260,3 +324,32 @@ class StrategyServiceResources:
         )
         self.dom_service = service
         self.shared_dependencies["dom_service"] = service
+
+
+def _record_to_risk_config(record: StrategyRiskSettingsRecord) -> StrategyRiskConfig:
+    max_position = (
+        float(record.max_position)
+        if record.max_position is not None
+        else None
+    )
+    max_trade_quantity = max_position
+    max_daily_loss = (
+        float(record.loss_threshold)
+        if record.loss_threshold is not None
+        else None
+    )
+    stop_timeout = None
+    if record.loss_duration_minutes is not None:
+        try:
+            stop_timeout = float(record.loss_duration_minutes) * 60.0
+        except (TypeError, ValueError):  # pragma: no cover - defensive
+            stop_timeout = None
+    return StrategyRiskConfig(
+        strategy_id=record.strategy_id,
+        max_position=max_position,
+        max_trade_quantity=max_trade_quantity,
+        max_daily_loss=max_daily_loss,
+        allow_add_ons=not record.forbid_pyramiding,
+        stop_timeout=stop_timeout,
+        stop_reason="strategy_risk_timeout",
+    )
