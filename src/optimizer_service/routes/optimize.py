@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+import os
+from pathlib import Path
+import re
+from typing import Iterable
+
 from fastapi import APIRouter, HTTPException, Query, Request, status
 
 from ..metadata import describe_dom_storage, list_dom_symbols
@@ -12,6 +18,7 @@ from ..schemas import (
     OptimizerPlanListResponse,
     OptimizerPlanModel,
     OptimizerPlanPayload,
+    OptimizerPlanDataRangeResponse,
     OptimizerPlanReportListResponse,
     OptimizerPlanReportModel,
     OptimizerPlanResponse,
@@ -44,6 +51,113 @@ def _get_plan_store(request: Request) -> OptimizerPlanStore:
             detail="Optimizer plan store unavailable",
         )
     return store
+
+
+def _resolve_dom_root(request: Request) -> Path:
+    settings = getattr(request.app.state, "settings", None)
+    if settings is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail="Service settings unavailable")
+    root_base = os.getenv("OPTIMIZER_MARKET_DATA_ROOT", settings.market_data_root)
+    dom_subdir = os.getenv("OPTIMIZER_MARKET_DATA_DOM_SUBDIR", settings.market_data_dom_subdirectory)
+    root = Path(root_base)
+    if not root.is_absolute():
+        root = Path.cwd() / root
+    dom_root = root / dom_subdir
+    return dom_root
+
+
+_ISO_DATE_PATTERN = re.compile(r"20\d{2}-[01]\d-[0-3]\d")
+_COMPACT_DATE_PATTERN = re.compile(r"20\d{6}")
+
+
+def _parse_date_token(token: str) -> datetime | None:
+    text = token.strip()
+    if not text:
+        return None
+    for fmt in ("%Y-%m-%d", "%Y%m%d"):
+        try:
+            return datetime.strptime(text[: len(fmt)], fmt)
+        except ValueError:
+            continue
+    digits = re.sub(r"[^0-9]", "", text)
+    if len(digits) >= 8:
+        try:
+            return datetime.strptime(digits[:8], "%Y%m%d")
+        except ValueError:
+            return None
+    return None
+
+
+def _extract_dates_from_name(name: str) -> set[datetime]:
+    results: set[datetime] = set()
+    text = name.strip()
+    if not text:
+        return results
+    if "=" in text:
+        _, value = text.split("=", 1)
+        parsed = _parse_date_token(value)
+        if parsed is not None:
+            results.add(parsed)
+        text = value
+    for token in _ISO_DATE_PATTERN.findall(text):
+        parsed = _parse_date_token(token)
+        if parsed is not None:
+            results.add(parsed)
+    digits_only = re.sub(r"[^0-9]", "", text)
+    for token in _COMPACT_DATE_PATTERN.findall(digits_only):
+        parsed = _parse_date_token(token)
+        if parsed is not None:
+            results.add(parsed)
+    return results
+
+
+def _iter_symbol_directories(dom_root: Path) -> Iterable[Path]:
+    if not dom_root.exists():
+        return []
+    return [entry for entry in dom_root.iterdir() if entry.is_dir()]
+
+
+def _match_symbol_directory(symbol: str, entry: Path) -> bool:
+    name = entry.name.strip()
+    if not name:
+        return False
+    candidate = name
+    if "=" in name:
+        prefix, value = name.split("=", 1)
+        if prefix.strip().lower() != "symbol":
+            return False
+        candidate = value
+    return candidate.strip().upper() == symbol
+
+
+def _find_symbol_directory(dom_root: Path, symbol: str) -> Path | None:
+    normalised = symbol.strip().upper()
+    if not normalised:
+        return None
+    direct_candidates = [
+        dom_root / normalised,
+        dom_root / f"symbol={normalised}",
+    ]
+    for candidate in direct_candidates:
+        if candidate.exists() and candidate.is_dir():
+            return candidate
+    for entry in _iter_symbol_directories(dom_root):
+        if _match_symbol_directory(normalised, entry):
+            return entry
+    return None
+
+
+def _collect_date_bounds(symbol_dir: Path) -> tuple[datetime | None, datetime | None]:
+    dates: set[datetime] = set()
+    for path in symbol_dir.rglob("*"):
+        if path.is_dir():
+            dates.update(_extract_dates_from_name(path.name))
+        elif path.is_file():
+            dates.update(_extract_dates_from_name(path.stem))
+    if not dates:
+        return None, None
+    ordered = sorted(dates)
+    return ordered[0], ordered[-1]
 
 
 @router.get("/metadata", response_model=OptimizerMetadataResponse)
@@ -79,6 +193,49 @@ async def list_parameter_groups() -> OptimizerParameterGroupsResponse:
     """Return optimisation comparison groups."""
 
     return OptimizerParameterGroupsResponse(groups=[])
+
+
+@router.get("/plans/data-range", response_model=OptimizerPlanDataRangeResponse)
+async def get_plan_data_range(request: Request, symbol: str = Query(...)) -> OptimizerPlanDataRangeResponse:
+    """Return available DOM data range for ``symbol``."""
+
+    if not symbol or not symbol.strip():
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="symbol is required")
+    dom_root = _resolve_dom_root(request)
+    if not dom_root.exists():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="DOM dataset not found")
+
+    symbol_dir = _find_symbol_directory(dom_root, symbol)
+    if symbol_dir is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="symbol not found")
+
+    has_files = any(path.is_file() for path in symbol_dir.rglob("*"))
+    if not has_files:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="symbol not found")
+
+    start_dt, end_dt = _collect_date_bounds(symbol_dir)
+    if start_dt is None or end_dt is None:
+        try:
+            summary = describe_dom_storage(symbol)
+        except RuntimeError as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        start_iso = summary.get("earliest_iso") if isinstance(summary, dict) else None
+        end_iso = summary.get("latest_iso") if isinstance(summary, dict) else None
+        if isinstance(start_iso, str):
+            try:
+                start_dt = datetime.fromisoformat(start_iso)
+            except ValueError:
+                start_dt = None
+        if isinstance(end_iso, str):
+            try:
+                end_dt = datetime.fromisoformat(end_iso)
+            except ValueError:
+                end_dt = None
+
+    return OptimizerPlanDataRangeResponse(
+        start_date=start_dt.date().isoformat() if start_dt is not None else None,
+        end_date=end_dt.date().isoformat() if end_dt is not None else None,
+    )
 
 
 @router.get("/plans", response_model=OptimizerPlanListResponse)
