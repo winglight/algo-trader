@@ -1036,7 +1036,9 @@ function StrategyDetailPanel({
   const candlesLoading = candlesStatus === 'loading';
   const candlesFailed = candlesStatus === 'failed';
 
-  const strategyFilePath = strategy?.filePath ?? null;
+  const strategyFilePath = strategy?.filePath
+    ? strategy.filePath.trim() || null
+    : null;
 
   const optimizerAssessment = useMemo(() => {
     const origin = (detail?.strategyOrigin ?? strategy?.strategyOrigin ?? '').toLowerCase();
@@ -1364,7 +1366,9 @@ function StrategyDetailPanel({
       <header className={styles.panelHeader}>
         <div className={styles.headerMeta}>
           <h2 className={styles.panelTitle}>
-            {strategy?.name ?? ''} - {strategy?.symbol ?? ''}
+            {`${strategy?.name ?? ''} - ${strategy?.symbol ?? ''} - 策略python文件：${
+              strategyFilePath ?? '未配置'
+            }`}
           </h2>
           <div className={styles.metaGrid}>
             <div className={styles.metaItem}>

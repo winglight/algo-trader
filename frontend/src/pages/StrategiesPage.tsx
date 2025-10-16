@@ -16,6 +16,7 @@ import {
   loadStrategyFiles,
   startStrategy,
   stopStrategy,
+  deleteStrategy,
   createStrategy,
   updateStrategy,
   type SaveStrategyArgs
@@ -229,6 +230,9 @@ function StrategiesPage() {
           }}
           onStop={(id) => {
             void dispatch(stopStrategy({ strategyId: id }));
+          }}
+          onDelete={(id) => {
+            void dispatch(deleteStrategy({ strategyId: id }));
           }}
         />
         <StrategyDetailPanel
