@@ -974,6 +974,12 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
         "end_at": "2024-06-14T00:00:00+00:00",
         "generated_at": "2024-06-14T00:05:30+00:00",
     }
+    metadata_payload = {
+        "base_metrics": ["sharpe", "sortino"],
+        "feature_metrics": ["drawdown"],
+        "algorithms": ["grid", "bayesian"],
+        "defaults": {"algorithm": "grid"},
+    }
     plan_state: dict[str, Any] = {
         "id": "plan-1",
         "name": "Plan Alpha",
@@ -1019,6 +1025,8 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
             return httpx.Response(200, json={"job": job_payload})
         if request.url.path == "/optimizer/tasks/demo-job/result":
             return httpx.Response(200, json=result_payload)
+        if request.url.path == "/optimize/metadata" and request.method == "GET":
+            return httpx.Response(200, json=metadata_payload)
         if request.url.path == "/optimize/dom/coverage" and request.method == "GET":
             symbol = request.url.params.get("symbol")
             if symbol == "FAIL":
@@ -1627,6 +1635,12 @@ def test_optimizer_proxy_routes(
     assert job_payload["job_id"] == "demo-job"
     assert job_payload["status"] == "completed"
 
+    metadata = client.get("/optimizer/metadata", headers=headers)
+    assert metadata.status_code == 200
+    metadata_body = metadata.json()
+    assert metadata_body["algorithms"] == ["grid", "bayesian"]
+    assert metadata_body["defaults"]["algorithm"] == "grid"
+
     listing = client.get("/optimizer/tasks", headers=headers)
     assert listing.status_code == 200
     assert listing.json()["items"]
@@ -1712,6 +1726,10 @@ def test_optimizer_proxy_routes(
     compat_listing = client.get("/api/optimizer/tasks", headers=headers)
     assert compat_listing.status_code == 200
 
+    compat_metadata = client.get("/api/optimizer/metadata", headers=headers)
+    assert compat_metadata.status_code == 200
+    assert compat_metadata.json()["base_metrics"] == ["sharpe", "sortino"]
+
     compat_coverage = client.get(
         "/api/optimizer/dom/coverage",
         params={"symbol": "ESM4"},
@@ -1745,6 +1763,13 @@ def test_optimizer_proxy_routes(
         if entry["path"] == f"/optimize/plans/{plan_id}/run" and entry["method"] == "POST"
     )
     assert plan_run_entry["path"].endswith("/run")
+
+    metadata_entry = next(
+        entry
+        for entry in captured
+        if entry["path"] == "/optimize/metadata" and entry["method"] == "GET"
+    )
+    assert metadata_entry["params"] == {}
 
     settings = client.app.state.settings  # type: ignore[attr-defined]
     assert any(doc.name == "optimizer" for doc in settings.service_docs)
