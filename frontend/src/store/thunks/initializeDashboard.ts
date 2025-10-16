@@ -17,7 +17,12 @@ import {
 import { listOrders } from '@services/ordersApi';
 import { listNotifications } from '@services/notificationsApi';
 import { fetchMarketDirectory } from '@services/marketDirectoryApi';
-import { loadMarketSnapshot, resolveDurationSeconds } from '@services/marketApi';
+import {
+  loadMarketSnapshot,
+  MarketApiError,
+  resolveDurationSeconds
+} from '@services/marketApi';
+import type { MarketSnapshotResult } from '@services/marketApi';
 import {
   fetchRiskEvents,
   fetchRiskMetrics,
@@ -256,17 +261,24 @@ export const initializeDashboard = createAsyncThunk<DashboardInitializationPaylo
     let marketTicker: DashboardData['marketTicker'] = null;
 
     if (selectedSymbol && selectedTimeframe) {
+      let marketSnapshot: MarketSnapshotResult | null = null;
       try {
-        const marketSnapshot = await loadMarketSnapshot(token, {
+        marketSnapshot = await loadMarketSnapshot(token, {
           symbol: selectedSymbol,
           timeframe: selectedTimeframe,
           durationSeconds: resolveDurationSeconds(preferredDefaultDuration) ?? undefined
         });
+      } catch (error) {
+        if (error instanceof MarketApiError && error.status === 503) {
+          // 行情服务暂不可用，保留空快照
+        } else {
+          console.warn('加载行情快照失败，将使用空图表：', error);
+        }
+      }
+      if (marketSnapshot) {
         marketKline = marketSnapshot.kline ?? null;
         marketAvailability = marketSnapshot.availability ?? null;
         marketTicker = marketSnapshot.ticker ?? null;
-      } catch (error) {
-        console.warn('加载行情快照失败，将使用空图表：', error);
       }
     }
 
