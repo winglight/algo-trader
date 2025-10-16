@@ -56,7 +56,7 @@ function DomTrendChart({ data }: DomTrendChartProps) {
           <stop offset="100%" stopColor="rgba(59, 130, 246, 0.05)" />
         </linearGradient>
       </defs>
-      <rect x={0} y={0} width={VIEW_WIDTH} height={VIEW_HEIGHT} fill="rgba(15, 23, 42, 0.55)" rx={12} />
+      <rect x={0} y={0} width={VIEW_WIDTH} height={VIEW_HEIGHT} fill="#ffffff" rx={12} />
       <line
         x1={0}
         y1={ratioToY(0)}
