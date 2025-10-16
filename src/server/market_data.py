@@ -1334,12 +1334,14 @@ class MarketDataServiceClient:
 
         context = self._normalizer.resolve(symbol, sec_type, metadata)
 
-        scale = _coerce_scale_value(data.get("price_scale"))
-        explicit_scale = scale
-        if explicit_scale is None:
-            explicit_scale = _coerce_scale_value(metadata.get("price_scale"))
-        if explicit_scale is not None:
-            scale = explicit_scale
+        payload_scale = _coerce_scale_value(data.get("price_scale"))
+        metadata_scale = _coerce_scale_value(metadata.get("price_scale"))
+        has_explicit_scale = payload_scale is not None or metadata_scale is not None
+
+        if payload_scale is not None:
+            scale = payload_scale
+        elif metadata_scale is not None:
+            scale = metadata_scale
         elif scale_hint is not None:
             scale = scale_hint
         else:
@@ -1361,17 +1363,20 @@ class MarketDataServiceClient:
         data["price_scale"] = scale
         data["price_scale_source"] = source
 
-        if kind == "ticker":
-            for field in _TICKER_PRICE_FIELDS:
-                if field in data:
-                    data[field] = _scale_numeric(data.get(field), scale)
-        elif kind == "bar":
-            for field in _BAR_PRICE_FIELDS:
-                if field in data:
-                    data[field] = _scale_numeric(data.get(field), scale)
-        elif kind == "dom":
-            data["bids"] = _scale_order_book_levels(data.get("bids"), scale)
-            data["asks"] = _scale_order_book_levels(data.get("asks"), scale)
+        legacy_payload = not has_explicit_scale
+
+        if legacy_payload:
+            if kind == "ticker":
+                for field in _TICKER_PRICE_FIELDS:
+                    if field in data:
+                        data[field] = _scale_numeric(data.get(field), scale)
+            elif kind == "bar":
+                for field in _BAR_PRICE_FIELDS:
+                    if field in data:
+                        data[field] = _scale_numeric(data.get(field), scale)
+            elif kind == "dom":
+                data["bids"] = _scale_order_book_levels(data.get("bids"), scale)
+                data["asks"] = _scale_order_book_levels(data.get("asks"), scale)
 
         return data
 

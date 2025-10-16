@@ -138,7 +138,7 @@ async def test_forward_redis_events_maps_and_broadcasts(anyio_backend: str) -> N
 
 
 @pytest.mark.anyio
-async def test_forward_redis_events_normalizes_missing_price_scale(anyio_backend: str) -> None:
+async def test_forward_redis_events_preserves_explicit_price_scale(anyio_backend: str) -> None:
     if anyio_backend != "asyncio":
         pytest.skip("forward_redis_events tests require the asyncio backend")
 
@@ -146,6 +146,70 @@ async def test_forward_redis_events_normalizes_missing_price_scale(anyio_backend
     client = DummyWebSocket()
     await hub.register_client("client-2", client)
     await hub.subscribe("client-2", ["market.ticker"])
+
+    pubsub = FakePubSub()
+    redis = FakeRedis(pubsub)
+    manager = FakeRedisManager(redis)
+
+    stop_event = asyncio.Event()
+    task = asyncio.create_task(
+        forward_redis_events(
+            manager,
+            hub,
+            ["stream.market.ticker"],
+            stop_event=stop_event,
+            channel_prefix="stream.",
+            listen_timeout=0.05,
+        )
+    )
+
+    payload = {
+        "subscription_id": "sub-raw",
+        "symbol": "MNQ",
+        "sec_type": "FUT",
+        "bid": 20100.0,
+        "ask": 20100.5,
+        "last": 20100.25,
+        "mid_price": 20100.25,
+        "spread": 0.5,
+        "metadata": {"price_scale": 0.5, "price_scale_source": "service"},
+        "price_scale": 0.5,
+        "price_scale_source": "service",
+    }
+
+    await pubsub.messages.put(
+        {
+            "channel": b"stream.market.ticker",
+            "data": json.dumps(payload).encode("utf-8"),
+        }
+    )
+
+    message = await client.next_message()
+    assert message["type"] == "event"
+    assert message["event"] == "market.ticker"
+    forwarded = message["payload"]
+
+    assert forwarded["bid"] == pytest.approx(20100.0)
+    assert forwarded["ask"] == pytest.approx(20100.5)
+    assert forwarded["last"] == pytest.approx(20100.25)
+    assert forwarded["price_scale"] == pytest.approx(0.5)
+    assert forwarded["price_scale_source"] == "service"
+    assert forwarded["metadata"]["price_scale"] == pytest.approx(0.5)
+    assert forwarded["metadata"]["price_scale_source"] == "service"
+
+    stop_event.set()
+    await asyncio.wait_for(task, 1.0)
+
+
+@pytest.mark.anyio
+async def test_forward_redis_events_normalizes_missing_price_scale(anyio_backend: str) -> None:
+    if anyio_backend != "asyncio":
+        pytest.skip("forward_redis_events tests require the asyncio backend")
+
+    hub = WebSocketHub()
+    client = DummyWebSocket()
+    await hub.register_client("client-3", client)
+    await hub.subscribe("client-3", ["market.ticker"])
 
     pubsub = FakePubSub()
     redis = FakeRedis(pubsub)
