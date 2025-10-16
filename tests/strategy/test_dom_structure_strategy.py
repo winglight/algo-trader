@@ -14,6 +14,10 @@ from src.strategies.templates import DomStructureStrategy
 from src.server.market_data import MarketDataServiceUnavailable
 
 
+async def _noop_dispatcher(*_args, **_kwargs) -> None:
+    return None
+
+
 class DummyDomService:
     def __init__(self) -> None:
         self.listeners: list[Callable[[DomSnapshot], Awaitable[None] | None]] = []
@@ -80,7 +84,7 @@ def test_strategy_start_and_stop_wires_dom_service() -> None:
 async def _run_start_and_stop() -> None:
     service = DummyDomService()
     strategy = DomStructureStrategy(name="dom-structure", symbol="ES")
-    strategy.set_dependencies(dom_service=service)
+    strategy.set_dependencies(dom_service=service, event_dispatcher=_noop_dispatcher)
 
     assert strategy.start() is True
     await asyncio.sleep(0)
@@ -101,7 +105,7 @@ def test_strategy_retries_dom_subscription(caplog, monkeypatch) -> None:
 async def _run_subscription_retry(caplog, monkeypatch) -> None:
     service = FlakyDomService()
     strategy = DomStructureStrategy(name="dom-structure", symbol="ES")
-    strategy.set_dependencies(dom_service=service)
+    strategy.set_dependencies(dom_service=service, event_dispatcher=_noop_dispatcher)
 
     sleep_delays: list[float] = []
     original_sleep = asyncio.sleep
@@ -156,7 +160,7 @@ async def _run_emits_signal() -> None:
         fake_breakout_max=None,
         momentum_tick_threshold=0.0,
     )
-    strategy.set_dependencies(dom_service=service)
+    strategy.set_dependencies(dom_service=service, event_dispatcher=_noop_dispatcher)
 
     assert strategy.start() is True
     await asyncio.sleep(0)
@@ -196,7 +200,11 @@ async def _run_respects_risk_block() -> None:
         fake_breakout_max=None,
         momentum_tick_threshold=0.0,
     )
-    strategy.set_dependencies(dom_service=service, risk_engine=BlockingRiskEngine())
+    strategy.set_dependencies(
+        dom_service=service,
+        risk_engine=BlockingRiskEngine(),
+        event_dispatcher=_noop_dispatcher,
+    )
 
     assert strategy.start() is True
     await asyncio.sleep(0)
@@ -234,7 +242,7 @@ async def _run_cooldown_prevents_duplicates() -> None:
         fake_breakout_max=None,
         momentum_tick_threshold=0.0,
     )
-    strategy.set_dependencies(dom_service=service)
+    strategy.set_dependencies(dom_service=service, event_dispatcher=_noop_dispatcher)
 
     assert strategy.start() is True
     await asyncio.sleep(0)
