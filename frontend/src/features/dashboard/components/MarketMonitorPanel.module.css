@@ -115,9 +115,9 @@
 .toolbarDistribution {
   display: flex;
   align-items: center;
-  flex: 1 1 480px;
-  min-width: min(440px, 100%);
-  max-width: min(840px, 100%);
+  flex: 1 1 0;
+  min-width: 0;
+  width: 100%;
   padding: 0.45rem 0.65rem;
   border-radius: 12px;
   background: #ffffff;
