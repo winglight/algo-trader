@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from fastapi import status
 from starlette.websockets import WebSocketState
 
-from server.websocket import WebSocketHub
+from src.server.websocket import WebSocketHub
 
 
 class DummyWebSocket:
