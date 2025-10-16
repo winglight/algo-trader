@@ -1,0 +1,36 @@
+import type { OptimizerCombinationResult } from '@features/optimizer/types';
+
+export interface OptimizerPlan {
+  id: string;
+  name: string;
+  strategy: string;
+  symbol: string;
+  algorithm: string;
+  baseMetrics: string[];
+  featureMetrics: string[];
+  parameters: Record<string, unknown>;
+  startDate: string | null;
+  endDate: string | null;
+  frequencyMinutes: number | null;
+  iterations: number | null;
+  createdAt: string;
+  updatedAt: string;
+  isActive: boolean;
+  lastRunAt: string | null;
+}
+
+export interface OptimizerPlanReport {
+  taskId: string;
+  state: string;
+  createdAt: string;
+  completedAt: string | null;
+  report: Record<string, unknown> | null;
+  runtime: Record<string, unknown> | null;
+  message: string | null;
+  combinations: OptimizerCombinationResult[];
+}
+
+export interface OptimizerPlanRunResult {
+  plan: OptimizerPlan;
+  report: OptimizerPlanReport;
+}
