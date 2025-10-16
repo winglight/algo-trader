@@ -43,6 +43,12 @@ class RiskServiceSettings:
     market_data_dom_channel: str = "market.dom"
     market_data_ticker_channel: str = "market.ticker"
     market_data_bar_channel: str = "market.bar"
+    market_data_rest_base_url: str | None = "http://127.0.0.1:8102"
+    market_data_rest_timeout: float = 5.0
+    market_data_rest_instruments: Tuple[Tuple[str, str | None], ...] = tuple()
+    market_data_dom_throttle_seconds: float | None = None
+    market_data_ticker_throttle_seconds: float | None = 0.25
+    market_data_bar_throttle_seconds: float | None = None
     account_channel_prefix: str = ""
     account_positions_channel: str = "account.positions"
     price_normalization_rules: Mapping[str, float] = field(
@@ -60,6 +66,36 @@ def _coerce_bool(value: str | None, *, default: bool) -> bool:
     if value is None:
         return default
     return value.lower() in {"1", "true", "yes", "on"}
+
+
+def _coerce_optional_float(value: str | None, *, default: float | None) -> float | None:
+    if value is None or value.strip() == "":
+        return default
+    try:
+        return float(value)
+    except ValueError:
+        return default
+
+
+def _parse_symbol_timeframes(value: str | None) -> Tuple[Tuple[str, str | None], ...]:
+    if not value:
+        return tuple()
+
+    parsed: list[Tuple[str, str | None]] = []
+    for segment in value.split(","):
+        token = segment.strip()
+        if not token:
+            continue
+        if ":" in token:
+            symbol_raw, timeframe_raw = token.split(":", 1)
+            symbol = symbol_raw.strip().upper()
+            timeframe = timeframe_raw.strip() or None
+        else:
+            symbol = token.strip().upper()
+            timeframe = None
+        if symbol:
+            parsed.append((symbol, timeframe))
+    return tuple(parsed)
 
 
 def load_risk_service_settings(env: dict[str, str] | None = None) -> RiskServiceSettings:
@@ -112,6 +148,33 @@ def load_risk_service_settings(env: dict[str, str] | None = None) -> RiskService
     market_data_bar_channel = env.get(
         "MARKET_DATA_REDIS_BAR_CHANNEL", defaults.market_data_bar_channel
     )
+    market_data_rest_base_url = env.get(
+        "RISK_MARKET_DATA_BASE_URL",
+        defaults.market_data_rest_base_url or "",
+    ) or None
+    market_data_rest_timeout_raw = env.get("RISK_MARKET_DATA_TIMEOUT")
+    market_data_rest_timeout = _coerce_optional_float(
+        market_data_rest_timeout_raw,
+        default=defaults.market_data_rest_timeout,
+    )
+    if market_data_rest_timeout is None:
+        market_data_rest_timeout = defaults.market_data_rest_timeout
+    market_data_rest_instruments = (
+        _parse_symbol_timeframes(env.get("RISK_MARKET_DATA_SYMBOLS"))
+        or defaults.market_data_rest_instruments
+    )
+    dom_throttle_seconds = _coerce_optional_float(
+        env.get("RISK_MARKET_DATA_DOM_THROTTLE_SECONDS"),
+        default=defaults.market_data_dom_throttle_seconds,
+    )
+    ticker_throttle_seconds = _coerce_optional_float(
+        env.get("RISK_MARKET_DATA_TICKER_THROTTLE_SECONDS"),
+        default=defaults.market_data_ticker_throttle_seconds,
+    )
+    bar_throttle_seconds = _coerce_optional_float(
+        env.get("RISK_MARKET_DATA_BAR_THROTTLE_SECONDS"),
+        default=defaults.market_data_bar_throttle_seconds,
+    )
     account_channel_prefix = env.get(
         "ACCOUNT_REDIS_CHANNEL_PREFIX", defaults.account_channel_prefix
     )
@@ -144,6 +207,12 @@ def load_risk_service_settings(env: dict[str, str] | None = None) -> RiskService
         market_data_dom_channel=market_data_dom_channel,
         market_data_ticker_channel=market_data_ticker_channel,
         market_data_bar_channel=market_data_bar_channel,
+        market_data_rest_base_url=market_data_rest_base_url,
+        market_data_rest_timeout=market_data_rest_timeout,
+        market_data_rest_instruments=market_data_rest_instruments,
+        market_data_dom_throttle_seconds=dom_throttle_seconds,
+        market_data_ticker_throttle_seconds=ticker_throttle_seconds,
+        market_data_bar_throttle_seconds=bar_throttle_seconds,
         account_channel_prefix=account_channel_prefix,
         account_positions_channel=account_positions_channel,
         price_normalization_rules=price_normalization_rules,

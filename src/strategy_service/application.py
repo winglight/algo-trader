@@ -13,6 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from ..app_logging.environment import build_logging_config
 from ..app_logging.setup import setup_logging
+from ..common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
 from ..database.engine import AsyncEngine, create_async_engine
 from ..database.settings import DatabaseSettings
 from ..server.docs_ui import configure_redoc_docs
@@ -34,6 +35,7 @@ __all__ = ["create_app"]
 LOGGER = logging.getLogger(__name__)
 
 _TRUTHY = {"1", "true", "yes", "on"}
+_MARKET_DATA_OWNER_ID = "strategy-service"
 
 
 def _should_auto_configure_database(env: Mapping[str, str]) -> bool:
@@ -169,6 +171,19 @@ def create_app(
     provided_resources = resources
     resources = resources or StrategyServiceResources()
 
+    market_data_helper = resources.market_data_bootstrapper
+    helper_created = False
+    if (
+        market_data_helper is None
+        and settings.market_data_rest_base_url
+    ):
+        market_data_helper = MarketDataSubscriptionBootstrapper(
+            settings.market_data_rest_base_url,
+            timeout=settings.market_data_rest_timeout,
+        )
+        resources.market_data_bootstrapper = market_data_helper
+        helper_created = True
+
     if provided_resources is None and resources.logging_config is None:
         resources.logging_config = build_logging_config(
             module_name="strategy_service",
@@ -177,6 +192,8 @@ def create_app(
         )
 
     resources.initialise(settings)
+    if market_data_helper is not None:
+        resources.set_market_data_dependencies(bootstrapper=market_data_helper)
     _auto_configure_redis_manager(resources, os.environ)
 
     # Ensure the metrics scheduler honours the configured refresh interval when we
@@ -201,6 +218,7 @@ def create_app(
         risk_repository = resources.risk_repository
         redis_client = None
         logger_handle = None
+        ensured_subscriptions: list[tuple[str, str | None]] = []
 
         if resources.logging_config is not None:
             logger_handle = setup_logging(resources.logging_config)
@@ -237,7 +255,10 @@ def create_app(
             if resources.pubsub_channel is None:
                 resources.pubsub_channel = PubSubChannel(resources.redis_manager)
             if "pubsub" not in resources.shared_dependencies:
-                resources.set_market_data_dependencies(pubsub=resources.pubsub_channel)
+                resources.set_market_data_dependencies(
+                    pubsub=resources.pubsub_channel,
+                    bootstrapper=market_data_helper,
+                )
 
         if repository is not None:
             try:
@@ -268,6 +289,38 @@ def create_app(
         app.state.strategy_resources = resources
         app.state.strategy_settings = settings
         app.state.strategy_runtime_telemetry = resources.runtime_telemetry
+        if market_data_helper is not None:
+            app.state.market_data_bootstrapper = market_data_helper
+
+        if market_data_helper is not None and settings.market_data_rest_instruments:
+            throttles: dict[str, float | None] = {}
+            if settings.market_data_dom_throttle_seconds is not None:
+                throttles["dom"] = settings.market_data_dom_throttle_seconds
+            if settings.market_data_ticker_throttle_seconds is not None:
+                throttles["ticker"] = settings.market_data_ticker_throttle_seconds
+            if settings.market_data_bar_throttle_seconds is not None:
+                throttles["bar"] = settings.market_data_bar_throttle_seconds
+
+            if throttles:
+                for symbol, timeframe in settings.market_data_rest_instruments:
+                    try:
+                        await market_data_helper.ensure_subscription(
+                            _MARKET_DATA_OWNER_ID,
+                            symbol,
+                            timeframe,
+                            throttles,
+                        )
+                        ensured_subscriptions.append((symbol, timeframe))
+                    except Exception:  # pragma: no cover - defensive logging
+                        LOGGER.exception(
+                            "Failed to ensure strategy market data for %s (%s)",
+                            symbol,
+                            timeframe,
+                        )
+            else:  # pragma: no cover - configuration without enabled streams
+                LOGGER.warning(
+                    "Strategy market data helper configured without enabled streams",
+                )
 
         try:
             yield
@@ -275,6 +328,22 @@ def create_app(
             await runner.shutdown()
             if metrics_scheduler is not None:
                 await metrics_scheduler.shutdown()
+            if market_data_helper is not None:
+                for symbol, timeframe in ensured_subscriptions:
+                    try:
+                        await market_data_helper.release_subscription(
+                            _MARKET_DATA_OWNER_ID,
+                            symbol,
+                            timeframe,
+                        )
+                    except Exception:  # pragma: no cover - defensive cleanup
+                        LOGGER.exception(
+                            "Failed to release strategy market data for %s (%s)",
+                            symbol,
+                            timeframe,
+                        )
+                if helper_created:
+                    await market_data_helper.aclose()
             if database_engine is not None:
                 await database_engine.dispose()
             if resources.redis_manager is not None:

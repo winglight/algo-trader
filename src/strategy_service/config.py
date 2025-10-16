@@ -36,6 +36,12 @@ class StrategyServiceSettings:
     market_data_dom_channel: str = "market.dom"
     market_data_ticker_channel: str = "market.ticker"
     market_data_bar_channel: str = "market.bar"
+    market_data_rest_base_url: str | None = "http://127.0.0.1:8102"
+    market_data_rest_timeout: float = 5.0
+    market_data_rest_instruments: Tuple[Tuple[str, str | None], ...] = tuple()
+    market_data_dom_throttle_seconds: float | None = 0.05
+    market_data_ticker_throttle_seconds: float | None = 0.05
+    market_data_bar_throttle_seconds: float | None = 1.0
 
 
 def _split_env_list(value: str | None) -> tuple[str, ...]:
@@ -57,6 +63,36 @@ def _coerce_float(value: str | None, *, default: float) -> float:
         return float(value)
     except ValueError:
         return default
+
+
+def _coerce_optional_float(value: str | None, *, default: float | None) -> float | None:
+    if value is None or value.strip() == "":
+        return default
+    try:
+        return float(value)
+    except ValueError:
+        return default
+
+
+def _parse_symbol_timeframes(value: str | None) -> Tuple[Tuple[str, str | None], ...]:
+    if not value:
+        return tuple()
+
+    parsed: list[Tuple[str, str | None]] = []
+    for segment in value.split(","):
+        token = segment.strip()
+        if not token:
+            continue
+        if ":" in token:
+            symbol_raw, timeframe_raw = token.split(":", 1)
+            symbol = symbol_raw.strip().upper()
+            timeframe = timeframe_raw.strip() or None
+        else:
+            symbol = token.strip().upper()
+            timeframe = None
+        if symbol:
+            parsed.append((symbol, timeframe))
+    return tuple(parsed)
 
 
 def load_strategy_service_settings(
@@ -133,6 +169,33 @@ def load_strategy_service_settings(
     market_data_bar_channel = env.get(
         "MARKET_DATA_REDIS_BAR_CHANNEL", defaults.market_data_bar_channel
     )
+    market_data_rest_base_url = env.get(
+        "STRATEGY_MARKET_DATA_BASE_URL",
+        defaults.market_data_rest_base_url or "",
+    ) or None
+    market_data_rest_timeout_raw = env.get("STRATEGY_MARKET_DATA_TIMEOUT")
+    market_data_rest_timeout = _coerce_optional_float(
+        market_data_rest_timeout_raw,
+        default=defaults.market_data_rest_timeout,
+    )
+    if market_data_rest_timeout is None:
+        market_data_rest_timeout = defaults.market_data_rest_timeout
+    market_data_rest_instruments = (
+        _parse_symbol_timeframes(env.get("STRATEGY_MARKET_DATA_SYMBOLS"))
+        or defaults.market_data_rest_instruments
+    )
+    dom_throttle_seconds = _coerce_optional_float(
+        env.get("STRATEGY_MARKET_DATA_DOM_THROTTLE_SECONDS"),
+        default=defaults.market_data_dom_throttle_seconds,
+    )
+    ticker_throttle_seconds = _coerce_optional_float(
+        env.get("STRATEGY_MARKET_DATA_TICKER_THROTTLE_SECONDS"),
+        default=defaults.market_data_ticker_throttle_seconds,
+    )
+    bar_throttle_seconds = _coerce_optional_float(
+        env.get("STRATEGY_MARKET_DATA_BAR_THROTTLE_SECONDS"),
+        default=defaults.market_data_bar_throttle_seconds,
+    )
 
     return StrategyServiceSettings(
         app_name=app_name,
@@ -160,4 +223,10 @@ def load_strategy_service_settings(
         market_data_dom_channel=market_data_dom_channel,
         market_data_ticker_channel=market_data_ticker_channel,
         market_data_bar_channel=market_data_bar_channel,
+        market_data_rest_base_url=market_data_rest_base_url,
+        market_data_rest_timeout=market_data_rest_timeout,
+        market_data_rest_instruments=market_data_rest_instruments,
+        market_data_dom_throttle_seconds=dom_throttle_seconds,
+        market_data_ticker_throttle_seconds=ticker_throttle_seconds,
+        market_data_bar_throttle_seconds=bar_throttle_seconds,
     )
