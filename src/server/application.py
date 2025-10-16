@@ -61,7 +61,6 @@ except Exception:  # pragma: no cover - database optional
 from .notifications import NotificationManager, NotificationRepository
 from .notification_settings import NotificationDispatcher, NotificationSettingsManager
 from .market_data import BackfillManager, MarketDataCatalog, MarketDataServiceClient
-from .pricing import PriceNormalizer
 from .market_stream import MarketSubscriptionStreamManager
 from .market_subscriptions import MarketSubscriptionCoordinator
 from .backfill_worker import MarketDataBackfillWorker
@@ -511,13 +510,9 @@ def create_app(
 
     market_data_client = resources.market_data_client
     if market_data_client is None and settings.market_data_service_url:
-        price_normalizer = PriceNormalizer(
-            rules=settings.price_normalization_rules
-        )
         market_data_client = MarketDataServiceClient(
             settings.market_data_service_url,
             timeout=settings.market_data_request_timeout,
-            price_normalizer=price_normalizer,
         )
     app.state.market_data_client = market_data_client
 

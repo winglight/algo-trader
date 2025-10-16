@@ -237,31 +237,40 @@ def create_app(
 
         redis_client = None
         registrar: ServiceRegistrar | None = None
-        if resources.redis_manager is not None:
+        redis_manager_for_cleanup = resources.redis_manager
+        active_redis_manager = resources.redis_manager
+        if active_redis_manager is not None:
             try:
-                redis_client = await resources.redis_manager.init_pool()
+                redis_client = await active_redis_manager.init_pool()
             except RedisDependencyError as exc:  # pragma: no cover - optional dependency
                 raise RuntimeError(
                     "Redis support is required but the dependency is not available."
                 ) from exc
-            app.state.redis_client = redis_client
-            if settings.service_registry_enabled:
-                if hasattr(resources.redis_manager, "get_client"):
-                    registration = ServiceRegistrationConfig(
-                        name=settings.service_registry_name,
-                        registry_key=settings.service_registry_key,
-                        url=settings.service_registry_url,
-                        scheme=settings.service_registry_scheme,
-                        host=settings.service_registry_host,
-                        port=settings.service_registry_port,
-                        metadata=_build_registration_metadata(settings),
-                        heartbeat_interval=settings.service_registry_heartbeat,
-                    )
-                    registrar = ServiceRegistrar(resources.redis_manager, registration)
-                else:  # pragma: no cover - defensive branch for stubs
-                    LOGGER.warning(
-                        "Redis manager does not expose get_client(); skipping service discovery registration",
-                    )
+            except Exception:  # pragma: no cover - network/runtime failures
+                LOGGER.exception(
+                    "Failed to initialise Redis client; disabling Redis-backed features"
+                )
+                active_redis_manager = None
+                resources.redis_manager = None
+            else:
+                app.state.redis_client = redis_client
+                if settings.service_registry_enabled:
+                    if hasattr(active_redis_manager, "get_client"):
+                        registration = ServiceRegistrationConfig(
+                            name=settings.service_registry_name,
+                            registry_key=settings.service_registry_key,
+                            url=settings.service_registry_url,
+                            scheme=settings.service_registry_scheme,
+                            host=settings.service_registry_host,
+                            port=settings.service_registry_port,
+                            metadata=_build_registration_metadata(settings),
+                            heartbeat_interval=settings.service_registry_heartbeat,
+                        )
+                        registrar = ServiceRegistrar(active_redis_manager, registration)
+                    else:  # pragma: no cover - defensive branch for stubs
+                        LOGGER.warning(
+                            "Redis manager does not expose get_client(); skipping service discovery registration",
+                        )
 
         indexer = _ensure_indexer(resources)
         provider = _ensure_provider(resources, indexer)
@@ -280,8 +289,8 @@ def create_app(
 
         ib_settings = resources.ib_gateway_settings or IBGatewaySettings.from_env()
         publisher = resources.redis_pubsub
-        if publisher is None and resources.redis_manager is not None:
-            publisher = PubSubChannel(resources.redis_manager)
+        if publisher is None and active_redis_manager is not None:
+            publisher = PubSubChannel(active_redis_manager)
         ib_factory = resources.ib_client_factory or (lambda: IBAsyncClient(ib_settings))
         persistence_worker = resources.persistence_worker
         if persistence_worker is None and market_settings.persistence.enabled:
@@ -320,13 +329,16 @@ def create_app(
                     await registrar.stop()
                 except ServiceRegistrationError:
                     LOGGER.exception("Failed to unregister market data service from Redis")
+            if redis_manager_for_cleanup is not None:
+                try:
+                    await redis_manager_for_cleanup.close()
+                except Exception:  # pragma: no cover - defensive cleanup
+                    LOGGER.exception("Failed to close Redis client manager")
             if resources.market_data_service is not None:
                 try:
                     await resources.market_data_service.shutdown()
                 except Exception:  # pragma: no cover - defensive cleanup
                     LOGGER.exception("Failed to shut down market data streaming service")
-            if resources.redis_manager is not None:
-                await resources.redis_manager.close()
             if logger_handle is not None:
                 close = getattr(logger_handle, "close", None)
                 if callable(close):
