@@ -643,11 +643,11 @@ def risk_app() -> Iterator[TestClient]:
         "metrics": {"unrealized_pnl": -250.0},
         "actions": [
             {
-                "action": "block_order",
+                "action": "close_position",
                 "symbol": "MNQ",
                 "side": "BUY",
                 "quantity": 5,
-                "description": "Block additional exposure",
+                "description": "Exit position due to breach",
             }
         ],
     }
@@ -686,13 +686,17 @@ def risk_app() -> Iterator[TestClient]:
             params = dict(request.url.params)
             assert params.get("limit") == "100"
             return httpx.Response(200, json={"items": [event_payload]})
+        if request.url.path == "/risk/rules/max-position/events":
+            params = dict(request.url.params)
+            assert params.get("action") == "close_position"
+            return httpx.Response(200, json={"items": [event_payload]})
         if request.url.path == "/risk/metrics":
             return httpx.Response(
                 200,
                 json={
                     "total_events": 1,
                     "events_by_level": {"critical": 1},
-                    "actions": {"block_order": 1},
+                    "actions": {"close_position": 1},
                     "last_event_at": "2024-05-01T00:00:00+00:00",
                     "tracked_metrics": {"unrealized_pnl": -250.0},
                     "rules": {
@@ -700,7 +704,7 @@ def risk_app() -> Iterator[TestClient]:
                             "events": 1,
                             "last_event_at": "2024-05-01T00:00:00+00:00",
                             "levels": {"critical": 1},
-                            "actions": {"block_order": 1},
+                            "actions": {"close_position": 1},
                             "metrics": {"unrealized_pnl": -250.0},
                         }
                     },
@@ -1415,6 +1419,14 @@ def test_risk_proxy_routes(risk_app: TestClient) -> None:
     )
     assert events_response.status_code == 200
     assert events_response.json()["items"]
+
+    rule_events_response = risk_app.get(
+        "/risk/rules/max-position/events",
+        params={"limit": 50, "action": "close_position"},
+        headers=headers,
+    )
+    assert rule_events_response.status_code == 200
+    assert rule_events_response.json()["items"]
 
     metrics_response = risk_app.get("/risk/metrics", headers=headers)
     assert metrics_response.status_code == 200

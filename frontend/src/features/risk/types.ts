@@ -15,7 +15,7 @@ export interface RiskEventItem {
   level: string;
   message: string;
   createdAt: string;
-  metrics?: Record<string, number> | null;
+  metrics?: Record<string, number | string | null> | null;
   actions: RiskActionItem[];
 }
 
