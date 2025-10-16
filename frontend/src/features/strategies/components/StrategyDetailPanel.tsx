@@ -102,7 +102,9 @@ const STRATEGY_FILE_BASE = 'src/strategies';
 
 const SUBSCRIPTION_PARAMETER_NAMES = new Set(['symbol', 'subscription_id', 'dom_channel', 'redis_channel_prefix']);
 
-type ParameterBlueprint = Omit<StrategyParameterConfig, 'value'>;
+type ParameterBlueprint = Omit<StrategyParameterConfig, 'value'> & {
+  allow_null?: boolean;
+};
 
 const DOM_STRUCTURE_PARAMETER_BLUEPRINTS: ParameterBlueprint[] = [
   {

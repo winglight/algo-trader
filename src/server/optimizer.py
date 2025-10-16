@@ -10,6 +10,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 __all__ = [
+    "OptimizerDomCoveragePayload",
     "OptimizerJobPayload",
     "OptimizerJobListResponse",
     "OptimizerJobResponse",
@@ -20,6 +21,32 @@ __all__ = [
     "OptimizerServiceResponseError",
     "OptimizerServiceUnavailable",
 ]
+
+
+class OptimizerDomCoveragePayload(BaseModel):
+    """Representation of depth-of-market coverage statistics."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    symbol: str = Field(..., description="Market symbol associated with the coverage report")
+    status: str = Field(..., description="Current availability status of the DOM dataset")
+    samples: int = Field(
+        default=0,
+        ge=0,
+        description="Total number of DOM samples considered for the coverage report",
+    )
+    start_at: datetime | None = Field(
+        None,
+        description="Earliest timestamp included in the DOM coverage interval",
+    )
+    end_at: datetime | None = Field(
+        None,
+        description="Latest timestamp included in the DOM coverage interval",
+    )
+    generated_at: datetime | None = Field(
+        None,
+        description="Timestamp when the downstream service produced the coverage snapshot",
+    )
 
 
 class OptimizerJobResultPayload(BaseModel):
@@ -172,6 +199,38 @@ class OptimizerServiceClient:
             "GET", f"/optimizer/tasks/{job_id}/result"
         )
         return OptimizerJobResultResponse.model_validate(response)
+
+    async def get_dom_coverage(
+        self, symbol: str, *, limit: int | None = None
+    ) -> list[OptimizerDomCoveragePayload]:
+        """Fetch DOM coverage statistics for a given symbol."""
+
+        params: dict[str, Any] = {"symbol": symbol}
+        if limit is not None:
+            params["limit"] = limit
+
+        response = await self._request("GET", "/optimize/dom/coverage", params=params)
+
+        items: list[Any]
+        if isinstance(response, list):
+            items = response
+        elif isinstance(response, Mapping):
+            collection = response.get("items")
+            if isinstance(collection, list):
+                items = collection
+            else:
+                items = [response]
+        else:
+            raise OptimizerServiceResponseError(
+                502,
+                "Optimizer service returned an unexpected payload",
+            )
+
+        coverage: list[OptimizerDomCoveragePayload] = []
+        for item in items:
+            if isinstance(item, Mapping):
+                coverage.append(OptimizerDomCoveragePayload.model_validate(item))
+        return coverage
 
     async def _ensure_client(self) -> httpx.AsyncClient:
         if self._client is None:

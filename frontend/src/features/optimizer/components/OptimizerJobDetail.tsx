@@ -1,9 +1,17 @@
 import PanelCard, { PanelAction } from '@features/dashboard/components/PanelCard';
-import type { OptimizerJobItem } from '@features/optimizer/types';
+import type {
+  OptimizerDomCoverageEntry,
+  OptimizerJobItem
+} from '@features/optimizer/types';
+import type { RequestStatus } from '@store/slices/optimizerSlice';
 import styles from './OptimizerJobDetail.module.css';
 
 interface OptimizerJobDetailProps {
   job: OptimizerJobItem | null;
+  domCoverage: OptimizerDomCoverageEntry[];
+  domCoverageStatus: RequestStatus;
+  domCoverageError?: string;
+  onReloadDomCoverage?: () => void;
   onRefresh?: () => void;
   onLoadResult?: () => void;
 }
@@ -63,7 +71,22 @@ const parameterEntries = (job: OptimizerJobItem | null): Array<[string, string]>
   ]);
 };
 
-function OptimizerJobDetail({ job, onRefresh, onLoadResult }: OptimizerJobDetailProps) {
+const formatCoverageValue = (
+  entry: OptimizerDomCoverageEntry | null,
+  field: 'startAt' | 'endAt' | 'generatedAt'
+): string => {
+  return formatTimestamp(entry?.[field] ?? null);
+};
+
+function OptimizerJobDetail({
+  job,
+  domCoverage,
+  domCoverageStatus,
+  domCoverageError,
+  onReloadDomCoverage,
+  onRefresh,
+  onLoadResult
+}: OptimizerJobDetailProps) {
   const actions: PanelAction[] = [];
   if (job && onRefresh) {
     actions.push({ label: '刷新任务', onClick: onRefresh });
@@ -75,6 +98,19 @@ function OptimizerJobDetail({ job, onRefresh, onLoadResult }: OptimizerJobDetail
   const progressDetail = parseProgressDetail(job);
   const metadata = filterMetadata(job);
   const parameters = parameterEntries(job);
+  const latestCoverage = domCoverage[0] ?? null;
+  const coverageStatusLabel = (() => {
+    if (domCoverageStatus === 'loading') {
+      return '加载中';
+    }
+    if (domCoverageStatus === 'failed') {
+      return '失败';
+    }
+    if (!latestCoverage) {
+      return '暂无数据';
+    }
+    return latestCoverage.status || '未知';
+  })();
 
   return (
     <PanelCard title="任务详情" actions={actions.length ? actions : undefined}>
@@ -204,6 +240,45 @@ function OptimizerJobDetail({ job, onRefresh, onLoadResult }: OptimizerJobDetail
                 </div>
               </div>
             )}
+          </section>
+
+          <section className={`${styles.section} ${styles.coverageSection}`}>
+            <div className={styles.coverageHeader}>
+              <h3 className={styles.sectionTitle}>DOM 数据覆盖</h3>
+              {onReloadDomCoverage ? (
+                <button type="button" className={styles.coverageAction} onClick={onReloadDomCoverage}>
+                  刷新
+                </button>
+              ) : null}
+            </div>
+            <dl className={styles.definitionList}>
+              <div>
+                <dt>状态</dt>
+                <dd>{coverageStatusLabel}</dd>
+              </div>
+              <div>
+                <dt>样本数量</dt>
+                <dd>{latestCoverage ? latestCoverage.samples.toLocaleString() : '—'}</dd>
+              </div>
+              <div>
+                <dt>时间范围</dt>
+                <dd>
+                  {latestCoverage
+                    ? `${formatCoverageValue(latestCoverage, 'startAt')} ~ ${formatCoverageValue(latestCoverage, 'endAt')}`
+                    : '—'}
+                </dd>
+              </div>
+              <div>
+                <dt>最近生成</dt>
+                <dd>{formatCoverageValue(latestCoverage, 'generatedAt')}</dd>
+              </div>
+            </dl>
+            {domCoverageStatus === 'failed' && domCoverageError ? (
+              <p className={styles.coverageError}>{domCoverageError}</p>
+            ) : null}
+            {domCoverageStatus === 'succeeded' && !latestCoverage ? (
+              <p className={styles.coverageEmpty}>未返回覆盖明细，请稍后重试。</p>
+            ) : null}
           </section>
         </div>
       )}

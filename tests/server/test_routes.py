@@ -949,7 +949,7 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
         "progress": 1.0,
         "created_at": "2024-06-14T00:00:00+00:00",
         "updated_at": "2024-06-14T00:05:00+00:00",
-        "metadata": {"requested_by": "qa"},
+        "metadata": {"requested_by": "qa", "symbol": "ESM4"},
         "parameter_space": {"lookback": [5, 10]},
         "result": {
             "best_parameters": {"lookback": 5},
@@ -963,6 +963,14 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
         "status": "completed",
         "result": job_payload["result"],
         "error": None,
+    }
+    coverage_payload = {
+        "symbol": "ESM4",
+        "status": "ready",
+        "samples": 86400,
+        "start_at": "2024-06-13T00:00:00+00:00",
+        "end_at": "2024-06-14T00:00:00+00:00",
+        "generated_at": "2024-06-14T00:05:30+00:00",
     }
 
     captured: list[dict[str, Any]] = []
@@ -989,6 +997,13 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
             return httpx.Response(200, json={"job": job_payload})
         if request.url.path == "/optimizer/tasks/demo-job/result":
             return httpx.Response(200, json=result_payload)
+        if request.url.path == "/optimize/dom/coverage" and request.method == "GET":
+            symbol = request.url.params.get("symbol")
+            if symbol == "FAIL":
+                return httpx.Response(502, json={"detail": "downstream error"})
+            if symbol != "ESM4":
+                return httpx.Response(404, json={"detail": "missing"})
+            return httpx.Response(200, json={"items": [coverage_payload]})
         raise AssertionError(f"unexpected optimizer request: {request.url.path}")
 
     transport = httpx.MockTransport(handler)
@@ -1531,13 +1546,46 @@ def test_optimizer_proxy_routes(
     assert result.status_code == 200
     assert result.json()["result"]["best_parameters"]["lookback"] == 5
 
+    coverage = client.get(
+        "/optimizer/dom/coverage",
+        params={"symbol": "ESM4", "limit": 10},
+        headers=headers,
+    )
+    assert coverage.status_code == 200
+    payload = coverage.json()
+    assert payload["items"][0]["symbol"] == "ESM4"
+    assert payload["items"][0]["samples"] == 86400
+
+    coverage_fail = client.get(
+        "/optimizer/dom/coverage",
+        params={"symbol": "FAIL"},
+        headers=headers,
+    )
+    assert coverage_fail.status_code == 502
+    assert coverage_fail.json()["detail"] == "downstream error"
+
     compat_listing = client.get("/api/optimizer/tasks", headers=headers)
     assert compat_listing.status_code == 200
+
+    compat_coverage = client.get(
+        "/api/optimizer/dom/coverage",
+        params={"symbol": "ESM4"},
+        headers=headers,
+    )
+    assert compat_coverage.status_code == 200
 
     submit_entry = next(
         entry for entry in captured if entry["path"] == "/optimizer/tasks" and entry["method"] == "POST"
     )
     assert submit_entry["json"]["parameter_space"] == {"lookback": [5, 10]}
+
+    coverage_entry = next(
+        entry
+        for entry in captured
+        if entry["path"] == "/optimize/dom/coverage" and entry["method"] == "GET"
+    )
+    assert coverage_entry["params"]["symbol"] == "ESM4"
+    assert coverage_entry["params"]["limit"] == "10"
 
     settings = client.app.state.settings  # type: ignore[attr-defined]
     assert any(doc.name == "optimizer" for doc in settings.service_docs)

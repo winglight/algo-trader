@@ -1,11 +1,20 @@
 import PanelCard from '@features/dashboard/components/PanelCard';
-import type { OptimizerFallbackMode, OptimizerJobItem } from '@features/optimizer/types';
+import type {
+  OptimizerDomCoverageEntry,
+  OptimizerFallbackMode,
+  OptimizerJobItem
+} from '@features/optimizer/types';
+import type { RequestStatus } from '@store/slices/optimizerSlice';
 import styles from './OptimizerJobList.module.css';
 
 interface OptimizerJobListProps {
   jobs: OptimizerJobItem[];
   selectedId: string | null;
   fallbackMode: OptimizerFallbackMode;
+  domCoverage: OptimizerDomCoverageEntry[];
+  domCoverageStatus: RequestStatus;
+  domCoverageError?: string;
+  onReloadDomCoverage?: () => void;
   onSelect: (jobId: string) => void;
 }
 
@@ -52,14 +61,113 @@ const formatTimestamp = (value: string | null | undefined): string => {
 const fallbackBadge = (mode: OptimizerFallbackMode) =>
   mode === 'websocket' ? '实时：WebSocket 推送' : '实时：HTTP 轮询';
 
-function OptimizerJobList({ jobs, selectedId, fallbackMode, onSelect }: OptimizerJobListProps) {
+const toDisplayTime = (value: string | null): string => {
+  if (!value) {
+    return '--';
+  }
+  try {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) {
+      return value;
+    }
+    return new Intl.DateTimeFormat('zh-CN', {
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit'
+    }).format(date);
+  } catch (error) {
+    return value;
+  }
+};
+
+const formatCoverageRange = (entry: OptimizerDomCoverageEntry | null): string => {
+  if (!entry) {
+    return '--';
+  }
+  const start = toDisplayTime(entry.startAt);
+  const end = toDisplayTime(entry.endAt);
+  if (start === '--' && end === '--') {
+    return '--';
+  }
+  if (start === '--') {
+    return end;
+  }
+  if (end === '--') {
+    return start;
+  }
+  return `${start} ~ ${end}`;
+};
+
+const coverageStatusSummary = (
+  status: RequestStatus,
+  entry: OptimizerDomCoverageEntry | null,
+  error?: string
+): string => {
+  if (status === 'loading') {
+    return '正在刷新 DOM 覆盖信息...';
+  }
+  if (status === 'failed') {
+    return error ?? '查询 DOM 覆盖信息失败';
+  }
+  if (status === 'succeeded' && entry) {
+    return entry.generatedAt ? `更新于 ${toDisplayTime(entry.generatedAt)}` : '已获取最新覆盖信息';
+  }
+  return '等待加载 DOM 覆盖信息';
+};
+
+function OptimizerJobList({
+  jobs,
+  selectedId,
+  fallbackMode,
+  domCoverage,
+  domCoverageStatus,
+  domCoverageError,
+  onReloadDomCoverage,
+  onSelect
+}: OptimizerJobListProps) {
+  const latestCoverage = domCoverage[0] ?? null;
+  const coverageSummary = coverageStatusSummary(domCoverageStatus, latestCoverage, domCoverageError);
   return (
     <PanelCard title="优化任务列表">
       <div className={styles.list}>
-        <div className={styles.summaryRow}>
-          <span>任务总数：{jobs.length}</span>
-          <span>{fallbackBadge(fallbackMode)}</span>
+        <div className={styles.coverageCard}>
+          <div className={styles.coverageHeader}>
+            <div>
+              <div className={styles.coverageTitle}>DOM 覆盖</div>
+              <div className={styles.coverageSubtitle}>{fallbackBadge(fallbackMode)}</div>
+            </div>
+            {onReloadDomCoverage ? (
+              <button type="button" className={styles.coverageAction} onClick={onReloadDomCoverage}>
+                刷新
+              </button>
+            ) : null}
+          </div>
+          <div className={styles.coverageBody}>
+            <div>
+              <span className={styles.coverageLabel}>状态</span>
+              <span className={styles.coverageValue}>
+                {domCoverageStatus === 'failed'
+                  ? '失败'
+                  : domCoverageStatus === 'loading'
+                  ? '加载中'
+                  : latestCoverage?.status ?? '暂无数据'}
+              </span>
+            </div>
+            <div>
+              <span className={styles.coverageLabel}>时间范围</span>
+              <span className={styles.coverageValue}>{formatCoverageRange(latestCoverage)}</span>
+            </div>
+            <div>
+              <span className={styles.coverageLabel}>样本数量</span>
+              <span className={styles.coverageValue}>
+                {latestCoverage ? latestCoverage.samples.toLocaleString() : '--'}
+              </span>
+            </div>
+          </div>
+          <div className={styles.coverageFooter}>{coverageSummary}</div>
         </div>
+        <div className={styles.summaryRow}>任务总数：{jobs.length}</div>
         {jobs.length === 0 ? (
           <div className={styles.empty}>暂无优化任务，提交后即可在此查看进度。</div>
         ) : (

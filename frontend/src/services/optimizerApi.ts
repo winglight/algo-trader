@@ -1,4 +1,5 @@
 import type {
+  OptimizerDomCoverageEntry,
   OptimizerJobItem,
   OptimizerJobResultSnapshot,
   OptimizerJobStatus
@@ -39,6 +40,19 @@ export interface OptimizerJobResultResponsePayload {
   status?: string;
   result?: OptimizerJobResultPayload | null;
   error?: string | null;
+}
+
+export interface OptimizerDomCoveragePayload {
+  symbol?: string | null;
+  status?: string | null;
+  samples?: number | string | null;
+  start_at?: string | null;
+  end_at?: string | null;
+  generated_at?: string | null;
+}
+
+export interface OptimizerDomCoverageResponse {
+  items?: OptimizerDomCoveragePayload[] | null;
 }
 
 export interface OptimizerJobSubmissionParams {
@@ -210,6 +224,32 @@ const mapJobPayload = (payload: OptimizerJobPayload): OptimizerJobItem => {
   };
 };
 
+const normalizeTimestamp = (value: unknown): string | null => {
+  if (typeof value === 'string' && value) {
+    const date = new Date(value);
+    if (!Number.isNaN(date.getTime())) {
+      return date.toISOString();
+    }
+    return value;
+  }
+  return null;
+};
+
+const mapDomCoverage = (
+  payload: OptimizerDomCoveragePayload
+): OptimizerDomCoverageEntry => {
+  const symbol = typeof payload.symbol === 'string' && payload.symbol ? payload.symbol : 'UNKNOWN';
+  const status = typeof payload.status === 'string' && payload.status ? payload.status : 'unknown';
+  return {
+    symbol,
+    status,
+    samples: Math.max(0, Math.trunc(toNumber(payload.samples, 0))),
+    startAt: normalizeTimestamp(payload.start_at),
+    endAt: normalizeTimestamp(payload.end_at),
+    generatedAt: normalizeTimestamp(payload.generated_at)
+  };
+};
+
 const mapJobList = (items: OptimizerJobPayload[] | null | undefined): OptimizerJobItem[] => {
   if (!Array.isArray(items)) {
     return [];
@@ -285,3 +325,23 @@ export const getOptimizerJobResult = async (
 
 export const mapOptimizerJobPayload = mapJobPayload;
 export const mapOptimizerJobResultPayload = mapResult;
+
+export const fetchOptimizerDomCoverage = async (
+  token: string,
+  symbol: string,
+  limit?: number
+): Promise<OptimizerDomCoverageEntry[]> => {
+  if (!symbol) {
+    return [];
+  }
+  const params = new URLSearchParams({ symbol });
+  if (typeof limit === 'number' && Number.isFinite(limit)) {
+    params.set('limit', String(Math.max(1, Math.trunc(limit))));
+  }
+  const response = await requestJson<OptimizerDomCoverageResponse>(
+    `/optimizer/dom/coverage?${params.toString()}`,
+    token
+  );
+  const items = Array.isArray(response.items) ? response.items : [];
+  return items.map((item) => mapDomCoverage(item ?? {}));
+};
