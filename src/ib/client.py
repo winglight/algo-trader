@@ -728,124 +728,137 @@ def _cancel_market_data(client: Any, ticker: Any, contract: Any) -> None:
     cancel = getattr(client, "cancelMktData", None)
     if not callable(cancel):
         return
-    
-    # According to ib_async docs, cancelMktData requires contract parameter
-    # Try to get the contract from ticker first, then use the provided contract
-    target_contract = getattr(ticker, "contract", None) if ticker is not None else contract
-    if target_contract is None:
-        target_contract = contract
-    
-    if target_contract is None:
-        LOGGER.debug(
-            "No contract available for market data cancellation",
-            extra={"req_id": getattr(ticker, "reqId", None)},
-        )
+
+    req_id = getattr(ticker, "reqId", None)
+    variants: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    if ticker is not None:
+        variants.append(((ticker,), {}))
+    if req_id is not None:
+        variants.append(((req_id,), {}))
+    if contract is not None:
+        variants.append(((contract,), {}))
+
+    if not variants:
+        LOGGER.debug("No handle available for market data cancellation")
         return
-    
+
     try:
-        result = cancel(target_contract)
-        LOGGER.debug(
-            "Market data cancellation attempted",
-            extra={
-                "req_id": getattr(ticker, "reqId", None),
-                "contract": getattr(target_contract, "conId", None),
-                "success": result,
-            },
-        )
-    except Exception as e:
+        success = _call_with_variants(cancel, variants)
+    except Exception as exc:  # pragma: no cover - defensive logging
         LOGGER.debug(
             "Unable to cancel market data stream cleanly",
             extra={
-                "req_id": getattr(ticker, "reqId", None),
-                "contract": getattr(target_contract, "conId", None),
-                "error": str(e),
+                "req_id": req_id,
+                "contract": getattr(contract, "conId", None),
+                "error": str(exc),
             },
         )
+        return
+
+    LOGGER.debug(
+        "Market data cancellation attempted",
+        extra={
+            "req_id": req_id,
+            "contract": getattr(contract, "conId", None),
+            "success": success,
+        },
+    )
 
 
 def _cancel_market_depth(client: Any, ticker: Any, contract: Any) -> None:
     cancel = getattr(client, "cancelMktDepth", None)
     if not callable(cancel):
         return
-    
-    # According to ib_async docs, cancelMktDepth requires contract parameter
-    # Try to get the contract from ticker first, then use the provided contract
-    target_contract = getattr(ticker, "contract", None) if ticker is not None else contract
-    if target_contract is None:
-        target_contract = contract
-    
-    if target_contract is None:
-        LOGGER.debug(
-            "No contract available for market depth cancellation",
-            extra={"req_id": getattr(ticker, "reqId", None)},
-        )
-        return
-    
+
+    req_id = getattr(ticker, "reqId", None)
     is_smart_depth = getattr(ticker, "isSmartDepth", False) if ticker is not None else False
-    
+    variants: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    if ticker is not None:
+        variants.append(((ticker,), {}))
+        variants.append(((ticker,), {"isSmartDepth": is_smart_depth}))
+    if req_id is not None:
+        variants.append(((req_id,), {}))
+        variants.append(((req_id,), {"isSmartDepth": is_smart_depth}))
+    if contract is not None:
+        variants.append(((contract,), {}))
+        variants.append(((contract,), {"isSmartDepth": is_smart_depth}))
+
+    if not variants:
+        LOGGER.debug("No handle available for market depth cancellation")
+        return
+
     try:
-        cancel(target_contract, isSmartDepth=is_smart_depth)
-        LOGGER.debug(
-            "Market depth cancellation attempted",
-            extra={
-                "req_id": getattr(ticker, "reqId", None),
-                "contract": getattr(target_contract, "conId", None),
-                "is_smart_depth": is_smart_depth,
-            },
-        )
-    except Exception as e:
+        success = _call_with_variants(cancel, variants)
+    except Exception as exc:  # pragma: no cover - defensive logging
         LOGGER.debug(
             "Unable to cancel market depth stream cleanly",
             extra={
-                "req_id": getattr(ticker, "reqId", None),
-                "contract": getattr(target_contract, "conId", None),
+                "req_id": req_id,
+                "contract": getattr(contract, "conId", None),
                 "is_smart_depth": is_smart_depth,
-                "error": str(e),
+                "error": str(exc),
             },
         )
+        return
+
+    LOGGER.debug(
+        "Market depth cancellation attempted",
+        extra={
+            "req_id": req_id,
+            "contract": getattr(contract, "conId", None),
+            "is_smart_depth": is_smart_depth,
+            "success": success,
+        },
+    )
 
 
 def _cancel_tick_by_tick(client: Any, ticker: Any, contract: Any, tick_type: str) -> None:
     cancel = getattr(client, "cancelTickByTickData", None)
     if not callable(cancel):
         return
-    
-    # According to ib_async docs, cancelTickByTickData requires contract and tickType parameters
-    # Try to get the contract from ticker first, then use the provided contract
-    target_contract = getattr(ticker, "contract", None) if ticker is not None else contract
-    if target_contract is None:
-        target_contract = contract
-    
-    if target_contract is None:
+
+    req_id = getattr(ticker, "reqId", None)
+    variants: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    if ticker is not None:
+        variants.append(((ticker,), {}))
+        variants.append(((ticker,), {"tickType": tick_type}))
+    if req_id is not None:
+        variants.append(((req_id,), {}))
+        variants.append(((req_id,), {"tickType": tick_type}))
+    if contract is not None:
+        variants.append(((contract,), {"tickType": tick_type}))
+        variants.append(((contract,), {}))
+
+    if not variants:
         LOGGER.debug(
-            "No contract available for tick-by-tick cancellation",
-            extra={
-                "req_id": getattr(ticker, "reqId", None),
-                "tick_type": tick_type,
-            },
+            "No handle available for tick-by-tick cancellation",
+            extra={"tick_type": tick_type},
         )
         return
-    
+
     try:
-        cancel(target_contract, tick_type)
-        LOGGER.debug(
-            "Tick-by-tick cancellation attempted",
-            extra={
-                "req_id": getattr(ticker, "reqId", None),
-                "contract": getattr(target_contract, "conId", None),
-                "tick_type": tick_type,
-            },
-        )
-    except Exception as e:
+        success = _call_with_variants(cancel, variants)
+    except Exception as exc:  # pragma: no cover - defensive logging
         LOGGER.debug(
             "Unable to cancel tick-by-tick stream cleanly",
             extra={
-                "req_id": getattr(ticker, "reqId", None),
-                "contract": getattr(target_contract, "conId", None),
+                "req_id": req_id,
+                "contract": getattr(contract, "conId", None),
                 "tick_type": tick_type,
-                "error": str(e),
+                "error": str(exc),
             },
         )
+        return
+
+    LOGGER.debug(
+        "Tick-by-tick cancellation attempted",
+        extra={
+            "req_id": req_id,
+            "contract": getattr(contract, "conId", None),
+            "tick_type": tick_type,
+            "success": success,
+        },
+    )
 
 
 def _iter_unique_candidates(*candidates: Any) -> Iterable[Any]:
