@@ -50,6 +50,11 @@ class LoggingConfig:
     stream:
         When ``True`` an additional :class:`logging.StreamHandler` targeting
         ``sys.stderr`` is attached for convenience in development.
+    handler_logger_name:
+        Optional name of the logger that should own the file/stream handlers.
+        When provided the module logger propagates records to this logger so
+        that shared hierarchies (e.g. ``src.market_data``) can handle
+        structured logging without duplicating configuration for every module.
     """
 
     module_name: str
@@ -59,6 +64,7 @@ class LoggingConfig:
     retention_days: int = 7
     json_format: bool = True
     stream: bool = False
+    handler_logger_name: Optional[str] = None
     formatter_kwargs: dict[str, object] = field(default_factory=dict)
 
     def resolve_log_path(self) -> Path:
