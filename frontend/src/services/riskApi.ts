@@ -19,7 +19,7 @@ export interface RiskRuleAtrConfigPayload {
 export interface RiskRuleTrailingPayload {
   price_distance?: number | null;
   percent?: number | null;
-  atr_config?: RiskRuleAtrConfigPayload | null;
+  atr_multiplier?: number | null;
 }
 
 export interface RiskRulePayload {
@@ -38,6 +38,7 @@ export interface RiskRulePayload {
   stop_loss_offset?: number | null;
   take_profit_offset?: number | null;
   trailing_stop?: RiskRuleTrailingPayload | null;
+  atr_params?: RiskRuleAtrConfigPayload | null;
   notes?: string | null;
   max_time_span?: number | string | null;
   rule_type?: string | null;
@@ -212,8 +213,8 @@ const toAtrConfig = (
     barMinutes: payload.bar_minutes ?? null,
     streamInterval: payload.stream_interval ?? null,
     updateThrottle: payload.update_throttle ?? null,
-    multiplierSl: payload.multiplier_sl ?? null,
-    multiplierTp: payload.multiplier_tp ?? null,
+    multiplierSl: payload.multiplier_sl ?? payload.multiplier ?? null,
+    multiplierTp: payload.multiplier_tp ?? payload.take_profit_multiplier ?? null,
     deltaThreshold: payload.delta_threshold ?? null
   };
 };
@@ -223,7 +224,7 @@ export const mapRiskRule = (
   metricsMap: Record<string, RiskRuleMetricsPayload> | undefined
 ): RiskRuleItem => {
   const trailing = payload.trailing_stop ?? null;
-  const atrConfig = toAtrConfig(trailing?.atr_config ?? null);
+  const atrConfig = toAtrConfig(payload.atr_params ?? null);
   const ruleId = payload.rule_id ?? payload.symbol ?? `rule-${Math.random().toString(36).slice(2, 10)}`;
   const metrics = toRuleMetrics(metricsMap?.[ruleId]);
   const maxTimeSpanRaw = payload.max_time_span ?? null;
@@ -234,7 +235,15 @@ export const mapRiskRule = (
     maxTimeSpan = maxTimeSpanRaw;
   }
   const ruleType = (payload.rule_type ?? '').toLowerCase();
-  const type: RiskRuleItem['type'] = ruleType === 'trailing' || trailing ? 'trailing' : 'fixed';
+  let type: RiskRuleItem['type'];
+  if (ruleType === 'atr_trailing') {
+    type = 'atr_trailing';
+  } else if (ruleType === 'trailing' || trailing) {
+    type = 'trailing';
+  } else {
+    type = 'fixed';
+  }
+  const atrMultiplier = trailing?.atr_multiplier ?? atrConfig?.multiplierSl ?? null;
   return {
     id: ruleId,
     symbol: payload.symbol ?? null,
@@ -244,6 +253,7 @@ export const mapRiskRule = (
     takeProfitOffset: payload.take_profit_offset ?? null,
     trailingDistance: trailing?.price_distance ?? null,
     trailingPercent: trailing?.percent ?? null,
+    atrMultiplier,
     maxTimeSpan,
     positionLimit: payload.position_limit
       ? {
@@ -333,7 +343,7 @@ export interface UpsertRiskRuleInput {
   ruleId?: string;
   symbol?: string | null;
   enabled: boolean;
-  type: 'fixed' | 'trailing';
+  type: 'fixed' | 'trailing' | 'atr_trailing';
   stopLossOffset?: number | null;
   takeProfitOffset?: number | null;
   trailingDistance?: number | null;
@@ -423,35 +433,34 @@ const serializeRiskRuleRequest = (input: UpsertRiskRuleInput): RiskRulePayload =
     max_unrealized: input.lossLimit?.maxUnrealized,
     max_unrealized_pct: input.lossLimit?.maxUnrealizedPct
   });
-  const hasTrailingLossLimit =
-    lossLimit != null &&
-    (hasPositiveFiniteValue(lossLimit.max_unrealized) ||
-      hasPositiveFiniteValue(lossLimit.max_unrealized_pct));
-  const atrConfig = normalizeLimitPayload({
+  const atrParams = normalizeLimitPayload({
     lookback: input.atrConfig?.lookback,
     bar_minutes: input.atrConfig?.barMinutes,
     stream_interval: input.atrConfig?.streamInterval,
     update_throttle: input.atrConfig?.updateThrottle,
-    multiplier_sl: input.atrConfig?.multiplierSl,
-    multiplier_tp: input.atrConfig?.multiplierTp,
+    multiplier: input.atrConfig?.multiplierSl,
+    take_profit_multiplier: input.atrConfig?.multiplierTp,
     delta_threshold: input.atrConfig?.deltaThreshold
   }) as RiskRuleAtrConfigPayload | null;
 
   const trailing: RiskRuleTrailingPayload | null = (() => {
-    if (input.type !== 'trailing') {
+    if (input.type === 'fixed') {
       return null;
     }
 
     const payload: RiskRuleTrailingPayload = {
       price_distance: input.trailingDistance ?? null,
-      percent: input.trailingPercent ?? null,
-      atr_config: atrConfig
+      percent: input.trailingPercent ?? null
     };
+
+    if (input.type === 'atr_trailing') {
+      payload.atr_multiplier = input.atrConfig?.multiplierSl ?? null;
+    }
 
     if (
       payload.price_distance == null &&
       payload.percent == null &&
-      payload.atr_config == null
+      (payload.atr_multiplier == null || input.type !== 'atr_trailing')
     ) {
       return null;
     }
@@ -472,8 +481,10 @@ const serializeRiskRuleRequest = (input: UpsertRiskRuleInput): RiskRulePayload =
     stop_loss_offset: input.type === 'fixed' ? input.stopLossOffset ?? null : null,
     take_profit_offset: input.type === 'fixed' ? input.takeProfitOffset ?? null : null,
     trailing_stop: trailing,
+    atr_params: input.type === 'atr_trailing' ? atrParams : null,
     max_time_span: parseTimeSpanToMinutes(input.maxTimeSpan ?? null),
-    notes: input.notes ?? null
+    notes: input.notes ?? null,
+    rule_type: input.type
   };
 };
 

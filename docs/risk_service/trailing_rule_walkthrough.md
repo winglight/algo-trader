@@ -46,3 +46,32 @@
 1. `rule_type="trailing"` 会让引擎忽略固定止损/止盈字段，只计算追踪止损；反之若规则是固定类型，则不会评估 trailing 配置。
 2. 引擎会在仓位方向变化或归零时重置高点/低点，避免历史价格干扰下一笔交易。
 3. 若同时配置 `price_distance` 与 `percent`，会取两者中的较大值作为回撤/反弹阈值。
+
+## ATR 跟踪止损配置
+
+当规则设置为 `rule_type="atr_trailing"` 时，引擎会根据实时 ATR 值动态计算止损线。典型配置如下：
+
+```json
+{
+  "rule_id": "ES_ATR",
+  "symbol": "ES",
+  "rule_type": "atr_trailing",
+  "trailing_stop": {
+    "atr_multiplier": 2.5,
+    "price_distance": 6
+  },
+  "atr_params": {
+    "lookback": 14,
+    "bar_minutes": 5,
+    "stream_interval": 5,
+    "update_throttle": 30,
+    "multiplier": 2.5,
+    "take_profit_multiplier": 3.0,
+    "delta_threshold": 0.25
+  }
+}
+```
+
+- `trailing_stop.atr_multiplier` 提供 ATR × 倍数的基础阈值，若同时配置 `price_distance` 或 `percent`，引擎会在 ATR 与静态参数之间取最大值以获得更稳健的保护。
+- `atr_params` 用于告知后端 ATR 服务如何计算、推送指标（例如回溯周期、Bar 周期、推送频率等）。
+- 当最新 ATR 数据缺失或不可用时，引擎会自动回退到 `trailing_stop` 中的价格/百分比配置，不会因数据中断导致误触发。

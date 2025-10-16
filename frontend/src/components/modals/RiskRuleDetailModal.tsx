@@ -128,7 +128,13 @@ function RiskRuleDetailModal({ open, rule, onClose }: RiskRuleDetailModalProps) 
             </div>
             <div className={styles.card}>
               <span className={styles.label}>类型</span>
-              <span className={styles.value}>{rule.type === 'trailing' ? '跟踪' : '固定'}</span>
+              <span className={styles.value}>
+                {rule.type === 'atr_trailing'
+                  ? 'ATR 跟踪'
+                  : rule.type === 'trailing'
+                    ? '跟踪'
+                    : '固定'}
+              </span>
             </div>
             <div className={styles.card}>
               <span className={styles.label}>止损偏移</span>
@@ -140,11 +146,25 @@ function RiskRuleDetailModal({ open, rule, onClose }: RiskRuleDetailModalProps) 
             </div>
             <div className={styles.card}>
               <span className={styles.label}>跟踪距离</span>
-              <span className={styles.value}>{rule.type === 'trailing' ? formatNumber(rule.trailingDistance) : '—'}</span>
+              <span className={styles.value}>
+                {rule.type === 'trailing' || rule.type === 'atr_trailing'
+                  ? formatNumber(rule.trailingDistance)
+                  : '—'}
+              </span>
             </div>
             <div className={styles.card}>
               <span className={styles.label}>跟踪百分比</span>
-              <span className={styles.value}>{rule.type === 'trailing' ? formatNumber(rule.trailingPercent, 3) : '—'}</span>
+              <span className={styles.value}>
+                {rule.type === 'trailing' || rule.type === 'atr_trailing'
+                  ? formatNumber(rule.trailingPercent, 3)
+                  : '—'}
+              </span>
+            </div>
+            <div className={styles.card}>
+              <span className={styles.label}>ATR 倍数</span>
+              <span className={styles.value}>
+                {rule.type === 'atr_trailing' ? formatNumber(rule.atrMultiplier) : '—'}
+              </span>
             </div>
             <div className={styles.card}>
               <span className={styles.label}>仓位限制</span>
