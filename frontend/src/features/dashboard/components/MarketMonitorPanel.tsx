@@ -109,6 +109,21 @@ const formatCurrency = (value: number | null | undefined): string => {
   return currencyFormatter.format(value);
 };
 
+const selectBestTickerPrice = (
+  snapshot: MarketTickerSnapshot | null | undefined
+): number | null => {
+  if (!snapshot) {
+    return null;
+  }
+  const { midPrice, last, close, bid, ask } = snapshot;
+  for (const candidate of [midPrice, last, close, bid, ask]) {
+    if (candidate != null && Number.isFinite(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+};
+
 const formatVolume = (value: number | null | undefined): string => {
   if (value === null || value === undefined || Number.isNaN(value)) {
     return '—';
@@ -428,10 +443,10 @@ function MarketMonitorPanel({
 }: MarketMonitorPanelProps) {
   const latestBar = bars.length > 0 ? bars[bars.length - 1] : undefined;
   const previousBar = bars.length > 1 ? bars[bars.length - 2] : undefined;
-  const lastPrice = ticker?.last ?? latestBar?.close ?? null;
+  const tickerBestPrice = selectBestTickerPrice(ticker);
   const referencePrice = ticker?.close ?? previousBar?.close ?? latestBar?.open ?? null;
   const fallbackPrice = position?.markPrice ?? null;
-  const effectiveLastPrice = lastPrice ?? fallbackPrice;
+  const effectiveLastPrice = tickerBestPrice ?? fallbackPrice ?? latestBar?.close ?? null;
   const subscriptionMeta = subscription.metadata;
   const subscriptionStatus = subscription.status;
   const subscriptionError = subscription.error;
@@ -441,7 +456,7 @@ function MarketMonitorPanel({
   const changePercent =
     ticker?.changePercent ?? (changeValue !== null && referencePrice ? (changeValue / referencePrice) * 100 : null);
 
-  const effectiveClosePrice = ticker?.last ?? latestBar?.close ?? null;
+  const effectiveClosePrice = tickerBestPrice ?? latestBar?.close ?? null;
   const distribution = useMemo(
     () =>
       computeDistribution(bars, {
@@ -492,6 +507,7 @@ function MarketMonitorPanel({
   const [dirty, setDirty] = useState(false);
 
   const fixedRule = riskRule?.type === 'fixed';
+  const showTrailingTakeProfitNote = riskRule?.type === 'trailing';
 
   useEffect(() => {
     if (!fixedRule) {
@@ -1062,6 +1078,11 @@ function MarketMonitorPanel({
                   <span className={takeProfitDeltaClass}>{formatSignedNumber(takeProfitDelta)}</span>
                   <span className={takeProfitPercentClass}>{formatPercent(takeProfitPercent)}</span>
                 </div>
+                {showTrailingTakeProfitNote ? (
+                  <p className={styles.riskFieldNote}>
+                    追踪止损不会预设固定止盈价，系统会在触发回撤阈值时直接执行止损。
+                  </p>
+                ) : null}
               </div>
             </div>
             <div className={styles.riskSummary}>
