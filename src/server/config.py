@@ -6,7 +6,7 @@ import os
 from dataclasses import dataclass, field
 from typing import Mapping, Tuple
 
-from common.pricing_defaults import DEFAULT_PRICE_NORMALIZATION_RULES
+from ..common.pricing_defaults import DEFAULT_PRICE_NORMALIZATION_RULES
 
 from .services import ManagedServiceConfig, parse_managed_services
 
