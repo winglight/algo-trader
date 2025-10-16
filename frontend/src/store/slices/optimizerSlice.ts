@@ -1,10 +1,12 @@
 import { createSlice, PayloadAction } from '@reduxjs/toolkit';
 import type {
+  OptimizerDomCoverageEntry,
   OptimizerFallbackMode,
   OptimizerJobItem,
   OptimizerJobStatus
 } from '@features/optimizer/types';
 import {
+  loadOptimizerDomCoverage,
   loadOptimizerJobResult,
   loadOptimizerJobs,
   refreshOptimizerJob,
@@ -22,6 +24,11 @@ interface OptimizerState {
   submissionStatus: RequestStatus;
   submissionError?: string;
   lastSubmissionJobId?: string | null;
+  domCoverage: OptimizerDomCoverageEntry[];
+  domCoverageStatus: RequestStatus;
+  domCoverageError?: string;
+  domCoverageJobId?: string | null;
+  domCoverageSymbol?: string | null;
 }
 
 const initialState: OptimizerState = {
@@ -29,7 +36,11 @@ const initialState: OptimizerState = {
   status: 'idle',
   selectedJobId: null,
   fallbackMode: 'websocket',
-  submissionStatus: 'idle'
+  submissionStatus: 'idle',
+  domCoverage: [],
+  domCoverageStatus: 'idle',
+  domCoverageJobId: null,
+  domCoverageSymbol: null
 };
 
 const sortJobs = (jobs: OptimizerJobItem[]): void => {
@@ -122,7 +133,15 @@ const optimizerSlice = createSlice({
       updateJob(state, action.payload);
     },
     selectOptimizerJob(state, action: PayloadAction<string | null>) {
-      state.selectedJobId = action.payload;
+      const newSelection = action.payload;
+      if (state.selectedJobId !== newSelection) {
+        state.domCoverage = [];
+        state.domCoverageStatus = newSelection ? 'loading' : 'idle';
+        state.domCoverageError = undefined;
+        state.domCoverageJobId = null;
+        state.domCoverageSymbol = null;
+      }
+      state.selectedJobId = newSelection;
     },
     setOptimizerSubmissionError(state, action: PayloadAction<string | undefined>) {
       state.submissionError = action.payload;
@@ -171,6 +190,23 @@ const optimizerSlice = createSlice({
             updatedAt: new Date().toISOString()
           }
         });
+      })
+      .addCase(loadOptimizerDomCoverage.pending, (state, action) => {
+        state.domCoverageStatus = 'loading';
+        state.domCoverageError = undefined;
+        state.domCoverageJobId = action.meta.arg.jobId;
+      })
+      .addCase(loadOptimizerDomCoverage.fulfilled, (state, action) => {
+        state.domCoverageStatus = 'succeeded';
+        state.domCoverage = action.payload.coverage;
+        state.domCoverageJobId = action.payload.jobId;
+        state.domCoverageSymbol = action.payload.symbol;
+      })
+      .addCase(loadOptimizerDomCoverage.rejected, (state, action) => {
+        state.domCoverageStatus = 'failed';
+        state.domCoverageError = action.error.message;
+        state.domCoverage = [];
+        state.domCoverageJobId = action.meta.arg.jobId;
       });
   }
 });

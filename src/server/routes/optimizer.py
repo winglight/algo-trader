@@ -2,10 +2,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..optimizer import (
+    OptimizerDomCoveragePayload,
     OptimizerJobListResponse,
     OptimizerJobResponse,
     OptimizerJobResultResponse,
@@ -74,6 +75,15 @@ def _handle_response_error(exc: OptimizerServiceResponseError) -> HTTPException:
     return HTTPException(status_code=exc.status_code, detail=exc.detail)
 
 
+class OptimizerDomCoverageResponse(BaseModel):
+    """Response payload wrapping DOM coverage snapshots."""
+
+    items: list[OptimizerDomCoveragePayload] = Field(
+        default_factory=list,
+        description="Coverage snapshots returned by the downstream optimizer service",
+    )
+
+
 @router.post(
     "/tasks",
     status_code=status.HTTP_202_ACCEPTED,
@@ -96,6 +106,32 @@ async def submit_optimizer_job(
     except OptimizerServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
     return OptimizerJobResponse(job=job)
+
+
+@router.get(
+    "/dom/coverage",
+    response_model=OptimizerDomCoverageResponse,
+    summary="Get DOM coverage summary for a symbol",
+)
+async def get_dom_coverage(
+    request: Request,
+    symbol: str = Query(..., min_length=1, description="Target symbol to query"),
+    limit: int | None = Query(
+        None, ge=1, le=1000, description="Maximum number of coverage snapshots to return"
+    ),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> OptimizerDomCoverageResponse:
+    client = _get_optimizer_client(request)
+    try:
+        items = await client.get_dom_coverage(symbol, limit=limit)
+    except OptimizerServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except OptimizerServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    return OptimizerDomCoverageResponse(items=items)
 
 
 @router.get(
