@@ -31,6 +31,7 @@ __all__ = [
     "OptimizerPlanModel",
     "OptimizerPlanResponse",
     "OptimizerPlanListResponse",
+    "OptimizerPlanDataRangeResponse",
     "OptimizerPlanReportModel",
     "OptimizerPlanReportListResponse",
     "OptimizerPlanRunResponse",
@@ -370,6 +371,11 @@ class OptimizerPlanResponse(BaseModel):
 
 class OptimizerPlanListResponse(BaseModel):
     plans: list[OptimizerPlanModel]
+
+
+class OptimizerPlanDataRangeResponse(BaseModel):
+    start_date: str | None
+    end_date: str | None
 
 
 class OptimizerPlanReportModel(BaseModel):
