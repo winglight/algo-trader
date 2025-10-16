@@ -13,6 +13,7 @@ __all__ = [
     "PositionLimit",
     "LossLimit",
     "TrailingStopConfig",
+    "AtrTrailingConfig",
     "RiskRule",
     "RiskEventLevel",
     "RiskActionType",
@@ -44,6 +45,20 @@ class TrailingStopConfig:
 
     price_distance: float | None = None
     percent: float | None = None
+    atr_multiplier: float | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class AtrTrailingConfig:
+    """Configuration blob for ATR sourced trailing logic."""
+
+    multiplier: float | None = None
+    take_profit_multiplier: float | None = None
+    lookback: int | None = None
+    bar_minutes: int | None = None
+    stream_interval: int | None = None
+    update_throttle: float | None = None
+    delta_threshold: float | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -63,7 +78,7 @@ class RiskRule:
     max_time_span: int | None = None
     trailing_stop: TrailingStopConfig | None = None
     auto_trailing: bool = False
-    atr_params: Mapping[str, Any] | None = None
+    atr_params: Mapping[str, Any] | AtrTrailingConfig | None = None
     rule_type: str = "fixed"
     notes: str | None = None
     db_id: int | None = None

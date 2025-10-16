@@ -1,6 +1,7 @@
 import PanelCard, { PanelAction } from './PanelCard';
 import styles from './DepthPanel.module.css';
 import type { DepthSnapshot } from '../types';
+import { DEFAULT_MARKET_TIMEZONE, formatWithTimezone } from '../../../utils/timezone.js';
 
 interface DepthPanelProps {
   depth: DepthSnapshot;
@@ -13,15 +14,23 @@ const formatNumber = (value: number | null | undefined): string => {
   return value.toFixed(2);
 };
 
+const DISPLAY_LOCALE = 'zh-CN';
+
 const formatTimestamp = (value: string | undefined): string => {
   if (!value) {
     return '—';
   }
-  try {
-    return new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-  } catch (error) {
-    return value;
-  }
+  const formatted = formatWithTimezone(
+    value,
+    {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit'
+    },
+    DISPLAY_LOCALE,
+    DEFAULT_MARKET_TIMEZONE
+  );
+  return formatted ?? value;
 };
 
 function DepthPanel({ depth }: DepthPanelProps) {

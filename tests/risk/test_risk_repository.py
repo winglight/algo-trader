@@ -2,7 +2,13 @@ from __future__ import annotations
 
 import pytest
 
-from src.risk.models import LossLimit, PositionLimit, RiskRule, TrailingStopConfig
+from src.risk.models import (
+    AtrTrailingConfig,
+    LossLimit,
+    PositionLimit,
+    RiskRule,
+    TrailingStopConfig,
+)
 from src.risk_service.schemas import RiskRulePayload
 from tests.risk.conftest import _create_risk_repository
 
@@ -22,7 +28,7 @@ async def test_upsert_and_get_rule() -> None:
             max_loss_percent=0.05,
             max_time_span=90,
             auto_trailing=True,
-            atr_params={"lookback": 14, "multiplier": 3.0},
+            atr_params=AtrTrailingConfig(lookback=14, multiplier=3.0),
             rule_type="trailing",
             notes="initial",
         )
@@ -38,7 +44,9 @@ async def test_upsert_and_get_rule() -> None:
         assert stored.max_loss_percent == pytest.approx(0.05)
         assert stored.max_time_span == 90
         assert stored.auto_trailing is True
-        assert stored.atr_params == {"lookback": 14, "multiplier": 3.0}
+        assert isinstance(stored.atr_params, AtrTrailingConfig)
+        assert stored.atr_params.lookback == 14
+        assert stored.atr_params.multiplier == pytest.approx(3.0)
         assert stored.rule_type == "trailing"
         assert stored.db_id is not None
 
@@ -63,7 +71,7 @@ async def test_upsert_and_get_rule() -> None:
             max_loss_percent=0.04,
             max_time_span=120,
             auto_trailing=False,
-            atr_params={"lookback": 21},
+            atr_params=AtrTrailingConfig(lookback=21),
             rule_type="fixed",
             notes="updated",
         )
@@ -76,7 +84,8 @@ async def test_upsert_and_get_rule() -> None:
 
         repeated = await repository.upsert_rule(updated_rule)
         assert repeated.notes == "updated"
-        assert repeated.atr_params == {"lookback": 21}
+        assert isinstance(repeated.atr_params, AtrTrailingConfig)
+        assert repeated.atr_params.lookback == 21
         assert repeated.db_id == stored.db_id
 
     finally:

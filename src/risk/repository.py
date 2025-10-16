@@ -7,7 +7,7 @@ from dataclasses import asdict
 from typing import Any, Mapping
 
 from ..database import BaseRepository
-from .models import LossLimit, PositionLimit, RiskRule, TrailingStopConfig
+from .models import AtrTrailingConfig, LossLimit, PositionLimit, RiskRule, TrailingStopConfig
 
 __all__ = ["RiskRuleRepository"]
 
@@ -66,6 +66,25 @@ def _serialize_mapping(mapping: Mapping[str, Any] | None) -> str | None:
     return json.dumps(payload)
 
 
+def _serialize_atr_params(
+    params: AtrTrailingConfig | Mapping[str, Any] | None,
+) -> str | None:
+    if params is None:
+        return None
+    if isinstance(params, AtrTrailingConfig):
+        payload = {
+            key: value
+            for key, value in asdict(params).items()
+            if value is not None
+        }
+        if not payload:
+            return None
+        return json.dumps(payload)
+    if isinstance(params, Mapping):
+        return _serialize_mapping(params)
+    return None
+
+
 def _deserialize_position_limit(raw: Any) -> PositionLimit | None:
     data = _load_mapping(raw)
     if not data:
@@ -94,6 +113,40 @@ def _deserialize_trailing_stop(raw: Any) -> TrailingStopConfig | None:
     return TrailingStopConfig(
         price_distance=_coerce_float(data.get("price_distance")),
         percent=_coerce_float(data.get("percent")),
+        atr_multiplier=_coerce_float(
+            data.get("atr_multiplier") or data.get("atrMultiplier")
+        ),
+    )
+
+
+def _deserialize_atr_params(raw: Any) -> AtrTrailingConfig | None:
+    data = _load_mapping(raw)
+    if not data:
+        return None
+    return AtrTrailingConfig(
+        multiplier=_coerce_float(
+            data.get("multiplier")
+            or data.get("multiplier_sl")
+            or data.get("multiplierSl")
+        ),
+        take_profit_multiplier=_coerce_float(
+            data.get("take_profit_multiplier")
+            or data.get("multiplier_tp")
+            or data.get("multiplierTp")
+        ),
+        lookback=_coerce_optional_int(data.get("lookback")),
+        bar_minutes=_coerce_optional_int(
+            data.get("bar_minutes") or data.get("barMinutes")
+        ),
+        stream_interval=_coerce_optional_int(
+            data.get("stream_interval") or data.get("streamInterval")
+        ),
+        update_throttle=_coerce_float(
+            data.get("update_throttle") or data.get("updateThrottle")
+        ),
+        delta_threshold=_coerce_float(
+            data.get("delta_threshold") or data.get("deltaThreshold")
+        ),
     )
 
 
@@ -207,7 +260,7 @@ class RiskRuleRepository(BaseRepository):
             "max_time_span": rule.max_time_span,
             "trailing_stop": _serialize_dataclass(rule.trailing_stop),
             "auto_trailing": 1 if rule.auto_trailing else 0,
-            "atr_params": _serialize_mapping(rule.atr_params),
+            "atr_params": _serialize_atr_params(rule.atr_params),
             "rule_type": (rule.rule_type or "fixed").lower(),
             "notes": rule.notes,
         }
@@ -238,7 +291,7 @@ class RiskRuleRepository(BaseRepository):
             max_time_span=max_time_span,
             trailing_stop=_deserialize_trailing_stop(data.get("trailing_stop")),
             auto_trailing=auto_trailing,
-            atr_params=_load_mapping(data.get("atr_params")),
+            atr_params=_deserialize_atr_params(data.get("atr_params")),
             rule_type=(data.get("rule_type") or "fixed").lower(),
             notes=data.get("notes") or None,
             db_id=_coerce_optional_int(data.get("id")),
