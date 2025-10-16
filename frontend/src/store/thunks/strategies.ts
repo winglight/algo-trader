@@ -229,7 +229,8 @@ const toMutationPayload = (payload: SaveStrategyArgs): StrategyMutationPayload =
   parameters: payload.parameters,
   enabled: payload.enabled,
   active: payload.active,
-  tags: payload.tags ?? null
+  tags: payload.tags ?? null,
+  filePath: payload.filePath ?? null
 });
 
 export const startStrategy = createAsyncThunk<
