@@ -5,6 +5,11 @@ import type {
   StrategyMetricsSnapshot,
   StrategyPerformanceSnapshot
 } from '@features/dashboard/types';
+import {
+  formatDailyPnl,
+  formatDailyTrades,
+  getStrategyDailyStats
+} from '@features/strategies/utils/dailyStats';
 import type { RequestStatus } from '@store/slices/strategiesSlice';
 import styles from './StrategyListCard.module.css';
 
@@ -34,116 +39,6 @@ const statusBadge = (status: StrategyItem['status']) => {
   }
 };
 
-const parseNumeric = (value: unknown): number | null => {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return value;
-  }
-  if (typeof value === 'string') {
-    const normalized = value.replace(/,/g, '');
-    const parsed = Number(normalized);
-    if (Number.isFinite(parsed)) {
-      return parsed;
-    }
-  }
-  return null;
-};
-
-const pickNumericValue = (
-  source: Record<string, number | string | null | undefined> | undefined,
-  keys: string[]
-): number | null => {
-  if (!source) {
-    return null;
-  }
-  for (const key of keys) {
-    if (key in source) {
-      const value = parseNumeric(source[key]);
-      if (value !== null) {
-        return value;
-      }
-    }
-  }
-  return null;
-};
-
-const getDailyStats = (
-  strategy: StrategyItem,
-  metricsById: Record<string, StrategyMetricsSnapshot | null>,
-  performanceById: Record<string, StrategyPerformanceSnapshot | null>
-) => {
-  const performanceSnapshot = performanceById[strategy.id] ?? strategy.performanceSnapshot ?? null;
-  const metricsSnapshot = metricsById[strategy.id] ?? strategy.metricsSnapshot ?? null;
-
-  const isDailyPerformance = performanceSnapshot?.period === 'day' ? performanceSnapshot : null;
-
-  const pnlKeys = [
-    'dailyPnl',
-    'daily_pnl',
-    'intradayPnl',
-    'intraday_pnl',
-    'pnl',
-    'todayPnl',
-    'today_pnl'
-  ];
-  const tradesKeys = [
-    'dailyTrades',
-    'daily_trades',
-    'intradayTrades',
-    'intraday_trades',
-    'tradeCount',
-    'trades',
-    'orderCount',
-    'orders',
-    'daily_order_count'
-  ];
-
-  let dailyPnl = isDailyPerformance
-    ? pickNumericValue(isDailyPerformance.summary as Record<string, number | string | null>, pnlKeys)
-    : null;
-
-  let dailyTrades = isDailyPerformance
-    ? pickNumericValue(
-        isDailyPerformance.summary as Record<string, number | string | null>,
-        tradesKeys
-      )
-    : null;
-
-  if (dailyTrades === null && typeof isDailyPerformance?.totalOrders === 'number') {
-    dailyTrades = isDailyPerformance.totalOrders;
-  }
-
-  if (dailyPnl === null && metricsSnapshot) {
-    dailyPnl = pickNumericValue(metricsSnapshot.metrics, pnlKeys);
-  }
-
-  if (dailyTrades === null && metricsSnapshot) {
-    dailyTrades = pickNumericValue(metricsSnapshot.metrics, tradesKeys);
-  }
-
-  return {
-    dailyPnl,
-    dailyTrades: dailyTrades !== null ? Math.round(dailyTrades) : null
-  };
-};
-
-const formatPnl = (value: number | null): string => {
-  if (value === null) {
-    return '—';
-  }
-  const formatter = new Intl.NumberFormat('zh-CN', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2
-  });
-  return formatter.format(value);
-};
-
-const formatTrades = (value: number | null): string => {
-  if (value === null) {
-    return '—';
-  }
-  return value.toString();
-};
-
 function StrategyListCard({
   strategies,
   selectedId,
@@ -166,11 +61,10 @@ function StrategyListCard({
             const operationStatus = operations[strategy.id] ?? 'idle';
             const isLoading = operationStatus === 'loading';
             const isSelected = strategy.id === selectedId;
-            const { dailyPnl, dailyTrades } = getDailyStats(
-              strategy,
-              metricsById,
-              performanceById
-            );
+            const { dailyPnl, dailyTrades } = getStrategyDailyStats(strategy, {
+              metrics: metricsById[strategy.id] ?? null,
+              performance: performanceById[strategy.id] ?? null
+            });
             const handleStartStop = (event: MouseEvent<HTMLButtonElement>) => {
               event.stopPropagation();
               if (isLoading) {
@@ -224,12 +118,12 @@ function StrategyListCard({
                             : styles.valueNegative
                         }`}
                       >
-                        {formatPnl(dailyPnl)}
+                        {formatDailyPnl(dailyPnl)}
                       </span>
                     </div>
                     <div className={styles.metricItem}>
                       <span className={styles.metricLabel}>日内交易次数</span>
-                      <span className={styles.metricValue}>{formatTrades(dailyTrades)}</span>
+                      <span className={styles.metricValue}>{formatDailyTrades(dailyTrades)}</span>
                     </div>
                   </div>
                 </div>
