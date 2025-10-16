@@ -83,6 +83,38 @@ async def get_risk_rule(
         raise _handle_response_error(exc) from exc
 
 
+@router.get(
+    "/rules/{rule_id}/events",
+    response_model=RiskEventsResponse,
+    summary="List recent events for a risk rule",
+)
+async def list_risk_rule_events(
+    rule_id: str,
+    request: Request,
+    limit: int | None = Query(
+        None,
+        ge=1,
+        le=200,
+        description="Maximum number of events to return",
+    ),
+    action: str | None = Query(
+        None,
+        description="Optional action filter such as close_position",
+    ),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> RiskEventsResponse:
+    client = _get_risk_client(request)
+    try:
+        return await client.list_rule_events(rule_id, limit=limit, action=action)
+    except RiskServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except RiskServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
 @router.post(
     "/rules",
     status_code=status.HTTP_201_CREATED,
