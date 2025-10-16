@@ -17,6 +17,7 @@
 - **跨域设置**：`STRATEGY_CORS_ENABLED` 及 `STRATEGY_CORS_ALLOW_*` 控制 Web 管理端访问策略，默认关闭，可根据部署域名开放。
 - **Redis 推送**：`STRATEGY_STATUS_CHANNEL`、`STRATEGY_METRICS_CHANNEL`、`STRATEGY_PUBLISH_STATUS_EVENTS`、`STRATEGY_PUBLISH_METRIC_EVENTS` 指定状态/指标推送频道与是否启用推送，需与主程序和前端约定保持一致。
 - **Market Data 订阅**：脚本会额外写入 `MARKET_DATA_REDIS_CHANNEL_PREFIX`、`MARKET_DATA_REDIS_DOM_CHANNEL`、`MARKET_DATA_REDIS_TICKER_CHANNEL`、`MARKET_DATA_REDIS_BAR_CHANNEL`，这些变量与 Market Data / Risk 服务共享，确保三方监听同一行情推送频道，可直接传入策略执行器或 WebSocket 客户端。
+- **Market Data REST 超时**：`STRATEGY_MARKET_DATA_TIMEOUT` 用于配置与行情 REST 服务交互时的请求超时，默认值已从 5 秒提升至 20 秒。该字段既可以填写浮点值，也可以使用 `httpx.Timeout(...)` 的细粒度设置以满足延迟较高或需要分离连接/读取超时的部署场景。
 - **指标调度**：`STRATEGY_METRICS_REFRESH_INTERVAL` 与 `STRATEGY_PERFORMANCE_PERIODS` 决定实时指标刷新频率与聚合周期列表，可按部署需求调低或扩展。
 - **共享配置**：`REDIS_URL` 指向消息总线；脚本同时写入 `IB_*` 字段，便于在策略需要直接访问 IB 网关时复用连接。详细含义参见《IB Connection Manager 指引》与《IB 服务客户端模板说明》。
 

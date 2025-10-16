@@ -903,7 +903,7 @@ class MarketDataServiceClient:
         self,
         base_url: str,
         *,
-        timeout: float = 5.0,
+        timeout: float | httpx.Timeout = 20.0,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
