@@ -635,7 +635,16 @@ def _read_filtered_records(
     end: datetime | None,
 ) -> list[dict[str, object]]:
     _, pq_module = _require_pyarrow()
-    table = pq_module.read_table(path)
+    # ``pyarrow.read_table`` routes through the dataset API which attempts to
+    # merge schemas across files. When ``cache_bars`` writes multiple batches
+    # the Parquet encoder may choose dictionary encoding for string columns.
+    # The dataset merge step then observes both ``string`` and
+    # ``dictionary<...>`` types for the ``symbol`` field and raises an
+    # ``ArrowTypeError``. Reading the file through ``ParquetFile`` avoids the
+    # dataset machinery entirely and yields a table that can safely be
+    # converted to Python objects.
+    parquet_file = pq_module.ParquetFile(path)
+    table = parquet_file.read()
     records = table.to_pylist()
     for record in records:
         record["timestamp"] = _ensure_utc(record["timestamp"])

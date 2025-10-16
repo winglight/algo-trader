@@ -123,6 +123,9 @@ class MarketSubscriptionCoordinator:
         self._templates_lock = asyncio.Lock()
         self._templates_available = False
 
+    def _owner_id_for_client(self, client_id: str) -> str:
+        return f"ws:{client_id}"
+
     def topics_require_symbol(self, topics: Iterable[str]) -> bool:
         """Return ``True`` if any of the topics require a market data symbol."""
 
@@ -191,6 +194,7 @@ class MarketSubscriptionCoordinator:
         update_response: MarketDataSubscriptionResponse | None = None
         created = False
         snapshots: dict[str, Any] = {}
+        owner_id = self._owner_id_for_client(client_id)
 
         async with self._lock:
             record = self._records.get(key)
@@ -213,6 +217,7 @@ class MarketSubscriptionCoordinator:
                     dom_throttle_seconds=_DOM_THROTTLE_SECONDS,
                     ticker_throttle_seconds=_TICKER_THROTTLE_SECONDS,
                     bar_throttle_seconds=_BAR_THROTTLE_SECONDS,
+                    owner_id=owner_id,
                     metadata=metadata or None,
                 )
                 update_response = await self._client.start_subscription(request)
@@ -264,6 +269,7 @@ class MarketSubscriptionCoordinator:
                         dom_throttle_seconds=_DOM_THROTTLE_SECONDS,
                         ticker_throttle_seconds=_TICKER_THROTTLE_SECONDS,
                         bar_throttle_seconds=_BAR_THROTTLE_SECONDS,
+                        owner_id=owner_id,
                         metadata=metadata or None,
                     )
                     update_response = await self._client.start_subscription(request)
@@ -392,7 +398,9 @@ class MarketSubscriptionCoordinator:
             if not client_keys:
                 self._client_keys.pop(client_id, None)
 
-        await self._stop_subscriptions(to_stop)
+        await self._stop_subscriptions(
+            to_stop, owner_id=self._owner_id_for_client(client_id)
+        )
         return to_stop
 
     async def release_client(self, client_id: str) -> None:
@@ -413,7 +421,9 @@ class MarketSubscriptionCoordinator:
                     self._subscription_index.pop(record.subscription_id, None)
                     to_stop.append(record.subscription_id)
 
-        await self._stop_subscriptions(to_stop)
+        await self._stop_subscriptions(
+            to_stop, owner_id=self._owner_id_for_client(client_id)
+        )
 
     async def update_snapshots(
         self, subscription_id: str, snapshots: Mapping[str, Any]
@@ -469,10 +479,14 @@ class MarketSubscriptionCoordinator:
         keys.add(key)
         return 1
 
-    async def _stop_subscriptions(self, subscription_ids: Sequence[str]) -> None:
+    async def _stop_subscriptions(
+        self, subscription_ids: Sequence[str], *, owner_id: str | None = None
+    ) -> None:
         for subscription_id in subscription_ids:
             try:
-                await self._client.stop_subscription(subscription_id)
+                await self._client.stop_subscription(
+                    subscription_id, owner_id=owner_id
+                )
                 LOGGER.info("Stopped market data subscription %s", subscription_id)
             except MarketDataServiceError as exc:
                 LOGGER.warning(

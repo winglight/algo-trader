@@ -690,6 +690,155 @@ async def test_market_data_service_streams_bars() -> None:
 
 
 @pytest.mark.anyio
+async def test_upsert_subscription_reuses_existing_stream_for_owner() -> None:
+    settings = MarketDataServiceSettings(auto_restart=False)
+    fake_ib = FakeIBClient()
+    service = MarketDataService(
+        settings,
+        ib_client_factory=lambda: fake_ib,
+    )
+
+    base = MarketDataSubscription(
+        symbol="ES",
+        sec_type="FUT",
+        exchange="CME",
+        contract="ES-CONTRACT",
+        enable_dom=True,
+        enable_ticker=True,
+        enable_bars=False,
+    )
+
+    await service.upsert_subscription(base, owner_id="owner-a")
+    await fake_ib.wait_for_depth("ES-CONTRACT")
+    await fake_ib.wait_for_price("ES-CONTRACT")
+
+    assert len(fake_ib.stream_market_depth_calls) == 1
+    assert len(fake_ib.stream_real_time_price_calls) == 1
+
+    await service.upsert_subscription(
+        MarketDataSubscription(
+            symbol="ES",
+            sec_type="FUT",
+            exchange="CME",
+            contract="ES-CONTRACT",
+            enable_dom=True,
+            enable_ticker=True,
+            enable_bars=False,
+        ),
+        owner_id="owner-b",
+    )
+
+    await asyncio.sleep(0.05)
+
+    assert len(fake_ib.stream_market_depth_calls) == 1
+    assert len(fake_ib.stream_real_time_price_calls) == 1
+
+    async with service._subscriptions_lock:
+        state = service._subscriptions["ES"]
+        assert state.owners == {"owner-a", "owner-b"}
+
+    await service.shutdown()
+
+
+@pytest.mark.anyio
+async def test_upsert_subscription_upgrades_features_without_restart() -> None:
+    settings = MarketDataServiceSettings(auto_restart=False)
+    fake_ib = FakeIBClient()
+    service = MarketDataService(
+        settings,
+        ib_client_factory=lambda: fake_ib,
+    )
+
+    initial = MarketDataSubscription(
+        symbol="ES",
+        sec_type="FUT",
+        exchange="CME",
+        contract="ES-CONTRACT",
+        enable_dom=True,
+        enable_ticker=False,
+        enable_bars=False,
+        bar_size="1 min",
+        bar_duration="1 D",
+    )
+
+    await service.upsert_subscription(initial, owner_id="owner-a")
+    await fake_ib.wait_for_depth("ES-CONTRACT")
+
+    assert len(fake_ib.stream_market_depth_calls) == 1
+    assert len(fake_ib.stream_historical_bars_calls) == 0
+
+    upgrade = MarketDataSubscription(
+        symbol="ES",
+        sec_type="FUT",
+        exchange="CME",
+        contract="ES-CONTRACT",
+        enable_dom=True,
+        enable_ticker=False,
+        enable_bars=True,
+        bar_size="1 min",
+        bar_duration="1 D",
+    )
+
+    await service.upsert_subscription(upgrade, owner_id="owner-b")
+
+    await fake_ib.wait_for_bars("ES-CONTRACT")
+    await asyncio.sleep(0.05)
+
+    assert len(fake_ib.stream_market_depth_calls) == 1
+    assert len(fake_ib.stream_historical_bars_calls) == 1
+
+    async with service._subscriptions_lock:
+        state = service._subscriptions["ES"]
+        assert state.handle.config.enable_bars is True
+        assert state.owners == {"owner-a", "owner-b"}
+
+    await service.shutdown()
+
+
+@pytest.mark.anyio
+async def test_remove_subscription_only_stops_last_owner() -> None:
+    settings = MarketDataServiceSettings(auto_restart=False)
+    fake_ib = FakeIBClient()
+    service = MarketDataService(
+        settings,
+        ib_client_factory=lambda: fake_ib,
+    )
+
+    config = MarketDataSubscription(
+        symbol="ES",
+        sec_type="FUT",
+        exchange="CME",
+        contract="ES-CONTRACT",
+        enable_dom=False,
+        enable_ticker=True,
+        enable_bars=False,
+    )
+
+    await service.upsert_subscription(config, owner_id="owner-a")
+    await fake_ib.wait_for_price("ES-CONTRACT")
+    await service.upsert_subscription(config, owner_id="owner-b")
+
+    async with service._subscriptions_lock:
+        state = service._subscriptions["ES"]
+        assert state.owners == {"owner-a", "owner-b"}
+
+    await service.remove_subscription("ES", owner_id="owner-a")
+
+    async with service._subscriptions_lock:
+        state = service._subscriptions.get("ES")
+        assert state is not None
+        assert state.owners == {"owner-b"}
+
+    await service.remove_subscription("ES", owner_id="owner-b")
+    await asyncio.sleep(0.05)
+
+    async with service._subscriptions_lock:
+        assert "ES" not in service._subscriptions
+
+    await service.shutdown()
+
+
+@pytest.mark.anyio
 async def test_get_latest_ticker_snapshot_without_active_subscription() -> None:
     settings = MarketDataServiceSettings(auto_restart=False)
     fake_ib = FakeIBClient()

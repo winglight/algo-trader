@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 
 import asyncio
@@ -56,6 +57,9 @@ class StubMarketDataService:
         self.latest_dom: dict[str, dict[str, Any]] = {}
         self.latest_ticker: dict[str, dict[str, Any]] = {}
         self.direct_bars_payload: list[dict[str, Any]] = []
+        self.owners: dict[str, set[str]] = defaultdict(set)
+        self.start_counts: dict[str, int] = defaultdict(int)
+        self.upgrade_events: list[tuple[str, tuple[bool, bool, bool], tuple[bool, bool, bool]]] = []
 
     async def startup(self) -> None:  # pragma: no cover - stub
         return None
@@ -68,15 +72,54 @@ class StubMarketDataService:
         config: MarketDataSubscription,
         *,
         replace_subscription_id: str | None = None,
+        owner_id: str | None = None,
     ) -> str:
+        owner_key = owner_id or "__legacy__"
         if replace_subscription_id:
             self.configs.pop(replace_subscription_id, None)
             self.historical.pop(replace_subscription_id, None)
             self.latest_bar.pop(replace_subscription_id, None)
             self.latest_dom.pop(replace_subscription_id, None)
             self.latest_ticker.pop(replace_subscription_id, None)
+            self.owners.pop(replace_subscription_id, None)
 
-        self.configs[config.subscription_id] = config
+        existing = self.configs.get(config.subscription_id)
+        owners = self.owners[config.subscription_id]
+        owners.add(owner_key)
+
+        if existing is None or replace_subscription_id:
+            self.start_counts[config.subscription_id] += 1
+            self.configs[config.subscription_id] = config
+        else:
+            previous_features = (
+                existing.enable_dom,
+                existing.enable_ticker,
+                existing.enable_bars,
+            )
+            new_features = (
+                config.enable_dom,
+                config.enable_ticker,
+                config.enable_bars,
+            )
+            if previous_features == new_features:
+                pass
+            elif any(new and not old for old, new in zip(previous_features, new_features)):
+                if config.enable_dom and not existing.enable_dom:
+                    existing.enable_dom = True
+                if config.enable_ticker and not existing.enable_ticker:
+                    existing.enable_ticker = True
+                if config.enable_bars and not existing.enable_bars:
+                    existing.enable_bars = True
+                existing.metadata = config.metadata
+                self.configs[config.subscription_id] = existing
+                self.upgrade_events.append(
+                    (config.subscription_id, previous_features, new_features)
+                )
+            else:
+                self.start_counts[config.subscription_id] += 1
+                self.configs[config.subscription_id] = config
+                self.owners[config.subscription_id] = {owner_key}
+
         snapshot = {
             "timestamp": datetime(2024, 1, 1, tzinfo=UTC).isoformat(),
             "open": 100.0,
@@ -93,14 +136,25 @@ class StubMarketDataService:
         self.latest_ticker[config.subscription_id] = {"last": 100.5}
         return config.subscription_id
 
-    async def remove_subscription(self, subscription_id: str) -> None:
+    async def remove_subscription(
+        self, subscription_id: str, *, owner_id: str | None = None
+    ) -> None:
+        owner_key = owner_id or "__legacy__"
         if subscription_id not in self.configs:
             raise SubscriptionNotFoundError(f"subscription {subscription_id} not found")
+        owners = self.owners.get(subscription_id)
+        if owners is None:
+            owners = self.owners[subscription_id]
+        if owner_key in owners:
+            owners.discard(owner_key)
+        if owners:
+            return
         self.configs.pop(subscription_id, None)
         self.historical.pop(subscription_id, None)
         self.latest_bar.pop(subscription_id, None)
         self.latest_dom.pop(subscription_id, None)
         self.latest_ticker.pop(subscription_id, None)
+        self.owners.pop(subscription_id, None)
 
     async def list_active(self) -> list[MarketDataSubscription]:
         return list(self.configs.values())
@@ -539,6 +593,134 @@ def test_subscription_start_allows_replacing_existing_subscription(tmp_path) -> 
         payload = listing.json()
         assert [item["subscription_id"] for item in payload] == [updated_id]
         assert payload[0]["exchange"] == "CME"
+
+
+def test_subscription_start_tracks_multiple_owners(tmp_path) -> None:
+    stub_service = StubMarketDataService()
+    client, _ = _create_application(tmp_path, service=stub_service)
+
+    with client:
+        first = client.post(
+            "/market/subscription/start",
+            json={
+                "symbol": "ES",
+                "sec_type": "FUT",
+                "exchange": "CME",
+                "enable_dom": True,
+                "enable_ticker": False,
+                "enable_bars": False,
+                "owner_id": "owner-a",
+            },
+        )
+        assert first.status_code == 200
+        assert stub_service.start_counts["ES"] == 1
+
+        second = client.post(
+            "/market/subscription/start",
+            json={
+                "symbol": "ES",
+                "sec_type": "FUT",
+                "exchange": "CME",
+                "enable_dom": True,
+                "enable_ticker": False,
+                "enable_bars": False,
+                "owner_id": "owner-b",
+            },
+        )
+        assert second.status_code == 200
+        assert stub_service.start_counts["ES"] == 1
+        assert stub_service.owners["ES"] == {"owner-a", "owner-b"}
+
+
+def test_subscription_start_upgrades_features_in_place(tmp_path) -> None:
+    stub_service = StubMarketDataService()
+    client, _ = _create_application(tmp_path, service=stub_service)
+
+    with client:
+        response = client.post(
+            "/market/subscription/start",
+            json={
+                "symbol": "ES",
+                "sec_type": "FUT",
+                "exchange": "CME",
+                "enable_dom": True,
+                "enable_ticker": False,
+                "enable_bars": False,
+                "owner_id": "owner-a",
+            },
+        )
+        assert response.status_code == 200
+
+        upgrade = client.post(
+            "/market/subscription/start",
+            json={
+                "symbol": "ES",
+                "sec_type": "FUT",
+                "exchange": "CME",
+                "enable_dom": True,
+                "enable_ticker": False,
+                "enable_bars": True,
+                "owner_id": "owner-b",
+            },
+        )
+        assert upgrade.status_code == 200
+        assert stub_service.start_counts["ES"] == 1
+        assert stub_service.configs["ES"].enable_bars is True
+        assert stub_service.owners["ES"] == {"owner-a", "owner-b"}
+        assert (
+            ("ES", (True, False, False), (True, False, True))
+            in stub_service.upgrade_events
+        )
+
+
+def test_subscription_stop_removes_last_owner_only(tmp_path) -> None:
+    stub_service = StubMarketDataService()
+    client, _ = _create_application(tmp_path, service=stub_service)
+
+    with client:
+        start_one = client.post(
+            "/market/subscription/start",
+            json={
+                "symbol": "ES",
+                "sec_type": "FUT",
+                "exchange": "CME",
+                "enable_dom": False,
+                "enable_ticker": True,
+                "enable_bars": False,
+                "owner_id": "owner-a",
+            },
+        )
+        assert start_one.status_code == 200
+
+        start_two = client.post(
+            "/market/subscription/start",
+            json={
+                "symbol": "ES",
+                "sec_type": "FUT",
+                "exchange": "CME",
+                "enable_dom": False,
+                "enable_ticker": True,
+                "enable_bars": False,
+                "owner_id": "owner-b",
+            },
+        )
+        assert start_two.status_code == 200
+        assert stub_service.configs["ES"].enable_ticker is True
+
+        keep_active = client.post(
+            "/market/subscription/stop",
+            json={"subscription_id": "ES", "owner_id": "owner-a"},
+        )
+        assert keep_active.status_code == 202
+        assert "ES" in stub_service.configs
+        assert stub_service.owners["ES"] == {"owner-b"}
+
+        stop_final = client.post(
+            "/market/subscription/stop",
+            json={"subscription_id": "ES", "owner_id": "owner-b"},
+        )
+        assert stop_final.status_code == 202
+        assert "ES" not in stub_service.configs
 
 
 @pytest.mark.parametrize(

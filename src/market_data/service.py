@@ -7,7 +7,7 @@ import logging
 import inspect
 from collections.abc import Awaitable, Callable
 from contextlib import suppress, aclosing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 import math
 import re
@@ -27,12 +27,13 @@ from ib_async import (
     Stock,
 )
 
+from ..common import DEFAULT_PRICE_NORMALIZATION_RULES
 from ..ib.client import IBAsyncClient
 from ..ib.market_data import DOMLevel, DOMSnapshot, HistoricalBar, RealTimePrice
 from ..redis_client.pubsub import PubSubChannel
 from .config import MarketDataServiceSettings, MarketDataSubscription
 from .dom_metrics import DOMAnalyticsProcessor
-from .pricing import PriceNormalizationContext
+from .pricing import PriceNormalizationContext, PriceNormalizer
 from .storage import DataUnavailableError, HistoricalDataProvider
 from .persistence import ParquetPersistenceWorker
 
@@ -351,18 +352,36 @@ class _SubscriptionHandle:
         return contract
 
     async def start(self) -> None:
-        if self.config.enable_bars:
-            self.bar_task = asyncio.create_task(
-                self._run_bar_stream(), name=f"md-bar-{self.config.subscription_id}"
-            )
-        if self.config.enable_dom:
-            self.dom_task = asyncio.create_task(
-                self._run_dom_stream(), name=f"md-dom-{self.config.subscription_id}"
-            )
-        if self.config.enable_ticker:
-            self.ticker_task = asyncio.create_task(
-                self._run_price_stream(), name=f"md-price-{self.config.subscription_id}"
-            )
+        self.ensure_bar_task()
+        self.ensure_dom_task()
+        self.ensure_ticker_task()
+
+    def ensure_bar_task(self) -> None:
+        if not self.config.enable_bars:
+            return
+        if self.bar_task is not None and not self.bar_task.done():
+            return
+        self.bar_task = asyncio.create_task(
+            self._run_bar_stream(), name=f"md-bar-{self.config.subscription_id}"
+        )
+
+    def ensure_dom_task(self) -> None:
+        if not self.config.enable_dom:
+            return
+        if self.dom_task is not None and not self.dom_task.done():
+            return
+        self.dom_task = asyncio.create_task(
+            self._run_dom_stream(), name=f"md-dom-{self.config.subscription_id}"
+        )
+
+    def ensure_ticker_task(self) -> None:
+        if not self.config.enable_ticker:
+            return
+        if self.ticker_task is not None and not self.ticker_task.done():
+            return
+        self.ticker_task = asyncio.create_task(
+            self._run_price_stream(), name=f"md-price-{self.config.subscription_id}"
+        )
 
     async def stop(self) -> None:
         tasks = [
@@ -457,6 +476,130 @@ class _SubscriptionHandle:
                 await asyncio.sleep(max(0.1, self.config.restart_delay(self.service.settings)))
 
 
+@dataclass(slots=True)
+class _SubscriptionState:
+    handle: _SubscriptionHandle
+    owners: set[str] = field(default_factory=set)
+
+
+@dataclass(slots=True)
+class _PassiveSubscriptionState:
+    config: MarketDataSubscription
+    owners: set[str] = field(default_factory=set)
+
+
+_DEFAULT_OWNER_ID = "__legacy__"
+
+
+def _normalize_owner_id(owner_id: str | None) -> str:
+    if owner_id is None:
+        return _DEFAULT_OWNER_ID
+    normalized = owner_id.strip()
+    return normalized or _DEFAULT_OWNER_ID
+
+
+def _assess_subscription_update(
+    current: MarketDataSubscription, requested: MarketDataSubscription
+) -> tuple[str, set[str]]:
+    current_symbol = _string_upper(current.symbol)
+    requested_symbol = _string_upper(requested.symbol)
+    if current_symbol != requested_symbol:
+        return "restart", set()
+
+    for attr in ("sec_type", "exchange", "currency", "local_symbol"):
+        if _string_upper(getattr(current, attr)) != _string_upper(
+            getattr(requested, attr)
+        ):
+            return "restart", set()
+
+    newly_enabled: set[str] = set()
+
+    if requested.enable_dom and not current.enable_dom:
+        newly_enabled.add("dom")
+    elif current.enable_dom and not requested.enable_dom:
+        return "restart", set()
+    elif current.enable_dom and requested.enable_dom:
+        if requested.depth_rows != current.depth_rows:
+            return "restart", set()
+        if requested.dom_channel != current.dom_channel:
+            return "restart", set()
+        if requested.dom_throttle_seconds != current.dom_throttle_seconds:
+            return "restart", set()
+
+    if requested.enable_ticker and not current.enable_ticker:
+        newly_enabled.add("ticker")
+    elif current.enable_ticker and not requested.enable_ticker:
+        return "restart", set()
+    elif current.enable_ticker and requested.enable_ticker:
+        if requested.ticker_channel != current.ticker_channel:
+            return "restart", set()
+        if requested.ticker_throttle_seconds != current.ticker_throttle_seconds:
+            return "restart", set()
+        if requested.ticker_snapshot != current.ticker_snapshot:
+            return "restart", set()
+
+    if requested.enable_bars and not current.enable_bars:
+        newly_enabled.add("bars")
+    elif current.enable_bars and not requested.enable_bars:
+        return "restart", set()
+    elif current.enable_bars and requested.enable_bars:
+        if requested.bar_channel != current.bar_channel:
+            return "restart", set()
+        if requested.bar_throttle_seconds != current.bar_throttle_seconds:
+            return "restart", set()
+        if requested.bar_size != current.bar_size:
+            return "restart", set()
+        if requested.bar_duration != current.bar_duration:
+            return "restart", set()
+        if requested.bar_what_to_show != current.bar_what_to_show:
+            return "restart", set()
+        if requested.bar_use_rth != current.bar_use_rth:
+            return "restart", set()
+        if requested.keep_up_to_date != current.keep_up_to_date:
+            return "restart", set()
+
+    action = "upgrade" if newly_enabled else "noop"
+    return action, newly_enabled
+
+
+def _merge_subscription_config(
+    target: MarketDataSubscription, source: MarketDataSubscription
+) -> None:
+    fields_to_copy = (
+        "symbol",
+        "sec_type",
+        "exchange",
+        "currency",
+        "local_symbol",
+        "contract",
+        "enable_dom",
+        "enable_ticker",
+        "enable_bars",
+        "depth_rows",
+        "dom_channel",
+        "ticker_channel",
+        "bar_channel",
+        "bar_timeframe",
+        "dom_throttle_seconds",
+        "ticker_throttle_seconds",
+        "bar_throttle_seconds",
+        "ticker_snapshot",
+        "bar_size",
+        "bar_duration",
+        "bar_what_to_show",
+        "bar_use_rth",
+        "keep_up_to_date",
+        "metadata",
+        "auto_restart",
+        "restart_delay_seconds",
+    )
+
+    for field_name in fields_to_copy:
+        if field_name == "contract" and getattr(source, field_name) is None:
+            continue
+        setattr(target, field_name, getattr(source, field_name))
+
+
 class MarketDataService:
     """Coordinate market data subscriptions and Redis publications."""
 
@@ -480,7 +623,7 @@ class MarketDataService:
         self._ib_lock = asyncio.Lock()
         self._persistence_started = False
         self._persistence_lock = asyncio.Lock()
-        self._subscriptions: dict[str, _SubscriptionHandle] = {}
+        self._subscriptions: dict[str, _SubscriptionState] = {}
         self._subscriptions_lock = asyncio.Lock()
         self._state_lock = asyncio.Lock()
         self._latest_dom: dict[str, Mapping[str, Any]] = {}
@@ -488,8 +631,15 @@ class MarketDataService:
         self._latest_bar: dict[str, Mapping[str, Any]] = {}
         self._historical_bars: dict[str, list[Mapping[str, Any]]] = {}
         self._bar_watermarks: dict[str, str] = {}
-        self._passive_configs: dict[str, MarketDataSubscription] = {}
+        self._passive_configs: dict[str, _PassiveSubscriptionState] = {}
         self._dom_processors: dict[str, DOMAnalyticsProcessor] = {}
+        rules = dict(settings.price_normalization_rules or {})
+        if rules and rules != dict(DEFAULT_PRICE_NORMALIZATION_RULES):
+            self._price_normalizer: PriceNormalizer | None = PriceNormalizer(
+                rules=rules
+            )
+        else:
+            self._price_normalizer = None
 
     async def startup(self) -> None:
         """Optionally warm up the IB connection."""
@@ -503,11 +653,17 @@ class MarketDataService:
         """Terminate streams and release resources."""
 
         async with self._subscriptions_lock:
-            handles = list(self._subscriptions.values())
+            states = list(self._subscriptions.values())
+            for state in states:
+                subscription_id = state.handle.config.subscription_id
+                self._passive_configs[subscription_id] = _PassiveSubscriptionState(
+                    config=state.handle.config,
+                    owners=set(state.owners),
+                )
             self._subscriptions.clear()
             self._dom_processors.clear()
-        for handle in handles:
-            await handle.stop()
+        for state in states:
+            await state.handle.stop()
         client = self._ib_client
         self._ib_client = None
         if client is not None:
@@ -528,34 +684,61 @@ class MarketDataService:
         config: MarketDataSubscription,
         *,
         replace_subscription_id: str | None = None,
+        owner_id: str | None = None,
     ) -> str:
         """Create or update a subscription and start corresponding streams."""
 
         contract = await self._resolve_contract(config)
         subscription_id = config.subscription_id
         handle = _SubscriptionHandle(self, config, contract)
+        owner_key = _normalize_owner_id(owner_id)
 
-        replaced_subscription_id: str | None = None
         handles_to_stop: list[_SubscriptionHandle] = []
+        start_state: _SubscriptionState | None = None
+        upgrade_state: _SubscriptionState | None = None
+        upgrade_features: set[str] = set()
+        replaced_subscription_id: str | None = None
 
         async with self._subscriptions_lock:
             if replace_subscription_id and replace_subscription_id != subscription_id:
                 replaced_subscription_id = replace_subscription_id
-                previous = self._subscriptions.pop(replace_subscription_id, None)
-                if previous is not None:
-                    handles_to_stop.append(previous)
-                existing = self._subscriptions.pop(subscription_id, None)
-                if existing is not None:
-                    handles_to_stop.append(existing)
+                previous_state = self._subscriptions.pop(replace_subscription_id, None)
+                if previous_state is not None:
+                    handles_to_stop.append(previous_state.handle)
+                existing_state = self._subscriptions.pop(subscription_id, None)
+                if existing_state is not None:
+                    handles_to_stop.append(existing_state.handle)
+                new_state = _SubscriptionState(handle=handle, owners={owner_key})
+                self._subscriptions[subscription_id] = new_state
+                start_state = new_state
+                self._passive_configs.pop(subscription_id, None)
+                self._passive_configs.pop(replace_subscription_id, None)
             else:
-                previous = self._subscriptions.pop(subscription_id, None)
-                if previous is not None:
-                    handles_to_stop.append(previous)
-
-            self._subscriptions[subscription_id] = handle
-            self._passive_configs.pop(subscription_id, None)
-            if replaced_subscription_id:
-                self._passive_configs.pop(replaced_subscription_id, None)
+                state = self._subscriptions.get(subscription_id)
+                if state is None:
+                    new_state = _SubscriptionState(handle=handle, owners={owner_key})
+                    self._subscriptions[subscription_id] = new_state
+                    start_state = new_state
+                else:
+                    state.owners.add(owner_key)
+                    decision, newly_enabled = _assess_subscription_update(
+                        state.handle.config, config
+                    )
+                    if decision == "noop":
+                        _merge_subscription_config(state.handle.config, config)
+                    elif decision == "upgrade":
+                        _merge_subscription_config(state.handle.config, config)
+                        upgrade_state = state
+                        upgrade_features = newly_enabled
+                    else:
+                        previous_owners = set(state.owners)
+                        handles_to_stop.append(state.handle)
+                        new_state = _SubscriptionState(
+                            handle=handle, owners=previous_owners
+                        )
+                        self._subscriptions[subscription_id] = new_state
+                        start_state = new_state
+                self._passive_configs.pop(subscription_id, None)
 
         for previous_handle in handles_to_stop:
             await previous_handle.stop()
@@ -568,21 +751,63 @@ class MarketDataService:
                 self._historical_bars.pop(replaced_subscription_id, None)
                 self._dom_processors.pop(replaced_subscription_id, None)
 
-        await self._bootstrap_subscription(handle)
-        await handle.start()
+        if start_state is not None:
+            await self._bootstrap_subscription(start_state.handle)
+            await start_state.handle.start()
+            return subscription_id
+
+        if upgrade_state is not None:
+            handle_to_upgrade = upgrade_state.handle
+            if "bars" in upgrade_features:
+                await self._bootstrap_subscription(handle_to_upgrade)
+            if "dom" in upgrade_features:
+                handle_to_upgrade.ensure_dom_task()
+            if "ticker" in upgrade_features:
+                handle_to_upgrade.ensure_ticker_task()
+            if "bars" in upgrade_features:
+                handle_to_upgrade.ensure_bar_task()
+            return subscription_id
+
         return subscription_id
 
-    async def remove_subscription(self, subscription_id: str) -> None:
+    async def remove_subscription(
+        self, subscription_id: str, *, owner_id: str | None = None
+    ) -> None:
         """Stop and remove a subscription."""
 
+        owner_key = _normalize_owner_id(owner_id)
+        handle_to_stop: _SubscriptionHandle | None = None
+
         async with self._subscriptions_lock:
-            handle = self._subscriptions.pop(subscription_id, None)
-            if handle is not None:
-                self._passive_configs[subscription_id] = handle.config
-                self._dom_processors.pop(subscription_id, None)
-        if handle is None:
+            state = self._subscriptions.get(subscription_id)
+            if state is None:
+                passive_state = self._passive_configs.get(subscription_id)
+                if passive_state is None:
+                    raise SubscriptionNotFoundError(
+                        f"subscription {subscription_id} not found"
+                    )
+                passive_state.owners.discard(owner_key)
+                if not passive_state.owners:
+                    self._passive_configs.pop(subscription_id, None)
+                return
+
+            if owner_key in state.owners:
+                state.owners.discard(owner_key)
+            if state.owners:
+                return
+
+            self._subscriptions.pop(subscription_id, None)
+            self._dom_processors.pop(subscription_id, None)
+            self._passive_configs[subscription_id] = _PassiveSubscriptionState(
+                config=state.handle.config,
+                owners=set(state.owners),
+            )
+            handle_to_stop = state.handle
+
+        if handle_to_stop is None:
             raise SubscriptionNotFoundError(f"subscription {subscription_id} not found")
-        await handle.stop()
+
+        await handle_to_stop.stop()
         async with self._state_lock:
             self._latest_dom.pop(subscription_id, None)
             self._latest_price.pop(subscription_id, None)
@@ -686,12 +911,12 @@ class MarketDataService:
         self, subscription_id: str
     ) -> tuple[MarketDataSubscription | None, bool]:
         async with self._subscriptions_lock:
-            handle = self._subscriptions.get(subscription_id)
-            if handle is not None:
-                return handle.config, True
-            config = self._passive_configs.get(subscription_id)
-            if config is not None:
-                return config, False
+            state = self._subscriptions.get(subscription_id)
+            if state is not None:
+                return state.handle.config, True
+            passive_state = self._passive_configs.get(subscription_id)
+            if passive_state is not None:
+                return passive_state.config, False
         return None, False
 
     async def get_latest_bar_by_symbol(
@@ -839,7 +1064,7 @@ class MarketDataService:
 
     async def list_active(self) -> list[MarketDataSubscription]:
         async with self._subscriptions_lock:
-            return [handle.config for handle in self._subscriptions.values()]
+            return [state.handle.config for state in self._subscriptions.values()]
 
     async def resolve_active_subscription(
         self,
@@ -1066,8 +1291,8 @@ class MarketDataService:
 
         async with self._subscriptions_lock:
             active_matches: list[MarketDataSubscription] = []
-            for handle in self._subscriptions.values():
-                config = handle.config
+            for state in self._subscriptions.values():
+                config = state.handle.config
                 if _config_matches(
                     config,
                     symbol_key,
@@ -1083,7 +1308,8 @@ class MarketDataService:
                 active_flags = [True] * len(matches)
             else:
                 passive_matches: list[MarketDataSubscription] = []
-                for config in self._passive_configs.values():
+                for passive_state in self._passive_configs.values():
+                    config = passive_state.config
                     if config.subscription_id in {cfg.subscription_id for cfg in active_matches}:
                         continue
                     if _config_matches(
@@ -1425,11 +1651,26 @@ class MarketDataService:
             await self._store_passive_config(snapshot_config)
         return payload
 
-    async def _store_passive_config(self, config: MarketDataSubscription) -> None:
+    async def _store_passive_config(
+        self, config: MarketDataSubscription, owners: Iterable[str] | None = None
+    ) -> None:
+        owner_set: set[str] = set()
+        for owner in owners or []:
+            normalized = _normalize_owner_id(owner)
+            owner_set.add(normalized)
+
         async with self._subscriptions_lock:
             if config.subscription_id in self._subscriptions:
                 return
-            self._passive_configs[config.subscription_id] = config
+            existing = self._passive_configs.get(config.subscription_id)
+            if existing is not None:
+                existing.config = config
+                existing.owners = set(owner_set)
+            else:
+                self._passive_configs[config.subscription_id] = _PassiveSubscriptionState(
+                    config=config,
+                    owners=set(owner_set),
+                )
 
     def _default_contract_factory(self, config: MarketDataSubscription) -> Any:
         if config.contract is not None:
@@ -1675,12 +1916,14 @@ class MarketDataService:
         config: MarketDataSubscription,
         metadata: Mapping[str, Any] | None = None,
     ) -> PriceNormalizationContext:
-        return PriceNormalizationContext(scale=1.0, source="default")
-
-    @staticmethod
-    def _strip_price_annotations(metadata: dict[str, Any]) -> None:
-        metadata.pop("price_scale", None)
-        metadata.pop("price_scale_source", None)
+        normalizer = self._price_normalizer
+        if normalizer is None:
+            return PriceNormalizationContext(scale=1.0, source="default")
+        return normalizer.resolve(
+            config.symbol,
+            config.sec_type,
+            metadata,
+        )
 
     def _normalise_bar_values(
         self,
@@ -1843,8 +2086,9 @@ class MarketDataService:
         bids = [_dom_level_to_dict(level) for level in snapshot.bids]
         asks = [_dom_level_to_dict(level) for level in snapshot.asks]
         metadata = dict(handle.config.metadata or {})
-        self._strip_price_annotations(metadata)
         context = self._normalization_context(handle.config, metadata)
+        metadata.setdefault("price_scale", context.scale)
+        metadata.setdefault("price_scale_source", context.source)
         for collection in (bids, asks):
             for level in collection:
                 price = level.get("price")
@@ -1876,6 +2120,8 @@ class MarketDataService:
             "total_ask_size": total_ask,
             "metadata": metadata,
             "exchanges": [dict(exchange) for exchange in snapshot.exchanges],
+            "price_scale": context.scale,
+            "price_scale_source": context.source,
         }
         return payload
 
@@ -1883,8 +2129,9 @@ class MarketDataService:
         self, handle: _SubscriptionHandle, tick: RealTimePrice
     ) -> Mapping[str, Any]:
         metadata = dict(handle.config.metadata or {})
-        self._strip_price_annotations(metadata)
         context = self._normalization_context(handle.config, metadata)
+        metadata.setdefault("price_scale", context.scale)
+        metadata.setdefault("price_scale_source", context.source)
 
         bid = context.apply(tick.bid)
         ask = context.apply(tick.ask)
@@ -1919,6 +2166,8 @@ class MarketDataService:
             "mid_price": mid_price,
             "spread": spread,
             "metadata": metadata,
+            "price_scale": context.scale,
+            "price_scale_source": context.source,
         }
         return payload
 
@@ -1926,8 +2175,9 @@ class MarketDataService:
         self, handle: _SubscriptionHandle, bars: list[Mapping[str, Any]]
     ) -> Mapping[str, Any]:
         metadata = dict(handle.config.metadata or {})
-        self._strip_price_annotations(metadata)
         context = self._normalization_context(handle.config, metadata)
+        metadata.setdefault("price_scale", context.scale)
+        metadata.setdefault("price_scale_source", context.source)
         bar_payload = [self._export_bar(record) for record in bars]
         return {
             "subscription_id": handle.config.subscription_id,
@@ -1941,6 +2191,8 @@ class MarketDataService:
             "bars": bar_payload,
             "is_snapshot": True,
             "metadata": metadata,
+            "price_scale": context.scale,
+            "price_scale_source": context.source,
         }
 
     def _serialize_bar_update(
@@ -1951,8 +2203,9 @@ class MarketDataService:
         context: PriceNormalizationContext | None = None,
     ) -> Mapping[str, Any]:
         metadata = dict(handle.config.metadata or {})
-        self._strip_price_annotations(metadata)
         ctx = context or self._normalization_context(handle.config, metadata)
+        metadata.setdefault("price_scale", ctx.scale)
+        metadata.setdefault("price_scale_source", ctx.source)
         bar_payload = self._export_bar(bar)
         payload = {
             "subscription_id": handle.config.subscription_id,
@@ -1966,6 +2219,8 @@ class MarketDataService:
             "bar": bar_payload,
             "is_snapshot": False,
             "metadata": metadata,
+            "price_scale": ctx.scale,
+            "price_scale_source": ctx.source,
         }
         return payload
 
