@@ -507,7 +507,6 @@ function MarketMonitorPanel({
   const [dirty, setDirty] = useState(false);
 
   const fixedRule = riskRule?.type === 'fixed';
-  const showTrailingTakeProfitNote = riskRule?.type === 'trailing';
 
   useEffect(() => {
     if (!fixedRule) {
@@ -983,7 +982,7 @@ function MarketMonitorPanel({
                 <div className={styles.signalSummary}>暂无信号，等待 DOM 指标触发。</div>
               ) : (
                 signals
-                  .slice()
+                  .slice(-2)
                   .reverse()
                   .map((signal) => (
                     <div
@@ -1007,15 +1006,25 @@ function MarketMonitorPanel({
           <div className={`${styles.riskCard} ${styles.inlineRiskCard}`}>
             <div className={styles.riskHeader}>
               <span>风险规则</span>
-              <label className={styles.switch}>
-                <input
-                  type="checkbox"
-                  checked={Boolean(riskRule?.enabled)}
-                  onChange={handleToggleRule}
-                  disabled={!riskRule}
-                />
-                <span>激活</span>
-              </label>
+              <div className={styles.riskControls}>
+                <label className={styles.switch}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(riskRule?.enabled)}
+                    onChange={handleToggleRule}
+                    disabled={!riskRule}
+                  />
+                  <span>激活</span>
+                </label>
+                <button
+                  type="button"
+                  className={styles.saveButton}
+                  onClick={handleSaveRules}
+                  disabled={!canSave || riskRuleSaving}
+                >
+                  Save
+                </button>
+              </div>
             </div>
             <div className={styles.riskMeta}>
               {riskRule
@@ -1078,11 +1087,6 @@ function MarketMonitorPanel({
                   <span className={takeProfitDeltaClass}>{formatSignedNumber(takeProfitDelta)}</span>
                   <span className={takeProfitPercentClass}>{formatPercent(takeProfitPercent)}</span>
                 </div>
-                {showTrailingTakeProfitNote ? (
-                  <p className={styles.riskFieldNote}>
-                    追踪止损不会预设固定止盈价，系统会在触发回撤阈值时直接执行止损。
-                  </p>
-                ) : null}
               </div>
             </div>
             <div className={styles.riskSummary}>
@@ -1102,16 +1106,6 @@ function MarketMonitorPanel({
                   {formatCurrency(takeProfitExpectation)}
                 </span>
               </div>
-            </div>
-            <div className={styles.riskActions}>
-              <button
-                type="button"
-                className={styles.saveButton}
-                onClick={handleSaveRules}
-                disabled={!canSave || riskRuleSaving}
-              >
-                保存规则
-              </button>
             </div>
           </div>
         </div>
