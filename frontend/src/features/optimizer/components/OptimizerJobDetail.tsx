@@ -5,6 +5,7 @@ import type {
   OptimizerJobItem
 } from '@features/optimizer/types';
 import type { RequestStatus } from '@store/slices/optimizerSlice';
+import { downloadCombinationsAsCsv, downloadCombinationsAsJson } from '@features/optimizer/utils/export';
 import styles from './OptimizerJobDetail.module.css';
 
 interface OptimizerJobDetailProps {
@@ -191,20 +192,18 @@ function OptimizerJobDetail({
     });
   }, [filteredCombinations, sortMetric]);
 
-  const handleExport = () => {
+  const handleExportJson = () => {
     if (!sortedCombinations.length) {
       return;
     }
-    const payload = JSON.stringify(sortedCombinations, null, 2);
-    const blob = new Blob([payload], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `${job?.id ?? 'optimizer-combinations'}.json`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    downloadCombinationsAsJson(sortedCombinations, `${job?.id ?? 'optimizer-combinations'}.json`);
+  };
+
+  const handleExportCsv = () => {
+    if (!sortedCombinations.length) {
+      return;
+    }
+    downloadCombinationsAsCsv(sortedCombinations, `${job?.id ?? 'optimizer-combinations'}.csv`);
   };
 
   return (
@@ -390,9 +389,14 @@ function OptimizerJobDetail({
                             ))}
                         </select>
                       </label>
-                      <button type="button" className={styles.exportButton} onClick={handleExport}>
-                        导出 JSON
-                      </button>
+                      <div className={styles.exportGroup}>
+                        <button type="button" className={styles.exportButton} onClick={handleExportJson}>
+                          导出 JSON
+                        </button>
+                        <button type="button" className={styles.exportButton} onClick={handleExportCsv}>
+                          导出 CSV
+                        </button>
+                      </div>
                     </div>
                   </div>
                   {sortedCombinations.length === 0 ? (

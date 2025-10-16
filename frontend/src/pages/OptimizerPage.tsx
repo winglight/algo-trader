@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useStore } from 'react-redux';
 import LoadingIndicator from '@components/layout/LoadingIndicator';
 import RouteError from '@components/layout/RouteError';
@@ -22,6 +23,7 @@ import styles from './PageLayout.module.css';
 function OptimizerPage() {
   const dispatch = useAppDispatch();
   const store = useStore<RootState>();
+  const navigate = useNavigate();
 
   const jobs = useAppSelector((state) => state.optimizer.jobs);
   const status = useAppSelector((state) => state.optimizer.status);
@@ -103,6 +105,11 @@ function OptimizerPage() {
                 void dispatch(refreshOptimizerJob({ jobId: selectedId }));
               }
             }
+          },
+          {
+            label: '计划管理',
+            variant: 'outline',
+            onClick: () => navigate('/optimizer/plans')
           }
         ]}
       />

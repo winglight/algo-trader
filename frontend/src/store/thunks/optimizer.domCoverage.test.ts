@@ -44,6 +44,19 @@ const createState = (jobs: Array<{ id: string; symbol?: string }>, token = 'toke
       domCoverageJobId: null,
       domCoverageSymbol: null
     } as RootState['optimizer'],
+    optimizerPlans: {
+      plans: [],
+      status: 'idle',
+      error: undefined,
+      selectedPlanId: null,
+      mutationStatus: 'idle',
+      mutationError: undefined,
+      runStatus: 'idle',
+      runError: undefined,
+      reports: {},
+      reportsStatus: 'idle',
+      reportsError: undefined
+    } as RootState['optimizerPlans'],
     // The remaining slices are not accessed in this test; use type assertion to satisfy RootState
     account: {} as RootState['account'],
     orders: {} as RootState['orders'],
