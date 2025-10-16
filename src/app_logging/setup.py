@@ -73,7 +73,8 @@ def setup_logging(config: LoggingConfig) -> logging.Logger:
     )
 
     manager = ContextRequestIdManager()
-    handler.addFilter(RequestIdFilter(manager))
+    request_id_filter = RequestIdFilter(manager)
+    handler.addFilter(request_id_filter)
 
     formatter: logging.Formatter
     if config.json_format:
@@ -99,21 +100,37 @@ def setup_logging(config: LoggingConfig) -> logging.Logger:
 
     logger = logging.getLogger(config.module_name)
     logger.setLevel(level)
+    logger.propagate = True
 
-    if logger is handler_logger:
-        logger.propagate = False
-    else:
-        logger.propagate = True
-        _remove_managed_handlers(logger)
+    for existing in list(logger.handlers):
+        if getattr(existing, "_algo_trader_managed", False):
+            logger.removeHandler(existing)
+            try:
+                existing.close()
+            except Exception:
+                pass
+
+    root_logger = logging.getLogger()
+    root_logger.setLevel(min(root_logger.level, level))
+
+    for existing in list(root_logger.handlers):
+        if getattr(existing, "_algo_trader_managed", False):
+            root_logger.removeHandler(existing)
+            try:
+                existing.close()
+            except Exception:
+                pass
+
+    root_logger.addHandler(handler)
 
     stream_handler: logging.Handler | None = None
     if config.stream:
         stream_handler = logging.StreamHandler()
         stream_handler.setLevel(level)
-        stream_handler.addFilter(RequestIdFilter(manager))
+        stream_handler.addFilter(request_id_filter)
         stream_handler.setFormatter(formatter)
         stream_handler._algo_trader_managed = True  # type: ignore[attr-defined]
-        handler_logger.addHandler(stream_handler)
+        root_logger.addHandler(stream_handler)
 
     extra = {
         "log_path": str(Path(log_path)),
