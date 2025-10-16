@@ -28,9 +28,32 @@ const formatValue = (value: unknown): string => {
     return '—';
   }
   if (typeof value === 'object') {
-    return JSON.stringify(value, null, 0);
+    return JSON.stringify(value);
   }
   return String(value);
+};
+
+const formatTimestamp = (value: string | null | undefined): string => {
+  if (!value) {
+    return '—';
+  }
+  try {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) {
+      return value;
+    }
+    return new Intl.DateTimeFormat('zh-CN', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit'
+    }).format(date);
+  } catch (error) {
+    console.warn('格式化时间失败', error);
+    return value;
+  }
 };
 
 const parseProgressDetail = (job: OptimizerJobItem | null): Array<[string, string]> => {
