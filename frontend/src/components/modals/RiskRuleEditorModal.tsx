@@ -44,9 +44,12 @@ interface NumericGroupState {
   maxShort: string;
 }
 
+type LossLimitMode = 'amount' | 'percent';
+
 interface LossLimitState {
-  maxUnrealized: string;
-  maxUnrealizedPct: string;
+  mode: LossLimitMode;
+  amount: string;
+  percent: string;
 }
 
 interface AtrConfigState {
@@ -97,8 +100,9 @@ const DEFAULT_POSITION_LIMIT: NumericGroupState = {
 };
 
 const DEFAULT_LOSS_LIMIT: LossLimitState = {
-  maxUnrealized: '0',
-  maxUnrealizedPct: '0.02'
+  mode: 'amount',
+  amount: '0',
+  percent: '0.02'
 };
 
 const parseNullableNumber = (value: string): number | null => {
@@ -173,115 +177,139 @@ const formatLeverage = (value: number | null | undefined): string | null => {
 const createInitialState = (
   rule: RiskRuleItem | null,
   defaults?: Partial<UpsertRiskRuleInput> | null
-): FormState => ({
-  symbol: rule?.symbol ?? defaults?.symbol ?? '',
-  enabled: rule?.enabled ?? defaults?.enabled ?? true,
-  type: rule?.type ?? defaults?.type ?? 'fixed',
-  stopLossOffset:
-    rule?.stopLossOffset != null
-      ? formatOffsetInputValue(rule.stopLossOffset)
-      : defaults?.stopLossOffset != null
-        ? formatOffsetInputValue(defaults.stopLossOffset)
-        : formatOffsetInputValue(DEFAULT_FIXED_STOP_LOSS_OFFSET),
-  takeProfitOffset:
-    rule?.takeProfitOffset != null
-      ? formatOffsetInputValue(rule.takeProfitOffset)
-      : defaults?.takeProfitOffset != null
-        ? formatOffsetInputValue(defaults.takeProfitOffset)
-        : formatOffsetInputValue(DEFAULT_FIXED_TAKE_PROFIT_OFFSET),
-  trailingDistance:
-    rule?.trailingDistance != null
-      ? String(rule.trailingDistance)
-      : defaults?.trailingDistance != null
-        ? String(defaults.trailingDistance)
-        : DEFAULT_TRAILING_DISTANCE,
-  trailingPercent:
-    rule?.trailingPercent != null
-      ? String(rule.trailingPercent)
-      : defaults?.trailingPercent != null
-        ? String(defaults.trailingPercent)
-        : DEFAULT_TRAILING_PERCENT,
-  maxTimeSpan: rule?.maxTimeSpan ?? defaults?.maxTimeSpan ?? DEFAULT_MAX_TIME_SPAN,
-  positionLimit: {
-    maxNet:
-      rule?.positionLimit?.maxNet != null
-        ? String(rule.positionLimit.maxNet)
-        : defaults?.positionLimit?.maxNet != null
-          ? String(defaults.positionLimit.maxNet)
-          : DEFAULT_POSITION_LIMIT.maxNet,
-    maxLong:
-      rule?.positionLimit?.maxLong != null
-        ? String(rule.positionLimit.maxLong)
-        : defaults?.positionLimit?.maxLong != null
-          ? String(defaults.positionLimit.maxLong)
-          : DEFAULT_POSITION_LIMIT.maxLong,
-    maxShort:
-      rule?.positionLimit?.maxShort != null
-        ? String(rule.positionLimit.maxShort)
-        : defaults?.positionLimit?.maxShort != null
-          ? String(defaults.positionLimit.maxShort)
-          : DEFAULT_POSITION_LIMIT.maxShort
-  },
-  lossLimit: {
-    maxUnrealized:
-      rule?.lossLimit?.maxUnrealized != null
-        ? String(rule.lossLimit.maxUnrealized)
-        : defaults?.lossLimit?.maxUnrealized != null
-          ? String(defaults.lossLimit.maxUnrealized)
-          : DEFAULT_LOSS_LIMIT.maxUnrealized,
-    maxUnrealizedPct:
-      rule?.lossLimit?.maxUnrealizedPct != null
-        ? String(rule.lossLimit.maxUnrealizedPct)
-        : defaults?.lossLimit?.maxUnrealizedPct != null
-          ? String(defaults.lossLimit.maxUnrealizedPct)
-          : DEFAULT_LOSS_LIMIT.maxUnrealizedPct
-  },
-  atrConfig: {
-    lookback:
-      rule?.atrConfig?.lookback != null
-        ? String(rule.atrConfig.lookback)
-        : defaults?.atrConfig?.lookback != null
-          ? String(defaults.atrConfig.lookback)
-          : DEFAULT_ATR_CONFIG.lookback,
-    barMinutes:
-      rule?.atrConfig?.barMinutes != null
-        ? String(rule.atrConfig.barMinutes)
-        : defaults?.atrConfig?.barMinutes != null
-          ? String(defaults.atrConfig.barMinutes)
-          : DEFAULT_ATR_CONFIG.barMinutes,
-    streamInterval:
-      rule?.atrConfig?.streamInterval != null
-        ? String(rule.atrConfig.streamInterval)
-        : defaults?.atrConfig?.streamInterval != null
-          ? String(defaults.atrConfig.streamInterval)
-          : DEFAULT_ATR_CONFIG.streamInterval,
-    updateThrottle:
-      rule?.atrConfig?.updateThrottle != null
-        ? String(rule.atrConfig.updateThrottle)
-        : defaults?.atrConfig?.updateThrottle != null
-          ? String(defaults.atrConfig.updateThrottle)
-          : DEFAULT_ATR_CONFIG.updateThrottle,
-    multiplierSl:
-      rule?.atrConfig?.multiplierSl != null
-        ? String(rule.atrConfig.multiplierSl)
-        : defaults?.atrConfig?.multiplierSl != null
-          ? String(defaults.atrConfig.multiplierSl)
-          : DEFAULT_ATR_CONFIG.multiplierSl,
-    multiplierTp:
-      rule?.atrConfig?.multiplierTp != null
-        ? String(rule.atrConfig.multiplierTp)
-        : defaults?.atrConfig?.multiplierTp != null
-          ? String(defaults.atrConfig.multiplierTp)
-          : DEFAULT_ATR_CONFIG.multiplierTp,
-    deltaThreshold:
-      rule?.atrConfig?.deltaThreshold != null
-        ? String(rule.atrConfig.deltaThreshold)
-        : defaults?.atrConfig?.deltaThreshold != null
-          ? String(defaults.atrConfig.deltaThreshold)
-          : DEFAULT_ATR_CONFIG.deltaThreshold
-  },
-  notes: rule?.notes ?? defaults?.notes ?? ''
-});
+): FormState => {
+  const lossLimitAmount =
+    rule?.lossLimit?.maxUnrealized != null
+      ? String(rule.lossLimit.maxUnrealized)
+      : defaults?.lossLimit?.maxUnrealized != null
+        ? String(defaults.lossLimit.maxUnrealized)
+        : DEFAULT_LOSS_LIMIT.amount;
+
+  const lossLimitPercent =
+    rule?.lossLimit?.maxUnrealizedPct != null
+      ? String(rule.lossLimit.maxUnrealizedPct)
+      : defaults?.lossLimit?.maxUnrealizedPct != null
+        ? String(defaults.lossLimit.maxUnrealizedPct)
+        : DEFAULT_LOSS_LIMIT.percent;
+
+  let lossLimitMode: LossLimitMode = DEFAULT_LOSS_LIMIT.mode;
+  if (rule?.lossLimit?.maxUnrealized != null) {
+    lossLimitMode = 'amount';
+  } else if (rule?.lossLimit?.maxUnrealizedPct != null) {
+    lossLimitMode = 'percent';
+  } else if (defaults?.lossLimit?.maxUnrealized != null) {
+    lossLimitMode = 'amount';
+  } else if (defaults?.lossLimit?.maxUnrealizedPct != null) {
+    lossLimitMode = 'percent';
+  } else {
+    const amountNumber = parseNullableNumber(lossLimitAmount);
+    const percentNumber = parseNullableNumber(lossLimitPercent);
+    if (!isPositiveFiniteNumber(amountNumber) && isPositiveFiniteNumber(percentNumber)) {
+      lossLimitMode = 'percent';
+    }
+  }
+
+  return {
+    symbol: rule?.symbol ?? defaults?.symbol ?? '',
+    enabled: rule?.enabled ?? defaults?.enabled ?? true,
+    type: rule?.type ?? defaults?.type ?? 'fixed',
+    stopLossOffset:
+      rule?.stopLossOffset != null
+        ? formatOffsetInputValue(rule.stopLossOffset)
+        : defaults?.stopLossOffset != null
+          ? formatOffsetInputValue(defaults.stopLossOffset)
+          : formatOffsetInputValue(DEFAULT_FIXED_STOP_LOSS_OFFSET),
+    takeProfitOffset:
+      rule?.takeProfitOffset != null
+        ? formatOffsetInputValue(rule.takeProfitOffset)
+        : defaults?.takeProfitOffset != null
+          ? formatOffsetInputValue(defaults.takeProfitOffset)
+          : formatOffsetInputValue(DEFAULT_FIXED_TAKE_PROFIT_OFFSET),
+    trailingDistance:
+      rule?.trailingDistance != null
+        ? String(rule.trailingDistance)
+        : defaults?.trailingDistance != null
+          ? String(defaults.trailingDistance)
+          : DEFAULT_TRAILING_DISTANCE,
+    trailingPercent:
+      rule?.trailingPercent != null
+        ? String(rule.trailingPercent)
+        : defaults?.trailingPercent != null
+          ? String(defaults.trailingPercent)
+          : DEFAULT_TRAILING_PERCENT,
+    maxTimeSpan: rule?.maxTimeSpan ?? defaults?.maxTimeSpan ?? DEFAULT_MAX_TIME_SPAN,
+    positionLimit: {
+      maxNet:
+        rule?.positionLimit?.maxNet != null
+          ? String(rule.positionLimit.maxNet)
+          : defaults?.positionLimit?.maxNet != null
+            ? String(defaults.positionLimit.maxNet)
+            : DEFAULT_POSITION_LIMIT.maxNet,
+      maxLong:
+        rule?.positionLimit?.maxLong != null
+          ? String(rule.positionLimit.maxLong)
+          : defaults?.positionLimit?.maxLong != null
+            ? String(defaults.positionLimit.maxLong)
+            : DEFAULT_POSITION_LIMIT.maxLong,
+      maxShort:
+        rule?.positionLimit?.maxShort != null
+          ? String(rule.positionLimit.maxShort)
+          : defaults?.positionLimit?.maxShort != null
+            ? String(defaults.positionLimit.maxShort)
+            : DEFAULT_POSITION_LIMIT.maxShort
+    },
+    lossLimit: {
+      mode: lossLimitMode,
+      amount: lossLimitAmount,
+      percent: lossLimitPercent
+    },
+    atrConfig: {
+      lookback:
+        rule?.atrConfig?.lookback != null
+          ? String(rule.atrConfig.lookback)
+          : defaults?.atrConfig?.lookback != null
+            ? String(defaults.atrConfig.lookback)
+            : DEFAULT_ATR_CONFIG.lookback,
+      barMinutes:
+        rule?.atrConfig?.barMinutes != null
+          ? String(rule.atrConfig.barMinutes)
+          : defaults?.atrConfig?.barMinutes != null
+            ? String(defaults.atrConfig.barMinutes)
+            : DEFAULT_ATR_CONFIG.barMinutes,
+      streamInterval:
+        rule?.atrConfig?.streamInterval != null
+          ? String(rule.atrConfig.streamInterval)
+          : defaults?.atrConfig?.streamInterval != null
+            ? String(defaults.atrConfig.streamInterval)
+            : DEFAULT_ATR_CONFIG.streamInterval,
+      updateThrottle:
+        rule?.atrConfig?.updateThrottle != null
+          ? String(rule.atrConfig.updateThrottle)
+          : defaults?.atrConfig?.updateThrottle != null
+            ? String(defaults.atrConfig.updateThrottle)
+            : DEFAULT_ATR_CONFIG.updateThrottle,
+      multiplierSl:
+        rule?.atrConfig?.multiplierSl != null
+          ? String(rule.atrConfig.multiplierSl)
+          : defaults?.atrConfig?.multiplierSl != null
+            ? String(defaults.atrConfig.multiplierSl)
+            : DEFAULT_ATR_CONFIG.multiplierSl,
+      multiplierTp:
+        rule?.atrConfig?.multiplierTp != null
+          ? String(rule.atrConfig.multiplierTp)
+          : defaults?.atrConfig?.multiplierTp != null
+            ? String(defaults.atrConfig.multiplierTp)
+            : DEFAULT_ATR_CONFIG.multiplierTp,
+      deltaThreshold:
+        rule?.atrConfig?.deltaThreshold != null
+          ? String(rule.atrConfig.deltaThreshold)
+          : defaults?.atrConfig?.deltaThreshold != null
+            ? String(defaults.atrConfig.deltaThreshold)
+            : DEFAULT_ATR_CONFIG.deltaThreshold
+    },
+    notes: rule?.notes ?? defaults?.notes ?? ''
+  };
+};
 
 function RiskRuleEditorModal({
   open,
@@ -379,14 +407,7 @@ function RiskRuleEditorModal({
     }
 
     return { amount, percent: percentLimit };
-  }, [
-    basePrice,
-    direction,
-    form.type,
-    quantity,
-    trailingDistanceValue,
-    trailingPercentValue
-  ]);
+  }, [basePrice, form.type, quantity, trailingDistanceValue, trailingPercentValue]);
 
   const recommendedLossLimitKey = useMemo(() => {
     const amountKey =
@@ -405,15 +426,44 @@ function RiskRuleEditorModal({
 
   const lossLimitNumbers = useMemo(
     () => ({
-      maxUnrealized: parseNullableNumber(form.lossLimit.maxUnrealized),
-      maxUnrealizedPct: parseNullableNumber(form.lossLimit.maxUnrealizedPct)
+      amount: parseNullableNumber(form.lossLimit.amount),
+      percent: parseNullableNumber(form.lossLimit.percent)
     }),
-    [form.lossLimit.maxUnrealized, form.lossLimit.maxUnrealizedPct]
+    [form.lossLimit.amount, form.lossLimit.percent]
   );
 
   const hasLossLimitValue =
-    isPositiveFiniteNumber(lossLimitNumbers.maxUnrealized) ||
-    isPositiveFiniteNumber(lossLimitNumbers.maxUnrealizedPct);
+    form.lossLimit.mode === 'amount'
+      ? isPositiveFiniteNumber(lossLimitNumbers.amount)
+      : isPositiveFiniteNumber(lossLimitNumbers.percent);
+
+  const lossLimitPerUnit = useMemo(() => {
+    if (form.lossLimit.mode === 'amount') {
+      const amount = lossLimitNumbers.amount;
+      if (!isPositiveFiniteNumber(amount)) {
+        return null;
+      }
+      if (quantity == null || !Number.isFinite(quantity)) {
+        return null;
+      }
+      const absQuantity = Math.abs(quantity);
+      if (absQuantity < 1e-9) {
+        return null;
+      }
+      const perUnit = amount / absQuantity;
+      return Number.isFinite(perUnit) ? perUnit : null;
+    }
+
+    const percent = lossLimitNumbers.percent;
+    if (!isPositiveFiniteNumber(percent)) {
+      return null;
+    }
+    if (basePrice == null || !Number.isFinite(basePrice) || basePrice <= 0) {
+      return null;
+    }
+    const perUnit = percent * basePrice;
+    return Number.isFinite(perUnit) ? perUnit : null;
+  }, [basePrice, form.lossLimit.mode, lossLimitNumbers.amount, lossLimitNumbers.percent, quantity]);
 
   const hasDirectionContext = direction === 'long' || direction === 'short';
 
@@ -430,6 +480,14 @@ function RiskRuleEditorModal({
     recommendedLossLimit.percent != null && recommendedLossLimit.percent > 0
       ? formatRatioPercent(recommendedLossLimit.percent)
       : null;
+
+  const lossLimitModeHint =
+    form.lossLimit.mode === 'amount'
+      ? '以账户货币计的未实现亏损上限'
+      : '按名义持仓金额计算的小数比例（例如 0.05 = 5%）';
+
+  const lossLimitPerUnitText =
+    lossLimitPerUnit != null ? formatCurrency(-lossLimitPerUnit) : null;
 
   const effectiveError = localError ?? error ?? null;
 
@@ -525,19 +583,71 @@ function RiskRuleEditorModal({
         : styles.previewValueNegative
   );
 
+  const handleLossLimitModeChange = (mode: LossLimitMode) => {
+    if (form.lossLimit.mode === mode) {
+      return;
+    }
+    setForm((previous) => {
+      if (previous.lossLimit.mode === mode) {
+        return previous;
+      }
+      return { ...previous, lossLimit: { ...previous.lossLimit, mode } };
+    });
+    if (form.type === 'trailing') {
+      setProtectiveStopAcknowledged(false);
+    }
+    setLocalError(null);
+  };
+
+  const handleLossLimitValueChange = (value: string) => {
+    setForm((previous) => {
+      if (previous.lossLimit.mode === 'amount') {
+        if (previous.lossLimit.amount === value) {
+          return previous;
+        }
+        return { ...previous, lossLimit: { ...previous.lossLimit, amount: value } };
+      }
+      if (previous.lossLimit.percent === value) {
+        return previous;
+      }
+      return { ...previous, lossLimit: { ...previous.lossLimit, percent: value } };
+    });
+    if (form.type === 'trailing') {
+      setProtectiveStopAcknowledged(false);
+    }
+    setLocalError(null);
+  };
+
   const handleApplyRecommendedLossLimit = () => {
     if (!canApplyRecommendedLossLimit) {
       return;
     }
     setForm((previous) => {
       const nextLossLimit = { ...previous.lossLimit };
-      if (recommendedLossLimit.amount != null && recommendedLossLimit.amount > 0) {
-        nextLossLimit.maxUnrealized = recommendedLossLimit.amount.toFixed(2);
+      let nextMode: LossLimitMode = nextLossLimit.mode;
+      const hasAmountRecommendation =
+        recommendedLossLimit.amount != null && recommendedLossLimit.amount > 0;
+      const hasPercentRecommendation =
+        recommendedLossLimit.percent != null && recommendedLossLimit.percent > 0;
+
+      if (hasAmountRecommendation) {
+        nextLossLimit.amount = recommendedLossLimit.amount!.toFixed(2);
       }
-      if (recommendedLossLimit.percent != null && recommendedLossLimit.percent > 0) {
-        nextLossLimit.maxUnrealizedPct = recommendedLossLimit.percent.toFixed(4);
+      if (hasPercentRecommendation) {
+        nextLossLimit.percent = recommendedLossLimit.percent!.toFixed(4);
       }
-      return { ...previous, lossLimit: nextLossLimit };
+
+      if (nextLossLimit.mode === 'amount' && !hasAmountRecommendation && hasPercentRecommendation) {
+        nextMode = 'percent';
+      } else if (
+        nextLossLimit.mode === 'percent' &&
+        !hasPercentRecommendation &&
+        hasAmountRecommendation
+      ) {
+        nextMode = 'amount';
+      }
+
+      return { ...previous, lossLimit: { ...nextLossLimit, mode: nextMode } };
     });
     setProtectiveStopAcknowledged(true);
     setLocalError(null);
@@ -559,8 +669,8 @@ function RiskRuleEditorModal({
       }
     }
 
-    const maxUnrealizedNumber = parseNullableNumber(form.lossLimit.maxUnrealized);
-    const maxUnrealizedPctNumber = parseNullableNumber(form.lossLimit.maxUnrealizedPct);
+    const maxUnrealizedNumber = parseNullableNumber(form.lossLimit.amount);
+    const maxUnrealizedPctNumber = parseNullableNumber(form.lossLimit.percent);
 
     const payload: UpsertRiskRuleInput = {
       ruleId: rule?.id,
@@ -580,11 +690,15 @@ function RiskRuleEditorModal({
       },
       lossLimit: {
         maxUnrealized:
-          maxUnrealizedNumber != null && Number.isFinite(maxUnrealizedNumber)
+          form.lossLimit.mode === 'amount' &&
+          maxUnrealizedNumber != null &&
+          Number.isFinite(maxUnrealizedNumber)
             ? Math.abs(maxUnrealizedNumber)
             : null,
         maxUnrealizedPct:
-          maxUnrealizedPctNumber != null && Number.isFinite(maxUnrealizedPctNumber)
+          form.lossLimit.mode === 'percent' &&
+          maxUnrealizedPctNumber != null &&
+          Number.isFinite(maxUnrealizedPctNumber)
             ? Math.abs(maxUnrealizedPctNumber)
             : null
       },
@@ -1053,47 +1167,56 @@ function RiskRuleEditorModal({
               />
             </label>
           </div>
-          <div className={styles.gridTwoCols}>
-            <label className={styles.field}>
+          <div className={styles.lossLimitGroup}>
+            <div className={styles.lossLimitHeader}>
               <span className={styles.label}>未实现亏损阈值</span>
+              <div className={styles.lossLimitToggleGroup}>
+                <button
+                  type="button"
+                  className={clsx(
+                    styles.lossLimitToggle,
+                    form.lossLimit.mode === 'amount' ? styles.lossLimitToggleActive : null
+                  )}
+                  onClick={() => handleLossLimitModeChange('amount')}
+                >
+                  金额
+                </button>
+                <button
+                  type="button"
+                  className={clsx(
+                    styles.lossLimitToggle,
+                    form.lossLimit.mode === 'percent' ? styles.lossLimitToggleActive : null
+                  )}
+                  onClick={() => handleLossLimitModeChange('percent')}
+                >
+                  比例
+                </button>
+              </div>
+            </div>
+            <div className={styles.lossLimitInputRow}>
               <input
                 className={styles.input}
                 type="number"
-                step="0.01"
-                value={form.lossLimit.maxUnrealized}
-                onChange={(event) => {
-                  const value = event.target.value;
-                  setForm((previous) => ({
-                    ...previous,
-                    lossLimit: { ...previous.lossLimit, maxUnrealized: value }
-                  }));
-                  if (form.type === 'trailing') {
-                    setProtectiveStopAcknowledged(false);
-                  }
-                  setLocalError(null);
-                }}
+                step={form.lossLimit.mode === 'amount' ? '0.01' : '0.0001'}
+                value={
+                  form.lossLimit.mode === 'amount'
+                    ? form.lossLimit.amount
+                    : form.lossLimit.percent
+                }
+                onChange={(event) => handleLossLimitValueChange(event.target.value)}
               />
-            </label>
-            <label className={styles.field}>
-              <span className={styles.label}>亏损比例阈值</span>
-              <input
-                className={styles.input}
-                type="number"
-                step="0.01"
-                value={form.lossLimit.maxUnrealizedPct}
-                onChange={(event) => {
-                  const value = event.target.value;
-                  setForm((previous) => ({
-                    ...previous,
-                    lossLimit: { ...previous.lossLimit, maxUnrealizedPct: value }
-                  }));
-                  if (form.type === 'trailing') {
-                    setProtectiveStopAcknowledged(false);
-                  }
-                  setLocalError(null);
-                }}
-              />
-            </label>
+              {form.lossLimit.mode === 'percent' ? (
+                <span className={styles.lossLimitSuffix}>%</span>
+              ) : null}
+            </div>
+            <span className={styles.hint}>
+              {lossLimitModeHint}
+              {recommendedLossAmountText ? ` · 建议金额：${recommendedLossAmountText}` : null}
+              {recommendedLossPercentText ? ` · 建议比例：${recommendedLossPercentText}` : null}
+              {lossLimitPerUnitText
+                ? ` · 最高亏损金额（每合约/股）：${lossLimitPerUnitText}`
+                : null}
+            </span>
           </div>
         </section>
 
