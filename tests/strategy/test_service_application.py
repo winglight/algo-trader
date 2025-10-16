@@ -91,8 +91,10 @@ def test_create_app_injects_pubsub_dependency(monkeypatch) -> None:
         deps = client.app.state.strategy_resources.shared_dependencies
         assert "pubsub" in deps
         assert deps["pubsub"] is resources.pubsub_channel
+        assert "dom_service" in deps
         manager_state = client.app.state.strategy_manager
     assert manager_state._dependencies["pubsub"] is deps["pubsub"]
+    assert manager_state._dependencies["dom_service"] is deps["dom_service"]
     assert deps["dom_channel"] == settings.market_data_dom_channel
     assert deps["ticker_channel"] == settings.market_data_ticker_channel
     assert deps["bar_channel"] == settings.market_data_bar_channel
