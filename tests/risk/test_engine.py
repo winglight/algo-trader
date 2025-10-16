@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -74,6 +74,8 @@ def test_trailing_stop_generates_event_after_retrace() -> None:
         rule_id="trail",
         symbol="CL",
         trailing_stop=TrailingStopConfig(price_distance=3.0),
+        loss_limit=LossLimit(max_unrealized=500.0),
+        rule_type="trailing",
     )
     engine.upsert_rule(rule)
 
@@ -105,6 +107,31 @@ def test_trailing_stop_generates_event_after_retrace() -> None:
     assert "retraced" in event.message
 
 
+def test_trailing_rule_emits_loss_limit_close() -> None:
+    engine = RiskEngine()
+    rule = RiskRule(
+        rule_id="trail-loss",
+        symbol="CL",
+        trailing_stop=TrailingStopConfig(price_distance=4.0),
+        loss_limit=LossLimit(max_unrealized=150.0),
+        rule_type="trailing",
+    )
+    engine.upsert_rule(rule)
+
+    context = PositionRiskContext(
+        symbol="CL",
+        quantity=3,
+        avg_cost=100.0,
+        market_price=49.0,
+    )
+    events = engine.evaluate_position(context)
+    assert events
+    event = events[0]
+    assert event.rule_id == "trail-loss"
+    assert event.actions[0].action is RiskActionType.CLOSE_POSITION
+    assert "breaches limit" in event.message
+
+
 def test_trailing_stop_percent_tracks_profit_for_longs() -> None:
     settings = RiskEngineSettings(trailing_cooldown_seconds=0)
     engine = RiskEngine(settings=settings)
@@ -112,6 +139,8 @@ def test_trailing_stop_percent_tracks_profit_for_longs() -> None:
         rule_id="trail-percent",
         symbol="ES",
         trailing_stop=TrailingStopConfig(percent=0.25),
+        loss_limit=LossLimit(max_unrealized=1000.0),
+        rule_type="trailing",
     )
     engine.upsert_rule(rule)
 
@@ -149,6 +178,184 @@ def test_trailing_stop_percent_tracks_profit_for_longs() -> None:
     assert events
     event = events[0]
     assert event.rule_id == "trail-percent"
+    assert event.actions[0].action is RiskActionType.CLOSE_POSITION
+
+
+def test_trailing_rule_without_loss_limit_logs_warning(caplog: pytest.LogCaptureFixture) -> None:
+    engine = RiskEngine()
+    rule = RiskRule(
+        rule_id="trail-misconfig",
+        symbol="CL",
+        trailing_stop=TrailingStopConfig(price_distance=2.0),
+    )
+    engine.upsert_rule(rule)
+
+    caplog.set_level("WARNING")
+
+    context = PositionRiskContext(
+        symbol="CL",
+        quantity=1,
+        avg_cost=100.0,
+        market_price=103.0,
+    )
+    events = engine.evaluate_position(context)
+    assert events == ()
+    assert any("loss_limit" in record.message for record in caplog.records)
+
+
+def test_trailing_rule_ignores_static_offsets() -> None:
+    settings = RiskEngineSettings(trailing_cooldown_seconds=0)
+    engine = RiskEngine(settings=settings)
+    rule = RiskRule(
+        rule_id="hybrid",
+        symbol="MNQ",
+        stop_loss_offset=20.0,
+        take_profit_offset=40.0,
+        trailing_stop=TrailingStopConfig(price_distance=200.0),
+        loss_limit=LossLimit(max_unrealized=5000.0),
+        rule_type="trailing",
+    )
+    engine.upsert_rule(rule)
+
+    warmup = PositionRiskContext(
+        symbol="MNQ",
+        quantity=1,
+        avg_cost=24910.0,
+        market_price=25060.0,
+    )
+    engine.evaluate_position(warmup)
+
+    retrace = PositionRiskContext(
+        symbol="MNQ",
+        quantity=1,
+        avg_cost=24910.0,
+        market_price=24870.0,
+    )
+    events = engine.evaluate_position(retrace)
+    assert not events
+
+
+def test_atr_trailing_long_generates_close_event() -> None:
+    settings = RiskEngineSettings(trailing_cooldown_seconds=0)
+    engine = RiskEngine(settings=settings)
+    rule = RiskRule(
+        rule_id="atr-long",
+        symbol="CL",
+        rule_type="atr_trailing",
+        trailing_stop=TrailingStopConfig(atr_multiplier=2.0),
+    )
+    engine.upsert_rule(rule)
+
+    warmup = PositionRiskContext(
+        symbol="CL",
+        quantity=1,
+        avg_cost=100.0,
+        market_price=104.0,
+        atr_value=4.0,
+    )
+    engine.evaluate_position(warmup)
+
+    rally = PositionRiskContext(
+        symbol="CL",
+        quantity=1,
+        avg_cost=100.0,
+        market_price=110.0,
+        atr_value=4.0,
+    )
+    engine.evaluate_position(rally)
+
+    retrace = PositionRiskContext(
+        symbol="CL",
+        quantity=1,
+        avg_cost=100.0,
+        market_price=101.0,
+        atr_value=4.0,
+    )
+    events = engine.evaluate_position(retrace)
+    assert events
+    event = events[0]
+    assert event.rule_id == "atr-long"
+    assert event.actions[0].action is RiskActionType.CLOSE_POSITION
+    assert event.metrics is not None
+    assert event.metrics.get("atr_multiplier") == pytest.approx(2.0)
+
+
+def test_atr_trailing_short_generates_close_event() -> None:
+    settings = RiskEngineSettings(trailing_cooldown_seconds=0)
+    engine = RiskEngine(settings=settings)
+    rule = RiskRule(
+        rule_id="atr-short",
+        symbol="ES",
+        rule_type="atr_trailing",
+        trailing_stop=TrailingStopConfig(atr_multiplier=1.5),
+    )
+    engine.upsert_rule(rule)
+
+    warmup = PositionRiskContext(
+        symbol="ES",
+        quantity=-2,
+        avg_cost=100.0,
+        market_price=100.0,
+        atr_value=3.0,
+    )
+    engine.evaluate_position(warmup)
+
+    drop = PositionRiskContext(
+        symbol="ES",
+        quantity=-2,
+        avg_cost=100.0,
+        market_price=92.0,
+        atr_value=3.0,
+    )
+    engine.evaluate_position(drop)
+
+    rebound = PositionRiskContext(
+        symbol="ES",
+        quantity=-2,
+        avg_cost=100.0,
+        market_price=96.8,
+        atr_value=3.0,
+    )
+    events = engine.evaluate_position(rebound)
+    assert events
+    event = events[0]
+    assert event.rule_id == "atr-short"
+    assert event.actions[0].action is RiskActionType.CLOSE_POSITION
+    assert event.metrics is not None
+    assert event.metrics.get("atr_threshold") == pytest.approx(4.5)
+
+
+def test_atr_trailing_falls_back_to_distance_without_atr() -> None:
+    settings = RiskEngineSettings(trailing_cooldown_seconds=0)
+    engine = RiskEngine(settings=settings)
+    rule = RiskRule(
+        rule_id="atr-fallback",
+        symbol="NQ",
+        rule_type="atr_trailing",
+        trailing_stop=TrailingStopConfig(price_distance=3.0, atr_multiplier=2.0),
+    )
+    engine.upsert_rule(rule)
+
+    warmup = PositionRiskContext(
+        symbol="NQ",
+        quantity=1,
+        avg_cost=100.0,
+        market_price=105.0,
+        atr_value=None,
+    )
+    engine.evaluate_position(warmup)
+
+    retrace = PositionRiskContext(
+        symbol="NQ",
+        quantity=1,
+        avg_cost=100.0,
+        market_price=101.5,
+        atr_value=None,
+    )
+    events = engine.evaluate_position(retrace)
+    assert events
+    event = events[0]
+    assert "retraced" in event.message
     assert event.actions[0].action is RiskActionType.CLOSE_POSITION
 
 
@@ -263,3 +470,59 @@ def test_absolute_take_profit_triggers_warning_for_shorts() -> None:
     assert event.level is RiskEventLevel.WARNING
     assert event.actions[0].action is RiskActionType.CLOSE_POSITION
     assert "take-profit price" in event.message
+
+
+def test_time_span_limit_triggers_close_for_longs() -> None:
+    engine = RiskEngine()
+    rule = RiskRule(
+        rule_id="time-long",
+        symbol="ES",
+        max_time_span=5,
+    )
+    engine.upsert_rule(rule)
+
+    context = PositionRiskContext(
+        symbol="ES",
+        quantity=2,
+        avg_cost=100.0,
+        market_price=101.0,
+    )
+    engine.evaluate_position(context)
+
+    state = engine._state[rule.rule_id]
+    state.last_position_timestamp = datetime.now(timezone.utc) - timedelta(minutes=6)
+    state.last_position_quantity = context.quantity
+
+    events = engine.evaluate_position(context)
+    assert events
+    event = events[0]
+    assert event.actions[0].action is RiskActionType.CLOSE_POSITION
+    assert "time limit" in event.message
+
+
+def test_time_span_limit_triggers_close_for_shorts() -> None:
+    engine = RiskEngine()
+    rule = RiskRule(
+        rule_id="time-short",
+        symbol="NQ",
+        max_time_span=10,
+    )
+    engine.upsert_rule(rule)
+
+    context = PositionRiskContext(
+        symbol="NQ",
+        quantity=-3,
+        avg_cost=50.0,
+        market_price=48.0,
+    )
+    engine.evaluate_position(context)
+
+    state = engine._state[rule.rule_id]
+    state.last_position_timestamp = datetime.now(timezone.utc) - timedelta(minutes=15)
+    state.last_position_quantity = context.quantity
+
+    events = engine.evaluate_position(context)
+    assert events
+    event = events[0]
+    assert event.actions[0].action is RiskActionType.CLOSE_POSITION
+    assert "time limit" in event.message
