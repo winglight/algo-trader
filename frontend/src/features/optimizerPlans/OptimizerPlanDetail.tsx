@@ -9,6 +9,7 @@ interface OptimizerPlanDetailProps {
   reportsStatus: RequestStatus;
   runStatus: RequestStatus;
   onRefreshReports?: () => void;
+  onViewReports?: () => void;
   onStart?: () => void;
   onStop?: () => void;
   onRun?: () => void;
@@ -51,6 +52,7 @@ function OptimizerPlanDetail({
   reportsStatus,
   runStatus,
   onRefreshReports,
+  onViewReports,
   onStart,
   onStop,
   onRun,
@@ -203,6 +205,9 @@ function OptimizerPlanDetail({
             <div className={styles.sectionHeader}>
               <h3 className={styles.sectionTitle}>最近执行记录</h3>
               <div className={styles.sectionActions}>
+                <button type="button" className={styles.actionButton} onClick={onViewReports}>
+                  查看报告/执行记录
+                </button>
                 <button type="button" className={styles.actionButton} onClick={onRefreshReports}>
                   刷新
                 </button>
