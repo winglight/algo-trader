@@ -122,6 +122,7 @@ def test_risk_service_endpoints_flow(risk_client: tuple[TestClient, DummyPublish
         "symbol": "AAPL",
         "enabled": True,
         "position_limit": {"max_net": 5},
+        "stop_loss_offset": 1.5,
     }
 
     response = client.post("/risk/rules", json=rule_payload)
@@ -162,17 +163,45 @@ def test_risk_service_endpoints_flow(risk_client: tuple[TestClient, DummyPublish
     assert body["permitted"] is False
     assert body["events"]
 
+    position_payload = {
+        "symbol": "AAPL",
+        "quantity": 2,
+        "avg_cost": 100.0,
+        "market_price": 98.0,
+    }
+
+    response = client.post("/risk/evaluate/position", json=position_payload)
+    assert response.status_code == 200
+    position_events = response.json()["events"]
+    assert position_events
+    assert position_events[0]["actions"][0]["action"] == "close_position"
+
     response = client.get("/risk/events")
     assert response.status_code == 200
     events = response.json()["items"]
-    assert len(events) == 1
+    assert len(events) == 2
+
+    response = client.get(
+        "/risk/rules/rule-1/events",
+        params={"limit": 10, "action": "close_position"},
+    )
+    assert response.status_code == 200
+    rule_events = response.json()["items"]
+    assert len(rule_events) == 1
+    assert rule_events[0]["actions"][0]["action"] == "close_position"
+
+    invalid_action = client.get(
+        "/risk/rules/rule-1/events", params={"action": "invalid"}
+    )
+    assert invalid_action.status_code == 422
 
     response = client.get("/risk/metrics")
     assert response.status_code == 200
     metrics = response.json()
-    assert metrics["total_events"] == 1
+    assert metrics["total_events"] == 2
     assert metrics["actions"]["block_order"] == 1
-    assert metrics["rules"]["rule-1"]["events"] == 1
+    assert metrics["actions"]["close_position"] == 1
+    assert metrics["rules"]["rule-1"]["events"] == 2
 
-    assert Counter(channel for channel, _ in publisher.messages)["risk.alert"] == 1
-    assert Counter(channel for channel, _ in publisher.messages)["risk.metric"] == 1
+    assert Counter(channel for channel, _ in publisher.messages)["risk.alert"] == 2
+    assert Counter(channel for channel, _ in publisher.messages)["risk.metric"] == 2
