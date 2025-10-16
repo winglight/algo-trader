@@ -323,6 +323,7 @@ export interface StrategyDetailSummary {
   primarySymbol?: string | null;
   dataSource?: string | null;
   strategyOrigin?: string | null;
+  filePath?: string | null;
   triggerCount?: number | null;
   lastTriggeredAt?: string | null;
   schedule?: StrategyScheduleConfig | null;
