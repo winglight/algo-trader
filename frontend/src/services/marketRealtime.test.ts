@@ -223,13 +223,13 @@ assertDeepEqual(
   'normalizeBarEventPayload should include context metadata for incremental updates'
 );
 
-const normalizedDoublePrice = normalizePriceByTick(49848, 'MNQ', { reference: 24574 });
-if (normalizedDoublePrice === null) {
+const normalizedAgainstHalvedReference = normalizePriceByTick(49848, 'MNQ', { reference: 24574 });
+if (normalizedAgainstHalvedReference === null) {
   throw new Error('normalizePriceByTick should return a numeric value when reference is available');
 }
 assert(
-  Math.abs(normalizedDoublePrice - 24924) < 1e-6,
-  'normalizePriceByTick should downscale doubled futures prices when reference implies half the value'
+  Math.abs(normalizedAgainstHalvedReference - 49848) < 1e-6,
+  'normalizePriceByTick should not downscale prices solely due to a mismatched reference'
 );
 
 const normalizedStablePrice = normalizePriceByTick(24924, 'MNQ', { reference: 24574 });
@@ -239,6 +239,15 @@ if (normalizedStablePrice === null) {
 assert(
   Math.abs(normalizedStablePrice - 24924) < 1e-6,
   'normalizePriceByTick should leave already-normalized prices untouched'
+);
+
+const normalizedAgainstExtremeReference = normalizePriceByTick(4250.25, 'ES', { reference: 21.25125 });
+if (normalizedAgainstExtremeReference === null) {
+  throw new Error('normalizePriceByTick should preserve prices even with extreme reference disparities');
+}
+assert(
+  Math.abs(normalizedAgainstExtremeReference - 4250.25) < 1e-6,
+  'normalizePriceByTick should ignore extreme reference deviations for valid prices'
 );
 
 const rootSymbolDepth = normalizeDepthPayload(
