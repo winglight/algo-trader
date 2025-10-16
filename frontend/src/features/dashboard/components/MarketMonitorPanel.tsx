@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type {
   DomSignal,
   DomTrendPoint,
@@ -170,11 +170,49 @@ const pickMetricValue = (rule: RiskRuleItem | null, keys: string[]): number | nu
   return null;
 };
 
-const resolveRiskPrice = (
+export interface TrailingSnapshot {
+  peak: number | null;
+  trough: number | null;
+}
+
+const MIN_TAKE_PROFIT_GAP = 1e-6;
+
+export const advanceTrailingSnapshot = (
+  previous: TrailingSnapshot | null,
+  position: PositionItem,
+  price: number | null
+): TrailingSnapshot => {
+  const baseline = Number.isFinite(position.avgPrice) ? position.avgPrice : price;
+  if (position.direction === 'long') {
+    const peakBaseline = previous?.peak ?? baseline ?? null;
+    const troughBaseline = previous?.trough ?? baseline ?? null;
+    const peak =
+      price != null && Number.isFinite(price)
+        ? Math.max(peakBaseline ?? price, price)
+        : peakBaseline;
+    return {
+      peak: peak ?? null,
+      trough: troughBaseline ?? null
+    };
+  }
+  const peakBaseline = previous?.peak ?? baseline ?? null;
+  const troughBaseline = previous?.trough ?? baseline ?? null;
+  const trough =
+    price != null && Number.isFinite(price)
+      ? Math.min(troughBaseline ?? price, price)
+      : troughBaseline;
+  return {
+    peak: peakBaseline ?? null,
+    trough: trough ?? null
+  };
+};
+
+export const resolveRiskPrice = (
   rule: RiskRuleItem | null,
   type: 'stopLoss' | 'takeProfit',
   position: PositionItem | null,
-  currentPrice: number | null
+  currentPrice: number | null,
+  trailingSnapshot: TrailingSnapshot | null
 ): number | null => {
   if (!rule) {
     return null;
@@ -189,34 +227,55 @@ const resolveRiskPrice = (
     if (!position) {
       return null;
     }
-    const basisPrice = (() => {
-      if (currentPrice != null && !Number.isNaN(currentPrice)) {
-        return currentPrice;
-      }
-      if (position?.markPrice != null && !Number.isNaN(position.markPrice)) {
-        return position.markPrice;
-      }
-      if (position?.avgPrice != null && !Number.isNaN(position.avgPrice)) {
-        return position.avgPrice;
-      }
+    const avgPrice = position.avgPrice;
+    if (avgPrice == null || Number.isNaN(avgPrice)) {
       return null;
-    })();
-    if (basisPrice != null) {
-      const distance = (() => {
-        if (rule.trailingDistance != null && Number.isFinite(rule.trailingDistance)) {
-          return Math.abs(rule.trailingDistance);
-        }
-        if (rule.trailingPercent != null && Number.isFinite(rule.trailingPercent)) {
-          return Math.abs(basisPrice) * Math.abs(rule.trailingPercent);
-        }
-        return null;
-      })();
-      if (distance != null) {
-        const direction = position?.direction === 'short' ? -1 : 1;
-        const signedDistance = distance * direction;
-        return type === 'stopLoss' ? basisPrice - signedDistance : basisPrice + signedDistance;
-      }
     }
+    const price = currentPrice != null && Number.isFinite(currentPrice) ? currentPrice : null;
+    const distance =
+      rule.trailingDistance != null && Number.isFinite(rule.trailingDistance)
+        ? Math.abs(rule.trailingDistance)
+        : null;
+    const percent =
+      rule.trailingPercent != null && Number.isFinite(rule.trailingPercent)
+        ? Math.abs(rule.trailingPercent)
+        : null;
+    if (position.direction === 'long') {
+      const peak = trailingSnapshot?.peak ?? (price ?? avgPrice);
+      if (peak == null || Number.isNaN(peak)) {
+        return null;
+      }
+      let threshold = 0;
+      if (distance != null) {
+        threshold = Math.max(threshold, distance);
+      }
+      if (percent != null && peak > avgPrice) {
+        threshold = Math.max(threshold, (peak - avgPrice) * percent);
+      }
+      const stop = peak - threshold;
+      if (type === 'stopLoss') {
+        return stop;
+      }
+      const desired = price ?? peak;
+      return Math.max(desired, stop + Math.max(MIN_TAKE_PROFIT_GAP, 0));
+    }
+    const trough = trailingSnapshot?.trough ?? (price ?? avgPrice);
+    if (trough == null || Number.isNaN(trough)) {
+      return null;
+    }
+    let threshold = 0;
+    if (distance != null) {
+      threshold = Math.max(threshold, distance);
+    }
+    if (percent != null && avgPrice > trough) {
+      threshold = Math.max(threshold, (avgPrice - trough) * percent);
+    }
+    const stop = trough + threshold;
+    if (type === 'stopLoss') {
+      return stop;
+    }
+    const desired = price ?? trough;
+    return Math.min(desired, stop - Math.max(MIN_TAKE_PROFIT_GAP, 0));
   }
   const base = position?.avgPrice;
   if (base == null || Number.isNaN(base)) {
@@ -391,13 +450,33 @@ function MarketMonitorPanel({
       previousBar?.open
     ]
   );
+  const trailingStateRef = useRef<TrailingSnapshot | null>(null);
+  const trailingKeyRef = useRef<string | null>(null);
+  const trailingSnapshot = useMemo(() => {
+    if (!riskRule || riskRule.type !== 'trailing' || !position) {
+      trailingStateRef.current = null;
+      trailingKeyRef.current = null;
+      return null;
+    }
+    const key = `${riskRule.id}:${position.id ?? position.symbol}:${position.direction}`;
+    if (trailingKeyRef.current !== key) {
+      trailingStateRef.current = null;
+      trailingKeyRef.current = key;
+    }
+    const price = effectiveLastPrice != null && Number.isFinite(effectiveLastPrice) ? effectiveLastPrice : null;
+    const snapshot = advanceTrailingSnapshot(trailingStateRef.current, position, price);
+    trailingStateRef.current = snapshot;
+    return snapshot;
+  }, [effectiveLastPrice, position, riskRule]);
+
   const resolvedStopLoss = useMemo(
-    () => resolveRiskPrice(riskRule, 'stopLoss', position, effectiveLastPrice ?? null),
-    [riskRule, position, effectiveLastPrice]
+    () => resolveRiskPrice(riskRule, 'stopLoss', position, effectiveLastPrice ?? null, trailingSnapshot),
+    [riskRule, position, effectiveLastPrice, trailingSnapshot]
   );
   const resolvedTakeProfit = useMemo(
-    () => resolveRiskPrice(riskRule, 'takeProfit', position, effectiveLastPrice ?? null),
-    [riskRule, position, effectiveLastPrice]
+    () =>
+      resolveRiskPrice(riskRule, 'takeProfit', position, effectiveLastPrice ?? null, trailingSnapshot),
+    [riskRule, position, effectiveLastPrice, trailingSnapshot]
   );
 
   const [stopLossInput, setStopLossInput] = useState('');
