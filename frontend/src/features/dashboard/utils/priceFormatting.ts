@@ -40,9 +40,18 @@ const DEFAULT_TICK_SIZES: Record<string, number> = {
   IM: 0.2
 };
 
+const FUTURES_MONTH_CODES = /[FGHJKMNQUVXZ]$/i;
+
 export function extractRootSymbol(symbol: string | null | undefined) {
-  const match = symbol?.match(/^[A-Za-z]+/);
-  return (match ? match[0] : symbol || '').toUpperCase();
+  if (!symbol) {
+    return '';
+  }
+  const match = symbol.match(/^[A-Za-z]+/);
+  const letters = (match ? match[0] : symbol).toUpperCase();
+  if (/[0-9]/.test(symbol) && FUTURES_MONTH_CODES.test(letters)) {
+    return letters.slice(0, -1);
+  }
+  return letters;
 }
 
 export function getTickValue(symbol: string | null | undefined) {
@@ -96,10 +105,13 @@ export function normalizePriceByTick(
         return;
       }
       const absolute = Math.abs(candidate);
-      if (!absolute || absolute < absoluteValue) {
+      if (!absolute) {
         return;
       }
       if (absolute > absoluteValue * 200) {
+        return;
+      }
+      if (absolute < absoluteValue / 200) {
         return;
       }
       candidateSet.add(absolute);
