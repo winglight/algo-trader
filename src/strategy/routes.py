@@ -34,6 +34,9 @@ class StrategyCreatePayload(BaseModel):
     strategy_type: str = Field(..., description="Registered strategy template identifier")
     title: str = Field(..., description="Human readable name for the strategy")
     description: str | None = Field(None, description="Optional description for the strategy")
+    file_path: str | None = Field(
+        None, description="Filesystem path of the backing strategy source file",
+    )
     symbol: str | None = Field(None, description="Primary trading symbol for the strategy")
     instrument: str | None = Field(
         None, description="Optional instrument identifier associated with the strategy"
@@ -72,6 +75,7 @@ class StrategyCreatePayload(BaseModel):
             strategy_origin=origin,
             title=self.title,
             description=self.description,
+            file_path=_normalise_file_path(self.file_path),
             enabled=self.enabled,
             parameters=parameters,
             schedule=self.schedule,
@@ -145,6 +149,15 @@ def _isoformat(value: datetime | None) -> str | None:
     return value.isoformat()
 
 
+def _normalise_file_path(value: str | None) -> str | None:
+    if value in (None, "", b""):
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    return text.replace("\\", "/")
+
+
 def _serialize_schedule_model(
     schedule: StrategyScheduleModel | None,
 ) -> dict[str, Any] | None:
@@ -162,6 +175,7 @@ def _serialize_strategy_config(config: StrategyConfigModel) -> dict[str, Any]:
         "strategy_type": config.strategy_type,
         "title": config.title,
         "description": config.description,
+        "file_path": config.file_path,
         "enabled": config.enabled,
         "parameters": dict(config.parameters),
         "schedule": _serialize_schedule_model(config.schedule),
@@ -453,11 +467,14 @@ def _apply_optional_attributes(
     *,
     symbol: str | None,
     instrument: str | None,
+    file_path: str | None,
 ) -> None:
     if symbol is not None and hasattr(strategy, "symbol"):
         setattr(strategy, "symbol", symbol)
     if instrument is not None and hasattr(strategy, "instrument"):
         setattr(strategy, "instrument", instrument)
+    if file_path is not None:
+        setattr(strategy, "file_path", file_path)
 
 
 def _get_scheduler(request: Request) -> StrategyMetricsScheduler:
@@ -588,6 +605,7 @@ async def create_strategy(request: Request, payload: StrategyCreatePayload) -> d
         strategy,
         symbol=(payload.symbol or None),
         instrument=(payload.instrument or None),
+        file_path=config.file_path,
     )
 
     try:
@@ -632,6 +650,7 @@ async def update_strategy(
         strategy,
         symbol=(payload.symbol or None),
         instrument=(payload.instrument or None),
+        file_path=config.file_path,
     )
 
     target_name = strategy.name
