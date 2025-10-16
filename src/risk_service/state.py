@@ -138,8 +138,6 @@ class RiskStateStore:
             spread=_normalize_price(payload.get("spread"), normalization),
             volume=_coerce_float(payload.get("volume")),
             timestamp=_parse_datetime(payload.get("timestamp")),
-            price_scale=normalization.context.scale,
-            price_scale_source=normalization.context.source,
         )
         async with self._lock:
             self._prices[symbol] = price

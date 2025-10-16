@@ -361,6 +361,43 @@ def test_fetch_historical_range_uses_ib_fallback_when_cache_empty(tmp_path) -> N
         assert payload["items"][0]["close"] == pytest.approx(15005.0)
 
 
+def test_startup_survives_redis_connection_failure(tmp_path) -> None:
+    class FailingRedisManager:
+        def __init__(self) -> None:
+            self.closed = False
+
+        async def init_pool(self):
+            raise ConnectionError("simulated redis connection failure")
+
+        async def close(self) -> None:
+            self.closed = True
+
+    stub_service = StubMarketDataService()
+    indexer = LocalDataIndexer(tmp_path)
+    provider = HistoricalDataProvider(tmp_path, indexer=indexer)
+    redis_manager = FailingRedisManager()
+
+    resources = MarketDataApiResources(
+        provider=provider,
+        indexer=indexer,
+        market_data_service=stub_service,
+        redis_manager=redis_manager,  # type: ignore[arg-type]
+    )
+    settings = MarketDataApiSettings(service_registry_enabled=True)
+    app = create_app(settings=settings, resources=resources)
+
+    with TestClient(app) as client:
+        health = client.get("/system/health")
+        assert health.status_code == 200
+
+        subscriptions = client.get("/market/subscription")
+        assert subscriptions.status_code == 200
+        assert subscriptions.json() == []
+
+    assert redis_manager.closed is True
+    assert resources.redis_manager is None
+
+
 def test_fetch_kline_aggregation(tmp_path) -> None:
     client, provider = _create_application(tmp_path)
 
@@ -778,4 +815,3 @@ async def test_remove_subscription_only_stops_on_last_owner(monkeypatch) -> None
     passive_record = service._passive_configs.get("ES")
     assert passive_record is not None
     assert passive_record.config.subscription_id == "ES"
-
