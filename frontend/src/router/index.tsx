@@ -1,5 +1,5 @@
 import { lazy } from 'react';
-import { useRoutes, RouteObject } from 'react-router-dom';
+import { useRoutes, RouteObject, Navigate } from 'react-router-dom';
 import RouteError from '@components/layout/RouteError';
 import DashboardPage from '@pages/DashboardPage';
 
@@ -50,6 +50,11 @@ const baseRoutes: RouteObject[] = [
   },
   {
     path: '/optimizer',
+    element: <Navigate to="/optimizer/plans" replace />,
+    errorElement: <RouteError />
+  },
+  {
+    path: '/optimizer/tasks',
     element: <OptimizerPage />,
     errorElement: <RouteError />
   },
