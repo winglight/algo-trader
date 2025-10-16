@@ -1,5 +1,6 @@
 import asyncio
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -108,7 +109,9 @@ async def test_strategy_application_bootstraps_market_data(monkeypatch) -> None:
     created_clients: list["_DummyClient"] = []
 
     class _DummyClient:
-        def __init__(self, base_url: str, *, timeout: float = 5.0, transport=None) -> None:
+        def __init__(
+            self, base_url: str, *, timeout: float | httpx.Timeout = 20.0, transport=None
+        ) -> None:
             self.base_url = base_url
             self.timeout = timeout
             self.transport = transport
