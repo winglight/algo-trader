@@ -854,6 +854,55 @@ async def test_get_latest_bar_snapshot_without_active_subscription() -> None:
 
 
 @pytest.mark.anyio
+async def test_fetch_direct_bars_can_disable_regular_trading_hours() -> None:
+    settings = MarketDataServiceSettings(auto_restart=False, default_bar_use_rth=True)
+    fake_ib = FakeIBClient()
+    service = MarketDataService(
+        settings,
+        ib_client_factory=lambda: fake_ib,
+        contract_resolver=lambda config: f"{config.symbol.upper()}-CONTRACT",
+    )
+
+    subscription = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="CME",
+        currency="USD",
+    )
+    await service._store_passive_config(subscription)
+
+    contract_id = "MNQ-CONTRACT"
+    fake_ib.historical_data[contract_id] = [
+        HistoricalBar(
+            time=datetime(2024, 5, 21, 5, 0, tzinfo=timezone.utc),
+            open=15000.0,
+            high=15010.0,
+            low=14990.0,
+            close=15005.0,
+            volume=2500,
+            wap=15002.5,
+            count=45,
+        )
+    ]
+
+    end_time = datetime(2024, 5, 21, 6, 0, tzinfo=timezone.utc)
+
+    result = await service.fetch_direct_bars(
+        "MNQ",
+        timeframe="5m",
+        end=end_time,
+        use_rth=False,
+    )
+
+    assert result
+    assert fake_ib.get_historical_data_calls
+    _, _, _, _, _, used_rth = fake_ib.get_historical_data_calls[0]
+    assert used_rth is False
+
+    await service.shutdown()
+
+
+@pytest.mark.anyio
 async def test_get_latest_bar_snapshot_reports_reason_on_failure() -> None:
     settings = MarketDataServiceSettings(auto_restart=False)
     fake_ib = FakeIBClient()

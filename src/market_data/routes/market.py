@@ -64,6 +64,7 @@ async def _fetch_ib_bars(
             timeframe=timeframe,
             start=start,
             end=end,
+            use_rth=False,
         )
     except MarketDataServiceError as exc:
         cause = exc.__cause__
