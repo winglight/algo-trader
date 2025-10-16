@@ -416,12 +416,7 @@ def _ensure_market_payload_normalized(event_type: str, payload: Any) -> Any:
 def _clean_metadata(metadata: Any) -> dict[str, Any] | None:
     if not isinstance(metadata, Mapping):
         return None
-    cleaned = {
-        key: value
-        for key, value in metadata.items()
-        if key not in {"price_scale", "price_scale_source"}
-    }
-    return cleaned
+    return dict(metadata)
 
 
 def _normalize_ticker_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -468,8 +463,6 @@ def _normalize_ticker_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
     elif "metadata" in result:
         result.pop("metadata")
 
-    result.pop("price_scale", None)
-    result.pop("price_scale_source", None)
     return result
 
 
@@ -533,8 +526,6 @@ def _normalize_dom_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
     else:
         result.pop("metadata", None)
 
-    result.pop("price_scale", None)
-    result.pop("price_scale_source", None)
     return result
 
 
@@ -572,8 +563,6 @@ def _normalize_bar_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
     else:
         result.pop("metadata", None)
 
-    result.pop("price_scale", None)
-    result.pop("price_scale_source", None)
     return result
 
 
