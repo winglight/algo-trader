@@ -99,8 +99,9 @@ class RiskStateStore:
             if quantity is None or abs(quantity) < 1e-9:
                 continue
             sec_type = _coerce_str(item.get("sec_type"))
-            context = self._resolve_normalization_context(symbol, sec_type, item)
-            avg_cost = context.apply(avg_cost_raw) or 0.0
+            normalization = self._resolve_normalization_context(symbol, sec_type, item)
+            avg_cost_value = _apply_normalization(avg_cost_raw, normalization)
+            avg_cost = avg_cost_value if avg_cost_value is not None else 0.0
             state = PositionState(
                 symbol=str(symbol),
                 quantity=quantity,
@@ -110,8 +111,8 @@ class RiskStateStore:
                 exchange=_coerce_str(item.get("exchange")),
                 currency=_coerce_str(item.get("currency")),
                 updated_at=timestamp,
-                price_scale=context.scale,
-                price_scale_source=context.source,
+                price_scale=normalization.context.scale,
+                price_scale_source=normalization.context.source,
             )
             updated[state.symbol] = state
         async with self._lock:
@@ -126,19 +127,19 @@ class RiskStateStore:
             return None
 
         sec_type = _coerce_str(payload.get("sec_type"))
-        context = self._resolve_normalization_context(symbol, sec_type, payload)
+        normalization = self._resolve_normalization_context(symbol, sec_type, payload)
         price = PriceState(
             symbol=symbol,
-            bid=_normalize_price(payload.get("bid"), context),
-            ask=_normalize_price(payload.get("ask"), context),
-            last=_normalize_price(payload.get("last"), context),
-            close=_normalize_price(payload.get("close"), context),
-            mid_price=_normalize_price(payload.get("mid_price"), context),
-            spread=_normalize_price(payload.get("spread"), context),
+            bid=_normalize_price(payload.get("bid"), normalization),
+            ask=_normalize_price(payload.get("ask"), normalization),
+            last=_normalize_price(payload.get("last"), normalization),
+            close=_normalize_price(payload.get("close"), normalization),
+            mid_price=_normalize_price(payload.get("mid_price"), normalization),
+            spread=_normalize_price(payload.get("spread"), normalization),
             volume=_coerce_float(payload.get("volume")),
             timestamp=_parse_datetime(payload.get("timestamp")),
-            price_scale=context.scale,
-            price_scale_source=context.source,
+            price_scale=normalization.context.scale,
+            price_scale_source=normalization.context.source,
         )
         async with self._lock:
             self._prices[symbol] = price
@@ -162,19 +163,21 @@ class RiskStateStore:
         symbol: str | None,
         sec_type: str | None,
         metadata: Mapping[str, object] | None,
-    ) -> PriceNormalizationContext:
+    ) -> "_NormalizationResult":
         metadata = metadata or {}
         scale = _coerce_float(metadata.get("price_scale"))
         source = _coerce_str(metadata.get("price_scale_source"))
+        apply_scale = _coerce_bool(metadata.get("legacy_price_payload")) is True
         if scale is not None:
-            return PriceNormalizationContext(
+            context = PriceNormalizationContext(
                 scale=scale,
                 source=source or "payload.price_scale",
             )
+            return _NormalizationResult(context=context, apply_scale=apply_scale)
         context = self._normalizer.resolve(symbol, sec_type, metadata)
         if source and context.source == "default":
-            return PriceNormalizationContext(scale=context.scale, source=source)
-        return context
+            context = PriceNormalizationContext(scale=context.scale, source=source)
+        return _NormalizationResult(context=context, apply_scale=apply_scale)
 
 
 def _coerce_float(value: object) -> float | None:
@@ -204,10 +207,42 @@ def _parse_datetime(value: object) -> datetime | None:
         return None
 
 
+@dataclass(slots=True)
+class _NormalizationResult:
+    context: PriceNormalizationContext
+    apply_scale: bool
+
+
+def _apply_normalization(
+    value: float | None, normalization: _NormalizationResult
+) -> float | None:
+    if value is None:
+        return None
+    if normalization.apply_scale:
+        return normalization.context.apply(value)
+    return value
+
+
 def _normalize_price(
-    value: object, context: PriceNormalizationContext
+    value: object, normalization: _NormalizationResult
 ) -> float | None:
     numeric = _coerce_float(value)
     if numeric is None:
         return None
-    return context.apply(numeric)
+    return _apply_normalization(numeric, normalization)
+
+
+def _coerce_bool(value: object) -> bool | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        token = value.strip().lower()
+        if token in {"1", "true", "yes", "on"}:
+            return True
+        if token in {"0", "false", "no", "off"}:
+            return False
+    return None
