@@ -274,6 +274,7 @@ class RiskEngine:
                 )
             )
         )
+        should_check_trailing = is_trailing_rule
         if is_trailing_rule and not has_loss_limit:
             if not state.missing_loss_limit_warned:
                 logger.warning(
@@ -281,13 +282,13 @@ class RiskEngine:
                     rule.rule_id,
                 )
                 state.missing_loss_limit_warned = True
-            return tuple(events)
-        state.missing_loss_limit_warned = False
+        else:
+            state.missing_loss_limit_warned = False
         if rule.loss_limit is not None:
             event = self._check_loss_limit(rule, context, rule.loss_limit, now)
             if event:
                 events.append(event)
-        if (not is_trailing_rule) and any(
+        static_exit_configured = any(
             value is not None
             for value in (
                 rule.stop_loss_offset,
@@ -295,11 +296,12 @@ class RiskEngine:
                 rule.stop_loss_price,
                 rule.take_profit_price,
             )
-        ):
+        )
+        if static_exit_configured:
             event = self._check_static_exits(rule, context, now)
             if event:
                 events.append(event)
-        if is_atr_trailing:
+        if should_check_trailing and is_atr_trailing:
             atr_events, atr_checked = self._check_atr_trailing_stop(
                 rule, context, state, now
             )
@@ -308,7 +310,7 @@ class RiskEngine:
                 events.extend(
                     self._check_trailing_stop(rule, context, state, now)
                 )
-        elif is_trailing_rule:
+        elif should_check_trailing and is_trailing_rule:
             trailing_events = self._check_trailing_stop(rule, context, state, now)
             events.extend(trailing_events)
         return tuple(events)
