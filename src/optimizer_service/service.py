@@ -64,12 +64,8 @@ class SimpleOptimizerEngine:
         task: OptimizerTaskDefinition,
         reporter: ProgressReporter | None = None,
     ) -> OptimizerJobResult:
-        combos = 1
-        best_parameters: dict[str, object] = {}
-        for key, values in task.parameter_space.items():
-            size = len(values) if values else 1
-            combos *= max(1, size)
-            best_parameters[key] = values[0] if values else None
+        combos = max(1, task.parameter_space.combinations_count())
+        best_parameters: dict[str, object] = dict(task.parameter_space.first_parameters())
         if reporter is not None:
             await reporter.report(
                 min(0.9, 0.1 + 0.8 * (1 / max(1, combos))),
@@ -155,12 +151,7 @@ class OptimizerService:
         """Persist and enqueue a new optimizer job."""
 
         job_id = request.job_id or str(uuid4())
-        parameter_space: dict[str, tuple[object, ...]] = {}
-        for key, values in request.parameter_space.items():
-            if isinstance(values, Sequence) and not isinstance(values, (str, bytes)):
-                parameter_space[str(key)] = tuple(values)
-            else:
-                parameter_space[str(key)] = (values,)
+        parameter_space = request.parameter_space.copy()
         async with self._lock:
             if job_id in self._jobs:
                 raise ValueError(f"job {job_id} already exists")

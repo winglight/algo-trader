@@ -14,7 +14,11 @@ from src.optimizer_service import (
     OptimizerServiceSettings,
     create_app,
 )
-from src.optimizer_service.models import OptimizerJobResult, OptimizerTaskDefinition
+from src.optimizer_service.models import (
+    OptimizerJobResult,
+    OptimizerParameterSpace,
+    OptimizerTaskDefinition,
+)
 from src.optimizer_service.repository import OPTIMIZER_JOBS_SCHEMA
 from src.optimizer_service.service import OptimizerEngine
 
@@ -51,14 +55,12 @@ class ImmediateEngine(OptimizerEngine):
         task: OptimizerTaskDefinition,
         reporter: "ProgressReporter | None" = None,
     ) -> OptimizerJobResult:
-        combos = 1
-        for values in task.parameter_space.values():
-            combos *= max(1, len(values))
+        combos = task.parameter_space.combinations_count()
         if reporter is not None:
             await reporter.report(0.5, {"evaluations": combos})
         return OptimizerJobResult(
             job_id=task.job_id,
-            best_parameters={key: values[0] for key, values in task.parameter_space.items()},
+            best_parameters=dict(task.parameter_space.first_parameters()),
             metrics={"score": combos, "objective": task.objective},
             samples=combos,
         )
@@ -94,7 +96,7 @@ def test_optimizer_application_endpoints() -> None:
 
     payload = {
         "strategy_id": "sma-crossover",
-        "parameter_space": {"fast": [5, 10], "slow": [20, 30, 40]},
+        "parameter_space": {"base": {"fast": [5, 10], "slow": [20, 30, 40]}},
         "objective": "sharpe",
         "metadata": {"note": "integration"},
     }

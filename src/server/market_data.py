@@ -13,6 +13,8 @@ from uuid import uuid4
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
+from .pricing import PriceNormalizer
+
 if find_spec("queue_manager") is not None:
     from queue_manager.queue import TaskQueue
 else:  # pragma: no cover - fallback when executed as part of the src package
@@ -57,6 +59,75 @@ __all__ = [
     "MarketLatestDOMResponse",
     "MarketLatestTickerResponse",
 ]
+
+
+_TICKER_PRICE_FIELDS = (
+    "bid",
+    "ask",
+    "last",
+    "close",
+    "open",
+    "high",
+    "low",
+    "mid_price",
+    "mark_price",
+    "previous_close",
+    "settlement",
+)
+
+_BAR_PRICE_FIELDS = ("open", "high", "low", "close")
+
+
+def _coerce_scale_value(value: Any) -> float | None:
+    """Attempt to convert a potential scale value to ``float``."""
+
+    if value is None:
+        return None
+    try:
+        scale = float(value)
+    except (TypeError, ValueError):
+        return None
+    if scale <= 0.0:
+        return None
+    return scale
+
+
+def _coerce_source(value: Any) -> str | None:
+    """Normalize a textual price scale source."""
+
+    if not isinstance(value, str):
+        return None
+    token = value.strip()
+    return token or None
+
+
+def _scale_numeric(value: Any, scale: float) -> float | Any:
+    """Scale a numeric value by the provided factor when possible."""
+
+    if value is None:
+        return None
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return value
+    return numeric * scale
+
+
+def _scale_order_book_levels(levels: Any, scale: float) -> Any:
+    """Return a scaled copy of the provided DOM levels."""
+
+    if not isinstance(levels, Sequence) or isinstance(levels, (str, bytes)):
+        return levels
+    scaled: list[Any] = []
+    for level in levels:
+        if isinstance(level, Mapping):
+            entry = dict(level)
+            if "price" in entry:
+                entry["price"] = _scale_numeric(entry.get("price"), scale)
+            scaled.append(entry)
+        else:
+            scaled.append(level)
+    return scaled
 
 
 @dataclass(slots=True)
@@ -656,6 +727,12 @@ class MarketLatestBarResponse(BaseModel):
     metadata: dict[str, Any] | None = Field(
         None, description="Additional metadata supplied by the market data service"
     )
+    price_scale: float = Field(
+        1.0, description="Normalization scale applied to price fields"
+    )
+    price_scale_source: str | None = Field(
+        None, description="Source used to determine the price scale"
+    )
 
 
 class MarketLatestDOMResponse(BaseModel):
@@ -673,6 +750,12 @@ class MarketLatestDOMResponse(BaseModel):
     depth: int = Field(..., description="Number of price levels included")
     metadata: dict[str, Any] | None = Field(
         None, description="Additional metadata supplied by the market data service"
+    )
+    price_scale: float = Field(
+        1.0, description="Normalization scale applied to DOM price levels"
+    )
+    price_scale_source: str | None = Field(
+        None, description="Source used to determine the price scale"
     )
 
 
@@ -701,6 +784,12 @@ class MarketLatestTickerResponse(BaseModel):
     volume: float | None = Field(None, description="Session volume")
     metadata: dict[str, Any] | None = Field(
         None, description="Additional metadata supplied by the market data service"
+    )
+    price_scale: float = Field(
+        1.0, description="Normalization scale applied to price fields"
+    )
+    price_scale_source: str | None = Field(
+        None, description="Source used to determine the price scale"
     )
 
 
@@ -831,6 +920,12 @@ class MarketDataPriceResponse(BaseModel):
     metadata: dict[str, Any] | None = Field(
         None, description="Additional metadata supplied by the market data service"
     )
+    price_scale: float = Field(
+        1.0, description="Normalization scale applied to price fields"
+    )
+    price_scale_source: str | None = Field(
+        None, description="Source used to determine the price scale"
+    )
 
     @classmethod
     def from_ticker(cls, ticker: MarketLatestTickerResponse) -> "MarketDataPriceResponse":
@@ -838,6 +933,12 @@ class MarketDataPriceResponse(BaseModel):
         metadata: dict[str, Any] | None = None
         if ticker.metadata:
             metadata = dict(ticker.metadata)
+        else:
+            metadata = {}
+        if ticker.price_scale is not None:
+            metadata.setdefault("price_scale", ticker.price_scale)
+        if ticker.price_scale_source:
+            metadata.setdefault("price_scale_source", ticker.price_scale_source)
         return cls(
             subscription_id=ticker.subscription_id,
             symbol=ticker.symbol,
@@ -847,6 +948,8 @@ class MarketDataPriceResponse(BaseModel):
             bid=ticker.bid,
             ask=ticker.ask,
             metadata=metadata,
+            price_scale=ticker.price_scale,
+            price_scale_source=ticker.price_scale_source,
         )
 
 
@@ -899,11 +1002,14 @@ class MarketDataServiceClient:
         *,
         timeout: float = 5.0,
         transport: httpx.AsyncBaseTransport | None = None,
+        price_normalizer: PriceNormalizer | None = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
+        self._normalizer = price_normalizer or PriceNormalizer()
+        self._subscription_cache: dict[str, dict[str, Any]] = {}
 
     async def aclose(self) -> None:
         """Close the underlying HTTP client if it was created."""
@@ -980,7 +1086,56 @@ class MarketDataServiceClient:
         response = await self._request(
             "POST", "/market/subscription/start", json=body
         )
-        return MarketDataSubscriptionResponse.model_validate(response)
+        normalized = self._normalize_subscription_response(response, request=body)
+        subscription_id = None
+        if isinstance(normalized, Mapping):
+            raw_id = normalized.get("subscription_id")
+            if isinstance(raw_id, str):
+                subscription_id = raw_id
+        if subscription_id:
+            symbol_hint = body.get("symbol") if isinstance(body, Mapping) else None
+            sec_type_hint = body.get("sec_type") if isinstance(body, Mapping) else None
+            entry = self._subscription_cache.setdefault(subscription_id, {})
+            if symbol_hint:
+                entry["symbol"] = symbol_hint
+            if sec_type_hint:
+                entry["sec_type"] = sec_type_hint
+            scale_candidate = None
+            source_candidate = None
+            if isinstance(normalized, Mapping):
+                for key in ("latest_ticker", "latest_bar", "latest_dom"):
+                    snapshot = normalized.get(key)
+                    if not isinstance(snapshot, Mapping):
+                        continue
+                    if scale_candidate is None:
+                        scale_candidate = _coerce_scale_value(snapshot.get("price_scale"))
+                    if source_candidate is None:
+                        source_candidate = _coerce_source(
+                            snapshot.get("price_scale_source")
+                        )
+                    if scale_candidate is not None and source_candidate:
+                        break
+                if scale_candidate is None or not source_candidate:
+                    historical = normalized.get("historical_bars")
+                    if isinstance(historical, Sequence):
+                        for item in historical:
+                            if not isinstance(item, Mapping):
+                                continue
+                            if scale_candidate is None:
+                                scale_candidate = _coerce_scale_value(
+                                    item.get("price_scale")
+                                )
+                            if source_candidate is None:
+                                source_candidate = _coerce_source(
+                                    item.get("price_scale_source")
+                                )
+                            if scale_candidate is not None and source_candidate:
+                                break
+            if scale_candidate is not None:
+                entry["price_scale"] = scale_candidate
+            if source_candidate:
+                entry["price_scale_source"] = source_candidate
+        return MarketDataSubscriptionResponse.model_validate(normalized)
 
     async def stop_subscription(
         self,
@@ -999,7 +1154,9 @@ class MarketDataServiceClient:
             "/market/subscription/stop",
             json=body,
         )
-        return MarketDataSubscriptionStopResponse.model_validate(response)
+        result = MarketDataSubscriptionStopResponse.model_validate(response)
+        self._subscription_cache.pop(result.subscription_id, None)
+        return result
 
     async def list_subscriptions(self) -> list[MarketDataSubscriptionConfig]:
         response = await self._request(
@@ -1009,11 +1166,17 @@ class MarketDataServiceClient:
             raise MarketDataServiceResponseError(
                 500, "Market data service returned an invalid subscription list"
             )
-        return [
+        configs = [
             MarketDataSubscriptionConfig.model_validate(item)
             for item in response
             if isinstance(item, Mapping)
         ]
+        for config in configs:
+            self._subscription_cache[config.subscription_id] = {
+                "symbol": config.symbol,
+                "sec_type": config.sec_type,
+            }
+        return configs
 
     async def fetch_latest_bar(self, subscription_id: str) -> MarketLatestBarResponse:
         payload = await self._request(
@@ -1021,7 +1184,30 @@ class MarketDataServiceClient:
             "/market/bar/latest",
             params={"subscription_id": subscription_id},
         )
-        normalized = self._normalize_snapshot_payload(payload, subscription_id)
+        hints = self._subscription_cache.get(subscription_id, {})
+        normalized = self._normalize_snapshot_payload(
+            payload,
+            subscription_id,
+            kind="bar",
+            symbol_hint=hints.get("symbol"),
+            sec_type_hint=hints.get("sec_type"),
+            scale_hint=_coerce_scale_value(hints.get("price_scale")),
+            source_hint=_coerce_source(hints.get("price_scale_source")),
+        )
+        if isinstance(normalized, Mapping):
+            cache = self._subscription_cache.setdefault(subscription_id, {})
+            symbol = normalized.get("symbol")
+            if isinstance(symbol, str):
+                cache["symbol"] = symbol
+            sec_type = normalized.get("sec_type")
+            if isinstance(sec_type, str):
+                cache["sec_type"] = sec_type
+            scale_value = _coerce_scale_value(normalized.get("price_scale"))
+            if scale_value is not None:
+                cache["price_scale"] = scale_value
+            source_value = _coerce_source(normalized.get("price_scale_source"))
+            if source_value:
+                cache["price_scale_source"] = source_value
         return MarketLatestBarResponse.model_validate(normalized)
 
     async def fetch_latest_dom(self, subscription_id: str) -> MarketLatestDOMResponse:
@@ -1030,7 +1216,30 @@ class MarketDataServiceClient:
             "/market/dom/latest",
             params={"subscription_id": subscription_id},
         )
-        normalized = self._normalize_snapshot_payload(payload, subscription_id)
+        hints = self._subscription_cache.get(subscription_id, {})
+        normalized = self._normalize_snapshot_payload(
+            payload,
+            subscription_id,
+            kind="dom",
+            symbol_hint=hints.get("symbol"),
+            sec_type_hint=hints.get("sec_type"),
+            scale_hint=_coerce_scale_value(hints.get("price_scale")),
+            source_hint=_coerce_source(hints.get("price_scale_source")),
+        )
+        if isinstance(normalized, Mapping):
+            cache = self._subscription_cache.setdefault(subscription_id, {})
+            symbol = normalized.get("symbol")
+            if isinstance(symbol, str):
+                cache["symbol"] = symbol
+            sec_type = normalized.get("sec_type")
+            if isinstance(sec_type, str):
+                cache["sec_type"] = sec_type
+            scale_value = _coerce_scale_value(normalized.get("price_scale"))
+            if scale_value is not None:
+                cache["price_scale"] = scale_value
+            source_value = _coerce_source(normalized.get("price_scale_source"))
+            if source_value:
+                cache["price_scale_source"] = source_value
         return MarketLatestDOMResponse.model_validate(normalized)
 
     async def fetch_latest_ticker(
@@ -1041,7 +1250,30 @@ class MarketDataServiceClient:
             "/market/ticker/latest",
             params={"subscription_id": subscription_id},
         )
-        normalized = self._normalize_snapshot_payload(payload, subscription_id)
+        hints = self._subscription_cache.get(subscription_id, {})
+        normalized = self._normalize_snapshot_payload(
+            payload,
+            subscription_id,
+            kind="ticker",
+            symbol_hint=hints.get("symbol"),
+            sec_type_hint=hints.get("sec_type"),
+            scale_hint=_coerce_scale_value(hints.get("price_scale")),
+            source_hint=_coerce_source(hints.get("price_scale_source")),
+        )
+        if isinstance(normalized, Mapping):
+            cache = self._subscription_cache.setdefault(subscription_id, {})
+            symbol = normalized.get("symbol")
+            if isinstance(symbol, str):
+                cache["symbol"] = symbol
+            sec_type = normalized.get("sec_type")
+            if isinstance(sec_type, str):
+                cache["sec_type"] = sec_type
+            scale_value = _coerce_scale_value(normalized.get("price_scale"))
+            if scale_value is not None:
+                cache["price_scale"] = scale_value
+            source_value = _coerce_source(normalized.get("price_scale_source"))
+            if source_value:
+                cache["price_scale_source"] = source_value
         return MarketLatestTickerResponse.model_validate(normalized)
 
     async def fetch_latest_price(
@@ -1060,25 +1292,87 @@ class MarketDataServiceClient:
         return self._client
 
     def _normalize_snapshot_payload(
-        self, payload: Any, subscription_id: str
+        self,
+        payload: Any,
+        subscription_id: str,
+        *,
+        kind: str,
+        symbol_hint: str | None = None,
+        sec_type_hint: str | None = None,
+        scale_hint: float | None = None,
+        source_hint: str | None = None,
     ) -> Any:
         if not isinstance(payload, Mapping):
             return payload
+
         data = dict(payload)
-        data.setdefault("subscription_id", subscription_id)
-        if "symbol" not in data:
-            symbol = self._infer_symbol_from_subscription(subscription_id)
+        if kind != "historical":
+            data.setdefault("subscription_id", subscription_id)
+
+        symbol = data.get("symbol")
+        if not isinstance(symbol, str) or not symbol.strip():
+            symbol = symbol_hint or self._infer_symbol_from_subscription(subscription_id)
             if symbol:
                 data["symbol"] = symbol
-        metadata = data.get("metadata")
-        if isinstance(metadata, Mapping):
-            data["metadata"] = dict(metadata)
-            data["metadata"].pop("price_scale", None)
-            data["metadata"].pop("price_scale_source", None)
         else:
-            data.pop("metadata", None)
-        data.pop("price_scale", None)
-        data.pop("price_scale_source", None)
+            symbol = symbol.strip()
+
+        sec_type = data.get("sec_type")
+        if not isinstance(sec_type, str) or not sec_type.strip():
+            if sec_type_hint:
+                data["sec_type"] = sec_type_hint
+            sec_type = sec_type_hint
+        else:
+            sec_type = sec_type.strip()
+
+        metadata_obj = data.get("metadata")
+        if isinstance(metadata_obj, Mapping):
+            metadata: dict[str, Any] = dict(metadata_obj)
+        else:
+            metadata = {}
+        data["metadata"] = metadata
+
+        context = self._normalizer.resolve(symbol, sec_type, metadata)
+
+        scale = _coerce_scale_value(data.get("price_scale"))
+        explicit_scale = scale
+        if explicit_scale is None:
+            explicit_scale = _coerce_scale_value(metadata.get("price_scale"))
+        if explicit_scale is not None:
+            scale = explicit_scale
+        elif scale_hint is not None:
+            scale = scale_hint
+        else:
+            scale = context.scale or 1.0
+        metadata["price_scale"] = scale
+
+        source = _coerce_source(data.get("price_scale_source"))
+        metadata_source = _coerce_source(metadata.get("price_scale_source"))
+        if metadata_source:
+            source = metadata_source if source is None else source
+        if source is None:
+            if source_hint:
+                source = source_hint
+            else:
+                derived = context.source or "default"
+                source = "fallback.default" if derived == "default" else derived
+        metadata["price_scale_source"] = source
+
+        data["price_scale"] = scale
+        data["price_scale_source"] = source
+
+        if kind == "ticker":
+            for field in _TICKER_PRICE_FIELDS:
+                if field in data:
+                    data[field] = _scale_numeric(data.get(field), scale)
+        elif kind == "bar":
+            for field in _BAR_PRICE_FIELDS:
+                if field in data:
+                    data[field] = _scale_numeric(data.get(field), scale)
+        elif kind == "dom":
+            data["bids"] = _scale_order_book_levels(data.get("bids"), scale)
+            data["asks"] = _scale_order_book_levels(data.get("asks"), scale)
+
         return data
 
     @staticmethod
@@ -1143,3 +1437,107 @@ class MarketDataServiceClient:
                 if isinstance(message, str):
                     return message
         return response.text or None
+
+    def _normalize_subscription_response(
+        self,
+        payload: Any,
+        *,
+        request: Mapping[str, Any] | None = None,
+    ) -> Any:
+        if not isinstance(payload, Mapping):
+            return payload
+
+        data = dict(payload)
+        request_mapping = dict(request) if isinstance(request, Mapping) else {}
+        subscription_id = data.get("subscription_id")
+        if not isinstance(subscription_id, str) or not subscription_id.strip():
+            subscription_id = request_mapping.get("subscription_id")
+        symbol_hint = request_mapping.get("symbol")
+        sec_type_hint = request_mapping.get("sec_type")
+        scale_hint = None
+        source_hint = None
+        if subscription_id:
+            cache_hints = self._subscription_cache.get(subscription_id)
+            if isinstance(cache_hints, Mapping):
+                scale_hint = _coerce_scale_value(cache_hints.get("price_scale"))
+                source_hint = _coerce_source(cache_hints.get("price_scale_source"))
+
+        latest_ticker = data.get("latest_ticker")
+        if isinstance(latest_ticker, Mapping) and subscription_id:
+            normalized_ticker = self._normalize_snapshot_payload(
+                latest_ticker,
+                subscription_id,
+                kind="ticker",
+                symbol_hint=symbol_hint,
+                sec_type_hint=sec_type_hint,
+                scale_hint=scale_hint,
+                source_hint=source_hint,
+            )
+            data["latest_ticker"] = normalized_ticker
+            if isinstance(normalized_ticker, Mapping):
+                resolved_scale = _coerce_scale_value(normalized_ticker.get("price_scale"))
+                if resolved_scale is not None:
+                    scale_hint = resolved_scale
+                resolved_source = _coerce_source(
+                    normalized_ticker.get("price_scale_source")
+                )
+                if resolved_source:
+                    source_hint = resolved_source
+
+        latest_dom = data.get("latest_dom")
+        if isinstance(latest_dom, Mapping) and subscription_id:
+            data["latest_dom"] = self._normalize_snapshot_payload(
+                latest_dom,
+                subscription_id,
+                kind="dom",
+                symbol_hint=symbol_hint,
+                sec_type_hint=sec_type_hint,
+                scale_hint=scale_hint,
+                source_hint=source_hint,
+            )
+
+        latest_bar = data.get("latest_bar")
+        if isinstance(latest_bar, Mapping) and subscription_id:
+            normalized_bar = self._normalize_snapshot_payload(
+                latest_bar,
+                subscription_id,
+                kind="bar",
+                symbol_hint=symbol_hint,
+                sec_type_hint=sec_type_hint,
+                scale_hint=scale_hint,
+                source_hint=source_hint,
+            )
+            data["latest_bar"] = normalized_bar
+            if isinstance(normalized_bar, Mapping):
+                resolved_scale = _coerce_scale_value(normalized_bar.get("price_scale"))
+                if resolved_scale is not None:
+                    scale_hint = resolved_scale
+                resolved_source = _coerce_source(
+                    normalized_bar.get("price_scale_source")
+                )
+                if resolved_source:
+                    source_hint = resolved_source
+
+        historical = data.get("historical_bars")
+        if isinstance(historical, Sequence) and subscription_id:
+            scaled_bars: list[Any] = []
+            for item in historical:
+                if isinstance(item, Mapping):
+                    scaled = self._normalize_snapshot_payload(
+                        item,
+                        subscription_id,
+                        kind="bar",
+                        symbol_hint=symbol_hint,
+                        sec_type_hint=sec_type_hint,
+                        scale_hint=scale_hint,
+                        source_hint=source_hint,
+                    )
+                    if isinstance(scaled, Mapping):
+                        scaled = dict(scaled)
+                        scaled.pop("subscription_id", None)
+                    scaled_bars.append(scaled)
+                else:
+                    scaled_bars.append(item)
+            data["historical_bars"] = scaled_bars
+
+        return data
