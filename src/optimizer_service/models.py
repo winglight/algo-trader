@@ -5,10 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Mapping, MutableMapping, Sequence
+from itertools import product
+from typing import Any, Iterable, Mapping, MutableMapping, Sequence
 
 __all__ = [
     "OptimizerJobEntity",
+    "ParameterCombination",
+    "OptimizerParameterSpace",
     "OptimizerJobRequest",
     "OptimizerJobResult",
     "OptimizerJobSnapshot",
@@ -27,14 +30,158 @@ class OptimizerJobStatus(str, Enum):
 
 
 @dataclass(slots=True)
+class ParameterCombination:
+    """Represents a fully expanded parameter combination."""
+
+    feature: str | None
+    parameters: Mapping[str, Any]
+
+
+@dataclass(slots=True)
+class OptimizerParameterSpace:
+    """Structured parameter space with shared and feature-specific parameters."""
+
+    base: Mapping[str, tuple[Any, ...]] = field(default_factory=dict)
+    features: Mapping[str, Mapping[str, tuple[Any, ...]]] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self.base = self._normalise_space(self.base)
+        feature_map: dict[str, Mapping[str, tuple[Any, ...]]] = {}
+        for feature, parameters in (self.features or {}).items():
+            feature_map[str(feature)] = self._normalise_space(parameters)
+        self.features = feature_map
+
+    @staticmethod
+    def _normalise_space(
+        values: Mapping[str, Sequence[Any]] | Mapping[str, tuple[Any, ...]] | None,
+    ) -> Mapping[str, tuple[Any, ...]]:
+        cleaned: dict[str, tuple[Any, ...]] = {}
+        if not values:
+            return cleaned
+        for key, raw in values.items():
+            if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)):
+                cleaned[str(key)] = tuple(raw)
+            elif raw is None:
+                cleaned[str(key)] = tuple()
+            else:
+                cleaned[str(key)] = (raw,)
+        return cleaned
+
+    @classmethod
+    def from_raw(cls, raw: Any) -> "OptimizerParameterSpace":
+        """Create an instance from either nested or legacy flat mappings."""
+
+        if isinstance(raw, OptimizerParameterSpace):
+            return raw.copy()
+        if not isinstance(raw, Mapping):
+            return cls()
+        has_nested = "base" in raw or "features" in raw
+        if has_nested:
+            base_raw = raw.get("base") if isinstance(raw.get("base"), Mapping) else {}
+            features_raw = raw.get("features") if isinstance(raw.get("features"), Mapping) else {}
+        else:
+            base_raw = raw
+            features_raw = {}
+        features: dict[str, Mapping[str, Sequence[Any]]] = {}
+        if isinstance(features_raw, Mapping):
+            for feature, payload in features_raw.items():
+                if isinstance(payload, Mapping):
+                    features[str(feature)] = payload  # type: ignore[assignment]
+        return cls(base=base_raw, features=features)
+
+    def copy(self) -> "OptimizerParameterSpace":
+        return OptimizerParameterSpace(base=self.base, features=self.features)
+
+    def as_dict(self) -> Mapping[str, Any]:
+        return {
+            "base": {key: list(values) for key, values in self.base.items()},
+            "features": {
+                feature: {key: list(values) for key, values in space.items()}
+                for feature, space in self.features.items()
+            },
+        }
+
+    def flatten(self) -> Mapping[str, tuple[Any, ...]]:
+        """Return a flat mapping compatible with legacy consumers."""
+
+        flat: dict[str, tuple[Any, ...]] = dict(self.base)
+        for feature, space in self.features.items():
+            for key, values in space.items():
+                flat[f"{feature}.{key}"] = values
+        return flat
+
+    def iter_combinations(self) -> Iterable[ParameterCombination]:
+        base_combos = self._cartesian(self.base)
+        if not base_combos:
+            base_combos = [dict()]
+        if not self.features:
+            for combo in base_combos:
+                yield ParameterCombination(feature=None, parameters=combo)
+            return
+        for feature, feature_space in self.features.items():
+            feature_combos = self._cartesian(feature_space)
+            if not feature_combos:
+                feature_combos = [dict()]
+            for base_combo in base_combos:
+                for feature_combo in feature_combos:
+                    combined = dict(base_combo)
+                    combined.update(feature_combo)
+                    combined.setdefault("feature", feature)
+                    yield ParameterCombination(feature=feature, parameters=combined)
+
+    def combinations_count(self) -> int:
+        base_count = max(1, self._space_size(self.base))
+        if not self.features:
+            return base_count
+        feature_total = 0
+        for feature_space in self.features.values():
+            feature_total += max(1, self._space_size(feature_space))
+        return base_count * max(1, feature_total)
+
+    def first_parameters(self) -> Mapping[str, Any]:
+        base_params = {
+            key: values[0] if values else None for key, values in self.base.items()
+        }
+        if not self.features:
+            return base_params
+        feature_name = next(iter(self.features))
+        feature_params = {
+            key: values[0] if values else None for key, values in self.features[feature_name].items()
+        }
+        params = dict(base_params)
+        params.update(feature_params)
+        params.setdefault("feature", feature_name)
+        return params
+
+    @staticmethod
+    def _space_size(space: Mapping[str, Sequence[Any]]) -> int:
+        size = 1
+        for values in space.values():
+            size *= max(1, len(values))
+        return size
+
+    @staticmethod
+    def _cartesian(space: Mapping[str, Sequence[Any]]) -> list[dict[str, Any]]:
+        if not space:
+            return []
+        keys = list(space.keys())
+        value_lists = [tuple(values) if values else (None,) for values in space.values()]
+        return [dict(zip(keys, combo)) for combo in product(*value_lists)]
+
+
+@dataclass(slots=True)
 class OptimizerJobRequest:
     """Payload submitted by clients to schedule an optimization job."""
 
     strategy_id: str
-    parameter_space: Mapping[str, Sequence[Any]]
+    parameter_space: OptimizerParameterSpace
     objective: str = "sharpe"
     metadata: Mapping[str, Any] = field(default_factory=dict)
     job_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.parameter_space, OptimizerParameterSpace):
+            self.parameter_space = OptimizerParameterSpace.from_raw(self.parameter_space)
 
 
 @dataclass(slots=True)
@@ -43,7 +190,7 @@ class OptimizerTaskDefinition:
 
     job_id: str
     strategy_id: str
-    parameter_space: Mapping[str, Sequence[Any]]
+    parameter_space: OptimizerParameterSpace
     objective: str
     metadata: Mapping[str, Any]
     enqueued_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
@@ -56,11 +203,13 @@ class OptimizerTaskDefinition:
             "strategy_id": self.strategy_id,
             "objective": self.objective,
             "metadata": dict(self.metadata),
-            "parameter_space": {
-                key: list(values) for key, values in self.parameter_space.items()
-            },
+            "parameter_space": self.parameter_space.as_dict(),
             "enqueued_at": self.enqueued_at.isoformat(),
         }
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.parameter_space, OptimizerParameterSpace):
+            self.parameter_space = OptimizerParameterSpace.from_raw(self.parameter_space)
 
     @classmethod
     def from_payload(cls, payload: Mapping[str, Any]) -> "OptimizerTaskDefinition":
@@ -76,16 +225,7 @@ class OptimizerTaskDefinition:
         metadata_raw = payload.get("metadata") or {}
         if not isinstance(metadata_raw, Mapping):
             metadata_raw = {}
-        parameter_space_raw = payload.get("parameter_space") or {}
-        if not isinstance(parameter_space_raw, Mapping):
-            parameter_space_raw = {}
-
-        parameter_space: dict[str, tuple[Any, ...]] = {}
-        for key, values in parameter_space_raw.items():
-            if isinstance(values, Sequence) and not isinstance(values, (str, bytes)):
-                parameter_space[str(key)] = tuple(values)
-            else:
-                parameter_space[str(key)] = (values,)
+        parameter_space = OptimizerParameterSpace.from_raw(payload.get("parameter_space"))
 
         enqueued_at_raw = payload.get("enqueued_at")
         if isinstance(enqueued_at_raw, str):
@@ -115,7 +255,7 @@ class OptimizerJobEntity:
     job_id: str
     strategy_id: str
     objective: str
-    parameter_space: Mapping[str, tuple[Any, ...]]
+    parameter_space: OptimizerParameterSpace
     metadata: Mapping[str, Any] = field(default_factory=dict)
     status: OptimizerJobStatus = OptimizerJobStatus.PENDING
     progress: float = 0.0
@@ -124,6 +264,10 @@ class OptimizerJobEntity:
     result: "OptimizerJobResult | None" = None
     error: str | None = None
     db_id: int | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.parameter_space, OptimizerParameterSpace):
+            self.parameter_space = OptimizerParameterSpace.from_raw(self.parameter_space)
 
     def snapshot(self) -> "OptimizerJobSnapshot":
         return OptimizerJobSnapshot(
@@ -135,7 +279,7 @@ class OptimizerJobEntity:
             created_at=self.created_at,
             updated_at=self.updated_at,
             metadata=dict(self.metadata),
-            parameter_space={key: tuple(values) for key, values in self.parameter_space.items()},
+            parameter_space=self.parameter_space.copy(),
             result=self.result,
             error=self.error,
         )
@@ -146,7 +290,7 @@ class OptimizerJobEntity:
             strategy_id=self.strategy_id,
             objective=self.objective,
             metadata=dict(self.metadata),
-            parameter_space={key: tuple(values) for key, values in self.parameter_space.items()},
+            parameter_space=self.parameter_space.copy(),
         )
 
 
@@ -173,9 +317,13 @@ class OptimizerJobSnapshot:
     created_at: datetime
     updated_at: datetime
     metadata: Mapping[str, Any]
-    parameter_space: Mapping[str, Sequence[Any]]
+    parameter_space: OptimizerParameterSpace
     result: OptimizerJobResult | None = None
     error: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.parameter_space, OptimizerParameterSpace):
+            self.parameter_space = OptimizerParameterSpace.from_raw(self.parameter_space)
 
     def to_dict(self) -> MutableMapping[str, Any]:
         """Convert the snapshot into a serialisable mapping."""
@@ -189,9 +337,7 @@ class OptimizerJobSnapshot:
             "created_at": self.created_at.isoformat(),
             "updated_at": self.updated_at.isoformat(),
             "metadata": dict(self.metadata),
-            "parameter_space": {
-                key: list(values) for key, values in self.parameter_space.items()
-            },
+            "parameter_space": self.parameter_space.as_dict(),
         }
         if self.result is not None:
             payload["result"] = {

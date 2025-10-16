@@ -2,11 +2,39 @@ export type OptimizerJobStatus = 'pending' | 'running' | 'completed' | 'failed';
 
 export type OptimizerFallbackMode = 'websocket' | 'http-polling';
 
+export interface OptimizerParameterSpace {
+  base: Record<string, unknown[]>;
+  features: Record<string, Record<string, unknown[]>>;
+}
+
+export interface OptimizerCombinationMetrics {
+  sharpeRatio: number;
+  maxDrawdown: number;
+  totalReturn: number;
+  score: number;
+}
+
+export interface OptimizerCombinationResult {
+  index: number;
+  feature: string | null;
+  parameters: Record<string, unknown>;
+  metrics: OptimizerCombinationMetrics;
+}
+
+export interface OptimizerResultRankings {
+  sharpeRatio: number[];
+  totalReturn: number[];
+  maxDrawdown: number[];
+}
+
 export interface OptimizerJobResultSnapshot {
   bestParameters: Record<string, unknown>;
   metrics: Record<string, unknown>;
   samples: number;
   completedAt: string;
+  combinations: OptimizerCombinationResult[];
+  rankings: OptimizerResultRankings;
+  combinationCount: number;
 }
 
 export interface OptimizerJobItem {
@@ -18,7 +46,7 @@ export interface OptimizerJobItem {
   createdAt: string;
   updatedAt: string;
   metadata: Record<string, unknown>;
-  parameterSpace: Record<string, unknown[]>;
+  parameterSpace: OptimizerParameterSpace;
   result: OptimizerJobResultSnapshot | null;
   error?: string | null;
 }

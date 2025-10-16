@@ -98,7 +98,7 @@ class {class_name}(DomStrategy):
     )
 
     async def on_market_event(self, event: Mapping[str, object]) -> None:
-        if event.get("type") not in {None, "dom"}:
+        if event.get("type") not in {{None, "dom"}}:
             return
         # TODO: implement DOM-driven signal evaluation.
 """
