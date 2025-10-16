@@ -75,10 +75,17 @@ frontend/
 └── tsconfig*.json      # TypeScript 配置
 ```
 
+## 视觉与配色规范（2024-06-14）
+
+- 默认主题采用浅色底、深色文字：面板、表单、列表均以 `var(--color-surface)` 为背景，文字颜色使用 `var(--color-text-primary)`/`--color-text-secondary`。
+- 高亮态使用主题变量的柔和版本（如 `var(--color-primary-soft)` 或透明度为 16% 左右的主色阴影），避免使用半透明黑色覆盖层。
+- 操作按钮、表单输入等交互控件在聚焦/悬停时以 `var(--color-primary)` 及 `var(--color-surface-hover)` 呈现反馈，保持与 Optimizer 页面一致的视觉层级。
+- 新增/修改组件时请复用 `PanelCard`、`PageHeader` 与 Optimizer 表单中抽象的浅色样式，确保整站遵循浅底深字规范。
+
 ## 仪表盘核心组件（2024-04-30）
 
 - `src/features/dashboard/` 下新增账户概览、持仓、订单、风险规则、策略、通知、行情图表及 DOM 深度等模块化组件，配合 `dashboardMockData` 提供静态数据以支撑原型展示。
-- 统一使用 `PanelCard` 与暗色主题样式，体现正式界面布局：左侧资产/订单，中部行情图表与深度，右侧风险与策略控制区。
+- 统一使用 `PanelCard` 搭配浅色主题样式，体现正式界面布局：左侧资产/订单，中部行情图表与深度，右侧风险与策略控制区。
 - `TopBar` 扩展 WebSocket 状态、快捷操作入口与用户信息，为后续接入实时数据和权限控制预留空间。
 
 ## 状态管理与数据流（2024-05-01）
