@@ -16,6 +16,7 @@ from .market_data import (
     MarketDataSubscriptionConfig,
     MarketDataSubscriptionResponse,
     MarketDataSubscriptionStartRequest,
+    MarketDataSubscriptionStopRequest,
     MarketDataServiceResponseError,
 )
 
@@ -67,6 +68,7 @@ class SubscriptionRecord:
     local_symbol: str | None
     metadata: dict[str, Any] = field(default_factory=dict)
     ref_count: int = 0
+    owners: set[str] = field(default_factory=set)
     latest_dom: Mapping[str, Any] | None = None
     latest_ticker: Mapping[str, Any] | None = None
     latest_bar: Mapping[str, Any] | None = None
@@ -128,6 +130,11 @@ class MarketSubscriptionCoordinator:
 
         return any(topic in _RELEVANT_TOPICS for topic in topics)
 
+    def _owner_id(self, client_id: str) -> str:
+        """Generate a stable owner identifier for the given client."""
+
+        return f"ws:{client_id}"
+
     async def ensure_templates_loaded(self) -> None:
         """Fetch existing subscription templates from the market data service."""
 
@@ -188,6 +195,7 @@ class MarketSubscriptionCoordinator:
             if (feature := _TOPIC_FEATURE.get(topic)) is not None
         }
 
+        owner_id = self._owner_id(client_id)
         update_response: MarketDataSubscriptionResponse | None = None
         created = False
         snapshots: dict[str, Any] = {}
@@ -198,6 +206,7 @@ class MarketSubscriptionCoordinator:
                 template = self._find_template_for_symbol(symbol)
                 metadata = self._build_metadata(template, timeframe)
                 request = MarketDataSubscriptionStartRequest(
+                    owner_id=owner_id,
                     symbol=symbol,
                     sec_type=_get_optional_field(template, "sec_type")
                     or self._get_default_field(symbol, "sec_type"),
@@ -229,6 +238,7 @@ class MarketSubscriptionCoordinator:
                     local_symbol=request.local_symbol,
                     metadata=dict(metadata),
                     ref_count=0,
+                    owners={owner_id},
                 )
                 self._records[key] = record
                 self._subscription_index[record.subscription_id] = key
@@ -243,6 +253,7 @@ class MarketSubscriptionCoordinator:
                 new_ticker = record.enable_ticker or ("ticker" in requested_features)
                 new_bars = record.enable_bars or ("bars" in requested_features)
 
+                needs_registration = owner_id not in record.owners
                 requires_update = (
                     new_dom != record.enable_dom
                     or new_ticker != record.enable_ticker
@@ -250,9 +261,10 @@ class MarketSubscriptionCoordinator:
                     or metadata != record.metadata
                 )
 
-                if requires_update:
+                if requires_update or needs_registration:
                     request = MarketDataSubscriptionStartRequest(
                         subscription_id=record.subscription_id,
+                        owner_id=owner_id,
                         symbol=record.symbol,
                         sec_type=record.sec_type,
                         exchange=record.exchange,
@@ -274,6 +286,8 @@ class MarketSubscriptionCoordinator:
                     if timeframe and record.timeframe != timeframe:
                         record.timeframe = timeframe
                     self._store_template(record.symbol, record)
+                if owner_id not in record.owners:
+                    record.owners.add(owner_id)
 
             self._register_client_topics(client_id, key, normalized_topics)
             record.ref_count += self._register_client_key(client_id, key)
@@ -350,7 +364,8 @@ class MarketSubscriptionCoordinator:
         if not normalized_topics:
             return []
 
-        to_stop: list[str] = []
+        owner_id = self._owner_id(client_id)
+        to_release: list[tuple[str, str]] = []
         async with self._lock:
             topic_map = self._client_topics.get(client_id)
             if not topic_map:
@@ -382,23 +397,31 @@ class MarketSubscriptionCoordinator:
                 record = self._records.get(key)
                 if record is None:
                     continue
+                owner_removed = False
+                if owner_id in record.owners:
+                    record.owners.discard(owner_id)
+                    owner_removed = True
                 if record.ref_count > 0:
                     record.ref_count -= 1
+                release_subscription = owner_removed
                 if record.ref_count <= 0:
                     self._records.pop(key, None)
                     self._subscription_index.pop(record.subscription_id, None)
-                    to_stop.append(record.subscription_id)
+                    release_subscription = True
+                if release_subscription:
+                    to_release.append((record.subscription_id, owner_id))
 
             if not client_keys:
                 self._client_keys.pop(client_id, None)
 
-        await self._stop_subscriptions(to_stop)
-        return to_stop
+        await self._stop_subscriptions(to_release)
+        return [subscription_id for subscription_id, _ in to_release]
 
     async def release_client(self, client_id: str) -> None:
         """Release all subscriptions associated with a disconnected client."""
 
-        to_stop: list[str] = []
+        owner_id = self._owner_id(client_id)
+        to_release: list[tuple[str, str]] = []
         async with self._lock:
             keys = self._client_keys.pop(client_id, set())
             self._client_topics.pop(client_id, None)
@@ -406,14 +429,21 @@ class MarketSubscriptionCoordinator:
                 record = self._records.get(key)
                 if record is None:
                     continue
+                owner_removed = False
+                if owner_id in record.owners:
+                    record.owners.discard(owner_id)
+                    owner_removed = True
                 if record.ref_count > 0:
                     record.ref_count -= 1
+                release_subscription = owner_removed
                 if record.ref_count <= 0:
                     self._records.pop(key, None)
                     self._subscription_index.pop(record.subscription_id, None)
-                    to_stop.append(record.subscription_id)
+                    release_subscription = True
+                if release_subscription:
+                    to_release.append((record.subscription_id, owner_id))
 
-        await self._stop_subscriptions(to_stop)
+        await self._stop_subscriptions(to_release)
 
     async def update_snapshots(
         self, subscription_id: str, snapshots: Mapping[str, Any]
@@ -469,11 +499,20 @@ class MarketSubscriptionCoordinator:
         keys.add(key)
         return 1
 
-    async def _stop_subscriptions(self, subscription_ids: Sequence[str]) -> None:
-        for subscription_id in subscription_ids:
+    async def _stop_subscriptions(
+        self, releases: Sequence[tuple[str, str]]
+    ) -> None:
+        for subscription_id, owner_id in releases:
             try:
-                await self._client.stop_subscription(subscription_id)
-                LOGGER.info("Stopped market data subscription %s", subscription_id)
+                request = MarketDataSubscriptionStopRequest(
+                    subscription_id=subscription_id, owner_id=owner_id
+                )
+                await self._client.stop_subscription(request)
+                LOGGER.info(
+                    "Stopped market data subscription %s for owner %s",
+                    subscription_id,
+                    owner_id,
+                )
             except MarketDataServiceError as exc:
                 LOGGER.warning(
                     "Failed to stop market data subscription %s: %s",
