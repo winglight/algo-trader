@@ -4,7 +4,12 @@ import pytest
 
 from src.database.engine import create_async_engine
 from src.database.settings import DatabaseSettings
-from src.optimizer_service.models import OptimizerJobEntity, OptimizerJobResult, OptimizerJobStatus
+from src.optimizer_service.models import (
+    OptimizerJobEntity,
+    OptimizerJobResult,
+    OptimizerJobStatus,
+    OptimizerParameterSpace,
+)
 from src.optimizer_service.repository import OPTIMIZER_JOBS_SCHEMA, OptimizerJobRepository
 
 
@@ -27,7 +32,7 @@ async def test_repository_persists_and_recovers_jobs() -> None:
         job_id="job-1",
         strategy_id="momentum",
         objective="sharpe",
-        parameter_space={"alpha": (0.1, 0.2)},
+        parameter_space=OptimizerParameterSpace(base={"alpha": [0.1, 0.2]}, features={}),
         metadata={"window": 20},
     )
 

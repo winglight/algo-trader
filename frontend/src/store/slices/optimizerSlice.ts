@@ -47,6 +47,8 @@ const sortJobs = (jobs: OptimizerJobItem[]): void => {
   jobs.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
 };
 
+const emptyParameterSpace = () => ({ base: {}, features: {} });
+
 const mergeJob = (
   state: OptimizerState,
   job: OptimizerJobItem,
@@ -90,7 +92,7 @@ const updateJob = (
       createdAt: payload.changes.createdAt ?? new Date().toISOString(),
       updatedAt: payload.changes.updatedAt ?? new Date().toISOString(),
       metadata: payload.changes.metadata ?? {},
-      parameterSpace: payload.changes.parameterSpace ?? {},
+      parameterSpace: payload.changes.parameterSpace ?? emptyParameterSpace(),
       result: payload.changes.result ?? null,
       error: payload.changes.error ?? null
     };

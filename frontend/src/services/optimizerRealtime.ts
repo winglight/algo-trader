@@ -5,7 +5,11 @@ import {
   updateOptimizerJob
 } from '@store/slices/optimizerSlice';
 import { logout } from '@store/slices/authSlice';
-import type { OptimizerJobItem, OptimizerJobStatus } from '@features/optimizer/types';
+import type {
+  OptimizerJobItem,
+  OptimizerJobStatus,
+  OptimizerParameterSpace
+} from '@features/optimizer/types';
 import {
   listOptimizerJobs,
   mapOptimizerJobResultPayload,
@@ -39,7 +43,7 @@ interface OptimizerEventPayload {
   objective?: string;
   updated_at?: string;
   metadata?: Record<string, unknown> | null;
-  parameter_space?: Record<string, unknown> | null;
+  parameter_space?: unknown;
   result?: OptimizerJobResultPayload | null;
   error?: string | null;
 }
@@ -87,19 +91,48 @@ const toRecordOrUndefined = (value: unknown): Record<string, unknown> | undefine
   return record;
 };
 
-const toParameterSpaceOrUndefined = (value: unknown): Record<string, unknown[]> | undefined => {
+const normalizeArray = (value: unknown): unknown[] => {
+  if (Array.isArray(value)) {
+    return value;
+  }
+  if (value === null || value === undefined) {
+    return [];
+  }
+  return [value];
+};
+
+const toParameterSpaceOrUndefined = (
+  value: unknown
+): OptimizerParameterSpace | undefined => {
   if (!value || typeof value !== 'object') {
     return undefined;
   }
-  const result: Record<string, unknown[]> = {};
-  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-    if (Array.isArray(entry)) {
-      result[key] = entry;
-    } else if (entry !== undefined && entry !== null) {
-      result[key] = [entry];
+  const payload = value as Record<string, unknown>;
+  const base: Record<string, unknown[]> = {};
+  const features: Record<string, Record<string, unknown[]>> = {};
+  if ('base' in payload || 'features' in payload) {
+    if (payload.base && typeof payload.base === 'object') {
+      for (const [key, entry] of Object.entries(payload.base as Record<string, unknown>)) {
+        base[key] = normalizeArray(entry);
+      }
     }
+    if (payload.features && typeof payload.features === 'object') {
+      for (const [feature, entries] of Object.entries(payload.features as Record<string, unknown>)) {
+        if (entries && typeof entries === 'object') {
+          const featureSpace: Record<string, unknown[]> = {};
+          for (const [key, entry] of Object.entries(entries as Record<string, unknown>)) {
+            featureSpace[key] = normalizeArray(entry);
+          }
+          features[feature] = featureSpace;
+        }
+      }
+    }
+    return { base, features };
   }
-  return result;
+  for (const [key, entry] of Object.entries(payload)) {
+    base[key] = normalizeArray(entry);
+  }
+  return { base, features };
 };
 
 export class OptimizerRealtimeClient {

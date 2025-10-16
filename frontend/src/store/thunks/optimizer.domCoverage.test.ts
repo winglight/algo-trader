@@ -22,7 +22,7 @@ const createState = (jobs: Array<{ id: string; symbol?: string }>, token = 'toke
     createdAt: '2024-06-14T00:00:00.000Z',
     updatedAt: '2024-06-14T00:05:00.000Z',
     metadata: symbol ? { symbol } : {},
-    parameterSpace: {},
+    parameterSpace: { base: {}, features: {} },
     result: null,
     error: null
   }));

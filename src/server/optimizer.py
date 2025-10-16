@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any, Mapping
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 __all__ = [
     "OptimizerDomCoveragePayload",
@@ -16,6 +16,7 @@ __all__ = [
     "OptimizerJobResponse",
     "OptimizerJobResultPayload",
     "OptimizerJobResultResponse",
+    "OptimizerParameterSpacePayload",
     "OptimizerServiceClient",
     "OptimizerServiceError",
     "OptimizerServiceResponseError",
@@ -47,6 +48,64 @@ class OptimizerDomCoveragePayload(BaseModel):
         None,
         description="Timestamp when the downstream service produced the coverage snapshot",
     )
+
+
+class OptimizerParameterSpacePayload(BaseModel):
+    """Structured representation of parameter space payloads."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    base: dict[str, list[Any]] = Field(default_factory=dict)
+    features: dict[str, dict[str, list[Any]]] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalise(cls, value: Any) -> dict[str, Any]:
+        if isinstance(value, cls):  # pragma: no cover - defensive
+            return value.model_dump()
+        if not isinstance(value, Mapping):
+            return {"base": {}, "features": {}}
+        has_nested = "base" in value or "features" in value
+        base_raw = value.get("base") if has_nested else value
+        features_raw = value.get("features") if has_nested else {}
+        base = cls._normalise_space(base_raw)
+        features: dict[str, dict[str, list[Any]]] = {}
+        if isinstance(features_raw, Mapping):
+            for feature, payload in features_raw.items():
+                features[str(feature)] = cls._normalise_space(payload)
+        return {"base": base, "features": features}
+
+    @staticmethod
+    def _normalise_space(raw: Any) -> dict[str, list[Any]]:
+        if not isinstance(raw, Mapping):
+            return {}
+        space: dict[str, list[Any]] = {}
+        for key, values in raw.items():
+            if isinstance(values, list):
+                space[str(key)] = values
+            elif isinstance(values, tuple):
+                space[str(key)] = list(values)
+            elif values is None:
+                space[str(key)] = []
+            else:
+                space[str(key)] = [values]
+        return space
+
+    def to_serializable(self) -> dict[str, Any]:
+        return {
+            "base": {key: list(values) for key, values in self.base.items()},
+            "features": {
+                feature: {key: list(values) for key, values in payload.items()}
+                for feature, payload in self.features.items()
+            },
+        }
+
+    def flatten(self) -> dict[str, list[Any]]:
+        flat = dict(self.base)
+        for feature, payload in self.features.items():
+            for key, values in payload.items():
+                flat[f"{feature}.{key}"] = list(values)
+        return flat
 
 
 class OptimizerJobResultPayload(BaseModel):
@@ -84,8 +143,8 @@ class OptimizerJobPayload(BaseModel):
         default_factory=dict,
         description="Arbitrary metadata supplied when the job was created",
     )
-    parameter_space: dict[str, list[Any]] = Field(
-        default_factory=dict,
+    parameter_space: OptimizerParameterSpacePayload = Field(
+        default_factory=OptimizerParameterSpacePayload,
         description="Parameter ranges explored by the optimizer",
     )
     result: OptimizerJobResultPayload | None = Field(
