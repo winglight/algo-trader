@@ -853,7 +853,76 @@ function MarketMonitorPanel({
               </div>
             </div>
           </section>
-          <div className={styles.riskCard}>
+        </div>
+        <div className={styles.domSection}>
+          <div className={styles.domChartBlock}>
+            <div className={styles.sectionTitle}>
+              <span>DOM 趋势</span>
+              <div className={styles.domLegend}>
+                <span className={styles.legendItem}>
+                  <span className={styles.legendSwatch} style={{ background: 'rgba(59, 130, 246, 0.85)' }} />
+                  买卖盘失衡
+                </span>
+                <span className={styles.legendItem}>
+                  <span className={styles.legendSwatch} style={{ background: 'rgba(34, 197, 94, 0.55)' }} />
+                  动能柱
+                </span>
+              </div>
+            </div>
+            <DomTrendChart data={domSeries} />
+            <div className={styles.domIndicators}>
+              <div className={styles.domIndicatorCard}>
+                <span className={styles.domIndicatorLabel}>当前失衡</span>
+                <span className={styles.domIndicatorValue}>{formatPercent(domSummary.imbalance * 100)}</span>
+              </div>
+              <div className={styles.domIndicatorCard}>
+                <span className={styles.domIndicatorLabel}>动能变化</span>
+                <span className={styles.domIndicatorValue}>{formatNumber(domSummary.momentum * 100, 2)}</span>
+              </div>
+              <div className={styles.domIndicatorCard}>
+                <span className={styles.domIndicatorLabel}>近 60 次均值</span>
+                <span className={styles.domIndicatorValue}>{formatPercent(domSummary.avg * 100)}</span>
+              </div>
+              <div className={styles.domIndicatorCard}>
+                <span className={styles.domIndicatorLabel}>趋势稳定度</span>
+                <span className={styles.domIndicatorValue}>{formatPercent(domSummary.stability * 100)}</span>
+              </div>
+            </div>
+          </div>
+          <aside className={styles.signalPanel}>
+            <div className={styles.signalHeader}>
+              <span>信号快照</span>
+              <span className={styles.signalSummary}>
+                多头 {signalSummary.buy} · 空头 {signalSummary.sell}
+              </span>
+            </div>
+            <div className={styles.signalList}>
+              {signals.length === 0 ? (
+                <div className={styles.signalSummary}>暂无信号，等待 DOM 指标触发。</div>
+              ) : (
+                signals
+                  .slice()
+                  .reverse()
+                  .map((signal) => (
+                    <div
+                      key={signal.id}
+                      className={`${styles.signalItem} ${
+                        signal.type === 'buy' ? styles.signalBuy : styles.signalSell
+                      }`.trim()}
+                    >
+                      <div className={styles.signalMeta}>
+                        <span>{signal.text}</span>
+                        <span className={styles.signalStrength}>
+                          {formatSignalTime(signal.timestamp)} · 强度 {formatPercent(signal.strength * 100)} · 动能Δ
+                          {formatNumber(signal.momentum * 100, 2)}
+                        </span>
+                      </div>
+                    </div>
+                ))
+              )}
+            </div>
+          </aside>
+          <div className={`${styles.riskCard} ${styles.inlineRiskCard}`}>
             <div className={styles.riskHeader}>
               <span>风险规则</span>
               <label className={styles.switch}>
@@ -952,75 +1021,6 @@ function MarketMonitorPanel({
               </button>
             </div>
           </div>
-        </div>
-        <div className={styles.domSection}>
-          <div className={styles.domChartBlock}>
-            <div className={styles.sectionTitle}>
-              <span>DOM 趋势</span>
-              <div className={styles.domLegend}>
-                <span className={styles.legendItem}>
-                  <span className={styles.legendSwatch} style={{ background: 'rgba(59, 130, 246, 0.85)' }} />
-                  买卖盘失衡
-                </span>
-                <span className={styles.legendItem}>
-                  <span className={styles.legendSwatch} style={{ background: 'rgba(34, 197, 94, 0.55)' }} />
-                  动能柱
-                </span>
-              </div>
-            </div>
-            <DomTrendChart data={domSeries} />
-            <div className={styles.domIndicators}>
-              <div className={styles.domIndicatorCard}>
-                <span className={styles.domIndicatorLabel}>当前失衡</span>
-                <span className={styles.domIndicatorValue}>{formatPercent(domSummary.imbalance * 100)}</span>
-              </div>
-              <div className={styles.domIndicatorCard}>
-                <span className={styles.domIndicatorLabel}>动能变化</span>
-                <span className={styles.domIndicatorValue}>{formatNumber(domSummary.momentum * 100, 2)}</span>
-              </div>
-              <div className={styles.domIndicatorCard}>
-                <span className={styles.domIndicatorLabel}>近 60 次均值</span>
-                <span className={styles.domIndicatorValue}>{formatPercent(domSummary.avg * 100)}</span>
-              </div>
-              <div className={styles.domIndicatorCard}>
-                <span className={styles.domIndicatorLabel}>趋势稳定度</span>
-                <span className={styles.domIndicatorValue}>{formatPercent(domSummary.stability * 100)}</span>
-              </div>
-            </div>
-          </div>
-          <aside className={styles.signalPanel}>
-            <div className={styles.signalHeader}>
-              <span>信号快照</span>
-              <span className={styles.signalSummary}>
-                多头 {signalSummary.buy} · 空头 {signalSummary.sell}
-              </span>
-            </div>
-            <div className={styles.signalList}>
-              {signals.length === 0 ? (
-                <div className={styles.signalSummary}>暂无信号，等待 DOM 指标触发。</div>
-              ) : (
-                signals
-                  .slice()
-                  .reverse()
-                  .map((signal) => (
-                    <div
-                      key={signal.id}
-                      className={`${styles.signalItem} ${
-                        signal.type === 'buy' ? styles.signalBuy : styles.signalSell
-                      }`.trim()}
-                    >
-                      <div className={styles.signalMeta}>
-                        <span>{signal.text}</span>
-                        <span className={styles.signalStrength}>
-                          {formatSignalTime(signal.timestamp)} · 强度 {formatPercent(signal.strength * 100)} · 动能Δ
-                          {formatNumber(signal.momentum * 100, 2)}
-                        </span>
-                      </div>
-                    </div>
-                  ))
-              )}
-            </div>
-          </aside>
         </div>
         <div className={styles.chartStack}>
           <div className={styles.chartHeader}>
