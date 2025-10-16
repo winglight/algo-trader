@@ -1,6 +1,11 @@
-import { useEffect, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { OptimizerPlan } from './types';
-import type { OptimizerPlanMutationParams } from '@services/optimizerApi';
+import type {
+  OptimizerMetadata,
+  OptimizerPlanMutationParams
+} from '@services/optimizerApi';
+import { fetchOptimizerMetadata, fetchOptimizerPlanDataRange } from '@services/optimizerApi';
+import { useAppSelector } from '@store/hooks';
 import styles from './OptimizerPlanForm.module.css';
 
 interface OptimizerPlanFormProps {
@@ -12,138 +17,714 @@ interface OptimizerPlanFormProps {
   onCancel?: () => void;
 }
 
-const toInputValue = (value: string | null | undefined): string => {
-  return value ?? '';
+const DEFAULT_BASE_PARAMETER_TEMPLATE: Record<string, unknown[]> = {
+  long_thresholds: [0.75, 0.8, 0.85],
+  short_thresholds: [-0.75, -0.8, -0.85],
+  persistence_seconds: [2, 3, 4],
+  cooldown_threshold: [0, 0.1, 0.2],
+  window: [8000, 10000, 12000],
+  max_levels: [20, 30, 40],
+  depth_rows: [5, 10, 15]
 };
 
-const arrayToInput = (values: string[]): string => {
-  return values.join(', ');
-};
-
-const parametersToInput = (parameters: Record<string, unknown>): string => {
-  try {
-    return JSON.stringify(parameters, null, 2);
-  } catch (error) {
-    return '';
+const BASE_METRIC_PARAMETER_TEMPLATES: Record<string, Record<string, unknown[]>> = {
+  obi5: {
+    obi5_threshold: [0.55, 0.6, 0.65],
+    obi5_window_seconds: [10, 20, 30]
+  },
+  ofi: {
+    ofi_threshold: [0.0, 0.05, 0.1],
+    ofi_window_seconds: [10, 20, 30]
+  },
+  trend_score: {
+    trend_score_long: [0.7, 0.8, 0.9],
+    trend_score_short: [-0.7, -0.8, -0.9],
+    trend_smoothing_window: [30, 45, 60]
+  },
+  cvd: {
+    cvd_delta: [400, 600, 800],
+    cvd_window_seconds: [20, 30, 45]
+  },
+  mid_price: {
+    mid_price_offset_ticks: [0.5, 1, 1.5]
   }
 };
 
+const FEATURE_PARAMETER_TEMPLATES: Record<string, Record<string, unknown[]>> = {
+  stacking: {
+    intensity: [0.3, 0.35, 0.4],
+    min_depth: [40, 60, 80]
+  },
+  pulling: {
+    intensity: [0.25, 0.3, 0.35],
+    min_depth: [20, 30, 40]
+  },
+  wall: {
+    strength: [0.3, 0.4, 0.5],
+    min_size: [60, 80, 100]
+  },
+  cancel_rate: {
+    rate: [1.0, 1.2, 1.4]
+  },
+  absorption: {
+    index: [0.5, 0.6, 0.7]
+  },
+  sweep: {
+    intensity: [0.6, 0.7, 0.8]
+  },
+  fake_breakout: {
+    prob: [0.55, 0.65, 0.75]
+  },
+  wall_pull_no_follow: {
+    score: [0.5, 0.6, 0.7]
+  },
+  obi_ofi_reversal: {
+    score: [0.65, 0.75, 0.85]
+  },
+  spread: {
+    delta_ticks: [1, 2, 3]
+  }
+};
+
+const METRIC_LABELS: Record<string, string> = {
+  obi5: '订单簿不平衡 (OBI5)',
+  ofi: '订单流差 (OFI)',
+  trend_score: '趋势评分',
+  cvd: '累计成交量差 (CVD)',
+  mid_price: '中间价',
+  stacking: '堆单强度',
+  pulling: '撤单强度',
+  wall: '墙单强度',
+  cancel_rate: '撤单速率',
+  absorption: '吸收指数',
+  sweep: '扫单检测',
+  fake_breakout: '假突破启发式',
+  wall_pull_no_follow: '撤墙+无跟随',
+  obi_ofi_reversal: 'OBI/OFI 快速反转',
+  spread: '价差变化'
+};
+
+const clone = <T,>(value: T): T => {
+  return JSON.parse(JSON.stringify(value ?? {}));
+};
+
+const stringify = (value: Record<string, unknown>): string => JSON.stringify(value, null, 2);
+
+const formatDateInput = (value: string | null | undefined): string => {
+  if (!value) {
+    return '';
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return '';
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return trimmed;
+  }
+  const parsed = new Date(trimmed);
+  if (!Number.isNaN(parsed.getTime())) {
+    return parsed.toISOString().slice(0, 10);
+  }
+  const [datePart] = trimmed.split('T');
+  return /^\d{4}-\d{2}-\d{2}$/.test(datePart) ? datePart : '';
+};
+
+const normalizeSelection = (value: unknown): string[] => {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value
+    .map((entry) => (typeof entry === 'string' ? entry : String(entry)))
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+};
+
+const safeParseObject = (text: string, fallback: Record<string, unknown>): Record<string, unknown> => {
+  if (!text.trim()) {
+    return clone(fallback);
+  }
+  try {
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return clone(fallback);
+    }
+    return parsed as Record<string, unknown>;
+  } catch (error) {
+    return clone(fallback);
+  }
+};
+
+const safeParseFeatureObject = (
+  text: string
+): Record<string, Record<string, unknown>> => {
+  const parsed = safeParseObject(text, {});
+  const features: Record<string, Record<string, unknown>> = {};
+  for (const [metric, payload] of Object.entries(parsed)) {
+    if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+      features[metric] = payload as Record<string, unknown>;
+    }
+  }
+  return features;
+};
+
+const buildParameterTemplates = (
+  selectedBaseMetrics: string[],
+  selectedFeatureMetrics: string[]
+): { base: Record<string, unknown[]>; features: Record<string, Record<string, unknown[]>> } => {
+  const base = clone(DEFAULT_BASE_PARAMETER_TEMPLATE);
+  selectedBaseMetrics.forEach((metric) => {
+    const template = BASE_METRIC_PARAMETER_TEMPLATES[metric];
+    if (!template) {
+      return;
+    }
+    Object.entries(template).forEach(([key, value]) => {
+      base[key] = clone(value);
+    });
+  });
+  const features: Record<string, Record<string, unknown[]>> = {};
+  selectedFeatureMetrics.forEach((metric) => {
+    const template = FEATURE_PARAMETER_TEMPLATES[metric];
+    features[metric] = template ? clone(template) : {};
+  });
+  return { base, features };
+};
+
+const mergeFeatureTemplates = (
+  selectedFeatureMetrics: string[],
+  currentFeatures: Record<string, Record<string, unknown>>,
+  templateFeatures: Record<string, Record<string, unknown[]>>
+): Record<string, Record<string, unknown>> => {
+  const merged: Record<string, Record<string, unknown>> = {};
+  selectedFeatureMetrics.forEach((metric) => {
+    const template = templateFeatures[metric] ? clone(templateFeatures[metric]) : {};
+    const existing = currentFeatures[metric] ?? {};
+    merged[metric] = { ...template, ...existing };
+  });
+  return merged;
+};
+
+const parseBaseParameters = (text: string): Record<string, unknown[]> => {
+  const payload = safeParseObject(text, {});
+  const entries = Object.entries(payload);
+  if (entries.length === 0) {
+    throw new Error('基础参数 JSON 需至少包含一项');
+  }
+  const normalized: Record<string, unknown[]> = {};
+  for (const [key, value] of entries) {
+    if (!Array.isArray(value) || value.length === 0) {
+      throw new Error(`基础参数 ${key} 需为非空数组`);
+    }
+    normalized[key] = value;
+  }
+  return normalized;
+};
+
+const parseFeatureParameters = (
+  text: string
+): Record<string, Record<string, unknown[]>> => {
+  const payload = safeParseObject(text || '{}', {});
+  const normalized: Record<string, Record<string, unknown[]>> = {};
+  for (const [metric, rawConfig] of Object.entries(payload)) {
+    if (!rawConfig || typeof rawConfig !== 'object' || Array.isArray(rawConfig)) {
+      throw new Error(`特征参数 ${metric} 需为对象`);
+    }
+    const configEntries: Record<string, unknown[]> = {};
+    for (const [key, rawValues] of Object.entries(rawConfig as Record<string, unknown>)) {
+      if (!Array.isArray(rawValues) || rawValues.length === 0) {
+        throw new Error(`特征参数 ${metric}.${key} 需为非空数组`);
+      }
+      configEntries[key] = rawValues;
+    }
+    normalized[metric] = configEntries;
+  }
+  return normalized;
+};
+
+const mergeMetricOptions = (available: string[], selected: string[]): string[] => {
+  const seen = new Set(available);
+  const result = [...available];
+  selected.forEach((metric) => {
+    if (!seen.has(metric)) {
+      seen.add(metric);
+      result.push(metric);
+    }
+  });
+  return result;
+};
+
+const resolveHistoricalDefaults = (
+  plans: OptimizerPlan[],
+  currentPlanId: string | undefined
+): { symbol: string; startDate: string; endDate: string } | null => {
+  if (!plans.length) {
+    return null;
+  }
+  const latest = plans.reduce<OptimizerPlan | null>((previous, candidate) => {
+    if (currentPlanId && candidate.id === currentPlanId) {
+      return previous;
+    }
+    if (!previous) {
+      return candidate;
+    }
+    const previousTime = new Date(previous.updatedAt ?? previous.createdAt).getTime();
+    const candidateTime = new Date(candidate.updatedAt ?? candidate.createdAt).getTime();
+    return candidateTime > previousTime ? candidate : previous;
+  }, null);
+  if (!latest) {
+    return null;
+  }
+  return {
+    symbol: latest.symbol ?? '',
+    startDate: formatDateInput(latest.startDate),
+    endDate: formatDateInput(latest.endDate)
+  };
+};
+
 function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, onSubmit, onCancel }: OptimizerPlanFormProps) {
+  const token = useAppSelector((state) => state.auth.token);
+  const plans = useAppSelector((state) => state.optimizerPlans.plans);
+
+  const historicalDefaults = useMemo(() => resolveHistoricalDefaults(plans, plan?.id), [plans, plan?.id]);
+
+  const [metadata, setMetadata] = useState<OptimizerMetadata>({
+    algorithms: [],
+    baseMetrics: [],
+    featureMetrics: []
+  });
+  const [metadataStatus, setMetadataStatus] = useState<'idle' | 'loading' | 'succeeded' | 'failed'>('idle');
+  const [metadataError, setMetadataError] = useState<string | null>(null);
+
   const [name, setName] = useState(plan?.name ?? '');
   const [strategy, setStrategy] = useState(plan?.strategy ?? '');
-  const [symbol, setSymbol] = useState(plan?.symbol ?? '');
-  const [algorithm, setAlgorithm] = useState(plan?.algorithm ?? 'grid');
-  const [baseMetrics, setBaseMetrics] = useState(arrayToInput(plan?.baseMetrics ?? []));
-  const [featureMetrics, setFeatureMetrics] = useState(arrayToInput(plan?.featureMetrics ?? []));
-  const [startDate, setStartDate] = useState(toInputValue(plan?.startDate));
-  const [endDate, setEndDate] = useState(toInputValue(plan?.endDate));
-  const [frequencyMinutes, setFrequencyMinutes] = useState(toInputValue(plan?.frequencyMinutes?.toString()));
-  const [iterations, setIterations] = useState(toInputValue(plan?.iterations?.toString()));
-  const [parameters, setParameters] = useState(parametersToInput(plan?.parameters ?? {}));
+  const [symbol, setSymbol] = useState(plan?.symbol ?? historicalDefaults?.symbol ?? '');
+  const [algorithm, setAlgorithm] = useState(plan?.algorithm ?? '');
+  const [startDate, setStartDate] = useState(formatDateInput(plan?.startDate) || historicalDefaults?.startDate || '');
+  const [endDate, setEndDate] = useState(formatDateInput(plan?.endDate) || historicalDefaults?.endDate || '');
+  const [frequencyMinutes, setFrequencyMinutes] = useState(
+    plan?.frequencyMinutes != null ? String(plan.frequencyMinutes) : ''
+  );
+  const [iterations, setIterations] = useState(plan?.iterations != null ? String(plan.iterations) : '');
+  const [selectedBaseMetrics, setSelectedBaseMetrics] = useState<string[]>(plan?.baseMetrics ?? []);
+  const [selectedFeatureMetrics, setSelectedFeatureMetrics] = useState<string[]>(plan?.featureMetrics ?? []);
+  const [baseParametersText, setBaseParametersText] = useState(() =>
+    stringify(plan ? { ...clone(DEFAULT_BASE_PARAMETER_TEMPLATE), ...plan.parameters.base } : clone(DEFAULT_BASE_PARAMETER_TEMPLATE))
+  );
+  const [featureParametersText, setFeatureParametersText] = useState(() => stringify(plan?.parameters.features ?? {}));
+  const [baseEdited, setBaseEdited] = useState(Boolean(plan));
+  const [featureEdited, setFeatureEdited] = useState(Boolean(plan));
   const [localError, setLocalError] = useState<string | null>(null);
+  const [dataRangeStatus, setDataRangeStatus] = useState<'idle' | 'loading'>('idle');
+  const [dataRangeError, setDataRangeError] = useState<string | null>(null);
+
+  const lastFetchedSymbolRef = useRef<string | null>(null);
 
   useEffect(() => {
-    setName(plan?.name ?? '');
-    setStrategy(plan?.strategy ?? '');
-    setSymbol(plan?.symbol ?? '');
-    setAlgorithm(plan?.algorithm ?? 'grid');
-    setBaseMetrics(arrayToInput(plan?.baseMetrics ?? []));
-    setFeatureMetrics(arrayToInput(plan?.featureMetrics ?? []));
-    setStartDate(toInputValue(plan?.startDate));
-    setEndDate(toInputValue(plan?.endDate));
-    setFrequencyMinutes(toInputValue(plan?.frequencyMinutes?.toString()));
-    setIterations(toInputValue(plan?.iterations?.toString()));
-    setParameters(parametersToInput(plan?.parameters ?? {}));
-  }, [plan?.algorithm, plan?.baseMetrics, plan?.endDate, plan?.frequencyMinutes, plan?.iterations, plan?.name, plan?.parameters, plan?.startDate, plan?.strategy, plan?.symbol, plan?.featureMetrics]);
+    if (!token || metadataStatus !== 'idle') {
+      return;
+    }
+    let active = true;
+    setMetadataStatus('loading');
+    setMetadataError(null);
+    fetchOptimizerMetadata(token)
+      .then((response) => {
+        if (!active) {
+          return;
+        }
+        setMetadata(response);
+        setMetadataStatus('succeeded');
+      })
+      .catch((fetchError: unknown) => {
+        if (!active) {
+          return;
+        }
+        setMetadataStatus('failed');
+        setMetadataError(
+          fetchError instanceof Error ? fetchError.message : '加载优化器元数据失败，请稍后重试。'
+        );
+      });
+    return () => {
+      active = false;
+    };
+  }, [metadataStatus, token]);
 
-  const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    setLocalError(null);
-    let parsedParameters: Record<string, unknown> | undefined;
-    if (parameters.trim()) {
-      try {
-        parsedParameters = JSON.parse(parameters);
-      } catch (parseError) {
-        setLocalError('参数字段必须是合法的 JSON');
+  useEffect(() => {
+    if (!plan) {
+      return;
+    }
+    setName(plan.name ?? '');
+    setStrategy(plan.strategy ?? '');
+    setSymbol(plan.symbol ?? '');
+    setAlgorithm(plan.algorithm ?? '');
+    setStartDate(formatDateInput(plan.startDate));
+    setEndDate(formatDateInput(plan.endDate));
+    setFrequencyMinutes(plan.frequencyMinutes != null ? String(plan.frequencyMinutes) : '');
+    setIterations(plan.iterations != null ? String(plan.iterations) : '');
+    setSelectedBaseMetrics(plan.baseMetrics ?? []);
+    setSelectedFeatureMetrics(plan.featureMetrics ?? []);
+    setBaseParametersText(
+      stringify({ ...clone(DEFAULT_BASE_PARAMETER_TEMPLATE), ...plan.parameters.base })
+    );
+    setFeatureParametersText(stringify(plan.parameters.features ?? {}));
+    setBaseEdited(true);
+    setFeatureEdited(true);
+  }, [plan?.algorithm, plan?.baseMetrics, plan?.endDate, plan?.frequencyMinutes, plan?.id, plan?.iterations, plan?.name, plan?.parameters, plan?.startDate, plan?.strategy, plan?.symbol, plan?.featureMetrics]);
+
+  useEffect(() => {
+    if (plan) {
+      return;
+    }
+    if (historicalDefaults) {
+      setSymbol((previous) => previous || historicalDefaults.symbol || '');
+      setStartDate((previous) => previous || historicalDefaults.startDate || '');
+      setEndDate((previous) => previous || historicalDefaults.endDate || '');
+    }
+  }, [historicalDefaults, plan]);
+
+  useEffect(() => {
+    if (algorithm || metadata.algorithms.length === 0) {
+      return;
+    }
+    setAlgorithm(metadata.algorithms[0]);
+  }, [algorithm, metadata.algorithms]);
+
+  useEffect(() => {
+    const templates = buildParameterTemplates(selectedBaseMetrics, selectedFeatureMetrics);
+    if (!baseEdited) {
+      setBaseParametersText(stringify(templates.base));
+    }
+    setFeatureParametersText((previous) => {
+      const current = safeParseFeatureObject(previous);
+      const merged = featureEdited
+        ? mergeFeatureTemplates(selectedFeatureMetrics, current, templates.features)
+        : templates.features;
+      return stringify(merged);
+    });
+  }, [baseEdited, featureEdited, selectedBaseMetrics, selectedFeatureMetrics]);
+
+  const fetchDataRange = useCallback(
+    async (allowRepeat = false) => {
+      if (!token) {
         return;
       }
+      const trimmed = symbol.trim();
+      if (!trimmed || trimmed.length < 2) {
+        return;
+      }
+      if (!allowRepeat && lastFetchedSymbolRef.current === trimmed) {
+        return;
+      }
+      setDataRangeStatus('loading');
+      setDataRangeError(null);
+      try {
+        const response = await fetchOptimizerPlanDataRange(token, trimmed);
+        lastFetchedSymbolRef.current = trimmed;
+        if (response) {
+          const normalizedStart = formatDateInput(response.startDate);
+          const normalizedEnd = formatDateInput(response.endDate);
+          if (normalizedStart && !startDate) {
+            setStartDate(normalizedStart);
+          }
+          if (normalizedEnd && !endDate) {
+            setEndDate(normalizedEnd);
+          }
+        }
+      } catch (rangeError) {
+        lastFetchedSymbolRef.current = allowRepeat ? null : lastFetchedSymbolRef.current;
+        setDataRangeError(
+          rangeError instanceof Error ? rangeError.message : '无法获取数据范围，请稍后重试。'
+        );
+      } finally {
+        setDataRangeStatus('idle');
+      }
+    },
+    [endDate, startDate, symbol, token]
+  );
+
+  useEffect(() => {
+    if (!plan && symbol && !startDate && !endDate) {
+      void fetchDataRange(false);
     }
-    const parseMetrics = (input: string) =>
-      input
-        .split(',')
-        .map((value) => value.trim())
-        .filter((value) => value.length > 0);
-    const payload: OptimizerPlanMutationParams = {
-      name: name || undefined,
-      strategy: strategy || undefined,
-      symbol: symbol || undefined,
-      algorithm: algorithm || undefined,
-      baseMetrics: parseMetrics(baseMetrics),
-      featureMetrics: parseMetrics(featureMetrics),
-      startDate: startDate || null,
-      endDate: endDate || null,
-      frequencyMinutes: frequencyMinutes ? Number.parseInt(frequencyMinutes, 10) || null : null,
-      iterations: iterations ? Number.parseInt(iterations, 10) || null : null,
-      parameters: parsedParameters
-    };
-    await onSubmit(payload);
+  }, [endDate, fetchDataRange, plan, startDate, symbol]);
+
+  const handleBaseMetricToggle = (metric: string) => {
+    setSelectedBaseMetrics((previous) =>
+      previous.includes(metric) ? previous.filter((item) => item !== metric) : [...previous, metric]
+    );
   };
+
+  const handleFeatureMetricToggle = (metric: string) => {
+    setSelectedFeatureMetrics((previous) =>
+      previous.includes(metric) ? previous.filter((item) => item !== metric) : [...previous, metric]
+    );
+  };
+
+  const handleParameterPaste = useCallback(
+    (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+      const text = event.clipboardData?.getData('text/plain');
+      if (!text || !text.trim()) {
+        return;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch (parseError) {
+        return;
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return;
+      }
+      const record = parsed as Record<string, unknown>;
+      const parametersSource =
+        record.parameters && typeof record.parameters === 'object' && !Array.isArray(record.parameters)
+          ? (record.parameters as Record<string, unknown>)
+          : record;
+      let prevented = false;
+
+      const baseCandidate = parametersSource.base;
+      if (baseCandidate && typeof baseCandidate === 'object' && !Array.isArray(baseCandidate)) {
+        if (!prevented) {
+          event.preventDefault();
+          prevented = true;
+        }
+        setBaseParametersText(stringify(baseCandidate as Record<string, unknown>));
+        setBaseEdited(true);
+      }
+
+      const featureCandidate = parametersSource.features;
+      if (featureCandidate && typeof featureCandidate === 'object' && !Array.isArray(featureCandidate)) {
+        if (!prevented) {
+          event.preventDefault();
+          prevented = true;
+        }
+        const normalizedFeatures = safeParseFeatureObject(JSON.stringify(featureCandidate));
+        setFeatureParametersText(stringify(normalizedFeatures));
+        setFeatureEdited(true);
+        const metricsFromPaste = Object.keys(normalizedFeatures);
+        if (metricsFromPaste.length) {
+          setSelectedFeatureMetrics((previous) => mergeMetricOptions(previous, metricsFromPaste));
+        }
+      }
+
+      const baseMetricsCandidate = record['base_metrics'] ?? record['baseMetrics'];
+      const featureMetricsCandidate = record['feature_metrics'] ?? record['featureMetrics'];
+      if (Array.isArray(baseMetricsCandidate)) {
+        setSelectedBaseMetrics(normalizeSelection(baseMetricsCandidate));
+      }
+      if (Array.isArray(featureMetricsCandidate)) {
+        setSelectedFeatureMetrics(normalizeSelection(featureMetricsCandidate));
+      }
+      if (typeof record['algorithm'] === 'string') {
+        setAlgorithm(record['algorithm']);
+      }
+      if (typeof record['strategy'] === 'string') {
+        setStrategy(record['strategy']);
+      }
+      if (typeof record['symbol'] === 'string') {
+        setSymbol(record['symbol'].toUpperCase());
+      }
+    },
+    []
+  );
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setLocalError(null);
+    try {
+      if (!name.trim()) {
+        throw new Error('请输入计划名称');
+      }
+      if (!strategy.trim()) {
+        throw new Error('请输入策略 ID');
+      }
+      if (!symbol.trim()) {
+        throw new Error('请输入标的符号');
+      }
+      if (!algorithm.trim()) {
+        throw new Error('请选择优化算法');
+      }
+      const baseParameters = parseBaseParameters(baseParametersText);
+      const featureParameters = parseFeatureParameters(featureParametersText);
+      const payload: OptimizerPlanMutationParams = {
+        name: name.trim(),
+        strategy: strategy.trim(),
+        symbol: symbol.trim().toUpperCase(),
+        algorithm: algorithm.trim(),
+        baseMetrics: selectedBaseMetrics,
+        featureMetrics: selectedFeatureMetrics,
+        startDate: startDate ? formatDateInput(startDate) : null,
+        endDate: endDate ? formatDateInput(endDate) : null,
+        frequencyMinutes: frequencyMinutes ? Number.parseInt(frequencyMinutes, 10) || null : null,
+        iterations: iterations ? Number.parseInt(iterations, 10) || null : null,
+        parameters: {
+          base: baseParameters,
+          features: featureParameters
+        }
+      };
+      await onSubmit(payload);
+    } catch (submitError) {
+      setLocalError(submitError instanceof Error ? submitError.message : '提交优化计划失败，请稍后重试。');
+    }
+  };
+
+  const resolvedBaseMetrics = mergeMetricOptions(metadata.baseMetrics, selectedBaseMetrics);
+  const resolvedFeatureMetrics = mergeMetricOptions(metadata.featureMetrics, selectedFeatureMetrics);
 
   return (
     <form className={styles.form} onSubmit={handleSubmit}>
-      <div className={styles.fieldGrid}>
-        <label className={styles.field}>
-          <span>计划名称</span>
-          <input value={name} onChange={(event) => setName(event.target.value)} placeholder="例如：每周再训练" />
-        </label>
-        <label className={styles.field}>
-          <span>策略 ID</span>
-          <input value={strategy} onChange={(event) => setStrategy(event.target.value)} placeholder="strategy-id" />
-        </label>
-        <label className={styles.field}>
-          <span>标的</span>
-          <input value={symbol} onChange={(event) => setSymbol(event.target.value.toUpperCase())} placeholder="ESM4" />
-        </label>
-        <label className={styles.field}>
-          <span>算法</span>
-          <input value={algorithm} onChange={(event) => setAlgorithm(event.target.value)} placeholder="grid" />
-        </label>
-        <label className={styles.field}>
-          <span>基础指标（逗号分隔）</span>
-          <input value={baseMetrics} onChange={(event) => setBaseMetrics(event.target.value)} placeholder="sharpe, pnl" />
-        </label>
-        <label className={styles.field}>
-          <span>特征指标（逗号分隔）</span>
-          <input value={featureMetrics} onChange={(event) => setFeatureMetrics(event.target.value)} placeholder="drawdown" />
-        </label>
-        <label className={styles.field}>
-          <span>开始日期</span>
-          <input value={startDate} onChange={(event) => setStartDate(event.target.value)} placeholder="2024-06-01" />
-        </label>
-        <label className={styles.field}>
-          <span>结束日期</span>
-          <input value={endDate} onChange={(event) => setEndDate(event.target.value)} placeholder="2024-06-30" />
-        </label>
-        <label className={styles.field}>
-          <span>执行频率（分钟）</span>
-          <input value={frequencyMinutes} onChange={(event) => setFrequencyMinutes(event.target.value)} placeholder="60" />
-        </label>
-        <label className={styles.field}>
-          <span>迭代次数</span>
-          <input value={iterations} onChange={(event) => setIterations(event.target.value)} placeholder="200" />
-        </label>
-      </div>
-      <label className={styles.field}>
-        <span>参数 JSON</span>
-        <textarea
-          rows={6}
-          value={parameters}
-          onChange={(event) => setParameters(event.target.value)}
-          placeholder='{"lookback": [5, 10]}'
-        />
-      </label>
+      <section className={styles.section}>
+        <h3 className={styles.sectionTitle}>基础信息</h3>
+        <div className={styles.fieldGrid}>
+          <label className={styles.field}>
+            <span>计划名称</span>
+            <input value={name} onChange={(event) => setName(event.target.value)} placeholder="例如：每周再训练" required />
+          </label>
+          <label className={styles.field}>
+            <span>策略 ID</span>
+            <input value={strategy} onChange={(event) => setStrategy(event.target.value)} placeholder="strategy-id" required />
+          </label>
+          <label className={styles.field}>
+            <span>标的</span>
+            <input
+              value={symbol}
+              onChange={(event) => setSymbol(event.target.value.toUpperCase())}
+              onBlur={() => fetchDataRange(true)}
+              placeholder="ESM4"
+              required
+            />
+          </label>
+          <label className={styles.field}>
+            <span>算法</span>
+            <select value={algorithm} onChange={(event) => setAlgorithm(event.target.value)} required>
+              {metadata.algorithms.length === 0 ? <option value="">加载中...</option> : null}
+              {metadata.algorithms.map((item) => (
+                <option key={item} value={item}>
+                  {item}
+                </option>
+              ))}
+              {algorithm && !metadata.algorithms.includes(algorithm) ? (
+                <option value={algorithm}>{algorithm}</option>
+              ) : null}
+            </select>
+          </label>
+          <label className={styles.field}>
+            <span>开始日期</span>
+            <input value={startDate} onChange={(event) => setStartDate(event.target.value)} placeholder="2024-06-01" />
+          </label>
+          <label className={styles.field}>
+            <span>结束日期</span>
+            <input value={endDate} onChange={(event) => setEndDate(event.target.value)} placeholder="2024-06-30" />
+          </label>
+          <label className={styles.field}>
+            <span>执行频率（分钟）</span>
+            <input
+              value={frequencyMinutes}
+              onChange={(event) => setFrequencyMinutes(event.target.value)}
+              placeholder="60"
+              inputMode="numeric"
+            />
+          </label>
+          <label className={styles.field}>
+            <span>迭代次数</span>
+            <input
+              value={iterations}
+              onChange={(event) => setIterations(event.target.value)}
+              placeholder="200"
+              inputMode="numeric"
+            />
+          </label>
+        </div>
+        {dataRangeStatus === 'loading' ? (
+          <p className={styles.helperText}>正在获取标的数据范围...</p>
+        ) : null}
+        {dataRangeError ? <p className={styles.helperTextError}>{dataRangeError}</p> : null}
+      </section>
+
+      <section className={styles.section}>
+        <div className={styles.sectionHeader}>
+          <h3 className={styles.sectionTitle}>指标选择</h3>
+          {metadataStatus === 'loading' ? <span className={styles.helperText}>元数据加载中...</span> : null}
+          {metadataError ? <span className={styles.helperTextError}>{metadataError}</span> : null}
+        </div>
+        <div className={styles.metricGroups}>
+          <div className={styles.metricColumn}>
+            <h4 className={styles.metricTitle}>基础指标</h4>
+            <div className={styles.metricList}>
+              {resolvedBaseMetrics.length === 0 ? (
+                <span className={styles.helperText}>暂无可用基础指标。</span>
+              ) : (
+                resolvedBaseMetrics.map((metric) => (
+                  <label key={metric} className={styles.checkboxLabel}>
+                    <input
+                      type="checkbox"
+                      checked={selectedBaseMetrics.includes(metric)}
+                      onChange={() => handleBaseMetricToggle(metric)}
+                    />
+                    <span>{METRIC_LABELS[metric] ?? metric}</span>
+                  </label>
+                ))
+              )}
+            </div>
+          </div>
+          <div className={styles.metricColumn}>
+            <h4 className={styles.metricTitle}>特征指标</h4>
+            <div className={styles.metricList}>
+              {resolvedFeatureMetrics.length === 0 ? (
+                <span className={styles.helperText}>暂无可用特征指标。</span>
+              ) : (
+                resolvedFeatureMetrics.map((metric) => (
+                  <label key={metric} className={styles.checkboxLabel}>
+                    <input
+                      type="checkbox"
+                      checked={selectedFeatureMetrics.includes(metric)}
+                      onChange={() => handleFeatureMetricToggle(metric)}
+                    />
+                    <span>{METRIC_LABELS[metric] ?? metric}</span>
+                  </label>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section className={styles.section}>
+        <h3 className={styles.sectionTitle}>参数配置</h3>
+        <div className={styles.parameterGrid}>
+          <label className={styles.field}>
+            <span>基础参数 JSON</span>
+            <textarea
+              className={styles.textarea}
+              rows={8}
+              value={baseParametersText}
+              onChange={(event) => {
+                setBaseParametersText(event.target.value);
+                setBaseEdited(true);
+              }}
+              onPaste={handleParameterPaste}
+              spellCheck={false}
+            />
+          </label>
+          <label className={styles.field}>
+            <span>特征参数 JSON</span>
+            <textarea
+              className={styles.textarea}
+              rows={8}
+              value={featureParametersText}
+              onChange={(event) => {
+                setFeatureParametersText(event.target.value);
+                setFeatureEdited(true);
+              }}
+              onPaste={handleParameterPaste}
+              spellCheck={false}
+            />
+          </label>
+        </div>
+        <p className={styles.helperText}>可直接粘贴完整计划 JSON，系统会自动拆分至对应字段。</p>
+      </section>
+
       {localError ? <div className={styles.error}>{localError}</div> : null}
       {error ? <div className={styles.error}>{error}</div> : null}
+
       <div className={styles.actions}>
         {onCancel ? (
           <button type="button" className={styles.secondaryButton} onClick={onCancel}>

@@ -9,6 +9,7 @@ import type {
 } from '@features/optimizer/types';
 import type {
   OptimizerPlan,
+  OptimizerPlanParameters,
   OptimizerPlanReport,
   OptimizerPlanRunResult
 } from '@features/optimizerPlans/types';
@@ -87,6 +88,28 @@ export interface OptimizerPlanPayload {
   last_run_at?: string | null;
 }
 
+export interface OptimizerMetadataPayload {
+  algorithms?: string[] | null;
+  base_metrics?: string[] | null;
+  feature_metrics?: string[] | null;
+}
+
+export interface OptimizerMetadata {
+  algorithms: string[];
+  baseMetrics: string[];
+  featureMetrics: string[];
+}
+
+export interface OptimizerPlanDataRangePayload {
+  start_date?: string | null;
+  end_date?: string | null;
+}
+
+export interface OptimizerPlanDataRange {
+  startDate: string | null;
+  endDate: string | null;
+}
+
 export interface OptimizerPlanResponsePayload {
   plan?: OptimizerPlanPayload | null;
 }
@@ -114,6 +137,11 @@ export interface OptimizerPlanRunResponsePayload {
   report?: OptimizerPlanReportPayload | null;
 }
 
+export interface OptimizerPlanParameterMutation {
+  base?: Record<string, unknown>;
+  features?: Record<string, Record<string, unknown>>;
+}
+
 export interface OptimizerPlanMutationParams {
   name?: string;
   strategy?: string;
@@ -121,7 +149,7 @@ export interface OptimizerPlanMutationParams {
   algorithm?: string;
   baseMetrics?: string[];
   featureMetrics?: string[];
-  parameters?: Record<string, unknown>;
+  parameters?: OptimizerPlanParameterMutation;
   startDate?: string | null;
   endDate?: string | null;
   frequencyMinutes?: number | null;
@@ -230,6 +258,27 @@ const normalizeRecord = (value: unknown): Record<string, unknown> => {
     record[key] = entry;
   }
   return record;
+};
+
+const mapPlanParameters = (raw: unknown): OptimizerPlanParameters => {
+  const record = normalizeRecord(raw ?? {});
+  const hasBase = Object.prototype.hasOwnProperty.call(record, 'base');
+  const hasFeatures = Object.prototype.hasOwnProperty.call(record, 'features');
+
+  const base = hasBase ? normalizeRecord(record.base) : {};
+  const features: Record<string, Record<string, unknown>> = {};
+
+  if (hasFeatures && record.features && typeof record.features === 'object' && !Array.isArray(record.features)) {
+    for (const [metric, payload] of Object.entries(record.features as Record<string, unknown>)) {
+      features[metric] = normalizeRecord(payload);
+    }
+  }
+
+  if (hasBase || hasFeatures) {
+    return { base, features };
+  }
+
+  return { base: record, features: {} };
 };
 
 const emptyParameterSpace = (): OptimizerParameterSpace => ({ base: {}, features: {} });
@@ -525,7 +574,7 @@ const mapPlanPayload = (payload: OptimizerPlanPayload): OptimizerPlan => {
     algorithm: normalizeString(payload.algorithm) ?? 'grid',
     baseMetrics: normalizeStringArray(payload.base_metrics ?? []),
     featureMetrics: normalizeStringArray(payload.feature_metrics ?? []),
-    parameters: normalizeRecord(payload.parameters ?? {}),
+    parameters: mapPlanParameters(payload.parameters ?? {}),
     startDate: normalizeString(payload.start_date),
     endDate: normalizeString(payload.end_date),
     frequencyMinutes: toNullableNumber(payload.frequency_minutes),
@@ -571,7 +620,14 @@ const serializePlanMutation = (params: OptimizerPlanMutationParams): Record<stri
     payload.feature_metrics = params.featureMetrics;
   }
   if (params.parameters !== undefined) {
-    payload.parameters = params.parameters;
+    const parameterPayload: Record<string, unknown> = {};
+    if (params.parameters.base !== undefined) {
+      parameterPayload.base = params.parameters.base;
+    }
+    if (params.parameters.features !== undefined) {
+      parameterPayload.features = params.parameters.features;
+    }
+    payload.parameters = parameterPayload;
   }
   if (params.startDate !== undefined) {
     payload.start_date = params.startDate;
@@ -673,6 +729,41 @@ export const fetchOptimizerDomCoverage = async (
   );
   const items = Array.isArray(response.items) ? response.items : [];
   return items.map((item) => mapDomCoverage(item ?? {}));
+};
+
+export const fetchOptimizerMetadata = async (token: string): Promise<OptimizerMetadata> => {
+  const response = await requestJson<OptimizerMetadataPayload>('/optimizer/metadata', token);
+  const record = normalizeRecord(response ?? {});
+  const algorithmsSource = record['algorithms'] ?? record['algorithm_list'] ?? record['available_algorithms'];
+  const baseSource = record['base_metrics'] ?? record['baseMetrics'] ?? record['base'];
+  const featureSource = record['feature_metrics'] ?? record['featureMetrics'] ?? record['features'];
+  return {
+    algorithms: normalizeStringArray(algorithmsSource ?? []),
+    baseMetrics: normalizeStringArray(baseSource ?? []),
+    featureMetrics: normalizeStringArray(featureSource ?? [])
+  };
+};
+
+export const fetchOptimizerPlanDataRange = async (
+  token: string,
+  symbol: string
+): Promise<OptimizerPlanDataRange | null> => {
+  const trimmed = symbol.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const params = new URLSearchParams({ symbol: trimmed });
+  const response = await requestJson<OptimizerPlanDataRangePayload>(
+    `/optimizer/plans/data-range?${params.toString()}`,
+    token
+  );
+  const record = normalizeRecord(response ?? {});
+  const start = normalizeString(record['start_date'] ?? record['startDate']);
+  const end = normalizeString(record['end_date'] ?? record['endDate']);
+  return {
+    startDate: start,
+    endDate: end
+  };
 };
 
 export const listOptimizerPlans = async (token: string): Promise<OptimizerPlan[]> => {
