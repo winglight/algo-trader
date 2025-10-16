@@ -409,6 +409,10 @@ const parseTimeSpanToMinutes = (value: string | null | undefined): number | null
   return Math.max(0, Math.floor(total));
 };
 
+const hasPositiveFiniteValue = (value: number | null | undefined): boolean => {
+  return value != null && Number.isFinite(value) && value > 0;
+};
+
 const serializeRiskRuleRequest = (input: UpsertRiskRuleInput): RiskRulePayload => {
   const positionLimit = normalizeLimitPayload({
     max_net: input.positionLimit?.maxNet,
@@ -419,6 +423,10 @@ const serializeRiskRuleRequest = (input: UpsertRiskRuleInput): RiskRulePayload =
     max_unrealized: input.lossLimit?.maxUnrealized,
     max_unrealized_pct: input.lossLimit?.maxUnrealizedPct
   });
+  const hasTrailingLossLimit =
+    lossLimit != null &&
+    (hasPositiveFiniteValue(lossLimit.max_unrealized) ||
+      hasPositiveFiniteValue(lossLimit.max_unrealized_pct));
   const atrConfig = normalizeLimitPayload({
     lookback: input.atrConfig?.lookback,
     bar_minutes: input.atrConfig?.barMinutes,
@@ -450,6 +458,10 @@ const serializeRiskRuleRequest = (input: UpsertRiskRuleInput): RiskRulePayload =
 
     return payload;
   })();
+
+  if (input.type === 'trailing' && !hasTrailingLossLimit) {
+    throw new RiskApiError('跟踪规则必须设置正数的 loss_limit 以启用保护性止损。');
+  }
 
   return {
     rule_id: input.ruleId ?? undefined,
