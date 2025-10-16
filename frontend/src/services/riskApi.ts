@@ -60,7 +60,7 @@ export interface RiskEventPayload {
   message: string;
   level: string;
   created_at: string;
-  metrics?: Record<string, number> | null;
+  metrics?: Record<string, number | string | null> | null;
   actions?: Array<{
     action: string;
     symbol: string;
@@ -71,6 +71,10 @@ export interface RiskEventPayload {
 }
 
 export interface RiskEventsResponse {
+  items: RiskEventPayload[];
+}
+
+export interface RiskRuleEventsResponse {
   items: RiskEventPayload[];
 }
 
@@ -543,4 +547,26 @@ export const fetchRiskEvents = async (
   const query = searchParams.toString();
   const endpoint = query ? `/risk/events?${query}` : '/risk/events';
   return fetchJson<RiskEventsResponse>(endpoint, token, { method: 'GET' });
+};
+
+export const fetchRiskRuleEvents = async (
+  token: string,
+  ruleId: string,
+  {
+    limit = 20,
+    action = 'close_position'
+  }: { limit?: number; action?: string } = {}
+): Promise<RiskRuleEventsResponse> => {
+  const searchParams = new URLSearchParams();
+  if (limit) {
+    searchParams.set('limit', limit.toString());
+  }
+  if (action) {
+    searchParams.set('action', action);
+  }
+  const query = searchParams.toString();
+  const endpoint = query
+    ? `/risk/rules/${encodeURIComponent(ruleId)}/events?${query}`
+    : `/risk/rules/${encodeURIComponent(ruleId)}/events`;
+  return fetchJson<RiskRuleEventsResponse>(endpoint, token, { method: 'GET' });
 };
