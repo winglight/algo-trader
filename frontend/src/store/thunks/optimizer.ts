@@ -1,5 +1,9 @@
 import { createAsyncThunk } from '@reduxjs/toolkit';
-import type { OptimizerJobItem, OptimizerJobResultSnapshot } from '@features/optimizer/types';
+import type {
+  OptimizerDomCoverageEntry,
+  OptimizerJobItem,
+  OptimizerJobResultSnapshot
+} from '@features/optimizer/types';
 import type { RootState } from '@store/index';
 import {
   getOptimizerJobResult,
@@ -9,6 +13,11 @@ import {
   type OptimizerJobResultResponseData,
   type OptimizerJobSubmissionParams
 } from '@services/optimizerApi';
+import { fetchOptimizerDomCoverage } from '@services/optimizerApi';
+
+export const optimizerServiceAdapters = {
+  fetchDomCoverage: fetchOptimizerDomCoverage
+};
 
 export const loadOptimizerJobs = createAsyncThunk<OptimizerJobItem[], void, { state: RootState }>(
   'optimizer/loadJobs',
@@ -62,3 +71,32 @@ export type OptimizerJobResultUpdate = {
   result: OptimizerJobResultSnapshot | null;
   error?: string | null;
 };
+
+export interface OptimizerDomCoverageResult {
+  jobId: string;
+  symbol: string;
+  coverage: OptimizerDomCoverageEntry[];
+}
+
+export const loadOptimizerDomCoverage = createAsyncThunk<
+  OptimizerDomCoverageResult,
+  { jobId: string; limit?: number },
+  { state: RootState }
+>('optimizer/loadDomCoverage', async ({ jobId, limit }, thunkAPI) => {
+  const state = thunkAPI.getState();
+  const token = state.auth.token;
+  if (!token) {
+    throw new Error('缺少访问令牌，无法查询 DOM 覆盖信息');
+  }
+  const job = state.optimizer.jobs.find((item) => item.id === jobId);
+  if (!job) {
+    throw new Error('未找到指定的优化任务，无法查询 DOM 覆盖信息');
+  }
+  const symbolCandidate = job.metadata?.symbol ?? job.metadata?.instrument ?? null;
+  if (typeof symbolCandidate !== 'string' || symbolCandidate.trim() === '') {
+    throw new Error('优化任务缺少 symbol 元数据，无法查询 DOM 覆盖信息');
+  }
+  const symbol = symbolCandidate.trim();
+  const coverage = await optimizerServiceAdapters.fetchDomCoverage(token, symbol, limit);
+  return { jobId, symbol, coverage };
+});

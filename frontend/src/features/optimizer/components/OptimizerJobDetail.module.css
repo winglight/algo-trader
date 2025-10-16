@@ -148,3 +148,43 @@
     text-align: left;
   }
 }
+
+.coverageSection {
+  background: linear-gradient(135deg, rgba(86, 141, 255, 0.12), rgba(140, 82, 255, 0.08));
+  border-color: rgba(86, 141, 255, 0.35);
+}
+
+.coverageHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.coverageAction {
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background-color: rgba(255, 255, 255, 0.12);
+  color: #f5f6fa;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 0.2s ease, border-color 0.2s ease;
+}
+
+.coverageAction:hover {
+  background-color: rgba(255, 255, 255, 0.2);
+  border-color: rgba(255, 255, 255, 0.4);
+}
+
+.coverageError {
+  margin: 0;
+  font-size: 12px;
+  color: #ffb3a7;
+}
+
+.coverageEmpty {
+  margin: 0;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.7);
+}
