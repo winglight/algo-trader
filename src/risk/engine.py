@@ -68,12 +68,16 @@ class _RuleState:
     trough_price: float | None = None
     last_position_sign: int = 0
     cooldown_until: datetime | None = None
+    last_position_timestamp: datetime | None = None
+    last_position_quantity: float = 0.0
 
     def reset(self) -> None:
         self.peak_price = None
         self.trough_price = None
         self.last_position_sign = 0
         self.cooldown_until = None
+        self.last_position_timestamp = None
+        self.last_position_quantity = 0.0
 
 
 class RiskEngine:
@@ -210,6 +214,36 @@ class RiskEngine:
         if sign != state.last_position_sign:
             state.reset()
             state.last_position_sign = sign
+            state.last_position_timestamp = now
+        else:
+            if state.last_position_timestamp is None:
+                state.last_position_timestamp = now
+
+        if not math.isclose(quantity, state.last_position_quantity, abs_tol=1e-9):
+            state.last_position_timestamp = now
+        state.last_position_quantity = quantity
+
+        if (
+            rule.max_time_span is not None
+            and state.last_position_timestamp is not None
+        ):
+            max_minutes = max(rule.max_time_span, 0)
+            limit = timedelta(minutes=max_minutes)
+            duration = now - state.last_position_timestamp
+            if duration >= limit:
+                duration_minutes = duration.total_seconds() / 60.0
+                message = (
+                    f"Position held for {duration_minutes:.1f} minutes exceeds time limit "
+                    f"{max_minutes} minutes"
+                )
+                events.append(
+                    self._build_close_event(
+                        rule,
+                        context,
+                        now,
+                        message,
+                    )
+                )
 
         rule_type = (rule.rule_type or "fixed").lower()
         is_trailing_rule = (
