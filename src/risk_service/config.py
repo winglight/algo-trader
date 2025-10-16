@@ -43,6 +43,13 @@ class RiskServiceSettings:
     market_data_dom_channel: str = "market.dom"
     market_data_ticker_channel: str = "market.ticker"
     market_data_bar_channel: str = "market.bar"
+    market_data_rest_base_url: str | None = "http://127.0.0.1:8102"
+    market_data_instruments: Tuple[tuple[str, str | None], ...] = field(
+        default_factory=tuple
+    )
+    market_data_dom_throttle_seconds: float | None = None
+    market_data_ticker_throttle_seconds: float | None = 0.25
+    market_data_bar_throttle_seconds: float | None = None
     account_channel_prefix: str = ""
     account_positions_channel: str = "account.positions"
     price_normalization_rules: Mapping[str, float] = field(
@@ -60,6 +67,41 @@ def _coerce_bool(value: str | None, *, default: bool) -> bool:
     if value is None:
         return default
     return value.lower() in {"1", "true", "yes", "on"}
+
+
+def _coerce_float(value: str | None, *, default: float | None) -> float | None:
+    if value is None:
+        return default
+    value = value.strip()
+    if not value:
+        return default
+    try:
+        return float(value)
+    except ValueError:
+        return default
+
+
+def _parse_market_data_instruments(
+    raw: str | None,
+) -> Tuple[tuple[str, str | None], ...]:
+    if raw is None:
+        return tuple()
+    items = []
+    for segment in raw.split(","):
+        token = segment.strip()
+        if not token:
+            continue
+        if ":" in token:
+            symbol_part, timeframe_part = token.split(":", 1)
+            symbol = symbol_part.strip().upper()
+            timeframe = timeframe_part.strip() or None
+        else:
+            symbol = token.strip().upper()
+            timeframe = None
+        if not symbol:
+            continue
+        items.append((symbol, timeframe))
+    return tuple(items)
 
 
 def load_risk_service_settings(env: dict[str, str] | None = None) -> RiskServiceSettings:
@@ -112,6 +154,27 @@ def load_risk_service_settings(env: dict[str, str] | None = None) -> RiskService
     market_data_bar_channel = env.get(
         "MARKET_DATA_REDIS_BAR_CHANNEL", defaults.market_data_bar_channel
     )
+    market_data_rest_base_url = (
+        env.get("RISK_MARKET_DATA_REST_BASE_URL")
+        or defaults.market_data_rest_base_url
+    )
+    raw_instruments = env.get("RISK_MARKET_DATA_INSTRUMENTS")
+    if raw_instruments is not None:
+        market_data_instruments = _parse_market_data_instruments(raw_instruments)
+    else:
+        market_data_instruments = defaults.market_data_instruments
+    dom_throttle = _coerce_float(
+        env.get("RISK_MARKET_DATA_DOM_THROTTLE_SECONDS"),
+        default=defaults.market_data_dom_throttle_seconds,
+    )
+    ticker_throttle = _coerce_float(
+        env.get("RISK_MARKET_DATA_TICKER_THROTTLE_SECONDS"),
+        default=defaults.market_data_ticker_throttle_seconds,
+    )
+    bar_throttle = _coerce_float(
+        env.get("RISK_MARKET_DATA_BAR_THROTTLE_SECONDS"),
+        default=defaults.market_data_bar_throttle_seconds,
+    )
     account_channel_prefix = env.get(
         "ACCOUNT_REDIS_CHANNEL_PREFIX", defaults.account_channel_prefix
     )
@@ -144,6 +207,13 @@ def load_risk_service_settings(env: dict[str, str] | None = None) -> RiskService
         market_data_dom_channel=market_data_dom_channel,
         market_data_ticker_channel=market_data_ticker_channel,
         market_data_bar_channel=market_data_bar_channel,
+        market_data_rest_base_url=(
+            market_data_rest_base_url.strip() if market_data_rest_base_url else None
+        ),
+        market_data_instruments=market_data_instruments,
+        market_data_dom_throttle_seconds=dom_throttle,
+        market_data_ticker_throttle_seconds=ticker_throttle,
+        market_data_bar_throttle_seconds=bar_throttle,
         account_channel_prefix=account_channel_prefix,
         account_positions_channel=account_positions_channel,
         price_normalization_rules=price_normalization_rules,

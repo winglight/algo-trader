@@ -36,6 +36,13 @@ class StrategyServiceSettings:
     market_data_dom_channel: str = "market.dom"
     market_data_ticker_channel: str = "market.ticker"
     market_data_bar_channel: str = "market.bar"
+    market_data_rest_base_url: str | None = "http://127.0.0.1:8102"
+    market_data_instruments: Tuple[tuple[str, str | None], ...] = field(
+        default_factory=tuple
+    )
+    market_data_dom_throttle_seconds: float | None = 0.05
+    market_data_ticker_throttle_seconds: float | None = 0.05
+    market_data_bar_throttle_seconds: float | None = 1.0
 
 
 def _split_env_list(value: str | None) -> tuple[str, ...]:
@@ -57,6 +64,29 @@ def _coerce_float(value: str | None, *, default: float) -> float:
         return float(value)
     except ValueError:
         return default
+
+
+def _parse_market_data_instruments(
+    raw: str | None,
+) -> Tuple[tuple[str, str | None], ...]:
+    if raw is None:
+        return tuple()
+    result: list[tuple[str, str | None]] = []
+    for segment in raw.split(","):
+        token = segment.strip()
+        if not token:
+            continue
+        if ":" in token:
+            symbol_part, timeframe_part = token.split(":", 1)
+            symbol = symbol_part.strip().upper()
+            timeframe = timeframe_part.strip() or None
+        else:
+            symbol = token.strip().upper()
+            timeframe = None
+        if not symbol:
+            continue
+        result.append((symbol, timeframe))
+    return tuple(result)
 
 
 def load_strategy_service_settings(
@@ -133,6 +163,27 @@ def load_strategy_service_settings(
     market_data_bar_channel = env.get(
         "MARKET_DATA_REDIS_BAR_CHANNEL", defaults.market_data_bar_channel
     )
+    market_data_rest_base_url = (
+        env.get("STRATEGY_MARKET_DATA_REST_BASE_URL")
+        or defaults.market_data_rest_base_url
+    )
+    raw_instruments = env.get("STRATEGY_MARKET_DATA_INSTRUMENTS")
+    if raw_instruments is not None:
+        market_data_instruments = _parse_market_data_instruments(raw_instruments)
+    else:
+        market_data_instruments = defaults.market_data_instruments
+    market_dom_throttle = _coerce_float(
+        env.get("STRATEGY_MARKET_DATA_DOM_THROTTLE_SECONDS"),
+        default=defaults.market_data_dom_throttle_seconds or 0.0,
+    )
+    market_ticker_throttle = _coerce_float(
+        env.get("STRATEGY_MARKET_DATA_TICKER_THROTTLE_SECONDS"),
+        default=defaults.market_data_ticker_throttle_seconds or 0.0,
+    )
+    market_bar_throttle = _coerce_float(
+        env.get("STRATEGY_MARKET_DATA_BAR_THROTTLE_SECONDS"),
+        default=defaults.market_data_bar_throttle_seconds or 0.0,
+    )
 
     return StrategyServiceSettings(
         app_name=app_name,
@@ -160,4 +211,11 @@ def load_strategy_service_settings(
         market_data_dom_channel=market_data_dom_channel,
         market_data_ticker_channel=market_data_ticker_channel,
         market_data_bar_channel=market_data_bar_channel,
+        market_data_rest_base_url=(
+            market_data_rest_base_url.strip() if market_data_rest_base_url else None
+        ),
+        market_data_instruments=market_data_instruments,
+        market_data_dom_throttle_seconds=market_dom_throttle,
+        market_data_ticker_throttle_seconds=market_ticker_throttle,
+        market_data_bar_throttle_seconds=market_bar_throttle,
     )

@@ -22,6 +22,7 @@ from .base import StrategyManager, StrategyRegistrationError
 from .templates import DomMomentumStrategy, MeanReversionStrategy
 
 from ..app_logging.config import LoggingConfig
+from ..common.market_data.bootstrap import MarketDataBootstrapper
 from ..redis_client.manager import RedisClientManager
 from ..redis_client.pubsub import PubSubChannel
 
@@ -50,6 +51,7 @@ class StrategyServiceResources:
     pubsub_channel: PubSubChannel | None = None
     logging_config: LoggingConfig | None = None
     runtime_telemetry: DomRuntimeTelemetryService | None = None
+    market_data_bootstrapper: MarketDataBootstrapper | None = None
     _settings: "StrategyServiceSettings | None" = field(
         default=None, init=False, repr=False
     )
@@ -79,6 +81,11 @@ class StrategyServiceResources:
             for key, value in channel_dependencies.items():
                 self.shared_dependencies.setdefault(key, value)
 
+        if self.market_data_bootstrapper is not None:
+            self.shared_dependencies.setdefault(
+                "market_data_bootstrapper", self.market_data_bootstrapper
+            )
+
         if self.performance_service is None:
             store = InMemoryMetricsStore()
             self.performance_service = StrategyPerformanceService(store)
@@ -101,6 +108,17 @@ class StrategyServiceResources:
             except StrategyRegistrationError:  # pragma: no cover - already registered
                 continue
         self.refresh_templates()
+        if self.shared_dependencies:
+            self.manager.set_shared_dependencies(**self.shared_dependencies)
+
+    def set_market_data_bootstrapper(
+        self, bootstrapper: MarketDataBootstrapper | None
+    ) -> None:
+        self.market_data_bootstrapper = bootstrapper
+        if bootstrapper is None:
+            self.shared_dependencies.pop("market_data_bootstrapper", None)
+        else:
+            self.shared_dependencies["market_data_bootstrapper"] = bootstrapper
         if self.shared_dependencies:
             self.manager.set_shared_dependencies(**self.shared_dependencies)
 

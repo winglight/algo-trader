@@ -12,6 +12,10 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from ..app_logging.environment import build_logging_config
 from ..app_logging.setup import setup_logging
+from ..common.market_data.bootstrap import (
+    MarketDataBootstrapper,
+    SubscriptionThrottles,
+)
 from ..database.engine import AsyncEngine, create_async_engine
 from ..database.settings import DatabaseSettings
 from ..redis_client.manager import RedisDependencyError
@@ -22,6 +26,7 @@ from ..redis_client.service_registry import (
     ServiceRegistrationError,
 )
 from ..server.docs_ui import configure_redoc_docs
+from ..server.market_data import MarketDataServiceClient
 from ..server.middleware import RequestIdMiddleware
 from ..risk.repository import RiskRuleRepository
 from .config import RiskServiceSettings
@@ -94,6 +99,16 @@ def create_app(
                 "Risk service database factory was not provided and automatic configuration failed"
             )
 
+    market_data_bootstrapper = resources.market_data_bootstrapper
+    configured_instruments = tuple(settings.market_data_instruments)
+
+    if market_data_bootstrapper is None and settings.market_data_rest_base_url:
+        base_url = settings.market_data_rest_base_url.rstrip("/")
+        market_data_bootstrapper = MarketDataBootstrapper(
+            MarketDataServiceClient(base_url)
+        )
+        resources.market_data_bootstrapper = market_data_bootstrapper
+
     risk_service = RiskService(
         settings,
         engine=resources.engine,
@@ -114,6 +129,8 @@ def create_app(
         registrar: ServiceRegistrar | None = None
         monitor: RiskDataMonitor | None = resources.monitor
         pubsub_channel: PubSubChannel | None = resources.publisher
+        bootstrapper: MarketDataBootstrapper | None = market_data_bootstrapper
+        bootstrapped_pairs: list[tuple[str, str | None]] = []
         if resources.redis_manager is not None:
             try:
                 redis_client = await resources.redis_manager.init_pool()
@@ -170,6 +187,31 @@ def create_app(
             monitor = RiskDataMonitor(settings, risk_service, pubsub_channel, state_store)
             resources.monitor = monitor
 
+        if bootstrapper is not None:
+            resources.market_data_bootstrapper = bootstrapper
+            app.state.market_data_bootstrapper = bootstrapper
+            throttles = SubscriptionThrottles(
+                enable_dom=False,
+                enable_ticker=True,
+                enable_bars=False,
+                dom_throttle_seconds=settings.market_data_dom_throttle_seconds,
+                ticker_throttle_seconds=settings.market_data_ticker_throttle_seconds,
+                bar_throttle_seconds=settings.market_data_bar_throttle_seconds,
+            )
+            for symbol, timeframe in configured_instruments:
+                try:
+                    await bootstrapper.ensure_subscription(
+                        "risk-service",
+                        symbol=symbol,
+                        timeframe=timeframe,
+                        throttles=throttles,
+                    )
+                    bootstrapped_pairs.append((symbol, timeframe))
+                except Exception:  # pragma: no cover - defensive bootstrap logging
+                    LOGGER.exception(
+                        "Failed to start market data subscription for %s", symbol
+                    )
+
         app.state.risk_service = risk_service
         app.state.risk_repository = repository
         app.state.risk_state_store = state_store
@@ -197,6 +239,19 @@ def create_app(
                 except Exception:  # pragma: no cover - defensive cleanup
                     LOGGER.exception("Failed to stop risk data monitor during shutdown")
             await risk_service.shutdown()
+            if bootstrapper is not None:
+                for symbol, timeframe in bootstrapped_pairs:
+                    try:
+                        await bootstrapper.release_subscription(
+                            "risk-service",
+                            symbol=symbol,
+                            timeframe=timeframe,
+                        )
+                    except Exception:  # pragma: no cover - defensive cleanup
+                        LOGGER.exception(
+                            "Failed to release market data subscription for %s", symbol
+                        )
+                await bootstrapper.aclose()
             if registrar is not None:
                 try:
                     await registrar.stop()

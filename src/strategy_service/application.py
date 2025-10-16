@@ -13,9 +13,14 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from ..app_logging.environment import build_logging_config
 from ..app_logging.setup import setup_logging
+from ..common.market_data.bootstrap import (
+    MarketDataBootstrapper,
+    SubscriptionThrottles,
+)
 from ..database.engine import AsyncEngine, create_async_engine
 from ..database.settings import DatabaseSettings
 from ..server.docs_ui import configure_redoc_docs
+from ..server.market_data import MarketDataServiceClient
 from ..server.middleware import RequestIdMiddleware
 from ..strategy.registry import StrategyRegistrationError
 from ..strategy.repository import (
@@ -179,6 +184,16 @@ def create_app(
     resources.initialise(settings)
     _auto_configure_redis_manager(resources, os.environ)
 
+    configured_instruments = tuple(settings.market_data_instruments)
+    market_data_bootstrapper = resources.market_data_bootstrapper
+    if market_data_bootstrapper is None and settings.market_data_rest_base_url:
+        base_url = settings.market_data_rest_base_url.rstrip("/")
+        market_data_bootstrapper = MarketDataBootstrapper(
+            MarketDataServiceClient(base_url)
+        )
+    if market_data_bootstrapper is not None:
+        resources.set_market_data_bootstrapper(market_data_bootstrapper)
+
     # Ensure the metrics scheduler honours the configured refresh interval when we
     # manage the resources internally. Provided resources may already customise
     # the scheduler and should not be overridden.
@@ -201,6 +216,8 @@ def create_app(
         risk_repository = resources.risk_repository
         redis_client = None
         logger_handle = None
+        bootstrapper = market_data_bootstrapper
+        bootstrapped_pairs: list[tuple[str, str | None]] = []
 
         if resources.logging_config is not None:
             logger_handle = setup_logging(resources.logging_config)
@@ -268,6 +285,31 @@ def create_app(
         app.state.strategy_resources = resources
         app.state.strategy_settings = settings
         app.state.strategy_runtime_telemetry = resources.runtime_telemetry
+        if bootstrapper is not None:
+            app.state.market_data_bootstrapper = bootstrapper
+
+        if bootstrapper is not None:
+            throttles = SubscriptionThrottles(
+                enable_dom=True,
+                enable_ticker=True,
+                enable_bars=True,
+                dom_throttle_seconds=settings.market_data_dom_throttle_seconds,
+                ticker_throttle_seconds=settings.market_data_ticker_throttle_seconds,
+                bar_throttle_seconds=settings.market_data_bar_throttle_seconds,
+            )
+            for symbol, timeframe in configured_instruments:
+                try:
+                    await bootstrapper.ensure_subscription(
+                        "strategy-service",
+                        symbol=symbol,
+                        timeframe=timeframe,
+                        throttles=throttles,
+                    )
+                    bootstrapped_pairs.append((symbol, timeframe))
+                except Exception:  # pragma: no cover - defensive bootstrap logging
+                    LOGGER.exception(
+                        "Failed to start market data subscription for %s", symbol
+                    )
 
         try:
             yield
@@ -275,6 +317,19 @@ def create_app(
             await runner.shutdown()
             if metrics_scheduler is not None:
                 await metrics_scheduler.shutdown()
+            if bootstrapper is not None:
+                for symbol, timeframe in bootstrapped_pairs:
+                    try:
+                        await bootstrapper.release_subscription(
+                            "strategy-service",
+                            symbol=symbol,
+                            timeframe=timeframe,
+                        )
+                    except Exception:  # pragma: no cover - defensive cleanup
+                        LOGGER.exception(
+                            "Failed to release market data subscription for %s", symbol
+                        )
+                await bootstrapper.aclose()
             if database_engine is not None:
                 await database_engine.dispose()
             if resources.redis_manager is not None:

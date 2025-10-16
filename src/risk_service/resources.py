@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable
 
 from ..app_logging.config import LoggingConfig
+from ..common.market_data.bootstrap import MarketDataBootstrapper
 from ..redis_client.manager import RedisClientManager
 from ..risk.engine import RiskEngine
 from ..risk.repository import RiskRuleRepository
@@ -31,3 +32,4 @@ class RiskServiceResources:
     repository: RiskRuleRepository | None = None
     state_store: "RiskStateStore" | None = None
     monitor: "RiskDataMonitor" | None = None
+    market_data_bootstrapper: MarketDataBootstrapper | None = None
