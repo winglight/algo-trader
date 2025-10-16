@@ -72,9 +72,9 @@ function TopBar({ onOpenNotifications, onOpenLogs, onOpenConfiguration }: TopBar
         <button
           type="button"
           className={clsx(styles.iconButton, styles.linkButton)}
-          onClick={() => window.open('/optimizer', '_blank', 'noopener,noreferrer')}
+          onClick={() => window.open('/optimizer/plans', '_blank', 'noopener,noreferrer')}
         >
-          Optimizer
+          优化计划
         </button>
         <div className={styles.userBadge}>
           <div className={styles.userInfo}>
