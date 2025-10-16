@@ -833,41 +833,6 @@ function MarketMonitorPanel({
             当前监控已暂停，点击“监控”按钮将重新请求 DOM 指标与 K 线数据并恢复实时订阅。
           </div>
         ) : null}
-        <div className={styles.summaryGrid}>
-          <section className={styles.performanceCard}>
-            <div className={styles.performanceHeading}>
-              <div className={styles.intradayHeading}>
-                <span className={styles.intradayTitle}>Intraday price distribution</span>
-                <span className={styles.intradaySubtitle}>(low to high)</span>
-              </div>
-            </div>
-            <div className={styles.performanceDistribution}>
-              <div className={styles.distributionMarkers}>
-                {distributionMarkers.map((marker) => {
-                  const variantKey = `distributionMarker${
-                    marker.key.charAt(0).toUpperCase() + marker.key.slice(1)
-                  }` as keyof typeof styles;
-                  const variantClass = styles[variantKey] ?? '';
-                  return (
-                    <div
-                      key={marker.key}
-                      className={`${styles.distributionMarker} ${variantClass}`.trim()}
-                      aria-label={marker.accessibleLabel}
-                      title={marker.tooltip}
-                    >
-                      <span className={styles.distributionMarkerLabel} aria-hidden="true">
-                        {marker.label}:
-                      </span>
-                      <span className={styles.distributionMarkerValue} aria-hidden="true">
-                        {marker.displayValue}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </section>
-        </div>
         <div className={styles.domSection}>
           <div className={styles.domChartBlock}>
             <div className={styles.sectionTitle}>
