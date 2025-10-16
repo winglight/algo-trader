@@ -27,12 +27,46 @@ def test_setup_logging_creates_file_and_handler(temp_log_dir: Path) -> None:
     expected_file = config.resolve_log_path()
     assert expected_file.exists(), "log file should be created"
 
-    root_logger = logging.getLogger()
+    owner_logger = logging.getLogger(config.module_name)
     assert any(
         isinstance(handler, handlers.TimedRotatingFileHandler)
         and getattr(handler, "_algo_trader_managed", False)
-        for handler in root_logger.handlers
-    ), "root logger should include managed timed rotating handler"
+        for handler in owner_logger.handlers
+    ), "module logger should include managed timed rotating handler"
+
+
+def test_setup_logging_can_use_distinct_handler_logger(temp_log_dir: Path) -> None:
+    config = LoggingConfig(
+        module_name="test_distinct",
+        log_dir=temp_log_dir,
+        stream=False,
+        handler_logger_name="src.test",
+    )
+
+    logger = setup_logging(config)
+
+    handler_logger = logging.getLogger("src.test")
+    assert any(
+        isinstance(handler, handlers.TimedRotatingFileHandler)
+        and getattr(handler, "_algo_trader_managed", False)
+        for handler in handler_logger.handlers
+    ), "target handler logger should include managed timed rotating handler"
+
+    module_logger = logging.getLogger(config.module_name)
+    assert module_logger.propagate is True
+    assert module_logger.handlers == []
+
+
+def test_setup_logging_captures_nested_loggers(temp_log_dir: Path) -> None:
+    config = LoggingConfig(module_name="nested", log_dir=temp_log_dir, stream=False)
+    setup_logging(config)
+
+    nested_logger = logging.getLogger("src.market_data.service")
+    nested_logger.info("nested message")
+
+    log_file = config.resolve_log_path()
+    contents = log_file.read_text(encoding="utf-8")
+    assert "nested message" in contents
 
 
 def test_request_id_is_included_in_log_records(temp_log_dir: Path) -> None:
