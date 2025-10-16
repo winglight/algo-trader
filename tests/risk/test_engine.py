@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -294,3 +294,59 @@ def test_absolute_take_profit_triggers_warning_for_shorts() -> None:
     assert event.level is RiskEventLevel.WARNING
     assert event.actions[0].action is RiskActionType.CLOSE_POSITION
     assert "take-profit price" in event.message
+
+
+def test_time_span_limit_triggers_close_for_longs() -> None:
+    engine = RiskEngine()
+    rule = RiskRule(
+        rule_id="time-long",
+        symbol="ES",
+        max_time_span=5,
+    )
+    engine.upsert_rule(rule)
+
+    context = PositionRiskContext(
+        symbol="ES",
+        quantity=2,
+        avg_cost=100.0,
+        market_price=101.0,
+    )
+    engine.evaluate_position(context)
+
+    state = engine._state[rule.rule_id]
+    state.last_position_timestamp = datetime.now(timezone.utc) - timedelta(minutes=6)
+    state.last_position_quantity = context.quantity
+
+    events = engine.evaluate_position(context)
+    assert events
+    event = events[0]
+    assert event.actions[0].action is RiskActionType.CLOSE_POSITION
+    assert "time limit" in event.message
+
+
+def test_time_span_limit_triggers_close_for_shorts() -> None:
+    engine = RiskEngine()
+    rule = RiskRule(
+        rule_id="time-short",
+        symbol="NQ",
+        max_time_span=10,
+    )
+    engine.upsert_rule(rule)
+
+    context = PositionRiskContext(
+        symbol="NQ",
+        quantity=-3,
+        avg_cost=50.0,
+        market_price=48.0,
+    )
+    engine.evaluate_position(context)
+
+    state = engine._state[rule.rule_id]
+    state.last_position_timestamp = datetime.now(timezone.utc) - timedelta(minutes=15)
+    state.last_position_quantity = context.quantity
+
+    events = engine.evaluate_position(context)
+    assert events
+    event = events[0]
+    assert event.actions[0].action is RiskActionType.CLOSE_POSITION
+    assert "time limit" in event.message
