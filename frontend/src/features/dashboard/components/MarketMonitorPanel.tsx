@@ -224,6 +224,9 @@ export const resolveRiskPrice = (
     return metric;
   }
   if (rule.type === 'trailing' || rule.type === 'atr_trailing') {
+    if (rule.type === 'trailing' && type === 'takeProfit') {
+      return null;
+    }
     if (!position) {
       return null;
     }
