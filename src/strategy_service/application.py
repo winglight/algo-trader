@@ -27,6 +27,7 @@ from ..redis_client.manager import RedisClientManager, RedisDependencyError
 from ..redis_client.pubsub import PubSubChannel
 from ..redis_client.settings import RedisSettings
 from ..strategy.resources import StrategyServiceResources
+from ..strategy.orders_client import OrdersEventBridge
 from ..strategy.routes import include_routes
 from .config import StrategyServiceSettings, load_strategy_service_settings
 
@@ -219,6 +220,7 @@ def create_app(
         redis_client = None
         logger_handle = None
         ensured_subscriptions: list[tuple[str, str | None]] = []
+        orders_event_bridge: OrdersEventBridge | None = None
 
         if resources.logging_config is not None:
             logger_handle = setup_logging(resources.logging_config)
@@ -292,6 +294,29 @@ def create_app(
         if market_data_helper is not None:
             app.state.market_data_bootstrapper = market_data_helper
 
+        if risk_repository is not None:
+            await resources.refresh_risk_settings()
+
+        if (
+            performance_service is not None
+            and resources.redis_manager is not None
+            and settings.orders_fill_channel
+        ):
+            pubsub = resources.pubsub_channel
+            if pubsub is None:
+                pubsub = PubSubChannel(resources.redis_manager)
+                resources.pubsub_channel = pubsub
+            orders_event_bridge = OrdersEventBridge(
+                pubsub,
+                performance_service,
+                status_channel=settings.orders_status_channel,
+                fill_channel=settings.orders_fill_channel,
+                channel_prefix=settings.orders_channel_prefix,
+                risk_manager=resources.risk_manager,
+            )
+            await orders_event_bridge.start()
+            app.state.orders_event_bridge = orders_event_bridge
+
         if market_data_helper is not None and settings.market_data_rest_instruments:
             throttles: dict[str, float | None] = {}
             if settings.market_data_dom_throttle_seconds is not None:
@@ -328,6 +353,8 @@ def create_app(
             await runner.shutdown()
             if metrics_scheduler is not None:
                 await metrics_scheduler.shutdown()
+            if orders_event_bridge is not None:
+                await orders_event_bridge.stop()
             if market_data_helper is not None:
                 for symbol, timeframe in ensured_subscriptions:
                     try:
@@ -348,6 +375,8 @@ def create_app(
                 await database_engine.dispose()
             if resources.redis_manager is not None:
                 await resources.redis_manager.close()
+            if resources.orders_client is not None:
+                await resources.orders_client.aclose()
 
     app = FastAPI(
         title=settings.app_name,
