@@ -33,16 +33,26 @@ const clamp = (value: number, min: number, max: number): number => {
 // 格式化时间显示
 const formatTime = (timestamp: string | number): string => {
   const date = new Date(timestamp);
+  if (Number.isNaN(date.getTime())) {
+    return '--:--';
+  }
+
   const now = new Date();
   const diffDays = Math.abs(now.getTime() - date.getTime()) / (1000 * 60 * 60 * 24);
-  
-  if (diffDays > 1) {
-    // 显示日期
-    return date.toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' });
-  } else {
-    // 显示时间
-    return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+
+  if (diffDays >= 1) {
+    return date.toLocaleString('zh-CN', {
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit'
+    });
   }
+
+  return date.toLocaleTimeString('zh-CN', {
+    hour: '2-digit',
+    minute: '2-digit'
+  });
 };
 
 // 生成价格刻度
@@ -58,25 +68,34 @@ const generatePriceTicks = (minPrice: number, maxPrice: number, tickCount: numbe
   return ticks;
 };
 
-const PRICE_AREA_PADDING = 8;
+const PRICE_AREA_PADDING = 12;
 const SKELETON_COLUMN_COUNT = 8;
 const DEFAULT_CANDLE_WIDTH = 12;
 const MIN_CANDLE_WIDTH = 4;
 const MAX_CANDLE_WIDTH = 40;
-const DEFAULT_VISIBLE_BARS = 50;
+const DEFAULT_VISIBLE_BARS = 120;
 const Y_AXIS_WIDTH = 80; // Y轴区域宽度
 const X_AXIS_HEIGHT = 30; // X轴区域高度
+const APPROX_LABEL_WIDTH = 60;
+const PRICE_RANGE_PADDING_RATIO = 0.08;
+
+interface HoverState {
+  index: number;
+  clientX: number;
+  clientY: number;
+}
 
 function CandlestickChart({ bars, height = 400, overlays = [] }: CandlestickChartProps) { // 恢复合理的默认高度
   const svgRef = useRef<SVGSVGElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  
+
   // 状态管理
   const [candleWidth, setCandleWidth] = useState(DEFAULT_CANDLE_WIDTH);
   const [scrollOffset, setScrollOffset] = useState(0);
   const [visibleBars, setVisibleBars] = useState(DEFAULT_VISIBLE_BARS);
   const [isDragging, setIsDragging] = useState(false);
   const [lastPointerX, setLastPointerX] = useState(0);
+  const [hoverState, setHoverState] = useState<HoverState | null>(null);
 
   const data = useMemo(() => bars || [], [bars]);
 
@@ -97,22 +116,30 @@ function CandlestickChart({ bars, height = 400, overlays = [] }: CandlestickChar
     };
   }, [data, visibleBars, scrollOffset]);
 
+  const updateVisibleBars = useCallback(() => {
+    if (!containerRef.current) {
+      return;
+    }
+    const containerWidth = Math.max(0, containerRef.current.clientWidth - Y_AXIS_WIDTH);
+    const gap = 2;
+    const calculatedBars = Math.floor(containerWidth / Math.max(1, candleWidth + gap));
+    const newVisibleBars = Math.max(40, Math.min(480, calculatedBars || DEFAULT_VISIBLE_BARS));
+    setVisibleBars((previous) => (previous === newVisibleBars ? previous : newVisibleBars));
+  }, [candleWidth]);
+
   // 自动调整可见bar数量基于容器宽度
   useEffect(() => {
-    const updateVisibleBars = () => {
-      if (containerRef.current) {
-        const containerWidth = containerRef.current.clientWidth - Y_AXIS_WIDTH;
-        const gap = 2;
-        const calculatedBars = Math.floor(containerWidth / (candleWidth + gap));
-        const newVisibleBars = Math.max(20, Math.min(200, calculatedBars));
-        setVisibleBars(newVisibleBars);
-      }
-    };
-
     updateVisibleBars();
+
+    if (typeof ResizeObserver === 'function' && containerRef.current) {
+      const observer = new ResizeObserver(() => updateVisibleBars());
+      observer.observe(containerRef.current);
+      return () => observer.disconnect();
+    }
+
     window.addEventListener('resize', updateVisibleBars);
     return () => window.removeEventListener('resize', updateVisibleBars);
-  }, [candleWidth]);
+  }, [updateVisibleBars]);
 
   // 滚轮缩放和滚动处理
   const handleWheel = useCallback((event: WheelEvent) => {
@@ -136,6 +163,7 @@ function CandlestickChart({ bars, height = 400, overlays = [] }: CandlestickChar
     if (event.button === 0) { // 左键
       setIsDragging(true);
       setLastPointerX(event.clientX);
+      setHoverState(null);
       event.preventDefault();
     }
   }, []);
@@ -153,6 +181,26 @@ function CandlestickChart({ bars, height = 400, overlays = [] }: CandlestickChar
   const handlePointerUp = useCallback(() => {
     setIsDragging(false);
   }, []);
+
+  const clearHoverState = useCallback(() => {
+    setHoverState(null);
+  }, []);
+
+  const handleHover = useCallback((event: ReactPointerEvent, index: number) => {
+    if (isDragging) {
+      return;
+    }
+    const container = containerRef.current;
+    if (!container) {
+      return;
+    }
+    const rect = container.getBoundingClientRect();
+    setHoverState({
+      index,
+      clientX: event.clientX - rect.left,
+      clientY: event.clientY - rect.top
+    });
+  }, [isDragging]);
 
   useEffect(() => {
     if (isDragging) {
@@ -206,13 +254,17 @@ function CandlestickChart({ bars, height = 400, overlays = [] }: CandlestickChar
   const effectiveMax = maxPrice === minPrice ? maxPrice + 1 : maxPrice;
   const effectiveMin = maxPrice === minPrice ? minPrice - 1 : minPrice;
 
-  // 生成价格刻度
-  const priceTicks = generatePriceTicks(effectiveMin, effectiveMax, 8);
+  const range = effectiveMax - effectiveMin || effectiveMax || 1;
+  const paddedMax = effectiveMax + range * PRICE_RANGE_PADDING_RATIO;
+  const paddedMin = effectiveMin - range * (PRICE_RANGE_PADDING_RATIO / 2);
 
-  const yForPrice = (value: number) => mapRange(value, effectiveMin, effectiveMax, priceHeight) + PRICE_AREA_PADDING;
+  // 生成价格刻度
+  const priceTicks = generatePriceTicks(paddedMin, paddedMax, 8);
+
+  const yForPrice = (value: number) => mapRange(value, paddedMin, paddedMax, priceHeight) + PRICE_AREA_PADDING;
   const priceForY = (value: number) => {
     const ratio = clamp(value - PRICE_AREA_PADDING, 0, priceHeight) / priceHeight;
-    return effectiveMax - (effectiveMax - effectiveMin) * ratio;
+    return paddedMax - (paddedMax - paddedMin) * ratio;
   };
 
   const handleOverlayPointerDown = (overlay: PriceOverlay) => (event: ReactPointerEvent<SVGLineElement | SVGCircleElement>) => {
@@ -249,12 +301,18 @@ function CandlestickChart({ bars, height = 400, overlays = [] }: CandlestickChar
     window.addEventListener('pointerup', handleUp);
   };
 
+  const labelCount = Math.max(1, Math.floor((chartWidth - Y_AXIS_WIDTH) / APPROX_LABEL_WIDTH));
+  const labelInterval = Math.max(1, Math.ceil(visibleData.length / labelCount));
+
+  const hoveredBar = hoverState ? visibleData[hoverState.index] : null;
+  const tooltipDate = hoveredBar?.timestamp ? new Date(hoveredBar.timestamp) : null;
+
   return (
-    <div 
+    <div
       ref={containerRef}
-      style={{ 
-        width: '100%', 
-        height: `${height}px`, 
+      style={{
+        width: '100%',
+        height: `${height}px`,
         overflow: 'hidden',
         cursor: isDragging ? 'grabbing' : 'grab',
         userSelect: 'none',
@@ -262,6 +320,7 @@ function CandlestickChart({ bars, height = 400, overlays = [] }: CandlestickChar
       }}
       onWheel={handleWheel}
       onPointerDown={handlePointerDown}
+      onPointerLeave={clearHoverState}
     >
       <svg
         ref={svgRef}
@@ -330,7 +389,7 @@ function CandlestickChart({ bars, height = 400, overlays = [] }: CandlestickChar
 
         {/* X轴时间刻度 */}
         {visibleData.map((bar, index) => {
-          if (index % Math.max(1, Math.floor(visibleData.length / 6)) !== 0) return null;
+          if (index % labelInterval !== 0) return null;
           const x = Y_AXIS_WIDTH + index * (candleWidth + gap) + gap + candleWidth / 2;
           const timeY = height - 5;
           return (
@@ -372,9 +431,13 @@ function CandlestickChart({ bars, height = 400, overlays = [] }: CandlestickChar
           const volume = bar.volume ?? 0;
           const volumeHeightScaled = maxVolume > 0 ? (volume / maxVolume) * (volumeHeight - 12) : 0;
           const volumeY = priceHeight + PRICE_AREA_PADDING * 2 + 20 + (volumeHeight - volumeHeightScaled - 12);
-          
+
           return (
-            <g key={bar.timestamp ?? index}>
+            <g
+              key={bar.timestamp ?? index}
+              onPointerMove={(event) => handleHover(event, index)}
+              onPointerLeave={clearHoverState}
+            >
               {/* 价格线 */}
               <line
                 x1={x + candleWidth / 2}
@@ -523,27 +586,43 @@ function CandlestickChart({ bars, height = 400, overlays = [] }: CandlestickChar
         </text>
       </svg>
       
-      {/* 控制面板 */}
-      <div style={{
-        position: 'absolute',
-        top: '10px',
-        right: '10px',
-        background: 'rgba(0, 0, 0, 0.7)',
-        color: 'white',
-        padding: '8px 12px',
-        borderRadius: '6px',
-        fontSize: '12px',
-        fontFamily: 'monospace',
-        pointerEvents: 'none',
-        zIndex: 10
-      }}>
-        <div>显示: {visibleData.length}/{data.length} bars</div>
-        <div>宽度: {candleWidth.toFixed(1)}px</div>
-        <div>滚动: {scrollOffset}/{maxScrollOffset}</div>
-        <div style={{ marginTop: '4px', fontSize: '10px', opacity: 0.8 }}>
-          Ctrl+滚轮: 缩放 | 滚轮: 滚动 | 拖拽: 平移
+      {hoveredBar && hoverState ? (
+        <div
+          style={{
+            position: 'absolute',
+            left: Math.min(
+              Math.max(hoverState.clientX + 12, 8),
+              Math.max(8, (containerRef.current?.clientWidth ?? 0) - 180)
+            ),
+            top: Math.max(hoverState.clientY - 110, 8),
+            background: 'rgba(15, 23, 42, 0.88)',
+            color: '#f8fafc',
+            padding: '10px 12px',
+            borderRadius: '8px',
+            fontSize: '12px',
+            fontFamily: 'monospace',
+            lineHeight: 1.6,
+            pointerEvents: 'none',
+            boxShadow: '0 8px 20px rgba(15, 23, 42, 0.35)'
+          }}
+        >
+          <div>
+            时间：
+            {tooltipDate
+              ? tooltipDate.toLocaleString('zh-CN', {
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit'
+              })
+              : '--:--:--'}
+          </div>
+          <div>开：{(hoveredBar.open ?? 0).toFixed(2)}</div>
+          <div>高：{(hoveredBar.high ?? hoveredBar.open ?? 0).toFixed(2)}</div>
+          <div>低：{(hoveredBar.low ?? hoveredBar.open ?? 0).toFixed(2)}</div>
+          <div>收：{(hoveredBar.close ?? hoveredBar.open ?? 0).toFixed(2)}</div>
+          <div>成交量：{(hoveredBar.volume ?? 0).toLocaleString('zh-CN')}</div>
         </div>
-      </div>
+      ) : null}
     </div>
   );
 }
