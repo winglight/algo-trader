@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 __all__ = [
     "OptimizerDomCoveragePayload",
+    "OptimizerMetadataResponse",
     "OptimizerJobPayload",
     "OptimizerJobListResponse",
     "OptimizerJobResponse",
@@ -183,6 +184,29 @@ class OptimizerJobResultResponse(BaseModel):
         ..., description="Result data returned by the optimizer service"
     )
     error: str | None = Field(None, description="Optional failure description")
+
+
+class OptimizerMetadataResponse(BaseModel):
+    """Describes available metrics, algorithms and defaults for optimisation."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    base_metrics: list[str] = Field(
+        default_factory=list,
+        description="Collection of base metrics supported by the optimizer",
+    )
+    feature_metrics: list[str] = Field(
+        default_factory=list,
+        description="Collection of feature metrics supported by the optimizer",
+    )
+    algorithms: list[str] = Field(
+        default_factory=list,
+        description="Optimisation algorithms exposed by the downstream service",
+    )
+    defaults: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Default configuration values advertised by the optimizer",
+    )
 
 
 class OptimizerPlanPayload(BaseModel):
@@ -368,6 +392,12 @@ class OptimizerServiceClient:
             if isinstance(item, Mapping):
                 coverage.append(OptimizerDomCoveragePayload.model_validate(item))
         return coverage
+
+    async def get_metadata(self) -> OptimizerMetadataResponse:
+        """Fetch optimizer configuration metadata from the downstream service."""
+
+        response = await self._request("GET", "/optimize/metadata")
+        return OptimizerMetadataResponse.model_validate(response)
 
     async def list_plans(self) -> OptimizerPlanListResponse:
         """Retrieve all optimisation plans."""
