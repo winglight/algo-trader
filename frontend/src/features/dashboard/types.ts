@@ -63,6 +63,8 @@ export interface RiskRuleItem {
   symbol: string | null;
   type: 'fixed' | 'trailing';
   enabled: boolean;
+  stopLossPrice?: number | null;
+  takeProfitPrice?: number | null;
   stopLossOffset?: number | null;
   takeProfitOffset?: number | null;
   trailingDistance?: number | null;
