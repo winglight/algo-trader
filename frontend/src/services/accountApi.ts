@@ -103,18 +103,31 @@ const parseNumericString = (value: string | null | undefined): number | null => 
   return isNegativeByParentheses ? -numeric : numeric;
 };
 
+const findMetricKey = (collection: Record<string, unknown> | undefined, key: string) => {
+  if (!collection) {
+    return undefined;
+  }
+  if (key in collection) {
+    return key;
+  }
+  const lower = key.toLowerCase();
+  return Object.keys(collection).find((candidate) => candidate.toLowerCase() === lower);
+};
+
 const pickMetricValue = (
   metrics: Record<string, number>,
   fields: AccountSummaryPayload['fields'],
   keys: string[],
 ): number | null => {
   for (const key of keys) {
-    const metricValue = metrics[key];
+    const metricKey = findMetricKey(metrics, key);
+    const metricValue = metricKey !== undefined ? metrics[metricKey] : undefined;
     if (isFiniteNumber(metricValue)) {
       return metricValue;
     }
 
-    const field = fields?.[key];
+    const fieldKey = findMetricKey(fields, key);
+    const field = fieldKey !== undefined ? fields?.[fieldKey] : undefined;
     const rawFieldValue = field?.value;
     const parsed =
       typeof rawFieldValue === 'number' && Number.isFinite(rawFieldValue)
@@ -157,8 +170,24 @@ export const mapAccountSummary = (payload: AccountSummaryPayload): AccountSummar
     ['InitialMarginRequirement', 'FullInitMarginReq', 'MaintenanceMargin'],
     Math.max(equity - available, 0)
   );
-  const realized = metric(metrics, fields, ['RealizedPnL', 'realized_pnl']);
-  const unrealized = metric(metrics, fields, ['UnrealizedPnL', 'unrealized_pnl']);
+  const realized = metric(metrics, fields, [
+    'RealizedPnL',
+    'realized_pnl',
+    'RealizedPnl',
+    'RealizedPNL',
+    'PNLRealized',
+    'pnl_realized',
+    'PnLRealized'
+  ]);
+  const unrealized = metric(metrics, fields, [
+    'UnrealizedPnL',
+    'unrealized_pnl',
+    'UnrealizedPnl',
+    'UnrealizedPNL',
+    'PNLUnrealized',
+    'pnl_unrealized',
+    'PnLUnrealized'
+  ]);
   const realizedToday = optionalMetric(metrics, fields, ['DailyPnL', 'RealizedPnLToday', 'PnLDay']);
   const marginRatio = equity > 0 ? marginUsed / equity : 0;
 
