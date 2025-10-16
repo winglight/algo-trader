@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -26,6 +27,8 @@ __all__ = [
     "RiskDecision",
     "RiskEngine",
 ]
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
@@ -72,6 +75,7 @@ class _RuleState:
     cooldown_until: datetime | None = None
     last_position_timestamp: datetime | None = None
     last_position_quantity: float = 0.0
+    missing_loss_limit_warned: bool = False
 
     def reset(self) -> None:
         self.peak_price = None
@@ -80,6 +84,7 @@ class _RuleState:
         self.cooldown_until = None
         self.last_position_timestamp = None
         self.last_position_quantity = 0.0
+        self.missing_loss_limit_warned = False
 
 
 class RiskEngine:
@@ -257,6 +262,27 @@ class RiskEngine:
             events.extend(
                 self._check_position_limits(rule, context, rule.position_limit, now)
             )
+        loss_limit_config = rule.loss_limit
+        has_loss_limit = (
+            loss_limit_config is not None
+            and (
+                (loss_limit_config.max_unrealized is not None
+                 and loss_limit_config.max_unrealized > 0)
+                or (
+                    loss_limit_config.max_unrealized_pct is not None
+                    and loss_limit_config.max_unrealized_pct > 0
+                )
+            )
+        )
+        if is_trailing_rule and not has_loss_limit:
+            if not state.missing_loss_limit_warned:
+                logger.warning(
+                    "Trailing risk rule %s is missing a positive loss_limit; trailing stop disabled",
+                    rule.rule_id,
+                )
+                state.missing_loss_limit_warned = True
+            return tuple(events)
+        state.missing_loss_limit_warned = False
         if rule.loss_limit is not None:
             event = self._check_loss_limit(rule, context, rule.loss_limit, now)
             if event:

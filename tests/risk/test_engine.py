@@ -74,6 +74,8 @@ def test_trailing_stop_generates_event_after_retrace() -> None:
         rule_id="trail",
         symbol="CL",
         trailing_stop=TrailingStopConfig(price_distance=3.0),
+        loss_limit=LossLimit(max_unrealized=500.0),
+        rule_type="trailing",
     )
     engine.upsert_rule(rule)
 
@@ -105,6 +107,31 @@ def test_trailing_stop_generates_event_after_retrace() -> None:
     assert "retraced" in event.message
 
 
+def test_trailing_rule_emits_loss_limit_close() -> None:
+    engine = RiskEngine()
+    rule = RiskRule(
+        rule_id="trail-loss",
+        symbol="CL",
+        trailing_stop=TrailingStopConfig(price_distance=4.0),
+        loss_limit=LossLimit(max_unrealized=150.0),
+        rule_type="trailing",
+    )
+    engine.upsert_rule(rule)
+
+    context = PositionRiskContext(
+        symbol="CL",
+        quantity=3,
+        avg_cost=100.0,
+        market_price=49.0,
+    )
+    events = engine.evaluate_position(context)
+    assert events
+    event = events[0]
+    assert event.rule_id == "trail-loss"
+    assert event.actions[0].action is RiskActionType.CLOSE_POSITION
+    assert "breaches limit" in event.message
+
+
 def test_trailing_stop_percent_tracks_profit_for_longs() -> None:
     settings = RiskEngineSettings(trailing_cooldown_seconds=0)
     engine = RiskEngine(settings=settings)
@@ -112,6 +139,8 @@ def test_trailing_stop_percent_tracks_profit_for_longs() -> None:
         rule_id="trail-percent",
         symbol="ES",
         trailing_stop=TrailingStopConfig(percent=0.25),
+        loss_limit=LossLimit(max_unrealized=1000.0),
+        rule_type="trailing",
     )
     engine.upsert_rule(rule)
 
@@ -152,6 +181,28 @@ def test_trailing_stop_percent_tracks_profit_for_longs() -> None:
     assert event.actions[0].action is RiskActionType.CLOSE_POSITION
 
 
+def test_trailing_rule_without_loss_limit_logs_warning(caplog: pytest.LogCaptureFixture) -> None:
+    engine = RiskEngine()
+    rule = RiskRule(
+        rule_id="trail-misconfig",
+        symbol="CL",
+        trailing_stop=TrailingStopConfig(price_distance=2.0),
+    )
+    engine.upsert_rule(rule)
+
+    caplog.set_level("WARNING")
+
+    context = PositionRiskContext(
+        symbol="CL",
+        quantity=1,
+        avg_cost=100.0,
+        market_price=103.0,
+    )
+    events = engine.evaluate_position(context)
+    assert events == ()
+    assert any("loss_limit" in record.message for record in caplog.records)
+
+
 def test_trailing_rule_ignores_static_offsets() -> None:
     settings = RiskEngineSettings(trailing_cooldown_seconds=0)
     engine = RiskEngine(settings=settings)
@@ -161,6 +212,7 @@ def test_trailing_rule_ignores_static_offsets() -> None:
         stop_loss_offset=20.0,
         take_profit_offset=40.0,
         trailing_stop=TrailingStopConfig(price_distance=200.0),
+        loss_limit=LossLimit(max_unrealized=5000.0),
         rule_type="trailing",
     )
     engine.upsert_rule(rule)
