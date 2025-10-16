@@ -41,9 +41,7 @@ _FALLBACK_REASONS = {
 
 def _get_market_service(request: Request) -> MarketDataService | None:
     service = getattr(request.app.state, "market_data_service", None)
-    if isinstance(service, MarketDataService):
-        return service
-    return None
+    return service
 
 
 async def _fetch_ib_bars(

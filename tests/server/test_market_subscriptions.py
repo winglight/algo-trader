@@ -4,7 +4,7 @@ from http import HTTPStatus
 
 import httpx
 import pytest
-from typing import cast
+from typing import Any, cast
 
 from src.server.market_data import (
     MarketDataServiceClient,
@@ -16,7 +16,8 @@ from src.server.market_subscriptions import MarketSubscriptionCoordinator
 @pytest.mark.anyio()
 async def test_coordinator_reuses_and_stops_subscriptions() -> None:
     calls: dict[str, int] = defaultdict(int)
-    start_payloads: list[dict[str, object]] = []
+    start_payloads: list[dict[str, Any]] = []
+    stop_payloads: list[dict[str, Any]] = []
 
     async def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -68,6 +69,7 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
             calls["stop"] += 1
             body = json.loads(request.content.decode())
             assert body["subscription_id"] == "ES"
+            stop_payloads.append(body)
             return httpx.Response(202, json={"subscription_id": "ES"})
         raise AssertionError(f"Unexpected request: {request.method} {request.url}")
 
@@ -96,12 +98,14 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
     assert second is not None
     assert second.record.enable_bars is True
     assert second.record.ref_count >= 2
+    assert second.record.owners == {"ws:client-a", "ws:client-b"}
 
     await coordinator.unsubscribe("client-a", ["market.ticker"])
-    assert calls["stop"] == 0
+    assert calls["stop"] == 1
+    assert second.record.owners == {"ws:client-b"}
 
     await coordinator.release_client("client-b")
-    assert calls["stop"] == 1
+    assert calls["stop"] == 2
 
     assert calls["list"] == 1
     assert calls["start"] == 2
@@ -109,6 +113,7 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
     # First start request should omit enable_bars while the second includes it.
     assert start_payloads[0]["enable_ticker"] is True
     assert start_payloads[0]["enable_bars"] is False
+    assert start_payloads[0]["owner_id"] == "ws:client-a"
     assert start_payloads[0]["dom_throttle_seconds"] == pytest.approx(0.1)
     assert start_payloads[0]["ticker_throttle_seconds"] == pytest.approx(0.25)
     assert start_payloads[0]["bar_throttle_seconds"] == pytest.approx(1.0)
@@ -117,6 +122,9 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
     assert start_payloads[1]["dom_throttle_seconds"] == pytest.approx(0.1)
     assert start_payloads[1]["ticker_throttle_seconds"] == pytest.approx(0.25)
     assert start_payloads[1]["bar_throttle_seconds"] == pytest.approx(1.0)
+    assert start_payloads[1]["owner_id"] == "ws:client-b"
+    assert stop_payloads[0]["owner_id"] == "ws:client-a"
+    assert stop_payloads[1]["owner_id"] == "ws:client-b"
 
     await client.aclose()
 
