@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import type {
   DomSignal,
   DomTrendPoint,
@@ -1058,15 +1058,92 @@ function MarketMonitorPanel({
               </div>
             </div>
             <div className={styles.subscriptionStatusBlock}>
-              <span>
-                实时模式：WebSocket 推送
-              </span>
-              {realtimeConnectionStatus === 'connecting' ? (
-                <span className={styles.subscriptionPending}>正在连接行情 WebSocket…</span>
-              ) : null}
-              {realtimeConnectionStatus === 'reconnecting' ? (
-                <span className={styles.subscriptionPending}>连接中断，正在尝试重新连接…</span>
-              ) : null}
+              <div className={styles.subscriptionStatusLine}>
+                {(() => {
+                  const segments: Array<{ key: string; node: ReactNode }> = [
+                    {
+                      key: 'mode',
+                      node: <span className={styles.subscriptionMode}>实时模式：WebSocket 推送</span>
+                    }
+                  ];
+
+                  if (subscriptionNotice) {
+                    segments.push({
+                      key: 'notice',
+                      node: <span className={styles.subscriptionHint}>{subscriptionNotice}</span>
+                    });
+                  }
+
+                  if (realtimeConnectionStatus === 'connecting') {
+                    segments.push({
+                      key: 'connecting',
+                      node: <span className={styles.subscriptionPending}>正在连接行情 WebSocket…</span>
+                    });
+                  }
+
+                  if (realtimeConnectionStatus === 'reconnecting') {
+                    segments.push({
+                      key: 'reconnecting',
+                      node: <span className={styles.subscriptionPending}>连接中断，正在尝试重新连接…</span>
+                    });
+                  }
+
+                  if (subscriptionStatus === 'pending') {
+                    const pendingSymbol = subscriptionMeta?.symbol ?? selectedSymbol;
+                    const pendingTimeframe = subscriptionMeta?.timeframe ?? selectedTimeframe ?? '';
+                    segments.push({
+                      key: 'pending-info',
+                      node: (
+                        <span className={styles.subscriptionPending}>
+                          等待订阅 {pendingSymbol}
+                          {pendingTimeframe ? ` · ${pendingTimeframe}` : ''}
+                        </span>
+                      )
+                    });
+                    segments.push({
+                      key: 'pending-action',
+                      node: (
+                        <span className={styles.subscriptionPending}>
+                          正在订阅 {pendingSymbol}…
+                        </span>
+                      )
+                    });
+                  }
+
+                  if (subscriptionStatus === 'ready') {
+                    segments.push({
+                      key: 'ready',
+                      node: (
+                        <span className={styles.subscriptionMeta}>
+                          实时订阅已激活
+                          {subscriptionMeta?.symbol ? ` · ${subscriptionMeta.symbol}` : ''}
+                          {subscriptionMeta?.timeframe ? ` · ${subscriptionMeta.timeframe}` : ''}
+                          {subscriptionMeta?.id ? ` · ID ${subscriptionMeta.id}` : ''}
+                        </span>
+                      )
+                    });
+                  }
+
+                  if (subscriptionStatus === 'failed' && realtimeConnectionStatus !== 'failed') {
+                    segments.push({
+                      key: 'subscription-failed',
+                      node: (
+                        <span className={styles.subscriptionError}>
+                          订阅失败：{subscriptionError ?? '请稍后再试或联系运维'}
+                        </span>
+                      )
+                    });
+                  }
+
+                  return segments.map((segment, index) => (
+                    <span key={segment.key} className={styles.subscriptionStatusItem}>
+                      {index > 0 ? <span className={styles.subscriptionSeparator}>·</span> : null}
+                      {segment.node}
+                    </span>
+                  ));
+                })()}
+              </div>
+
               {realtimeConnectionStatus === 'failed' ? (
                 <div className={styles.connectionFailedRow}>
                   <span className={styles.subscriptionError}>
@@ -1081,27 +1158,6 @@ function MarketMonitorPanel({
                     重试连接
                   </button>
                 </div>
-              ) : null}
-              {subscriptionNotice ? (
-                <span className={styles.subscriptionHint}>{subscriptionNotice}</span>
-              ) : null}
-              {subscriptionStatus === 'pending' ? (
-                <span className={styles.subscriptionPending}>
-                  正在订阅 {subscriptionMeta?.symbol ?? selectedSymbol}…
-                </span>
-              ) : null}
-              {subscriptionStatus === 'ready' ? (
-                <span className={styles.subscriptionMeta}>
-                  实时订阅已激活
-                  {subscriptionMeta?.symbol ? ` · ${subscriptionMeta.symbol}` : ''}
-                  {subscriptionMeta?.timeframe ? ` · ${subscriptionMeta.timeframe}` : ''}
-                  {subscriptionMeta?.id ? ` · ID ${subscriptionMeta.id}` : ''}
-                </span>
-              ) : null}
-              {subscriptionStatus === 'failed' && realtimeConnectionStatus !== 'failed' ? (
-                <span className={styles.subscriptionError}>
-                  订阅失败：{subscriptionError ?? '请稍后再试或联系运维'}
-                </span>
               ) : null}
             </div>
           </div>
