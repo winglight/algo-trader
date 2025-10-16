@@ -14,6 +14,7 @@
     "src/services/config.test.ts",
     "src/services/ordersApi.test.ts",
     "src/services/marketRealtime.test.ts",
+    "src/services/accountApi.test.ts",
     "src/services/marketDirectoryApi.test.ts",
     "src/services/strategyRealtime.integration.test.ts",
     "src/utils/timezone.test.ts",
