@@ -113,6 +113,10 @@ const parseNullableNumber = (value: string): number | null => {
   return parsed;
 };
 
+const isPositiveFiniteNumber = (value: number | null | undefined): value is number => {
+  return value != null && Number.isFinite(value) && value > 0;
+};
+
 const formatCurrency = (value: number | null): string => {
   if (value == null || Number.isNaN(value)) {
     return '—';
@@ -260,6 +264,8 @@ const createInitialState = (
     multiplierSl:
       rule?.atrConfig?.multiplierSl != null
         ? String(rule.atrConfig.multiplierSl)
+        : rule?.atrMultiplier != null
+          ? String(rule.atrMultiplier)
         : defaults?.atrConfig?.multiplierSl != null
           ? String(defaults.atrConfig.multiplierSl)
           : DEFAULT_ATR_CONFIG.multiplierSl,
@@ -290,10 +296,17 @@ function RiskRuleEditorModal({
   onClose
 }: RiskRuleEditorModalProps) {
   const [form, setForm] = useState<FormState>(() => createInitialState(rule, defaults));
+  const [protectiveStopAcknowledged, setProtectiveStopAcknowledged] = useState<boolean>(
+    form.type !== 'trailing'
+  );
+  const [localError, setLocalError] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
-      setForm(createInitialState(rule, defaults));
+      const nextState = createInitialState(rule, defaults);
+      setForm(nextState);
+      setProtectiveStopAcknowledged(nextState.type !== 'trailing');
+      setLocalError(null);
     }
   }, [open, rule, defaults]);
 
@@ -310,6 +323,117 @@ function RiskRuleEditorModal({
   const recommendedTakeProfitOffset = recommended?.takeProfitOffset ?? null;
   const recommendedStopLossRatio = formatRatioPercent(recommended?.stopLossRatio);
   const recommendedTakeProfitRatio = formatRatioPercent(recommended?.takeProfitRatio);
+
+  const trailingDistanceValue = useMemo(() => {
+    if (form.type !== 'trailing') {
+      return null;
+    }
+    return parseNullableNumber(form.trailingDistance);
+  }, [form.trailingDistance, form.type]);
+
+  const trailingPercentValue = useMemo(() => {
+    if (form.type !== 'trailing') {
+      return null;
+    }
+    return parseNullableNumber(form.trailingPercent);
+  }, [form.trailingPercent, form.type]);
+
+  const recommendedLossLimit = useMemo(() => {
+    if (form.type !== 'trailing') {
+      return { amount: null as number | null, percent: null as number | null };
+    }
+
+    const absQuantity = quantity != null && Number.isFinite(quantity) ? Math.abs(quantity) : null;
+    const safeBasePrice = basePrice != null && Number.isFinite(basePrice) ? Math.abs(basePrice) : null;
+    const distance = trailingDistanceValue != null && Number.isFinite(trailingDistanceValue)
+      ? Math.abs(trailingDistanceValue)
+      : null;
+    const percent = trailingPercentValue != null && Number.isFinite(trailingPercentValue)
+      ? Math.abs(trailingPercentValue)
+      : null;
+
+    let amount: number | null = null;
+    let percentLimit: number | null = null;
+
+    if (percent != null) {
+      percentLimit = percent;
+    } else if (distance != null && safeBasePrice != null && safeBasePrice > 1e-9) {
+      percentLimit = distance / safeBasePrice;
+    }
+
+    if (distance != null && absQuantity != null && absQuantity > 0) {
+      amount = distance * absQuantity;
+    } else if (
+      percent != null &&
+      safeBasePrice != null &&
+      safeBasePrice > 1e-9 &&
+      absQuantity != null &&
+      absQuantity > 0
+    ) {
+      amount = percent * safeBasePrice * absQuantity;
+    }
+
+    if (amount != null && !Number.isFinite(amount)) {
+      amount = null;
+    }
+    if (percentLimit != null && !Number.isFinite(percentLimit)) {
+      percentLimit = null;
+    }
+
+    return { amount, percent: percentLimit };
+  }, [
+    basePrice,
+    direction,
+    form.type,
+    quantity,
+    trailingDistanceValue,
+    trailingPercentValue
+  ]);
+
+  const recommendedLossLimitKey = useMemo(() => {
+    const amountKey =
+      recommendedLossLimit.amount != null ? recommendedLossLimit.amount.toFixed(6) : 'none';
+    const percentKey =
+      recommendedLossLimit.percent != null ? recommendedLossLimit.percent.toFixed(6) : 'none';
+    const directionKey = direction ?? 'none';
+    return `${amountKey}|${percentKey}|${directionKey}`;
+  }, [direction, recommendedLossLimit.amount, recommendedLossLimit.percent]);
+
+  useEffect(() => {
+    if (form.type === 'trailing') {
+      setProtectiveStopAcknowledged(false);
+    }
+  }, [form.type, recommendedLossLimitKey]);
+
+  const lossLimitNumbers = useMemo(
+    () => ({
+      maxUnrealized: parseNullableNumber(form.lossLimit.maxUnrealized),
+      maxUnrealizedPct: parseNullableNumber(form.lossLimit.maxUnrealizedPct)
+    }),
+    [form.lossLimit.maxUnrealized, form.lossLimit.maxUnrealizedPct]
+  );
+
+  const hasLossLimitValue =
+    isPositiveFiniteNumber(lossLimitNumbers.maxUnrealized) ||
+    isPositiveFiniteNumber(lossLimitNumbers.maxUnrealizedPct);
+
+  const hasDirectionContext = direction === 'long' || direction === 'short';
+
+  const canApplyRecommendedLossLimit =
+    hasDirectionContext &&
+    ((recommendedLossLimit.amount != null && recommendedLossLimit.amount > 0) ||
+      (recommendedLossLimit.percent != null && recommendedLossLimit.percent > 0));
+
+  const recommendedLossAmountText =
+    hasDirectionContext && recommendedLossLimit.amount != null && recommendedLossLimit.amount > 0
+      ? formatCurrency(-recommendedLossLimit.amount)
+      : null;
+  const recommendedLossPercentText =
+    recommendedLossLimit.percent != null && recommendedLossLimit.percent > 0
+      ? formatRatioPercent(recommendedLossLimit.percent)
+      : null;
+
+  const effectiveError = localError ?? error ?? null;
 
   const referenceChips = useMemo(() => {
     const chips: string[] = [];
@@ -403,8 +527,42 @@ function RiskRuleEditorModal({
         : styles.previewValueNegative
   );
 
+  const handleApplyRecommendedLossLimit = () => {
+    if (!canApplyRecommendedLossLimit) {
+      return;
+    }
+    setForm((previous) => {
+      const nextLossLimit = { ...previous.lossLimit };
+      if (recommendedLossLimit.amount != null && recommendedLossLimit.amount > 0) {
+        nextLossLimit.maxUnrealized = recommendedLossLimit.amount.toFixed(2);
+      }
+      if (recommendedLossLimit.percent != null && recommendedLossLimit.percent > 0) {
+        nextLossLimit.maxUnrealizedPct = recommendedLossLimit.percent.toFixed(4);
+      }
+      return { ...previous, lossLimit: nextLossLimit };
+    });
+    setProtectiveStopAcknowledged(true);
+    setLocalError(null);
+  };
+
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+
+    setLocalError(null);
+
+    if (form.type === 'trailing') {
+      if (!hasLossLimitValue) {
+        setLocalError('请先设置保护性止损阈值（金额或比例需大于 0）。');
+        return;
+      }
+      if (!protectiveStopAcknowledged) {
+        setLocalError('请勾选确认，确保保护性止损阈值已核对或覆盖。');
+        return;
+      }
+    }
+
+    const maxUnrealizedNumber = parseNullableNumber(form.lossLimit.maxUnrealized);
+    const maxUnrealizedPctNumber = parseNullableNumber(form.lossLimit.maxUnrealizedPct);
 
     const payload: UpsertRiskRuleInput = {
       ruleId: rule?.id,
@@ -423,12 +581,18 @@ function RiskRuleEditorModal({
         maxShort: parseNullableNumber(form.positionLimit.maxShort)
       },
       lossLimit: {
-        maxUnrealized: parseNullableNumber(form.lossLimit.maxUnrealized),
-        maxUnrealizedPct: parseNullableNumber(form.lossLimit.maxUnrealizedPct)
+        maxUnrealized:
+          maxUnrealizedNumber != null && Number.isFinite(maxUnrealizedNumber)
+            ? Math.abs(maxUnrealizedNumber)
+            : null,
+        maxUnrealizedPct:
+          maxUnrealizedPctNumber != null && Number.isFinite(maxUnrealizedPctNumber)
+            ? Math.abs(maxUnrealizedPctNumber)
+            : null
       },
       notes: form.notes.trim() || null,
       atrConfig:
-        form.type === 'trailing'
+        form.type === 'trailing' || form.type === 'atr_trailing'
           ? {
               lookback: parseNullableNumber(form.atrConfig.lookback),
               barMinutes: parseNullableNumber(form.atrConfig.barMinutes),
@@ -493,15 +657,19 @@ function RiskRuleEditorModal({
               <select
                 className={styles.select}
                 value={form.type}
-                onChange={(event) =>
+                onChange={(event) => {
+                  const nextType = event.target.value as RiskRuleFormType;
                   setForm((previous) => ({
                     ...previous,
-                    type: event.target.value as RiskRuleFormType
-                  }))
-                }
+                    type: nextType
+                  }));
+                  setLocalError(null);
+                  setProtectiveStopAcknowledged(nextType !== 'trailing');
+                }}
               >
                 <option value="fixed">固定</option>
-                <option value="trailing">跟踪 (ATR)</option>
+                <option value="trailing">价格跟踪</option>
+                <option value="atr_trailing">ATR 跟踪</option>
               </select>
             </label>
           </div>
@@ -519,7 +687,11 @@ function RiskRuleEditorModal({
         <section className={styles.section}>
           <div className={styles.sectionHeader}>
             <h3 className={styles.sectionTitle}>
-              {form.type === 'fixed' ? '固定止损 / 止盈' : '跟踪参数'}
+              {form.type === 'fixed'
+                ? '固定止损 / 止盈'
+                : form.type === 'atr_trailing'
+                  ? 'ATR 跟踪参数'
+                  : '跟踪参数'}
             </h3>
           </div>
 
@@ -781,6 +953,66 @@ function RiskRuleEditorModal({
           <div className={styles.sectionHeader}>
             <h3 className={styles.sectionTitle}>仓位与亏损限制</h3>
           </div>
+          {form.type === 'trailing' ? (
+            <div className={styles.protectiveNotice}>
+              <div className={styles.protectiveHeader}>
+                <span className={styles.protectiveBadge}>保护性止损</span>
+                <p className={styles.protectiveText}>
+                  跟踪规则需要配合保护性止损阈值；系统会根据基准价、方向与仓位规模给出建议，
+                  也可根据策略自行调整。
+                </p>
+              </div>
+              <div className={styles.protectiveMetrics}>
+                {recommendedLossAmountText ? (
+                  <span className={styles.protectiveMetric}>
+                    建议金额阈值：<strong>{recommendedLossAmountText}</strong>
+                  </span>
+                ) : null}
+                {recommendedLossPercentText ? (
+                  <span className={styles.protectiveMetric}>
+                    建议比例阈值：<strong>{recommendedLossPercentText}</strong>
+                  </span>
+                ) : null}
+                {!recommendedLossAmountText && !recommendedLossPercentText ? (
+                  <span className={styles.protectiveMetricMuted}>
+                    暂无法计算建议值，请补充基准价、仓位手数或回撤参数。
+                  </span>
+                ) : null}
+              </div>
+              <div className={styles.protectiveActions}>
+                <button
+                  type="button"
+                  className={styles.protectiveApplyButton}
+                  onClick={handleApplyRecommendedLossLimit}
+                  disabled={!canApplyRecommendedLossLimit}
+                  title={
+                    canApplyRecommendedLossLimit
+                      ? '使用系统建议的保护性止损阈值'
+                      : '补充行情上下文后可计算建议阈值'
+                  }
+                >
+                  使用建议值
+                </button>
+                <label className={styles.protectiveCheckbox}>
+                  <input
+                    type="checkbox"
+                    checked={protectiveStopAcknowledged}
+                    disabled={!hasLossLimitValue}
+                    onChange={(event) => {
+                      setProtectiveStopAcknowledged(event.target.checked);
+                      if (event.target.checked) {
+                        setLocalError(null);
+                      }
+                    }}
+                  />
+                  <span>我已确认保护性止损阈值</span>
+                </label>
+              </div>
+              {!hasLossLimitValue ? (
+                <p className={styles.protectiveHint}>填写金额或比例后方可确认。</p>
+              ) : null}
+            </div>
+          ) : null}
           <div className={styles.gridThreeCols}>
             <label className={styles.field}>
               <span className={styles.label}>净头寸上限</span>
@@ -836,12 +1068,17 @@ function RiskRuleEditorModal({
                 type="number"
                 step="0.01"
                 value={form.lossLimit.maxUnrealized}
-                onChange={(event) =>
+                onChange={(event) => {
+                  const value = event.target.value;
                   setForm((previous) => ({
                     ...previous,
-                    lossLimit: { ...previous.lossLimit, maxUnrealized: event.target.value }
-                  }))
-                }
+                    lossLimit: { ...previous.lossLimit, maxUnrealized: value }
+                  }));
+                  if (form.type === 'trailing') {
+                    setProtectiveStopAcknowledged(false);
+                  }
+                  setLocalError(null);
+                }}
               />
             </label>
             <label className={styles.field}>
@@ -851,12 +1088,17 @@ function RiskRuleEditorModal({
                 type="number"
                 step="0.01"
                 value={form.lossLimit.maxUnrealizedPct}
-                onChange={(event) =>
+                onChange={(event) => {
+                  const value = event.target.value;
                   setForm((previous) => ({
                     ...previous,
-                    lossLimit: { ...previous.lossLimit, maxUnrealizedPct: event.target.value }
-                  }))
-                }
+                    lossLimit: { ...previous.lossLimit, maxUnrealizedPct: value }
+                  }));
+                  if (form.type === 'trailing') {
+                    setProtectiveStopAcknowledged(false);
+                  }
+                  setLocalError(null);
+                }}
               />
             </label>
           </div>
@@ -877,7 +1119,7 @@ function RiskRuleEditorModal({
           </label>
         </section>
 
-        {error ? <div className={styles.error}>{error}</div> : null}
+        {effectiveError ? <div className={styles.error}>{effectiveError}</div> : null}
 
         <div className={styles.footer}>
           <button

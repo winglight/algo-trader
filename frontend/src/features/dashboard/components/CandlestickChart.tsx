@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState, useCallback, useEffect } from 'react';
 import type { PointerEvent as ReactPointerEvent, WheelEvent } from 'react';
 import type { MarketBar } from '../types';
+import { DEFAULT_MARKET_TIMEZONE, formatWithTimezone } from '../../../utils/timezone.js';
 import styles from './ChartArea.module.css';
 
 export interface PriceOverlay {
@@ -18,6 +19,9 @@ interface CandlestickChartProps {
   height?: number;
   overlays?: PriceOverlay[];
 }
+
+const CHART_LOCALE = 'zh-CN';
+const CHART_TIMEZONE = DEFAULT_MARKET_TIMEZONE;
 
 const mapRange = (value: number, minValue: number, maxValue: number, size: number): number => {
   if (minValue === maxValue) {
@@ -40,19 +44,19 @@ const formatTime = (timestamp: string | number): string => {
   const now = new Date();
   const diffDays = Math.abs(now.getTime() - date.getTime()) / (1000 * 60 * 60 * 24);
 
-  if (diffDays >= 1) {
-    return date.toLocaleString('zh-CN', {
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit'
-    });
-  }
+  const formatted = diffDays >= 1
+    ? formatWithTimezone(date, {
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit'
+      }, CHART_LOCALE, CHART_TIMEZONE)
+    : formatWithTimezone(date, {
+        hour: '2-digit',
+        minute: '2-digit'
+      }, CHART_LOCALE, CHART_TIMEZONE);
 
-  return date.toLocaleTimeString('zh-CN', {
-    hour: '2-digit',
-    minute: '2-digit'
-  });
+  return formatted ?? '--:--';
 };
 
 // 生成价格刻度
@@ -609,11 +613,18 @@ function CandlestickChart({ bars, height = 400, overlays = [] }: CandlestickChar
           <div>
             时间：
             {tooltipDate
-              ? tooltipDate.toLocaleString('zh-CN', {
-                hour: '2-digit',
-                minute: '2-digit',
-                second: '2-digit'
-              })
+              ? (
+                  formatWithTimezone(
+                    tooltipDate,
+                    {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                      second: '2-digit'
+                    },
+                    CHART_LOCALE,
+                    CHART_TIMEZONE
+                  ) ?? '--:--:--'
+                )
               : '--:--:--'}
           </div>
           <div>开：{(hoveredBar.open ?? 0).toFixed(2)}</div>
