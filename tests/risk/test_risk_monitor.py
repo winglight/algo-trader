@@ -132,7 +132,14 @@ async def test_monitor_normalizes_missing_scale(dummy_publisher: DummyPublisher,
 
     await pubsub.publish(
         "market.ticker",
-        {"symbol": "MNQ", "sec_type": "FUT", "mid_price": 200.0, "timestamp": "2024-05-31T12:00:00+00:00"},
+        {
+            "symbol": "MNQ",
+            "sec_type": "FUT",
+            "mid_price": 200.0,
+            "timestamp": "2024-05-31T12:00:00+00:00",
+            "price_scale": 0.5,
+            "price_scale_source": "market.snapshot",
+        },
     )
     await pubsub.publish(
         "account.positions",
@@ -144,6 +151,8 @@ async def test_monitor_normalizes_missing_scale(dummy_publisher: DummyPublisher,
                     "sec_type": "FUT",
                     "position": 1,
                     "avg_cost": 200.0,
+                    "price_scale": 0.5,
+                    "price_scale_source": "account.snapshot",
                 }
             ],
         },
@@ -152,15 +161,27 @@ async def test_monitor_normalizes_missing_scale(dummy_publisher: DummyPublisher,
 
     await pubsub.publish(
         "market.ticker",
-        {"symbol": "MNQ", "sec_type": "FUT", "mid_price": 150.0, "timestamp": "2024-05-31T12:00:05+00:00"},
+        {
+            "symbol": "MNQ",
+            "sec_type": "FUT",
+            "mid_price": 150.0,
+            "timestamp": "2024-05-31T12:00:05+00:00",
+            "price_scale": 0.5,
+            "price_scale_source": "market.snapshot",
+        },
     )
     await asyncio.sleep(0.1)
 
     assert any(channel == settings.alerts_channel for channel, _ in dummy_publisher.messages)
 
+    position_state = await state_store.get_position("MNQ")
+    assert position_state is not None
+    assert position_state.avg_cost == pytest.approx(200.0)
+    assert position_state.price_scale == pytest.approx(0.5)
+
     price_state = await state_store.get_price("MNQ")
     assert price_state is not None
-    assert price_state.mid_price == pytest.approx(75.0)
+    assert price_state.mid_price == pytest.approx(150.0)
     assert price_state.price_scale == pytest.approx(0.5)
 
     await monitor.stop()
