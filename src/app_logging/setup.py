@@ -48,6 +48,16 @@ def _coerce_level(level: Any) -> int:
     return int(level)
 
 
+def _remove_managed_handlers(logger: logging.Logger) -> None:
+    for existing in list(logger.handlers):
+        if getattr(existing, "_algo_trader_managed", False):
+            logger.removeHandler(existing)
+            try:
+                existing.close()
+            except Exception:
+                pass
+
+
 def setup_logging(config: LoggingConfig) -> logging.Logger:
     """Configure and return a logger for the provided configuration."""
 
@@ -81,6 +91,12 @@ def setup_logging(config: LoggingConfig) -> logging.Logger:
     handler.setFormatter(formatter)
 
     handler._algo_trader_managed = True  # type: ignore[attr-defined]
+
+    handler_logger_name = config.handler_logger_name or config.module_name
+    handler_logger = logging.getLogger(handler_logger_name)
+    handler_logger.setLevel(level)
+    _remove_managed_handlers(handler_logger)
+    handler_logger.addHandler(handler)
 
     logger = logging.getLogger(config.module_name)
     logger.setLevel(level)
@@ -120,6 +136,7 @@ def setup_logging(config: LoggingConfig) -> logging.Logger:
         "log_path": str(Path(log_path)),
         "level": logging.getLevelName(level),
         "stream_enabled": stream_handler is not None,
+        "handler_logger": handler_logger_name,
     }
     logger.debug("Logger configured", extra=extra)
     return logger
