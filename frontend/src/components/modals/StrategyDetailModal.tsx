@@ -48,11 +48,14 @@ function StrategyDetailModal({
       variant="frameless"
       headerActions={
         strategy && onDelete ? (
-          <div className={styles.headerActions}>
-            <button type="button" className={styles.deleteButton} onClick={handleDelete}>
-              删除
-            </button>
-          </div>
+          <button
+            type="button"
+            className={styles.deleteButton}
+            onClick={handleDelete}
+            aria-label={strategy ? `删除策略 ${strategy.name}` : '删除策略'}
+          >
+            删除
+          </button>
         ) : undefined
       }
     >
