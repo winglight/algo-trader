@@ -84,6 +84,14 @@ def test_optimizer_optimize_routes(tmp_path, monkeypatch):
         assert created.status_code == 201
         plan_id = created.json()["plan"]["id"]
 
+        updated = client.patch(
+            f"/optimize/plans/{plan_id}",
+            json={"name": "Plan A2", "frequency_minutes": 30},
+        )
+        assert updated.status_code == 200
+        assert updated.json()["plan"]["name"] == "Plan A2"
+        assert updated.json()["plan"]["frequency_minutes"] == 30
+
         listing = client.get("/optimize/plans")
         assert listing.status_code == 200
         assert listing.json()["plans"][0]["id"] == plan_id
