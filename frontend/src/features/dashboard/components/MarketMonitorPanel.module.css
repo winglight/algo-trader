@@ -185,33 +185,6 @@
   color: var(--color-text-secondary);
 }
 
-.summaryGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 1.2rem;
-  align-items: stretch;
-}
-
-.performanceCard,
-.positionCard {
-  background: var(--color-surface);
-  border: 1px solid var(--color-border-subtle);
-  border-radius: 14px;
-  padding: 1rem 1.1rem;
-  display: grid;
-  grid-auto-rows: min-content;
-  align-content: start;
-  gap: 0.85rem;
-  font-variant-numeric: tabular-nums;
-}
-
-.summaryLabel {
-  font-size: 0.78rem;
-  font-weight: 600;
-  color: var(--color-text-secondary);
-  letter-spacing: 0.02em;
-}
-
 .summaryValuePrimary {
   font-size: 1.25rem;
   font-weight: 600;
@@ -224,61 +197,8 @@
 }
 
 
-.performanceCard {
-  gap: 1rem;
-  overflow: visible;
-}
-
 .summaryInlinePercent {
   white-space: nowrap;
-}
-
-.performanceHeading {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  padding-bottom: 0.65rem;
-  border-bottom: 1px solid var(--color-border-subtle);
-}
-
-.intradayHeading {
-  display: flex;
-  align-items: baseline;
-  gap: 0.4rem;
-  font-size: 0.74rem;
-  letter-spacing: 0.02em;
-  color: var(--color-text-tertiary);
-}
-
-.intradayTitle {
-  font-weight: 600;
-  color: var(--color-text-secondary);
-}
-
-.intradaySubtitle {
-  font-weight: 500;
-}
-
-.performanceDistribution {
-  display: grid;
-  gap: 0.75rem;
-  margin-top: 0.25rem;
-}
-
-.summaryHeader {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: baseline;
-  gap: 0.75rem;
-}
-
-.summaryValues {
-  display: grid;
-  justify-self: end;
-  justify-items: end;
-  align-content: start;
-  gap: 0.2rem;
-  text-align: right;
 }
 
 .rangeTrack {
@@ -356,47 +276,6 @@
   font-size: 0.74rem;
   font-weight: 600;
   color: var(--color-text-primary);
-}
-
-.distributionMarkers {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-  gap: 0.5rem 0.75rem;
-  align-items: baseline;
-  justify-items: start;
-}
-
-.distributionMarker {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 0.35rem;
-}
-
-.distributionMarkerLabel {
-  font-size: 0.72rem;
-  color: var(--color-text-tertiary);
-  letter-spacing: 0.04em;
-}
-
-.distributionMarkerValue {
-  font-size: 0.82rem;
-  font-weight: 600;
-  color: var(--color-text-primary);
-}
-
-.distributionMarkerLow {
-}
-
-.distributionMarkerOpen {
-}
-
-.distributionMarkerClose .distributionMarkerLabel,
-.distributionMarkerClose .distributionMarkerValue {
-  color: #dc2626;
-}
-
-.distributionMarkerHigh {
 }
 
 .rangeMarkerLow .rangeMarkerDot {
