@@ -277,6 +277,11 @@ export const resolveRiskPrice = (
     const desired = price ?? trough;
     return Math.min(desired, stop - Math.max(MIN_TAKE_PROFIT_GAP, 0));
   }
+  const explicit =
+    type === 'stopLoss' ? rule.stopLossPrice : rule.takeProfitPrice;
+  if (explicit != null && Number.isFinite(explicit)) {
+    return explicit;
+  }
   const base = position?.avgPrice;
   if (base == null || Number.isNaN(base)) {
     return null;
