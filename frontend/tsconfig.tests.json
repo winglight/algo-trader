@@ -16,6 +16,7 @@
     "src/services/marketRealtime.test.ts",
     "src/services/marketDirectoryApi.test.ts",
     "src/services/strategyRealtime.integration.test.ts",
+    "src/utils/timezone.test.ts",
     "src/store/thunks/optimizer.domCoverage.test.ts",
     "src/store/slices/strategiesSlice.detail.test.ts",
     "src/store/slices/monitorSlice.test.ts",

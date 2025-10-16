@@ -1,6 +1,29 @@
 const ISO_TIMEZONE_SUFFIX = /(Z|z|[+-]\d{2}:?\d{2})$/;
 
-export const DEFAULT_MARKET_TIMEZONE = 'Asia/Shanghai';
+const FALLBACK_MARKET_TIMEZONE = 'Asia/Shanghai';
+
+const resolveBrowserTimeZone = (): string | null => {
+  if (typeof Intl === 'undefined' || typeof Intl.DateTimeFormat !== 'function') {
+    return null;
+  }
+
+  try {
+    const { timeZone } = Intl.DateTimeFormat().resolvedOptions();
+    if (typeof timeZone === 'string' && timeZone.trim()) {
+      return timeZone;
+    }
+  } catch (error) {
+    if (!(error instanceof RangeError)) {
+      throw error;
+    }
+  }
+
+  return null;
+};
+
+const detectedTimeZone = resolveBrowserTimeZone();
+
+export const DEFAULT_MARKET_TIMEZONE = detectedTimeZone ?? FALLBACK_MARKET_TIMEZONE;
 
 const ensureTimePortion = (value: string): string => {
   if (value.includes('T')) {
