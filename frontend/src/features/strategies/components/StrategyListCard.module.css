@@ -133,8 +133,10 @@
 
 .actions {
   display: flex;
-  align-items: center;
-  justify-content: flex-end;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 8px;
 }
 
 .actionButton {
@@ -157,4 +159,15 @@
 .actionButton:disabled {
   opacity: 0.6;
   cursor: default;
+}
+
+.deleteButton {
+  background: rgba(248, 113, 113, 0.12);
+  color: #fecaca;
+  border-color: rgba(248, 113, 113, 0.45);
+}
+
+.deleteButton:hover:not(:disabled) {
+  background: rgba(248, 113, 113, 0.28);
+  border-color: rgba(248, 113, 113, 0.7);
 }

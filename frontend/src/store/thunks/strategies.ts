@@ -41,7 +41,9 @@ import {
   getStrategyCandlesSnapshot,
   type StrategyCandlesParams,
   updateStrategyParametersRequest,
-  type StrategyParameterUpdateParams
+  type StrategyParameterUpdateParams,
+  deleteStrategyRequest,
+  type StrategyDeleteParams
 } from '@services/strategyApi';
 
 export const loadStrategies = createAsyncThunk<StrategyItem[], void, { state: RootState }>(
@@ -254,6 +256,19 @@ export const stopStrategy = createAsyncThunk<
   }
   const record = await stopStrategyRequest(token, params);
   return mapRecordToItem(record);
+});
+
+export const deleteStrategy = createAsyncThunk<
+  string,
+  StrategyDeleteParams,
+  { state: RootState }
+>('strategies/delete', async (params, thunkAPI) => {
+  const token = thunkAPI.getState().auth.token;
+  if (!token) {
+    throw new Error('缺少访问令牌，无法删除策略');
+  }
+  await deleteStrategyRequest(token, params);
+  return params.strategyId;
 });
 
 export const createStrategy = createAsyncThunk<
