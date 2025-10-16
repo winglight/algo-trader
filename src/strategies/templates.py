@@ -36,6 +36,44 @@ __all__ = [
 ]
 
 
+_CONTRACT_METADATA_KEYS: tuple[str, ...] = (
+    "subscription_id",
+    "symbol",
+    "sec_type",
+    "exchange",
+    "currency",
+    "local_symbol",
+    "trading_class",
+    "primary_exchange",
+)
+
+
+def _extract_contract_metadata(*sources: Mapping[str, Any] | None) -> Dict[str, Any]:
+    """Merge contract metadata fields from *sources* into a flat mapping."""
+
+    merged: Dict[str, Any] = {}
+    for source in sources:
+        if not isinstance(source, Mapping):
+            continue
+        stack: list[Mapping[str, Any]] = [source]
+        contract = source.get("contract")
+        if isinstance(contract, Mapping):
+            stack.append(contract)
+        for candidate in stack:
+            for key in _CONTRACT_METADATA_KEYS:
+                if key in merged:
+                    continue
+                value = candidate.get(key)
+                if value is None:
+                    continue
+                if isinstance(value, str):
+                    value = value.strip()
+                    if not value:
+                        continue
+                merged[key] = value
+    return merged
+
+
 @dataclass(slots=True)
 class StrategySignal:
     """Simple representation of an order signal produced by a strategy."""
@@ -46,8 +84,10 @@ class StrategySignal:
     metadata: Dict[str, Any]
 
     def as_dict(self) -> Dict[str, Any]:
-        payload = dict(self.metadata)
+        metadata = dict(self.metadata)
+        payload = dict(metadata)
         payload.update({"side": self.side, "quantity": self.quantity, "reason": self.reason})
+        payload["metadata"] = metadata
         return payload
 
 
@@ -651,6 +691,7 @@ class DomStructureStrategy(StrategyTemplate):
             return
         tick_size = self._tick_size()
         stacking_key = "stacking_intensity_buy" if zone == "support" else "stacking_intensity_sell"
+        contract_metadata = _extract_contract_metadata(snapshot.metadata)
         metadata = {
             "zone": zone,
             "mid_price": mid_price,
@@ -675,6 +716,18 @@ class DomStructureStrategy(StrategyTemplate):
             },
             "conditions": dict(condition_flags),
         }
+        if contract_metadata:
+            metadata.update(contract_metadata)
+        if "subscription_id" not in metadata:
+            subscription = None
+            if isinstance(snapshot.metadata, Mapping):
+                subscription = snapshot.metadata.get("subscription_id")
+            metadata["subscription_id"] = subscription or self.symbol or snapshot.symbol
+        if "symbol" not in metadata or not metadata["symbol"]:
+            fallback_symbol = None
+            if isinstance(snapshot.metadata, Mapping):
+                fallback_symbol = snapshot.metadata.get("symbol")
+            metadata["symbol"] = fallback_symbol or snapshot.symbol
         signal = StrategySignal(
             side=side,
             quantity=quantity,
@@ -709,15 +762,30 @@ class DomStructureStrategy(StrategyTemplate):
             event_timestamp = timestamp.isoformat()
         else:
             event_timestamp = datetime.now(timezone.utc).isoformat()
+        event_metadata = dict(signal.metadata)
+        if "subscription_id" not in event_metadata:
+            subscription = None
+            if isinstance(snapshot.metadata, Mapping):
+                subscription = snapshot.metadata.get("subscription_id")
+            event_metadata["subscription_id"] = subscription or self.symbol or snapshot.symbol
+        if "symbol" not in event_metadata or not event_metadata["symbol"]:
+            fallback_symbol = None
+            if isinstance(snapshot.metadata, Mapping):
+                fallback_symbol = snapshot.metadata.get("symbol")
+            event_metadata["symbol"] = fallback_symbol or snapshot.symbol
         event: Dict[str, Any] = {
             "type": "dom_structure_signal",
             "side": signal.side,
             "quantity": signal.quantity,
             "reason": signal.reason,
-            "symbol": snapshot.symbol,
+            "symbol": event_metadata.get("symbol", snapshot.symbol),
             "timestamp": event_timestamp,
-            "metadata": dict(signal.metadata),
+            "metadata": event_metadata,
         }
+        for key in _CONTRACT_METADATA_KEYS:
+            value = event_metadata.get(key)
+            if value is not None:
+                event[key] = value
         try:
             result = dispatcher(self.name, event)
             if asyncio.iscoroutine(result):
@@ -1124,6 +1192,25 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
             return
 
         side = "BUY" if imbalance > 0 else "SELL"
+        snapshot_metadata: Mapping[str, Any] | None = None
+        snapshot_payload = event.get("snapshot")
+        if isinstance(snapshot_payload, Mapping):
+            candidate = snapshot_payload.get("metadata")
+            if isinstance(candidate, Mapping):
+                snapshot_metadata = candidate
+        event_metadata = event.get("metadata") if isinstance(event.get("metadata"), Mapping) else None
+        contract_metadata = _extract_contract_metadata(event_metadata, snapshot_metadata)
+        if "subscription_id" not in contract_metadata:
+            subscription = event.get("subscription_id")
+            if isinstance(subscription, str) and subscription.strip():
+                contract_metadata["subscription_id"] = subscription.strip()
+        metadata_symbol = contract_metadata.get("symbol")
+        if not metadata_symbol:
+            candidate_symbol = event.get("symbol")
+            if isinstance(candidate_symbol, str) and candidate_symbol.strip():
+                metadata_symbol = candidate_symbol.strip()
+            elif isinstance(self.symbol, str) and self.symbol.strip():
+                metadata_symbol = self.symbol.strip()
         signal = StrategySignal(
             side=side,
             quantity=quantity,
@@ -1132,8 +1219,11 @@ class DomMomentumStrategy(DOMSubscriptionStrategy, StrategyTemplate):
                 "imbalance": imbalance,
                 "bid_volume": bid_pressure,
                 "ask_volume": ask_pressure,
+                **contract_metadata,
             },
         )
+        if metadata_symbol:
+            signal.metadata.setdefault("symbol", metadata_symbol)
         self._signals.append(signal)
         self._last_signal_time = now
 
