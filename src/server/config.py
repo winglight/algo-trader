@@ -133,7 +133,7 @@ class AppSettings:
     orders_service_url: str | None = None
     orders_request_timeout: float = 5.0
     market_data_service_url: str | None = None
-    market_data_request_timeout: float = 5.0
+    market_data_request_timeout: float = 20.0
     market_data_poll_interval: float = 2.0
     market_data_poll_interval_min: float = 1.0
     market_data_poll_interval_max: float = 12.0
