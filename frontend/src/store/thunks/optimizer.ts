@@ -9,9 +9,7 @@ import {
   getOptimizerJobResult,
   getOptimizerJobSnapshot,
   listOptimizerJobs,
-  submitOptimizerJobRequest,
-  type OptimizerJobResultResponseData,
-  type OptimizerJobSubmissionParams
+  type OptimizerJobResultResponseData
 } from '@services/optimizerApi';
 import { fetchOptimizerDomCoverage } from '@services/optimizerApi';
 
@@ -40,18 +38,6 @@ export const refreshOptimizerJob = createAsyncThunk<OptimizerJobItem, { jobId: s
     return getOptimizerJobSnapshot(token, params.jobId);
   }
 );
-
-export const submitOptimizerJob = createAsyncThunk<
-  OptimizerJobItem,
-  OptimizerJobSubmissionParams,
-  { state: RootState }
->('optimizer/submitJob', async (params, thunkAPI) => {
-  const token = thunkAPI.getState().auth.token;
-  if (!token) {
-    throw new Error('缺少访问令牌，无法提交优化任务');
-  }
-  return submitOptimizerJobRequest(token, params);
-});
 
 export const loadOptimizerJobResult = createAsyncThunk<
   OptimizerJobResultResponseData,

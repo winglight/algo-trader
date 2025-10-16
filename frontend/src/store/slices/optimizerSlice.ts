@@ -9,8 +9,7 @@ import {
   loadOptimizerDomCoverage,
   loadOptimizerJobResult,
   loadOptimizerJobs,
-  refreshOptimizerJob,
-  submitOptimizerJob
+  refreshOptimizerJob
 } from '@store/thunks/optimizer';
 
 export type RequestStatus = 'idle' | 'loading' | 'succeeded' | 'failed';
@@ -21,9 +20,6 @@ interface OptimizerState {
   error?: string;
   selectedJobId: string | null;
   fallbackMode: OptimizerFallbackMode;
-  submissionStatus: RequestStatus;
-  submissionError?: string;
-  lastSubmissionJobId?: string | null;
   domCoverage: OptimizerDomCoverageEntry[];
   domCoverageStatus: RequestStatus;
   domCoverageError?: string;
@@ -36,7 +32,6 @@ const initialState: OptimizerState = {
   status: 'idle',
   selectedJobId: null,
   fallbackMode: 'websocket',
-  submissionStatus: 'idle',
   domCoverage: [],
   domCoverageStatus: 'idle',
   domCoverageJobId: null,
@@ -144,9 +139,6 @@ const optimizerSlice = createSlice({
         state.domCoverageSymbol = null;
       }
       state.selectedJobId = newSelection;
-    },
-    setOptimizerSubmissionError(state, action: PayloadAction<string | undefined>) {
-      state.submissionError = action.payload;
     }
   },
   extraReducers: (builder) => {
@@ -165,21 +157,6 @@ const optimizerSlice = createSlice({
       })
       .addCase(refreshOptimizerJob.fulfilled, (state, action) => {
         mergeJob(state, action.payload, { replace: true });
-      })
-      .addCase(submitOptimizerJob.pending, (state) => {
-        state.submissionStatus = 'loading';
-        state.submissionError = undefined;
-        state.lastSubmissionJobId = undefined;
-      })
-      .addCase(submitOptimizerJob.fulfilled, (state, action) => {
-        state.submissionStatus = 'succeeded';
-        state.lastSubmissionJobId = action.payload.id;
-        mergeJob(state, action.payload, { replace: true });
-        state.selectedJobId = action.payload.id;
-      })
-      .addCase(submitOptimizerJob.rejected, (state, action) => {
-        state.submissionStatus = 'failed';
-        state.submissionError = action.error.message;
       })
       .addCase(loadOptimizerJobResult.fulfilled, (state, action) => {
         const { jobId, status, result, error } = action.payload;
@@ -218,8 +195,7 @@ export const {
   setOptimizerJobs,
   upsertOptimizerJob,
   updateOptimizerJob,
-  selectOptimizerJob,
-  setOptimizerSubmissionError
+  selectOptimizerJob
 } = optimizerSlice.actions;
 
 export default optimizerSlice.reducer;
