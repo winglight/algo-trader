@@ -183,6 +183,130 @@ def test_trailing_rule_ignores_static_offsets() -> None:
     assert not events
 
 
+def test_atr_trailing_long_generates_close_event() -> None:
+    settings = RiskEngineSettings(trailing_cooldown_seconds=0)
+    engine = RiskEngine(settings=settings)
+    rule = RiskRule(
+        rule_id="atr-long",
+        symbol="CL",
+        rule_type="atr_trailing",
+        trailing_stop=TrailingStopConfig(atr_multiplier=2.0),
+    )
+    engine.upsert_rule(rule)
+
+    warmup = PositionRiskContext(
+        symbol="CL",
+        quantity=1,
+        avg_cost=100.0,
+        market_price=104.0,
+        atr_value=4.0,
+    )
+    engine.evaluate_position(warmup)
+
+    rally = PositionRiskContext(
+        symbol="CL",
+        quantity=1,
+        avg_cost=100.0,
+        market_price=110.0,
+        atr_value=4.0,
+    )
+    engine.evaluate_position(rally)
+
+    retrace = PositionRiskContext(
+        symbol="CL",
+        quantity=1,
+        avg_cost=100.0,
+        market_price=101.0,
+        atr_value=4.0,
+    )
+    events = engine.evaluate_position(retrace)
+    assert events
+    event = events[0]
+    assert event.rule_id == "atr-long"
+    assert event.actions[0].action is RiskActionType.CLOSE_POSITION
+    assert event.metrics is not None
+    assert event.metrics.get("atr_multiplier") == pytest.approx(2.0)
+
+
+def test_atr_trailing_short_generates_close_event() -> None:
+    settings = RiskEngineSettings(trailing_cooldown_seconds=0)
+    engine = RiskEngine(settings=settings)
+    rule = RiskRule(
+        rule_id="atr-short",
+        symbol="ES",
+        rule_type="atr_trailing",
+        trailing_stop=TrailingStopConfig(atr_multiplier=1.5),
+    )
+    engine.upsert_rule(rule)
+
+    warmup = PositionRiskContext(
+        symbol="ES",
+        quantity=-2,
+        avg_cost=100.0,
+        market_price=100.0,
+        atr_value=3.0,
+    )
+    engine.evaluate_position(warmup)
+
+    drop = PositionRiskContext(
+        symbol="ES",
+        quantity=-2,
+        avg_cost=100.0,
+        market_price=92.0,
+        atr_value=3.0,
+    )
+    engine.evaluate_position(drop)
+
+    rebound = PositionRiskContext(
+        symbol="ES",
+        quantity=-2,
+        avg_cost=100.0,
+        market_price=96.8,
+        atr_value=3.0,
+    )
+    events = engine.evaluate_position(rebound)
+    assert events
+    event = events[0]
+    assert event.rule_id == "atr-short"
+    assert event.actions[0].action is RiskActionType.CLOSE_POSITION
+    assert event.metrics is not None
+    assert event.metrics.get("atr_threshold") == pytest.approx(4.5)
+
+
+def test_atr_trailing_falls_back_to_distance_without_atr() -> None:
+    settings = RiskEngineSettings(trailing_cooldown_seconds=0)
+    engine = RiskEngine(settings=settings)
+    rule = RiskRule(
+        rule_id="atr-fallback",
+        symbol="NQ",
+        rule_type="atr_trailing",
+        trailing_stop=TrailingStopConfig(price_distance=3.0, atr_multiplier=2.0),
+    )
+    engine.upsert_rule(rule)
+
+    warmup = PositionRiskContext(
+        symbol="NQ",
+        quantity=1,
+        avg_cost=100.0,
+        market_price=105.0,
+        atr_value=None,
+    )
+    engine.evaluate_position(warmup)
+
+    retrace = PositionRiskContext(
+        symbol="NQ",
+        quantity=1,
+        avg_cost=100.0,
+        market_price=101.5,
+        atr_value=None,
+    )
+    events = engine.evaluate_position(retrace)
+    assert events
+    event = events[0]
+    assert "retraced" in event.message
+    assert event.actions[0].action is RiskActionType.CLOSE_POSITION
+
+
 def test_take_profit_uses_warning_level() -> None:
     engine = RiskEngine()
     rule = RiskRule(
