@@ -12,6 +12,7 @@ from ..optimizer import (
     OptimizerJobResponse,
     OptimizerJobResultResponse,
     OptimizerParameterSpacePayload,
+    OptimizerPlanDataRangePayload,
     OptimizerPlanListResponse,
     OptimizerPlanReportListResponse,
     OptimizerPlanResponse,
@@ -114,6 +115,10 @@ class OptimizerDomCoverageResponse(BaseModel):
     )
 
 
+class OptimizerPlanDataRangeResponse(OptimizerPlanDataRangePayload):
+    """Response payload wrapping available market data bounds for a symbol."""
+
+
 @router.get(
     "/metadata",
     response_model=OptimizerMetadataResponse,
@@ -183,6 +188,28 @@ async def get_dom_coverage(
     except OptimizerServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
     return OptimizerDomCoverageResponse(items=items)
+
+
+@router.get(
+    "/plans/data-range",
+    response_model=OptimizerPlanDataRangeResponse,
+    summary="Get available market data range for a symbol",
+)
+async def get_optimizer_plan_data_range(
+    request: Request,
+    symbol: str = Query(..., min_length=1, description="Symbol to inspect"),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> OptimizerPlanDataRangeResponse:
+    client = _get_optimizer_client(request)
+    try:
+        return await client.get_plan_data_range(symbol)
+    except OptimizerServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except OptimizerServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
 
 
 @router.get(
