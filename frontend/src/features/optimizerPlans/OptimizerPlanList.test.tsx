@@ -42,3 +42,13 @@ if (!html.includes('查看详情')) {
   throw new Error('列表操作列应包含查看详情链接');
 }
 
+const fallbackHtml = renderToString(
+  <MemoryRouter>
+    <OptimizerPlanList plans={[{ ...samplePlan, id: 'plan-2', strategy: '' }]} selectedId={null} />
+  </MemoryRouter>
+);
+
+if (!fallbackHtml.includes('未指定')) {
+  throw new Error('策略为空时应在列表中显示默认标签');
+}
+

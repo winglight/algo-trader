@@ -598,13 +598,16 @@ const mapPlanReportPayload = (payload: OptimizerPlanReportPayload): OptimizerPla
   };
 };
 
-const serializePlanMutation = (params: OptimizerPlanMutationParams): Record<string, unknown> => {
+export const serializePlanMutation = (params: OptimizerPlanMutationParams): Record<string, unknown> => {
   const payload: Record<string, unknown> = {};
   if (params.name !== undefined) {
     payload.name = params.name;
   }
   if (params.strategy !== undefined) {
-    payload.strategy = params.strategy;
+    const trimmedStrategy = typeof params.strategy === 'string' ? params.strategy.trim() : '';
+    if (trimmedStrategy) {
+      payload.strategy = trimmedStrategy;
+    }
   }
   if (params.symbol !== undefined) {
     payload.symbol = params.symbol;
