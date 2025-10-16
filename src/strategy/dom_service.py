@@ -1,0 +1,290 @@
+"""Redis-backed DOM service adapter for strategy templates."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+from typing import Any, Awaitable, Callable, Mapping, MutableMapping, Sequence
+
+from src.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
+from src.dom.service import DomLevel, DomSnapshot, DomSymbolConfig
+from src.redis_client.pubsub import PubSubChannel
+
+LOGGER = logging.getLogger(__name__)
+
+
+def _parse_timestamp(value: Any) -> datetime:
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+    if isinstance(value, (int, float)):
+        return datetime.fromtimestamp(float(value), tz=timezone.utc)
+    if isinstance(value, str):
+        token = value.strip()
+        if not token:
+            return datetime.now(timezone.utc)
+        if token.endswith("Z"):
+            token = token[:-1] + "+00:00"
+        try:
+            parsed = datetime.fromisoformat(token)
+        except ValueError:
+            return datetime.now(timezone.utc)
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+    return datetime.now(timezone.utc)
+
+
+def _decimal(value: Any) -> Decimal:
+    if isinstance(value, Decimal):
+        return value
+    if value in (None, ""):
+        return Decimal("0")
+    try:
+        return Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError):
+        return Decimal("0")
+
+
+@dataclass(slots=True)
+class _SymbolState:
+    config: DomSymbolConfig
+    subscription_id: str | None = None
+
+
+class RedisDomService:
+    """Translate Redis DOM snapshots into :class:`DomSnapshot` instances."""
+
+    def __init__(
+        self,
+        pubsub: PubSubChannel,
+        *,
+        channel: str,
+        channel_prefix: str = "",
+        bootstrapper: MarketDataSubscriptionBootstrapper | None = None,
+        owner_id: str = "strategy-service",
+        dom_throttle: float | None = None,
+    ) -> None:
+        self._pubsub = pubsub
+        self._channel = f"{channel_prefix}{channel}" if channel_prefix else channel
+        self._bootstrapper = bootstrapper
+        self._owner_id = owner_id
+        self._dom_throttle = dom_throttle
+        self._listeners: set[Callable[[DomSnapshot], Awaitable[None] | None]] = set()
+        self._lock = asyncio.Lock()
+        self._running = False
+        self._listener_task: asyncio.Task[None] | None = None
+        self._symbols: MutableMapping[str, _SymbolState] = {}
+        self._subscriptions: MutableMapping[str, str] = {}
+
+    # ------------------------------------------------------------------
+    def register_listener(
+        self, listener: Callable[[DomSnapshot], Awaitable[None] | None]
+    ) -> Callable[[], None]:
+        if not callable(listener):
+            raise TypeError("listener must be callable")
+        self._listeners.add(listener)
+
+        def _remove() -> None:
+            self._listeners.discard(listener)
+
+        return _remove
+
+    # ------------------------------------------------------------------
+    def is_running(self) -> bool:
+        return self._running
+
+    # ------------------------------------------------------------------
+    def set_bootstrapper(self, bootstrapper: MarketDataSubscriptionBootstrapper | None) -> None:
+        self._bootstrapper = bootstrapper
+
+    # ------------------------------------------------------------------
+    async def start(self) -> None:
+        async with self._lock:
+            if self._running:
+                return
+            self._running = True
+            loop = asyncio.get_running_loop()
+            self._listener_task = loop.create_task(
+                self._run_listener(), name="redis-dom-listener"
+            )
+            LOGGER.info("RedisDomService started for channel %s", self._channel)
+
+    # ------------------------------------------------------------------
+    async def stop(self) -> None:
+        async with self._lock:
+            if not self._running:
+                return
+            self._running = False
+            task = self._listener_task
+            self._listener_task = None
+            symbols = list(self._symbols.keys())
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        for symbol in symbols:
+            await self.stop_symbol(symbol)
+        LOGGER.info("RedisDomService stopped")
+
+    # ------------------------------------------------------------------
+    async def start_symbol(self, config: DomSymbolConfig) -> None:
+        symbol = config.symbol.strip().upper()
+        if not symbol:
+            raise ValueError("Symbol must be provided for DOM subscriptions")
+
+        normalized_config = DomSymbolConfig(
+            symbol=symbol,
+            depth_levels=config.depth_levels,
+            metadata=dict(config.metadata),
+        )
+
+        async with self._lock:
+            state = self._symbols.get(symbol)
+            if state is None:
+                state = _SymbolState(config=normalized_config)
+                self._symbols[symbol] = state
+            else:
+                state.config = normalized_config
+
+        if self._bootstrapper is not None and state.subscription_id is None:
+            throttles: dict[str, float | None] = {}
+            throttles["dom"] = self._dom_throttle
+            subscription_id = await self._bootstrapper.ensure_subscription(
+                self._owner_id,
+                symbol,
+                None,
+                throttles,
+            )
+            async with self._lock:
+                state.subscription_id = subscription_id
+                self._subscriptions[subscription_id] = symbol
+
+        LOGGER.info("DOM symbol %s registered with RedisDomService", symbol)
+
+    # ------------------------------------------------------------------
+    async def stop_symbol(self, symbol: str) -> None:
+        symbol_key = symbol.strip().upper()
+        async with self._lock:
+            state = self._symbols.pop(symbol_key, None)
+            if state is not None and state.subscription_id:
+                self._subscriptions.pop(state.subscription_id, None)
+            else:
+                state = None
+
+        if state is not None and self._bootstrapper is not None and state.subscription_id:
+            await self._bootstrapper.release_subscription(
+                self._owner_id,
+                symbol_key,
+                None,
+            )
+            LOGGER.info(
+                "Released market data subscription %s for %s",
+                state.subscription_id,
+                symbol_key,
+            )
+
+    # ------------------------------------------------------------------
+    async def _run_listener(self) -> None:
+        while True:
+            async with self._lock:
+                running = self._running
+            if not running:
+                break
+            try:
+                stream = await self._pubsub.listen(self._channel)
+                async for message in stream:
+                    async with self._lock:
+                        if not self._running:
+                            break
+                    await self._handle_message(message)
+            except asyncio.CancelledError:
+                break
+            except Exception:
+                LOGGER.exception("RedisDomService listener error")
+                await asyncio.sleep(0.5)
+        LOGGER.debug("RedisDomService listener stopped")
+
+    # ------------------------------------------------------------------
+    async def _handle_message(self, payload: Any) -> None:
+        if not isinstance(payload, Mapping):
+            return
+        symbol = str(payload.get("symbol") or "").strip().upper()
+        subscription_id = str(payload.get("subscription_id") or "").strip()
+
+        async with self._lock:
+            state = None
+            if symbol:
+                state = self._symbols.get(symbol)
+            if state is None and subscription_id:
+                symbol_key = self._subscriptions.get(subscription_id)
+                if symbol_key is not None:
+                    state = self._symbols.get(symbol_key)
+        if state is None:
+            return
+
+        snapshot = self._to_snapshot(payload, state.config.symbol)
+        if snapshot is None:
+            return
+        await self._notify_listeners(snapshot)
+
+    # ------------------------------------------------------------------
+    def _to_snapshot(self, payload: Mapping[str, Any], symbol: str) -> DomSnapshot | None:
+        bids_raw = payload.get("bids") or ()
+        asks_raw = payload.get("asks") or ()
+        try:
+            bids = tuple(
+                DomLevel(price=_decimal(level.get("price")), size=_decimal(level.get("size")))
+                for level in _iter_levels(bids_raw)
+            )
+            asks = tuple(
+                DomLevel(price=_decimal(level.get("price")), size=_decimal(level.get("size")))
+                for level in _iter_levels(asks_raw)
+            )
+        except Exception:  # pragma: no cover - defensive
+            LOGGER.debug("Failed to normalise DOM levels for %s", symbol, exc_info=True)
+            return None
+        timestamp = payload.get("timestamp") or payload.get("received_at")
+        received_at = _parse_timestamp(timestamp)
+        metadata = {
+            key: value
+            for key, value in payload.items()
+            if key not in {"bids", "asks", "symbol"}
+        }
+        snapshot = DomSnapshot(
+            symbol=symbol.strip().upper(),
+            bids=bids,
+            asks=asks,
+            received_at=received_at,
+            metadata=metadata,
+        )
+        return snapshot
+
+    # ------------------------------------------------------------------
+    async def _notify_listeners(self, snapshot: DomSnapshot) -> None:
+        if not self._listeners:
+            return
+        tasks: list[Awaitable[None]] = []
+        for listener in tuple(self._listeners):
+            try:
+                result = listener(snapshot)
+            except Exception:  # pragma: no cover - defensive
+                LOGGER.exception("DOM listener callback failed")
+                continue
+            if asyncio.iscoroutine(result):
+                tasks.append(result)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def _iter_levels(levels: Sequence[Any]) -> Sequence[Mapping[str, Any]]:
+    cleaned: list[Mapping[str, Any]] = []
+    for level in levels:
+        if isinstance(level, Mapping):
+            cleaned.append(level)
+    return cleaned
