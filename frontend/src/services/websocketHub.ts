@@ -1,5 +1,7 @@
 import { resolveWsUrl } from './config.js';
 
+export const MANAGED_WS_HEARTBEAT_INTERVAL_MS = 30000;
+
 const AUTH_FAILURE_CLOSE_CODES = new Set([1008, 4401, 4403]);
 const AUTH_FAILURE_REASON_PATTERN = /token (?:expired|invalid)|authentication failed/i;
 
@@ -80,7 +82,7 @@ class ManagedWebSocket {
 
   private heartbeatTimer: number | null = null;
 
-  private readonly heartbeatInterval = 30000;
+  private readonly heartbeatInterval = MANAGED_WS_HEARTBEAT_INTERVAL_MS;
 
   private shouldReconnect = true;
 

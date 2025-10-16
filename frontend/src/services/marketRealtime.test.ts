@@ -296,6 +296,81 @@ await (async () => {
     return action;
   }) as AppDispatch;
 
+  const timerHost = globalContext.window as unknown as {
+    setTimeout: typeof setTimeout;
+    clearTimeout: typeof clearTimeout;
+  };
+  const originalSetTimeout = timerHost.setTimeout;
+  const originalClearTimeout = timerHost.clearTimeout;
+  let scheduledReconnects = 0;
+  timerHost.setTimeout = ((callback: TimerHandler, delay?: number | string) => {
+    scheduledReconnects += 1;
+    return scheduledReconnects as unknown as ReturnType<typeof setTimeout>;
+  }) as typeof setTimeout;
+  timerHost.clearTimeout = ((id: ReturnType<typeof setTimeout>) => {
+    /* noop */
+  }) as typeof clearTimeout;
+
+  const events: MarketRealtimeMetricEvent[] = [];
+  const unsubscribe = subscribeMarketRealtimeMetrics((event) => {
+    events.push(event);
+  });
+
+  try {
+    const client = new MarketRealtimeClient({
+      dispatch,
+      tokenProvider: () => 'token',
+      symbolProvider: () => 'ES',
+      timeframeProvider: () => '1m'
+    });
+    const internal = client as unknown as Record<string, unknown>;
+    let disposeCalled = false;
+    internal['socketHandle'] = {
+      isOpen: () => true,
+      send: () => true,
+      dispose: () => {
+        disposeCalled = true;
+      }
+    };
+    internal['started'] = true;
+    internal['lastActivityAt'] = Date.now() - 29000;
+    internal['lastSubscribedSymbol'] = 'ES';
+    internal['lastSubscribedTimeframe'] = '1m';
+    internal['lastSubscribedTopics'] = ['market.ticker'];
+
+    const heartbeat = client as unknown as { checkHeartbeat: () => Promise<void> };
+    await heartbeat.checkHeartbeat();
+
+    assert(scheduledReconnects === 0, 'heartbeat check should not schedule reconnect before timeout');
+    assert(!disposeCalled, 'heartbeat check should not dispose socket before timeout');
+    assert(
+      !dispatched.some(
+        (action) =>
+          action?.type === 'market/setMarketConnectionStatus' &&
+          action.payload?.status === 'reconnecting'
+      ),
+      'heartbeat check should not dispatch reconnect status before timeout'
+    );
+    assert(!events.length, 'heartbeat check should not emit telemetry before timeout');
+    assert(internal['reconnectAttempt'] === 0, 'heartbeat check should not increment reconnect attempts');
+    assert(internal['reconnectTimer'] === null, 'heartbeat check should not set reconnect timer handle');
+  } finally {
+    timerHost.setTimeout = originalSetTimeout;
+    timerHost.clearTimeout = originalClearTimeout;
+    unsubscribe();
+  }
+})();
+
+await (async () => {
+  const dispatched: AnyAction[] = [];
+  const dispatch: AppDispatch = ((action: Parameters<AppDispatch>[0]) => {
+    if (typeof action === 'function') {
+      throw new Error('Thunk actions are not supported in this test harness');
+    }
+    dispatched.push(action as AnyAction);
+    return action;
+  }) as AppDispatch;
+
   const client = new MarketRealtimeClient({
     dispatch,
     tokenProvider: () => 'token',
