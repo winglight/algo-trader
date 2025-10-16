@@ -37,7 +37,7 @@ class StrategyServiceSettings:
     market_data_ticker_channel: str = "market.ticker"
     market_data_bar_channel: str = "market.bar"
     market_data_rest_base_url: str | None = "http://127.0.0.1:8102"
-    market_data_rest_timeout: float = 5.0
+    market_data_rest_timeout: float = 20.0
     market_data_rest_instruments: Tuple[Tuple[str, str | None], ...] = tuple()
     market_data_dom_throttle_seconds: float | None = 0.05
     market_data_ticker_throttle_seconds: float | None = 0.05
