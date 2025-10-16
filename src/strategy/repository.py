@@ -665,6 +665,11 @@ class StrategyRiskSettingsRepository(BaseRepository):
             return None
         return self._row_to_record(row)
 
+    async def list(self) -> list[StrategyRiskSettingsRecord]:
+        await self._ensure_schema()
+        rows = await self.fetch_all("SELECT * FROM strategy_risk_settings")
+        return [self._row_to_record(row) for row in rows]
+
     async def delete(self, strategy_id: str) -> bool:
         await self._ensure_schema()
         result = await self.execute(
