@@ -71,3 +71,21 @@ if (!html.includes('查看报告/执行记录')) {
   throw new Error('计划详情应提供报告模态入口按钮');
 }
 
+const fallbackHtml = renderToString(
+  <OptimizerPlanDetail
+    plan={{ ...plan, strategy: '  ' }}
+    reports={[report]}
+    reportsStatus="succeeded"
+    runStatus="idle"
+    onRun={() => undefined}
+    onEdit={() => undefined}
+    onStart={() => undefined}
+    onStop={() => undefined}
+    onDelete={() => undefined}
+  />
+);
+
+if (!fallbackHtml.includes('未指定')) {
+  throw new Error('计划详情应在策略缺失时展示默认标签');
+}
+

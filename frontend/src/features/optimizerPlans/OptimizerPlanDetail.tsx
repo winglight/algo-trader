@@ -1,6 +1,7 @@
 import type { OptimizerPlan, OptimizerPlanReport } from './types';
 import type { RequestStatus } from '@store/slices/optimizerSlice';
 import { downloadCombinationsAsCsv, downloadCombinationsAsJson } from '@features/optimizer/utils/export';
+import { getStrategyLabel } from './utils';
 import styles from './OptimizerPlanDetail.module.css';
 
 interface OptimizerPlanDetailProps {
@@ -87,7 +88,7 @@ function OptimizerPlanDetail({
           <div className={styles.header}>
             <div>
               <h2 className={styles.title}>{plan.name}</h2>
-              <p className={styles.subtitle}>策略：{plan.strategy} · 标的：{plan.symbol}</p>
+              <p className={styles.subtitle}>策略：{getStrategyLabel(plan.strategy)} · 标的：{plan.symbol}</p>
             </div>
             <div className={styles.actions}>
               <button type="button" onClick={onEdit} className={styles.actionButton}>
