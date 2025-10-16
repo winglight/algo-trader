@@ -57,6 +57,7 @@ def test_strategy_routes_persist_configuration() -> None:
         "instrument": "MNQ",
         "enabled": True,
         "parameters": {"pressure_threshold": 120.0, "order_quantity": 2.0},
+        "file_path": "strategies/custom/dom_persisted.py",
     }
 
     with client:
@@ -67,12 +68,14 @@ def test_strategy_routes_persist_configuration() -> None:
         assert stored is not None
         assert stored.parameters["pressure_threshold"] == 120.0
         assert stored.parameters["symbol"] == "MNQ"
+        assert stored.file_path == "strategies/custom/dom_persisted.py"
 
         update_payload = {
             **create_payload,
             "symbol": "ES",
             "instrument": "ES",
             "parameters": {"pressure_threshold": 150.0, "order_quantity": 3.0},
+            "file_path": "strategies/custom/dom_persisted_updated.py",
         }
 
         updated = client.put(f"/strategies/{strategy_id}", json=update_payload)
@@ -82,6 +85,7 @@ def test_strategy_routes_persist_configuration() -> None:
         assert stored_after_full_update is not None
         assert stored_after_full_update.parameters["pressure_threshold"] == 150.0
         assert stored_after_full_update.parameters["symbol"] == "ES"
+        assert stored_after_full_update.file_path == "strategies/custom/dom_persisted_updated.py"
 
         update = client.post(
             f"/strategies/{strategy_id}/parameters",
@@ -99,6 +103,7 @@ def test_strategy_routes_persist_configuration() -> None:
         assert detail_payload["config"]["strategy_id"] == strategy_id
         assert detail_payload["runtime"]["trigger_count"] == stored_after_update.trigger_count
         assert detail_payload["risk"] is None
+        assert detail_payload["config"]["file_path"] == "strategies/custom/dom_persisted_updated.py"
 
         empty_risk = client.get(f"/strategies/{strategy_id}/risk-settings")
         assert empty_risk.status_code == 200
@@ -164,6 +169,7 @@ def test_strategy_routes_persist_configuration() -> None:
         assert stored_after_summary.primary_symbol == "NQZ4"
         assert stored_after_summary.data_source == "dxfeed"
         assert stored_after_summary.trigger_count == 8
+        assert stored_after_summary.file_path == "strategies/custom/dom_persisted_updated.py"
 
         runtime_response = client.get(
             f"/strategies/{strategy_id}/runtime", params={"refresh": "true"}
