@@ -446,6 +446,10 @@ def _clean_metadata(metadata: Any) -> dict[str, Any] | None:
 def _normalize_ticker_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
     result: dict[str, Any] = {key: payload[key] for key in payload.keys()}
 
+    result.pop("price_scale", None)
+    result.pop("price_scale_source", None)
+    result.pop("legacy_price_payload", None)
+
     for field in ("bid", "ask", "last", "close", "open", "high", "low"):
         numeric = _coerce_float(payload.get(field))
         if numeric is not None:
@@ -483,9 +487,15 @@ def _normalize_ticker_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
 
     metadata = _clean_metadata(payload.get("metadata"))
     if metadata is not None:
-        result["metadata"] = metadata
-    elif "metadata" in result:
-        result.pop("metadata")
+        metadata.pop("price_scale", None)
+        metadata.pop("price_scale_source", None)
+        metadata.pop("legacy_price_payload", None)
+        if metadata:
+            result["metadata"] = metadata
+        else:
+            result.pop("metadata", None)
+    else:
+        result.pop("metadata", None)
 
     return result
 
@@ -544,9 +554,18 @@ def _normalize_dom_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
     result["total_ask_size"] = total_ask
     result["depth"] = max(len(bids), len(asks))
 
+    result.pop("price_scale", None)
+    result.pop("price_scale_source", None)
+    result.pop("legacy_price_payload", None)
     metadata = _clean_metadata(payload.get("metadata"))
     if metadata is not None:
-        result["metadata"] = metadata
+        metadata.pop("price_scale", None)
+        metadata.pop("price_scale_source", None)
+        metadata.pop("legacy_price_payload", None)
+        if metadata:
+            result["metadata"] = metadata
+        else:
+            result.pop("metadata", None)
     else:
         result.pop("metadata", None)
 
@@ -555,6 +574,10 @@ def _normalize_dom_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
 
 def _normalize_bar_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
     result: dict[str, Any] = {key: payload[key] for key in payload.keys()}
+
+    result.pop("price_scale", None)
+    result.pop("price_scale_source", None)
+    result.pop("legacy_price_payload", None)
 
     bar_sequence = payload.get("bars")
     if isinstance(bar_sequence, Sequence):
@@ -583,7 +606,13 @@ def _normalize_bar_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
 
     metadata = _clean_metadata(payload.get("metadata"))
     if metadata is not None:
-        result["metadata"] = metadata
+        metadata.pop("price_scale", None)
+        metadata.pop("price_scale_source", None)
+        metadata.pop("legacy_price_payload", None)
+        if metadata:
+            result["metadata"] = metadata
+        else:
+            result.pop("metadata", None)
     else:
         result.pop("metadata", None)
 

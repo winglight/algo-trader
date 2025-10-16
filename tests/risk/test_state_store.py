@@ -61,8 +61,8 @@ async def test_state_store_updates_positions_and_prices() -> None:
     cached_price = await store.get_price("ES")
     assert cached_price is not None
     assert cached_price.best_price() == pytest.approx(4101.25)
-    assert cached_price.price_scale == pytest.approx(1.0)
-    assert cached_price.price_scale_source == "default"
+    assert cached_price.price_scale is None
+    assert cached_price.price_scale_source is None
 
     unrealized = compute_unrealized_pnl(state.quantity, state.avg_cost, cached_price.best_price())
     assert unrealized == pytest.approx((4101.25 - 4100.5) * 2)
@@ -107,8 +107,8 @@ async def test_state_store_preserves_normalized_values_with_scale_metadata() -> 
     )
     assert isinstance(price_state, PriceState)
     assert price_state.mid_price == pytest.approx(150.0)
-    assert price_state.price_scale == pytest.approx(0.5)
-    assert price_state.price_scale_source == "market.snapshot"
+    assert price_state.price_scale is None
+    assert price_state.price_scale_source is None
 
 
 @pytest.mark.anyio
@@ -150,8 +150,8 @@ async def test_state_store_applies_scale_for_legacy_payloads() -> None:
     )
     assert isinstance(price_state, PriceState)
     assert price_state.mid_price == pytest.approx(75.0)
-    assert price_state.price_scale == pytest.approx(0.5)
-    assert price_state.price_scale_source == "market.snapshot"
+    assert price_state.price_scale is None
+    assert price_state.price_scale_source is None
 
 
 @pytest.mark.anyio

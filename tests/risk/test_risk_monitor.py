@@ -63,8 +63,6 @@ async def test_monitor_triggers_loss_events(
             "symbol": "ES",
             "mid_price": 110.0,
             "timestamp": "2024-05-31T12:00:00+00:00",
-            "price_scale": 1.0,
-            "price_scale_source": "default",
         },
     )
     await pubsub.publish(
@@ -92,8 +90,6 @@ async def test_monitor_triggers_loss_events(
             "symbol": "ES",
             "mid_price": 95.0,
             "timestamp": "2024-05-31T12:00:05+00:00",
-            "price_scale": 1.0,
-            "price_scale_source": "default",
         },
     )
     await asyncio.sleep(0.1)
@@ -137,8 +133,6 @@ async def test_monitor_normalizes_missing_scale(dummy_publisher: DummyPublisher,
             "sec_type": "FUT",
             "mid_price": 200.0,
             "timestamp": "2024-05-31T12:00:00+00:00",
-            "price_scale": 0.5,
-            "price_scale_source": "market.snapshot",
         },
     )
     await pubsub.publish(
@@ -166,8 +160,6 @@ async def test_monitor_normalizes_missing_scale(dummy_publisher: DummyPublisher,
             "sec_type": "FUT",
             "mid_price": 150.0,
             "timestamp": "2024-05-31T12:00:05+00:00",
-            "price_scale": 0.5,
-            "price_scale_source": "market.snapshot",
         },
     )
     await asyncio.sleep(0.1)
@@ -182,7 +174,7 @@ async def test_monitor_normalizes_missing_scale(dummy_publisher: DummyPublisher,
     price_state = await state_store.get_price("MNQ")
     assert price_state is not None
     assert price_state.mid_price == pytest.approx(150.0)
-    assert price_state.price_scale == pytest.approx(0.5)
+    assert price_state.price_scale is None
 
     await monitor.stop()
     await service.shutdown()

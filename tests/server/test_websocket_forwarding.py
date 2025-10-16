@@ -128,7 +128,11 @@ async def test_forward_redis_events_maps_and_broadcasts(anyio_backend: str) -> N
     message = await client.next_message()
     assert message["type"] == "event"
     assert message["event"] == "market.dom"
-    assert message["payload"] == payload
+    forwarded_payload = message["payload"]
+    assert "price_scale" not in forwarded_payload
+    assert "price_scale_source" not in forwarded_payload
+    assert "price_scale" not in forwarded_payload.get("metadata", {})
+    assert "price_scale_source" not in forwarded_payload.get("metadata", {})
 
     stop_event.set()
     await asyncio.wait_for(task, 1.0)
@@ -138,7 +142,7 @@ async def test_forward_redis_events_maps_and_broadcasts(anyio_backend: str) -> N
 
 
 @pytest.mark.anyio
-async def test_forward_redis_events_preserves_explicit_price_scale(anyio_backend: str) -> None:
+async def test_forward_redis_events_strips_explicit_price_scale(anyio_backend: str) -> None:
     if anyio_backend != "asyncio":
         pytest.skip("forward_redis_events tests require the asyncio backend")
 
@@ -192,17 +196,17 @@ async def test_forward_redis_events_preserves_explicit_price_scale(anyio_backend
     assert forwarded["bid"] == pytest.approx(20100.0)
     assert forwarded["ask"] == pytest.approx(20100.5)
     assert forwarded["last"] == pytest.approx(20100.25)
-    assert forwarded["price_scale"] == pytest.approx(0.5)
-    assert forwarded["price_scale_source"] == "service"
-    assert forwarded["metadata"]["price_scale"] == pytest.approx(0.5)
-    assert forwarded["metadata"]["price_scale_source"] == "service"
+    assert "price_scale" not in forwarded
+    assert "price_scale_source" not in forwarded
+    assert "price_scale" not in forwarded.get("metadata", {})
+    assert "price_scale_source" not in forwarded.get("metadata", {})
 
     stop_event.set()
     await asyncio.wait_for(task, 1.0)
 
 
 @pytest.mark.anyio
-async def test_forward_redis_events_normalizes_missing_price_scale(anyio_backend: str) -> None:
+async def test_forward_redis_events_passes_through_prices(anyio_backend: str) -> None:
     if anyio_backend != "asyncio":
         pytest.skip("forward_redis_events tests require the asyncio backend")
 
@@ -251,14 +255,15 @@ async def test_forward_redis_events_normalizes_missing_price_scale(anyio_backend
     assert message["event"] == "market.ticker"
     payload = message["payload"]
 
-    assert payload["price_scale"] == pytest.approx(0.5)
-    assert payload["price_scale_source"] == "metadata.price_multiplier"
-    assert payload["bid"] == pytest.approx(15000.0)
-    assert payload["ask"] == pytest.approx(15001.0)
-    assert payload["last"] == pytest.approx(15000.5)
-    assert payload["mid_price"] == pytest.approx(15000.5)
-    assert payload["spread"] == pytest.approx(1.0)
-    assert payload["metadata"]["price_scale"] == pytest.approx(0.5)
+    assert "price_scale" not in payload
+    assert "price_scale_source" not in payload
+    assert payload["bid"] == pytest.approx(30000.0)
+    assert payload["ask"] == pytest.approx(30002.0)
+    assert payload["last"] == pytest.approx(30001.0)
+    assert payload["mid_price"] == pytest.approx(30001.0)
+    assert payload["spread"] == pytest.approx(2.0)
+    assert "price_scale" not in payload.get("metadata", {})
+    assert "price_scale_source" not in payload.get("metadata", {})
 
     stop_event.set()
     await asyncio.wait_for(task, 1.0)

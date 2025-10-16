@@ -526,28 +526,30 @@ async def test_market_data_client_subscription_methods() -> None:
 
     ticker = await client.fetch_latest_ticker("ES")
     assert ticker.last == pytest.approx(100.5)
-    assert ticker.price_scale == pytest.approx(1.0)
-    assert ticker.price_scale_source == "fallback.default"
-    assert ticker.metadata is not None
-    assert ticker.metadata.get("price_scale") == pytest.approx(1.0)
+    dump = ticker.model_dump()
+    assert "price_scale" not in dump
+    assert "price_scale_source" not in dump
+    if ticker.metadata:
+        assert "price_scale" not in ticker.metadata
+        assert "price_scale_source" not in ticker.metadata
 
     price = await client.fetch_latest_price("ES")
     assert isinstance(price, MarketDataPriceResponse)
     assert price.price == pytest.approx(100.5)
     assert price.price_source == "last"
-    assert price.price_scale == pytest.approx(1.0)
-    assert price.price_scale_source == "fallback.default"
-    assert price.metadata is not None
+    assert price.metadata in (None, {})
 
     bar = await client.fetch_latest_bar("ES")
     assert bar.close == pytest.approx(100.5)
-    assert bar.price_scale == pytest.approx(1.0)
-    assert bar.price_scale_source == "fallback.default"
+    bar_dump = bar.model_dump()
+    assert "price_scale" not in bar_dump
+    assert "price_scale_source" not in bar_dump
 
     dom = await client.fetch_latest_dom("ES")
     assert dom.depth == 1
-    assert dom.price_scale == pytest.approx(1.0)
-    assert dom.price_scale_source == "fallback.default"
+    dom_dump = dom.model_dump()
+    assert "price_scale" not in dom_dump
+    assert "price_scale_source" not in dom_dump
 
     stop_request = MarketDataSubscriptionStopRequest(subscription_id="ES")
     stop_response = await client.stop_subscription(stop_request)
@@ -557,7 +559,7 @@ async def test_market_data_client_subscription_methods() -> None:
 
 
 @pytest.mark.anyio()
-async def test_market_data_client_preserves_price_scale_metadata() -> None:
+async def test_market_data_client_ignores_price_scale_metadata() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
         if path == "/market/subscription/start":
@@ -603,17 +605,16 @@ async def test_market_data_client_preserves_price_scale_metadata() -> None:
 
     ticker = await client.fetch_latest_ticker("MNQ")
     assert ticker.last == pytest.approx(20100.0)
-    assert ticker.price_scale == pytest.approx(0.5)
-    assert ticker.price_scale_source == "rule.FUT:MNQ"
-    assert ticker.metadata is not None
-    assert ticker.metadata["price_scale"] == pytest.approx(0.5)
+    ticker_dump = ticker.model_dump()
+    assert "price_scale" not in ticker_dump
+    assert "price_scale_source" not in ticker_dump
+    if ticker.metadata:
+        assert "price_scale" not in ticker.metadata
+        assert "price_scale_source" not in ticker.metadata
 
     price = await client.fetch_latest_price("MNQ")
     assert price.price == pytest.approx(20100.0)
-    assert price.price_scale == pytest.approx(0.5)
-    assert price.price_scale_source == "rule.FUT:MNQ"
-    assert price.metadata is not None
-    assert price.metadata["price_scale_source"] == "rule.FUT:MNQ"
+    assert price.metadata in (None, {})
 
     await client.aclose()
 
@@ -1259,9 +1260,11 @@ def test_market_subscription_routes(market_app: TestClient) -> None:
         assert ticker.status_code == 200
         ticker_payload = ticker.json()
         assert ticker_payload["last"] == pytest.approx(101.3)
-        assert ticker_payload["price_scale"] == pytest.approx(0.5)
-        assert ticker_payload["price_scale_source"] == "metadata.price_multiplier"
-        assert ticker_payload["metadata"]["price_scale"] == pytest.approx(0.5)
+        assert "price_scale" not in ticker_payload
+        assert "price_scale_source" not in ticker_payload
+        if "metadata" in ticker_payload and ticker_payload["metadata"]:
+            assert "price_scale" not in ticker_payload["metadata"]
+            assert "price_scale_source" not in ticker_payload["metadata"]
 
         dom = market_app.get(
             f"{base}/dom/latest",
@@ -1271,9 +1274,11 @@ def test_market_subscription_routes(market_app: TestClient) -> None:
         assert dom.status_code == 200
         dom_payload = dom.json()
         assert dom_payload["depth"] == 1
-        assert dom_payload["price_scale"] == pytest.approx(0.5)
-        assert dom_payload["price_scale_source"] == "metadata.price_multiplier"
-        assert dom_payload["metadata"]["price_scale_source"] == "metadata.price_multiplier"
+        assert "price_scale" not in dom_payload
+        assert "price_scale_source" not in dom_payload
+        if "metadata" in dom_payload and dom_payload["metadata"]:
+            assert "price_scale" not in dom_payload["metadata"]
+            assert "price_scale_source" not in dom_payload["metadata"]
         assert dom_payload["bids"][0]["price"] == pytest.approx(101.0)
 
         bar = market_app.get(
@@ -1284,8 +1289,8 @@ def test_market_subscription_routes(market_app: TestClient) -> None:
         assert bar.status_code == 200
         bar_payload = bar.json()
         assert bar_payload["close"] == pytest.approx(101.25)
-        assert bar_payload["price_scale"] == pytest.approx(0.5)
-        assert bar_payload["price_scale_source"] == "metadata.price_multiplier"
+        assert "price_scale" not in bar_payload
+        assert "price_scale_source" not in bar_payload
 
         price = market_app.get(
             f"{base}/price",
@@ -2266,11 +2271,11 @@ def test_websocket_market_subscription_ack(market_app: TestClient) -> None:
         ticker_snapshot = snapshots["market.ticker"]
         assert ticker_snapshot["subscription_id"] == "ES"
         assert ticker_snapshot["bid"] == pytest.approx(101.0)
-        assert ticker_snapshot["price_scale"] == pytest.approx(0.5)
+        assert "price_scale" not in ticker_snapshot
         assert "market.bar" in snapshots
         bar_snapshot = snapshots["market.bar"]
         assert bar_snapshot["close"] == pytest.approx(101.25)
-        assert bar_snapshot["price_scale"] == pytest.approx(0.5)
+        assert "price_scale" not in bar_snapshot
         assert "historical_bars" in snapshots
         assert snapshots["historical_bars"][0]["close"] == pytest.approx(100.5)
 
