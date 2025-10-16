@@ -76,39 +76,90 @@ const fetchJson = async <T>(path: string, token: string, init?: RequestInit): Pr
   }
 };
 
-const metric = (metrics: Record<string, number>, keys: string[], fallback = 0): number => {
-  for (const key of keys) {
-    const value = metrics[key];
-    if (typeof value === 'number' && Number.isFinite(value)) {
-      return value;
-    }
+const isFiniteNumber = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value);
+
+const parseNumericString = (value: string | null | undefined): number | null => {
+  if (value == null) {
+    return null;
   }
-  return fallback;
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return null;
+  }
+
+  const isNegativeByParentheses = trimmed.startsWith('(') && trimmed.endsWith(')');
+  const withoutParentheses = isNegativeByParentheses ? trimmed.slice(1, -1) : trimmed;
+  const normalized = withoutParentheses.replace(/[,$\s]/g, '');
+  const sanitized = normalized.replace(/[^0-9.+-]/g, '');
+  if (!sanitized) {
+    return null;
+  }
+
+  const numeric = Number(sanitized);
+  if (!Number.isFinite(numeric)) {
+    return null;
+  }
+  return isNegativeByParentheses ? -numeric : numeric;
 };
 
-const optionalMetric = (metrics: Record<string, number>, keys: string[]): number | null => {
+const pickMetricValue = (
+  metrics: Record<string, number>,
+  fields: AccountSummaryPayload['fields'],
+  keys: string[],
+): number | null => {
   for (const key of keys) {
-    const value = metrics[key];
-    if (typeof value === 'number' && Number.isFinite(value)) {
-      return value;
+    const metricValue = metrics[key];
+    if (isFiniteNumber(metricValue)) {
+      return metricValue;
+    }
+
+    const field = fields?.[key];
+    const rawFieldValue = field?.value;
+    const parsed =
+      typeof rawFieldValue === 'number' && Number.isFinite(rawFieldValue)
+        ? rawFieldValue
+        : parseNumericString(rawFieldValue ?? undefined);
+    if (isFiniteNumber(parsed)) {
+      return parsed;
     }
   }
   return null;
 };
 
+const metric = (
+  metrics: Record<string, number>,
+  fields: AccountSummaryPayload['fields'],
+  keys: string[],
+  fallback = 0,
+): number => {
+  const value = pickMetricValue(metrics, fields, keys);
+  return value ?? fallback;
+};
+
+const optionalMetric = (
+  metrics: Record<string, number>,
+  fields: AccountSummaryPayload['fields'],
+  keys: string[],
+): number | null => {
+  return pickMetricValue(metrics, fields, keys);
+};
+
 export const mapAccountSummary = (payload: AccountSummaryPayload): AccountSummary => {
   const metrics = payload.metrics ?? {};
-  const equity = metric(metrics, ['NetLiquidation', 'EquityWithLoanValue']);
-  const available = metric(metrics, ['AvailableFunds', 'ExcessLiquidity'], equity);
-  const balance = metric(metrics, ['TotalCashValue', 'CashBalance'], equity);
+  const fields = payload.fields ?? {};
+  const equity = metric(metrics, fields, ['NetLiquidation', 'EquityWithLoanValue']);
+  const available = metric(metrics, fields, ['AvailableFunds', 'ExcessLiquidity'], equity);
+  const balance = metric(metrics, fields, ['TotalCashValue', 'CashBalance'], equity);
   const marginUsed = metric(
     metrics,
+    fields,
     ['InitialMarginRequirement', 'FullInitMarginReq', 'MaintenanceMargin'],
     Math.max(equity - available, 0)
   );
-  const realized = metric(metrics, ['RealizedPnL']);
-  const unrealized = metric(metrics, ['UnrealizedPnL']);
-  const realizedToday = optionalMetric(metrics, ['DailyPnL', 'RealizedPnLToday', 'PnLDay']);
+  const realized = metric(metrics, fields, ['RealizedPnL', 'realized_pnl']);
+  const unrealized = metric(metrics, fields, ['UnrealizedPnL', 'unrealized_pnl']);
+  const realizedToday = optionalMetric(metrics, fields, ['DailyPnL', 'RealizedPnLToday', 'PnLDay']);
   const marginRatio = equity > 0 ? marginUsed / equity : 0;
 
   return {
