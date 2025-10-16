@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS strategies (
     strategy_origin VARCHAR(32) NOT NULL DEFAULT 'internal',
     title VARCHAR(191) NOT NULL,
     description TEXT NULL,
+    file_path TEXT NULL,
     enabled TINYINT(1) NOT NULL DEFAULT 1,
     parameters TEXT NULL,
     schedule TEXT NULL,
@@ -69,6 +70,7 @@ class StrategyRecord:
     strategy_origin: str
     title: str
     description: str | None
+    file_path: str | None
     enabled: bool
     parameters: dict[str, Any]
     schedule: StrategyScheduleModel | None
@@ -87,6 +89,7 @@ class StrategyRecord:
             strategy_origin=self.strategy_origin,
             title=self.title,
             description=self.description,
+            file_path=self.file_path,
             enabled=self.enabled,
             parameters=dict(self.parameters),
             schedule=self.schedule,
@@ -254,6 +257,13 @@ def _normalize_optional_str(value: Any) -> str | None:
     return text or None
 
 
+def _normalize_file_path(value: Any) -> str | None:
+    path = _normalize_optional_str(value)
+    if path is None:
+        return None
+    return path.replace("\\", "/")
+
+
 def _coerce_optional_int(value: Any) -> int | None:
     if value in (None, "", b""):
         return None
@@ -302,7 +312,57 @@ class StrategyRepository(BaseRepository):
 
     _DEFAULT_SORT = "ORDER BY created_at DESC, strategy_id"
 
+    def __init__(
+        self,
+        session_factory,
+        retry_policy=None,
+        *,
+        ensure_schema: bool = False,
+    ) -> None:
+        super().__init__(session_factory, retry_policy)
+        self._ensure_schema_enabled = ensure_schema
+        self._schema_initialized = False
+        self._schema_lock = Lock()
+        self._file_path_column_checked = False
+        self._file_path_column_available = False
+        self._file_path_lock = Lock()
+
+    async def _ensure_schema(self) -> None:
+        if not self._ensure_schema_enabled or self._schema_initialized:
+            return
+        async with self._schema_lock:
+            if self._schema_initialized:
+                return
+            async with self.session_factory() as session:
+                await session.execute(STRATEGIES_SCHEMA)
+                await session.commit()
+            self._schema_initialized = True
+
+    async def _ensure_file_path_column(self) -> None:
+        if self._file_path_column_checked:
+            return
+        async with self._file_path_lock:
+            if self._file_path_column_checked:
+                return
+            try:
+                await self.fetch_one("SELECT file_path FROM strategies LIMIT 0")
+            except Exception:  # noqa: BLE001 - fall back to attempting migration
+                try:
+                    await self.execute(
+                        "ALTER TABLE strategies ADD COLUMN file_path TEXT NULL",
+                    )
+                except Exception:  # noqa: BLE001 - column addition failed
+                    self._file_path_column_available = False
+                else:
+                    self._file_path_column_available = True
+            else:
+                self._file_path_column_available = True
+            finally:
+                self._file_path_column_checked = True
+
     async def save(self, config: StrategyConfigModel) -> StrategyRecord:
+        await self._ensure_schema()
+        await self._ensure_file_path_column()
         now = datetime.now(timezone.utc)
         params_json = _serialize_parameters(config.parameters)
         schedule_json = _serialize_schedule(config.schedule)
@@ -310,26 +370,48 @@ class StrategyRepository(BaseRepository):
         origin = (config.strategy_origin or "internal").strip() or "internal"
         primary_symbol_value: Any = config.primary_symbol
         if not primary_symbol_value:
-            candidate = config.parameters.get("symbol") if isinstance(config.parameters, Mapping) else None
+            candidate = (
+                config.parameters.get("symbol") if isinstance(config.parameters, Mapping) else None
+            )
             if isinstance(candidate, str) and candidate.strip():
                 primary_symbol_value = candidate
         primary_symbol = (str(primary_symbol_value).strip() if primary_symbol_value else "") or None
         data_source = (config.data_source or "").strip() or None
         trigger_count = int(config.trigger_count or 0)
         last_triggered_at = _serialize_optional_datetime(config.last_triggered_at)
-        result = await self.execute(
-            (
-                "UPDATE strategies SET "
-                "strategy_type = ?, strategy_origin = ?, title = ?, description = ?, enabled = ?, "
-                "parameters = ?, schedule = ?, primary_symbol = ?, data_source = ?, "
-                "trigger_count = ?, last_triggered_at = ?, updated_at = ? "
-                "WHERE strategy_id = ?"
-            ),
+
+        include_file_path = self._file_path_column_available
+        file_path = _normalize_file_path(config.file_path) if include_file_path else None
+
+        assignments = [
+            "strategy_type = ?",
+            "strategy_origin = ?",
+            "title = ?",
+            "description = ?",
+        ]
+        parameters: list[Any] = [
+            config.strategy_type,
+            origin,
+            config.title,
+            config.description,
+        ]
+        if include_file_path:
+            assignments.append("file_path = ?")
+            parameters.append(file_path)
+        assignments.extend(
             [
-                config.strategy_type,
-                origin,
-                config.title,
-                config.description,
+                "enabled = ?",
+                "parameters = ?",
+                "schedule = ?",
+                "primary_symbol = ?",
+                "data_source = ?",
+                "trigger_count = ?",
+                "last_triggered_at = ?",
+                "updated_at = ?",
+            ]
+        )
+        parameters.extend(
+            [
                 int(config.enabled),
                 params_json,
                 schedule_json,
@@ -339,23 +421,44 @@ class StrategyRepository(BaseRepository):
                 last_triggered_at,
                 updated_at,
                 config.strategy_id,
-            ],
+            ]
         )
+        update_sql = "UPDATE strategies SET " + ", ".join(assignments) + " WHERE strategy_id = ?"
+        result = await self.execute(update_sql, parameters)
         if result.rowcount == 0:
             created_at = _serialize_datetime(now)
-            await self.execute(
-                (
-                    "INSERT INTO strategies (strategy_id, strategy_type, strategy_origin, title, description, "
-                    "enabled, parameters, schedule, primary_symbol, data_source, trigger_count, "
-                    "last_triggered_at, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-                ),
+            columns = [
+                "strategy_id",
+                "strategy_type",
+                "strategy_origin",
+                "title",
+                "description",
+            ]
+            values: list[Any] = [
+                config.strategy_id,
+                config.strategy_type,
+                origin,
+                config.title,
+                config.description,
+            ]
+            if include_file_path:
+                columns.append("file_path")
+                values.append(file_path)
+            columns.extend(
                 [
-                    config.strategy_id,
-                    config.strategy_type,
-                    origin,
-                    config.title,
-                    config.description,
+                    "enabled",
+                    "parameters",
+                    "schedule",
+                    "primary_symbol",
+                    "data_source",
+                    "trigger_count",
+                    "last_triggered_at",
+                    "created_at",
+                    "updated_at",
+                ]
+            )
+            values.extend(
+                [
                     int(config.enabled),
                     params_json,
                     schedule_json,
@@ -365,8 +468,17 @@ class StrategyRepository(BaseRepository):
                     last_triggered_at,
                     created_at,
                     updated_at,
-                ],
+                ]
             )
+            placeholders = ", ".join(["?"] * len(columns))
+            insert_sql = (
+                "INSERT INTO strategies ("
+                + ", ".join(columns)
+                + ") VALUES ("
+                + placeholders
+                + ")"
+            )
+            await self.execute(insert_sql, values)
         record = await self.get_record(config.strategy_id)
         if record is None:  # pragma: no cover - defensive
             raise RuntimeError(f"Strategy {config.strategy_id} was not persisted")
@@ -417,6 +529,7 @@ class StrategyRepository(BaseRepository):
         parameters = _deserialize_parameters(data.get("parameters"))
         description = data.get("description")
         strategy_origin = _normalize_optional_str(data.get("strategy_origin")) or "internal"
+        file_path = _normalize_file_path(data.get("file_path"))
         primary_symbol = _normalize_optional_str(data.get("primary_symbol"))
         data_source = _normalize_optional_str(data.get("data_source"))
         trigger_count = _coerce_int_default(data.get("trigger_count"), default=0)
@@ -427,6 +540,7 @@ class StrategyRepository(BaseRepository):
             strategy_origin=strategy_origin,
             title=str(data.get("title", "")),
             description=str(description) if description is not None else None,
+            file_path=file_path,
             enabled=bool(data.get("enabled", 0)),
             parameters=parameters,
             schedule=schedule,
