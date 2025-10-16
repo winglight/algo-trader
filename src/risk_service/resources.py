@@ -9,6 +9,7 @@ from ..app_logging.config import LoggingConfig
 from ..redis_client.manager import RedisClientManager
 from ..risk.engine import RiskEngine
 from ..risk.repository import RiskRuleRepository
+from ..common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
 
 if TYPE_CHECKING:  # pragma: no cover - for typing only
     from ..database.engine import AsyncEngine
@@ -31,3 +32,4 @@ class RiskServiceResources:
     repository: RiskRuleRepository | None = None
     state_store: "RiskStateStore" | None = None
     monitor: "RiskDataMonitor" | None = None
+    market_data_helper: MarketDataSubscriptionBootstrapper | None = None
