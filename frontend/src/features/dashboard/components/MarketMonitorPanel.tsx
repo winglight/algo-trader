@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type {
   DomSignal,
   DomTrendPoint,
@@ -170,11 +170,49 @@ const pickMetricValue = (rule: RiskRuleItem | null, keys: string[]): number | nu
   return null;
 };
 
-const resolveRiskPrice = (
+export interface TrailingSnapshot {
+  peak: number | null;
+  trough: number | null;
+}
+
+const MIN_TAKE_PROFIT_GAP = 1e-6;
+
+export const advanceTrailingSnapshot = (
+  previous: TrailingSnapshot | null,
+  position: PositionItem,
+  price: number | null
+): TrailingSnapshot => {
+  const baseline = Number.isFinite(position.avgPrice) ? position.avgPrice : price;
+  if (position.direction === 'long') {
+    const peakBaseline = previous?.peak ?? baseline ?? null;
+    const troughBaseline = previous?.trough ?? baseline ?? null;
+    const peak =
+      price != null && Number.isFinite(price)
+        ? Math.max(peakBaseline ?? price, price)
+        : peakBaseline;
+    return {
+      peak: peak ?? null,
+      trough: troughBaseline ?? null
+    };
+  }
+  const peakBaseline = previous?.peak ?? baseline ?? null;
+  const troughBaseline = previous?.trough ?? baseline ?? null;
+  const trough =
+    price != null && Number.isFinite(price)
+      ? Math.min(troughBaseline ?? price, price)
+      : troughBaseline;
+  return {
+    peak: peakBaseline ?? null,
+    trough: trough ?? null
+  };
+};
+
+export const resolveRiskPrice = (
   rule: RiskRuleItem | null,
   type: 'stopLoss' | 'takeProfit',
   position: PositionItem | null,
-  currentPrice: number | null
+  currentPrice: number | null,
+  trailingSnapshot: TrailingSnapshot | null
 ): number | null => {
   if (!rule) {
     return null;
@@ -185,38 +223,64 @@ const resolveRiskPrice = (
   if (metric != null) {
     return metric;
   }
-  if (rule.type === 'trailing') {
+  if (rule.type === 'trailing' || rule.type === 'atr_trailing') {
     if (!position) {
       return null;
     }
-    const basisPrice = (() => {
-      if (currentPrice != null && !Number.isNaN(currentPrice)) {
-        return currentPrice;
-      }
-      if (position?.markPrice != null && !Number.isNaN(position.markPrice)) {
-        return position.markPrice;
-      }
-      if (position?.avgPrice != null && !Number.isNaN(position.avgPrice)) {
-        return position.avgPrice;
-      }
+    const avgPrice = position.avgPrice;
+    if (avgPrice == null || Number.isNaN(avgPrice)) {
       return null;
-    })();
-    if (basisPrice != null) {
-      const distance = (() => {
-        if (rule.trailingDistance != null && Number.isFinite(rule.trailingDistance)) {
-          return Math.abs(rule.trailingDistance);
-        }
-        if (rule.trailingPercent != null && Number.isFinite(rule.trailingPercent)) {
-          return Math.abs(basisPrice) * Math.abs(rule.trailingPercent);
-        }
-        return null;
-      })();
-      if (distance != null) {
-        const direction = position?.direction === 'short' ? -1 : 1;
-        const signedDistance = distance * direction;
-        return type === 'stopLoss' ? basisPrice - signedDistance : basisPrice + signedDistance;
-      }
     }
+    const price = currentPrice != null && Number.isFinite(currentPrice) ? currentPrice : null;
+    const distance =
+      rule.trailingDistance != null && Number.isFinite(rule.trailingDistance)
+        ? Math.abs(rule.trailingDistance)
+        : null;
+    const percent =
+      rule.trailingPercent != null && Number.isFinite(rule.trailingPercent)
+        ? Math.abs(rule.trailingPercent)
+        : null;
+    if (position.direction === 'long') {
+      const peak = trailingSnapshot?.peak ?? (price ?? avgPrice);
+      if (peak == null || Number.isNaN(peak)) {
+        return null;
+      }
+      let threshold = 0;
+      if (distance != null) {
+        threshold = Math.max(threshold, distance);
+      }
+      if (percent != null && peak > avgPrice) {
+        threshold = Math.max(threshold, (peak - avgPrice) * percent);
+      }
+      const stop = peak - threshold;
+      if (type === 'stopLoss') {
+        return stop;
+      }
+      const desired = price ?? peak;
+      return Math.max(desired, stop + Math.max(MIN_TAKE_PROFIT_GAP, 0));
+    }
+    const trough = trailingSnapshot?.trough ?? (price ?? avgPrice);
+    if (trough == null || Number.isNaN(trough)) {
+      return null;
+    }
+    let threshold = 0;
+    if (distance != null) {
+      threshold = Math.max(threshold, distance);
+    }
+    if (percent != null && avgPrice > trough) {
+      threshold = Math.max(threshold, (avgPrice - trough) * percent);
+    }
+    const stop = trough + threshold;
+    if (type === 'stopLoss') {
+      return stop;
+    }
+    const desired = price ?? trough;
+    return Math.min(desired, stop - Math.max(MIN_TAKE_PROFIT_GAP, 0));
+  }
+  const explicit =
+    type === 'stopLoss' ? rule.stopLossPrice : rule.takeProfitPrice;
+  if (explicit != null && Number.isFinite(explicit)) {
+    return explicit;
   }
   const base = position?.avgPrice;
   if (base == null || Number.isNaN(base)) {
@@ -391,13 +455,33 @@ function MarketMonitorPanel({
       previousBar?.open
     ]
   );
+  const trailingStateRef = useRef<TrailingSnapshot | null>(null);
+  const trailingKeyRef = useRef<string | null>(null);
+  const trailingSnapshot = useMemo(() => {
+    if (!riskRule || riskRule.type !== 'trailing' || !position) {
+      trailingStateRef.current = null;
+      trailingKeyRef.current = null;
+      return null;
+    }
+    const key = `${riskRule.id}:${position.id ?? position.symbol}:${position.direction}`;
+    if (trailingKeyRef.current !== key) {
+      trailingStateRef.current = null;
+      trailingKeyRef.current = key;
+    }
+    const price = effectiveLastPrice != null && Number.isFinite(effectiveLastPrice) ? effectiveLastPrice : null;
+    const snapshot = advanceTrailingSnapshot(trailingStateRef.current, position, price);
+    trailingStateRef.current = snapshot;
+    return snapshot;
+  }, [effectiveLastPrice, position, riskRule]);
+
   const resolvedStopLoss = useMemo(
-    () => resolveRiskPrice(riskRule, 'stopLoss', position, effectiveLastPrice ?? null),
-    [riskRule, position, effectiveLastPrice]
+    () => resolveRiskPrice(riskRule, 'stopLoss', position, effectiveLastPrice ?? null, trailingSnapshot),
+    [riskRule, position, effectiveLastPrice, trailingSnapshot]
   );
   const resolvedTakeProfit = useMemo(
-    () => resolveRiskPrice(riskRule, 'takeProfit', position, effectiveLastPrice ?? null),
-    [riskRule, position, effectiveLastPrice]
+    () =>
+      resolveRiskPrice(riskRule, 'takeProfit', position, effectiveLastPrice ?? null, trailingSnapshot),
+    [riskRule, position, effectiveLastPrice, trailingSnapshot]
   );
 
   const [stopLossInput, setStopLossInput] = useState('');
@@ -833,41 +917,6 @@ function MarketMonitorPanel({
             当前监控已暂停，点击“监控”按钮将重新请求 DOM 指标与 K 线数据并恢复实时订阅。
           </div>
         ) : null}
-        <div className={styles.summaryGrid}>
-          <section className={styles.performanceCard}>
-            <div className={styles.performanceHeading}>
-              <div className={styles.intradayHeading}>
-                <span className={styles.intradayTitle}>Intraday price distribution</span>
-                <span className={styles.intradaySubtitle}>(low to high)</span>
-              </div>
-            </div>
-            <div className={styles.performanceDistribution}>
-              <div className={styles.distributionMarkers}>
-                {distributionMarkers.map((marker) => {
-                  const variantKey = `distributionMarker${
-                    marker.key.charAt(0).toUpperCase() + marker.key.slice(1)
-                  }` as keyof typeof styles;
-                  const variantClass = styles[variantKey] ?? '';
-                  return (
-                    <div
-                      key={marker.key}
-                      className={`${styles.distributionMarker} ${variantClass}`.trim()}
-                      aria-label={marker.accessibleLabel}
-                      title={marker.tooltip}
-                    >
-                      <span className={styles.distributionMarkerLabel} aria-hidden="true">
-                        {marker.label}:
-                      </span>
-                      <span className={styles.distributionMarkerValue} aria-hidden="true">
-                        {marker.displayValue}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </section>
-        </div>
         <div className={styles.domSection}>
           <div className={styles.domChartBlock}>
             <div className={styles.sectionTitle}>
@@ -951,7 +1000,13 @@ function MarketMonitorPanel({
             </div>
             <div className={styles.riskMeta}>
               {riskRule
-                ? `类型：${riskRule.type === 'trailing' ? 'Trail' : 'Fixed'}${riskRule.enabled ? '' : ' · 未启用'}`
+                ? `类型：${
+                    riskRule.type === 'atr_trailing'
+                      ? 'ATR Trail'
+                      : riskRule.type === 'trailing'
+                        ? 'Trail'
+                        : 'Fixed'
+                  }${riskRule.enabled ? '' : ' · 未启用'}`
                 : '当前未配置专属风险规则'}
             </div>
             <div className={styles.riskFields}>

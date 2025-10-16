@@ -37,7 +37,8 @@ const cloneLossLimit = (
 };
 
 const cloneAtrConfig = (
-  source: RiskRuleItem['atrConfig']
+  source: RiskRuleItem['atrConfig'],
+  atrMultiplier?: number | null
 ): UpsertRiskRuleInput['atrConfig'] => {
   if (!source) {
     return null;
@@ -47,7 +48,7 @@ const cloneAtrConfig = (
     barMinutes: source.barMinutes ?? null,
     streamInterval: source.streamInterval ?? null,
     updateThrottle: source.updateThrottle ?? null,
-    multiplierSl: source.multiplierSl ?? null,
+    multiplierSl: source.multiplierSl ?? atrMultiplier ?? null,
     multiplierTp: source.multiplierTp ?? null,
     deltaThreshold: source.deltaThreshold ?? null
   };
@@ -81,11 +82,11 @@ export const toUpsertInputFromRule = (
       ? overrides.takeProfitOffset ?? rule.takeProfitOffset ?? null
       : overrides.takeProfitOffset ?? null;
   const trailingDistance =
-    type === 'trailing'
+    type !== 'fixed'
       ? overrides.trailingDistance ?? rule.trailingDistance ?? null
       : overrides.trailingDistance ?? null;
   const trailingPercent =
-    type === 'trailing'
+    type !== 'fixed'
       ? overrides.trailingPercent ?? rule.trailingPercent ?? null
       : overrides.trailingPercent ?? null;
 
@@ -103,8 +104,10 @@ export const toUpsertInputFromRule = (
     lossLimit: overrides.lossLimit ?? cloneLossLimit(rule.lossLimit),
     notes: overrides.notes ?? rule.notes ?? null,
     atrConfig:
-      type === 'trailing'
-        ? overrides.atrConfig ?? cloneAtrConfig(rule.atrConfig)
-        : overrides.atrConfig ?? null
+      type === 'atr_trailing'
+        ? overrides.atrConfig ?? cloneAtrConfig(rule.atrConfig, rule.atrMultiplier)
+        : type === 'trailing'
+          ? overrides.atrConfig ?? cloneAtrConfig(rule.atrConfig)
+          : overrides.atrConfig ?? null
   };
 };

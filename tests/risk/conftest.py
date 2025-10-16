@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import AsyncIterator, Iterator, Tuple
+from typing import Any, AsyncIterator, Iterator, Tuple
 
 import pytest
 
@@ -16,9 +16,9 @@ async def _create_risk_repository() -> Tuple[RiskRuleRepository, AsyncEngine]:
     session_factory = create_session_factory(engine)
 
     async with engine.begin() as session:
-            await session.execute(
-                """
-                CREATE TABLE risk_rules (
+        await session.execute(
+            """
+            CREATE TABLE risk_rules (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 rule_id TEXT NOT NULL UNIQUE,
                 symbol TEXT NULL,
@@ -36,11 +36,11 @@ async def _create_risk_repository() -> Tuple[RiskRuleRepository, AsyncEngine]:
                 atr_params TEXT NULL,
                 rule_type TEXT NOT NULL DEFAULT 'fixed',
                 notes TEXT NULL,
-                UNIQUE(symbol),
                 created_at TEXT DEFAULT (datetime('now')),
-                updated_at TEXT DEFAULT (datetime('now'))
+                updated_at TEXT DEFAULT (datetime('now')),
+                UNIQUE(symbol)
             )
-                """
+            """
         )
 
     repository = RiskRuleRepository(session_factory)

@@ -10,6 +10,7 @@ from typing import Any
 from collections.abc import Mapping, Sequence
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
+from starlette.websockets import WebSocketState
 
 from ..security import InvalidTokenError, TokenExpiredError
 from ..websocket import (
@@ -311,7 +312,19 @@ def _build_subscription_ack(details: SubscriptionDetails) -> dict[str, object]:
 
 
 async def _send_json_safe(websocket: WebSocket, data: Any) -> None:
-    await websocket.send_json(_json_safe(data))
+    if websocket.application_state == WebSocketState.DISCONNECTED:
+        raise WebSocketDisconnect()
+
+    try:
+        await websocket.send_json(_json_safe(data))
+    except WebSocketDisconnect:
+        raise
+    except RuntimeError as exc:
+        LOGGER.debug("WebSocket send skipped because connection is closing: %s", exc)
+        raise WebSocketDisconnect() from exc
+    except Exception as exc:  # pragma: no cover - defensive network cleanup
+        LOGGER.warning("Unexpected error while sending WebSocket message: %s", exc)
+        raise WebSocketDisconnect() from exc
 
 
 def _json_safe(value: Any) -> Any:
