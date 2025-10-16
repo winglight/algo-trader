@@ -30,6 +30,7 @@
   display: flex;
   align-items: center;
   gap: 0.75rem;
+  flex-wrap: wrap;
 }
 
 .priceBadge {
@@ -87,6 +88,40 @@
   align-items: center;
   gap: 0.6rem;
   flex-wrap: wrap;
+}
+
+.toolbarMetrics {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  flex: 1 1 auto;
+}
+
+.toolbarChangeValues {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  padding: 0.35rem 0.65rem;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 1px solid var(--color-border-subtle);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.toolbarDistribution {
+  display: flex;
+  align-items: center;
+  flex: 1 1 240px;
+  min-width: min(220px, 100%);
+  max-width: min(420px, 100%);
+  padding: 0.45rem 0.65rem;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid var(--color-border-subtle);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6);
 }
 
 .actionButton {
@@ -187,30 +222,16 @@
   overflow: visible;
 }
 
-.performanceHeader {
-  display: grid;
-  gap: 0.6rem;
-  padding-bottom: 0.75rem;
-  border-bottom: 1px solid var(--color-border-subtle);
-}
-
-.todaysChangeRow {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.75rem;
-  flex-wrap: wrap;
-}
-
-.todaysChangeValues {
-  display: flex;
-  align-items: baseline;
-  gap: 0.45rem;
-  font-variant-numeric: tabular-nums;
-}
-
 .summaryInlinePercent {
   white-space: nowrap;
+}
+
+.performanceHeading {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding-bottom: 0.65rem;
+  border-bottom: 1px solid var(--color-border-subtle);
 }
 
 .intradayHeading {
@@ -255,8 +276,10 @@
 
 .rangeTrack {
   position: relative;
-  padding: 1.2rem 0 0.6rem;
-  min-height: 3.5rem;
+  flex: 1 1 auto;
+  width: 100%;
+  padding: 0.75rem 0 0.45rem;
+  min-height: 2.8rem;
   overflow: visible;
 }
 
@@ -266,18 +289,18 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 0.25rem;
+  gap: 0.2rem;
   transform: translateX(-50%);
-  min-width: 3.25rem;
+  min-width: 0;
   z-index: 1;
 }
 
 .rangeRail {
   position: absolute;
-  top: 1rem;
+  top: 0.9rem;
   left: 0;
   right: 0;
-  height: 6px;
+  height: 5px;
   background: linear-gradient(90deg, #1e293b, rgba(37, 99, 235, 0.35));
   border-radius: 999px;
   z-index: 0;
@@ -304,6 +327,28 @@
   font-weight: 600;
   color: var(--color-text-primary);
   white-space: nowrap;
+}
+
+.toolbarRangeMarker {
+  gap: 0.15rem;
+}
+
+.toolbarRangeMarkerDot {
+  width: 8px;
+  height: 8px;
+  box-shadow: 0 0 0 2px rgba(148, 163, 184, 0.12);
+}
+
+.toolbarRangeMarkerLabel {
+  font-size: 0.6rem;
+  letter-spacing: 0.06em;
+  color: var(--color-text-tertiary);
+}
+
+.toolbarRangeMarkerValue {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
 }
 
 .distributionMarkers {

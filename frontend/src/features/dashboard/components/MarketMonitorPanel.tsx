@@ -264,6 +264,12 @@ const clampPercent = (value: number | null, fallback: number): number => {
   return Math.max(0, Math.min(100, value));
 };
 
+const clampPercentWithPadding = (value: number, padding: number): number => {
+  const effectivePadding = Math.max(0, Math.min(50, padding));
+  const bounded = Math.max(0, Math.min(100, value));
+  return Math.max(effectivePadding, Math.min(100 - effectivePadding, bounded));
+};
+
 const isFiniteNumber = (value: number | null | undefined): value is number =>
   value != null && Number.isFinite(value);
 
@@ -758,6 +764,49 @@ function MarketMonitorPanel({
         <div className={styles.toolbarLeft}>
           <div className={styles.symbolCluster}>
             <SymbolCombobox value={selectedSymbol} symbols={symbols} onChange={onSymbolChange} />
+            <div className={styles.toolbarMetrics}>
+              <div className={styles.toolbarChangeValues}>
+                <span className={`${styles.summaryValuePrimary} ${changeValueClass}`.trim()}>
+                  {formatCurrency(changeValue)}
+                </span>
+                <span
+                  className={`${styles.summaryValueSecondary} ${styles.summaryInlinePercent} ${changePercentClass}`.trim()}
+                >
+                  {changePercentInline}
+                </span>
+              </div>
+              {distributionMarkers.length ? (
+                <div className={styles.toolbarDistribution}>
+                  <div className={styles.rangeTrack}>
+                    <div className={styles.rangeRail} style={rangeRailStyle} />
+                    {distributionMarkers.map((marker) => {
+                      const markerPercent = clampPercentWithPadding(marker.percent, 6);
+                      const variantKey = `rangeMarker${
+                        marker.key.charAt(0).toUpperCase() + marker.key.slice(1)
+                      }` as keyof typeof styles;
+                      const variantClass = styles[variantKey] ?? '';
+                      return (
+                        <div
+                          key={marker.key}
+                          className={`${styles.rangeMarker} ${styles.toolbarRangeMarker} ${variantClass}`.trim()}
+                          style={{ left: `${markerPercent}%` }}
+                          aria-label={marker.accessibleLabel}
+                          title={marker.tooltip}
+                        >
+                          <span className={`${styles.rangeMarkerDot} ${styles.toolbarRangeMarkerDot}`.trim()} aria-hidden="true" />
+                          <span className={`${styles.rangeMarkerLabel} ${styles.toolbarRangeMarkerLabel}`.trim()} aria-hidden="true">
+                            {marker.label}
+                          </span>
+                          <span className={`${styles.rangeMarkerValue} ${styles.toolbarRangeMarkerValue}`.trim()} aria-hidden="true">
+                            {marker.displayValue}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+            </div>
           </div>
         </div>
         <div className={styles.toolbarActions}>
@@ -786,48 +835,13 @@ function MarketMonitorPanel({
         ) : null}
         <div className={styles.summaryGrid}>
           <section className={styles.performanceCard}>
-            <div className={styles.performanceHeader}>
-              <div className={styles.todaysChangeRow}>
-                <span className={styles.summaryLabel}>Today&apos;s change</span>
-                <div className={styles.todaysChangeValues}>
-                  <span className={`${styles.summaryValuePrimary} ${changeValueClass}`.trim()}>
-                    {formatCurrency(changeValue)}
-                  </span>
-                  <span
-                    className={`${styles.summaryValueSecondary} ${styles.summaryInlinePercent} ${changePercentClass}`.trim()}
-                  >
-                    {changePercentInline}
-                  </span>
-                </div>
-              </div>
+            <div className={styles.performanceHeading}>
               <div className={styles.intradayHeading}>
                 <span className={styles.intradayTitle}>Intraday price distribution</span>
                 <span className={styles.intradaySubtitle}>(low to high)</span>
               </div>
             </div>
             <div className={styles.performanceDistribution}>
-              <div className={styles.rangeTrack}>
-                <div className={styles.rangeRail} style={rangeRailStyle} />
-                {distributionMarkers.map((marker) => (
-                  <div
-                    key={marker.key}
-                    className={`${styles.rangeMarker} ${
-                      styles[`rangeMarker${marker.key.charAt(0).toUpperCase() + marker.key.slice(1)}`] ?? ''
-                    }`.trim()}
-                    style={{ left: `${marker.percent}%` }}
-                    aria-label={marker.accessibleLabel}
-                    title={marker.tooltip}
-                  >
-                    <span className={styles.rangeMarkerDot} aria-hidden="true" />
-                    <span className={styles.rangeMarkerLabel} aria-hidden="true">
-                      {marker.label}
-                    </span>
-                    <span className={styles.rangeMarkerValue} aria-hidden="true">
-                      {marker.displayValue}
-                    </span>
-                  </div>
-                ))}
-              </div>
               <div className={styles.distributionMarkers}>
                 {distributionMarkers.map((marker) => {
                   const variantKey = `distributionMarker${
