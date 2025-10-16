@@ -211,6 +211,11 @@ class RiskEngine:
             state.reset()
             state.last_position_sign = sign
 
+        rule_type = (rule.rule_type or "fixed").lower()
+        is_trailing_rule = (
+            rule_type == "trailing" or rule.trailing_stop is not None
+        )
+
         if rule.position_limit is not None:
             events.extend(
                 self._check_position_limits(rule, context, rule.position_limit, now)
@@ -219,7 +224,7 @@ class RiskEngine:
             event = self._check_loss_limit(rule, context, rule.loss_limit, now)
             if event:
                 events.append(event)
-        if any(
+        if (not is_trailing_rule) and any(
             value is not None
             for value in (
                 rule.stop_loss_offset,
@@ -231,7 +236,7 @@ class RiskEngine:
             event = self._check_static_exits(rule, context, now)
             if event:
                 events.append(event)
-        if rule.trailing_stop is not None:
+        if is_trailing_rule:
             trailing_events = self._check_trailing_stop(rule, context, state, now)
             events.extend(trailing_events)
         return tuple(events)

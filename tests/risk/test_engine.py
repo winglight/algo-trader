@@ -152,6 +152,37 @@ def test_trailing_stop_percent_tracks_profit_for_longs() -> None:
     assert event.actions[0].action is RiskActionType.CLOSE_POSITION
 
 
+def test_trailing_rule_ignores_static_offsets() -> None:
+    settings = RiskEngineSettings(trailing_cooldown_seconds=0)
+    engine = RiskEngine(settings=settings)
+    rule = RiskRule(
+        rule_id="hybrid",
+        symbol="MNQ",
+        stop_loss_offset=20.0,
+        take_profit_offset=40.0,
+        trailing_stop=TrailingStopConfig(price_distance=200.0),
+        rule_type="trailing",
+    )
+    engine.upsert_rule(rule)
+
+    warmup = PositionRiskContext(
+        symbol="MNQ",
+        quantity=1,
+        avg_cost=24910.0,
+        market_price=25060.0,
+    )
+    engine.evaluate_position(warmup)
+
+    retrace = PositionRiskContext(
+        symbol="MNQ",
+        quantity=1,
+        avg_cost=24910.0,
+        market_price=24870.0,
+    )
+    events = engine.evaluate_position(retrace)
+    assert not events
+
+
 def test_take_profit_uses_warning_level() -> None:
     engine = RiskEngine()
     rule = RiskRule(
