@@ -1,3 +1,4 @@
+import { useCallback } from 'react';
 import Modal from './Modal';
 import StrategyDetailPanel from '@features/strategies/components/StrategyDetailPanel';
 import type {
@@ -6,6 +7,7 @@ import type {
   StrategyMetricsSnapshot,
   StrategyPerformanceSnapshot
 } from '@features/dashboard/types';
+import styles from './StrategyDetailModal.module.css';
 
 interface StrategyDetailModalProps {
   open: boolean;
@@ -14,6 +16,7 @@ interface StrategyDetailModalProps {
   performance: StrategyPerformanceSnapshot | null;
   fallbackMode: StrategyFallbackMode;
   onClose: () => void;
+  onDelete?: (strategyId: string) => void;
 }
 
 function StrategyDetailModal({
@@ -22,8 +25,20 @@ function StrategyDetailModal({
   metrics,
   performance,
   fallbackMode,
-  onClose
+  onClose,
+  onDelete
 }: StrategyDetailModalProps) {
+  const handleDelete = useCallback(() => {
+    if (!strategy || !onDelete) {
+      return;
+    }
+    const confirmed = window.confirm(`确认删除策略 ${strategy.name}? 删除后不可恢复。`);
+    if (!confirmed) {
+      return;
+    }
+    onDelete(strategy.id);
+  }, [onDelete, strategy]);
+
   return (
     <Modal
       open={open}
@@ -31,6 +46,15 @@ function StrategyDetailModal({
       title={strategy ? `策略详情 · ${strategy.name}` : '策略详情'}
       size="lg"
       variant="frameless"
+      headerActions={
+        strategy && onDelete ? (
+          <div className={styles.headerActions}>
+            <button type="button" className={styles.deleteButton} onClick={handleDelete}>
+              删除
+            </button>
+          </div>
+        ) : undefined
+      }
     >
       <StrategyDetailPanel
         strategy={strategy}
