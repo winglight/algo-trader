@@ -37,7 +37,8 @@ const isFiniteNumber = (value: unknown): value is number =>
 import {
   isAuthenticationFailureCloseEvent,
   subscribeWebSocket,
-  type WebSocketSubscription
+  type WebSocketSubscription,
+  MANAGED_WS_HEARTBEAT_INTERVAL_MS
 } from './websocketHub';
 
 export {
@@ -106,7 +107,8 @@ const DEFAULT_SUBSCRIPTION_TOPICS = [
 ] as const;
 
 const HEARTBEAT_INTERVAL_MS = 10000;
-const HEARTBEAT_TIMEOUT_MS = 20000;
+const HEARTBEAT_TIMEOUT_MARGIN_MS = 10000;
+const HEARTBEAT_TIMEOUT_MS = MANAGED_WS_HEARTBEAT_INTERVAL_MS + HEARTBEAT_TIMEOUT_MARGIN_MS;
 const RECONNECT_BASE_DELAY_MS = 1000;
 const RECONNECT_MAX_DELAY_MS = 30000;
 const LOG_PREFIX = '[MarketRealtime]';
