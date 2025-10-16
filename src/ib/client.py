@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import logging
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, TypeVar
@@ -124,6 +125,8 @@ class IBAsyncClient:
                     self._settings.port,
                     self._settings.client_id,
                 )
+                with suppress(Exception):
+                    await asyncio.to_thread(ib.disconnect)
                 raise IBConnectionError("Unable to connect to IB gateway") from exc
 
             self._ib = ib
