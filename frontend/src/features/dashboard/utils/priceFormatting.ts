@@ -134,7 +134,6 @@ export function normalizePriceByTick(
         return { magnitude: null };
       }
       consider(absoluteValue * magnitude);
-      consider(absoluteValue / magnitude);
       return { magnitude };
     };
 
@@ -145,7 +144,6 @@ export function normalizePriceByTick(
       const combined = ensureFactor(primaryFactor * secondaryFactor);
       if (combined) {
         consider(absoluteValue * combined);
-        consider(absoluteValue / combined);
       }
     }
 
