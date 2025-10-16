@@ -101,13 +101,14 @@
 .table th,
 .table td {
   padding: 0.6rem 0.75rem;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  border-bottom: 1px solid #e2e8f0;
   text-align: left;
   font-size: 0.85rem;
+  color: #1f2937;
 }
 
 .table thead {
-  background: rgba(12, 16, 28, 0.9);
+  background: #eef2ff;
 }
 
 .actions {
