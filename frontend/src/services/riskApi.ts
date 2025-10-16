@@ -13,6 +13,8 @@ export interface RiskRuleAtrConfigPayload {
   update_throttle?: number | null;
   multiplier_sl?: number | null;
   multiplier_tp?: number | null;
+  multiplier?: number | null;
+  take_profit_multiplier?: number | null;
   delta_threshold?: number | null;
 }
 
@@ -433,6 +435,9 @@ const serializeRiskRuleRequest = (input: UpsertRiskRuleInput): RiskRulePayload =
     max_unrealized: input.lossLimit?.maxUnrealized,
     max_unrealized_pct: input.lossLimit?.maxUnrealizedPct
   });
+  const hasTrailingLossLimit =
+    hasPositiveFiniteValue(input.lossLimit?.maxUnrealized) ||
+    hasPositiveFiniteValue(input.lossLimit?.maxUnrealizedPct);
   const atrParams = normalizeLimitPayload({
     lookback: input.atrConfig?.lookback,
     bar_minutes: input.atrConfig?.barMinutes,
