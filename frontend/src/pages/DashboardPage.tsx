@@ -49,6 +49,7 @@ import {
   loadStrategyFiles,
   startStrategy,
   stopStrategy,
+  deleteStrategy,
   createStrategy,
   updateStrategy,
   type SaveStrategyArgs
@@ -895,6 +896,15 @@ function DashboardPage() {
     void dispatch(loadStrategies());
   }, [dispatch]);
 
+  const handleDeleteStrategy = useCallback(
+    (strategyId: string) => {
+      void dispatch(deleteStrategy({ strategyId }));
+      setStrategyModalOpen(false);
+      setStrategyDetailId(null);
+    },
+    [dispatch]
+  );
+
   const handleCreateStrategy = useCallback(() => {
     dispatch(resetStrategySave());
     setEditingStrategy(null);
@@ -1104,6 +1114,7 @@ function DashboardPage() {
         metrics={strategyMetrics}
         performance={strategyPerformance}
         fallbackMode={strategiesFallbackMode}
+        onDelete={handleDeleteStrategy}
         onClose={() => {
           setStrategyModalOpen(false);
           setStrategyDetailId(null);
