@@ -710,6 +710,9 @@ class MarketDataSubscriptionStartRequest(BaseModel):
     subscription_id: str | None = Field(
         None, min_length=1, description="Existing subscription identifier"
     )
+    owner_id: str | None = Field(
+        None, min_length=1, description="Logical owner of the subscription"
+    )
     symbol: str = Field(..., min_length=1, description="Instrument symbol")
     sec_type: str | None = Field(None, description="Security type")
     exchange: str | None = Field(None, description="Exchange code")
@@ -781,9 +784,12 @@ class MarketDataSubscriptionStopRequest(BaseModel):
     """Request payload for cancelling a streaming subscription."""
 
     subscription_id: str = Field(..., min_length=1, description="Subscription id")
+    owner_id: str | None = Field(
+        None, min_length=1, description="Logical owner releasing the subscription"
+    )
 
     def to_payload(self) -> dict[str, Any]:
-        return self.model_dump()
+        return self.model_dump(exclude_none=True)
 
 
 class MarketDataSubscriptionStopResponse(BaseModel):
@@ -977,13 +983,17 @@ class MarketDataServiceClient:
         return MarketDataSubscriptionResponse.model_validate(response)
 
     async def stop_subscription(
-        self, subscription: MarketDataSubscriptionStopRequest | str
+        self,
+        subscription: MarketDataSubscriptionStopRequest | str,
+        *,
+        owner_id: str | None = None,
     ) -> MarketDataSubscriptionStopResponse:
-        body = (
-            subscription.to_payload()
-            if isinstance(subscription, MarketDataSubscriptionStopRequest)
-            else {"subscription_id": subscription}
-        )
+        if isinstance(subscription, MarketDataSubscriptionStopRequest):
+            body = subscription.to_payload()
+        else:
+            body = {"subscription_id": subscription}
+            if owner_id is not None:
+                body["owner_id"] = owner_id
         response = await self._request(
             "POST",
             "/market/subscription/stop",

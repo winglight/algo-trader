@@ -39,6 +39,9 @@ class StrategyConfigModel(BaseModel):
     enabled: bool = True
     parameters: dict[str, Any] = Field(default_factory=dict)
     schedule: StrategyScheduleModel | None = None
+    file_path: str | None = Field(
+        None, description="Filesystem path of the backing strategy implementation",
+    )
     strategy_origin: str = Field(
         "internal", description="Indicates whether the strategy is internal or external",
     )
@@ -110,6 +113,8 @@ class StrategyRegistry:
             enabled=config.enabled,
         )
 
+        if config.file_path:
+            setattr(strategy, "file_path", config.file_path)
         if config.parameters:
             strategy.apply_parameter_updates(config.parameters)
 

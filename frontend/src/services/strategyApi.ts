@@ -65,6 +65,7 @@ export interface StrategyMutationPayload {
   enabled?: boolean;
   active?: boolean;
   tags?: string[] | null;
+  filePath?: string | null;
 }
 
 export interface StrategyTemplateListResponse {
@@ -942,6 +943,10 @@ const mapStrategyDetailSummary = (
     typeof payload.strategy_origin === 'string' && payload.strategy_origin.trim()
       ? payload.strategy_origin.trim()
       : null;
+  const filePath =
+    typeof payload.file_path === 'string' && payload.file_path.trim()
+      ? payload.file_path.trim()
+      : null;
   const triggerCount = toNumber(payload.trigger_count);
   const summary: StrategyDetailSummary = {
     id: payload.strategy_id,
@@ -951,6 +956,7 @@ const mapStrategyDetailSummary = (
     primarySymbol,
     dataSource,
     strategyOrigin,
+    filePath,
     triggerCount,
     lastTriggeredAt: typeof payload.last_triggered_at === 'string' ? payload.last_triggered_at : null,
     schedule: mapScheduleFromConfig(payload),
@@ -1592,12 +1598,15 @@ const toStrategyMutationBody = (payload: StrategyMutationPayload): Record<string
   const templateId = payload.templateId ?? null;
   const schedule = toSchedulePayload(payload);
   const parameters = toParameterOverrides(payload.parameters);
+  const rawFilePath = typeof payload.filePath === 'string' ? payload.filePath.trim() : '';
+  const filePath = rawFilePath ? rawFilePath.replace(/\\/g, '/') : null;
 
   const body: Record<string, unknown> = {
     strategy_id: strategyId,
     strategy_type: templateId,
     title: payload.name,
     description: payload.description ?? null,
+    file_path: filePath,
     enabled: payload.enabled ?? true,
     parameters,
     schedule,
@@ -1618,6 +1627,8 @@ const toStrategyMutationBody = (payload: StrategyMutationPayload): Record<string
   if (payload.tags && payload.tags.length) {
     body.tags = payload.tags;
   }
+
+  body.filePath = filePath;
 
   return body;
 };
@@ -1754,6 +1765,7 @@ export const getStrategyDetailSnapshot = async (
       primarySymbol: record.symbol,
       dataSource: record.dataSource ?? null,
       strategyOrigin: record.strategyOrigin ?? null,
+      filePath: record.filePath ?? null,
       triggerCount: record.triggerCount ?? null,
       lastTriggeredAt: record.lastTriggeredAt ?? record.lastUpdatedAt ?? null,
       schedule: record.schedule ?? null,
