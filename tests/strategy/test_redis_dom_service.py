@@ -7,6 +7,11 @@ from src.strategy.dom_service import RedisDomService
 from src.dom.service import DomSymbolConfig
 
 
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
 class _StubPubSub:
     def __init__(self, messages):
         self._messages = list(messages)
@@ -101,3 +106,81 @@ async def test_redis_dom_service_dispatches_snapshots():
 
     assert bootstrapper.released == [("strategy-dom", "ES", None)]
     assert pubsub.listen_calls == ["market.dom"]
+
+
+@pytest.mark.anyio("asyncio")
+async def test_redis_dom_service_matches_normalized_subscription_id():
+    timestamp = datetime(2025, 1, 1, 12, 0, tzinfo=timezone.utc)
+    pubsub = _StubPubSub(
+        [
+            {
+                "symbol": "ES|202406",
+                "subscription_id": "|es-subscription",
+                "timestamp": timestamp.isoformat(),
+                "bids": [{"price": 101.0, "size": 2.0}],
+                "asks": [{"price": 101.25, "size": 1.0}],
+            }
+        ]
+    )
+    bootstrapper = _StubBootstrapper()
+    service = RedisDomService(
+        pubsub,
+        channel="market.dom",
+        bootstrapper=bootstrapper,
+        owner_id="strategy-dom",
+    )
+
+    snapshots = []
+
+    def _listener(snapshot):
+        snapshots.append(snapshot)
+
+    service.register_listener(_listener)
+    await service.start()
+    await service.start_symbol(DomSymbolConfig(symbol="ES"))
+
+    await asyncio.sleep(0.1)
+    assert snapshots, "Expected DOM snapshot to be dispatched for normalized subscription id"
+    assert snapshots[0].symbol == "ES"
+
+    await service.stop_symbol("ES")
+    await service.stop()
+
+
+@pytest.mark.anyio("asyncio")
+async def test_redis_dom_service_uses_metadata_identifiers():
+    timestamp = datetime(2025, 1, 1, 12, 0, tzinfo=timezone.utc)
+    pubsub = _StubPubSub(
+        [
+            {
+                "symbol": "ES|202406",
+                "timestamp": timestamp.isoformat(),
+                "bids": [{"price": 102.0, "size": 4.0}],
+                "asks": [{"price": 102.5, "size": 3.0}],
+                "metadata": {"symbol": "ES"},
+            }
+        ]
+    )
+    bootstrapper = _StubBootstrapper()
+    service = RedisDomService(
+        pubsub,
+        channel="market.dom",
+        bootstrapper=bootstrapper,
+        owner_id="strategy-dom",
+    )
+
+    snapshots = []
+
+    def _listener(snapshot):
+        snapshots.append(snapshot)
+
+    service.register_listener(_listener)
+    await service.start()
+    await service.start_symbol(DomSymbolConfig(symbol="ES"))
+
+    await asyncio.sleep(0.1)
+    assert snapshots, "Expected DOM snapshot to be dispatched using metadata identifiers"
+    assert snapshots[0].symbol == "ES"
+
+    await service.stop_symbol("ES")
+    await service.stop()
