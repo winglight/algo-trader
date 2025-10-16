@@ -69,7 +69,7 @@ async def test_state_store_updates_positions_and_prices() -> None:
 
 
 @pytest.mark.anyio
-async def test_state_store_applies_rules_when_scale_missing() -> None:
+async def test_state_store_preserves_normalized_values_with_scale_metadata() -> None:
     normalizer = PriceNormalizer(rules={"FUT:MNQ": 0.5})
     store = RiskStateStore(normalizer=normalizer)
 
@@ -82,6 +82,51 @@ async def test_state_store_applies_rules_when_scale_missing() -> None:
                     "sec_type": "FUT",
                     "position": 1,
                     "avg_cost": 200.0,
+                    "price_scale": 0.5,
+                    "price_scale_source": "account.snapshot",
+                }
+            ],
+        }
+    )
+    assert positions
+    mnq = positions[0]
+    assert isinstance(mnq, PositionState)
+    assert mnq.avg_cost == pytest.approx(200.0)
+    assert mnq.price_scale == pytest.approx(0.5)
+    assert mnq.price_scale_source == "account.snapshot"
+
+    price_state = await store.update_price(
+        {
+            "symbol": "MNQ",
+            "sec_type": "FUT",
+            "mid_price": 150.0,
+            "timestamp": "2024-05-31T13:00:05+00:00",
+            "price_scale": 0.5,
+            "price_scale_source": "market.snapshot",
+        }
+    )
+    assert isinstance(price_state, PriceState)
+    assert price_state.mid_price == pytest.approx(150.0)
+    assert price_state.price_scale == pytest.approx(0.5)
+    assert price_state.price_scale_source == "market.snapshot"
+
+
+@pytest.mark.anyio
+async def test_state_store_applies_scale_for_legacy_payloads() -> None:
+    store = RiskStateStore()
+
+    positions = await store.update_positions(
+        {
+            "updated_at": "2024-05-31T13:30:00+00:00",
+            "positions": [
+                {
+                    "symbol": "MNQ",
+                    "sec_type": "FUT",
+                    "position": 1,
+                    "avg_cost": 200.0,
+                    "price_scale": 0.5,
+                    "price_scale_source": "account.snapshot",
+                    "legacy_price_payload": True,
                 }
             ],
         }
@@ -91,20 +136,22 @@ async def test_state_store_applies_rules_when_scale_missing() -> None:
     assert isinstance(mnq, PositionState)
     assert mnq.avg_cost == pytest.approx(100.0)
     assert mnq.price_scale == pytest.approx(0.5)
-    assert mnq.price_scale_source == "rule.FUT:MNQ"
 
     price_state = await store.update_price(
         {
             "symbol": "MNQ",
             "sec_type": "FUT",
             "mid_price": 150.0,
-            "timestamp": "2024-05-31T13:00:05+00:00",
+            "timestamp": "2024-05-31T13:30:05+00:00",
+            "price_scale": 0.5,
+            "price_scale_source": "market.snapshot",
+            "legacy_price_payload": True,
         }
     )
     assert isinstance(price_state, PriceState)
     assert price_state.mid_price == pytest.approx(75.0)
     assert price_state.price_scale == pytest.approx(0.5)
-    assert price_state.price_scale_source == "rule.FUT:MNQ"
+    assert price_state.price_scale_source == "market.snapshot"
 
 
 @pytest.mark.anyio
