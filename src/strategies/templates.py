@@ -17,6 +17,7 @@ from src.market_data.dom_metrics import DOMAnalyticsProcessor
 from src.dom import DomSymbolConfig
 from src.orders.models import OrderSide
 from src.risk.engine import OrderEvaluationContext, RiskDecision
+from src.server.market_data import MarketDataServiceError, MarketDataServiceUnavailable
 
 from .candle import CandleSubscriptionStrategy
 from .dom import DOMSubscriptionStrategy
@@ -306,6 +307,7 @@ class DomStructureStrategy(StrategyTemplate):
         default=None, init=False, repr=False
     )
     _subscription_active: bool = field(default=False, init=False, repr=False)
+    _subscription_retry_attempts: int = field(default=0, init=False, repr=False)
     _structure_window: Deque[tuple[float, float]] = field(
         default_factory=deque, init=False, repr=False
     )
@@ -404,6 +406,8 @@ class DomStructureStrategy(StrategyTemplate):
         self._listener_remove = self._dom_service.register_listener(
             self._on_dom_snapshot
         )
+        self._subscription_active = False
+        self._subscription_retry_attempts = 0
         self._submit_async(self._ensure_subscription())
         return True
 
@@ -416,6 +420,7 @@ class DomStructureStrategy(StrategyTemplate):
         if self._subscription_active and self._dom_service is not None:
             self._submit_async(self._dom_service.stop_symbol(self.symbol))
             self._subscription_active = False
+        self._subscription_retry_attempts = 0
         self._telemetry_stop_session("DOM structure strategy stopped")
         return True
 
@@ -705,7 +710,7 @@ class DomStructureStrategy(StrategyTemplate):
             loop.create_task(coro)
 
     # ------------------------------------------------------------------
-    async def _ensure_subscription(self) -> None:
+    async def _create_dom_subscription(self) -> None:
         assert self._dom_service is not None
         if not self._dom_service.is_running():
             await self._dom_service.start()
@@ -715,7 +720,32 @@ class DomStructureStrategy(StrategyTemplate):
             metadata={"strategy": self.name},
         )
         await self._dom_service.start_symbol(config)
-        self._subscription_active = True
+
+    # ------------------------------------------------------------------
+    async def _ensure_subscription(self) -> None:
+        if not self.active:
+            return
+        try:
+            await self._create_dom_subscription()
+        except (MarketDataServiceUnavailable, MarketDataServiceError) as exc:
+            self._subscription_active = False
+            if not self.active:
+                return
+            attempt = self._subscription_retry_attempts + 1
+            self._subscription_retry_attempts = attempt
+            delay = min(60.0, 2.0 ** (attempt - 1))
+            self.logger.warning(
+                "Failed to initialise DOM subscription for %s: %s. Retrying in %.1fs",
+                self.symbol,
+                exc,
+                delay,
+            )
+            await asyncio.sleep(delay)
+            if self.active:
+                self._submit_async(self._ensure_subscription())
+        else:
+            self._subscription_active = True
+            self._subscription_retry_attempts = 0
 
     # ------------------------------------------------------------------
     def _teardown_listener(self) -> None:
