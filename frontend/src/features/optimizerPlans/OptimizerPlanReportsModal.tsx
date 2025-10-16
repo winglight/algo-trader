@@ -588,8 +588,9 @@ const ReportCard = ({
               const maxCount = counts.reduce((acc, value) => (value > acc ? value : acc), 0);
               const ticks = calculateHistogramTicks(counts);
               const first = histogram.length ? toNumber(isRecord(histogram[0]) ? histogram[0].start : null) : null;
+              const lastItem = histogram.length ? histogram[histogram.length - 1] : null;
               const last = histogram.length
-                ? toNumber(isRecord(histogram[histogram.length - 1]) ? histogram[histogram.length - 1].end : null)
+                ? toNumber(isRecord(lastItem) ? lastItem.end : null)
                 : null;
               return (
                 <div key={config.title} className={styles.distributionCard}>
