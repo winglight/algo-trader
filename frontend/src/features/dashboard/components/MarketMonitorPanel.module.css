@@ -528,6 +528,13 @@
   color: var(--color-text-tertiary);
 }
 
+.riskFieldNote {
+  margin: 0;
+  font-size: 0.72rem;
+  line-height: 1.45;
+  color: var(--color-text-tertiary);
+}
+
 .riskPositive {
   color: #047857;
 }
