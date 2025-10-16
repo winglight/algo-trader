@@ -115,3 +115,9 @@ async def test_state_store_clear() -> None:
     await store.clear()
     assert await store.get_position("ES") is None
     assert await store.get_price("ES") is None
+
+
+def test_best_price_prefers_live_quotes_over_stale_close() -> None:
+    price = PriceState(symbol="BTC", close=26000.0, bid=24918.25, ask=24918.75)
+
+    assert price.best_price() == pytest.approx(24918.25)
