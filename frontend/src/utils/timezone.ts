@@ -1,5 +1,7 @@
 const ISO_TIMEZONE_SUFFIX = /(Z|z|[+-]\d{2}:?\d{2})$/;
 
+export const DEFAULT_MARKET_TIMEZONE = 'Asia/Shanghai';
+
 const ensureTimePortion = (value: string): string => {
   if (value.includes('T')) {
     return value;
@@ -46,5 +48,36 @@ export const normalizeTimestampToUtc = (value: string | null | undefined): strin
     }
   }
   return null;
+};
+
+export const formatWithTimezone = (
+  value: string | number | Date | null | undefined,
+  options: Intl.DateTimeFormatOptions,
+  locale: string | string[] = 'zh-CN',
+  preferredTimeZone: string | null = DEFAULT_MARKET_TIMEZONE
+): string | null => {
+  if (value === null || value === undefined) {
+    return null;
+  }
+
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return null;
+  }
+
+  const buildFormatter = (timeZone?: string) =>
+    new Intl.DateTimeFormat(locale, timeZone ? { ...options, timeZone } : options);
+
+  if (preferredTimeZone) {
+    try {
+      return buildFormatter(preferredTimeZone).format(date);
+    } catch (error) {
+      if (!(error instanceof RangeError)) {
+        throw error;
+      }
+    }
+  }
+
+  return buildFormatter().format(date);
 };
 
