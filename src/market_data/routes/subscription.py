@@ -82,6 +82,7 @@ def _resolve_symbol_params(
 
 class SubscriptionRequest(BaseModel):
     subscription_id: str | None = Field(None, min_length=1)
+    owner_id: str | None = Field(None, min_length=1)
     symbol: str = Field(..., min_length=1)
     sec_type: str | None = Field(None, description="Security type")
     exchange: str | None = None
@@ -123,12 +124,13 @@ class SubscriptionStopRequest(BaseModel):
     exchange: str | None = None
     currency: str | None = None
     local_symbol: str | None = None
+    owner_id: str | None = Field(None, min_length=1)
 
     @model_validator(mode="after")
-    def _ensure_identifier(cls, values: "SubscriptionStopRequest") -> "SubscriptionStopRequest":
-        if not values.subscription_id and not values.symbol:
+    def _ensure_identifier(self) -> "SubscriptionStopRequest":
+        if not self.subscription_id and not self.symbol:
             raise ValueError("subscription_id or symbol must be provided")
-        return values
+        return self
 
 
 @router.post("/subscription/start", response_model=SubscriptionResponse)
@@ -164,7 +166,9 @@ async def start_subscription(
     )
 
     subscription_id = await service.upsert_subscription(
-        config, replace_subscription_id=payload.subscription_id
+        config,
+        replace_subscription_id=payload.subscription_id,
+        owner_id=payload.owner_id,
     )
     historical = await service.get_historical_bars(subscription_id) or []
     latest_bar = await service.get_latest_bar(subscription_id)
@@ -202,7 +206,9 @@ async def stop_subscription(
             raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         subscription_id = config.subscription_id
     try:
-        await service.remove_subscription(subscription_id)
+        await service.remove_subscription(
+            subscription_id, owner_id=payload.owner_id
+        )
     except SubscriptionNotFoundError as exc:  # pragma: no cover - defensive
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     return {"subscription_id": subscription_id}

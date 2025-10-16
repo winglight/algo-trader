@@ -155,6 +155,9 @@ class StrategyRecordPayload(BaseModel):
 
     name: str = Field(..., description="Unique identifier of the strategy instance")
     description: str | None = Field(None, description="Optional description")
+    file_path: str | None = Field(
+        None, description="Filesystem path of the strategy implementation",
+    )
     enabled: bool = Field(..., description="Whether the strategy is enabled")
     active: bool = Field(..., description="Whether the strategy is currently running")
     skip_weekends: bool | None = Field(
