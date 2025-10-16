@@ -950,7 +950,7 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
         "created_at": "2024-06-14T00:00:00+00:00",
         "updated_at": "2024-06-14T00:05:00+00:00",
         "metadata": {"requested_by": "qa", "symbol": "ESM4"},
-        "parameter_space": {"lookback": [5, 10]},
+        "parameter_space": {"base": {"lookback": [5, 10]}, "features": {}},
         "result": {
             "best_parameters": {"lookback": 5},
             "metrics": {"sharpe": 1.5},
@@ -988,7 +988,7 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
         if request.url.path == "/optimizer/tasks" and request.method == "POST":
             payload = entry.get("json", {})
             assert payload["strategy_id"] == "mean-reversion"
-            assert payload["parameter_space"] == {"lookback": [5, 10]}
+            assert payload["parameter_space"] == {"base": {"lookback": [5, 10]}, "features": {}}
             assert payload["objective"] == "sharpe"
             return httpx.Response(202, json={"job": job_payload})
         if request.url.path == "/optimizer/tasks" and request.method == "GET":
@@ -1523,7 +1523,7 @@ def test_optimizer_proxy_routes(
         "/optimizer/tasks",
         json={
             "strategy_id": "mean-reversion",
-            "parameter_space": {"lookback": [5, 10]},
+            "parameter_space": {"base": {"lookback": [5, 10]}},
             "objective": "sharpe",
             "metadata": {"requested_by": "qa"},
         },
@@ -1577,7 +1577,7 @@ def test_optimizer_proxy_routes(
     submit_entry = next(
         entry for entry in captured if entry["path"] == "/optimizer/tasks" and entry["method"] == "POST"
     )
-    assert submit_entry["json"]["parameter_space"] == {"lookback": [5, 10]}
+    assert submit_entry["json"]["parameter_space"] == {"base": {"lookback": [5, 10]}, "features": {}}
 
     coverage_entry = next(
         entry

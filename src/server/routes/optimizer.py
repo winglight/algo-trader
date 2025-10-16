@@ -10,6 +10,7 @@ from ..optimizer import (
     OptimizerJobListResponse,
     OptimizerJobResponse,
     OptimizerJobResultResponse,
+    OptimizerParameterSpacePayload,
     OptimizerServiceClient,
     OptimizerServiceResponseError,
     OptimizerServiceUnavailable,
@@ -28,8 +29,8 @@ class OptimizerJobSubmissionRequest(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     strategy_id: str = Field(..., description="Strategy identifier to optimise")
-    parameter_space: dict[str, list[Any]] = Field(
-        default_factory=dict,
+    parameter_space: OptimizerParameterSpacePayload = Field(
+        default_factory=OptimizerParameterSpacePayload,
         description="Parameter ranges keyed by field name",
     )
     objective: str = Field(
@@ -46,15 +47,9 @@ class OptimizerJobSubmissionRequest(BaseModel):
     )
 
     def to_payload(self) -> dict[str, Any]:
-        space: dict[str, list[Any]] = {}
-        for key, values in self.parameter_space.items():
-            if isinstance(values, (list, tuple)):
-                space[str(key)] = list(values)
-            else:
-                space[str(key)] = [values]
         return {
             "strategy_id": self.strategy_id,
-            "parameter_space": space,
+            "parameter_space": self.parameter_space.to_serializable(),
             "objective": self.objective,
             "metadata": dict(self.metadata),
             "job_id": self.job_id,

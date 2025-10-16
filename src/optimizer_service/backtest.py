@@ -7,10 +7,9 @@ import math
 import statistics
 from dataclasses import dataclass
 from datetime import date, datetime
-from itertools import product
-from typing import Iterable, Mapping, MutableMapping, Sequence, TYPE_CHECKING
+from typing import Mapping, MutableMapping, Sequence, TYPE_CHECKING
 
-from .models import OptimizerJobResult, OptimizerTaskDefinition
+from .models import OptimizerJobResult, OptimizerTaskDefinition, ParameterCombination
 
 __all__ = [
     "BacktestDataset",
@@ -207,17 +206,18 @@ class GridSearchBacktestEngine:
         if simulator is None:
             raise ValueError(f"no simulator registered for {task.strategy_id}")
 
-        combinations = list(self._expand(task.parameter_space))
+        combinations = list(task.parameter_space.iter_combinations())
         if not combinations:
-            combinations = [dict()]
+            combinations = [ParameterCombination(feature=None, parameters={})]
         total = len(combinations)
         objective = (task.objective or "sharpe").lower()
         evaluations: list[MutableMapping[str, object]] = []
+        combination_summaries: list[MutableMapping[str, object]] = []
         best_run: BacktestRun | None = None
         best_score: float | None = None
 
         for index, combo in enumerate(combinations, start=1):
-            run = self.run_backtest(task.strategy_id, combo)
+            run = self.run_backtest(task.strategy_id, combo.parameters)
             score = self._score(run.metrics, objective)
             evaluations.append(
                 {
@@ -226,6 +226,18 @@ class GridSearchBacktestEngine:
                     "score": score,
                 }
             )
+            combination_summary: MutableMapping[str, object] = {
+                "index": index,
+                "feature": combo.feature,
+                "parameters": dict(run.parameters),
+                "metrics": {
+                    "sharpe_ratio": float(run.metrics.get("sharpe_ratio", 0.0)),
+                    "max_drawdown": float(run.metrics.get("max_drawdown", 0.0)),
+                    "total_return": float(run.metrics.get("total_return", 0.0)),
+                },
+                "score": score,
+            }
+            combination_summaries.append(combination_summary)
             if reporter is not None:
                 progress = 0.1 + 0.8 * (index / total)
                 await reporter.report(
@@ -249,6 +261,9 @@ class GridSearchBacktestEngine:
         metrics["objective"] = objective
         metrics["best_score"] = best_score if best_score is not None else 0.0
         metrics["evaluations"] = evaluations
+        metrics["combinations"] = combination_summaries
+        metrics["combination_count"] = len(combination_summaries)
+        metrics["rankings"] = self._build_rankings(combination_summaries)
         metrics["samples"] = float(len(combinations))
 
         return OptimizerJobResult(
@@ -339,13 +354,29 @@ class GridSearchBacktestEngine:
         return "|".join(parts)
 
     @staticmethod
-    def _expand(parameter_space: Mapping[str, Sequence[object]]) -> Iterable[dict[str, object]]:
-        items = [(key, tuple(values)) for key, values in parameter_space.items()]
-        if not items:
-            return []
-        keys = [key for key, _ in items]
-        value_lists = [values if values else (None,) for _, values in items]
-        return [dict(zip(keys, combo)) for combo in product(*value_lists)]
+    def _build_rankings(
+        combinations: Sequence[Mapping[str, object]]
+    ) -> Mapping[str, list[int]]:
+        rankings: dict[str, list[int]] = {}
+        if not combinations:
+            return rankings
+
+        def sort_by(
+            key: str, *, reverse: bool
+        ) -> list[int]:
+            ordered = sorted(
+                combinations,
+                key=lambda entry: float(
+                    (entry.get("metrics") or {}).get(key, 0.0)  # type: ignore[arg-type]
+                ),
+                reverse=reverse,
+            )
+            return [int(entry.get("index", idx + 1)) for idx, entry in enumerate(ordered)]
+
+        rankings["sharpe_ratio"] = sort_by("sharpe_ratio", reverse=True)
+        rankings["total_return"] = sort_by("total_return", reverse=True)
+        rankings["max_drawdown"] = sort_by("max_drawdown", reverse=False)
+        return rankings
 
     @staticmethod
     def _score(metrics: Mapping[str, float], objective: str) -> float:
