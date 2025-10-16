@@ -6,6 +6,8 @@ import asyncio
 from dataclasses import dataclass
 from typing import Mapping
 
+import httpx
+
 from src.server.market_data import (
     MarketDataServiceClient,
     MarketDataSubscriptionStartRequest,
@@ -30,10 +32,17 @@ class MarketDataSubscriptionBootstrapper:
         self,
         base_url: str,
         *,
-        timeout: float = 5.0,
+        timeout: float | httpx.Timeout | None = None,
         client: MarketDataServiceClient | None = None,
     ) -> None:
-        self._client = client or MarketDataServiceClient(base_url, timeout=timeout)
+        effective_timeout: float | httpx.Timeout
+        if timeout is None:
+            effective_timeout = 20.0
+        else:
+            effective_timeout = timeout
+        self._client = client or MarketDataServiceClient(
+            base_url, timeout=effective_timeout
+        )
         self._owns_client = client is None
         self._lock = asyncio.Lock()
         self._subscriptions: dict[_SubscriptionKey, str] = {}

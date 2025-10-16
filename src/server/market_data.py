@@ -1000,7 +1000,7 @@ class MarketDataServiceClient:
         self,
         base_url: str,
         *,
-        timeout: float = 5.0,
+        timeout: float | httpx.Timeout = 20.0,
         transport: httpx.AsyncBaseTransport | None = None,
         price_normalizer: PriceNormalizer | None = None,
     ) -> None:
