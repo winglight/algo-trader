@@ -3,6 +3,7 @@ import pytest
 pytest.importorskip("anyio")
 pytest.importorskip("fastapi")
 
+from datetime import datetime, timezone
 from fastapi import status
 from starlette.websockets import WebSocketState
 
@@ -69,3 +70,25 @@ async def test_safe_send_swallows_runtime_error() -> None:
     # RuntimeError should not propagate and the client should remain registered.
     assert hub.client_count() == 1
     assert websocket.sent_messages == []
+
+
+@pytest.mark.anyio
+async def test_safe_send_serializes_datetime() -> None:
+    hub = WebSocketHub()
+    websocket = DummyWebSocket()
+
+    await hub.register_client("client-1", websocket)
+    payload = {
+        "event": "strategy.status",
+        "payload": {"updated_at": datetime(2025, 1, 2, 3, 4, 5, tzinfo=timezone.utc)},
+    }
+
+    await hub._safe_send("client-1", websocket, payload)
+
+    assert hub.client_count() == 1
+    assert websocket.sent_messages == [
+        {
+            "event": "strategy.status",
+            "payload": {"updated_at": "2025-01-02T03:04:05+00:00"},
+        }
+    ]

@@ -6,8 +6,10 @@ import asyncio
 import json
 import logging
 import time
+import uuid
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import date, datetime, time as datetime_time, timezone
+from decimal import Decimal
 from importlib.util import find_spec
 from typing import Any, Iterable, Mapping, MutableMapping, Sequence
 
@@ -205,7 +207,7 @@ class WebSocketHub:
 
     async def _safe_send(self, client_id: str, websocket: WebSocket, message: Mapping[str, Any]) -> None:
         try:
-            await websocket.send_json(message)
+            await websocket.send_json(_json_safe(message))
         except RuntimeError as exc:
             LOGGER.debug(
                 "Ignoring WebSocket send error for %s: %s",
@@ -272,6 +274,28 @@ class WebSocketHub:
         """Return the current number of connected clients."""
 
         return len(self._clients)
+
+
+def _json_safe(value: Any) -> Any:
+    """Convert values that are not natively JSON serialisable."""
+
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, (date, datetime_time)):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, uuid.UUID):
+        return str(value)
+    if isinstance(value, Mapping):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (set, frozenset)):
+        return [_json_safe(item) for item in value]
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        return [_json_safe(item) for item in value]
+    return str(value)
 
 
 def _normalize_topics(topics: Any) -> list[str]:
