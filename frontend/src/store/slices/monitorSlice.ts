@@ -165,18 +165,24 @@ const monitorSlice = createSlice({
         state.hasInitialSnapshot = false;
       })
       .addCase(setMarketSubscriptionReady, (state, action) => {
-        const nextRoot = extractRootSymbol(action.payload.symbol ?? null);
-        if (!state.active) {
-          state.symbolRoot = nextRoot ?? state.symbolRoot;
-          state.hasInitialSnapshot = false;
-          return;
-        }
-        if (nextRoot && nextRoot !== state.symbolRoot) {
+        const extractedRoot = extractRootSymbol(action.payload.symbol ?? null);
+        const nextRoot = extractedRoot && extractedRoot.length > 0 ? extractedRoot : null;
+        const previousRoot = state.symbolRoot;
+        const rootChanged = Boolean(nextRoot && previousRoot && nextRoot !== previousRoot);
+        const hasDomData = state.hasInitialSnapshot || state.domSeries.length > 0 || state.signals.length > 0;
+        const shouldReset = rootChanged || !hasDomData;
+
+        if (shouldReset) {
           state.domSeries = [];
           state.signals = [];
+          state.hasInitialSnapshot = false;
         }
-        state.symbolRoot = nextRoot ?? state.symbolRoot;
-        state.hasInitialSnapshot = false;
+
+        if (nextRoot) {
+          state.symbolRoot = nextRoot;
+        } else if (!state.symbolRoot) {
+          state.symbolRoot = nextRoot;
+        }
       })
       .addCase(updateDepthSnapshot, (state, action) => {
         const snapshotRoot = extractRootSymbol(action.payload?.symbol ?? null);

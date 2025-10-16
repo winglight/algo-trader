@@ -42,6 +42,9 @@ class StrategyCreateRequest(BaseModel):
     strategy_type: str = Field(..., description="Registered strategy template identifier")
     title: str = Field(..., description="Human readable strategy name")
     description: str | None = Field(None, description="Optional description for the strategy")
+    file_path: str | None = Field(
+        None, description="Filesystem path of the backing strategy source file",
+    )
     symbol: str | None = Field(
         None, description="Primary trading contract or symbol associated with the strategy"
     )
@@ -65,11 +68,13 @@ class StrategyCreateRequest(BaseModel):
     )
 
     def to_payload(self) -> dict[str, Any]:
+        file_path = self._normalise_file_path(self.file_path)
         payload = {
             "strategy_id": self.strategy_id,
             "strategy_type": self.strategy_type,
             "title": self.title,
             "description": self.description,
+            "file_path": file_path,
             "symbol": self.symbol,
             "instrument": self.instrument,
             "enabled": self.enabled,
@@ -79,7 +84,18 @@ class StrategyCreateRequest(BaseModel):
         }
         if self.schedule is not None:
             payload["schedule"] = self.schedule.to_payload()
+        if file_path is not None:
+            payload["filePath"] = file_path
         return payload
+
+    @staticmethod
+    def _normalise_file_path(value: str | None) -> str | None:
+        if value in (None, "", b""):
+            return None
+        text = str(value).strip()
+        if not text:
+            return None
+        return text.replace("\\", "/")
 
 
 class StrategyDeleteResponse(BaseModel):

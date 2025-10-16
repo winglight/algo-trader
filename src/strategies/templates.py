@@ -582,6 +582,11 @@ class DomStructureStrategy(StrategyTemplate):
             momentum=momentum,
             metrics=metrics,
         )
+        if not isinstance(condition_flags, Mapping):
+            condition_flags = {
+                str(index): bool(flag)
+                for index, flag in enumerate(condition_flags)  # type: ignore[arg-type]
+            }
         condition_hits = sum(1 for value in condition_flags.values() if value)
         if condition_hits < self.min_signal_conditions:
             self._telemetry_log(
