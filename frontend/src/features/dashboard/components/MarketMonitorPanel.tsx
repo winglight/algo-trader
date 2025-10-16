@@ -109,7 +109,7 @@ const formatCurrency = (value: number | null | undefined): string => {
   return currencyFormatter.format(value);
 };
 
-const selectBestTickerPrice = (
+export const selectBestTickerPrice = (
   snapshot: MarketTickerSnapshot | null | undefined
 ): number | null => {
   if (!snapshot) {
