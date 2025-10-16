@@ -15,6 +15,7 @@ from .metrics import (
     StrategyPerformanceService,
 )
 from .runtime import DomRuntimeTelemetryService
+from .dom_service import RedisDomService
 from .registry import StrategyRegistry
 from .repository import StrategyRepository, StrategyRiskSettingsRepository
 from .runner import StrategyRunner
@@ -52,6 +53,7 @@ class StrategyServiceResources:
     logging_config: LoggingConfig | None = None
     runtime_telemetry: DomRuntimeTelemetryService | None = None
     market_data_bootstrapper: MarketDataSubscriptionBootstrapper | None = None
+    dom_service: RedisDomService | None = None
     _settings: "StrategyServiceSettings | None" = field(
         default=None, init=False, repr=False
     )
@@ -78,6 +80,9 @@ class StrategyServiceResources:
                 )
             if settings.market_data_bar_channel:
                 channel_dependencies["bar_channel"] = settings.market_data_bar_channel
+            channel_dependencies.setdefault(
+                "dom_throttle_seconds", settings.market_data_dom_throttle_seconds
+            )
             for key, value in channel_dependencies.items():
                 self.shared_dependencies.setdefault(key, value)
         if self.market_data_bootstrapper is not None:
@@ -107,6 +112,7 @@ class StrategyServiceResources:
             except StrategyRegistrationError:  # pragma: no cover - already registered
                 continue
         self.refresh_templates()
+        self._ensure_dom_service()
         if self.shared_dependencies:
             self.manager.set_shared_dependencies(**self.shared_dependencies)
 
@@ -138,6 +144,7 @@ class StrategyServiceResources:
         if not updates:
             return
         self.shared_dependencies.update(updates)
+        self._ensure_dom_service()
         self.manager.set_shared_dependencies(**self.shared_dependencies)
 
     async def load_persisted_strategies(self) -> list[str]:
@@ -224,3 +231,32 @@ class StrategyServiceResources:
                 metadata=metadata or None,
             )
             await self.performance_service.update_on_fill(strategy.name, fill)
+
+    def _ensure_dom_service(self) -> None:
+        if self.dom_service is not None:
+            if self.market_data_bootstrapper is not None:
+                self.dom_service.set_bootstrapper(self.market_data_bootstrapper)
+            return
+        pubsub = self.shared_dependencies.get("pubsub")
+        if pubsub is None:
+            return
+        settings = self._settings
+        dom_channel = self.shared_dependencies.get("dom_channel")
+        if dom_channel is None and settings is not None:
+            dom_channel = settings.market_data_dom_channel
+        if dom_channel is None:
+            dom_channel = "market.dom"
+        prefix = self.shared_dependencies.get("redis_channel_prefix", "")
+        dom_throttle = self.shared_dependencies.get("dom_throttle_seconds")
+        if dom_throttle is None and settings is not None:
+            dom_throttle = settings.market_data_dom_throttle_seconds
+        service = RedisDomService(
+            pubsub,
+            channel=str(dom_channel),
+            channel_prefix=str(prefix or ""),
+            bootstrapper=self.market_data_bootstrapper,
+            owner_id="strategy-service-dom",
+            dom_throttle=dom_throttle if dom_throttle is not None else None,
+        )
+        self.dom_service = service
+        self.shared_dependencies["dom_service"] = service
