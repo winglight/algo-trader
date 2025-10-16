@@ -171,7 +171,6 @@ const ALLOWED_TEMPLATE_IDS = new Set([DOM_TEMPLATE_ID, CANDLE_TEMPLATE_ID]);
 const TEMPLATE_ALIAS_MAP: Record<string, string> = {
   [DOM_TEMPLATE_ID]: DOM_TEMPLATE_ID,
   [CANDLE_TEMPLATE_ID]: CANDLE_TEMPLATE_ID,
-  dom_structure: DOM_TEMPLATE_ID,
   DomStructureStrategy: DOM_TEMPLATE_ID,
   DomStrategy: DOM_TEMPLATE_ID,
   DOMSubscriptionStrategy: DOM_TEMPLATE_ID,
