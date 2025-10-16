@@ -236,7 +236,28 @@ class MarketDataSubscription:
         return self.auto_restart if self.auto_restart is not None else settings.auto_restart
 
     def resolved_bar_size(self, settings: MarketDataServiceSettings) -> str:
-        return self.bar_size or settings.default_bar_size
+        if self.bar_size:
+            return self.bar_size
+
+        timeframe_hint: str | None = self.bar_timeframe
+        if not timeframe_hint:
+            metadata = self.metadata or {}
+            raw_metadata_timeframe = metadata.get("bar_timeframe") or metadata.get("timeframe")
+            if isinstance(raw_metadata_timeframe, str):
+                timeframe_hint = raw_metadata_timeframe
+
+        if timeframe_hint:
+            try:
+                normalized = _normalise_bar_timeframe(timeframe_hint)
+            except ValueError:
+                normalized = None
+            if normalized:
+                try:
+                    return _bar_size_from_timeframe(normalized)
+                except ValueError:
+                    pass
+
+        return settings.default_bar_size
 
     def resolved_bar_duration(self, settings: MarketDataServiceSettings) -> str:
         return self.bar_duration or settings.default_bar_duration
@@ -264,6 +285,34 @@ class MarketDataSubscription:
 
 
 _TIMEFRAME_ALIAS_PATTERN = re.compile(r"^\s*(?:bar_)?(?P<value>\d+)\s*(?P<unit>[a-zA-Z]+)\s*$")
+_NORMALISED_TIMEFRAME_PATTERN = re.compile(r"^bar_(?P<value>\d+)(?P<unit>[smhdw])$")
+
+
+def _bar_size_from_timeframe(timeframe: str) -> str:
+    """Map a normalised timeframe token (``bar_5m``) to an IB bar size string."""
+
+    match = _NORMALISED_TIMEFRAME_PATTERN.match(timeframe)
+    if not match:
+        raise ValueError(f"Unsupported timeframe token: {timeframe}")
+
+    magnitude = int(match.group("value"))
+    unit = match.group("unit")
+
+    suffix_map = {
+        "s": ("sec", "secs"),
+        "m": ("min", "mins"),
+        "h": ("hour", "hours"),
+        "d": ("day", "days"),
+        "w": ("week", "weeks"),
+    }
+
+    suffix_tuple = suffix_map.get(unit)
+    if suffix_tuple is None:
+        raise ValueError(f"Unsupported timeframe unit: {unit}")
+
+    singular, plural = suffix_tuple
+    suffix = singular if magnitude == 1 else plural
+    return f"{magnitude} {suffix}"
 
 
 def _normalise_bar_timeframe(value: str | None) -> str:
