@@ -36,6 +36,10 @@ _TOPIC_FEATURE = {
     "market.bar": "bars",
 }
 
+_DOM_THROTTLE_SECONDS = 0.1
+_TICKER_THROTTLE_SECONDS = 0.25
+_BAR_THROTTLE_SECONDS = 1.0
+
 _VALID_SYMBOL_PATTERN = re.compile(r"^[A-Z0-9._/-]+$")
 
 
@@ -206,6 +210,9 @@ class MarketSubscriptionCoordinator:
                     enable_dom="dom" in requested_features,
                     enable_ticker="ticker" in requested_features,
                     enable_bars="bars" in requested_features,
+                    dom_throttle_seconds=_DOM_THROTTLE_SECONDS,
+                    ticker_throttle_seconds=_TICKER_THROTTLE_SECONDS,
+                    bar_throttle_seconds=_BAR_THROTTLE_SECONDS,
                     metadata=metadata or None,
                 )
                 update_response = await self._client.start_subscription(request)
@@ -254,6 +261,9 @@ class MarketSubscriptionCoordinator:
                         enable_dom=new_dom,
                         enable_ticker=new_ticker,
                         enable_bars=new_bars,
+                        dom_throttle_seconds=_DOM_THROTTLE_SECONDS,
+                        ticker_throttle_seconds=_TICKER_THROTTLE_SECONDS,
+                        bar_throttle_seconds=_BAR_THROTTLE_SECONDS,
                         metadata=metadata or None,
                     )
                     update_response = await self._client.start_subscription(request)
