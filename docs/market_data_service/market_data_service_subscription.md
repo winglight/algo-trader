@@ -72,3 +72,53 @@
 - 与 Redis Pub/Sub 实例对接，验证在真实环境下的吞吐表现。
 - 扩展 `contract_resolver`，统一从合约工厂或合约缓存获取 IB 合约实例。
 - 集成本地缓存（参考 Demo 中的 `DomCacheManager`）与指标计算 pipeline，完善数据持久化与补数能力。
+
+## 6. 订阅频率建议与配置方法
+
+### 6.1 消费端需求与推荐频率
+
+| 接收者 | 数据类型 | 用途概述 | 推荐推送频率 | 说明 |
+| --- | --- | --- | --- | --- |
+| 页面 | DOM | WebSocket 页面实时盘口渲染 | 5–10 Hz（100–200 ms） | 兼顾流畅刷新与浏览器渲染压力，已通过 `dom_throttle_seconds` 验证稳定。 |
+| 页面 | K 线 | 实时 K 线图更新 | 1 Hz（1 s） | 默认 `bar_1s` 足以驱动图表刷新，更高频率收益有限。 |
+| 页面 | Tick | 最新价/估值展示、缺口补价 | 2–4 Hz（250–500 ms） | 支撑 UI 实时性，同时避免对终端造成过高负载。 |
+| Risk 服务 | DOM | 未使用 | 不订阅 | 风控事件依赖逐笔价与仓位，无需盘口。 |
+| Risk 服务 | K 线 | 未使用 | 不订阅 | 止损/止盈只需要最新价。 |
+| Risk 服务 | Tick | 止损/止盈、头寸限额检查 | ≥4 Hz（≤250 ms） | 高频推送可降低价格风控触发延迟。 |
+| 策略服务 | DOM | DOM 策略直接消费盘口快照 | 10–20 Hz（50–100 ms） | 盘口策略对微观流动性敏感，需要较高刷新率。 |
+| 策略服务 | K 线 | 统一数据层下的闭合蜡烛 | 1 Hz（1 s） | 与实时秒线需求一致。 |
+| 策略服务 | Tick | 构建当前蜡烛、驱动均值策略 | ≤50 ms 节流（≥20 Hz） | 逐笔价用于秒线内滚动更新，节流过大会丢失关键信号。 |
+
+> Tick 行情在 Risk 与烛线策略中不可或缺；策略服务通过逐笔数据滚动生成当前秒线，同时使用闭合的 bar 补齐历史与确认收盘价。
+
+### 6.2 配置方法
+
+1. **订阅级节流参数**：`MarketDataSubscription`（`src/market_data/config.py`）提供 `dom_throttle_seconds`、`ticker_throttle_seconds`、`bar_throttle_seconds` 字段。下游在创建订阅对象时按上述频率传入即可，例如：
+   ```python
+   MarketDataSubscription(
+       symbol="ESM4",
+       enable_dom=True,
+       dom_throttle_seconds=0.1,   # DOM 10 Hz
+       enable_ticker=True,
+       ticker_throttle_seconds=0.25,  # Tick 4 Hz
+       enable_bar=True,
+       bar_throttle_seconds=1.0,   # 秒线
+   )
+   ```
+   未显式设置的字段会回退至服务默认值。
+
+2. **默认频率**：通过 `MarketDataServiceSettings`（`src/market_data/settings.py`）集中管理默认节流秒数，可在部署环境设置：
+   ```bash
+   export MARKET_DATA_DOM_THROTTLE_SECONDS=0.2
+   export MARKET_DATA_PRICE_THROTTLE_SECONDS=0.25
+   export MARKET_DATA_BAR_THROTTLE_SECONDS=1
+   ```
+   适合于前端或 API 默认订阅场景。
+
+3. **调用方自定义**：
+   - Web/API 层的 `SubscriptionRequest` 已公开上述节流参数，页面可以在发起订阅请求时直接传值。
+   - 内部服务若通过 `MarketSubscriptionCoordinator` 聚合请求，可在 `metadata` 中标注消费者类型并据此下发不同节流值，实现多消费者共用单一 IB 订阅。
+
+4. **节流验证**：`MarketDataService` 在推送前会根据订阅节流配置检查距离上次推送的时间差，符合需求的更新才会发布到 Redis/WebSocket，可通过调整对应参数来达到目标频率。
+
+按照上述方式，无需修改核心代码即可为页面、Risk 与策略等不同接收端配置合适的行情推送频率，并维持单一的 IB 市场数据订阅链路。
