@@ -11,6 +11,7 @@ from src.risk.engine import RiskDecision
 from src.strategy.base import StrategyError
 from src.strategies.dom import DOMSubscriptionStrategy
 from src.strategies.templates import DomStructureStrategy
+from src.server.market_data import MarketDataServiceUnavailable
 
 
 class DummyDomService:
@@ -42,6 +43,18 @@ class DummyDomService:
 
     async def stop_symbol(self, symbol: str) -> None:
         self.stopped_symbols.append(symbol)
+
+
+class FlakyDomService(DummyDomService):
+    def __init__(self) -> None:
+        super().__init__()
+        self.attempts = 0
+
+    async def start_symbol(self, config: DomSymbolConfig) -> None:
+        self.attempts += 1
+        if self.attempts == 1:
+            raise MarketDataServiceUnavailable("market data service unavailable")
+        await super().start_symbol(config)
 
 
 class BlockingRiskEngine:
@@ -78,6 +91,50 @@ async def _run_start_and_stop() -> None:
     await asyncio.sleep(0)
     assert service.stopped_symbols == ["ES"]
     assert not service.listeners
+
+
+def test_strategy_retries_dom_subscription(caplog, monkeypatch) -> None:
+    caplog.set_level("WARNING")
+    asyncio.run(_run_subscription_retry(caplog, monkeypatch))
+
+
+async def _run_subscription_retry(caplog, monkeypatch) -> None:
+    service = FlakyDomService()
+    strategy = DomStructureStrategy(name="dom-structure", symbol="ES")
+    strategy.set_dependencies(dom_service=service)
+
+    sleep_delays: list[float] = []
+    original_sleep = asyncio.sleep
+
+    async def fake_sleep(delay: float) -> None:
+        sleep_delays.append(delay)
+        await original_sleep(0)
+
+    monkeypatch.setattr("src.strategies.templates.asyncio.sleep", fake_sleep)
+
+    assert strategy.start() is True
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    for _ in range(5):
+        if service.attempts >= 2:
+            break
+        await asyncio.sleep(0)
+
+    assert service.attempts >= 2
+    assert strategy._subscription_active is True
+    assert sleep_delays
+
+    warning_messages = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelname == "WARNING"
+        and "Failed to initialise DOM subscription" in record.getMessage()
+    ]
+    assert warning_messages
+    assert any("Retrying in" in message for message in warning_messages)
+
+    assert strategy.stop() is True
+    await asyncio.sleep(0)
 
 
 def test_strategy_emits_signal_when_conditions_met() -> None:
