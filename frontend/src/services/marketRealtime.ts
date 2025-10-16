@@ -891,7 +891,16 @@ export class MarketRealtimeClient {
     const klineValue = this.pickSnapshotValue(snapshot, ['kline', 'klineSnapshot', 'market.kline']);
     if (klineValue !== undefined) {
       this.log('applying kline snapshot from ACK');
-      this.dispatch(setMarketKlineSnapshot(klineValue as MarketKlineSnapshot | null));
+      if (klineValue === null) {
+        this.dispatch(setMarketKlineSnapshot(null));
+      } else {
+        const applied = this.handleHistoricalBarsSnapshot(klineValue, { ...historicalContext });
+        if (applied) {
+          result.historyApplied = true;
+        } else {
+          this.log('kline snapshot payload ignored after normalization');
+        }
+      }
     }
     const availabilityValue = this.pickSnapshotValue(snapshot, [
       'availability',
@@ -1353,11 +1362,10 @@ export class MarketRealtimeClient {
     }
   }
 
-  private handleHistoricalBarsSnapshot(
+  private collectHistoricalBars(
     data: unknown,
     baseContext?: HistoricalBarsContext
-  ): boolean {
-    this.log('received historical bars payload', { data, baseContext });
+  ): { bars: MarketBar[]; context: HistoricalBarsContext } | null {
     const context: HistoricalBarsContext = { ...baseContext };
     const candidates: unknown[] = [];
 
@@ -1408,13 +1416,12 @@ export class MarketRealtimeClient {
     } else if (this.isRecord(data)) {
       enqueueFromRecord(data);
     } else {
-      this.log('historical bars payload empty or invalid');
-      return false;
+      return null;
     }
 
     if (!candidates.length) {
       this.log('no bar candidates discovered in historical payload');
-      return false;
+      return null;
     }
 
     const normalizedBars = candidates
@@ -1423,7 +1430,7 @@ export class MarketRealtimeClient {
 
     if (!normalizedBars.length) {
       this.log('no valid historical bars extracted');
-      return false;
+      return null;
     }
 
     const merged = new Map<string, MarketBar>();
@@ -1434,6 +1441,22 @@ export class MarketRealtimeClient {
       (left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp)
     );
 
+    return { bars: orderedBars, context };
+  }
+
+  private handleHistoricalBarsSnapshot(
+    data: unknown,
+    baseContext?: HistoricalBarsContext
+  ): boolean {
+    this.log('received historical bars payload', { data, baseContext });
+    const collected = this.collectHistoricalBars(data, baseContext);
+    if (!collected) {
+      this.log('historical bars payload empty or invalid');
+      return false;
+    }
+
+    const { bars, context } = collected;
+
     const timeframe = context.timeframe ?? this.timeframeProvider();
     const window = resolveAggregationWindow(timeframe ?? null);
     const intervalSeconds = context.intervalSeconds ?? window.intervalSeconds;
@@ -1442,7 +1465,7 @@ export class MarketRealtimeClient {
     const symbol = context.symbol ?? this.symbolProvider() ?? '';
 
     this.log('dispatching historical bars snapshot', {
-      count: orderedBars.length,
+      count: bars.length,
       symbol,
       timeframe
     });
@@ -1453,8 +1476,8 @@ export class MarketRealtimeClient {
         timeframe: timeframe ?? '',
         intervalSeconds,
         durationSeconds,
-        bars: orderedBars,
-        end: orderedBars[orderedBars.length - 1]?.timestamp ?? null
+        bars,
+        end: bars[bars.length - 1]?.timestamp ?? null
       })
     );
     return true;
