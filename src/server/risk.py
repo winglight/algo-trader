@@ -360,6 +360,25 @@ class RiskServiceClient:
         payload = await self._request("GET", "/risk/events", params=params)
         return RiskEventsResponse.model_validate(payload or {})
 
+    async def list_rule_events(
+        self,
+        rule_id: str,
+        *,
+        limit: int | None = None,
+        action: str | None = None,
+    ) -> RiskEventsResponse:
+        params: dict[str, object] = {}
+        if limit is not None:
+            params["limit"] = limit
+        if action is not None:
+            params["action"] = action
+        payload = await self._request(
+            "GET",
+            f"/risk/rules/{rule_id}/events",
+            params=params or None,
+        )
+        return RiskEventsResponse.model_validate(payload or {})
+
     async def metrics_summary(self) -> RiskPerformanceSummary:
         payload = await self._request("GET", "/risk/metrics")
         return RiskPerformanceSummary.model_validate(payload or {})
