@@ -152,6 +152,7 @@ class StubMarketDataService:
         exchange: str | None = None,
         currency: str | None = None,
         local_symbol: str | None = None,
+        use_rth: bool | None = None,
     ) -> list[dict[str, Any]]:
         return [dict(bar) for bar in self.direct_bars_payload]
 
