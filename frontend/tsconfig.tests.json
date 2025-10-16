@@ -13,6 +13,7 @@
   "include": [
     "src/services/config.test.ts",
     "src/services/ordersApi.test.ts",
+    "src/services/optimizerApi.plan.test.ts",
     "src/services/marketRealtime.test.ts",
     "src/services/accountApi.test.ts",
     "src/services/marketDirectoryApi.test.ts",
@@ -27,6 +28,7 @@
     "src/features/optimizerPlans/OptimizerPlanList.test.tsx",
     "src/features/optimizerPlans/OptimizerPlanDetail.test.tsx",
     "src/features/optimizerPlans/OptimizerPlanForm.test.tsx",
+    "src/features/optimizerPlans/utils.test.ts",
     "src/features/strategies/components/StrategyDetailPanel.integration.test.tsx",
     "src/features/dashboard/components/MarketMonitorPanel.test.tsx",
     "src/features/strategies/components/runtimeMetrics.test.ts",
