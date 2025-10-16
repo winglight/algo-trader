@@ -1,8 +1,9 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import LoadingIndicator from '@components/layout/LoadingIndicator';
 import RouteError from '@components/layout/RouteError';
 import OptimizerPlanDetail from '@features/optimizerPlans/OptimizerPlanDetail';
+import OptimizerPlanReportsModal from '@features/optimizerPlans/OptimizerPlanReportsModal';
 import OptimizerJobList from '@features/optimizer/components/OptimizerJobList';
 import OptimizerJobDetail from '@features/optimizer/components/OptimizerJobDetail';
 import type { OptimizerJobItem } from '@features/optimizer/types';
@@ -71,6 +72,7 @@ function OptimizerPlanDetailPage() {
   const domCoverageStatus = useAppSelector((state) => state.optimizer.domCoverageStatus);
   const domCoverageError = useAppSelector((state) => state.optimizer.domCoverageError);
   const selectedJobId = useAppSelector((state) => state.optimizer.selectedJobId);
+  const [reportsModalOpen, setReportsModalOpen] = useState(false);
 
   const planJobs = useMemo(
     () => jobs.filter((job) => isJobFromPlan(job, planId)),
@@ -171,6 +173,7 @@ function OptimizerPlanDetailPage() {
         reportsStatus={reportsStatus}
         runStatus={runStatus}
         onRefreshReports={() => dispatch(loadOptimizerPlanReports({ planId }))}
+        onViewReports={() => setReportsModalOpen(true)}
         onRun={() => dispatch(runOptimizerPlanThunk({ planId }))}
         onStart={() => dispatch(startOptimizerPlanThunk({ planId }))}
         onStop={() => dispatch(stopOptimizerPlanThunk({ planId }))}
@@ -180,6 +183,15 @@ function OptimizerPlanDetailPage() {
           });
         }}
         onEdit={() => navigate(`/optimizer/plans/${plan.id}/edit`)}
+      />
+
+      <OptimizerPlanReportsModal
+        open={reportsModalOpen}
+        onClose={() => setReportsModalOpen(false)}
+        plan={plan}
+        reports={reports}
+        reportsStatus={reportsStatus}
+        onRefresh={() => dispatch(loadOptimizerPlanReports({ planId }))}
       />
 
       <div className={styles.gridTwoColumn}>
