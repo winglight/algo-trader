@@ -5,7 +5,7 @@ import itertools
 import pytest
 
 from src.optimizer_service.backtest import BacktestDataset, GridSearchBacktestEngine
-from src.optimizer_service.models import OptimizerTaskDefinition
+from src.optimizer_service.models import OptimizerParameterSpace, OptimizerTaskDefinition
 
 
 @pytest.fixture
@@ -22,7 +22,10 @@ def dataset() -> BacktestDataset:
 @pytest.mark.anyio
 async def test_grid_search_engine_selects_best_combo(dataset: BacktestDataset) -> None:
     engine = GridSearchBacktestEngine({"mean-reversion": dataset})
-    parameter_space = {"window": [2, 3, 4], "threshold": [0.01, 0.02]}
+    parameter_space = OptimizerParameterSpace(
+        base={"window": [2, 3, 4], "threshold": [0.01, 0.02]},
+        features={},
+    )
     task = OptimizerTaskDefinition(
         job_id="job-1",
         strategy_id="mean-reversion",
@@ -33,7 +36,7 @@ async def test_grid_search_engine_selects_best_combo(dataset: BacktestDataset) -
 
     result = await engine.evaluate(task)
 
-    combos = [dict(zip(parameter_space.keys(), values)) for values in itertools.product(*parameter_space.values())]
+    combos = [combo.parameters for combo in parameter_space.iter_combinations()]
     expected = []
     for combo in combos:
         run = engine.run_backtest("mean-reversion", combo)
@@ -44,12 +47,17 @@ async def test_grid_search_engine_selects_best_combo(dataset: BacktestDataset) -
     assert result.best_parameters == best_run.parameters
     assert result.metrics["objective"] == "sharpe"
     assert len(result.metrics["evaluations"]) == len(combos)
+    assert result.metrics["combination_count"] == len(combos)
+    assert len(result.metrics["combinations"]) == len(combos)
 
 
 @pytest.mark.anyio
 async def test_grid_search_engine_supports_minimization_objective(dataset: BacktestDataset) -> None:
     engine = GridSearchBacktestEngine({"momentum": dataset})
-    parameter_space = {"window": [2, 3, 4], "threshold": [0.0, 0.01]}
+    parameter_space = OptimizerParameterSpace(
+        base={"window": [2, 3, 4], "threshold": [0.0, 0.01]},
+        features={},
+    )
     task = OptimizerTaskDefinition(
         job_id="job-2",
         strategy_id="momentum",
@@ -60,7 +68,7 @@ async def test_grid_search_engine_supports_minimization_objective(dataset: Backt
 
     result = await engine.evaluate(task)
 
-    combos = [dict(zip(parameter_space.keys(), values)) for values in itertools.product(*parameter_space.values())]
+    combos = [combo.parameters for combo in parameter_space.iter_combinations()]
     expected = []
     for combo in combos:
         run = engine.run_backtest("momentum", combo)
@@ -95,7 +103,10 @@ class _StubLoader:
 async def test_grid_search_engine_loads_dataset_via_loader() -> None:
     loader = _StubLoader()
     engine = GridSearchBacktestEngine(loader=loader)
-    parameter_space = {"window": [2], "threshold": [0.01]}
+    parameter_space = OptimizerParameterSpace(
+        base={"window": [2], "threshold": [0.01]},
+        features={},
+    )
     task = OptimizerTaskDefinition(
         job_id="job-loader-1",
         strategy_id="mean-reversion",
@@ -119,3 +130,31 @@ async def test_grid_search_engine_loads_dataset_via_loader() -> None:
 
     await engine.evaluate(task_repeat)
     assert loader.calls == 1  # dataset cached per strategy
+
+
+@pytest.mark.anyio
+async def test_grid_search_engine_expands_feature_combinations(dataset: BacktestDataset) -> None:
+    engine = GridSearchBacktestEngine({"mean-reversion": dataset})
+    parameter_space = OptimizerParameterSpace(
+        base={"window": [2], "threshold": [0.01, 0.02]},
+        features={
+            "alpha": {"leverage": [1, 2]},
+            "beta": {"leverage": [3]},
+        },
+    )
+    task = OptimizerTaskDefinition(
+        job_id="job-3",
+        strategy_id="mean-reversion",
+        objective="sharpe",
+        metadata={},
+        parameter_space=parameter_space,
+    )
+
+    result = await engine.evaluate(task)
+
+    combinations = list(parameter_space.iter_combinations())
+    assert result.samples == len(combinations)
+    assert result.metrics["combination_count"] == len(combinations)
+    assert len(result.metrics["rankings"]["sharpe_ratio"]) == len(combinations)
+    features_in_results = {entry.get("feature") for entry in result.metrics["combinations"]}
+    assert features_in_results == {"alpha", "beta"}

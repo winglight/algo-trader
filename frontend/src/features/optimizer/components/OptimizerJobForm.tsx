@@ -18,24 +18,54 @@ const parseJson = (value: string): unknown => {
   return JSON.parse(trimmed);
 };
 
-const normalizeParameterSpace = (value: unknown): Record<string, unknown[]> => {
+const normalizeArray = (value: unknown): unknown[] => {
+  if (Array.isArray(value)) {
+    return value;
+  }
+  if (value === null || value === undefined) {
+    return [];
+  }
+  return [value];
+};
+
+const normalizeBaseParameters = (value: unknown): Record<string, unknown[]> => {
   if (!value || typeof value !== 'object') {
-    throw new Error('参数空间必须是对象结构');
+    throw new Error('基础参数需为 JSON 对象');
   }
   const entries: Record<string, unknown[]> = {};
   for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-    if (Array.isArray(entry)) {
-      entries[key] = entry;
-    } else if (entry !== null && entry !== undefined) {
-      entries[key] = [entry];
-    } else {
-      entries[key] = [];
-    }
+    entries[key] = normalizeArray(entry);
   }
   if (Object.keys(entries).length === 0) {
-    throw new Error('请至少提供一个参数范围');
+    throw new Error('基础参数至少包含一项');
   }
   return entries;
+};
+
+const normalizeFeatureParameters = (
+  value: unknown
+): Record<string, Record<string, unknown[]>> => {
+  if (!value) {
+    return {};
+  }
+  if (typeof value !== 'object') {
+    throw new Error('特征参数需为 JSON 对象');
+  }
+  const features: Record<string, Record<string, unknown[]>> = {};
+  for (const [feature, payload] of Object.entries(value as Record<string, unknown>)) {
+    if (!payload || typeof payload !== 'object') {
+      throw new Error(`特征参数 ${feature} 需为对象`);
+    }
+    const params: Record<string, unknown[]> = {};
+    for (const [key, entry] of Object.entries(payload as Record<string, unknown>)) {
+      params[key] = normalizeArray(entry);
+      if (params[key].length === 0) {
+        throw new Error(`特征参数 ${feature}.${key} 需至少包含一个值`);
+      }
+    }
+    features[feature] = params;
+  }
+  return features;
 };
 
 const normalizeMetadata = (value: unknown): Record<string, unknown> => {
@@ -51,9 +81,14 @@ const normalizeMetadata = (value: unknown): Record<string, unknown> => {
 function OptimizerJobForm({ submissionStatus, submissionError, onSubmit }: OptimizerJobFormProps) {
   const [strategyId, setStrategyId] = useState('');
   const [objective, setObjective] = useState('sharpe');
-  const [parameterText, setParameterText] = useState(`{
+  const [baseParameterText, setBaseParameterText] = useState(`{
   "lookback": [5, 10, 15],
   "threshold": [0.5, 0.8]
+}`);
+  const [featureParameterText, setFeatureParameterText] = useState(`{
+  "alpha": {
+    "weight": [0.2, 0.4]
+  }
 }`);
   const [metadataText, setMetadataText] = useState(`{
   "requested_by": "research"
@@ -75,12 +110,16 @@ function OptimizerJobForm({ submissionStatus, submissionError, onSubmit }: Optim
       if (!strategyId.trim()) {
         throw new Error('请输入策略 ID');
       }
-      const parameterSpace = normalizeParameterSpace(parseJson(parameterText));
+      const baseParameters = normalizeBaseParameters(parseJson(baseParameterText));
+      const featureParameters = normalizeFeatureParameters(parseJson(featureParameterText));
       const metadata = normalizeMetadata(parseJson(metadataText));
       const payload: OptimizerJobSubmissionParams = {
         strategyId: strategyId.trim(),
         objective: objective.trim() || 'sharpe',
-        parameterSpace,
+        parameterSpace: {
+          base: baseParameters,
+          features: featureParameters
+        },
         metadata,
         jobId: jobId.trim() || undefined
       };
@@ -144,19 +183,36 @@ function OptimizerJobForm({ submissionStatus, submissionError, onSubmit }: Optim
         </div>
 
         <div className={styles.fieldGroup}>
-          <label htmlFor="optimizer-parameters" className={styles.label}>
-            参数空间（JSON）
+          <label htmlFor="optimizer-base-parameters" className={styles.label}>
+            基础参数（JSON）
           </label>
           <textarea
-            id="optimizer-parameters"
+            id="optimizer-base-parameters"
             className={`${styles.input} ${styles.textarea}`}
-            value={parameterText}
-            onChange={(event) => setParameterText(event.target.value)}
+            value={baseParameterText}
+            onChange={(event) => setBaseParameterText(event.target.value)}
             rows={6}
           />
           <p className={styles.help}>
             示例：
             <code className={styles.inlineCode}>{'{"lookback": [5, 10], "threshold": [0.5, 0.8]}'}</code>
+          </p>
+        </div>
+
+        <div className={styles.fieldGroup}>
+          <label htmlFor="optimizer-feature-parameters" className={styles.label}>
+            特征参数（JSON，可选）
+          </label>
+          <textarea
+            id="optimizer-feature-parameters"
+            className={`${styles.input} ${styles.textarea}`}
+            value={featureParameterText}
+            onChange={(event) => setFeatureParameterText(event.target.value)}
+            rows={6}
+          />
+          <p className={styles.help}>
+            使用字典结构描述不同特征的附加参数，例如：
+            <code className={styles.inlineCode}>{'{"alpha": {"weight": [0.2, 0.4]}}'}</code>
           </p>
         </div>
 
@@ -190,9 +246,14 @@ function OptimizerJobForm({ submissionStatus, submissionError, onSubmit }: Optim
             onClick={() => {
               setStrategyId('');
               setObjective('sharpe');
-              setParameterText(`{
+              setBaseParameterText(`{
   "lookback": [5, 10, 15],
   "threshold": [0.5, 0.8]
+}`);
+              setFeatureParameterText(`{
+  "alpha": {
+    "weight": [0.2, 0.4]
+  }
 }`);
               setMetadataText(`{
   "requested_by": "research"

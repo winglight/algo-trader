@@ -7,7 +7,12 @@ from datetime import datetime, timezone
 from typing import Any, Mapping
 
 from ..database import BaseRepository
-from .models import OptimizerJobEntity, OptimizerJobResult, OptimizerJobStatus
+from .models import (
+    OptimizerJobEntity,
+    OptimizerJobResult,
+    OptimizerJobStatus,
+    OptimizerParameterSpace,
+)
 
 __all__ = ["OptimizerJobRepository", "OPTIMIZER_JOBS_SCHEMA"]
 
@@ -58,9 +63,8 @@ def _serialize_metadata(metadata: Mapping[str, Any]) -> str:
     return json.dumps(dict(metadata or {}))
 
 
-def _serialize_parameter_space(parameter_space: Mapping[str, tuple[Any, ...]]) -> str:
-    data = {key: list(values) for key, values in parameter_space.items()}
-    return json.dumps(data)
+def _serialize_parameter_space(parameter_space: OptimizerParameterSpace) -> str:
+    return json.dumps(parameter_space.as_dict())
 
 
 def _serialize_result(result: OptimizerJobResult | None) -> str | None:
@@ -89,26 +93,19 @@ def _deserialize_metadata(raw: Any) -> Mapping[str, Any]:
     return {}
 
 
-def _deserialize_parameter_space(raw: Any) -> Mapping[str, tuple[Any, ...]]:
-    data: dict[str, tuple[Any, ...]] = {}
+def _deserialize_parameter_space(raw: Any) -> OptimizerParameterSpace:
     if raw in (None, "", b""):
-        return data
+        return OptimizerParameterSpace()
     if isinstance(raw, Mapping):
-        iterator = raw.items()
+        payload = raw
     else:
         try:
-            loaded = json.loads(raw)
+            payload = json.loads(raw)
         except (TypeError, json.JSONDecodeError):
-            loaded = {}
-        if not isinstance(loaded, Mapping):
-            loaded = {}
-        iterator = loaded.items()
-    for key, values in iterator:
-        if isinstance(values, (list, tuple)):
-            data[str(key)] = tuple(values)
-        else:
-            data[str(key)] = (values,)
-    return data
+            payload = {}
+    if not isinstance(payload, Mapping):
+        payload = {}
+    return OptimizerParameterSpace.from_raw(payload)
 
 
 def _deserialize_result(raw: Any, *, job_id: str) -> OptimizerJobResult | None:
