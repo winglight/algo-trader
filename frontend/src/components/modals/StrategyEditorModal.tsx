@@ -164,7 +164,7 @@ const defaultFormState: FormState = {
 
 const STRATEGY_FILE_BASE = 'src/strategies';
 
-const DOM_TEMPLATE_ID = 'DOMSubscriptionStrategy';
+const DOM_TEMPLATE_ID = 'dom_structure';
 const CANDLE_TEMPLATE_ID = 'CandleSubscriptionStrategy';
 const ALLOWED_TEMPLATE_IDS = new Set([DOM_TEMPLATE_ID, CANDLE_TEMPLATE_ID]);
 
@@ -173,9 +173,12 @@ const TEMPLATE_ALIAS_MAP: Record<string, string> = {
   [CANDLE_TEMPLATE_ID]: CANDLE_TEMPLATE_ID,
   dom_structure: DOM_TEMPLATE_ID,
   DomStructureStrategy: DOM_TEMPLATE_ID,
+  DomStrategy: DOM_TEMPLATE_ID,
+  DOMSubscriptionStrategy: DOM_TEMPLATE_ID,
   dom_momentum: DOM_TEMPLATE_ID,
   DomMomentumStrategy: DOM_TEMPLATE_ID,
   'src.strategies.templates.DomStructureStrategy': DOM_TEMPLATE_ID,
+  'src.strategies.dom_strategy.DomStrategy': DOM_TEMPLATE_ID,
   'src.strategies.templates.DomMomentumStrategy': DOM_TEMPLATE_ID,
   'src.strategies.dom.DOMSubscriptionStrategy': DOM_TEMPLATE_ID,
   dom_subscription_strategy: DOM_TEMPLATE_ID,
@@ -205,7 +208,7 @@ const FALLBACK_TEMPLATE_OPTIONS: StrategyTemplateItem[] = [
   {
     id: DOM_TEMPLATE_ID,
     name: 'DOM 基础模板',
-    description: '基于 DOMSubscriptionStrategy 的盘口订阅策略模板',
+    description: '结构化 DOM 策略模板，默认参数与 DomStrategy 一致',
     parameters: null
   },
   {
