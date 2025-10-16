@@ -433,6 +433,79 @@ await (async () => {
   assertDeepEqual(upsertPayload.bar, ackBar, 'upsertMarketBar should forward normalized bar');
 })();
 
+await (async () => {
+  const dispatched: AnyAction[] = [];
+  const dispatch: AppDispatch = ((action: Parameters<AppDispatch>[0]) => {
+    if (typeof action === 'function') {
+      throw new Error('Thunk actions are not supported in this test harness');
+    }
+    dispatched.push(action as AnyAction);
+    return action;
+  }) as AppDispatch;
+
+  const client = new MarketRealtimeClient({
+    dispatch,
+    tokenProvider: () => 'token',
+    symbolProvider: () => 'MNQM4',
+    timeframeProvider: () => '1m',
+    durationProvider: () => 3600
+  });
+
+  const result = (client as unknown as {
+    ingestAckSnapshot: (payload: unknown) => {
+      depthApplied: boolean;
+      tickerApplied: boolean;
+      barApplied: boolean;
+      historyApplied: boolean;
+    };
+  }).ingestAckSnapshot({
+    snapshots: {
+      kline: {
+        symbol: 'MNQM4',
+        timeframe: '1m',
+        interval_seconds: 60,
+        duration_seconds: 1800,
+        items: [
+          {
+            timestamp: '2024-05-01T12:00:00Z',
+            open: 14789.5,
+            high: 14795.75,
+            low: 14788.25,
+            close: 14794,
+            volume: 123
+          }
+        ]
+      }
+    }
+  });
+
+  assert(result.historyApplied, 'kline snapshot items should be normalized into historical bars');
+
+  const action = dispatched.find((item) => item?.type === 'market/setMarketKlineSnapshot');
+  if (!action) {
+    throw new Error('kline snapshot ingestion should dispatch setMarketKlineSnapshot');
+  }
+  const snapshot = action.payload;
+  if (!snapshot) {
+    throw new Error('setMarketKlineSnapshot action should contain payload');
+  }
+  assert(snapshot.symbol === 'MNQM4', 'kline snapshot should retain symbol context from payload');
+  assert(snapshot.timeframe === '1m', 'kline snapshot should retain timeframe context from payload');
+  assert(snapshot.intervalSeconds === 60, 'kline snapshot should normalize interval seconds');
+  assert(snapshot.durationSeconds === 1800, 'kline snapshot should normalize duration seconds');
+  assert(Array.isArray(snapshot.bars) && snapshot.bars.length === 1, 'kline snapshot should include normalized bars');
+  const [bar] = snapshot.bars;
+  assert(
+    bar.timestamp === '2024-05-01T12:00:00Z' || bar.timestamp === '2024-05-01T12:00:00.000Z',
+    'normalized bar should preserve kline timestamp'
+  );
+  assert(bar.open === 14789.5, 'normalized bar should retain open price');
+  assert(bar.high === 14795.75, 'normalized bar should retain high price');
+  assert(bar.low === 14788.25, 'normalized bar should retain low price');
+  assert(bar.close === 14794, 'normalized bar should retain close price');
+  assert(bar.volume === 123, 'normalized bar should retain volume');
+})();
+
 void (async () => {
   const dispatched: AnyAction[] = [];
   const dispatch: AppDispatch = ((action: Parameters<AppDispatch>[0]) => {
