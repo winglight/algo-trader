@@ -61,12 +61,15 @@ export interface RiskRuleAtrConfig {
 export interface RiskRuleItem {
   id: string;
   symbol: string | null;
-  type: 'fixed' | 'trailing';
+  type: 'fixed' | 'trailing' | 'atr_trailing';
   enabled: boolean;
+  stopLossPrice?: number | null;
+  takeProfitPrice?: number | null;
   stopLossOffset?: number | null;
   takeProfitOffset?: number | null;
   trailingDistance?: number | null;
   trailingPercent?: number | null;
+  atrMultiplier?: number | null;
   maxTimeSpan?: string | null;
   positionLimit?: {
     maxNet?: number | null;
