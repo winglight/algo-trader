@@ -223,7 +223,7 @@ export const resolveRiskPrice = (
   if (metric != null) {
     return metric;
   }
-  if (rule.type === 'trailing') {
+  if (rule.type === 'trailing' || rule.type === 'atr_trailing') {
     if (!position) {
       return null;
     }
@@ -1000,7 +1000,13 @@ function MarketMonitorPanel({
             </div>
             <div className={styles.riskMeta}>
               {riskRule
-                ? `类型：${riskRule.type === 'trailing' ? 'Trail' : 'Fixed'}${riskRule.enabled ? '' : ' · 未启用'}`
+                ? `类型：${
+                    riskRule.type === 'atr_trailing'
+                      ? 'ATR Trail'
+                      : riskRule.type === 'trailing'
+                        ? 'Trail'
+                        : 'Fixed'
+                  }${riskRule.enabled ? '' : ' · 未启用'}`
                 : '当前未配置专属风险规则'}
             </div>
             <div className={styles.riskFields}>

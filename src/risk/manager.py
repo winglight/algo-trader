@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import math
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timezone
 from typing import Deque, Iterable, Mapping, MutableMapping, Protocol, Sequence
 
@@ -83,16 +84,6 @@ class OrderExecutor(Protocol):
         """Submit an order request. Return ``True`` when accepted."""
 
 
-@dataclass(slots=True)
-class _AtrState:
-    peak: float | None = None
-    trough: float | None = None
-
-    def reset(self) -> None:
-        self.peak = None
-        self.trough = None
-
-
 class RiskManager:
     """High level coordinator that extends :class:`RiskEngine` with automation.
 
@@ -110,7 +101,7 @@ class RiskManager:
         self.settings = settings or RiskManagerSettings()
         self.engine = RiskEngine(settings=self.settings.engine_settings)
         self._order_queue: Deque[RiskOrderRequest] = deque()
-        self._atr_state: dict[str, _AtrState] = {}
+        self._atr_cache: dict[str, float] = {}
         self._circuit_active = False
         self._circuit_reason = ""
         self._daily_loss_r = 0.0
@@ -306,14 +297,29 @@ class RiskManager:
         """Evaluate positions, adding ATR trailing checks and order queuing."""
 
         events: list[RiskEvent] = []
+        use_atr = self.settings.atr_trailing.enabled
+        if not use_atr:
+            self._atr_cache.clear()
+
+        if use_atr and atr_values:
+            for symbol, value in atr_values.items():
+                sanitized = self._sanitize_atr_value(value)
+                if sanitized is None:
+                    self._atr_cache.pop(symbol, None)
+                else:
+                    self._atr_cache[symbol] = sanitized
+
         for context in contexts:
-            context_events = list(self.engine.evaluate_position(context))
-            if atr_values:
-                extra_event = self._maybe_emit_atr_event(
-                    context, atr_values.get(context.symbol)
-                )
-                if extra_event:
-                    context_events.append(extra_event)
+            atr_value = None
+            if use_atr:
+                if atr_values and context.symbol in atr_values:
+                    atr_value = self._sanitize_atr_value(
+                        atr_values.get(context.symbol)
+                    )
+                if atr_value is None:
+                    atr_value = self._atr_cache.get(context.symbol)
+            context_with_atr = replace(context, atr_value=atr_value)
+            context_events = list(self.engine.evaluate_position(context_with_atr))
             if context_events:
                 self._enqueue_actions(context.symbol, context_events)
                 events.extend(context_events)
@@ -345,84 +351,15 @@ class RiskManager:
                 )
                 self.enqueue_order(order)
 
-    def _maybe_emit_atr_event(
-        self,
-        context: PositionRiskContext,
-        atr_value: float | None,
-    ) -> RiskEvent | None:
-        cfg = self.settings.atr_trailing
-        if not cfg.enabled or atr_value is None or atr_value <= 0:
+    @staticmethod
+    def _sanitize_atr_value(value: float | int | None) -> float | None:
+        if value is None:
             return None
-        quantity = context.quantity
-        price = context.market_price
-        if not price or abs(quantity) < 1e-9:
-            self._atr_state.pop(context.symbol, None)
+        try:
+            numeric = float(value)
+        except (TypeError, ValueError):
             return None
-        state = self._atr_state.setdefault(context.symbol, _AtrState())
-        multiplier = max(cfg.multiplier, 0.0)
-        threshold = atr_value * multiplier
-        if threshold <= 0:
+        if not math.isfinite(numeric) or numeric <= 0:
             return None
-        now = datetime.now(timezone.utc)
-        metrics: dict[str, float | int | str | None] = {
-            "atr": atr_value,
-            "multiplier": multiplier,
-        }
-        if quantity > 0:
-            if state.peak is None or price > state.peak:
-                state.peak = price
-            stop_price = (state.peak or price) - threshold
-            metrics["peak"] = state.peak
-            metrics["stop_price"] = stop_price
-            metrics["market_price"] = price
-            if price <= stop_price:
-                state.reset()
-                return RiskEvent(
-                    rule_id=f"ATR_TRAIL:{context.symbol}",
-                    symbol=context.symbol,
-                    message=(
-                        f"Price {price:.2f} breached ATR trailing stop {stop_price:.2f}"
-                    ),
-                    level=RiskEventLevel.CRITICAL,
-                    created_at=now,
-                    metrics=metrics,
-                    actions=(
-                        RiskAction(
-                            action=RiskActionType.CLOSE_POSITION,
-                            symbol=context.symbol,
-                            side=OrderSide.SELL,
-                            quantity=abs(quantity),
-                            description="Close position due to ATR trailing stop",
-                        ),
-                    ),
-                )
-        else:
-            if state.trough is None or price < state.trough:
-                state.trough = price
-            stop_price = (state.trough or price) + threshold
-            metrics["trough"] = state.trough
-            metrics["stop_price"] = stop_price
-            metrics["market_price"] = price
-            if price >= stop_price:
-                state.reset()
-                return RiskEvent(
-                    rule_id=f"ATR_TRAIL:{context.symbol}",
-                    symbol=context.symbol,
-                    message=(
-                        f"Price {price:.2f} breached ATR trailing stop {stop_price:.2f}"
-                    ),
-                    level=RiskEventLevel.CRITICAL,
-                    created_at=now,
-                    metrics=metrics,
-                    actions=(
-                        RiskAction(
-                            action=RiskActionType.CLOSE_POSITION,
-                            symbol=context.symbol,
-                            side=OrderSide.BUY,
-                            quantity=abs(quantity),
-                            description="Close position due to ATR trailing stop",
-                        ),
-                    ),
-                )
-        return None
+        return numeric
 

@@ -12,6 +12,7 @@ from src.risk import (
     RiskManagerSettings,
     RiskOrderRequest,
     RiskRule,
+    TrailingStopConfig,
 )
 from src.risk.engine import PositionRiskContext
 
@@ -78,14 +79,22 @@ def test_risk_engine_events_enqueue_orders() -> None:
 
 def test_atr_trailing_generates_close_event() -> None:
     settings = RiskManagerSettings()
-    settings.atr_trailing.multiplier = 2.0
     manager = RiskManager(settings=settings)
+    manager.engine.upsert_rule(
+        RiskRule(
+            rule_id="atr-es",
+            symbol="ES",
+            rule_type="atr_trailing",
+            trailing_stop=TrailingStopConfig(atr_multiplier=2.0),
+        )
+    )
 
     long_context = PositionRiskContext(
         symbol="ES",
         quantity=2.0,
         avg_cost=100.0,
         market_price=110.0,
+        atr_value=4.0,
     )
 
     manager.evaluate_positions([long_context], atr_values={"ES": 4.0})
@@ -95,9 +104,10 @@ def test_atr_trailing_generates_close_event() -> None:
         quantity=2.0,
         avg_cost=100.0,
         market_price=100.0,
+        atr_value=4.0,
     )
     events = manager.evaluate_positions([trigger_context], atr_values={"ES": 4.0})
-    assert any(event.rule_id.startswith("ATR_TRAIL") for event in events)
+    assert any(event.rule_id == "atr-es" for event in events)
     pending = manager.list_pending_orders()
     assert len(pending) == 1
     assert pending[0].side is OrderSide.SELL
