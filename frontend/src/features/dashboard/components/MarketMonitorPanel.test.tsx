@@ -3,6 +3,7 @@ import { renderToString } from 'react-dom/server';
 import MarketMonitorPanel, {
   advanceTrailingSnapshot,
   resolveRiskPrice,
+  selectBestTickerPrice,
   type TrailingSnapshot
 } from './MarketMonitorPanel';
 import { normalizeTimestampToUtc } from '../../../utils/timezone.js';
@@ -116,7 +117,8 @@ const baseRiskRule: RiskRuleItem | null = null;
 const renderPanel = (
   connectionStatus: MarketConnectionStatus,
   subscriptionOverrides: Partial<MarketSubscriptionState>,
-  subscriptionNotice?: string | null
+  subscriptionNotice?: string | null,
+  tickerOverride?: Partial<MarketTickerSnapshot> | null
 ) => {
   const overrideMetadata = subscriptionOverrides.metadata;
   const metadata: MarketSubscriptionMetadata | null =
@@ -127,6 +129,16 @@ const renderPanel = (
         : {
             ...baseSubscription.metadata!,
             ...overrideMetadata
+          };
+
+  const tickerSnapshot: MarketTickerSnapshot | null =
+    tickerOverride === undefined
+      ? baseTicker
+      : tickerOverride === null
+        ? null
+        : {
+            ...baseTicker,
+            ...tickerOverride
           };
 
   const subscription: MarketSubscriptionState = {
@@ -143,7 +155,7 @@ const renderPanel = (
       timeframes={baseTimeframes}
       selectedTimeframe="1m"
       bars={baseBars}
-      ticker={baseTicker}
+      ticker={tickerSnapshot}
       availability={baseAvailability}
       subscription={subscription}
       connectionStatus={connectionStatus}
@@ -168,10 +180,50 @@ const renderPanel = (
 };
 
 (() => {
+  const price = selectBestTickerPrice({
+    symbol: 'ES',
+    bid: 4_321.75,
+    ask: 4_322.25,
+    close: 3_900,
+    last: null,
+    midPrice: null
+  });
+  assert(price === 4_321.75, 'best price should prioritise bid when mid/last are missing');
+})();
+
+(() => {
   const markup = renderPanel('connecting', { status: 'pending', error: null });
   assert(
     markup.includes('正在连接行情 WebSocket…'),
     'connecting status should render connecting message'
+  );
+})();
+
+(() => {
+  const markup = renderPanel(
+    'connected',
+    {
+      status: 'ready',
+      error: null,
+      metadata: { id: 'sub-live', symbol: 'ES', timeframe: '1m', topics: ['market.ticker'] }
+    },
+    null,
+    {
+      symbol: 'ES',
+      bid: 4_321.75,
+      ask: 4_322.25,
+      last: null,
+      midPrice: null,
+      close: 3_900
+    }
+  );
+  assert(
+    markup.includes('4,321.75'),
+    'panel should display live bid-derived price when last and mid are unavailable'
+  );
+  assert(
+    !markup.includes('3,900.00'),
+    'panel should not fall back to stale close price when bid/ask are present'
   );
 })();
 

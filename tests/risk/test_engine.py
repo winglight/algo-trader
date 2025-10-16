@@ -16,6 +16,7 @@ from src.risk import (
     RiskRule,
     TrailingStopConfig,
 )
+from src.risk_service.state import PriceState
 
 
 def test_order_blocked_by_position_limit() -> None:
@@ -65,6 +66,41 @@ def test_position_loss_limit_triggers_close() -> None:
     assert event.level is RiskEventLevel.CRITICAL
     assert event.actions[0].action is RiskActionType.CLOSE_POSITION
     assert event.metrics["unrealized_pnl"] == pytest.approx(-250.0)
+
+
+def test_stop_loss_prefers_live_bid_over_stale_close() -> None:
+    engine = RiskEngine()
+    rule = RiskRule(
+        rule_id="stop-loss-bid",
+        symbol="ES",
+        stop_loss_price=95.0,
+    )
+    engine.upsert_rule(rule)
+
+    price_state = PriceState(
+        symbol="ES",
+        bid=94.5,
+        ask=94.75,
+        last=None,
+        close=110.0,
+        mid_price=None,
+    )
+    market_price = price_state.best_price()
+    assert market_price is not None
+    assert market_price == pytest.approx(94.5)
+
+    context = PositionRiskContext(
+        symbol="ES",
+        quantity=1,
+        avg_cost=100.0,
+        market_price=market_price,
+    )
+    events = engine.evaluate_position(context)
+    assert events
+    event = events[0]
+    assert event.rule_id == "stop-loss-bid"
+    assert event.actions[0].action is RiskActionType.CLOSE_POSITION
+    assert "stop-loss price" in event.message
 
 
 def test_trailing_stop_generates_event_after_retrace() -> None:
