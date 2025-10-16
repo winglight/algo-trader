@@ -457,8 +457,9 @@
 
 .riskFields {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  grid-template-columns: repeat(2, minmax(180px, 1fr));
   gap: 0.75rem;
+  align-items: stretch;
 }
 
 .riskField {
@@ -471,6 +472,12 @@
   background: linear-gradient(135deg, rgba(59, 130, 246, 0.08), rgba(37, 99, 235, 0.05));
   border: 1px solid rgba(37, 99, 235, 0.14);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
+@media (max-width: 640px) {
+  .riskFields {
+    grid-template-columns: 1fr;
+  }
 }
 
 .riskStopLoss {
@@ -671,7 +678,7 @@
 
 .domSection {
   display: grid;
-  grid-template-columns: minmax(0, 2.2fr) minmax(220px, 1fr) minmax(280px, 1.2fr);
+  grid-template-columns: minmax(0, 1.75fr) minmax(140px, 0.6fr) minmax(360px, 1.35fr);
   gap: 1.25rem;
   align-items: stretch;
 }
@@ -751,6 +758,9 @@
   min-height: 0;
   --signal-card-height: 5.5rem;
   --signal-list-gap: 0.65rem;
+  width: 100%;
+  max-width: 220px;
+  justify-self: start;
 }
 
 .inlineRiskCard {
@@ -758,6 +768,8 @@
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
+  width: 100%;
+  justify-self: stretch;
 }
 
 .signalHeader {
@@ -971,6 +983,11 @@
 @media (max-width: 1080px) {
   .domSection {
     grid-template-columns: 1fr;
+  }
+
+  .signalPanel,
+  .inlineRiskCard {
+    max-width: none;
   }
 }
 
