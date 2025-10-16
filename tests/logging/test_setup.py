@@ -57,6 +57,18 @@ def test_setup_logging_can_use_distinct_handler_logger(temp_log_dir: Path) -> No
     assert module_logger.handlers == []
 
 
+def test_setup_logging_captures_nested_loggers(temp_log_dir: Path) -> None:
+    config = LoggingConfig(module_name="nested", log_dir=temp_log_dir, stream=False)
+    setup_logging(config)
+
+    nested_logger = logging.getLogger("src.market_data.service")
+    nested_logger.info("nested message")
+
+    log_file = config.resolve_log_path()
+    contents = log_file.read_text(encoding="utf-8")
+    assert "nested message" in contents
+
+
 def test_request_id_is_included_in_log_records(temp_log_dir: Path) -> None:
     config = LoggingConfig(module_name="request", log_dir=temp_log_dir, stream=False)
     logger = setup_logging(config)
