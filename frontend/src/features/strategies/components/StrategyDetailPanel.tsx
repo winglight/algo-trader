@@ -98,6 +98,172 @@ const CANDLE_INTERVAL_OPTIONS: Array<{ label: string; value: string }> = [
   { label: '1 Hour', value: '1h' }
 ];
 
+const STRATEGY_FILE_BASE = 'src/strategies';
+
+const SUBSCRIPTION_PARAMETER_NAMES = new Set(['symbol', 'subscription_id', 'dom_channel', 'redis_channel_prefix']);
+
+type ParameterBlueprint = Omit<StrategyParameterConfig, 'value'>;
+
+const DOM_STRUCTURE_PARAMETER_BLUEPRINTS: ParameterBlueprint[] = [
+  {
+    name: 'symbol',
+    label: 'Primary Symbol',
+    type: 'str',
+    allow_null: true,
+    defaultValue: 'ES',
+    description: 'Ticker routed through the DOM service.'
+  },
+  {
+    name: 'cooldown_seconds',
+    label: 'Signal Cooldown (s)',
+    type: 'float',
+    min: 0,
+    max: 900,
+    defaultValue: 15,
+    description: 'Seconds to wait after signalling before evaluating again.'
+  },
+  {
+    name: 'max_loss_streak',
+    label: 'Breaker (Max Loss Streak)',
+    type: 'int',
+    min: 1,
+    max: 10,
+    defaultValue: 3,
+    description: 'Number of consecutive losing trades allowed before pausing signals.'
+  },
+  {
+    name: 'signal_frequency_seconds',
+    label: 'Execution Frequency (s)',
+    type: 'float',
+    min: 0,
+    max: 1800,
+    defaultValue: 60,
+    description: 'Minimum spacing in seconds between emitted signals.'
+  },
+  {
+    name: 'default_quantity',
+    label: 'Fallback Quantity',
+    type: 'float',
+    min: 0.1,
+    max: 100,
+    defaultValue: 1,
+    description: 'Order size used when risk controls do not override position sizing.'
+  },
+  {
+    name: 'min_processing_interval',
+    label: 'Metrics Sampling Interval (s)',
+    type: 'float',
+    min: 0,
+    max: 1,
+    defaultValue: 0.05,
+    description: 'Throttle interval for processing incoming DOM snapshots.'
+  },
+  {
+    name: 'trend_threshold',
+    label: 'Trend Score Threshold',
+    type: 'float',
+    allow_null: true,
+    min: 0,
+    max: 5,
+    defaultValue: 0.5,
+    description: 'Minimum DOM trend score (OBI-based) required; set null to disable.'
+  },
+  {
+    name: 'structure_window_seconds',
+    label: 'Structure Window (s)',
+    type: 'float',
+    min: 1,
+    max: 120,
+    defaultValue: 10,
+    description: 'Lookback window used to derive support/resistance zones.'
+  },
+  {
+    name: 'structure_tolerance_ticks',
+    label: 'Zone Tolerance (ticks)',
+    type: 'float',
+    min: 0,
+    max: 10,
+    defaultValue: 2,
+    description: 'Tick offset accepted when matching mid price to structure levels.'
+  },
+  {
+    name: 'min_signal_conditions',
+    label: 'Confirmation Count',
+    type: 'int',
+    min: 1,
+    max: 6,
+    defaultValue: 3,
+    description: 'Number of confirmation conditions that must hold before signalling.'
+  },
+  {
+    name: 'depth_levels',
+    label: 'Depth Levels',
+    type: 'int',
+    min: 1,
+    max: 40,
+    defaultValue: 10,
+    description: 'Number of DOM levels requested from the service.'
+  },
+  {
+    name: 'stacking_intensity_threshold',
+    label: 'Stacking Threshold (contracts)',
+    type: 'float',
+    min: 0,
+    max: 500,
+    defaultValue: 15,
+    description: 'Minimum increase in resting depth on the signal side within the structure window.'
+  },
+  {
+    name: 'ofi_threshold',
+    label: 'Order Flow Threshold',
+    type: 'float',
+    min: 0,
+    max: 500,
+    defaultValue: 6,
+    description: 'Absolute order flow imbalance required in favour of the trade direction.'
+  },
+  {
+    name: 'obi_long_threshold',
+    label: 'Long OBI Threshold',
+    type: 'float',
+    min: 0,
+    max: 1,
+    step: 0.01,
+    defaultValue: 0.58,
+    description: 'Minimum order book imbalance ratio (0-1) favouring bids before going long.'
+  },
+  {
+    name: 'obi_short_threshold',
+    label: 'Short OBI Threshold',
+    type: 'float',
+    min: 0,
+    max: 1,
+    step: 0.01,
+    defaultValue: 0.42,
+    description: 'Maximum order book imbalance ratio permitted when entering short positions.'
+  },
+  {
+    name: 'fake_breakout_max',
+    label: 'Fake Breakout Limit',
+    type: 'float',
+    allow_null: true,
+    min: 0,
+    max: 1,
+    step: 0.01,
+    defaultValue: 0.6,
+    description: 'Upper bound for the fake breakout probability metric; null disables the filter.'
+  },
+  {
+    name: 'momentum_tick_threshold',
+    label: 'Momentum Threshold (ticks)',
+    type: 'float',
+    min: 0,
+    max: 5,
+    defaultValue: 0.25,
+    description: 'Required mid-price change (in ticks) since the previous snapshot.'
+  }
+];
+
 const RUNTIME_LOG_LEVEL_CLASS: Record<RuntimeLogTone, string> = {
   info: styles.runtimeLogLevelInfo,
   warning: styles.runtimeLogLevelWarning,
@@ -1036,9 +1202,18 @@ function StrategyDetailPanel({
   const candlesLoading = candlesStatus === 'loading';
   const candlesFailed = candlesStatus === 'failed';
 
-  const strategyFilePath = strategy?.filePath
-    ? strategy.filePath.trim() || null
-    : null;
+  const strategyFilePath = strategy?.filePath ? strategy.filePath.trim() || null : null;
+  const normalizedStrategyFilePath = useMemo(() => {
+    if (!strategyFilePath) {
+      return null;
+    }
+    const normalised = strategyFilePath.replace(/\\/g, '/');
+    if (normalised.startsWith('src/')) {
+      return normalised;
+    }
+    const stripped = normalised.replace(/^\.?\/*/, '');
+    return stripped ? `${STRATEGY_FILE_BASE}/${stripped}` : STRATEGY_FILE_BASE;
+  }, [strategyFilePath]);
 
   const optimizerAssessment = useMemo(() => {
     const origin = (detail?.strategyOrigin ?? strategy?.strategyOrigin ?? '').toLowerCase();
@@ -1049,21 +1224,21 @@ function StrategyDetailPanel({
     const normalizedTemplate = typeof templateRaw === 'string' ? templateRaw.toLowerCase() : '';
     const templateMatches =
       normalizedTemplate.includes('dom') || normalizedTemplate.includes('candle');
-    const normalizedFilePath = strategyFilePath ? strategyFilePath.replace(/\\/g, '/') : null;
+    const normalizedFilePath = normalizedStrategyFilePath;
     const issues: string[] = [];
     if (!templateMatches) {
       issues.push('优化器生成的策略未继承最新 DOM 模板（DomStrategy），请重新生成。');
     }
     if (!normalizedFilePath) {
-      issues.push('未检测到策略文件路径，建议确认文件已保存到 src/strategies。');
-    } else if (!normalizedFilePath.startsWith('src/strategies/')) {
-      issues.push(`策略文件不在 src/strategies 目录：${normalizedFilePath}`);
+      issues.push(`未检测到策略文件路径，建议确认文件已保存到 ${STRATEGY_FILE_BASE}。`);
+    } else if (!normalizedFilePath.startsWith(`${STRATEGY_FILE_BASE}/`)) {
+      issues.push(`策略文件不在 ${STRATEGY_FILE_BASE} 目录：${normalizedFilePath}`);
     }
     return {
       filePath: normalizedFilePath,
       issues
     };
-  }, [detail?.strategyOrigin, detail?.strategyType, strategy?.strategyOrigin, strategy?.templateId, strategyFilePath]);
+  }, [detail?.strategyOrigin, detail?.strategyType, strategy?.strategyOrigin, strategy?.templateId, normalizedStrategyFilePath]);
 
   const resolvedPrimarySymbol =
     summarySymbol || detail?.primarySymbol || strategy?.symbol || '';
@@ -1114,7 +1289,7 @@ function StrategyDetailPanel({
     const definitions: StrategyParameterConfig[] | null =
       detail?.parameterDefinitions ?? strategy?.parameters ?? null;
     if (definitions && definitions.length) {
-      return definitions.map((definition) => {
+      const resolved = definitions.map((definition) => {
         const override =
           detailParameters && Object.prototype.hasOwnProperty.call(detailParameters, definition.name)
             ? detailParameters[definition.name]
@@ -1127,6 +1302,16 @@ function StrategyDetailPanel({
               : definition.value ?? definition.defaultValue ?? null
         };
       });
+      const hasSubscriptionOnly =
+        resolved.length > 0 &&
+        resolved.every((definition) => definition.name && SUBSCRIPTION_PARAMETER_NAMES.has(definition.name));
+      if (hasSubscriptionOnly && normalizedStrategyFilePath?.endsWith('dom_strategy.py')) {
+        return DOM_STRUCTURE_PARAMETER_BLUEPRINTS.map((blueprint) => ({
+          ...blueprint,
+          value: getParameterValue(blueprint.name) ?? blueprint.defaultValue ?? null
+        }));
+      }
+      return resolved;
     }
     if (detailParameters) {
       return Object.entries(detailParameters).map(([name, value]) => ({
@@ -1147,8 +1332,14 @@ function StrategyDetailPanel({
         step: null
       }));
     }
+    if (normalizedStrategyFilePath?.endsWith('dom_strategy.py')) {
+      return DOM_STRUCTURE_PARAMETER_BLUEPRINTS.map((blueprint) => ({
+        ...blueprint,
+        value: getParameterValue(blueprint.name) ?? blueprint.defaultValue ?? null
+      }));
+    }
     return [];
-  }, [detail?.parameterDefinitions, strategy?.parameters, detailParameters]);
+  }, [detail?.parameterDefinitions, strategy?.parameters, detailParameters, normalizedStrategyFilePath, getParameterValue]);
 
   const parameterCount = parameterDefinitions.length;
 
@@ -1367,7 +1558,7 @@ function StrategyDetailPanel({
         <div className={styles.headerMeta}>
           <h2 className={styles.panelTitle}>
             {`${strategy?.name ?? ''} - ${strategy?.symbol ?? ''} - 策略python文件：${
-              strategyFilePath ?? '未配置'
+              normalizedStrategyFilePath ?? '未配置'
             }`}
           </h2>
           <div className={styles.metaGrid}>
