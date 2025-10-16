@@ -5,11 +5,12 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Iterable, Sequence
+from typing import Iterable, Mapping, Sequence
 
 from ..orders.models import OrderSide
 from .config import RiskEngineSettings
 from .models import (
+    AtrTrailingConfig,
     LossLimit,
     PositionLimit,
     RiskAction,
@@ -49,6 +50,7 @@ class PositionRiskContext:
     unrealized_pnl: float | None = None
     realized_pnl: float | None = None
     account_equity: float | None = None
+    atr_value: float | None = None
 
 
 @dataclass(slots=True)
@@ -246,8 +248,9 @@ class RiskEngine:
                 )
 
         rule_type = (rule.rule_type or "fixed").lower()
+        is_atr_trailing = rule_type == "atr_trailing"
         is_trailing_rule = (
-            rule_type == "trailing" or rule.trailing_stop is not None
+            rule_type in {"trailing", "atr_trailing"} or rule.trailing_stop is not None
         )
 
         if rule.position_limit is not None:
@@ -270,7 +273,16 @@ class RiskEngine:
             event = self._check_static_exits(rule, context, now)
             if event:
                 events.append(event)
-        if is_trailing_rule:
+        if is_atr_trailing:
+            atr_events, atr_checked = self._check_atr_trailing_stop(
+                rule, context, state, now
+            )
+            events.extend(atr_events)
+            if not atr_checked and rule.trailing_stop is not None:
+                events.extend(
+                    self._check_trailing_stop(rule, context, state, now)
+                )
+        elif is_trailing_rule:
             trailing_events = self._check_trailing_stop(rule, context, state, now)
             events.extend(trailing_events)
         return tuple(events)
@@ -522,6 +534,118 @@ class RiskEngine:
             state.cooldown_until = now + timedelta(seconds=self.settings.trailing_cooldown_seconds)
         return tuple(events)
 
+    def _check_atr_trailing_stop(
+        self,
+        rule: RiskRule,
+        context: PositionRiskContext,
+        state: _RuleState,
+        now: datetime,
+    ) -> tuple[Sequence[RiskEvent], bool]:
+        price = context.market_price
+        atr_value = context.atr_value
+        if price is None or atr_value is None or atr_value <= 0:
+            return (), False
+        multiplier = self._resolve_atr_multiplier(rule)
+        if multiplier is None or multiplier <= 0:
+            return (), False
+        if state.cooldown_until and now < state.cooldown_until:
+            return (), True
+
+        quantity = context.quantity
+        events: list[RiskEvent] = []
+        threshold = atr_value * multiplier
+        tolerance = 1e-9
+
+        if quantity > 0:
+            if state.peak_price is None or price > state.peak_price:
+                state.peak_price = price
+            peak = state.peak_price or price
+            stop_price = peak - threshold
+            if price <= stop_price + tolerance:
+                metrics = {
+                    "atr": atr_value,
+                    "atr_multiplier": multiplier,
+                    "atr_threshold": threshold,
+                    "peak_price": peak,
+                    "stop_price": stop_price,
+                    "market_price": price,
+                }
+                events.append(
+                    self._build_close_event(
+                        rule,
+                        context,
+                        now,
+                        f"Price {price:.2f} breached ATR trailing stop {stop_price:.2f}",
+                        extra_metrics=metrics,
+                    )
+                )
+                state.peak_price = None
+                state.trough_price = None
+        else:
+            if state.trough_price is None or price < state.trough_price:
+                state.trough_price = price
+            trough = state.trough_price or price
+            stop_price = trough + threshold
+            if price >= stop_price - tolerance:
+                metrics = {
+                    "atr": atr_value,
+                    "atr_multiplier": multiplier,
+                    "atr_threshold": threshold,
+                    "trough_price": trough,
+                    "stop_price": stop_price,
+                    "market_price": price,
+                }
+                events.append(
+                    self._build_close_event(
+                        rule,
+                        context,
+                        now,
+                        f"Price {price:.2f} breached ATR trailing stop {stop_price:.2f}",
+                        extra_metrics=metrics,
+                    )
+                )
+                state.peak_price = None
+                state.trough_price = None
+
+        if events and self.settings.trailing_cooldown_seconds > 0:
+            state.cooldown_until = now + timedelta(
+                seconds=self.settings.trailing_cooldown_seconds
+            )
+        return tuple(events), True
+
+    def _resolve_atr_multiplier(self, rule: RiskRule) -> float | None:
+        trailing = rule.trailing_stop
+        if trailing and trailing.atr_multiplier is not None:
+            try:
+                value = float(trailing.atr_multiplier)
+            except (TypeError, ValueError):
+                value = None
+            else:
+                if math.isfinite(value) and value > 0:
+                    return value
+
+        params = rule.atr_params
+        candidate: float | None = None
+        if isinstance(params, AtrTrailingConfig):
+            candidate = params.multiplier
+        elif isinstance(params, Mapping):
+            for key in ("atr_multiplier", "multiplier", "multiplier_sl", "multiplierSl"):
+                raw_value = params.get(key)
+                if raw_value is None:
+                    continue
+                try:
+                    candidate = float(raw_value)
+                except (TypeError, ValueError):
+                    candidate = None
+                    continue
+                break
+
+        if candidate is None:
+            return None
+        if not math.isfinite(candidate) or candidate <= 0:
+            return None
+        return candidate
+
     @staticmethod
     def _project_position(context: OrderEvaluationContext) -> float:
         if context.side is OrderSide.BUY:
@@ -581,6 +705,7 @@ class RiskEngine:
         message: str,
         *,
         level: RiskEventLevel | None = None,
+        extra_metrics: Mapping[str, float | int | str | None] | None = None,
     ) -> RiskEvent:
         side = OrderSide.SELL if context.quantity > 0 else OrderSide.BUY
         action = RiskAction(
@@ -596,6 +721,11 @@ class RiskEngine:
             "market_price": context.market_price,
             "unrealized_pnl": self._unrealized_pnl(context),
         }
+        if extra_metrics:
+            for key, value in extra_metrics.items():
+                if value is None:
+                    continue
+                metrics[key] = value
         return RiskEvent(
             rule_id=rule.rule_id,
             symbol=context.symbol,
