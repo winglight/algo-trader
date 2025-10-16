@@ -219,7 +219,15 @@ class RiskEngine:
             event = self._check_loss_limit(rule, context, rule.loss_limit, now)
             if event:
                 events.append(event)
-        if rule.stop_loss_offset is not None or rule.take_profit_offset is not None:
+        if any(
+            value is not None
+            for value in (
+                rule.stop_loss_offset,
+                rule.take_profit_offset,
+                rule.stop_loss_price,
+                rule.take_profit_price,
+            )
+        ):
             event = self._check_static_exits(rule, context, now)
             if event:
                 events.append(event)
@@ -320,39 +328,98 @@ class RiskEngine:
             return None
         offset_loss = rule.stop_loss_offset
         offset_profit = rule.take_profit_offset
+        stop_loss_price = rule.stop_loss_price
+        take_profit_price = rule.take_profit_price
         quantity = context.quantity
+        tolerance = 1e-9
         if quantity > 0:
-            if offset_loss is not None and price <= context.avg_cost - offset_loss - 1e-9:
-                return self._build_close_event(
-                    rule,
-                    context,
-                    now,
-                    f"Price {price:.2f} fell {offset_loss:.2f} below avg cost",
-                )
-            if offset_profit is not None and price >= context.avg_cost + offset_profit - 1e-9:
-                return self._build_close_event(
-                    rule,
-                    context,
-                    now,
-                    f"Price {price:.2f} gained {offset_profit:.2f} above avg cost",
-                    level=self.settings.warning_event_level,
-                )
+            stop_candidates: list[float] = []
+            if offset_loss is not None:
+                stop_candidates.append(context.avg_cost - offset_loss)
+            if stop_loss_price is not None:
+                stop_candidates.append(stop_loss_price)
+            if stop_candidates:
+                threshold = max(stop_candidates)
+                if price <= threshold + tolerance:
+                    difference = max(threshold - price, 0.0)
+                    message = (
+                        f"Price {price:.2f} reached stop-loss price {threshold:.2f}"
+                        if stop_loss_price is not None
+                        and math.isclose(threshold, stop_loss_price, rel_tol=1e-9, abs_tol=1e-9)
+                        else f"Price {price:.2f} fell {difference:.2f} below stop threshold {threshold:.2f}"
+                    )
+                    return self._build_close_event(
+                        rule,
+                        context,
+                        now,
+                        message,
+                    )
+            profit_candidates: list[float] = []
+            if offset_profit is not None:
+                profit_candidates.append(context.avg_cost + offset_profit)
+            if take_profit_price is not None:
+                profit_candidates.append(take_profit_price)
+            if profit_candidates:
+                threshold = min(profit_candidates)
+                if price >= threshold - tolerance:
+                    difference = max(price - threshold, 0.0)
+                    message = (
+                        f"Price {price:.2f} reached take-profit price {threshold:.2f}"
+                        if take_profit_price is not None
+                        and math.isclose(threshold, take_profit_price, rel_tol=1e-9, abs_tol=1e-9)
+                        else f"Price {price:.2f} gained {difference:.2f} above take-profit threshold {threshold:.2f}"
+                    )
+                    return self._build_close_event(
+                        rule,
+                        context,
+                        now,
+                        message,
+                        level=self.settings.warning_event_level,
+                    )
         else:
-            if offset_loss is not None and price >= context.avg_cost + offset_loss + 1e-9:
-                return self._build_close_event(
-                    rule,
-                    context,
-                    now,
-                    f"Price {price:.2f} rose {offset_loss:.2f} beyond avg cost",
-                )
-            if offset_profit is not None and price <= context.avg_cost - offset_profit + 1e-9:
-                return self._build_close_event(
-                    rule,
-                    context,
-                    now,
-                    f"Price {price:.2f} retreated {offset_profit:.2f} past avg cost",
-                    level=self.settings.warning_event_level,
-                )
+            stop_candidates = []
+            if offset_loss is not None:
+                stop_candidates.append(context.avg_cost + offset_loss)
+            if stop_loss_price is not None:
+                stop_candidates.append(stop_loss_price)
+            if stop_candidates:
+                threshold = min(stop_candidates)
+                if price >= threshold - tolerance:
+                    difference = max(price - threshold, 0.0)
+                    message = (
+                        f"Price {price:.2f} reached stop-loss price {threshold:.2f}"
+                        if stop_loss_price is not None
+                        and math.isclose(threshold, stop_loss_price, rel_tol=1e-9, abs_tol=1e-9)
+                        else f"Price {price:.2f} rose {difference:.2f} beyond stop threshold {threshold:.2f}"
+                    )
+                    return self._build_close_event(
+                        rule,
+                        context,
+                        now,
+                        message,
+                    )
+            profit_candidates = []
+            if offset_profit is not None:
+                profit_candidates.append(context.avg_cost - offset_profit)
+            if take_profit_price is not None:
+                profit_candidates.append(take_profit_price)
+            if profit_candidates:
+                threshold = max(profit_candidates)
+                if price <= threshold + tolerance:
+                    difference = max(threshold - price, 0.0)
+                    message = (
+                        f"Price {price:.2f} reached take-profit price {threshold:.2f}"
+                        if take_profit_price is not None
+                        and math.isclose(threshold, take_profit_price, rel_tol=1e-9, abs_tol=1e-9)
+                        else f"Price {price:.2f} retreated {difference:.2f} past take-profit threshold {threshold:.2f}"
+                    )
+                    return self._build_close_event(
+                        rule,
+                        context,
+                        now,
+                        message,
+                        level=self.settings.warning_event_level,
+                    )
         return None
 
     def _check_trailing_stop(

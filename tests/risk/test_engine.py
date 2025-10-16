@@ -173,3 +173,93 @@ def test_take_profit_uses_warning_level() -> None:
     assert event.level is RiskEventLevel.WARNING
     assert "gained" in event.message
     assert event.actions[0].action is RiskActionType.CLOSE_POSITION
+
+
+def test_absolute_stop_loss_triggers_for_longs() -> None:
+    engine = RiskEngine()
+    rule = RiskRule(
+        rule_id="abs-stop-long",
+        symbol="ES",
+        stop_loss_price=98.0,
+    )
+    engine.upsert_rule(rule)
+
+    context = PositionRiskContext(
+        symbol="ES",
+        quantity=1,
+        avg_cost=100.0,
+        market_price=97.5,
+    )
+    events = engine.evaluate_position(context)
+    assert events
+    event = events[0]
+    assert event.actions[0].action is RiskActionType.CLOSE_POSITION
+    assert "stop-loss price" in event.message
+
+
+def test_absolute_stop_loss_triggers_for_shorts() -> None:
+    engine = RiskEngine()
+    rule = RiskRule(
+        rule_id="abs-stop-short",
+        symbol="ES",
+        stop_loss_price=105.0,
+    )
+    engine.upsert_rule(rule)
+
+    context = PositionRiskContext(
+        symbol="ES",
+        quantity=-2,
+        avg_cost=100.0,
+        market_price=105.5,
+    )
+    events = engine.evaluate_position(context)
+    assert events
+    event = events[0]
+    assert event.actions[0].action is RiskActionType.CLOSE_POSITION
+    assert "stop-loss price" in event.message
+
+
+def test_absolute_take_profit_triggers_warning_for_longs() -> None:
+    engine = RiskEngine()
+    rule = RiskRule(
+        rule_id="abs-tp-long",
+        symbol="ES",
+        take_profit_price=110.0,
+    )
+    engine.upsert_rule(rule)
+
+    context = PositionRiskContext(
+        symbol="ES",
+        quantity=1,
+        avg_cost=100.0,
+        market_price=111.0,
+    )
+    events = engine.evaluate_position(context)
+    assert events
+    event = events[0]
+    assert event.level is RiskEventLevel.WARNING
+    assert event.actions[0].action is RiskActionType.CLOSE_POSITION
+    assert "take-profit price" in event.message
+
+
+def test_absolute_take_profit_triggers_warning_for_shorts() -> None:
+    engine = RiskEngine()
+    rule = RiskRule(
+        rule_id="abs-tp-short",
+        symbol="ES",
+        take_profit_price=90.0,
+    )
+    engine.upsert_rule(rule)
+
+    context = PositionRiskContext(
+        symbol="ES",
+        quantity=-1,
+        avg_cost=100.0,
+        market_price=89.0,
+    )
+    events = engine.evaluate_position(context)
+    assert events
+    event = events[0]
+    assert event.level is RiskEventLevel.WARNING
+    assert event.actions[0].action is RiskActionType.CLOSE_POSITION
+    assert "take-profit price" in event.message
