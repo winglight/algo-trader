@@ -455,8 +455,14 @@
 
 .riskFields {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.75rem;
+}
+
+@media (max-width: 480px) {
+  .riskFields {
+    grid-template-columns: 1fr;
+  }
 }
 
 .riskField {
@@ -464,7 +470,7 @@
   display: flex;
   flex-direction: column;
   gap: 0.45rem;
-  padding: 0.75rem 0.85rem;
+  padding: 0.7rem 0.8rem;
   border-radius: 14px;
   background: linear-gradient(135deg, rgba(59, 130, 246, 0.08), rgba(37, 99, 235, 0.05));
   border: 1px solid rgba(37, 99, 235, 0.14);
@@ -499,8 +505,8 @@
   background: rgba(255, 255, 255, 0.92);
   border: 1px solid rgba(15, 23, 42, 0.12);
   border-radius: 10px;
-  padding: 0.5rem 0.65rem;
-  font-size: 1.05rem;
+  padding: 0.45rem 0.6rem;
+  font-size: 1rem;
   font-weight: 600;
   color: var(--color-text-primary);
   box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.08);
