@@ -1,3 +1,4 @@
+import { useMemo, useState } from 'react';
 import PanelCard, { PanelAction } from '@features/dashboard/components/PanelCard';
 import type {
   OptimizerDomCoverageEntry,
@@ -33,6 +34,17 @@ const formatValue = (value: unknown): string => {
   return String(value);
 };
 
+const formatTimestamp = (value: string | null | undefined): string => {
+  if (!value) {
+    return '—';
+  }
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return value;
+  }
+  return date.toISOString();
+};
+
 const parseProgressDetail = (job: OptimizerJobItem | null): Array<[string, string]> => {
   if (!job) {
     return [];
@@ -61,13 +73,28 @@ const filterMetadata = (job: OptimizerJobItem | null): Array<[string, string]> =
   return entries;
 };
 
-const parameterEntries = (job: OptimizerJobItem | null): Array<[string, string]> => {
+const baseParameterEntries = (job: OptimizerJobItem | null): Array<[string, string]> => {
   if (!job) {
     return [];
   }
-  return Object.entries(job.parameterSpace).map(([key, values]) => [
+  return Object.entries(job.parameterSpace.base).map(([key, values]) => [
     key,
     values.map((value) => formatValue(value)).join(', ')
+  ]);
+};
+
+const featureParameterEntries = (
+  job: OptimizerJobItem | null
+): Array<[string, Array<[string, string]>]> => {
+  if (!job) {
+    return [];
+  }
+  return Object.entries(job.parameterSpace.features).map(([feature, params]) => [
+    feature,
+    Object.entries(params).map(([key, values]) => [
+      key,
+      values.map((value) => formatValue(value)).join(', ')
+    ])
   ]);
 };
 
@@ -97,7 +124,8 @@ function OptimizerJobDetail({
 
   const progressDetail = parseProgressDetail(job);
   const metadata = filterMetadata(job);
-  const parameters = parameterEntries(job);
+  const baseParameters = baseParameterEntries(job);
+  const featureParameters = featureParameterEntries(job);
   const latestCoverage = domCoverage[0] ?? null;
   const coverageStatusLabel = (() => {
     if (domCoverageStatus === 'loading') {
@@ -111,6 +139,61 @@ function OptimizerJobDetail({
     }
     return latestCoverage.status || '未知';
   })();
+
+  const [sortMetric, setSortMetric] = useState<'sharpeRatio' | 'totalReturn' | 'maxDrawdown'>('sharpeRatio');
+  const [featureFilter, setFeatureFilter] = useState<string>('all');
+
+  const availableFeatures = useMemo(() => {
+    if (!job?.result?.combinations) {
+      return [];
+    }
+    const features = new Set<string>();
+    job.result.combinations.forEach((combo) => {
+      features.add(combo.feature ?? 'base');
+    });
+    return Array.from(features);
+  }, [job?.result?.combinations]);
+
+  const filteredCombinations = useMemo(() => {
+    if (!job?.result?.combinations) {
+      return [];
+    }
+    return job.result.combinations.filter((combo) => {
+      if (featureFilter === 'all') {
+        return true;
+      }
+      const featureKey = combo.feature ?? 'base';
+      return featureKey === featureFilter;
+    });
+  }, [job?.result?.combinations, featureFilter]);
+
+  const sortedCombinations = useMemo(() => {
+    const direction = sortMetric === 'maxDrawdown' ? 1 : -1;
+    return [...filteredCombinations].sort((a, b) => {
+      const left = a.metrics[sortMetric];
+      const right = b.metrics[sortMetric];
+      if (left === right) {
+        return a.index - b.index;
+      }
+      return direction * (left - right);
+    });
+  }, [filteredCombinations, sortMetric]);
+
+  const handleExport = () => {
+    if (!sortedCombinations.length) {
+      return;
+    }
+    const payload = JSON.stringify(sortedCombinations, null, 2);
+    const blob = new Blob([payload], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${job?.id ?? 'optimizer-combinations'}.json`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
 
   return (
     <PanelCard title="任务详情" actions={actions.length ? actions : undefined}>
@@ -160,17 +243,44 @@ function OptimizerJobDetail({
 
           <section className={styles.section}>
             <h3 className={styles.sectionTitle}>参数空间</h3>
-            {parameters.length === 0 ? (
+            {baseParameters.length === 0 && featureParameters.length === 0 ? (
               <p className={styles.placeholder}>未提供参数范围。</p>
             ) : (
-              <ul className={styles.list}>
-                {parameters.map(([key, value]) => (
-                  <li key={key}>
-                    <span className={styles.key}>{key}</span>
-                    <span className={styles.value}>{value}</span>
-                  </li>
-                ))}
-              </ul>
+              <div className={styles.parameterGroup}>
+                {baseParameters.length > 0 ? (
+                  <div>
+                    <h4 className={styles.subTitle}>基础参数</h4>
+                    <ul className={styles.list}>
+                      {baseParameters.map(([key, value]) => (
+                        <li key={key}>
+                          <span className={styles.key}>{key}</span>
+                          <span className={styles.value}>{value}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+                {featureParameters.length > 0 ? (
+                  <div>
+                    <h4 className={styles.subTitle}>特征参数</h4>
+                    <div className={styles.featureParameters}>
+                      {featureParameters.map(([feature, entries]) => (
+                        <div key={feature} className={styles.featureBlock}>
+                          <h5 className={styles.featureTitle}>{feature}</h5>
+                          <ul className={styles.list}>
+                            {entries.map(([key, value]) => (
+                              <li key={`${feature}-${key}`}>
+                                <span className={styles.key}>{key}</span>
+                                <span className={styles.value}>{value}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
             )}
           </section>
 
@@ -226,13 +336,92 @@ function OptimizerJobDetail({
                 <div>
                   <h4 className={styles.subTitle}>绩效指标</h4>
                   <ul className={styles.list}>
-                    {Object.entries(job.result.metrics).map(([key, value]) => (
-                      <li key={key}>
-                        <span className={styles.key}>{key}</span>
-                        <span className={styles.value}>{formatValue(value)}</span>
-                      </li>
-                    ))}
+                    {Object.entries(job.result.metrics)
+                      .filter(([, value]) => typeof value !== 'object')
+                      .map(([key, value]) => (
+                        <li key={key}>
+                          <span className={styles.key}>{key}</span>
+                          <span className={styles.value}>{formatValue(value)}</span>
+                        </li>
+                      ))}
                   </ul>
+                </div>
+                <div className={styles.combinationSection}>
+                  <div className={styles.combinationHeader}>
+                    <h4 className={styles.subTitle}>组合评估（共 {job.result.combinationCount} 组）</h4>
+                    <div className={styles.combinationControls}>
+                      <label className={styles.inlineControl}>
+                        排序依据
+                        <select
+                          value={sortMetric}
+                          onChange={(event) => setSortMetric(event.target.value as typeof sortMetric)}
+                        >
+                          <option value="sharpeRatio">夏普比率（高优先）</option>
+                          <option value="totalReturn">总收益率（高优先）</option>
+                          <option value="maxDrawdown">最大回撤（低优先）</option>
+                        </select>
+                      </label>
+                      <label className={styles.inlineControl}>
+                        特征筛选
+                        <select
+                          value={featureFilter}
+                          onChange={(event) => setFeatureFilter(event.target.value)}
+                        >
+                          <option value="all">全部</option>
+                          <option value="base">基础</option>
+                          {availableFeatures
+                            .filter((feature) => feature !== 'base')
+                            .map((feature) => (
+                              <option key={feature} value={feature}>
+                                {feature}
+                              </option>
+                            ))}
+                        </select>
+                      </label>
+                      <button type="button" className={styles.exportButton} onClick={handleExport}>
+                        导出 JSON
+                      </button>
+                    </div>
+                  </div>
+                  {sortedCombinations.length === 0 ? (
+                    <p className={styles.placeholder}>当前筛选条件下暂无组合结果。</p>
+                  ) : (
+                    <div className={styles.tableWrapper}>
+                      <table className={styles.combinationTable}>
+                        <thead>
+                          <tr>
+                            <th>序号</th>
+                            <th>特征</th>
+                            <th>夏普比率</th>
+                            <th>最大回撤</th>
+                            <th>总收益率</th>
+                            <th>评分</th>
+                            <th>参数</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {sortedCombinations.map((combo) => (
+                            <tr key={`${combo.index}-${combo.feature ?? 'base'}`}>
+                              <td>{combo.index}</td>
+                              <td>{combo.feature ?? '基础'}</td>
+                              <td>{combo.metrics.sharpeRatio.toFixed(4)}</td>
+                              <td>{combo.metrics.maxDrawdown.toFixed(4)}</td>
+                              <td>{combo.metrics.totalReturn.toFixed(4)}</td>
+                              <td>{combo.metrics.score.toFixed(4)}</td>
+                              <td className={styles.parametersCell}>
+                                {Object.entries(combo.parameters).map(([key, value]) => (
+                                  <div key={key}>
+                                    <span className={styles.key}>{key}</span>
+                                    <span className={styles.value}>{formatValue(value)}</span>
+                                  </div>
+                                ))}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </div>
                 <div className={styles.resultFooter}>
                   <span>评估样本数：{job.result.samples}</span>
