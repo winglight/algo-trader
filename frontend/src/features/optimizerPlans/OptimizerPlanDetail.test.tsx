@@ -67,3 +67,7 @@ if (!html.includes('最近执行记录')) {
   throw new Error('计划详情应展示历史记录区域');
 }
 
+if (!html.includes('查看报告/执行记录')) {
+  throw new Error('计划详情应提供报告模态入口按钮');
+}
+

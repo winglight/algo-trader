@@ -137,6 +137,31 @@ export interface OptimizerPlanRunResponsePayload {
   report?: OptimizerPlanReportPayload | null;
 }
 
+export interface StopOptimizerTaskResponsePayload {
+  accepted?: boolean | string | null;
+  status?: string | null;
+}
+
+export interface GenerateOptimizerStrategyParams {
+  strategyName: string;
+  planId?: string | null;
+  taskId?: string | null;
+  baseParameters: Record<string, unknown>;
+  featureParameters: Record<string, unknown>;
+}
+
+export interface GenerateOptimizerStrategyResponsePayload {
+  file_path?: string | null;
+  strategy_name?: string | null;
+  status?: string | null;
+}
+
+export interface GenerateOptimizerStrategyResult {
+  filePath: string | null;
+  strategyName: string | null;
+  status: string | null;
+}
+
 export interface OptimizerPlanParameterMutation {
   base?: Record<string, unknown>;
   features?: Record<string, Record<string, unknown>>;
@@ -816,4 +841,70 @@ export const listOptimizerPlanReports = async (
   );
   const reports = Array.isArray(response.reports) ? response.reports : [];
   return reports.map((item) => mapPlanReportPayload(item ?? {}));
+};
+
+const toBoolean = (value: unknown): boolean | null => {
+  if (typeof value === 'boolean') {
+    return value;
+  }
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (!normalized) {
+      return null;
+    }
+    if (['true', '1', 'yes', 'accepted', 'ok', 'success'].includes(normalized)) {
+      return true;
+    }
+    if (['false', '0', 'no', 'rejected', 'failed'].includes(normalized)) {
+      return false;
+    }
+  }
+  return null;
+};
+
+export const stopOptimizerTask = async (token: string, taskId: string): Promise<boolean> => {
+  const response = await requestJson<StopOptimizerTaskResponsePayload>(
+    `/optimizer/tasks/${encodeURIComponent(taskId)}/stop`,
+    token,
+    { method: 'POST' }
+  );
+  const accepted = toBoolean(response.accepted);
+  if (accepted !== null) {
+    return accepted;
+  }
+  const status = toBoolean(response.status);
+  if (status !== null) {
+    return status;
+  }
+  return true;
+};
+
+export const generateOptimizerStrategy = async (
+  token: string,
+  params: GenerateOptimizerStrategyParams
+): Promise<GenerateOptimizerStrategyResult> => {
+  const response = await requestJson<GenerateOptimizerStrategyResponsePayload>(
+    '/optimizer/strategies',
+    token,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        strategy_name: params.strategyName,
+        plan_id: params.planId ?? null,
+        task_id: params.taskId ?? null,
+        base_parameters: params.baseParameters,
+        feature_parameters: params.featureParameters
+      })
+    }
+  );
+  const filePath = typeof response.file_path === 'string' && response.file_path.trim()
+    ? response.file_path
+    : null;
+  const strategyName = typeof response.strategy_name === 'string' && response.strategy_name.trim()
+    ? response.strategy_name.trim()
+    : params.strategyName;
+  const status = typeof response.status === 'string' && response.status.trim()
+    ? response.status.trim()
+    : null;
+  return { filePath, strategyName, status };
 };
