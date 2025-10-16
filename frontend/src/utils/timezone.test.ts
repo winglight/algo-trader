@@ -15,7 +15,7 @@ const buildFormatter = (
   return new Intl.DateTimeFormat(locale, options);
 };
 
-import { formatWithTimezone, normalizeTimestampToUtc } from './timezone.js';
+const { formatWithTimezone, normalizeTimestampToUtc } = await import('./timezone.js');
 
 const SAMPLE_ISO = '2024-06-15T12:34:56Z';
 const OPTIONS: Intl.DateTimeFormatOptions = {
@@ -50,5 +50,26 @@ assert(
   normalizedUtc === '2024-06-15T12:34:56.000Z',
   'normalizeTimestampToUtc should convert offsets to canonical UTC iso strings'
 );
+
+const originalDateTimeFormat = Intl.DateTimeFormat;
+try {
+  Intl.DateTimeFormat = (() => {
+    throw new RangeError('Mocked timezone resolution failure');
+  }) as unknown as typeof Intl.DateTimeFormat;
+
+  const moduleUrl = new URL('./timezone.js', import.meta.url);
+  moduleUrl.searchParams.set('mock', Date.now().toString());
+  const { formatWithTimezone: formatWithMockedTimezone } = await import(moduleUrl.href);
+
+  Intl.DateTimeFormat = originalDateTimeFormat;
+
+  const mockedResult = formatWithMockedTimezone(SAMPLE_ISO, OPTIONS, LOCALE);
+  assert(
+    mockedResult === localExpected,
+    'formatWithTimezone should default to browser locale when timezone detection fails'
+  );
+} finally {
+  Intl.DateTimeFormat = originalDateTimeFormat;
+}
 
 console.log('timezone utilities tests passed');

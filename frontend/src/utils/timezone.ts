@@ -1,7 +1,5 @@
 const ISO_TIMEZONE_SUFFIX = /(Z|z|[+-]\d{2}:?\d{2})$/;
 
-const FALLBACK_MARKET_TIMEZONE = 'Asia/Shanghai';
-
 const resolveBrowserTimeZone = (): string | null => {
   if (typeof Intl === 'undefined' || typeof Intl.DateTimeFormat !== 'function') {
     return null;
@@ -23,7 +21,7 @@ const resolveBrowserTimeZone = (): string | null => {
 
 const detectedTimeZone = resolveBrowserTimeZone();
 
-export const DEFAULT_MARKET_TIMEZONE = detectedTimeZone ?? FALLBACK_MARKET_TIMEZONE;
+export const DEFAULT_MARKET_TIMEZONE = detectedTimeZone ?? null;
 
 const ensureTimePortion = (value: string): string => {
   if (value.includes('T')) {
@@ -77,7 +75,7 @@ export const formatWithTimezone = (
   value: string | number | Date | null | undefined,
   options: Intl.DateTimeFormatOptions,
   locale: string | string[] = 'zh-CN',
-  preferredTimeZone: string | null = DEFAULT_MARKET_TIMEZONE
+  preferredTimeZone: string | null = DEFAULT_MARKET_TIMEZONE ?? null
 ): string | null => {
   if (value === null || value === undefined) {
     return null;
