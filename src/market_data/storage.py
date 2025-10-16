@@ -634,8 +634,42 @@ def _read_filtered_records(
     start: datetime | None,
     end: datetime | None,
 ) -> list[dict[str, object]]:
-    _, pq_module = _require_pyarrow()
-    table = pq_module.read_table(path)
+    pa_module, pq_module = _require_pyarrow()
+    def _cast_dictionary_columns(table: "pa.Table") -> "pa.Table":
+        for index, field in enumerate(table.schema):
+            if pa_module.types.is_dictionary(field.type):
+                column = table.column(index).cast(pa_module.string())
+                table = table.set_column(index, field.name, column)
+        return table
+
+    def _read_via_row_groups() -> "pa.Table":
+        parquet_file = pq_module.ParquetFile(path)
+        chunks: list["pa.Table"] = []
+        for row_group in range(parquet_file.num_row_groups):
+            chunk = parquet_file.read_row_group(row_group)
+            chunks.append(_cast_dictionary_columns(chunk))
+        if not chunks:
+            return pa_module.table({})
+        try:
+            return pa_module.concat_tables(chunks, promote_options="default")
+        except TypeError:  # pragma: no cover - compatibility shim
+            return pa_module.concat_tables(chunks, promote=True)
+
+    try:
+        table = pq_module.read_table(path, use_dictionary=False)
+        table = _cast_dictionary_columns(table)
+    except TypeError:
+        # Older versions of pyarrow do not support ``use_dictionary``; fall back to
+        # the default behaviour to retain compatibility. If this still raises an
+        # ``ArrowTypeError`` we re-read row groups individually to force a schema
+        # cast that avoids dictionary fields.
+        try:
+            table = pq_module.read_table(path)
+            table = _cast_dictionary_columns(table)
+        except pa_module.ArrowTypeError:
+            table = _read_via_row_groups()
+    except pa_module.ArrowTypeError:
+        table = _read_via_row_groups()
     records = table.to_pylist()
     for record in records:
         record["timestamp"] = _ensure_utc(record["timestamp"])

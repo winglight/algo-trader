@@ -7,7 +7,7 @@ import logging
 import inspect
 from collections.abc import Awaitable, Callable
 from contextlib import suppress, aclosing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 import math
 import re
@@ -52,6 +52,50 @@ _INDEX_FUTURE_SYMBOLS: frozenset[str] = frozenset(
 )
 
 _FUTURE_SYMBOL_CODE_PATTERN = re.compile(r"^[A-Z]{1,3}[FGHJKMNQUVXZ]\d{1,4}$")
+
+
+_DEFAULT_OWNER_ID = "__default__"
+
+
+def _normalise_owner_id(owner_id: str | None) -> str:
+    if isinstance(owner_id, str):
+        token = owner_id.strip()
+        if token:
+            return token
+    return _DEFAULT_OWNER_ID
+
+
+def _metadata_equal(left: Mapping[str, Any] | None, right: Mapping[str, Any] | None) -> bool:
+    if left is None or right is None:
+        return left == right
+    return dict(left) == dict(right)
+
+
+def _config_signature(config: MarketDataSubscription) -> tuple[Any, ...]:
+    return (
+        config.symbol,
+        config.sec_type,
+        config.exchange,
+        config.currency,
+        config.local_symbol,
+        config.depth_rows,
+        config.dom_channel,
+        config.ticker_channel,
+        config.bar_channel,
+        config.dom_throttle_seconds,
+        config.ticker_throttle_seconds,
+        config.bar_throttle_seconds,
+        config.ticker_snapshot,
+        config.bar_size,
+        config.bar_duration,
+        config.bar_what_to_show,
+        config.bar_use_rth,
+        config.keep_up_to_date,
+        config.auto_restart,
+        config.restart_delay_seconds,
+        config.bar_timeframe,
+    )
+
 
 
 def _normalise_string(value: Any) -> str | None:
@@ -327,6 +371,12 @@ class RealTimeDataUnavailableError(MarketDataServiceError):
 
 
 @dataclass(slots=True)
+class _PassiveSubscriptionRecord:
+    config: MarketDataSubscription
+    owners: set[str] = field(default_factory=set)
+
+
+@dataclass(slots=True)
 class _SubscriptionHandle:
     """Internal runtime representation of a single subscription."""
 
@@ -349,6 +399,24 @@ class _SubscriptionHandle:
         self.contract = contract
         self.config.contract = contract
         return contract
+
+    def ensure_bar_stream_started(self) -> None:
+        if self.config.enable_bars and self.bar_task is None:
+            self.bar_task = asyncio.create_task(
+                self._run_bar_stream(), name=f"md-bar-{self.config.subscription_id}"
+            )
+
+    def ensure_dom_stream_started(self) -> None:
+        if self.config.enable_dom and self.dom_task is None:
+            self.dom_task = asyncio.create_task(
+                self._run_dom_stream(), name=f"md-dom-{self.config.subscription_id}"
+            )
+
+    def ensure_ticker_stream_started(self) -> None:
+        if self.config.enable_ticker and self.ticker_task is None:
+            self.ticker_task = asyncio.create_task(
+                self._run_price_stream(), name=f"md-price-{self.config.subscription_id}"
+            )
 
     async def start(self) -> None:
         if self.config.enable_bars:
@@ -481,6 +549,7 @@ class MarketDataService:
         self._persistence_started = False
         self._persistence_lock = asyncio.Lock()
         self._subscriptions: dict[str, _SubscriptionHandle] = {}
+        self._subscription_owners: dict[str, set[str]] = {}
         self._subscriptions_lock = asyncio.Lock()
         self._state_lock = asyncio.Lock()
         self._latest_dom: dict[str, Mapping[str, Any]] = {}
@@ -488,7 +557,7 @@ class MarketDataService:
         self._latest_bar: dict[str, Mapping[str, Any]] = {}
         self._historical_bars: dict[str, list[Mapping[str, Any]]] = {}
         self._bar_watermarks: dict[str, str] = {}
-        self._passive_configs: dict[str, MarketDataSubscription] = {}
+        self._passive_configs: dict[str, _PassiveSubscriptionRecord] = {}
         self._dom_processors: dict[str, DOMAnalyticsProcessor] = {}
 
     async def startup(self) -> None:
@@ -528,37 +597,130 @@ class MarketDataService:
         config: MarketDataSubscription,
         *,
         replace_subscription_id: str | None = None,
+        owner_id: str | None = None,
     ) -> str:
         """Create or update a subscription and start corresponding streams."""
 
-        contract = await self._resolve_contract(config)
+        owner_key = _normalise_owner_id(owner_id)
         subscription_id = config.subscription_id
-        handle = _SubscriptionHandle(self, config, contract)
 
-        replaced_subscription_id: str | None = None
         handles_to_stop: list[_SubscriptionHandle] = []
+        replaced_subscription_id: str | None = None
+        upgrade_handle: _SubscriptionHandle | None = None
+        upgrade_features: list[str] = []
+        owners_to_assign: set[str] | None = None
+        existing_handle_to_stop: _SubscriptionHandle | None = None
+        plan_action: str | None = None
 
         async with self._subscriptions_lock:
             if replace_subscription_id and replace_subscription_id != subscription_id:
                 replaced_subscription_id = replace_subscription_id
-                previous = self._subscriptions.pop(replace_subscription_id, None)
-                if previous is not None:
-                    handles_to_stop.append(previous)
-                existing = self._subscriptions.pop(subscription_id, None)
-                if existing is not None:
-                    handles_to_stop.append(existing)
+                replaced_handle = self._subscriptions.pop(replace_subscription_id, None)
+                if replaced_handle is not None:
+                    handles_to_stop.append(replaced_handle)
+                    self._subscription_owners.pop(replace_subscription_id, None)
+                self._passive_configs.pop(replace_subscription_id, None)
+
+            existing_handle = self._subscriptions.get(subscription_id)
+            if existing_handle is not None:
+                existing_config = existing_handle.config
+                owners = self._subscription_owners.setdefault(subscription_id, set())
+                owner_added = owner_key not in owners
+                if owner_added:
+                    owners.add(owner_key)
+                config.contract = existing_handle.contract or existing_config.contract
+                if _config_signature(existing_config) == _config_signature(config):
+                    disable_requested = (
+                        existing_config.enable_dom and not config.enable_dom
+                    ) or (
+                        existing_config.enable_ticker and not config.enable_ticker
+                    ) or (
+                        existing_config.enable_bars and not config.enable_bars
+                    )
+                    self._passive_configs.pop(subscription_id, None)
+                    if disable_requested:
+                        owners_to_assign = set(owners)
+                        plan_action = "replace"
+                        existing_handle_to_stop = existing_handle
+                    else:
+                        upgrade_handle = existing_handle
+                        if config.enable_dom and not existing_config.enable_dom:
+                            upgrade_features.append("dom")
+                        if config.enable_ticker and not existing_config.enable_ticker:
+                            upgrade_features.append("ticker")
+                        if config.enable_bars and not existing_config.enable_bars:
+                            upgrade_features.append("bars")
+                        metadata_changed = not _metadata_equal(
+                            existing_config.metadata, config.metadata
+                        )
+                        existing_handle.config = config
+                        plan_action = "upgrade"
+                        if (
+                            not upgrade_features
+                            and not owner_added
+                            and not metadata_changed
+                        ):
+                            return subscription_id
+                else:
+                    owners_existing = self._subscription_owners.pop(
+                        subscription_id, set()
+                    )
+                    owners_existing.add(owner_key)
+                    owners_to_assign = owners_existing
+                    plan_action = "replace"
+                    existing_handle_to_stop = existing_handle
             else:
-                previous = self._subscriptions.pop(subscription_id, None)
-                if previous is not None:
-                    handles_to_stop.append(previous)
+                plan_action = "start"
+                passive_record = self._passive_configs.pop(subscription_id, None)
+                owners_to_assign = set(
+                    passive_record.owners if passive_record is not None else ()
+                )
+                owners_to_assign.add(owner_key)
+                self._subscription_owners.pop(subscription_id, None)
 
-            self._subscriptions[subscription_id] = handle
-            self._passive_configs.pop(subscription_id, None)
-            if replaced_subscription_id:
-                self._passive_configs.pop(replaced_subscription_id, None)
+        if plan_action == "upgrade" and upgrade_handle is not None:
+            if "bars" in upgrade_features:
+                await self._bootstrap_subscription(upgrade_handle)
+                upgrade_handle.ensure_bar_stream_started()
+            if "dom" in upgrade_features:
+                upgrade_handle.ensure_dom_stream_started()
+            if "ticker" in upgrade_features:
+                upgrade_handle.ensure_ticker_stream_started()
+            return subscription_id
 
-        for previous_handle in handles_to_stop:
-            await previous_handle.stop()
+        owners_to_assign = owners_to_assign or {owner_key}
+        contract = await self._resolve_contract(config)
+        new_handle = _SubscriptionHandle(self, config, contract)
+
+        handle_to_start: _SubscriptionHandle | None = None
+        async with self._subscriptions_lock:
+            current_handle = self._subscriptions.get(subscription_id)
+            if plan_action == "replace":
+                if current_handle is not existing_handle_to_stop:
+                    active_owners = self._subscription_owners.setdefault(
+                        subscription_id, set()
+                    )
+                    active_owners.update(owners_to_assign)
+                else:
+                    self._subscriptions[subscription_id] = new_handle
+                    self._subscription_owners[subscription_id] = set(owners_to_assign)
+                    self._passive_configs.pop(subscription_id, None)
+                    self._dom_processors.pop(subscription_id, None)
+                    handle_to_start = new_handle
+                    if existing_handle_to_stop is not None:
+                        handles_to_stop.append(existing_handle_to_stop)
+            else:  # start
+                if current_handle is None:
+                    self._subscriptions[subscription_id] = new_handle
+                    self._subscription_owners[subscription_id] = set(owners_to_assign)
+                    self._passive_configs.pop(subscription_id, None)
+                    self._dom_processors.pop(subscription_id, None)
+                    handle_to_start = new_handle
+                else:
+                    active_owners = self._subscription_owners.setdefault(
+                        subscription_id, set()
+                    )
+                    active_owners.update(owners_to_assign)
 
         if replaced_subscription_id and replaced_subscription_id != subscription_id:
             async with self._state_lock:
@@ -568,21 +730,51 @@ class MarketDataService:
                 self._historical_bars.pop(replaced_subscription_id, None)
                 self._dom_processors.pop(replaced_subscription_id, None)
 
-        await self._bootstrap_subscription(handle)
-        await handle.start()
+        if handle_to_start is not None:
+            await self._bootstrap_subscription(handle_to_start)
+            await handle_to_start.start()
+
+        for previous_handle in handles_to_stop:
+            if previous_handle is not handle_to_start:
+                await previous_handle.stop()
+
         return subscription_id
 
-    async def remove_subscription(self, subscription_id: str) -> None:
-        """Stop and remove a subscription."""
+    async def remove_subscription(
+        self, subscription_id: str, *, owner_id: str | None = None
+    ) -> None:
+        """Stop and remove a subscription for a specific owner."""
+
+        owner_key = _normalise_owner_id(owner_id)
+        handle_to_stop: _SubscriptionHandle | None = None
 
         async with self._subscriptions_lock:
-            handle = self._subscriptions.pop(subscription_id, None)
+            handle = self._subscriptions.get(subscription_id)
             if handle is not None:
-                self._passive_configs[subscription_id] = handle.config
+                owners = self._subscription_owners.setdefault(subscription_id, set())
+                owners.discard(owner_key)
+                if owners:
+                    return
+                self._subscriptions.pop(subscription_id, None)
+                self._subscription_owners.pop(subscription_id, None)
                 self._dom_processors.pop(subscription_id, None)
-        if handle is None:
-            raise SubscriptionNotFoundError(f"subscription {subscription_id} not found")
-        await handle.stop()
+                self._passive_configs[subscription_id] = _PassiveSubscriptionRecord(
+                    config=handle.config, owners=set()
+                )
+                handle_to_stop = handle
+            else:
+                passive = self._passive_configs.get(subscription_id)
+                if passive is None:
+                    raise SubscriptionNotFoundError(
+                        f"subscription {subscription_id} not found"
+                    )
+                passive.owners.discard(owner_key)
+                return
+
+        if handle_to_stop is None:
+            return
+
+        await handle_to_stop.stop()
         async with self._state_lock:
             self._latest_dom.pop(subscription_id, None)
             self._latest_price.pop(subscription_id, None)
@@ -689,9 +881,9 @@ class MarketDataService:
             handle = self._subscriptions.get(subscription_id)
             if handle is not None:
                 return handle.config, True
-            config = self._passive_configs.get(subscription_id)
-            if config is not None:
-                return config, False
+            record = self._passive_configs.get(subscription_id)
+            if record is not None:
+                return record.config, False
         return None, False
 
     async def get_latest_bar_by_symbol(
@@ -1083,8 +1275,11 @@ class MarketDataService:
                 active_flags = [True] * len(matches)
             else:
                 passive_matches: list[MarketDataSubscription] = []
-                for config in self._passive_configs.values():
-                    if config.subscription_id in {cfg.subscription_id for cfg in active_matches}:
+                for record in self._passive_configs.values():
+                    config = record.config
+                    if config.subscription_id in {
+                        cfg.subscription_id for cfg in active_matches
+                    }:
                         continue
                     if _config_matches(
                         config,
@@ -1429,7 +1624,10 @@ class MarketDataService:
         async with self._subscriptions_lock:
             if config.subscription_id in self._subscriptions:
                 return
-            self._passive_configs[config.subscription_id] = config
+            owners = set(self._subscription_owners.get(config.subscription_id, set()))
+            self._passive_configs[config.subscription_id] = _PassiveSubscriptionRecord(
+                config=config, owners=owners
+            )
 
     def _default_contract_factory(self, config: MarketDataSubscription) -> Any:
         if config.contract is not None:
