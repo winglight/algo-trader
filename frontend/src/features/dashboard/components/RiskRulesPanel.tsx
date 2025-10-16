@@ -54,7 +54,10 @@ const formatLastEvent = (timestamp?: string | null): string => {
 };
 
 const formatRuleTypeLabel = (rule: RiskRuleItem): string => {
-  return rule.type === 'trailing' ? '跟踪 (ATR)' : '固定';
+  if (rule.type === 'atr_trailing') {
+    return 'ATR 跟踪';
+  }
+  return rule.type === 'trailing' ? '价格跟踪' : '固定';
 };
 
 function RiskRulesPanel({ rules, onViewRule, onEditRule, onToggleRule, onRefresh }: RiskRulesPanelProps) {
@@ -98,7 +101,17 @@ function RiskRulesPanel({ rules, onViewRule, onEditRule, onToggleRule, onRefresh
                     ? [formatNumber(rule.trailingDistance), formatPercent(rule.trailingPercent)]
                         .filter((value) => value !== '-')
                         .join(' / ') || '—'
-                    : '—'}
+                    : rule.type === 'atr_trailing'
+                      ? [
+                          formatNumber(rule.trailingDistance),
+                          formatPercent(rule.trailingPercent),
+                          rule.atrMultiplier != null && !Number.isNaN(rule.atrMultiplier)
+                            ? `ATR×${formatNumber(rule.atrMultiplier)}`
+                            : '-' 
+                        ]
+                          .filter((value) => value && value !== '-')
+                          .join(' / ') || '—'
+                      : '—'}
                 </td>
                 <td>{formatLastEvent(rule.metrics?.lastEventAt)}</td>
                 <td>{rule.metrics?.events ?? 0}</td>
