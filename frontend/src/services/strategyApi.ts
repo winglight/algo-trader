@@ -163,6 +163,7 @@ export interface StrategyConfigResponsePayload {
   strategy_type?: string | null;
   title?: string | null;
   description?: string | null;
+  file_path?: string | null;
   enabled?: boolean;
   parameters?: Record<string, unknown> | null;
   parameter_definitions?: Array<Record<string, unknown>> | null;
