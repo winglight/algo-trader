@@ -731,10 +731,10 @@ def _cancel_market_data(client: Any, ticker: Any, contract: Any) -> None:
 
     req_id = getattr(ticker, "reqId", None)
     variants: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
-    if ticker is not None:
-        variants.append(((ticker,), {}))
     if req_id is not None:
         variants.append(((req_id,), {}))
+    if ticker is not None:
+        variants.append(((ticker,), {}))
     if contract is not None:
         variants.append(((contract,), {}))
 
@@ -773,12 +773,12 @@ def _cancel_market_depth(client: Any, ticker: Any, contract: Any) -> None:
     req_id = getattr(ticker, "reqId", None)
     is_smart_depth = getattr(ticker, "isSmartDepth", False) if ticker is not None else False
     variants: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
-    if ticker is not None:
-        variants.append(((ticker,), {}))
-        variants.append(((ticker,), {"isSmartDepth": is_smart_depth}))
     if req_id is not None:
         variants.append(((req_id,), {}))
         variants.append(((req_id,), {"isSmartDepth": is_smart_depth}))
+    if ticker is not None:
+        variants.append(((ticker,), {}))
+        variants.append(((ticker,), {"isSmartDepth": is_smart_depth}))
     if contract is not None:
         variants.append(((contract,), {}))
         variants.append(((contract,), {"isSmartDepth": is_smart_depth}))
@@ -819,12 +819,12 @@ def _cancel_tick_by_tick(client: Any, ticker: Any, contract: Any, tick_type: str
 
     req_id = getattr(ticker, "reqId", None)
     variants: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
-    if ticker is not None:
-        variants.append(((ticker,), {}))
-        variants.append(((ticker,), {"tickType": tick_type}))
     if req_id is not None:
         variants.append(((req_id,), {}))
         variants.append(((req_id,), {"tickType": tick_type}))
+    if ticker is not None:
+        variants.append(((ticker,), {}))
+        variants.append(((ticker,), {"tickType": tick_type}))
     if contract is not None:
         variants.append(((contract,), {"tickType": tick_type}))
         variants.append(((contract,), {}))
