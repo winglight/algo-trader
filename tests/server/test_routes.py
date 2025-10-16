@@ -602,12 +602,14 @@ async def test_market_data_client_preserves_price_scale_metadata() -> None:
     await client.start_subscription(start_request)
 
     ticker = await client.fetch_latest_ticker("MNQ")
+    assert ticker.last == pytest.approx(20100.0)
     assert ticker.price_scale == pytest.approx(0.5)
     assert ticker.price_scale_source == "rule.FUT:MNQ"
     assert ticker.metadata is not None
     assert ticker.metadata["price_scale"] == pytest.approx(0.5)
 
     price = await client.fetch_latest_price("MNQ")
+    assert price.price == pytest.approx(20100.0)
     assert price.price_scale == pytest.approx(0.5)
     assert price.price_scale_source == "rule.FUT:MNQ"
     assert price.metadata is not None
