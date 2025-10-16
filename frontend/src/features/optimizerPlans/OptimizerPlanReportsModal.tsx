@@ -6,6 +6,7 @@ import type { OptimizerPlan, OptimizerPlanReport } from './types';
 import type { RequestStatus } from '@store/slices/optimizerSlice';
 import { useAppSelector } from '@store/hooks';
 import { generateOptimizerStrategy, stopOptimizerTask } from '@services/optimizerApi';
+import { getStrategyLabel } from './utils';
 import styles from './OptimizerPlanReportsModal.module.css';
 
 interface OptimizerPlanReportsModalProps {
@@ -801,7 +802,7 @@ const OptimizerPlanReportsModal = ({ open, onClose, plan, reports, reportsStatus
       open={open}
       onClose={onClose}
       title={`${plan.name} - 报告列表`}
-      subtitle={`策略：${plan.strategy} · 标的：${plan.symbol}`}
+      subtitle={`策略：${getStrategyLabel(plan.strategy)} · 标的：${plan.symbol}`}
       headerActions={headerActions}
       size="lg"
     >

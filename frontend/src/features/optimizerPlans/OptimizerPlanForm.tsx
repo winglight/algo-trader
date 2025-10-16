@@ -540,9 +540,6 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
       if (!name.trim()) {
         throw new Error('请输入计划名称');
       }
-      if (!strategy.trim()) {
-        throw new Error('请输入策略 ID');
-      }
       if (!symbol.trim()) {
         throw new Error('请输入标的符号');
       }
@@ -551,9 +548,9 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
       }
       const baseParameters = parseBaseParameters(baseParametersText);
       const featureParameters = parseFeatureParameters(featureParametersText);
+      const trimmedStrategy = strategy.trim();
       const payload: OptimizerPlanMutationParams = {
         name: name.trim(),
-        strategy: strategy.trim(),
         symbol: symbol.trim().toUpperCase(),
         algorithm: algorithm.trim(),
         baseMetrics: selectedBaseMetrics,
@@ -567,6 +564,9 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
           features: featureParameters
         }
       };
+      if (trimmedStrategy) {
+        payload.strategy = trimmedStrategy;
+      }
       await onSubmit(payload);
     } catch (submitError) {
       setLocalError(submitError instanceof Error ? submitError.message : '提交优化计划失败，请稍后重试。');
@@ -587,7 +587,7 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
           </label>
           <label className={styles.field}>
             <span>策略 ID</span>
-            <input value={strategy} onChange={(event) => setStrategy(event.target.value)} placeholder="strategy-id" required />
+            <input value={strategy} onChange={(event) => setStrategy(event.target.value)} placeholder="strategy-id" />
           </label>
           <label className={styles.field}>
             <span>标的</span>
