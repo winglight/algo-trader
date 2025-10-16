@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..optimizer import (
     OptimizerDomCoveragePayload,
+    OptimizerMetadataResponse,
     OptimizerJobListResponse,
     OptimizerJobResponse,
     OptimizerJobResultResponse,
@@ -111,6 +112,27 @@ class OptimizerDomCoverageResponse(BaseModel):
         default_factory=list,
         description="Coverage snapshots returned by the downstream optimizer service",
     )
+
+
+@router.get(
+    "/metadata",
+    response_model=OptimizerMetadataResponse,
+    summary="Get optimizer service metadata",
+)
+async def get_optimizer_metadata(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> OptimizerMetadataResponse:
+    client = _get_optimizer_client(request)
+    try:
+        return await client.get_metadata()
+    except OptimizerServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except OptimizerServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
 
 
 @router.post(
