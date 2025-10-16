@@ -98,6 +98,9 @@ class DomStructureStrategy(StrategyTemplate):
         "structure windows, and loss streak controls."
     )
     symbol: str = ""
+    event_dispatcher: Callable[[str, Mapping[str, Any]], Awaitable[Any] | None] | None = field(
+        default=None, init=False, repr=False
+    )
     # Shared defaults (fit the "common" section in the UI screenshot).
     cooldown_seconds: float = 15.0
     max_loss_streak: int = 3
@@ -379,6 +382,8 @@ class DomStructureStrategy(StrategyTemplate):
         risk_engine: Any | None = None,
         position_provider: Callable[[str], float] | None = None,
         runtime_telemetry: DomRuntimeTelemetryService | None = None,
+        event_dispatcher: Callable[[str, Mapping[str, Any]], Awaitable[Any] | None]
+        | None = None,
         **dependencies: Any,
     ) -> None:
         super().set_dependencies(**dependencies)
@@ -390,6 +395,8 @@ class DomStructureStrategy(StrategyTemplate):
             self._position_provider = position_provider
         if runtime_telemetry is not None:
             self.runtime_telemetry = runtime_telemetry
+        if event_dispatcher is not None:
+            self.event_dispatcher = event_dispatcher
 
     # ------------------------------------------------------------------
     def start(self) -> bool:
@@ -398,6 +405,10 @@ class DomStructureStrategy(StrategyTemplate):
             return False
         if self._dom_service is None:
             self.logger.warning("DomStructureStrategy missing dom_service dependency")
+            return False
+        dispatcher = self.event_dispatcher or getattr(self, "event_dispatcher", None)
+        if dispatcher is None or not callable(dispatcher):
+            self.logger.warning("DomStructureStrategy missing event_dispatcher dependency")
             return False
         started = super().start()
         if not started:
@@ -671,6 +682,7 @@ class DomStructureStrategy(StrategyTemplate):
             metadata=metadata,
         )
         self._signals.append(signal)
+        await self._dispatch_signal_event(signal, snapshot)
         self._last_signal_monotonic = now_monotonic
         self._last_signal_wall = now_wall
         self._cooldown_until = now_monotonic + self.cooldown_seconds
@@ -682,6 +694,36 @@ class DomStructureStrategy(StrategyTemplate):
             details=metadata,
             deduplicate=False,
         )
+
+    # ------------------------------------------------------------------
+    async def _dispatch_signal_event(
+        self, signal: StrategySignal, snapshot: DomSnapshot
+    ) -> None:
+        dispatcher = self.event_dispatcher or getattr(self, "event_dispatcher", None)
+        if dispatcher is None:
+            return
+        timestamp = snapshot.received_at
+        if isinstance(timestamp, datetime):
+            if timestamp.tzinfo is None:
+                timestamp = timestamp.replace(tzinfo=timezone.utc)
+            event_timestamp = timestamp.isoformat()
+        else:
+            event_timestamp = datetime.now(timezone.utc).isoformat()
+        event: Dict[str, Any] = {
+            "type": "dom_structure_signal",
+            "side": signal.side,
+            "quantity": signal.quantity,
+            "reason": signal.reason,
+            "symbol": snapshot.symbol,
+            "timestamp": event_timestamp,
+            "metadata": dict(signal.metadata),
+        }
+        try:
+            result = dispatcher(self.name, event)
+            if asyncio.iscoroutine(result):
+                await result
+        except Exception:
+            self.logger.exception("Failed to dispatch DOM structure signal event")
 
     # ------------------------------------------------------------------
     async def on_start(self) -> None:  # pragma: no cover - logging hook
