@@ -44,7 +44,6 @@ function TopBar({ onOpenNotifications, onOpenLogs, onOpenConfiguration }: TopBar
           <div className={styles.logo}>AT</div>
           <div className={styles.brandText}>
             <div className={styles.title}>Algo Trader 控制台</div>
-            <div className={styles.subtitle}>实时监控 · 风控执行 · 策略调度</div>
           </div>
         </div>
       </div>
