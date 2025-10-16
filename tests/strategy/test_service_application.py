@@ -1,9 +1,14 @@
 import asyncio
 
+import pytest
 from fastapi.testclient import TestClient
 
 from src.redis_client.manager import RedisClientManager
 from src.redis_client.settings import RedisSettings
+from src.server.market_data import (
+    MarketDataSubscriptionResponse,
+    MarketDataSubscriptionStopResponse,
+)
 from src.strategy_service.application import create_app
 from src.strategy_service.config import StrategyServiceSettings
 from src.strategy.resources import StrategyServiceResources
@@ -87,7 +92,89 @@ def test_create_app_injects_pubsub_dependency(monkeypatch) -> None:
         assert "pubsub" in deps
         assert deps["pubsub"] is resources.pubsub_channel
         manager_state = client.app.state.strategy_manager
-        assert manager_state._dependencies["pubsub"] is deps["pubsub"]
-        assert deps["dom_channel"] == settings.market_data_dom_channel
-        assert deps["ticker_channel"] == settings.market_data_ticker_channel
-        assert deps["bar_channel"] == settings.market_data_bar_channel
+    assert manager_state._dependencies["pubsub"] is deps["pubsub"]
+    assert deps["dom_channel"] == settings.market_data_dom_channel
+    assert deps["ticker_channel"] == settings.market_data_ticker_channel
+    assert deps["bar_channel"] == settings.market_data_bar_channel
+
+
+@pytest.mark.anyio("asyncio")
+async def test_strategy_application_bootstraps_market_data(monkeypatch) -> None:
+    start_payloads: list[dict[str, object]] = []
+    stop_payloads: list[str] = []
+    subscription_ids: list[str] = []
+    created_clients: list["_DummyClient"] = []
+
+    class _DummyClient:
+        def __init__(self, base_url: str, *, timeout: float = 5.0, transport=None) -> None:
+            self.base_url = base_url
+            self.timeout = timeout
+            self.transport = transport
+            self.closed = False
+            created_clients.append(self)
+
+        async def start_subscription(self, request):
+            if hasattr(request, "model_dump"):
+                payload = request.model_dump()
+            else:  # pragma: no cover - defensive fallback
+                payload = dict(request)
+            start_payloads.append(payload)
+            metadata = payload.get("metadata") or {}
+            subscription_id = (
+                f"{payload['symbol']}-{metadata.get('owner_id', '')}-{metadata.get('timeframe') or 'none'}"
+            )
+            subscription_ids.append(subscription_id)
+            return MarketDataSubscriptionResponse(
+                subscription_id=subscription_id,
+                historical_bars=[],
+                latest_dom=None,
+                latest_ticker=None,
+                latest_bar=None,
+            )
+
+        async def stop_subscription(self, subscription):
+            if isinstance(subscription, str):
+                subscription_id = subscription
+            else:
+                subscription_id = subscription.subscription_id
+            stop_payloads.append(subscription_id)
+            return MarketDataSubscriptionStopResponse(subscription_id=subscription_id)
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    monkeypatch.setattr(
+        "src.common.market_data.bootstrap.MarketDataServiceClient",
+        _DummyClient,
+    )
+
+    settings = StrategyServiceSettings(
+        market_data_rest_instruments=(("ES", "1s"),),
+    )
+    resources = StrategyServiceResources()
+    app = create_app(settings=settings, resources=resources)
+
+    with TestClient(app):
+        helper = app.state.market_data_bootstrapper
+        assert helper is resources.market_data_bootstrapper
+
+    assert start_payloads, "strategy service should request subscription during startup"
+    payload = start_payloads[0]
+    assert payload["symbol"] == "ES"
+    assert payload["enable_dom"] is True
+    assert payload["enable_ticker"] is True
+    assert payload["enable_bars"] is True
+    assert payload["dom_throttle_seconds"] == pytest.approx(
+        settings.market_data_dom_throttle_seconds
+    )
+    assert payload["ticker_throttle_seconds"] == pytest.approx(
+        settings.market_data_ticker_throttle_seconds
+    )
+    assert payload["bar_throttle_seconds"] == pytest.approx(
+        settings.market_data_bar_throttle_seconds
+    )
+    assert payload["metadata"]["owner_id"] == "strategy-service"
+    assert payload["metadata"]["timeframe"] == "1s"
+
+    assert stop_payloads == subscription_ids
+    assert created_clients and created_clients[0].closed is True

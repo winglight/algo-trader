@@ -24,6 +24,7 @@ from .templates import DomMomentumStrategy, MeanReversionStrategy
 from ..app_logging.config import LoggingConfig
 from ..redis_client.manager import RedisClientManager
 from ..redis_client.pubsub import PubSubChannel
+from ..common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
 
 __all__ = ["StrategyServiceResources"]
 
@@ -50,6 +51,7 @@ class StrategyServiceResources:
     pubsub_channel: PubSubChannel | None = None
     logging_config: LoggingConfig | None = None
     runtime_telemetry: DomRuntimeTelemetryService | None = None
+    market_data_bootstrapper: MarketDataSubscriptionBootstrapper | None = None
     _settings: "StrategyServiceSettings | None" = field(
         default=None, init=False, repr=False
     )
@@ -78,6 +80,10 @@ class StrategyServiceResources:
                 channel_dependencies["bar_channel"] = settings.market_data_bar_channel
             for key, value in channel_dependencies.items():
                 self.shared_dependencies.setdefault(key, value)
+        if self.market_data_bootstrapper is not None:
+            self.shared_dependencies.setdefault(
+                "market_data_bootstrapper", self.market_data_bootstrapper
+            )
 
         if self.performance_service is None:
             store = InMemoryMetricsStore()
@@ -118,6 +124,7 @@ class StrategyServiceResources:
         *,
         pubsub: Any | None = None,
         candle_history_loader: Callable[[str, str, int], Any] | None = None,
+        bootstrapper: MarketDataSubscriptionBootstrapper | None = None,
     ) -> None:
         updates: dict[str, Any] = {}
         if pubsub is not None:
@@ -125,6 +132,9 @@ class StrategyServiceResources:
             self.pubsub_channel = pubsub
         if candle_history_loader is not None:
             updates["candle_history_loader"] = candle_history_loader
+        if bootstrapper is not None:
+            updates["market_data_bootstrapper"] = bootstrapper
+            self.market_data_bootstrapper = bootstrapper
         if not updates:
             return
         self.shared_dependencies.update(updates)
