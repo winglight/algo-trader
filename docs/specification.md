@@ -35,7 +35,7 @@
 - 主程序通过 `RISK_SERVICE_URL` 与 `RISK_SERVICE_TIMEOUT` 配置下游风控服务代理，启动时会自动聚合 Risk 服务 OpenAPI 并在 WebSocket 网关注册 `risk.alert`、`risk.metric` 推送频道。
 - 主程序通过 `STRATEGY_SERVICE_URL` 与 `STRATEGY_SERVICE_TIMEOUT` 连接 Strategy 服务，启动时自动聚合策略 OpenAPI 并注册 `strategy.status`、`strategy.metric` 推送频道。
 - 主程序通过 `OPTIMIZER_SERVICE_URL` 与 `OPTIMIZER_SERVICE_TIMEOUT` 连接 Optimizer 服务，启动时聚合 `/optimizer` OpenAPI，并在 WebSocket 网关注册 `optimizer.progress`、`optimizer.result` 频道以转发寻优进度与结果（详见《Optimizer 服务主程序聚合与推送对接说明》）。
-- 主程序前端提供 “策略优化中心” 页面（`/optimizer`），内置任务提交表单、任务列表与详情面板，并在 WebSocket 断开时自动回退 HTTP 轮询，同步展示 `optimizer.progress`/`optimizer.result` 推送的进度与结果信息。【F:frontend/src/pages/OptimizerPage.tsx†L1-L130】【F:frontend/src/features/optimizer/components/OptimizerJobList.tsx†L1-L106】【F:frontend/src/features/optimizer/components/OptimizerJobDetail.tsx†L1-L214】
+- 主程序前端在 “优化计划管理” 页面（`/optimizer/plans`）集中展示计划详情、自动生成的优化任务列表与详情面板，并在 WebSocket 断开时自动回退 HTTP 轮询，同步展示 `optimizer.progress`/`optimizer.result` 推送的进度与结果信息。【F:frontend/src/pages/OptimizerPlanDetailPage.tsx†L1-L228】【F:frontend/src/features/optimizer/components/OptimizerJobList.tsx†L1-L213】【F:frontend/src/features/optimizer/components/OptimizerJobDetail.tsx†L1-L214】
 - Account 服务的独立环境文件固定命名为 `config/.env.account`，通过 `python scripts/generate_account_env.py` 自动生成。
   - 生成脚本会读取主程序 `.env`（如不存在则回退至 `.env.example`）中的 `REDIS_URL`、`MARIADB_*` 与 `IB_*` 等连接配置，写入到 `config/.env.account`，确保所有服务共用一致的 Redis、MariaDB 与 IB 网关参数。
   - Account 服务在启动时会优先加载 `config/.env.account`（若存在则补全环境变量），再与主 `.env` 合并，使得 `.env.account` 中仅需维护账户服务专属的 `ACCOUNT_*` 配置。

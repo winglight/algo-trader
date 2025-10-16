@@ -4,6 +4,7 @@ import LoadingIndicator from '@components/layout/LoadingIndicator';
 import RouteError from '@components/layout/RouteError';
 import OptimizerPlanList from '@features/optimizerPlans/OptimizerPlanList';
 import OptimizerPlanDetail from '@features/optimizerPlans/OptimizerPlanDetail';
+import useOptimizerJobsSync from '@features/optimizer/hooks/useOptimizerJobsSync';
 import PageHeader from './components/PageHeader';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import {
@@ -18,6 +19,7 @@ import { selectOptimizerPlan } from '@store/slices/optimizerPlansSlice';
 import styles from './PageLayout.module.css';
 
 function OptimizerPlansPage() {
+  useOptimizerJobsSync();
   const dispatch = useAppDispatch();
   const navigate = useNavigate();
 
@@ -57,7 +59,7 @@ function OptimizerPlansPage() {
     <div className={styles.page}>
       <PageHeader
         title="优化计划管理"
-        description="创建与维护定期执行的优化计划，查看历史执行结果并导出组合评估数据。"
+        description="创建与维护定期执行的优化计划，系统会自动生成任务并同步更新执行状态。"
         actions={[
           {
             label: '新建计划',

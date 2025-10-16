@@ -27,6 +27,5 @@
 - 《项目开发规范与基线说明》同步登记 `OPTIMIZER_SERVICE_URL`、`OPTIMIZER_SERVICE_TIMEOUT` 变量及推送频道说明，便于部署环境统一配置。【F:docs/specification.md†L1-L78】
 
 ## 7. 前端改造要点
-- 主程序前端新增 “策略优化中心” 页面 `frontend/src/pages/OptimizerPage.tsx`，整合任务提交表单、任务列表与详情面板，通过 `OptimizerRealtimeClient` 优先消费 WebSocket 推送并在断开时回退 `loadOptimizerJobs` 轮询。【F:frontend/src/pages/OptimizerPage.tsx†L1-L130】【F:frontend/src/services/optimizerRealtime.ts†L1-L288】
-- 列表组件新增 DOM 覆盖信息卡，展示状态、时间范围与样本数，并支持一键刷新；详情面板同步显示覆盖摘要，便于跳转分析。【F:frontend/src/features/optimizer/components/OptimizerJobList.tsx†L1-L196】【F:frontend/src/features/optimizer/components/OptimizerJobDetail.tsx†L1-L228】
-- 任务表单支持 JSON 参数空间与元数据输入，提交后自动触发列表刷新并提示回退信息，便于与后端 `/api/optimizer/tasks` 流程对齐。【F:frontend/src/features/optimizer/components/OptimizerJobForm.tsx†L1-L217】
+- 主程序前端在 `OptimizerPlanDetailPage` 中挂载优化任务列表与详情面板，并配合 `useOptimizerJobsSync` 建立 WebSocket 推送及 HTTP 轮询回退，确保计划自动生成的任务实时同步。【F:frontend/src/pages/OptimizerPlanDetailPage.tsx†L1-L228】【F:frontend/src/services/optimizerRealtime.ts†L1-L288】
+- 列表组件新增 DOM 覆盖信息卡，展示状态、时间范围与样本数，并支持一键刷新；详情面板同步显示覆盖摘要，便于跳转分析。【F:frontend/src/features/optimizer/components/OptimizerJobList.tsx†L1-L213】【F:frontend/src/features/optimizer/components/OptimizerJobDetail.tsx†L1-L214】
