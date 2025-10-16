@@ -1,4 +1,4 @@
-import type { MouseEvent } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent } from 'react';
 import PanelCard from '@features/dashboard/components/PanelCard';
 import type { StrategyItem } from '@features/dashboard/types';
 import type { RequestStatus } from '@store/slices/strategiesSlice';
@@ -86,12 +86,20 @@ function StrategyListCard({
               }
               onDelete(strategy.id);
             };
+            const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                onSelect(strategy.id);
+              }
+            };
             return (
-              <button
-                type="button"
+              <div
                 key={strategy.id}
                 className={`${styles.item} ${isSelected ? styles.selected : ''}`}
                 onClick={() => onSelect(strategy.id)}
+                onKeyDown={handleKeyDown}
+                role="button"
+                tabIndex={0}
               >
                 <div className={styles.details}>
                   <div className={styles.nameRow}>
@@ -141,7 +149,7 @@ function StrategyListCard({
                     删除
                   </button>
                 </div>
-              </button>
+              </div>
             );
           })
         )}
