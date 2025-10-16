@@ -11,6 +11,10 @@ from ..optimizer import (
     OptimizerJobResponse,
     OptimizerJobResultResponse,
     OptimizerParameterSpacePayload,
+    OptimizerPlanListResponse,
+    OptimizerPlanReportListResponse,
+    OptimizerPlanResponse,
+    OptimizerPlanRunResponse,
     OptimizerServiceClient,
     OptimizerServiceResponseError,
     OptimizerServiceUnavailable,
@@ -54,6 +58,36 @@ class OptimizerJobSubmissionRequest(BaseModel):
             "metadata": dict(self.metadata),
             "job_id": self.job_id,
         }
+
+
+class OptimizerPlanMutationRequest(BaseModel):
+    """Payload accepted when creating or updating optimiser plans."""
+
+    model_config = ConfigDict(extra="allow")
+
+    name: str | None = Field(None, description="Display name of the plan")
+    strategy: str | None = Field(None, description="Strategy identifier to optimise")
+    symbol: str | None = Field(None, description="Primary trading symbol")
+    algorithm: str | None = Field(None, description="Optimisation algorithm")
+    base_metrics: list[str] | None = Field(None, description="Base metrics to evaluate")
+    feature_metrics: list[str] | None = Field(
+        None, description="Feature metrics to evaluate"
+    )
+    parameters: dict[str, Any] | None = Field(
+        None, description="Additional optimiser parameters"
+    )
+    start_date: str | None = Field(None, description="Optional start date in YYYY-MM-DD")
+    end_date: str | None = Field(None, description="Optional end date in YYYY-MM-DD")
+    frequency_minutes: int | None = Field(
+        None, description="Execution interval in minutes"
+    )
+    iterations: int | None = Field(None, description="Maximum optimisation iterations")
+
+    def to_payload(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        for field_name, value in self.model_dump(exclude_none=True).items():
+            payload[field_name] = value
+        return payload
 
 
 def _get_optimizer_client(request: Request) -> OptimizerServiceClient:
@@ -127,6 +161,187 @@ async def get_dom_coverage(
     except OptimizerServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
     return OptimizerDomCoverageResponse(items=items)
+
+
+@router.get(
+    "/plans",
+    response_model=OptimizerPlanListResponse,
+    summary="List optimisation plans",
+)
+async def list_optimizer_plans(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> OptimizerPlanListResponse:
+    client = _get_optimizer_client(request)
+    try:
+        return await client.list_plans()
+    except OptimizerServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except OptimizerServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.post(
+    "/plans",
+    status_code=status.HTTP_201_CREATED,
+    response_model=OptimizerPlanResponse,
+    summary="Create a new optimisation plan",
+)
+async def create_optimizer_plan(
+    request: Request,
+    payload: OptimizerPlanMutationRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> OptimizerPlanResponse:
+    client = _get_optimizer_client(request)
+    try:
+        plan = await client.create_plan(payload.to_payload())
+    except OptimizerServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except OptimizerServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    return OptimizerPlanResponse(plan=plan)
+
+
+@router.patch(
+    "/plans/{plan_id}",
+    response_model=OptimizerPlanResponse,
+    summary="Update an existing optimisation plan",
+)
+async def update_optimizer_plan(
+    plan_id: str,
+    request: Request,
+    payload: OptimizerPlanMutationRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> OptimizerPlanResponse:
+    client = _get_optimizer_client(request)
+    try:
+        plan = await client.update_plan(plan_id, payload.to_payload())
+    except OptimizerServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except OptimizerServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    return OptimizerPlanResponse(plan=plan)
+
+
+@router.delete(
+    "/plans/{plan_id}",
+    summary="Delete an optimisation plan",
+)
+async def delete_optimizer_plan(
+    plan_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, bool]:
+    client = _get_optimizer_client(request)
+    try:
+        deleted = await client.delete_plan(plan_id)
+    except OptimizerServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except OptimizerServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    return {"deleted": deleted}
+
+
+@router.post(
+    "/plans/{plan_id}/start",
+    response_model=OptimizerPlanResponse,
+    summary="Activate an optimisation plan",
+)
+async def start_optimizer_plan(
+    plan_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> OptimizerPlanResponse:
+    client = _get_optimizer_client(request)
+    try:
+        plan = await client.start_plan(plan_id)
+    except OptimizerServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except OptimizerServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    return OptimizerPlanResponse(plan=plan)
+
+
+@router.post(
+    "/plans/{plan_id}/stop",
+    response_model=OptimizerPlanResponse,
+    summary="Deactivate an optimisation plan",
+)
+async def stop_optimizer_plan(
+    plan_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> OptimizerPlanResponse:
+    client = _get_optimizer_client(request)
+    try:
+        plan = await client.stop_plan(plan_id)
+    except OptimizerServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except OptimizerServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    return OptimizerPlanResponse(plan=plan)
+
+
+@router.post(
+    "/plans/{plan_id}/run",
+    response_model=OptimizerPlanRunResponse,
+    summary="Trigger an optimisation plan execution",
+)
+async def run_optimizer_plan(
+    plan_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> OptimizerPlanRunResponse:
+    client = _get_optimizer_client(request)
+    try:
+        return await client.run_plan(plan_id)
+    except OptimizerServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except OptimizerServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get(
+    "/plans/{plan_id}/reports",
+    response_model=OptimizerPlanReportListResponse,
+    summary="List execution reports for a plan",
+)
+async def list_optimizer_plan_reports(
+    plan_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> OptimizerPlanReportListResponse:
+    client = _get_optimizer_client(request)
+    try:
+        return await client.list_plan_reports(plan_id)
+    except OptimizerServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except OptimizerServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
 
 
 @router.get(

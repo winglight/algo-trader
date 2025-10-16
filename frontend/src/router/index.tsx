@@ -7,6 +7,9 @@ const OrdersPage = lazy(() => import('@pages/OrdersPage'));
 const RiskRulesPage = lazy(() => import('@pages/RiskRulesPage'));
 const StrategiesPage = lazy(() => import('@pages/StrategiesPage'));
 const OptimizerPage = lazy(() => import('@pages/OptimizerPage'));
+const OptimizerPlansPage = lazy(() => import('@pages/OptimizerPlansPage'));
+const OptimizerPlanDetailPage = lazy(() => import('@pages/OptimizerPlanDetailPage'));
+const OptimizerPlanEditPage = lazy(() => import('@pages/OptimizerPlanEditPage'));
 const SettingsPage = lazy(() => import('@pages/SettingsPage'));
 const LogsPage = lazy(() => import('@pages/LogsPage'));
 const DocumentationPage = lazy(() => import('@pages/DocumentationPage'));
@@ -48,6 +51,26 @@ const baseRoutes: RouteObject[] = [
   {
     path: '/optimizer',
     element: <OptimizerPage />,
+    errorElement: <RouteError />
+  },
+  {
+    path: '/optimizer/plans',
+    element: <OptimizerPlansPage />,
+    errorElement: <RouteError />
+  },
+  {
+    path: '/optimizer/plans/new',
+    element: <OptimizerPlanEditPage />,
+    errorElement: <RouteError />
+  },
+  {
+    path: '/optimizer/plans/:planId/edit',
+    element: <OptimizerPlanEditPage />,
+    errorElement: <RouteError />
+  },
+  {
+    path: '/optimizer/plans/:planId',
+    element: <OptimizerPlanDetailPage />,
     errorElement: <RouteError />
   },
   {

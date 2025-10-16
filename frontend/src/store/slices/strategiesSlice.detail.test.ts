@@ -148,7 +148,21 @@ const summaryUpdate: StrategyDetailSummary = {
   lastTriggeredAt: '2024-05-01T00:12:00Z',
   updatedAt: '2024-05-01T00:12:05Z',
   schedule: null,
-  parameters: { fast: 5 }
+  parameters: { fast: 5 },
+  parameterDefinitions: [
+    {
+      name: 'fast',
+      label: 'Fast',
+      type: 'number',
+      value: 5,
+      defaultValue: 3,
+      description: 'Fast moving average length',
+      options: null,
+      min: 1,
+      max: 50,
+      step: 1
+    }
+  ]
 };
 
 const savedRisk: StrategyRiskSettings = {

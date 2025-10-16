@@ -1,0 +1,100 @@
+import { useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
+import LoadingIndicator from '@components/layout/LoadingIndicator';
+import RouteError from '@components/layout/RouteError';
+import OptimizerPlanList from '@features/optimizerPlans/OptimizerPlanList';
+import OptimizerPlanDetail from '@features/optimizerPlans/OptimizerPlanDetail';
+import PageHeader from './components/PageHeader';
+import { useAppDispatch, useAppSelector } from '@store/hooks';
+import {
+  loadOptimizerPlans,
+  loadOptimizerPlanReports,
+  runOptimizerPlanThunk,
+  startOptimizerPlanThunk,
+  stopOptimizerPlanThunk,
+  deleteOptimizerPlanThunk
+} from '@store/thunks/optimizerPlans';
+import { selectOptimizerPlan } from '@store/slices/optimizerPlansSlice';
+import styles from './PageLayout.module.css';
+
+function OptimizerPlansPage() {
+  const dispatch = useAppDispatch();
+  const navigate = useNavigate();
+
+  const token = useAppSelector((state) => state.auth.token);
+  const plans = useAppSelector((state) => state.optimizerPlans.plans);
+  const status = useAppSelector((state) => state.optimizerPlans.status);
+  const error = useAppSelector((state) => state.optimizerPlans.error);
+  const selectedId = useAppSelector((state) => state.optimizerPlans.selectedPlanId);
+  const reportsMap = useAppSelector((state) => state.optimizerPlans.reports);
+  const reportsStatus = useAppSelector((state) => state.optimizerPlans.reportsStatus);
+  const runStatus = useAppSelector((state) => state.optimizerPlans.runStatus);
+
+  useEffect(() => {
+    if (status === 'idle' && token) {
+      void dispatch(loadOptimizerPlans());
+    }
+  }, [dispatch, status, token]);
+
+  const selectedPlan = plans.find((plan) => plan.id === selectedId) ?? null;
+  const reports = selectedId ? reportsMap[selectedId] ?? [] : [];
+
+  useEffect(() => {
+    if (selectedId) {
+      void dispatch(loadOptimizerPlanReports({ planId: selectedId }));
+    }
+  }, [dispatch, selectedId]);
+
+  if ((status === 'loading' && plans.length === 0) || (status === 'idle' && !token)) {
+    return <LoadingIndicator message="正在加载优化计划..." />;
+  }
+
+  if (status === 'failed') {
+    return <RouteError status={500} message={error ?? '加载优化计划失败'} />;
+  }
+
+  return (
+    <div className={styles.page}>
+      <PageHeader
+        title="优化计划管理"
+        description="创建与维护定期执行的优化计划，查看历史执行结果并导出组合评估数据。"
+        actions={[
+          {
+            label: '新建计划',
+            variant: 'primary',
+            onClick: () => navigate('/optimizer/plans/new')
+          }
+        ]}
+      />
+
+      <div className={styles.gridTwoColumn}>
+        <OptimizerPlanList
+          plans={plans}
+          selectedId={selectedId}
+          onSelect={(planId) => dispatch(selectOptimizerPlan(planId))}
+          onCreate={() => navigate('/optimizer/plans/new')}
+        />
+        <OptimizerPlanDetail
+          plan={selectedPlan}
+          reports={reports}
+          reportsStatus={reportsStatus}
+          runStatus={runStatus}
+          onRefreshReports={selectedId ? () => dispatch(loadOptimizerPlanReports({ planId: selectedId })) : undefined}
+          onRun={selectedId ? () => dispatch(runOptimizerPlanThunk({ planId: selectedId })) : undefined}
+          onStart={selectedId ? () => dispatch(startOptimizerPlanThunk({ planId: selectedId })) : undefined}
+          onStop={selectedId ? () => dispatch(stopOptimizerPlanThunk({ planId: selectedId })) : undefined}
+          onDelete={
+            selectedId
+              ? () => {
+                  void dispatch(deleteOptimizerPlanThunk({ planId: selectedId }));
+                }
+              : undefined
+          }
+          onEdit={selectedId ? () => navigate(`/optimizer/plans/${selectedId}/edit`) : undefined}
+        />
+      </div>
+    </div>
+  );
+}
+
+export default OptimizerPlansPage;
