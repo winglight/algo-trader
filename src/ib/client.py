@@ -955,7 +955,7 @@ def _require_contract(contract: Any) -> Any:
 
 def _parse_ib_datetime(value: Any) -> datetime:
     if isinstance(value, datetime):
-        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        return value if value.tzinfo else value
     if isinstance(value, (int, float)):
         return datetime.fromtimestamp(float(value), tz=timezone.utc)
 
@@ -963,7 +963,7 @@ def _parse_ib_datetime(value: Any) -> datetime:
     for fmt in ("%Y%m%d %H:%M:%S", "%Y%m%d", "%Y-%m-%d %H:%M:%S"):
         try:
             dt = datetime.strptime(text, fmt)
-            return dt.replace(tzinfo=timezone.utc)
+            return dt
         except ValueError:
             continue
     return datetime.now(timezone.utc)

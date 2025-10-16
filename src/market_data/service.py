@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import suppress, aclosing
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import math
 import re
 from typing import Any, Iterable, Mapping
@@ -31,8 +32,9 @@ from ..ib.client import IBAsyncClient
 from ..ib.market_data import DOMLevel, DOMSnapshot, HistoricalBar, RealTimePrice
 from ..redis_client.pubsub import PubSubChannel
 from .config import MarketDataServiceSettings, MarketDataSubscription
+from ..common.pricing_defaults import DEFAULT_PRICE_NORMALIZATION_RULES
 from .dom_metrics import DOMAnalyticsProcessor
-from .pricing import PriceNormalizationContext
+from .pricing import PriceNormalizationContext, PriceNormalizer
 from .storage import DataUnavailableError, HistoricalDataProvider
 from .persistence import ParquetPersistenceWorker
 
@@ -52,6 +54,30 @@ _INDEX_FUTURE_SYMBOLS: frozenset[str] = frozenset(
 )
 
 _FUTURE_SYMBOL_CODE_PATTERN = re.compile(r"^[A-Z]{1,3}[FGHJKMNQUVXZ]\d{1,4}$")
+
+
+_EXCHANGE_TIMEZONES: dict[str, str] = {
+    "ARCA": "America/New_York",
+    "BATS": "America/New_York",
+    "CBOT": "America/Chicago",
+    "CBOE": "America/Chicago",
+    "CFE": "America/Chicago",
+    "CME": "America/Chicago",
+    "COMEX": "America/New_York",
+    "EUREX": "Europe/Berlin",
+    "GLOBEX": "America/Chicago",
+    "HKFE": "Asia/Hong_Kong",
+    "ICE": "America/New_York",
+    "IDEALPRO": "America/New_York",
+    "ISE": "America/New_York",
+    "LSE": "Europe/London",
+    "NASDAQ": "America/New_York",
+    "NYSE": "America/New_York",
+    "NYMEX": "America/New_York",
+    "SEHK": "Asia/Hong_Kong",
+    "SGX": "Asia/Singapore",
+    "SMART": "America/New_York",
+}
 
 
 _DEFAULT_OWNER_ID = "__default__"
@@ -383,6 +409,7 @@ class _SubscriptionHandle:
     service: "MarketDataService"
     config: MarketDataSubscription
     contract: Any | None
+    bar_timezone: ZoneInfo | None = None
     bar_task: asyncio.Task[None] | None = None
     dom_task: asyncio.Task[None] | None = None
     ticker_task: asyncio.Task[None] | None = None
@@ -559,6 +586,11 @@ class MarketDataService:
         self._bar_watermarks: dict[str, str] = {}
         self._passive_configs: dict[str, _PassiveSubscriptionRecord] = {}
         self._dom_processors: dict[str, DOMAnalyticsProcessor] = {}
+        rules = dict(settings.price_normalization_rules or {})
+        if rules == dict(DEFAULT_PRICE_NORMALIZATION_RULES):
+            self._price_normalizer: PriceNormalizer | None = None
+        else:
+            self._price_normalizer = PriceNormalizer(rules=rules)
 
     async def startup(self) -> None:
         """Optionally warm up the IB connection."""
@@ -654,6 +686,7 @@ class MarketDataService:
                             existing_config.metadata, config.metadata
                         )
                         existing_handle.config = config
+                        existing_handle.bar_timezone = _resolve_bar_timezone(config)
                         plan_action = "upgrade"
                         if (
                             not upgrade_features
@@ -691,6 +724,7 @@ class MarketDataService:
         owners_to_assign = owners_to_assign or {owner_key}
         contract = await self._resolve_contract(config)
         new_handle = _SubscriptionHandle(self, config, contract)
+        new_handle.bar_timezone = _resolve_bar_timezone(config)
 
         handle_to_start: _SubscriptionHandle | None = None
         async with self._subscriptions_lock:
@@ -1063,6 +1097,9 @@ class MarketDataService:
         duration = _parse_duration(handle.config.resolved_bar_duration(self.settings))
         start_time = end_time - duration
 
+        bar_timezone = handle.bar_timezone or _resolve_bar_timezone(handle.config)
+        handle.bar_timezone = bar_timezone
+
         local_bars = await self._load_cached_bars(handle, timeframe, start_time, end_time)
         existing_timestamps = {record["timestamp"] for record in local_bars}
         needs_backfill = _bars_require_backfill(
@@ -1098,7 +1135,7 @@ class MarketDataService:
 
             if fetched:
                 for bar in fetched:
-                    record = _bar_to_dict(bar)
+                    record = _bar_to_dict(bar, timezone=bar_timezone)
                     timestamp = record["timestamp"]
                     if timestamp not in existing_timestamps:
                         existing_timestamps.add(timestamp)
@@ -1198,7 +1235,9 @@ class MarketDataService:
         throttle = handle.config.bar_throttle(self.settings)
         if not self._should_publish(handle, "bar", throttle):
             return
-        bar_dict = _bar_to_dict(bar)
+        bar_timezone = handle.bar_timezone or _resolve_bar_timezone(handle.config)
+        handle.bar_timezone = bar_timezone
+        bar_dict = _bar_to_dict(bar, timezone=bar_timezone)
         timestamp = bar_dict["timestamp"]
         watermark = self._bar_watermarks.get(handle.config.subscription_id)
         is_new_bar = watermark is None or (timestamp is not None and timestamp > watermark)
@@ -1370,8 +1409,9 @@ class MarketDataService:
 
         normalization_context = self._normalization_context(snapshot_config)
         bar_dicts: list[dict[str, Any]] = []
+        bar_timezone = _resolve_bar_timezone(snapshot_config)
         for bar in bars:
-            record = _bar_to_dict(bar)
+            record = _bar_to_dict(bar, timezone=bar_timezone)
             normalised, _ = self._normalise_bar_values(
                 snapshot_config,
                 record,
@@ -1448,15 +1488,17 @@ class MarketDataService:
             raise MarketDataServiceError("Failed to fetch historical bars from IB") from exc
 
         filtered: list[dict[str, Any]] = []
+        bar_timezone = _resolve_bar_timezone(config)
         for bar in bars:
-            timestamp = _ensure_datetime(getattr(bar, "time", None))
-            if timestamp is None:
+            raw_timestamp = getattr(bar, "time", None)
+            if not isinstance(raw_timestamp, datetime):
                 continue
+            timestamp = _normalise_bar_timestamp(raw_timestamp, bar_timezone)
             if start_utc and timestamp < start_utc:
                 continue
             if timestamp > end_utc:
                 continue
-            record = _bar_to_dict(bar)
+            record = _bar_to_dict(bar, timezone=bar_timezone)
             record["symbol"] = symbol
             filtered.append(record)
 
@@ -1879,12 +1921,26 @@ class MarketDataService:
         config: MarketDataSubscription,
         metadata: Mapping[str, Any] | None = None,
     ) -> PriceNormalizationContext:
-        return PriceNormalizationContext(scale=1.0, source="default")
+        normalizer = getattr(self, "_price_normalizer", None)
+        if normalizer is None:
+            return PriceNormalizationContext(scale=1.0, source="default")
+        return normalizer.resolve(config.symbol, config.sec_type, metadata)
 
     @staticmethod
     def _strip_price_annotations(metadata: dict[str, Any]) -> None:
         metadata.pop("price_scale", None)
         metadata.pop("price_scale_source", None)
+
+    @staticmethod
+    def _attach_price_annotations(
+        payload: dict[str, Any],
+        metadata: dict[str, Any],
+        context: PriceNormalizationContext,
+    ) -> None:
+        payload["price_scale"] = context.scale
+        payload["price_scale_source"] = context.source
+        metadata.setdefault("price_scale", context.scale)
+        metadata.setdefault("price_scale_source", context.source)
 
     def _normalise_bar_values(
         self,
@@ -2047,8 +2103,8 @@ class MarketDataService:
         bids = [_dom_level_to_dict(level) for level in snapshot.bids]
         asks = [_dom_level_to_dict(level) for level in snapshot.asks]
         metadata = dict(handle.config.metadata or {})
-        self._strip_price_annotations(metadata)
         context = self._normalization_context(handle.config, metadata)
+        self._strip_price_annotations(metadata)
         for collection in (bids, asks):
             for level in collection:
                 price = level.get("price")
@@ -2081,14 +2137,15 @@ class MarketDataService:
             "metadata": metadata,
             "exchanges": [dict(exchange) for exchange in snapshot.exchanges],
         }
+        self._attach_price_annotations(payload, metadata, context)
         return payload
 
     def _serialize_price_tick(
         self, handle: _SubscriptionHandle, tick: RealTimePrice
     ) -> Mapping[str, Any]:
         metadata = dict(handle.config.metadata or {})
-        self._strip_price_annotations(metadata)
         context = self._normalization_context(handle.config, metadata)
+        self._strip_price_annotations(metadata)
 
         bid = context.apply(tick.bid)
         ask = context.apply(tick.ask)
@@ -2124,16 +2181,17 @@ class MarketDataService:
             "spread": spread,
             "metadata": metadata,
         }
+        self._attach_price_annotations(payload, metadata, context)
         return payload
 
     def _serialize_bar_snapshot(
         self, handle: _SubscriptionHandle, bars: list[Mapping[str, Any]]
     ) -> Mapping[str, Any]:
         metadata = dict(handle.config.metadata or {})
-        self._strip_price_annotations(metadata)
         context = self._normalization_context(handle.config, metadata)
+        self._strip_price_annotations(metadata)
         bar_payload = [self._export_bar(record) for record in bars]
-        return {
+        payload = {
             "subscription_id": handle.config.subscription_id,
             "symbol": handle.config.symbol,
             "sec_type": handle.config.sec_type,
@@ -2146,6 +2204,8 @@ class MarketDataService:
             "is_snapshot": True,
             "metadata": metadata,
         }
+        self._attach_price_annotations(payload, metadata, context)
+        return payload
 
     def _serialize_bar_update(
         self,
@@ -2155,8 +2215,8 @@ class MarketDataService:
         context: PriceNormalizationContext | None = None,
     ) -> Mapping[str, Any]:
         metadata = dict(handle.config.metadata or {})
-        self._strip_price_annotations(metadata)
         ctx = context or self._normalization_context(handle.config, metadata)
+        self._strip_price_annotations(metadata)
         bar_payload = self._export_bar(bar)
         payload = {
             "subscription_id": handle.config.subscription_id,
@@ -2171,6 +2231,7 @@ class MarketDataService:
             "is_snapshot": False,
             "metadata": metadata,
         }
+        self._attach_price_annotations(payload, metadata, ctx)
         return payload
 
 
@@ -2295,6 +2356,63 @@ def _timeframe_to_ib_bar_size(timeframe: str) -> str:
     return f"{value} {suffix}"
 
 
+def _resolve_bar_timezone(config: MarketDataSubscription) -> ZoneInfo | None:
+    metadata = config.metadata if isinstance(config.metadata, Mapping) else {}
+    timezone_candidates: list[str] = []
+
+    if isinstance(metadata, Mapping):
+        for key in ("bar_timezone", "timezone", "time_zone", "exchange_timezone"):
+            raw = metadata.get(key)
+            if isinstance(raw, str) and raw.strip():
+                timezone_candidates.append(raw.strip())
+
+    contract = config.contract
+    if contract is not None:
+        for attr in ("timeZoneId", "timezoneId", "time_zone"):
+            value = getattr(contract, attr, None)
+            if isinstance(value, str) and value.strip():
+                timezone_candidates.append(value.strip())
+
+    for exchange in (
+        config.exchange,
+        getattr(contract, "exchange", None) if contract is not None else None,
+        getattr(contract, "primaryExchange", None) if contract is not None else None,
+    ):
+        if isinstance(exchange, str) and exchange.strip():
+            normalized = exchange.strip().upper()
+            mapped = _EXCHANGE_TIMEZONES.get(normalized)
+            if mapped:
+                timezone_candidates.append(mapped)
+
+    seen: set[str] = set()
+    for candidate in timezone_candidates:
+        if not candidate or candidate in seen:
+            continue
+        seen.add(candidate)
+        try:
+            return ZoneInfo(candidate)
+        except ZoneInfoNotFoundError:
+            LOGGER.debug(
+                "Unknown timezone '%s' for subscription %s", candidate, config.subscription_id
+            )
+
+    return None
+
+
+def _normalise_bar_timestamp(
+    value: datetime | None, timezone: ZoneInfo | None
+) -> datetime:
+    if value is None:
+        LOGGER.debug("Historical bar missing timestamp; defaulting to current UTC time")
+        return datetime.now(UTC)
+    if value.tzinfo is None:
+        if timezone is not None:
+            value = value.replace(tzinfo=timezone)
+        else:
+            value = value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
 def _format_ib_timestamp(value: datetime) -> str:
     if value.tzinfo is None:
         value = value.replace(tzinfo=UTC)
@@ -2319,9 +2437,10 @@ def _parse_iso_timestamp(value: Any) -> datetime | None:
     return None
 
 
-def _bar_to_dict(bar: HistoricalBar) -> dict[str, Any]:
+def _bar_to_dict(bar: HistoricalBar, *, timezone: ZoneInfo | None = None) -> dict[str, Any]:
+    timestamp = _normalise_bar_timestamp(getattr(bar, "time", None), timezone)
     return {
-        "timestamp": _to_iso(bar.time),
+        "timestamp": _to_iso(timestamp),
         "open": float(bar.open),
         "high": float(bar.high),
         "low": float(bar.low),
