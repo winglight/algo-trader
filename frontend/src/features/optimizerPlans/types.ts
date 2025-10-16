@@ -1,5 +1,10 @@
 import type { OptimizerCombinationResult } from '@features/optimizer/types';
 
+export interface OptimizerPlanParameters {
+  base: Record<string, unknown>;
+  features: Record<string, Record<string, unknown>>;
+}
+
 export interface OptimizerPlan {
   id: string;
   name: string;
@@ -8,7 +13,7 @@ export interface OptimizerPlan {
   algorithm: string;
   baseMetrics: string[];
   featureMetrics: string[];
-  parameters: Record<string, unknown>;
+  parameters: OptimizerPlanParameters;
   startDate: string | null;
   endDate: string | null;
   frequencyMinutes: number | null;
