@@ -169,7 +169,7 @@ function OptimizerJobList({
         </div>
         <div className={styles.summaryRow}>任务总数：{jobs.length}</div>
         {jobs.length === 0 ? (
-          <div className={styles.empty}>暂无优化任务，提交后即可在此查看进度。</div>
+          <div className={styles.empty}>暂无优化任务，计划运行后会自动创建并展示最新进度。</div>
         ) : (
           jobs.map((job) => {
             const isSelected = job.id === selectedId;
