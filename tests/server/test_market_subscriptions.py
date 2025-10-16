@@ -109,8 +109,14 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
     # First start request should omit enable_bars while the second includes it.
     assert start_payloads[0]["enable_ticker"] is True
     assert start_payloads[0]["enable_bars"] is False
+    assert start_payloads[0]["dom_throttle_seconds"] == pytest.approx(0.1)
+    assert start_payloads[0]["ticker_throttle_seconds"] == pytest.approx(0.25)
+    assert start_payloads[0]["bar_throttle_seconds"] == pytest.approx(1.0)
     assert start_payloads[1]["subscription_id"] == "ES"
     assert start_payloads[1]["enable_bars"] is True
+    assert start_payloads[1]["dom_throttle_seconds"] == pytest.approx(0.1)
+    assert start_payloads[1]["ticker_throttle_seconds"] == pytest.approx(0.25)
+    assert start_payloads[1]["bar_throttle_seconds"] == pytest.approx(1.0)
 
     await client.aclose()
 
@@ -234,6 +240,13 @@ async def test_coordinator_rejects_unknown_symbol() -> None:
     async def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/market/subscription":
             return httpx.Response(200, json=[])
+        if request.url.path == "/market/subscription/start":
+            payload = json.loads(request.content.decode())
+            assert payload["symbol"] == "INVALID"
+            assert payload["dom_throttle_seconds"] == pytest.approx(0.1)
+            assert payload["ticker_throttle_seconds"] == pytest.approx(0.25)
+            assert payload["bar_throttle_seconds"] == pytest.approx(1.0)
+            return httpx.Response(404, json={"detail": "not found"})
         raise AssertionError(f"Unexpected request: {request.method} {request.url}")
 
     transport = httpx.MockTransport(handler)
@@ -250,7 +263,7 @@ async def test_coordinator_rejects_unknown_symbol() -> None:
 
     error = excinfo.value
     assert error.status_code == HTTPStatus.NOT_FOUND
-    assert "INVALID" in (error.detail or "")
+    assert "not found" in (error.detail or "")
 
     await client.aclose()
 
