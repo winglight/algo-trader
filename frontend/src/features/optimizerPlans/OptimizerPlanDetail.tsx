@@ -27,8 +27,22 @@ const formatTimestamp = (value: string | null): string => {
   return date.toISOString();
 };
 
-const formatRecord = (record: Record<string, unknown>): Array<[string, string]> => {
+const formatBaseParameters = (record: Record<string, unknown>): Array<[string, string]> => {
   return Object.entries(record).map(([key, value]) => [key, typeof value === 'object' ? JSON.stringify(value) : String(value)]);
+};
+
+interface FeatureParameterEntry {
+  metric: string;
+  entries: Array<[string, string]>;
+}
+
+const formatFeatureParameters = (
+  record: OptimizerPlan['parameters']['features']
+): FeatureParameterEntry[] => {
+  return Object.entries(record).map(([metric, payload]) => ({
+    metric,
+    entries: Object.entries(payload).map(([key, value]) => [key, typeof value === 'object' ? JSON.stringify(value) : String(value)])
+  }));
 };
 
 function OptimizerPlanDetail({
@@ -45,6 +59,8 @@ function OptimizerPlanDetail({
 }: OptimizerPlanDetailProps) {
   const latestReport = reports[0] ?? null;
   const combinations = latestReport?.combinations ?? [];
+  const baseParameters = plan ? formatBaseParameters(plan.parameters.base) : [];
+  const featureParameters = plan ? formatFeatureParameters(plan.parameters.features) : [];
 
   const handleExportJson = () => {
     if (!plan || combinations.length === 0) {
@@ -142,18 +158,45 @@ function OptimizerPlanDetail({
 
           <section className={styles.section}>
             <h3 className={styles.sectionTitle}>参数</h3>
-            {Object.keys(plan.parameters).length === 0 ? (
-              <p className={styles.placeholder}>暂无参数覆盖。</p>
-            ) : (
-              <ul className={styles.parameters}>
-                {formatRecord(plan.parameters).map(([key, value]) => (
-                  <li key={key}>
-                    <span className={styles.paramKey}>{key}</span>
-                    <span className={styles.paramValue}>{value}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
+            <div className={styles.parameterGroups}>
+              <div>
+                <h4 className={styles.parameterHeading}>基础参数</h4>
+                {baseParameters.length === 0 ? (
+                  <p className={styles.placeholder}>暂无基础参数覆盖。</p>
+                ) : (
+                  <ul className={styles.parameters}>
+                    {baseParameters.map(([key, value]) => (
+                      <li key={key}>
+                        <span className={styles.paramKey}>{key}</span>
+                        <span className={styles.paramValue}>{value}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+              <div>
+                <h4 className={styles.parameterHeading}>特征参数</h4>
+                {featureParameters.length === 0 ? (
+                  <p className={styles.placeholder}>暂无特征参数覆盖。</p>
+                ) : (
+                  <div className={styles.featureParameters}>
+                    {featureParameters.map((feature) => (
+                      <div key={feature.metric} className={styles.featureBlock}>
+                        <h5 className={styles.featureTitle}>{feature.metric}</h5>
+                        <ul className={styles.parameters}>
+                          {feature.entries.map(([key, value]) => (
+                            <li key={`${feature.metric}-${key}`}>
+                              <span className={styles.paramKey}>{key}</span>
+                              <span className={styles.paramValue}>{value}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
           </section>
 
           <section className={styles.section}>

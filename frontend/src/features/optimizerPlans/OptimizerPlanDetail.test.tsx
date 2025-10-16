@@ -11,7 +11,7 @@ const plan: OptimizerPlan = {
   algorithm: 'grid',
   baseMetrics: ['sharpe'],
   featureMetrics: ['drawdown'],
-  parameters: { lookback: [5, 10] },
+  parameters: { base: { lookback: [5, 10] }, features: { drawdown: { threshold: [0.1, 0.2] } } },
   startDate: '2024-06-01',
   endDate: '2024-06-30',
   frequencyMinutes: 60,

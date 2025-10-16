@@ -12,7 +12,7 @@ const samplePlan: OptimizerPlan = {
   algorithm: 'grid',
   baseMetrics: ['sharpe'],
   featureMetrics: ['drawdown'],
-  parameters: {},
+  parameters: { base: {}, features: {} },
   startDate: '2024-06-01',
   endDate: '2024-06-30',
   frequencyMinutes: 60,
