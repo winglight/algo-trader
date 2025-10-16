@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request, Response, status
+from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 
-from ..schemas import RiskRuleCreatePayload, RiskRulePayload, RiskRuleResponse
+from ..schemas import (
+    RiskEventModel,
+    RiskRuleCreatePayload,
+    RiskRulePayload,
+    RiskRuleResponse,
+)
 from ..service import RiskRuleConflictError
+from ...risk.models import RiskActionType
 
 __all__ = ["router"]
 
@@ -36,6 +42,35 @@ async def get_rule(rule_id: str, request: Request) -> RiskRuleResponse:
     if rule is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Rule not found")
     return RiskRuleResponse(rule=RiskRulePayload.from_domain(rule))
+
+
+@router.get("/rules/{rule_id}/events", summary="List recent events for a rule")
+async def list_rule_events(
+    rule_id: str,
+    request: Request,
+    limit: int = Query(20, ge=1, le=200),
+    action: str | None = Query(
+        None,
+        description="Optional action filter, e.g. close_position",
+    ),
+) -> dict[str, object]:
+    service = _get_service(request)
+    rule = await service.get_rule(rule_id)
+    if rule is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Rule not found")
+    action_filter = None
+    if action is not None:
+        try:
+            action_filter = RiskActionType(action)
+        except ValueError as exc:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Invalid action filter",
+            ) from exc
+    events = await service.list_recent_events_for_rule(
+        rule.rule_id, limit=limit, action=action_filter
+    )
+    return {"items": [RiskEventModel.from_domain(event) for event in events]}
 
 
 @router.post(

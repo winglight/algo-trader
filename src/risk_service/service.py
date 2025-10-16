@@ -128,6 +128,33 @@ class RiskPerformanceTracker:
             events = events[-limit:]
         return tuple(reversed(events))
 
+    def recent_events_for_rule(
+        self,
+        rule_id: str,
+        *,
+        limit: int | None = None,
+        action_filter: RiskActionType | None = None,
+    ) -> Sequence[RiskEvent]:
+        if limit is not None and limit <= 0:
+            return ()
+
+        matched: list[RiskEvent] = []
+        remaining = limit
+        for event in reversed(self._history):
+            if event.rule_id != rule_id:
+                continue
+            if action_filter is not None and not any(
+                action.action == action_filter for action in event.actions
+            ):
+                continue
+            matched.append(event)
+            if remaining is not None:
+                remaining -= 1
+                if remaining <= 0:
+                    break
+
+        return tuple(matched)
+
     def snapshot(self) -> RiskPerformanceSnapshot:
         return RiskPerformanceSnapshot(
             total_events=self._total_events,
@@ -254,6 +281,18 @@ class RiskService:
     async def list_recent_events(self, limit: int | None = None) -> Sequence[RiskEvent]:
         async with self._lock:
             return self._tracker.recent_events(limit)
+
+    async def list_recent_events_for_rule(
+        self,
+        rule_id: str,
+        *,
+        limit: int | None = None,
+        action: RiskActionType | None = None,
+    ) -> Sequence[RiskEvent]:
+        async with self._lock:
+            return self._tracker.recent_events_for_rule(
+                rule_id, limit=limit, action_filter=action
+            )
 
     async def performance_snapshot(self) -> RiskPerformanceSnapshot:
         async with self._lock:

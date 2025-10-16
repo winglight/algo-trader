@@ -43,7 +43,7 @@ interface RiskEventPayload {
   message: string;
   level: string;
   created_at: string;
-  metrics?: Record<string, number> | null;
+  metrics?: Record<string, number | string | null> | null;
   actions?: Array<{
     action: string;
     symbol: string;

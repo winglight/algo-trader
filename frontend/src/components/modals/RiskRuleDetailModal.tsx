@@ -1,9 +1,15 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Modal from './Modal';
 import styles from './RiskRuleDetailModal.module.css';
 import type { OrderItem, RiskRuleItem } from '@features/dashboard/types';
+import type { RiskEventItem } from '@features/risk/types';
 import { useAppSelector } from '@store/hooks';
 import { listOrders, OrdersApiError } from '@services/ordersApi';
+import {
+  fetchRiskRuleEvents,
+  mapRiskEvents,
+  RiskApiError
+} from '@services/riskApi';
 
 interface RiskRuleDetailModalProps {
   open: boolean;
@@ -56,11 +62,89 @@ const formatDateTime = (value: string | undefined): string => {
   return date.toLocaleString();
 };
 
+const resolveEventQuantity = (event: RiskEventItem): number | null => {
+  for (const action of event.actions) {
+    if (typeof action.quantity === 'number') {
+      return action.quantity;
+    }
+  }
+  const metrics = event.metrics;
+  if (metrics) {
+    const quantityMetric = metrics['quantity'] ?? metrics['size'];
+    if (typeof quantityMetric === 'number') {
+      return quantityMetric;
+    }
+    const positionMetric = metrics['position'];
+    if (typeof positionMetric === 'number') {
+      return Math.abs(positionMetric);
+    }
+  }
+  return null;
+};
+
+const classifyClosure = (event: RiskEventItem): string => {
+  const message = event.message.toLowerCase();
+  if (message.includes('take-profit') || message.includes('take profit') || message.includes('止盈') || message.includes('获利')) {
+    return '止盈';
+  }
+  if (
+    message.includes('stop-loss') ||
+    message.includes('stop loss') ||
+    message.includes('止损') ||
+    message.includes('亏损') ||
+    message.includes('loss')
+  ) {
+    return '止损';
+  }
+  const pnl = event.metrics?.['unrealized_pnl'];
+  if (typeof pnl === 'number') {
+    if (pnl > 0) {
+      return '止盈';
+    }
+    if (pnl < 0) {
+      return '止损';
+    }
+  }
+  return '平仓';
+};
+
+const formatMetricValue = (value: number | string | null | undefined): string => {
+  if (typeof value === 'number') {
+    const digits = Math.abs(value) < 1 ? 3 : 2;
+    return value.toLocaleString('en-US', {
+      minimumFractionDigits: value % 1 === 0 ? 0 : Math.min(digits, 4),
+      maximumFractionDigits: Math.max(digits, 2)
+    });
+  }
+  if (typeof value === 'string') {
+    return value;
+  }
+  return '—';
+};
+
+const formatEventMetrics = (
+  metrics?: Record<string, number | string | null> | null
+): string => {
+  if (!metrics) {
+    return '—';
+  }
+  const entries = Object.entries(metrics).filter(([, value]) => value != null && value !== '');
+  if (entries.length === 0) {
+    return '—';
+  }
+  return entries
+    .map(([key, value]) => `${key}: ${formatMetricValue(value)}`)
+    .join(' · ');
+};
+
 function RiskRuleDetailModal({ open, rule, onClose }: RiskRuleDetailModalProps) {
   const token = useAppSelector((state) => state.auth.token);
   const [orders, setOrders] = useState<OrderItem[]>([]);
   const [ordersLoading, setOrdersLoading] = useState(false);
   const [ordersError, setOrdersError] = useState<string | null>(null);
+  const [events, setEvents] = useState<RiskEventItem[]>([]);
+  const [eventsLoading, setEventsLoading] = useState(false);
+  const [eventsError, setEventsError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -111,6 +195,75 @@ function RiskRuleDetailModal({ open, rule, onClose }: RiskRuleDetailModalProps) 
     };
   }, [open, rule, token]);
 
+  useEffect(() => {
+    let cancelled = false;
+    if (!open || !rule) {
+      setEvents([]);
+      setEventsError(null);
+      setEventsLoading(false);
+      return () => {
+        cancelled = true;
+      };
+    }
+    if (!token) {
+      setEvents([]);
+      setEventsError('无法获取触发记录：缺少认证信息');
+      setEventsLoading(false);
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    setEventsLoading(true);
+    setEventsError(null);
+    void fetchRiskRuleEvents(token, rule.id, { limit: 20, action: 'close_position' })
+      .then((payload) => {
+        if (cancelled) {
+          return;
+        }
+        setEvents(mapRiskEvents(payload.items).slice(0, 20));
+      })
+      .catch((error) => {
+        if (cancelled) {
+          return;
+        }
+        if (error instanceof RiskApiError) {
+          setEventsError(error.message);
+        } else {
+          setEventsError('加载触发记录失败');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setEventsLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, rule, token]);
+
+  const closureBadge = useMemo(() => {
+    if (!rule) {
+      return null;
+    }
+    const count = rule.metrics?.actions?.close_position ?? 0;
+    return (
+      <span className={styles.badge} title="近期期内强制平仓次数">
+        平仓 {count}
+      </span>
+    );
+  }, [rule]);
+
+  const formatEventSize = (event: RiskEventItem): string => {
+    const quantity = resolveEventQuantity(event);
+    if (quantity == null) {
+      return '—';
+    }
+    return formatQuantity(quantity);
+  };
+
   return (
     <Modal
       open={open}
@@ -118,6 +271,7 @@ function RiskRuleDetailModal({ open, rule, onClose }: RiskRuleDetailModalProps) 
       title={rule ? `风险规则详情 · ${rule.symbol ?? '全局'}` : '风险规则详情'}
       subtitle="核查风控规则的阈值、仓位限制与最近触发情况"
       size="md"
+      headerActions={closureBadge}
     >
       {rule ? (
         <>
@@ -192,6 +346,44 @@ function RiskRuleDetailModal({ open, rule, onClose }: RiskRuleDetailModalProps) 
             </div>
           </div>
           {rule.notes ? <div className={styles.notes}>{rule.notes}</div> : null}
+          <section className={styles.eventsSection}>
+            <div className={styles.eventsHeader}>
+              <h4 className={styles.eventsTitle}>触发记录</h4>
+              {eventsLoading ? <span className={styles.eventsStatus}>加载中…</span> : null}
+            </div>
+            {eventsError ? <div className={styles.error}>{eventsError}</div> : null}
+            {!eventsLoading && !eventsError && events.length === 0 ? (
+              <div className={styles.eventsEmpty}>近期未触发平仓事件</div>
+            ) : null}
+            {!eventsError && events.length > 0 ? (
+              <div className={styles.eventsTableWrapper}>
+                <table className={styles.eventsTable}>
+                  <thead>
+                    <tr>
+                      <th>时间</th>
+                      <th>动作</th>
+                      <th>数量</th>
+                      <th>指标</th>
+                      <th>消息</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {events.map((event) => (
+                      <tr key={event.id}>
+                        <td>{formatDateTime(event.createdAt)}</td>
+                        <td>
+                          <span className={styles.eventAction}>{classifyClosure(event)}</span>
+                        </td>
+                        <td>{formatEventSize(event)}</td>
+                        <td>{formatEventMetrics(event.metrics)}</td>
+                        <td className={styles.eventMessage}>{event.message}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : null}
+          </section>
           <section className={styles.ordersSection}>
             <div className={styles.ordersHeader}>
               <h4 className={styles.ordersTitle}>关联订单</h4>
