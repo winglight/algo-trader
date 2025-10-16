@@ -1399,6 +1399,7 @@ class MarketDataService:
         exchange: str | None = None,
         currency: str | None = None,
         local_symbol: str | None = None,
+        use_rth: bool | None = None,
     ) -> list[dict[str, Any]]:
         """Fetch historical bars directly from IB without persisting them."""
 
@@ -1428,6 +1429,11 @@ class MarketDataService:
         duration = _duration_from_bounds(fetch_start, end_utc)
         bar_size = _timeframe_to_ib_bar_size(timeframe_token)
         end_stamp = _format_ib_timestamp(end_utc)
+        use_regular_trading_hours = (
+            config.resolved_bar_use_rth(self.settings)
+            if use_rth is None
+            else use_rth
+        )
 
         try:
             bars = await client.get_historical_data(
@@ -1436,7 +1442,7 @@ class MarketDataService:
                 duration=duration,
                 bar_size=bar_size,
                 what_to_show=config.resolved_bar_what_to_show(self.settings),
-                use_rth=config.resolved_bar_use_rth(self.settings),
+                use_rth=use_regular_trading_hours,
             )
         except Exception as exc:  # pragma: no cover - network failures
             raise MarketDataServiceError("Failed to fetch historical bars from IB") from exc
