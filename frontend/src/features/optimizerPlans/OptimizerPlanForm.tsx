@@ -319,12 +319,18 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
   const lastFetchedSymbolRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!token || metadataStatus !== 'idle') {
+    if (!token) {
+      setMetadata({ algorithms: [], baseMetrics: [], featureMetrics: [] });
+      setMetadataStatus('idle');
+      setMetadataError(null);
       return;
     }
+
     let active = true;
+
     setMetadataStatus('loading');
     setMetadataError(null);
+
     fetchOptimizerMetadata(token)
       .then((response) => {
         if (!active) {
@@ -342,10 +348,11 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
           fetchError instanceof Error ? fetchError.message : '加载优化器元数据失败，请稍后重试。'
         );
       });
+
     return () => {
       active = false;
     };
-  }, [metadataStatus, token]);
+  }, [token]);
 
   useEffect(() => {
     if (!plan) {
