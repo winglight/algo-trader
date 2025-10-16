@@ -981,6 +981,7 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
         "algorithms": ["grid", "bayesian"],
         "defaults": {"algorithm": "grid"},
     }
+    data_range_payload = {"start_date": "2024-06-01", "end_date": "2024-06-14"}
     plan_state: dict[str, Any] = {
         "id": "plan-1",
         "name": "Plan Alpha",
@@ -1035,6 +1036,11 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
             if symbol != "ESM4":
                 return httpx.Response(404, json={"detail": "missing"})
             return httpx.Response(200, json={"items": [coverage_payload]})
+        if request.url.path == "/optimize/plans/data-range" and request.method == "GET":
+            symbol = request.url.params.get("symbol")
+            if symbol == "MISSING":
+                return httpx.Response(404, json={"detail": "symbol not found"})
+            return httpx.Response(200, json=data_range_payload)
         if request.url.path == "/optimize/plans" and request.method == "GET":
             if plan_deleted["value"]:
                 return httpx.Response(200, json={"plans": []})
@@ -1702,6 +1708,15 @@ def test_optimizer_proxy_routes(
     assert plan_update.status_code == 200
     assert plan_update.json()["plan"]["iterations"] == 200
 
+    data_range = client.get(
+        "/optimizer/plans/data-range",
+        params={"symbol": "ESM4"},
+        headers=headers,
+    )
+    assert data_range.status_code == 200
+    assert data_range.json()["start_date"] == "2024-06-01"
+    assert data_range.json()["end_date"] == "2024-06-14"
+
     plan_start = client.post(f"/optimizer/plans/{plan_id}/start", headers=headers)
     assert plan_start.status_code == 200
     assert plan_start.json()["plan"]["is_active"] is True
@@ -1776,9 +1791,32 @@ def test_optimizer_proxy_routes(
     )
     assert metadata_entry["params"] == {}
 
+    range_entry = next(
+        entry
+        for entry in captured
+        if entry["path"] == "/optimize/plans/data-range" and entry["method"] == "GET"
+    )
+    assert range_entry["params"]["symbol"] == "ESM4"
+
     settings = client.app.state.settings  # type: ignore[attr-defined]
     assert any(doc.name == "optimizer" for doc in settings.service_docs)
     assert "optimizer.progress" in settings.websocket_channels
+
+
+def test_optimizer_plan_data_range_not_found(
+    optimizer_app: tuple[TestClient, list[dict[str, Any]]]
+) -> None:
+    client, _ = optimizer_app
+    token = _login_token(client)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    missing = client.get(
+        "/optimizer/plans/data-range",
+        params={"symbol": "MISSING"},
+        headers=headers,
+    )
+    assert missing.status_code == 404
+    assert missing.json()["detail"] == "symbol not found"
 
 
 def test_system_logs_returns_paginated_entries(
