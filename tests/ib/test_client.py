@@ -36,7 +36,10 @@ class DummyEvent:
     def emit(self, value=None):
         payload = self._value if value is None else value
         for handler in list(self.handlers):
-            handler(payload)
+            if isinstance(payload, tuple):
+                handler(*payload)
+            else:
+                handler(payload)
 
 
 class DummyTicker:
@@ -295,6 +298,47 @@ def test_connect_failure_disconnects_client():
             await client.connect()
 
         assert failing_ib.disconnect_called
+
+    asyncio.run(main())
+
+
+def test_connect_retries_on_client_id_conflict():
+    async def main():
+        settings = IBGatewaySettings(
+            host="ib",
+            port=4002,
+            client_id=7,
+            client_id_fallbacks=(107,),
+        )
+
+        class ConflictIB(FakeIB):
+            def __init__(self, *, should_fail: bool) -> None:
+                super().__init__()
+                self.should_fail = should_fail
+                self.errorEvent = DummyEvent()
+
+            async def connectAsync(self, host, port, clientId, timeout, readonly):  # type: ignore[override]
+                await super().connectAsync(host, port, clientId, timeout, readonly)
+                if self.should_fail:
+                    self.errorEvent.emit((-1, 326, "Unable to connect as the client id is already in use.", None))
+                    raise TimeoutError("client id already in use")
+
+        first = ConflictIB(should_fail=True)
+        second = ConflictIB(should_fail=False)
+        instances = [first, second]
+
+        client = IBAsyncClient(settings, ib_factory=lambda: instances.pop(0))
+
+        await client.connect()
+
+        assert first.disconnect_called
+        assert first.connect_calls == [
+            ("ib", 4002, 7, settings.connect_timeout, settings.read_only)
+        ]
+        assert second.connect_calls == [
+            ("ib", 4002, 107, settings.connect_timeout, settings.read_only)
+        ]
+        assert client.client_id == 107
 
     asyncio.run(main())
 
