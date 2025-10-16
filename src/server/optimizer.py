@@ -20,6 +20,7 @@ __all__ = [
     "OptimizerParameterSpacePayload",
     "OptimizerPlanPayload",
     "OptimizerPlanListResponse",
+    "OptimizerPlanDataRangePayload",
     "OptimizerPlanReportPayload",
     "OptimizerPlanReportListResponse",
     "OptimizerPlanResponse",
@@ -254,6 +255,21 @@ class OptimizerPlanListResponse(BaseModel):
     plans: list[OptimizerPlanPayload] = Field(default_factory=list)
 
 
+class OptimizerPlanDataRangePayload(BaseModel):
+    """Available market data window for an optimisation symbol."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    start_date: str | None = Field(
+        None,
+        description="Inclusive earliest trading date available for the symbol",
+    )
+    end_date: str | None = Field(
+        None,
+        description="Inclusive latest trading date available for the symbol",
+    )
+
+
 class OptimizerPlanReportPayload(BaseModel):
     """Representation of an optimisation plan execution report."""
 
@@ -483,6 +499,16 @@ class OptimizerServiceClient:
             "GET", f"/optimize/plans/{plan_id}/reports"
         )
         return OptimizerPlanReportListResponse.model_validate(response)
+
+    async def get_plan_data_range(self, symbol: str) -> OptimizerPlanDataRangePayload:
+        """Retrieve available market data bounds for ``symbol``."""
+
+        response = await self._request(
+            "GET",
+            "/optimize/plans/data-range",
+            params={"symbol": symbol},
+        )
+        return OptimizerPlanDataRangePayload.model_validate(response)
 
     async def _ensure_client(self) -> httpx.AsyncClient:
         if self._client is None:
