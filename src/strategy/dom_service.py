@@ -214,18 +214,65 @@ class RedisDomService:
     async def _handle_message(self, payload: Any) -> None:
         if not isinstance(payload, Mapping):
             return
-        symbol = str(payload.get("symbol") or "").strip().upper()
-        subscription_id = str(payload.get("subscription_id") or "").strip()
+
+        raw_symbol = payload.get("symbol")
+        raw_subscription_id = payload.get("subscription_id")
+        symbol = str(raw_symbol or "").strip().upper()
+        subscription_id = str(raw_subscription_id or "").strip()
+
+        metadata_raw = payload.get("metadata")
+        if isinstance(metadata_raw, Mapping):
+            metadata_symbol_raw = metadata_raw.get("symbol")
+            metadata_subscription_raw = metadata_raw.get("subscription_id")
+        else:
+            metadata_symbol_raw = None
+            metadata_subscription_raw = None
+
+        symbol_candidates: list[str] = []
+        if symbol:
+            symbol_candidates.append(symbol)
+
+        metadata_symbol = str(metadata_symbol_raw or "").strip().upper()
+        if metadata_symbol and metadata_symbol not in symbol_candidates:
+            symbol_candidates.append(metadata_symbol)
+
+        subscription_candidates: list[str] = []
+        if subscription_id:
+            subscription_candidates.append(subscription_id)
+
+        metadata_subscription_id = str(metadata_subscription_raw or "").strip()
+        if metadata_subscription_id and metadata_subscription_id not in subscription_candidates:
+            subscription_candidates.append(metadata_subscription_id)
 
         async with self._lock:
-            state = None
-            if symbol:
-                state = self._symbols.get(symbol)
-            if state is None and subscription_id:
-                symbol_key = self._subscriptions.get(subscription_id)
-                if symbol_key is not None:
-                    state = self._symbols.get(symbol_key)
+            state: _SymbolState | None = None
+            for symbol_key in symbol_candidates:
+                state = self._symbols.get(symbol_key)
+                if state is not None:
+                    break
+            if state is None:
+                for subscription_key in subscription_candidates:
+                    symbol_key = self._subscriptions.get(subscription_key)
+                    if symbol_key is None:
+                        normalized = _normalise_subscription_id(subscription_key)
+                        if not normalized:
+                            continue
+                        for known_subscription, known_symbol in self._subscriptions.items():
+                            if _normalise_subscription_id(known_subscription) == normalized:
+                                symbol_key = known_symbol
+                                break
+                    if symbol_key is not None:
+                        state = self._symbols.get(symbol_key)
+                        if state is not None:
+                            break
         if state is None:
+            LOGGER.warning(
+                "Received DOM payload for unknown identifiers: symbol=%r subscription_id=%r metadata.symbol=%r metadata.subscription_id=%r",
+                raw_symbol,
+                raw_subscription_id,
+                metadata_symbol_raw,
+                metadata_subscription_raw,
+            )
             return
 
         snapshot = self._to_snapshot(payload, state.config.symbol)
@@ -288,3 +335,9 @@ def _iter_levels(levels: Sequence[Any]) -> Sequence[Mapping[str, Any]]:
         if isinstance(level, Mapping):
             cleaned.append(level)
     return cleaned
+
+
+def _normalise_subscription_id(value: str) -> str:
+    if not value:
+        return ""
+    return value.lstrip("|").strip().lower()
