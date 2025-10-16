@@ -239,7 +239,7 @@ def test_trailing_rule_without_loss_limit_logs_warning(caplog: pytest.LogCapture
     assert any("loss_limit" in record.message for record in caplog.records)
 
 
-def test_trailing_rule_ignores_static_offsets() -> None:
+def test_trailing_rule_respects_static_offsets() -> None:
     settings = RiskEngineSettings(trailing_cooldown_seconds=0)
     engine = RiskEngine(settings=settings)
     rule = RiskRule(
@@ -268,7 +268,11 @@ def test_trailing_rule_ignores_static_offsets() -> None:
         market_price=24870.0,
     )
     events = engine.evaluate_position(retrace)
-    assert not events
+    assert events
+    event = events[0]
+    assert event.rule_id == "hybrid"
+    assert event.actions[0].action is RiskActionType.CLOSE_POSITION
+    assert "stop" in event.message.lower()
 
 
 def test_atr_trailing_long_generates_close_event() -> None:
