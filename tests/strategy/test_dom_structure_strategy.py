@@ -1,7 +1,7 @@
 import asyncio
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Awaitable, Callable
+from typing import Any, Awaitable, Callable
 
 import pytest
 
@@ -9,6 +9,7 @@ from src.dom.service import DomLevel, DomSnapshot, DomSymbolConfig
 from src.orders.models import OrderSide
 from src.risk.engine import RiskDecision
 from src.strategy.base import StrategyError
+from src.strategy.orders_client import StrategyOrderExecutor, _get_metadata_value
 from src.strategies.dom import DOMSubscriptionStrategy
 from src.strategies.templates import DomStructureStrategy
 from src.server.market_data import MarketDataServiceUnavailable
@@ -64,6 +65,15 @@ class FlakyDomService(DummyDomService):
 class BlockingRiskEngine:
     def evaluate_order(self, context) -> RiskDecision:
         return RiskDecision(permitted=False, reason="blocked")
+
+
+class DummyOrdersClient:
+    def __init__(self) -> None:
+        self.submissions: list[Any] = []
+
+    async def submit_order(self, submission: Any) -> dict[str, Any]:
+        self.submissions.append(submission)
+        return {}
 
 
 def test_dom_subscription_requires_pubsub_dependencies() -> None:
@@ -147,6 +157,11 @@ def test_strategy_emits_signal_when_conditions_met() -> None:
 
 async def _run_emits_signal() -> None:
     service = DummyDomService()
+    captured_events: list[tuple[str, dict[str, Any]]] = []
+
+    async def dispatcher(name: str, event: dict[str, Any]) -> None:
+        captured_events.append((name, event))
+
     strategy = DomStructureStrategy(
         name="dom-structure",
         symbol="ES",
@@ -160,7 +175,7 @@ async def _run_emits_signal() -> None:
         fake_breakout_max=None,
         momentum_tick_threshold=0.0,
     )
-    strategy.set_dependencies(dom_service=service, event_dispatcher=_noop_dispatcher)
+    strategy.set_dependencies(dom_service=service, event_dispatcher=dispatcher)
 
     assert strategy.start() is True
     await asyncio.sleep(0)
@@ -170,15 +185,38 @@ async def _run_emits_signal() -> None:
         bids=(DomLevel(price=Decimal("4000.00"), size=Decimal("10")),),
         asks=(DomLevel(price=Decimal("4000.25"), size=Decimal("4")),),
         received_at=datetime.now(timezone.utc),
-        metadata={},
+        metadata={
+            "subscription_id": "ES-DOM",
+            "symbol": "ESM4",
+            "sec_type": "FUT",
+            "exchange": "CME",
+            "currency": "USD",
+        },
     )
 
     await service.listeners[0](snapshot)
 
     orders = await strategy.generate_orders()
     assert len(orders) == 1
-    assert orders[0]["side"] == OrderSide.BUY.value
-    assert orders[0]["reason"] == "dom-structure"
+    order = orders[0]
+    assert order["side"] == OrderSide.BUY.value
+    assert order["reason"] == "dom-structure"
+    assert order["metadata"]["sec_type"] == "FUT"
+    assert order["metadata"]["subscription_id"] == "ES-DOM"
+    assert _get_metadata_value(order, "sec_type") == "FUT"
+
+    executor = StrategyOrderExecutor(DummyOrdersClient())
+    submission = executor._build_submission(strategy, order)
+    assert submission is not None
+    assert submission.sec_type == "FUT"
+
+    assert captured_events, "expected dispatched signal event"
+    _, event_payload = captured_events[0]
+    assert event_payload["sec_type"] == "FUT"
+    assert event_payload["currency"] == "USD"
+    assert event_payload["symbol"] == "ESM4"
+    assert event_payload["metadata"]["symbol"] == "ESM4"
+    assert event_payload["metadata"]["sec_type"] == "FUT"
 
 
 def test_strategy_respects_risk_engine_blocks() -> None:
