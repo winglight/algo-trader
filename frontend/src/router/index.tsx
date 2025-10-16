@@ -6,7 +6,6 @@ import DashboardPage from '@pages/DashboardPage';
 const OrdersPage = lazy(() => import('@pages/OrdersPage'));
 const RiskRulesPage = lazy(() => import('@pages/RiskRulesPage'));
 const StrategiesPage = lazy(() => import('@pages/StrategiesPage'));
-const OptimizerPage = lazy(() => import('@pages/OptimizerPage'));
 const OptimizerPlansPage = lazy(() => import('@pages/OptimizerPlansPage'));
 const OptimizerPlanDetailPage = lazy(() => import('@pages/OptimizerPlanDetailPage'));
 const OptimizerPlanEditPage = lazy(() => import('@pages/OptimizerPlanEditPage'));
@@ -51,11 +50,6 @@ const baseRoutes: RouteObject[] = [
   {
     path: '/optimizer',
     element: <Navigate to="/optimizer/plans" replace />,
-    errorElement: <RouteError />
-  },
-  {
-    path: '/optimizer/tasks',
-    element: <OptimizerPage />,
     errorElement: <RouteError />
   },
   {

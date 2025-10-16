@@ -156,14 +156,6 @@ export interface OptimizerPlanMutationParams {
   iterations?: number | null;
 }
 
-export interface OptimizerJobSubmissionParams {
-  strategyId: string;
-  objective?: string;
-  parameterSpace: OptimizerParameterSpace;
-  metadata?: Record<string, unknown>;
-  jobId?: string | null;
-}
-
 export interface OptimizerJobResultResponseData {
   jobId: string;
   status: OptimizerJobStatus;
@@ -321,24 +313,6 @@ const normalizeParameterSpacePayload = (value: unknown): OptimizerParameterSpace
     return { base, features };
   }
   return { base: normalizeSpaceObject(value), features: {} };
-};
-
-const serializeParameterSpace = (
-  space: OptimizerParameterSpace
-): OptimizerParameterSpacePayload => {
-  const base: Record<string, unknown[]> = {};
-  for (const [key, values] of Object.entries(space.base)) {
-    base[key] = Array.isArray(values) ? [...values] : normalizeArray(values);
-  }
-  const features: Record<string, Record<string, unknown[]>> = {};
-  for (const [feature, entries] of Object.entries(space.features)) {
-    const featureSpace: Record<string, unknown[]> = {};
-    for (const [key, values] of Object.entries(entries)) {
-      featureSpace[key] = Array.isArray(values) ? [...values] : normalizeArray(values);
-    }
-    features[feature] = featureSpace;
-  }
-  return { base, features };
 };
 
 const mapCombinationEntry = (entry: unknown, fallbackIndex: number): OptimizerCombinationResult | null => {
@@ -651,34 +625,6 @@ const sortJobsByUpdatedAt = (jobs: OptimizerJobItem[]): OptimizerJobItem[] => {
 export const listOptimizerJobs = async (token: string): Promise<OptimizerJobItem[]> => {
   const response = await requestJson<OptimizerJobListResponse>('/optimizer/tasks', token);
   return sortJobsByUpdatedAt(mapJobList(response.items));
-};
-
-export const submitOptimizerJobRequest = async (
-  token: string,
-  params: OptimizerJobSubmissionParams
-): Promise<OptimizerJobItem> => {
-  const payload: Record<string, unknown> = {
-    strategy_id: params.strategyId,
-    objective: params.objective ?? 'sharpe',
-    parameter_space: serializeParameterSpace(params.parameterSpace),
-    metadata: params.metadata ?? {}
-  };
-  if (params.jobId) {
-    payload.job_id = params.jobId;
-  }
-  const response = await requestJson<OptimizerJobResponse>(
-    '/optimizer/tasks',
-    token,
-    {
-      method: 'POST',
-      body: JSON.stringify(payload)
-    }
-  );
-  const job = response.job ?? null;
-  if (!job) {
-    throw new OptimizerApiError('优化器服务未返回任务信息');
-  }
-  return mapJobPayload(job);
 };
 
 export const getOptimizerJobSnapshot = async (token: string, jobId: string): Promise<OptimizerJobItem> => {
