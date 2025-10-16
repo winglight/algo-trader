@@ -1,3 +1,4 @@
+import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent } from 'react';
 import PanelCard from '@features/dashboard/components/PanelCard';
 import type { StrategyItem } from '@features/dashboard/types';
 import type { RequestStatus } from '@store/slices/strategiesSlice';
@@ -10,6 +11,7 @@ interface StrategyListCardProps {
   onSelect: (strategyId: string) => void;
   onStart: (strategyId: string) => void;
   onStop: (strategyId: string) => void;
+  onDelete: (strategyId: string) => void;
 }
 
 const modeLabel: Record<StrategyItem['mode'], string> = {
@@ -48,7 +50,8 @@ function StrategyListCard({
   operations,
   onSelect,
   onStart,
-  onStop
+  onStop,
+  onDelete
 }: StrategyListCardProps) {
   return (
     <PanelCard title="策略列表">
@@ -61,7 +64,7 @@ function StrategyListCard({
             const operationStatus = operations[strategy.id] ?? 'idle';
             const isLoading = operationStatus === 'loading';
             const isSelected = strategy.id === selectedId;
-            const handleStartStop = (event: React.MouseEvent<HTMLButtonElement>) => {
+            const handleStartStop = (event: MouseEvent<HTMLButtonElement>) => {
               event.stopPropagation();
               if (isLoading) {
                 return;
@@ -72,12 +75,31 @@ function StrategyListCard({
                 onStart(strategy.id);
               }
             };
+            const handleDelete = (event: MouseEvent<HTMLButtonElement>) => {
+              event.stopPropagation();
+              if (isLoading) {
+                return;
+              }
+              const confirmed = window.confirm(`确认删除策略 ${strategy.name}? 删除后不可恢复。`);
+              if (!confirmed) {
+                return;
+              }
+              onDelete(strategy.id);
+            };
+            const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                onSelect(strategy.id);
+              }
+            };
             return (
-              <button
-                type="button"
+              <div
                 key={strategy.id}
                 className={`${styles.item} ${isSelected ? styles.selected : ''}`}
                 onClick={() => onSelect(strategy.id)}
+                onKeyDown={handleKeyDown}
+                role="button"
+                tabIndex={0}
               >
                 <div className={styles.details}>
                   <div className={styles.nameRow}>
@@ -118,8 +140,16 @@ function StrategyListCard({
                   >
                     {isLoading ? '处理中...' : strategy.status === 'running' ? '停止' : '启动'}
                   </button>
+                  <button
+                    type="button"
+                    className={`${styles.actionButton} ${styles.deleteButton}`}
+                    onClick={handleDelete}
+                    disabled={isLoading}
+                  >
+                    删除
+                  </button>
                 </div>
-              </button>
+              </div>
             );
           })
         )}
