@@ -1,10 +1,18 @@
 import type {
+  OptimizerCombinationResult,
   OptimizerDomCoverageEntry,
   OptimizerJobItem,
   OptimizerJobResultSnapshot,
-  OptimizerJobStatus
+  OptimizerJobStatus,
+  OptimizerParameterSpace,
+  OptimizerResultRankings
 } from '@features/optimizer/types';
 import { resolveRequestUrl } from './config.js';
+
+export interface OptimizerParameterSpacePayload {
+  base?: Record<string, unknown> | null;
+  features?: Record<string, Record<string, unknown>> | null;
+}
 
 export interface OptimizerJobPayload {
   job_id?: string;
@@ -15,7 +23,7 @@ export interface OptimizerJobPayload {
   created_at?: string;
   updated_at?: string;
   metadata?: Record<string, unknown> | null;
-  parameter_space?: Record<string, unknown> | null;
+  parameter_space?: OptimizerParameterSpacePayload | Record<string, unknown> | null;
   result?: OptimizerJobResultPayload | null;
   error?: string | null;
 }
@@ -58,7 +66,7 @@ export interface OptimizerDomCoverageResponse {
 export interface OptimizerJobSubmissionParams {
   strategyId: string;
   objective?: string;
-  parameterSpace: Record<string, unknown[]>;
+  parameterSpace: OptimizerParameterSpace;
   metadata?: Record<string, unknown>;
   jobId?: string | null;
 }
@@ -159,21 +167,112 @@ const normalizeRecord = (value: unknown): Record<string, unknown> => {
   return record;
 };
 
-const normalizeParameterSpace = (value: unknown): Record<string, unknown[]> => {
+const emptyParameterSpace = (): OptimizerParameterSpace => ({ base: {}, features: {} });
+
+const normalizeArray = (value: unknown): unknown[] => {
+  if (Array.isArray(value)) {
+    return value;
+  }
+  if (value === null || value === undefined) {
+    return [];
+  }
+  return [value];
+};
+
+const normalizeSpaceObject = (value: unknown): Record<string, unknown[]> => {
   if (!value || typeof value !== 'object') {
     return {};
   }
   const result: Record<string, unknown[]> = {};
   for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-    if (Array.isArray(entry)) {
-      result[key] = entry;
-    } else if (entry !== undefined && entry !== null) {
-      result[key] = [entry];
-    } else {
-      result[key] = [];
-    }
+    result[key] = normalizeArray(entry);
   }
   return result;
+};
+
+const normalizeParameterSpacePayload = (value: unknown): OptimizerParameterSpace => {
+  if (!value || typeof value !== 'object') {
+    return emptyParameterSpace();
+  }
+  const payload = value as Record<string, unknown>;
+  if ('base' in payload || 'features' in payload) {
+    const base = normalizeSpaceObject(payload.base);
+    const rawFeatures = payload.features;
+    const features: Record<string, Record<string, unknown[]>> = {};
+    if (rawFeatures && typeof rawFeatures === 'object') {
+      for (const [feature, entry] of Object.entries(rawFeatures as Record<string, unknown>)) {
+        features[feature] = normalizeSpaceObject(entry);
+      }
+    }
+    return { base, features };
+  }
+  return { base: normalizeSpaceObject(value), features: {} };
+};
+
+const serializeParameterSpace = (
+  space: OptimizerParameterSpace
+): OptimizerParameterSpacePayload => {
+  const base: Record<string, unknown[]> = {};
+  for (const [key, values] of Object.entries(space.base)) {
+    base[key] = Array.isArray(values) ? [...values] : normalizeArray(values);
+  }
+  const features: Record<string, Record<string, unknown[]>> = {};
+  for (const [feature, entries] of Object.entries(space.features)) {
+    const featureSpace: Record<string, unknown[]> = {};
+    for (const [key, values] of Object.entries(entries)) {
+      featureSpace[key] = Array.isArray(values) ? [...values] : normalizeArray(values);
+    }
+    features[feature] = featureSpace;
+  }
+  return { base, features };
+};
+
+const mapCombinationEntry = (entry: unknown, fallbackIndex: number): OptimizerCombinationResult | null => {
+  if (!entry || typeof entry !== 'object') {
+    return null;
+  }
+  const record = entry as Record<string, unknown>;
+  const index = Math.max(1, Math.trunc(toNumber(record.index, fallbackIndex)));
+  const featureRaw = record.feature;
+  const feature = typeof featureRaw === 'string' && featureRaw.trim() ? featureRaw : null;
+  const parameters = normalizeRecord(record.parameters ?? {});
+  const metricRecord = normalizeRecord(record.metrics ?? {});
+  const sharpeRatio = toNumber(metricRecord.sharpe_ratio ?? metricRecord.sharpeRatio, 0);
+  const maxDrawdown = toNumber(metricRecord.max_drawdown ?? metricRecord.maxDrawdown, 0);
+  const totalReturn = toNumber(metricRecord.total_return ?? metricRecord.totalReturn, 0);
+  const score = toNumber(record.score, 0);
+  return {
+    index,
+    feature,
+    parameters,
+    metrics: {
+      sharpeRatio,
+      maxDrawdown,
+      totalReturn,
+      score
+    }
+  };
+};
+
+const normalizeRankingEntry = (value: unknown): number[] => {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value
+    .map((item) => Math.max(1, Math.trunc(toNumber(item, 0))))
+    .filter((item) => item > 0);
+};
+
+const normalizeRankings = (value: unknown): OptimizerResultRankings => {
+  if (!value || typeof value !== 'object') {
+    return { sharpeRatio: [], totalReturn: [], maxDrawdown: [] };
+  }
+  const record = value as Record<string, unknown>;
+  return {
+    sharpeRatio: normalizeRankingEntry(record.sharpe_ratio ?? record.sharpeRatio),
+    totalReturn: normalizeRankingEntry(record.total_return ?? record.totalReturn),
+    maxDrawdown: normalizeRankingEntry(record.max_drawdown ?? record.maxDrawdown)
+  };
 };
 
 const mapResult = (payload: OptimizerJobResultPayload | null | undefined): OptimizerJobResultSnapshot | null => {
@@ -182,6 +281,17 @@ const mapResult = (payload: OptimizerJobResultPayload | null | undefined): Optim
   }
   const bestParameters = normalizeRecord(payload.best_parameters ?? {});
   const metrics = normalizeRecord(payload.metrics ?? {});
+  const combinationsRaw = Array.isArray(metrics.combinations)
+    ? (metrics.combinations as unknown[])
+    : [];
+  const combinations: OptimizerCombinationResult[] = combinationsRaw
+    .map((entry, index) => mapCombinationEntry(entry, index + 1))
+    .filter((entry): entry is OptimizerCombinationResult => Boolean(entry));
+  const rankings = normalizeRankings(metrics.rankings);
+  const combinationCount = Math.max(
+    combinations.length,
+    Math.trunc(toNumber(metrics.combination_count ?? metrics.combinationCount, combinations.length))
+  );
   const samples = Math.max(0, Math.trunc(toNumber(payload.samples, 0)));
   const completedAtRaw = payload.completed_at ?? null;
   const completedAt = typeof completedAtRaw === 'string' && completedAtRaw
@@ -191,7 +301,10 @@ const mapResult = (payload: OptimizerJobResultPayload | null | undefined): Optim
     bestParameters,
     metrics,
     samples,
-    completedAt
+    completedAt,
+    combinations,
+    rankings,
+    combinationCount
   };
 };
 
@@ -207,7 +320,7 @@ const mapJobPayload = (payload: OptimizerJobPayload): OptimizerJobItem => {
     ? payload.updated_at
     : createdAt;
   const metadata = normalizeRecord(payload.metadata ?? {});
-  const parameterSpace = normalizeParameterSpace(payload.parameter_space ?? {});
+  const parameterSpace = normalizeParameterSpacePayload(payload.parameter_space ?? {});
   const result = mapResult(payload.result);
   return {
     id: jobId,
@@ -273,9 +386,7 @@ export const submitOptimizerJobRequest = async (
   const payload: Record<string, unknown> = {
     strategy_id: params.strategyId,
     objective: params.objective ?? 'sharpe',
-    parameter_space: Object.fromEntries(
-      Object.entries(params.parameterSpace).map(([key, values]) => [key, Array.isArray(values) ? values : [values]])
-    ),
+    parameter_space: serializeParameterSpace(params.parameterSpace),
     metadata: params.metadata ?? {}
   };
   if (params.jobId) {

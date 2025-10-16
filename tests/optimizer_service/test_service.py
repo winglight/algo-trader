@@ -9,6 +9,7 @@ from src.optimizer_service import (
     OptimizerService,
     OptimizerServiceSettings,
 )
+from src.optimizer_service.models import OptimizerParameterSpace
 from src.optimizer_service.service import OptimizerEngine
 
 
@@ -40,7 +41,7 @@ class StubEngine(OptimizerEngine):
             self.reported.append(0.55)
         return OptimizerJobResult(
             job_id=task.job_id,
-            best_parameters={key: values[0] for key, values in task.parameter_space.items()},
+            best_parameters=dict(task.parameter_space.first_parameters()),
             metrics={"score": 42, "objective": task.objective},
             samples=7,
             completed_at=datetime.now(timezone.utc),
@@ -53,7 +54,10 @@ async def test_submit_job_enqueues_task() -> None:
     service = OptimizerService(settings=settings)
     request = OptimizerJobRequest(
         strategy_id="mean-reversion",
-        parameter_space={"alpha": [0.1, 0.2], "beta": [1, 2, 3]},
+        parameter_space=OptimizerParameterSpace(
+            base={"alpha": [0.1, 0.2], "beta": [1, 2, 3]},
+            features={},
+        ),
         metadata={"window": 20},
     )
 
@@ -77,7 +81,10 @@ async def test_worker_processes_job_and_publishes_progress() -> None:
 
     request = OptimizerJobRequest(
         strategy_id="momentum",
-        parameter_space={"threshold": [1, 2, 3]},
+        parameter_space=OptimizerParameterSpace(
+            base={"threshold": [1, 2, 3]},
+            features={},
+        ),
         metadata={"lookback": 50},
     )
 

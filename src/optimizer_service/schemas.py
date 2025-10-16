@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal, Mapping, Sequence
-
-from datetime import datetime
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterable, Literal, Mapping, Sequence
 
 from pydantic import BaseModel, Field, RootModel, field_validator
 
 from .generation import StrategyGenerationRequest, StrategyGenerationResult
-from .models import OptimizerJobRequest, OptimizerJobResult, OptimizerJobSnapshot, OptimizerJobStatus
+from .models import (
+    OptimizerJobRequest,
+    OptimizerJobResult,
+    OptimizerJobSnapshot,
+    OptimizerJobStatus,
+    OptimizerParameterSpace,
+)
 from .plan_store import OptimizerPlan, OptimizerPlanReport
 
 __all__ = [
@@ -31,6 +34,7 @@ __all__ = [
     "OptimizerPlanReportModel",
     "OptimizerPlanReportListResponse",
     "OptimizerPlanRunResponse",
+    "OptimizerParameterSpaceModel",
     "OptimizerParameterGroupsResponse",
     "OptimizerStrategyCreation",
     "OptimizerTaskStopResponse",
@@ -57,12 +61,78 @@ class ParameterSpaceModel(RootModel[Mapping[str, Sequence[Any]]]):
         return self.root
 
 
+def _empty_space() -> ParameterSpaceModel:
+    return ParameterSpaceModel.model_validate({})
+
+
+class OptimizerParameterSpaceModel(BaseModel):
+    """Structured parameter space with shared and feature-specific ranges."""
+
+    base: ParameterSpaceModel = Field(default_factory=_empty_space)
+    features: Mapping[str, ParameterSpaceModel] = Field(default_factory=dict)
+
+    @field_validator("features", mode="before")
+    @classmethod
+    def validate_features(cls, value: Any) -> Mapping[str, Mapping[str, Sequence[Any]]]:
+        if not isinstance(value, Mapping):
+            return {}
+        cleaned: dict[str, Mapping[str, Sequence[Any]]] = {}
+        for key, payload in value.items():
+            if isinstance(payload, ParameterSpaceModel):
+                cleaned[str(key)] = payload.as_request_mapping()
+            elif isinstance(payload, Mapping):
+                cleaned[str(key)] = ParameterSpaceModel.model_validate(payload).as_request_mapping()
+        return cleaned
+
+    @field_validator("features", mode="after")
+    @classmethod
+    def convert_features(
+        cls, value: Mapping[str, Mapping[str, Sequence[Any]]]
+    ) -> Mapping[str, ParameterSpaceModel]:
+        return {
+            key: ParameterSpaceModel.model_validate(payload) for key, payload in value.items()
+        }
+
+    @classmethod
+    def from_domain(cls, space: OptimizerParameterSpace) -> "OptimizerParameterSpaceModel":
+        return cls(
+            base=ParameterSpaceModel.model_validate(space.base),
+            features={
+                feature: ParameterSpaceModel.model_validate(params)
+                for feature, params in space.features.items()
+            },
+        )
+
+    @classmethod
+    def from_legacy(cls, mapping: Mapping[str, Sequence[Any]]) -> "OptimizerParameterSpaceModel":
+        return cls(base=ParameterSpaceModel.model_validate(mapping))
+
+    def to_domain(self) -> OptimizerParameterSpace:
+        return OptimizerParameterSpace(
+            base=self.base.as_request_mapping(),
+            features={
+                feature: space.as_request_mapping() for feature, space in self.features.items()
+            },
+        )
+
+    def flatten(self) -> Mapping[str, Sequence[Any]]:
+        flat: dict[str, Sequence[Any]] = dict(self.base.as_request_mapping())
+        for feature, space in self.features.items():
+            for key, values in space.as_request_mapping().items():
+                flat[f"{feature}.{key}"] = values
+        return flat
+
+    def iter_combinations(self) -> Iterable[Mapping[str, Any]]:
+        for combination in self.to_domain().iter_combinations():
+            yield dict(combination.parameters)
+
+
 class OptimizerJobSubmission(BaseModel):
     """Payload submitted to create a new optimizer job."""
 
     strategy_id: str = Field(..., description="Strategy identifier to optimise")
-    parameter_space: ParameterSpaceModel = Field(
-        default_factory=lambda: ParameterSpaceModel.model_validate({}),
+    parameter_space: OptimizerParameterSpaceModel = Field(
+        default_factory=OptimizerParameterSpaceModel,
         description="Parameter ranges grouped by field",
     )
     objective: str = Field(default="sharpe", description="Optimisation objective key")
@@ -72,7 +142,7 @@ class OptimizerJobSubmission(BaseModel):
     def to_request(self) -> OptimizerJobRequest:
         return OptimizerJobRequest(
             strategy_id=self.strategy_id,
-            parameter_space=self.parameter_space.as_request_mapping(),
+            parameter_space=self.parameter_space.to_domain(),
             objective=self.objective,
             metadata=dict(self.metadata),
             job_id=self.job_id,
@@ -108,7 +178,7 @@ class OptimizerJobModel(BaseModel):
     created_at: datetime
     updated_at: datetime
     metadata: Mapping[str, Any]
-    parameter_space: Mapping[str, Sequence[Any]]
+    parameter_space: OptimizerParameterSpaceModel
     result: OptimizerJobResultModel | None = None
     error: str | None = None
 
@@ -128,7 +198,9 @@ class OptimizerJobModel(BaseModel):
             created_at=snapshot.created_at,
             updated_at=snapshot.updated_at,
             metadata=dict(snapshot.metadata),
-            parameter_space={key: list(values) for key, values in snapshot.parameter_space.items()},
+            parameter_space=OptimizerParameterSpaceModel.from_domain(
+                snapshot.parameter_space
+            ),
             result=result,
             error=snapshot.error,
         )

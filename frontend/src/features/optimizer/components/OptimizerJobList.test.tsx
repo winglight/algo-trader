@@ -18,7 +18,7 @@ const baseJob: OptimizerJobItem = {
   createdAt: '2024-06-14T00:00:00.000Z',
   updatedAt: '2024-06-14T00:05:00.000Z',
   metadata: { symbol: 'ESM4' },
-  parameterSpace: { lookback: [5, 10] },
+  parameterSpace: { base: { lookback: [5, 10] }, features: {} },
   result: null,
   error: null
 };
