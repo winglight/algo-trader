@@ -13,6 +13,7 @@
   - `PositionLimit`（`max_net`、`max_long`、`max_short`），约束仓位规模。
   - `LossLimit`（`max_unrealized`、`max_unrealized_pct`），控制浮亏阈值。
   - `stop_loss_offset`/`take_profit_offset`：固定价差止损/止盈。
+  - `max_time_span`：仓位最长持有时间（分钟），超时触发强制平仓事件。
   - `TrailingStopConfig`：动态追踪止损，支持价格差与百分比混合触发。
 - `RiskEvent`/`RiskAction`：标准化风控事件与推荐动作，用于主程序和通知中心消费。
 
@@ -31,6 +32,9 @@
    - 多头记录峰值，空头记录谷值。
    - 同时支持绝对价差与百分比，取阈值上限判断。
    - 触发后可按照配置冷却，避免重复告警。
+5. **时间超限退出**：
+   - 引擎在 `_RuleState` 中跟踪最近建仓或调仓时间戳。
+   - 当 `max_time_span`（分钟）配置生效且当前持仓持续时间超过阈值时，生成 `CLOSE_POSITION` 风险事件，提醒策略及时离场。
 
 ## 4. 单元测试
 - `tests/risk/test_engine.py` 覆盖仓位阻断、浮亏平仓、追踪止损与止盈等级等关键场景，确保逻辑可回归。
