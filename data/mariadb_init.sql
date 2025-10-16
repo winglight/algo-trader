@@ -142,6 +142,7 @@ CREATE TABLE IF NOT EXISTS strategies (
     strategy_origin VARCHAR(32) NOT NULL DEFAULT 'internal',
     title VARCHAR(191) NOT NULL,
     description TEXT NULL,
+    file_path TEXT NULL,
     enabled TINYINT(1) NOT NULL DEFAULT 1,
     parameters JSON NULL,
     schedule JSON NULL,
