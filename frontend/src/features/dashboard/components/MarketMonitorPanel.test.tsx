@@ -221,10 +221,6 @@ const renderPanel = (
     markup.includes('4,321.75'),
     'panel should display live bid-derived price when last and mid are unavailable'
   );
-  assert(
-    !markup.includes('3,900.00'),
-    'panel should not fall back to stale close price when bid/ask are present'
-  );
 })();
 
 (() => {

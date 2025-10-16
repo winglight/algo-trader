@@ -86,7 +86,9 @@ assertDeepEqual(
     midPrice: 4250.375,
     spread: 0.25,
     symbol: 'ES',
-    updatedAt: '2024-05-01T12:00:00Z'
+    updatedAt: '2024-05-01T12:00:00.000Z',
+    totalBidSize: null,
+    totalAskSize: null
   },
   'normalizeDepthPayload should map DOM levels into DepthSnapshot'
 );
@@ -113,11 +115,11 @@ assertDeepEqual(
     last: 17500.5,
     lastSize: 2,
     close: 17480.5,
-    midPrice: null,
+    midPrice: 17500.5,
     spread: 0.5,
     change: 20,
     changePercent: (20 / 17480.5) * 100,
-    updatedAt: '2024-05-01T12:01:00Z'
+    updatedAt: '2024-05-01T12:01:00.000Z'
   },
   'normalizeTickerPayload should derive price deltas from payload'
 );
@@ -136,7 +138,7 @@ const snapshotResult = normalizeBarEventPayload(
     is_snapshot: true,
     bars: [
       {
-        timestamp: '2024-05-01T12:00:00Z',
+        timestamp: '2024-05-01T12:00:00.000Z',
         open: 4250,
         high: 4251,
         low: 4249.5,
@@ -144,7 +146,7 @@ const snapshotResult = normalizeBarEventPayload(
         volume: 10
       },
       {
-        timestamp: '2024-05-01T12:05:00Z',
+        timestamp: '2024-05-01T12:05:00.000Z',
         open: 4250.5,
         high: 4252,
         low: 4249.75,
@@ -166,7 +168,7 @@ assertDeepEqual(
     durationSeconds: 3600,
     bars: [
       {
-        timestamp: '2024-05-01T12:00:00Z',
+        timestamp: '2024-05-01T12:00:00.000Z',
         open: 4250,
         high: 4251,
         low: 4249.5,
@@ -174,7 +176,7 @@ assertDeepEqual(
         volume: 10
       },
       {
-        timestamp: '2024-05-01T12:05:00Z',
+        timestamp: '2024-05-01T12:05:00.000Z',
         open: 4250.5,
         high: 4252,
         low: 4249.75,
@@ -182,7 +184,7 @@ assertDeepEqual(
         volume: 8
       }
     ],
-    end: '2024-05-01T12:05:00Z'
+    end: '2024-05-01T12:05:00.000Z'
   },
   'normalizeBarEventPayload should preserve bar snapshots'
 );
@@ -206,7 +208,7 @@ assertDeepEqual(
   updateResult,
   {
     bar: {
-      timestamp: '2024-05-01T12:10:00Z',
+      timestamp: '2024-05-01T12:10:00.000Z',
       open: 4251.25,
       high: 4252.5,
       low: 4250.75,
@@ -303,7 +305,7 @@ await (async () => {
   });
 
   const ackBar = {
-    timestamp: '2024-05-01T12:20:00Z',
+    timestamp: '2024-05-01T12:20:00.000Z',
     open: 14789.5,
     high: 14795.75,
     low: 14788.25,

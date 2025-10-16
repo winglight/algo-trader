@@ -56,7 +56,8 @@ assertDeepEqual(
     price: 4221.75,
     status: 'cancelled',
     source: 'strategy-alpha',
-    updatedAt: '2024-04-01T12:00:00Z'
+    updatedAt: '2024-04-01T12:00:00Z',
+    ruleId: null
   },
   'mapOrderRecord should normalize quantities, status, and metadata'
 );
