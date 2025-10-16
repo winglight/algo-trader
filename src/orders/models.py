@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, ClassVar, Iterable, Mapping, MutableMapping, Sequence
 
@@ -73,6 +73,14 @@ def _dump_json(value: Mapping[str, Any] | Sequence[Any] | None) -> str | None:
     if value is None:
         return None
     return json.dumps(value)
+
+
+def _format_datetime(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    if value.tzinfo is not None:
+        value = value.astimezone(timezone.utc).replace(tzinfo=None)
+    return value.strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _load_json(value: Any) -> Any:
@@ -224,7 +232,7 @@ class OrderRecord(BaseModel):
             if isinstance(value, Enum):
                 payload[column] = value.value
             elif isinstance(value, datetime):
-                payload[column] = value.isoformat()
+                payload[column] = _format_datetime(value)
             elif field_name == "raw_payload":
                 payload[column] = json.loads(json.dumps(value)) if value is not None else None
             else:
@@ -242,7 +250,7 @@ class OrderRecord(BaseModel):
             if isinstance(value, Enum):
                 value = value.value
             elif isinstance(value, datetime):
-                value = value.isoformat()
+                value = _format_datetime(value)
             elif field_name == "raw_payload":
                 value = _dump_json(value)
             elif field_name == "is_deleted":
