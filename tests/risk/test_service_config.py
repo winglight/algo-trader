@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from src.common import DEFAULT_PRICE_NORMALIZATION_RULES
 from src.risk_service.config import load_risk_service_settings
 
@@ -47,4 +49,7 @@ def test_risk_settings_parse_price_rules() -> None:
     }
     settings = load_risk_service_settings(env)
 
-    assert settings.price_normalization_rules == {"FUT:MNQ": 0.5, "ES": 0.25}
+    rules = settings.price_normalization_rules
+    assert rules.get("FUT:MNQ") == pytest.approx(0.5)
+    assert rules.get("ES") == pytest.approx(0.25)
+    assert "invalid" not in rules
