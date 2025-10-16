@@ -12,6 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from ..app_logging.environment import build_logging_config
 from ..app_logging.setup import setup_logging
+from ..common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
 from ..database.engine import AsyncEngine, create_async_engine
 from ..database.settings import DatabaseSettings
 from ..redis_client.manager import RedisDependencyError
@@ -37,6 +38,7 @@ LOGGER = logging.getLogger(__name__)
 
 
 _TRUTHY = {"1", "true", "yes", "on"}
+_MARKET_DATA_OWNER_ID = "risk-service"
 
 
 def _should_auto_configure_database(env: Mapping[str, str]) -> bool:
@@ -114,6 +116,21 @@ def create_app(
         registrar: ServiceRegistrar | None = None
         monitor: RiskDataMonitor | None = resources.monitor
         pubsub_channel: PubSubChannel | None = resources.publisher
+        market_data_helper = resources.market_data_helper
+        helper_created = False
+        ensured_subscriptions: list[tuple[str, str | None]] = []
+        if (
+            market_data_helper is None
+            and settings.market_data_rest_base_url
+        ):
+            market_data_helper = MarketDataSubscriptionBootstrapper(
+                settings.market_data_rest_base_url,
+                timeout=settings.market_data_rest_timeout,
+            )
+            resources.market_data_helper = market_data_helper
+            helper_created = True
+        if market_data_helper is not None:
+            app.state.market_data_bootstrapper = market_data_helper
         if resources.redis_manager is not None:
             try:
                 redis_client = await resources.redis_manager.init_pool()
@@ -176,6 +193,36 @@ def create_app(
         if monitor is not None:
             app.state.risk_monitor = monitor
 
+        if market_data_helper is not None and settings.market_data_rest_instruments:
+            throttles: dict[str, float | None] = {}
+            if settings.market_data_dom_throttle_seconds is not None:
+                throttles["dom"] = settings.market_data_dom_throttle_seconds
+            if settings.market_data_ticker_throttle_seconds is not None:
+                throttles["ticker"] = settings.market_data_ticker_throttle_seconds
+            if settings.market_data_bar_throttle_seconds is not None:
+                throttles["bar"] = settings.market_data_bar_throttle_seconds
+
+            if throttles:
+                for symbol, timeframe in settings.market_data_rest_instruments:
+                    try:
+                        await market_data_helper.ensure_subscription(
+                            _MARKET_DATA_OWNER_ID,
+                            symbol,
+                            timeframe,
+                            throttles,
+                        )
+                        ensured_subscriptions.append((symbol, timeframe))
+                    except Exception:  # pragma: no cover - defensive logging
+                        LOGGER.exception(
+                            "Failed to ensure market data subscription for %s (%s)",
+                            symbol,
+                            timeframe,
+                        )
+            else:  # pragma: no cover - configuration without enabled streams
+                LOGGER.warning(
+                    "Market data helper configured but no streams enabled; skipping subscription bootstrap",
+                )
+
         await risk_service.startup()
         if monitor is not None:
             await monitor.start()
@@ -196,6 +243,22 @@ def create_app(
                     await monitor.stop()
                 except Exception:  # pragma: no cover - defensive cleanup
                     LOGGER.exception("Failed to stop risk data monitor during shutdown")
+            if market_data_helper is not None:
+                for symbol, timeframe in ensured_subscriptions:
+                    try:
+                        await market_data_helper.release_subscription(
+                            _MARKET_DATA_OWNER_ID,
+                            symbol,
+                            timeframe,
+                        )
+                    except Exception:  # pragma: no cover - defensive cleanup
+                        LOGGER.exception(
+                            "Failed to release market data subscription for %s (%s)",
+                            symbol,
+                            timeframe,
+                        )
+                if helper_created:
+                    await market_data_helper.aclose()
             await risk_service.shutdown()
             if registrar is not None:
                 try:
