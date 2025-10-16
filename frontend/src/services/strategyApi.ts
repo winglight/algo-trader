@@ -269,6 +269,10 @@ export interface StrategyStopParams {
   strategyId: string;
 }
 
+export interface StrategyDeleteParams {
+  strategyId: string;
+}
+
 export class StrategyApiError extends Error {
   constructor(message: string, public readonly status?: number) {
     super(message);
@@ -1644,6 +1648,15 @@ export const stopStrategyRequest = async (
     { method: 'POST' }
   );
   return response.strategy;
+};
+
+export const deleteStrategyRequest = async (
+  token: string,
+  params: StrategyDeleteParams
+): Promise<void> => {
+  await requestJson<Record<string, unknown> | null>(`/strategy/${params.strategyId}`, token, {
+    method: 'DELETE'
+  });
 };
 
 export const listStrategiesMapped = async (token: string): Promise<StrategyItem[]> => {
