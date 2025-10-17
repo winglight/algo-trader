@@ -129,6 +129,30 @@ const formatDateInput = (value: string | null | undefined): string => {
   return /^\d{4}-\d{2}-\d{2}$/.test(datePart) ? datePart : '';
 };
 
+const formatDateToISODate = (date: Date): string => date.toISOString().slice(0, 10);
+
+const clampToMonth = (year: number, monthIndex: number, day: number): Date => {
+  const daysInTargetMonth = new Date(Date.UTC(year, monthIndex + 1, 0)).getUTCDate();
+  const clampedDay = Math.min(day, daysInTargetMonth);
+  return new Date(Date.UTC(year, monthIndex, clampedDay));
+};
+
+export const resolveDefaultDateRange = (): { startDate: string; endDate: string } => {
+  const now = new Date();
+  const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const startDate = formatDateToISODate(start);
+
+  const targetMonthIndex = start.getUTCMonth() + 1;
+  const targetYear = start.getUTCFullYear() + Math.floor(targetMonthIndex / 12);
+  const normalizedMonthIndex = targetMonthIndex % 12;
+  const end = clampToMonth(targetYear, normalizedMonthIndex, start.getUTCDate());
+
+  return {
+    startDate,
+    endDate: formatDateToISODate(end)
+  };
+};
+
 const normalizeSelection = (value: unknown): string[] => {
   if (!Array.isArray(value)) {
     return [];
@@ -298,8 +322,43 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
   const [strategy, setStrategy] = useState(plan?.strategy ?? '');
   const [symbol, setSymbol] = useState(plan?.symbol ?? historicalDefaults?.symbol ?? '');
   const [algorithm, setAlgorithm] = useState(plan?.algorithm ?? '');
-  const [startDate, setStartDate] = useState(formatDateInput(plan?.startDate) || historicalDefaults?.startDate || '');
-  const [endDate, setEndDate] = useState(formatDateInput(plan?.endDate) || historicalDefaults?.endDate || '');
+  const planStartDate = formatDateInput(plan?.startDate);
+  const planEndDate = formatDateInput(plan?.endDate);
+  const defaultDateRange = useMemo(
+    () => (!plan && !historicalDefaults ? resolveDefaultDateRange() : null),
+    [historicalDefaults, plan]
+  );
+
+  type DateSource = 'plan' | 'historical' | 'default' | 'user' | 'api' | 'unknown';
+
+  const [startDateState, setStartDateState] = useState<{ value: string; source: DateSource }>(() => {
+    if (planStartDate) {
+      return { value: planStartDate, source: 'plan' };
+    }
+    if (historicalDefaults?.startDate) {
+      return { value: historicalDefaults.startDate, source: 'historical' };
+    }
+    if (defaultDateRange?.startDate) {
+      return { value: defaultDateRange.startDate, source: 'default' };
+    }
+    return { value: '', source: 'unknown' };
+  });
+
+  const [endDateState, setEndDateState] = useState<{ value: string; source: DateSource }>(() => {
+    if (planEndDate) {
+      return { value: planEndDate, source: 'plan' };
+    }
+    if (historicalDefaults?.endDate) {
+      return { value: historicalDefaults.endDate, source: 'historical' };
+    }
+    if (defaultDateRange?.endDate) {
+      return { value: defaultDateRange.endDate, source: 'default' };
+    }
+    return { value: '', source: 'unknown' };
+  });
+
+  const startDate = startDateState.value;
+  const endDate = endDateState.value;
   const [frequencyMinutes, setFrequencyMinutes] = useState(
     plan?.frequencyMinutes != null ? String(plan.frequencyMinutes) : ''
   );
@@ -362,8 +421,8 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
     setStrategy(plan.strategy ?? '');
     setSymbol(plan.symbol ?? '');
     setAlgorithm(plan.algorithm ?? '');
-    setStartDate(formatDateInput(plan.startDate));
-    setEndDate(formatDateInput(plan.endDate));
+    setStartDateState({ value: formatDateInput(plan.startDate), source: plan.startDate ? 'plan' : 'unknown' });
+    setEndDateState({ value: formatDateInput(plan.endDate), source: plan.endDate ? 'plan' : 'unknown' });
     setFrequencyMinutes(plan.frequencyMinutes != null ? String(plan.frequencyMinutes) : '');
     setIterations(plan.iterations != null ? String(plan.iterations) : '');
     setSelectedBaseMetrics(plan.baseMetrics ?? []);
@@ -382,10 +441,14 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
     }
     if (historicalDefaults) {
       setSymbol((previous) => previous || historicalDefaults.symbol || '');
-      setStartDate((previous) => previous || historicalDefaults.startDate || '');
-      setEndDate((previous) => previous || historicalDefaults.endDate || '');
+      if ((!startDate && historicalDefaults.startDate) || startDateState.source === 'default') {
+        setStartDateState({ value: historicalDefaults.startDate, source: 'historical' });
+      }
+      if ((!endDate && historicalDefaults.endDate) || endDateState.source === 'default') {
+        setEndDateState({ value: historicalDefaults.endDate, source: 'historical' });
+      }
     }
-  }, [historicalDefaults, plan]);
+  }, [endDate, endDateState.source, historicalDefaults, plan, startDate, startDateState.source]);
 
   useEffect(() => {
     if (algorithm || metadata.algorithms.length === 0) {
@@ -428,11 +491,11 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
         if (response) {
           const normalizedStart = formatDateInput(response.startDate);
           const normalizedEnd = formatDateInput(response.endDate);
-          if (normalizedStart && !startDate) {
-            setStartDate(normalizedStart);
+          if (normalizedStart && (!startDate || startDateState.source === 'default')) {
+            setStartDateState({ value: normalizedStart, source: 'api' });
           }
-          if (normalizedEnd && !endDate) {
-            setEndDate(normalizedEnd);
+          if (normalizedEnd && (!endDate || endDateState.source === 'default')) {
+            setEndDateState({ value: normalizedEnd, source: 'api' });
           }
         }
       } catch (rangeError) {
@@ -444,14 +507,14 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
         setDataRangeStatus('idle');
       }
     },
-    [endDate, startDate, symbol, token]
+    [endDate, endDateState.source, startDate, startDateState.source, symbol, token]
   );
 
   useEffect(() => {
-    if (!plan && symbol && !startDate && !endDate) {
+    if (!plan && symbol) {
       void fetchDataRange(false);
     }
-  }, [endDate, fetchDataRange, plan, startDate, symbol]);
+  }, [fetchDataRange, plan, symbol]);
 
   const handleBaseMetricToggle = (metric: string) => {
     setSelectedBaseMetrics((previous) =>
@@ -615,11 +678,19 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
           </label>
           <label className={styles.field}>
             <span>开始日期</span>
-            <input value={startDate} onChange={(event) => setStartDate(event.target.value)} placeholder="2024-06-01" />
+            <input
+              value={startDate}
+              onChange={(event) => setStartDateState({ value: event.target.value, source: 'user' })}
+              placeholder="2024-06-01"
+            />
           </label>
           <label className={styles.field}>
             <span>结束日期</span>
-            <input value={endDate} onChange={(event) => setEndDate(event.target.value)} placeholder="2024-06-30" />
+            <input
+              value={endDate}
+              onChange={(event) => setEndDateState({ value: event.target.value, source: 'user' })}
+              placeholder="2024-06-30"
+            />
           </label>
           <label className={styles.field}>
             <span>执行频率（分钟）</span>
