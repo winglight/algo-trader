@@ -307,7 +307,8 @@ const renderPanel = (
     quantity: 2,
     avgPrice: 100,
     markPrice: null,
-    pnl: 0
+    pnl: 0,
+    multiplier: 1
   };
   const prices = [100, 101.2, 100.8, 102.5, 101.7, 103, 102.2];
   let snapshot: TrailingSnapshot | null = null;
@@ -342,7 +343,8 @@ const renderPanel = (
     quantity: -1,
     avgPrice: 150,
     markPrice: null,
-    pnl: 0
+    pnl: 0,
+    multiplier: 1
   };
   const prices = [150, 149.2, 150.4, 148.5, 149.1, 147.8, 148.6];
   let snapshot: TrailingSnapshot | null = null;
