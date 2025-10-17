@@ -18,7 +18,6 @@ from src.orders import (
     OrderStatus,
     OrderSubmission,
     OrderType,
-    OrdersServiceSettings,
     TradeUpdate,
 )
 from src.orders.repository import OrderRepository
@@ -158,11 +157,11 @@ async def _create_repository() -> tuple[object, OrderRepository]:
     return engine, repository
 
 
-async def test_submit_order_rejects_non_positive_quantity():
+async def test_submit_order_rejects_non_positive_quantity(orders_settings_factory):
     engine, repository = await _create_repository()
     publisher = DummyPublisher()
     ib_client = DummyIBClient()
-    settings = OrdersServiceSettings()
+    settings = orders_settings_factory()
     service = OrderExecutionService(
         repository,
         settings,
@@ -189,11 +188,13 @@ async def test_submit_order_rejects_non_positive_quantity():
     await engine.dispose()
 
 
-async def test_submit_order_rejects_unsupported_type_without_calling_ib():
+async def test_submit_order_rejects_unsupported_type_without_calling_ib(
+    orders_settings_factory,
+):
     engine, repository = await _create_repository()
     publisher = DummyPublisher()
     ib_client = DummyIBClient()
-    settings = OrdersServiceSettings()
+    settings = orders_settings_factory()
     service = OrderExecutionService(
         repository,
         settings,
@@ -220,11 +221,13 @@ async def test_submit_order_rejects_unsupported_type_without_calling_ib():
     await engine.dispose()
 
 
-async def test_submit_stock_order_persists_record_and_publishes_event():
+async def test_submit_stock_order_persists_record_and_publishes_event(
+    orders_settings_factory,
+):
     engine, repository = await _create_repository()
     publisher = DummyPublisher()
     ib_client = DummyIBClient()
-    settings = OrdersServiceSettings(redis_channel_prefix="test.")
+    settings = orders_settings_factory({"ORDERS_REDIS_CHANNEL_PREFIX": "test."})
     service = OrderExecutionService(
         repository,
         settings,
@@ -253,7 +256,14 @@ async def test_submit_stock_order_persists_record_and_publishes_event():
     assert stored is not None
     assert stored.status is OrderStatus.SUBMITTED
 
-    status_events = [msg for channel, msg in publisher.messages if channel == "test.orders.status"]
+    expected_status_channel = (
+        f"{settings.redis_channel_prefix}{settings.redis_status_channel}"
+    )
+    status_events = [
+        msg
+        for channel, msg in publisher.messages
+        if channel == expected_status_channel
+    ]
     assert status_events, "status event should be published"
     assert status_events[0]["status"] == OrderStatus.SUBMITTED.value
 
@@ -261,7 +271,7 @@ async def test_submit_stock_order_persists_record_and_publishes_event():
     await engine.dispose()
 
 
-async def test_submit_future_order_uses_future_defaults():
+async def test_submit_future_order_uses_future_defaults(orders_settings_factory):
     engine, repository = await _create_repository()
     publisher = DummyPublisher()
     future_result = OrderResult(
@@ -273,7 +283,7 @@ async def test_submit_future_order_uses_future_defaults():
         contract={"symbol": "ES", "secType": "FUT", "exchange": "CME"},
     )
     ib_client = DummyIBClient(future_result=future_result)
-    settings = OrdersServiceSettings()
+    settings = orders_settings_factory()
     service = OrderExecutionService(
         repository,
         settings,
@@ -305,7 +315,7 @@ async def test_submit_future_order_uses_future_defaults():
     await engine.dispose()
 
 
-async def test_submit_future_order_normalises_exchange():
+async def test_submit_future_order_normalises_exchange(orders_settings_factory):
     engine, repository = await _create_repository()
     publisher = DummyPublisher()
     future_result = OrderResult(
@@ -317,7 +327,7 @@ async def test_submit_future_order_normalises_exchange():
         contract={"symbol": "MNQ", "secType": "FUT", "exchange": "CME"},
     )
     ib_client = DummyIBClient(future_result=future_result)
-    settings = OrdersServiceSettings()
+    settings = orders_settings_factory()
     service = OrderExecutionService(
         repository,
         settings,
@@ -343,7 +353,7 @@ async def test_submit_future_order_normalises_exchange():
     await engine.dispose()
 
 
-async def test_submit_order_surfaces_ib_errors():
+async def test_submit_order_surfaces_ib_errors(orders_settings_factory):
     engine, repository = await _create_repository()
     publisher = DummyPublisher()
 
@@ -352,7 +362,7 @@ async def test_submit_order_surfaces_ib_errors():
             raise IBOrderError("contract is not tradable")
 
     ib_client = FailingIBClient()
-    settings = OrdersServiceSettings()
+    settings = orders_settings_factory()
     service = OrderExecutionService(
         repository,
         settings,
@@ -380,7 +390,7 @@ async def test_submit_order_surfaces_ib_errors():
     await engine.dispose()
 
 
-async def test_submit_market_order_returns_filled_record():
+async def test_submit_market_order_returns_filled_record(orders_settings_factory):
     engine, repository = await _create_repository()
     publisher = DummyPublisher()
     stock_result = OrderResult(
@@ -392,7 +402,7 @@ async def test_submit_market_order_returns_filled_record():
         contract={"symbol": "AAPL", "secType": "STK", "exchange": "SMART"},
     )
     ib_client = DummyIBClient(stock_result=stock_result)
-    settings = OrdersServiceSettings()
+    settings = orders_settings_factory()
     service = OrderExecutionService(
         repository,
         settings,
@@ -416,11 +426,13 @@ async def test_submit_market_order_returns_filled_record():
     await engine.dispose()
 
 
-async def test_submit_order_fails_before_ib_when_persistence_errors(monkeypatch):
+async def test_submit_order_fails_before_ib_when_persistence_errors(
+    monkeypatch, orders_settings_factory
+):
     engine, repository = await _create_repository()
     publisher = DummyPublisher()
     ib_client = DummyIBClient()
-    settings = OrdersServiceSettings()
+    settings = orders_settings_factory()
     service = OrderExecutionService(
         repository,
         settings,
@@ -455,11 +467,13 @@ async def test_submit_order_fails_before_ib_when_persistence_errors(monkeypatch)
     await engine.dispose()
 
 
-async def test_handle_trade_update_updates_status_and_costs_only():
+async def test_handle_trade_update_updates_status_and_costs_only(
+    orders_settings_factory,
+):
     engine, repository = await _create_repository()
     publisher = DummyPublisher()
     ib_client = DummyIBClient()
-    settings = OrdersServiceSettings(redis_channel_prefix="test.")
+    settings = orders_settings_factory({"ORDERS_REDIS_CHANNEL_PREFIX": "test."})
     service = OrderExecutionService(
         repository,
         settings,
@@ -517,8 +531,20 @@ async def test_handle_trade_update_updates_status_and_costs_only():
     # ensure trade updates never create duplicate orders
     assert await repository.count(OrderQuery(symbol="AAPL")) == 1
 
-    status_events = [msg for channel, msg in publisher.messages if channel == "test.orders.status"]
-    fill_events = [msg for channel, msg in publisher.messages if channel == "test.orders.fill"]
+    expected_status_channel = (
+        f"{settings.redis_channel_prefix}{settings.redis_status_channel}"
+    )
+    status_events = [
+        msg
+        for channel, msg in publisher.messages
+        if channel == expected_status_channel
+    ]
+    expected_fill_channel = (
+        f"{settings.redis_channel_prefix}{settings.redis_fill_channel}"
+    )
+    fill_events = [
+        msg for channel, msg in publisher.messages if channel == expected_fill_channel
+    ]
 
     assert len(status_events) >= 2
     assert any(event.get("status") == OrderStatus.FILLED.value for event in status_events)
@@ -529,11 +555,13 @@ async def test_handle_trade_update_updates_status_and_costs_only():
     await engine.dispose()
 
 
-async def test_cancel_order_updates_status_and_notifies_publisher():
+async def test_cancel_order_updates_status_and_notifies_publisher(
+    orders_settings_factory,
+):
     engine, repository = await _create_repository()
     publisher = DummyPublisher()
     ib_client = DummyIBClient()
-    settings = OrdersServiceSettings(redis_channel_prefix="orders.")
+    settings = orders_settings_factory({"ORDERS_REDIS_CHANNEL_PREFIX": "orders."})
     service = OrderExecutionService(
         repository,
         settings,
@@ -558,7 +586,14 @@ async def test_cancel_order_updates_status_and_notifies_publisher():
     assert cancelled.status is OrderStatus.CANCELLED
     assert int(str(external_identifier)) in ib_client.cancelled
 
-    status_events = [msg for channel, msg in publisher.messages if channel == "orders.orders.status"]
+    expected_status_channel = (
+        f"{settings.redis_channel_prefix}{settings.redis_status_channel}"
+    )
+    status_events = [
+        msg
+        for channel, msg in publisher.messages
+        if channel == expected_status_channel
+    ]
     assert any(event.get("status") == OrderStatus.CANCELLED.value for event in status_events)
 
     stored = await repository.get_by_id(record.id)
@@ -569,11 +604,13 @@ async def test_cancel_order_updates_status_and_notifies_publisher():
     await engine.dispose()
 
 
-async def test_cancel_order_without_external_identifier_updates_locally():
+async def test_cancel_order_without_external_identifier_updates_locally(
+    orders_settings_factory,
+):
     engine, repository = await _create_repository()
     publisher = DummyPublisher()
     ib_client = DummyIBClient()
-    settings = OrdersServiceSettings()
+    settings = orders_settings_factory()
     service = OrderExecutionService(
         repository,
         settings,
@@ -605,11 +642,11 @@ async def test_cancel_order_without_external_identifier_updates_locally():
     await engine.dispose()
 
 
-async def test_cancel_all_orders_collects_failures():
+async def test_cancel_all_orders_collects_failures(orders_settings_factory):
     engine, repository = await _create_repository()
     publisher = DummyPublisher()
     ib_client = DummyIBClient()
-    settings = OrdersServiceSettings()
+    settings = orders_settings_factory()
     service = OrderExecutionService(
         repository,
         settings,
@@ -653,11 +690,11 @@ async def test_cancel_all_orders_collects_failures():
     await engine.dispose()
 
 
-async def test_sync_with_broker_polls_and_updates():
+async def test_sync_with_broker_polls_and_updates(orders_settings_factory):
     engine, repository = await _create_repository()
     publisher = DummyPublisher()
     ib_client = PollingIBClient()
-    settings = OrdersServiceSettings(redis_channel_prefix="test.")
+    settings = orders_settings_factory({"ORDERS_REDIS_CHANNEL_PREFIX": "test."})
     service = OrderExecutionService(
         repository,
         settings,
