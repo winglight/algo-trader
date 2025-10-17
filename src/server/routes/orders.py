@@ -16,6 +16,7 @@ from ..orders import (
     OrderServiceClient,
     OrderServiceResponseError,
     OrderServiceUnavailable,
+    OrderSyncResponse,
 )
 from ..security import AuthenticatedUser, get_current_user
 from ..account import (
@@ -494,6 +495,30 @@ async def cancel_all_orders(
     except OrderServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
     return dict(result)
+
+
+@router.post(
+    "/sync",
+    summary="Synchronise order state with the downstream broker",
+)
+async def sync_orders(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_orders_client(request)
+    try:
+        result: OrderSyncResponse = await client.sync_orders()
+    except OrderServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except OrderServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    return {
+        "updated": [record.model_dump() for record in result.updated],
+        "received_at": result.received_at.isoformat(),
+    }
 
 
 compat_router.include_router(router)
