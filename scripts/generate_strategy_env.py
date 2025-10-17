@@ -7,17 +7,29 @@ import argparse
 import os
 import sys
 from pathlib import Path
-from textwrap import dedent
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from _env_shared import load_shared_env_values
-from src.ib.config import IBGatewaySettings
-from src.strategy_service.config import load_strategy_service_settings
+from _env_shared import (
+    apply_overrides,
+    apply_root_env_overrides,
+    load_env_file,
+    load_shared_env_values,
+    render_env_template,
+    set_value_from_template,
+)
+from src.market_data.config import load_market_data_example_defaults
+from src.strategy_service.config import (
+    load_strategy_example_defaults,
+    load_strategy_service_settings,
+)
 
 from scripts.pubsub_channels import resolve_market_data_channels
+
+
+TEMPLATE_PATH = ROOT_DIR / "config/strategy_service.env.example"
 
 
 def _serialise_cors(values: tuple[str, ...]) -> str:
@@ -32,15 +44,58 @@ def _serialise_periods(values: tuple[str, ...]) -> str:
     return ",".join(values)
 
 
+def _serialise_instruments(values: tuple[tuple[str, str | None], ...]) -> str:
+    if not values:
+        return ""
+    formatted: list[str] = []
+    for symbol, timeframe in values:
+        if timeframe:
+            formatted.append(f"{symbol}:{timeframe}")
+        else:
+            formatted.append(symbol)
+    return ",".join(formatted)
+
+
 def _default_content() -> str:
+    template_values = load_env_file(TEMPLATE_PATH, keep_quotes=True)
+    template_defaults = load_env_file(TEMPLATE_PATH, keep_quotes=False)
+    config: dict[str, str] = dict(template_values)
+
     env = dict(os.environ)
+    project_env = load_env_file(ROOT_DIR / ".env", keep_quotes=False)
+    base_defaults: dict[str, str] = {}
+    base_defaults.update(load_strategy_example_defaults())
+    base_defaults.update(load_market_data_example_defaults())
+    base_defaults.update(template_defaults)
+    base_defaults.update(project_env)
+    for key, value in base_defaults.items():
+        if key not in env and value is not None and value != "":
+            env[key] = value
 
     service_settings = load_strategy_service_settings(env)
     market_channels = resolve_market_data_channels(env)
 
-    shared_env = load_shared_env_values()
-    shared_env_with_quotes = load_shared_env_values(
-        ("MARIADB_URL",), keep_quotes=True, prefer_env=False
+    shared_env = load_shared_env_values(
+        (
+            "LOG_DIR",
+            "LOG_LEVEL",
+            "LOG_STREAM",
+            "REDIS_URL",
+            "MARIADB_URL",
+            "MARIADB_POOL_SIZE",
+            "MARIADB_MAX_OVERFLOW",
+            "MARIADB_POOL_RECYCLE",
+            "IB_GATEWAY_HOST",
+            "IB_GATEWAY_PORT",
+            "IB_CLIENT_ID",
+            "IB_CONNECT_TIMEOUT",
+            "IB_READ_ONLY",
+            "IB_ACCOUNT",
+            "IB_MARKET_DATA_DEPTH_ROWS",
+            "IB_MARKET_DATA_QUEUE_SIZE",
+        ),
+        keep_quotes=True,
+        prefer_env=False,
     )
     shared_orders_env = load_shared_env_values(
         (
@@ -50,30 +105,20 @@ def _default_content() -> str:
             "ORDERS_REDIS_STATUS_CHANNEL",
             "ORDERS_REDIS_FILL_CHANNEL",
         ),
-        prefer_env=True,
+        prefer_env=False,
     )
-    redis_url = shared_env["REDIS_URL"]
-    log_dir = shared_env.get("LOG_DIR", "logs")
-    log_level = shared_env.get("LOG_LEVEL", "INFO") or "INFO"
-    log_stream = shared_env.get("LOG_STREAM", "1") or "1"
-    mariadb_url = env.get("MARIADB_URL") or shared_env_with_quotes["MARIADB_URL"]
-    mariadb_pool_size = env.get("MARIADB_POOL_SIZE", "5")
-    mariadb_max_overflow = env.get("MARIADB_MAX_OVERFLOW", "10")
-    mariadb_pool_recycle = env.get("MARIADB_POOL_RECYCLE", "1800")
-    mariadb_echo = env.get("MARIADB_ECHO", "false").strip().lower()
-    if mariadb_echo not in {"true", "false"}:
-        mariadb_echo = "false"
 
-    base_ib = IBGatewaySettings()
-    ib_host = shared_env["IB_GATEWAY_HOST"] or base_ib.host
-    try:
-        ib_port = int(shared_env["IB_GATEWAY_PORT"])
-    except (TypeError, ValueError):
-        ib_port = base_ib.port
-    ib_settings = IBGatewaySettings(host=ib_host, port=ib_port)
+    mariadb_echo = env.get("MARIADB_ECHO")
+    if mariadb_echo is None:
+        mariadb_echo = template_defaults.get("MARIADB_ECHO", "false")
+    mariadb_echo_normalised = str(mariadb_echo).strip().lower()
+    if mariadb_echo_normalised not in {"true", "false"}:
+        mariadb_echo_normalised = "false"
 
     performance_periods = _serialise_periods(service_settings.performance_periods)
-
+    market_data_symbols = _serialise_instruments(
+        service_settings.market_data_rest_instruments
+    )
     strategy_orders_base_url = (
         (shared_orders_env.get("ORDERS_SERVICE_URL") or "").strip()
         or (service_settings.orders_service_base_url or "")
@@ -100,91 +145,66 @@ def _default_content() -> str:
     if not strategy_orders_fill_channel:
         strategy_orders_fill_channel = service_settings.orders_fill_channel
 
-    return (
-        dedent(
-            f"""
-            # Strategy service environment configuration
-            # Generated from scripts/generate_strategy_env.py
-            #
-            # Copy this file to `.env.strategy`（或类似路径）后根据部署环境调整。
-            # 服务会读取这些变量构建 FastAPI、Redis 推送与指标调度设置，
-            # 并保留 IB 连接参数以便需要时复用。
-            # 参阅 docs/ib_service_client_template.md 与 docs/ib_connection_manager.md
-            # 获取 IB 连接的详细说明。
+    computed_values = {
+        "STRATEGY_APP_NAME": service_settings.app_name,
+        "STRATEGY_APP_VERSION": service_settings.version,
+        "STRATEGY_APP_DEBUG": service_settings.debug,
+        "STRATEGY_DOCS_URL": service_settings.docs_url or "/docs",
+        "STRATEGY_REDOC_URL": service_settings.redoc_url or "/docs",
+        "STRATEGY_OPENAPI_URL": service_settings.openapi_url,
+        "STRATEGY_REQUEST_ID_HEADER": service_settings.request_id_header,
+        "STRATEGY_CORS_ENABLED": service_settings.cors_enabled,
+        "STRATEGY_CORS_ALLOW_ORIGINS": _serialise_cors(
+            service_settings.cors_allow_origins
+        ),
+        "STRATEGY_CORS_ALLOW_METHODS": _serialise_cors(
+            service_settings.cors_allow_methods
+        ),
+        "STRATEGY_CORS_ALLOW_HEADERS": _serialise_cors(
+            service_settings.cors_allow_headers
+        ),
+        "STRATEGY_STATUS_CHANNEL": service_settings.status_channel,
+        "STRATEGY_METRICS_CHANNEL": service_settings.metrics_channel,
+        "STRATEGY_PUBLISH_STATUS_EVENTS": service_settings.publish_status_events,
+        "STRATEGY_PUBLISH_METRIC_EVENTS": service_settings.publish_metric_events,
+        "MARKET_DATA_REDIS_CHANNEL_PREFIX": market_channels[
+            "MARKET_DATA_REDIS_CHANNEL_PREFIX"
+        ],
+        "MARKET_DATA_REDIS_DOM_CHANNEL": market_channels[
+            "MARKET_DATA_REDIS_DOM_CHANNEL"
+        ],
+        "MARKET_DATA_REDIS_TICKER_CHANNEL": market_channels[
+            "MARKET_DATA_REDIS_TICKER_CHANNEL"
+        ],
+        "MARKET_DATA_REDIS_BAR_CHANNEL": market_channels[
+            "MARKET_DATA_REDIS_BAR_CHANNEL"
+        ],
+        "STRATEGY_METRICS_REFRESH_INTERVAL": service_settings.metrics_refresh_interval,
+        "STRATEGY_PERFORMANCE_PERIODS": performance_periods,
+        "STRATEGY_SOURCE_DIR": service_settings.strategy_source_dir,
+        "STRATEGY_PACKAGE": service_settings.strategy_package,
+        "STRATEGY_MARKET_DATA_BASE_URL": service_settings.market_data_rest_base_url or "",
+        "STRATEGY_MARKET_DATA_TIMEOUT": service_settings.market_data_rest_timeout,
+        "STRATEGY_MARKET_DATA_SYMBOLS": market_data_symbols,
+        "STRATEGY_MARKET_DATA_DOM_THROTTLE_SECONDS": service_settings.market_data_dom_throttle_seconds,
+        "STRATEGY_MARKET_DATA_TICKER_THROTTLE_SECONDS": service_settings.market_data_ticker_throttle_seconds,
+        "STRATEGY_MARKET_DATA_BAR_THROTTLE_SECONDS": service_settings.market_data_bar_throttle_seconds,
+        "STRATEGY_ORDERS_BASE_URL": strategy_orders_base_url,
+        "STRATEGY_ORDERS_TIMEOUT": strategy_orders_timeout,
+        "STRATEGY_ORDERS_CHANNEL_PREFIX": strategy_orders_channel_prefix,
+        "STRATEGY_ORDERS_STATUS_CHANNEL": strategy_orders_status_channel,
+        "STRATEGY_ORDERS_FILL_CHANNEL": strategy_orders_fill_channel,
+        "MARIADB_ECHO": mariadb_echo_normalised,
+    }
 
-            # FastAPI metadata
-            STRATEGY_APP_NAME="{service_settings.app_name}"
-            STRATEGY_APP_VERSION="{service_settings.version}"
-            STRATEGY_APP_DEBUG={str(service_settings.debug).lower()}
-            STRATEGY_DOCS_URL="{service_settings.docs_url or '/docs'}"
-            STRATEGY_REDOC_URL="{service_settings.redoc_url or '/docs'}"
-            STRATEGY_OPENAPI_URL="{service_settings.openapi_url}"
+    for key, value in computed_values.items():
+        set_value_from_template(config, template_values, key, value)
 
-            # Request correlation
-            STRATEGY_REQUEST_ID_HEADER="{service_settings.request_id_header}"
+    apply_overrides(config, shared_env)
 
-            # CORS configuration
-            STRATEGY_CORS_ENABLED={str(service_settings.cors_enabled).lower()}
-            STRATEGY_CORS_ALLOW_ORIGINS={_serialise_cors(service_settings.cors_allow_origins)}
-            STRATEGY_CORS_ALLOW_METHODS={_serialise_cors(service_settings.cors_allow_methods)}
-            STRATEGY_CORS_ALLOW_HEADERS={_serialise_cors(service_settings.cors_allow_headers)}
+    apply_root_env_overrides(config)
 
-            # Redis publish/subscribe channels
-            STRATEGY_STATUS_CHANNEL="{service_settings.status_channel}"
-            STRATEGY_METRICS_CHANNEL="{service_settings.metrics_channel}"
-            STRATEGY_PUBLISH_STATUS_EVENTS={str(service_settings.publish_status_events).lower()}
-            STRATEGY_PUBLISH_METRIC_EVENTS={str(service_settings.publish_metric_events).lower()}
-
-            # Market data subscription channels (shared with market_data & risk services)
-            MARKET_DATA_REDIS_CHANNEL_PREFIX="{market_channels['MARKET_DATA_REDIS_CHANNEL_PREFIX']}"
-            MARKET_DATA_REDIS_DOM_CHANNEL="{market_channels['MARKET_DATA_REDIS_DOM_CHANNEL']}"
-            MARKET_DATA_REDIS_TICKER_CHANNEL="{market_channels['MARKET_DATA_REDIS_TICKER_CHANNEL']}"
-            MARKET_DATA_REDIS_BAR_CHANNEL="{market_channels['MARKET_DATA_REDIS_BAR_CHANNEL']}"
-
-            # Metrics scheduling
-            STRATEGY_METRICS_REFRESH_INTERVAL={service_settings.metrics_refresh_interval}
-            STRATEGY_PERFORMANCE_PERIODS="{performance_periods}"
-
-            # Orders service REST integration
-            STRATEGY_ORDERS_BASE_URL="{strategy_orders_base_url}"
-            STRATEGY_ORDERS_TIMEOUT={strategy_orders_timeout}
-
-            # Orders service publish/subscribe channels (shared with the Orders service)
-            STRATEGY_ORDERS_CHANNEL_PREFIX="{strategy_orders_channel_prefix}"
-            STRATEGY_ORDERS_STATUS_CHANNEL="{strategy_orders_status_channel}"
-            STRATEGY_ORDERS_FILL_CHANNEL="{strategy_orders_fill_channel}"
-
-            # Logging configuration
-            LOG_DIR={log_dir}
-            LOG_LEVEL={log_level}
-            LOG_STREAM={log_stream}
-
-            # Shared directories
-            DATA_DIR=data
-
-            # Shared Redis connection
-            REDIS_URL={redis_url}
-
-            # MariaDB connection (inherits values from the root `.env`)
-            MARIADB_URL={mariadb_url}
-            MARIADB_POOL_SIZE={mariadb_pool_size}
-            MARIADB_MAX_OVERFLOW={mariadb_max_overflow}
-            MARIADB_POOL_RECYCLE={mariadb_pool_recycle}
-            MARIADB_ECHO={mariadb_echo}
-
-            # IB Gateway connection (optional)
-            IB_GATEWAY_HOST={ib_settings.host}
-            IB_GATEWAY_PORT={ib_settings.port}
-            IB_CLIENT_ID={ib_settings.client_id}
-            IB_CONNECT_TIMEOUT={ib_settings.connect_timeout}
-            IB_READ_ONLY={str(ib_settings.read_only).lower()}
-            IB_ACCOUNT="{ib_settings.account or ''}"
-            IB_MARKET_DATA_DEPTH_ROWS={ib_settings.market_data_depth_rows}
-            IB_MARKET_DATA_QUEUE_SIZE={ib_settings.market_data_queue_size}
-            """
-        ).strip()
-        + "\n"
-    )
+    return render_env_template(TEMPLATE_PATH, config)
 
 
 def generate_strategy_env(path: Path, *, overwrite: bool = False) -> Path:

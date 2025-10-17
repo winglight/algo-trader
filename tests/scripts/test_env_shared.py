@@ -15,6 +15,11 @@ def tmp_env_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
     monkeypatch.delenv("MARIADB_URL", raising=False)
     monkeypatch.setattr(_env_shared, "ROOT_DIR", tmp_path)
+    example_file = tmp_path / ".env.example"
+    example_file.write_text(
+        "MARIADB_URL=mariadb://template_user:template@db.example.com:3306/template\n",
+        encoding="utf-8",
+    )
     return tmp_path
 
 
@@ -32,6 +37,17 @@ def test_load_shared_env_values_reads_bom_prefixed_keys(tmp_env_root: Path) -> N
     assert (
         values["MARIADB_URL"]
         == "mariadb://custom_user:secret@db.example.com:3306/prod"
+    )
+
+
+def test_load_shared_env_values_falls_back_to_example(tmp_env_root: Path) -> None:
+    """Values default to the `.env.example` template when `.env` is absent."""
+
+    values = _env_shared.load_shared_env_values(("MARIADB_URL",))
+
+    assert (
+        values["MARIADB_URL"]
+        == "mariadb://template_user:template@db.example.com:3306/template"
     )
 
 
@@ -111,6 +127,8 @@ def test_load_shared_env_values_still_falls_back_to_environ(
 ) -> None:
     """Environment variables remain a fallback when `.env` lacks the key."""
 
+    example_path = tmp_env_root / ".env.example"
+    example_path.unlink()
     monkeypatch.setenv(
         "MARIADB_URL", "mariadb://env_user:secret@db.example.com:3306/prod"
     )

@@ -25,8 +25,7 @@ class _StubPubSub:
         return _generator()
 
 
-def _create_app() -> tuple[TestClient, StrategyServiceResources, FastAPI]:
-    settings = StrategyServiceSettings()
+def _create_app(settings: StrategyServiceSettings) -> tuple[TestClient, StrategyServiceResources, FastAPI]:
     resources = StrategyServiceResources()
     resources.initialise(settings)
     resources.set_market_data_dependencies(pubsub=_StubPubSub())
@@ -48,8 +47,9 @@ def _create_app() -> tuple[TestClient, StrategyServiceResources, FastAPI]:
     return client, resources, app
 
 
-def test_strategy_routes_crud_flow():
-    client, resources, app = _create_app()
+def test_strategy_routes_crud_flow(strategy_settings_factory):
+    settings = strategy_settings_factory({"publish_status_events": False})
+    client, resources, app = _create_app(settings)
     runner = app.state.strategy_runner
 
     with client:
@@ -111,8 +111,10 @@ def test_strategy_routes_crud_flow():
     asyncio.run(resources.metrics_scheduler.shutdown())
 
 
-def test_strategy_detail_includes_parameter_definitions_for_persisted_record() -> None:
-    settings = StrategyServiceSettings()
+def test_strategy_detail_includes_parameter_definitions_for_persisted_record(
+    strategy_settings_factory,
+) -> None:
+    settings = strategy_settings_factory({"publish_status_events": False})
     db_settings = DatabaseSettings(dsn="sqlite+memory://")
     engine = create_async_engine(db_settings)
     session_factory = create_session_factory(engine)
@@ -171,8 +173,9 @@ def test_strategy_detail_includes_parameter_definitions_for_persisted_record() -
     asyncio.run(resources.metrics_scheduler.shutdown())
 
 
-def test_strategy_runtime_endpoint_prefers_dom_telemetry():
-    client, resources, app = _create_app()
+def test_strategy_runtime_endpoint_prefers_dom_telemetry(strategy_settings_factory):
+    settings = strategy_settings_factory({"publish_status_events": False})
+    client, resources, app = _create_app(settings)
     runner = app.state.strategy_runner
     telemetry = resources.runtime_telemetry
     assert telemetry is not None

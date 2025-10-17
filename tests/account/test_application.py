@@ -11,7 +11,7 @@ pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient
 
-from src.account import AccountServiceResources, AccountServiceSettings, create_app
+from src.account import AccountServiceResources, create_app
 from src.account.service import AccountDataService, AccountDataUnavailable
 from src.app_logging.config import LoggingConfig
 from src.ib.client import AccountSummaryItem, PositionItem
@@ -90,7 +90,9 @@ class DummyIBClient:
 
 
 @pytest.mark.anyio("asyncio")
-async def test_create_app_initialises_dependencies(tmp_path, monkeypatch) -> None:
+async def test_create_app_initialises_dependencies(
+    tmp_path, monkeypatch, account_settings_factory
+) -> None:
     monkeypatch.setenv("ACCOUNT_AUTO_CONFIGURE_IB", "0")
     log_dir = tmp_path / "logs"
     logging_config = LoggingConfig(
@@ -131,7 +133,7 @@ async def test_create_app_initialises_dependencies(tmp_path, monkeypatch) -> Non
         queues={queue.name: queue},
     )
 
-    settings = AccountServiceSettings(cors_enabled=False)
+    settings = account_settings_factory({"ACCOUNT_CORS_ENABLED": False})
     app = create_app(settings=settings, resources=resources)
 
     assert app.state.settings is settings
@@ -160,7 +162,9 @@ async def test_create_app_initialises_dependencies(tmp_path, monkeypatch) -> Non
 
 
 @pytest.mark.anyio("asyncio")
-async def test_create_app_auto_configures_ib_factory(monkeypatch) -> None:
+async def test_create_app_auto_configures_ib_factory(
+    monkeypatch, account_settings_factory
+) -> None:
     monkeypatch.delenv("ACCOUNT_AUTO_CONFIGURE_IB", raising=False)
     monkeypatch.setenv("IB_GATEWAY_HOST", "ib-gateway")
     monkeypatch.setenv("IB_GATEWAY_PORT", "4002")
@@ -179,7 +183,12 @@ async def test_create_app_auto_configures_ib_factory(monkeypatch) -> None:
     monkeypatch.setattr("src.account.application.IBAsyncClient", DummyAutoClient)
 
     resources = AccountServiceResources()
-    settings = AccountServiceSettings(publish_on_startup=False, cors_enabled=False)
+    settings = account_settings_factory(
+        {
+            "ACCOUNT_PUBLISH_ON_STARTUP": False,
+            "ACCOUNT_CORS_ENABLED": False,
+        }
+    )
 
     app = create_app(settings=settings, resources=resources)
 
@@ -195,12 +204,14 @@ async def test_create_app_auto_configures_ib_factory(monkeypatch) -> None:
 
 
 def test_create_app_configures_logging_when_not_provided(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    account_settings_factory,
 ) -> None:
     monkeypatch.setenv("LOG_DIRECTORY", str(tmp_path))
     monkeypatch.setenv("LOG_STREAM", "0")
 
-    settings = AccountServiceSettings(cors_enabled=False)
+    settings = account_settings_factory({"ACCOUNT_CORS_ENABLED": False})
     app = create_app(settings=settings)
 
     resources = app.state.resources
@@ -247,7 +258,7 @@ def _build_positions(account: str) -> list[PositionItem]:
 
 
 @pytest.mark.anyio("asyncio")
-async def test_account_endpoint_uses_cache(tmp_path) -> None:
+async def test_account_endpoint_uses_cache(tmp_path, account_settings_factory) -> None:
     redis_manager = DummyRedisManager()
     account_id = "DU111111"
     ib_client = DummyIBClient(_build_summary(account_id), _build_positions(account_id))
@@ -256,9 +267,11 @@ async def test_account_endpoint_uses_cache(tmp_path) -> None:
         redis_manager=redis_manager,
         ib_client_factory=lambda: ib_client,  # type: ignore[arg-type]
     )
-    settings = AccountServiceSettings(
-        cors_enabled=False,
-        publish_on_startup=False,
+    settings = account_settings_factory(
+        {
+            "ACCOUNT_CORS_ENABLED": False,
+            "ACCOUNT_PUBLISH_ON_STARTUP": False,
+        }
     )
 
     app = create_app(settings=settings, resources=resources)
@@ -285,7 +298,7 @@ async def test_account_endpoint_uses_cache(tmp_path) -> None:
 
 
 @pytest.mark.anyio("asyncio")
-async def test_positions_endpoint_returns_positions() -> None:
+async def test_positions_endpoint_returns_positions(account_settings_factory) -> None:
     redis_manager = DummyRedisManager()
     account_id = "DU222222"
     ib_client = DummyIBClient(_build_summary(account_id), _build_positions(account_id))
@@ -294,9 +307,11 @@ async def test_positions_endpoint_returns_positions() -> None:
         redis_manager=redis_manager,
         ib_client_factory=lambda: ib_client,  # type: ignore[arg-type]
     )
-    settings = AccountServiceSettings(
-        cors_enabled=False,
-        publish_on_startup=False,
+    settings = account_settings_factory(
+        {
+            "ACCOUNT_CORS_ENABLED": False,
+            "ACCOUNT_PUBLISH_ON_STARTUP": False,
+        }
     )
 
     app = create_app(settings=settings, resources=resources)
@@ -309,21 +324,38 @@ async def test_positions_endpoint_returns_positions() -> None:
         assert data["count"] == 2
         assert len(data["positions"]) == 2
         for position in data["positions"]:
-            assert position["price_scale"] == pytest.approx(1.0)
-            assert position["price_scale_source"] == "default"
+            symbol = position.get("symbol")
+            sec_type = position.get("sec_type")
+            expected_scale = 1.0
+            if isinstance(symbol, str):
+                expected_scale = settings.price_normalization_rules.get(
+                    symbol, expected_scale
+                )
+            if isinstance(symbol, str) and isinstance(sec_type, str):
+                sec_rule_key = f"{sec_type}:{symbol}"
+                expected_scale = settings.price_normalization_rules.get(
+                    sec_rule_key, expected_scale
+                )
+            assert position["price_scale"] == pytest.approx(expected_scale)
+            if expected_scale != 1.0:
+                assert position["price_scale_source"].startswith("rule.")
+            else:
+                assert position["price_scale_source"] == "default"
         assert ib_client.summary_calls == 1
         assert ib_client.positions_calls == 1
 
 
 @pytest.mark.anyio("asyncio")
-async def test_account_subscription_publishes_to_redis() -> None:
+async def test_account_subscription_publishes_to_redis(account_settings_factory) -> None:
     redis_manager = DummyRedisManager()
     account_id = "DU333333"
     ib_client = DummyIBClient(_build_summary(account_id), _build_positions(account_id))
-    settings = AccountServiceSettings(
-        publish_on_startup=False,
-        subscription_poll_interval=0.05,
-        redis_channel_prefix="test:",
+    settings = account_settings_factory(
+        {
+            "ACCOUNT_PUBLISH_ON_STARTUP": False,
+            "ACCOUNT_SUBSCRIPTION_POLL_INTERVAL": 0.05,
+            "ACCOUNT_REDIS_CHANNEL_PREFIX": "test:",
+        }
     )
     class RecordingTaskQueue(TaskQueue):
         def __init__(self, settings: QueueSettings) -> None:
@@ -361,17 +393,25 @@ async def test_account_subscription_publishes_to_redis() -> None:
     assert queue.inflight() == 0
 
     channels = [channel for channel, _ in redis_manager.client.messages]
-    assert f"test:{settings.redis_account_channel}" in channels
-    assert f"test:{settings.redis_positions_channel}" in channels
+    assert (
+        f"{settings.redis_channel_prefix}{settings.redis_account_channel}" in channels
+    )
+    assert (
+        f"{settings.redis_channel_prefix}{settings.redis_positions_channel}" in channels
+    )
 
 
 @pytest.mark.anyio("asyncio")
-async def test_subscribe_endpoint_handles_missing_ib_factory(monkeypatch) -> None:
+async def test_subscribe_endpoint_handles_missing_ib_factory(
+    monkeypatch, account_settings_factory
+) -> None:
     monkeypatch.setenv("ACCOUNT_AUTO_CONFIGURE_IB", "0")
     resources = AccountServiceResources()
-    settings = AccountServiceSettings(
-        cors_enabled=False,
-        publish_on_startup=False,
+    settings = account_settings_factory(
+        {
+            "ACCOUNT_CORS_ENABLED": False,
+            "ACCOUNT_PUBLISH_ON_STARTUP": False,
+        }
     )
     app = create_app(settings=settings, resources=resources)
 
@@ -381,8 +421,8 @@ async def test_subscribe_endpoint_handles_missing_ib_factory(monkeypatch) -> Non
 
 
 @pytest.mark.anyio("asyncio")
-async def test_account_service_requires_ib_client() -> None:
-    settings = AccountServiceSettings(publish_on_startup=False)
+async def test_account_service_requires_ib_client(account_settings_factory) -> None:
+    settings = account_settings_factory({"ACCOUNT_PUBLISH_ON_STARTUP": False})
     service = AccountDataService(settings, ib_client_factory=None, redis_manager=None)
 
     with pytest.raises(AccountDataUnavailable):
@@ -390,7 +430,9 @@ async def test_account_service_requires_ib_client() -> None:
 
 
 @pytest.mark.anyio("asyncio")
-async def test_subscribe_and_unsubscribe_endpoints_drive_scheduler() -> None:
+async def test_subscribe_and_unsubscribe_endpoints_drive_scheduler(
+    account_settings_factory,
+) -> None:
     redis_manager = DummyRedisManager()
     account_id = "DU444444"
     ib_client = DummyIBClient(_build_summary(account_id), _build_positions(account_id))
@@ -415,12 +457,14 @@ async def test_subscribe_and_unsubscribe_endpoints_drive_scheduler() -> None:
         ib_client_factory=lambda: ib_client,  # type: ignore[arg-type]
         queues={queue.name: queue},
     )
-    settings = AccountServiceSettings(
-        cors_enabled=False,
-        publish_on_startup=False,
-        subscription_queue_name=queue.name,
-        subscription_poll_interval=0.05,
-        redis_channel_prefix="test:",
+    settings = account_settings_factory(
+        {
+            "ACCOUNT_CORS_ENABLED": False,
+            "ACCOUNT_PUBLISH_ON_STARTUP": False,
+            "ACCOUNT_SUBSCRIPTION_QUEUE": queue.name,
+            "ACCOUNT_SUBSCRIPTION_POLL_INTERVAL": 0.05,
+            "ACCOUNT_REDIS_CHANNEL_PREFIX": "test:",
+        }
     )
 
     app = create_app(settings=settings, resources=resources)
@@ -446,12 +490,18 @@ async def test_subscribe_and_unsubscribe_endpoints_drive_scheduler() -> None:
     assert "unsubscribe" in actions
 
     channels = [channel for channel, _ in redis_manager.client.messages]
-    assert f"test:{settings.redis_account_channel}" in channels
-    assert f"test:{settings.redis_positions_channel}" in channels
+    assert (
+        f"{settings.redis_channel_prefix}{settings.redis_account_channel}" in channels
+    )
+    assert (
+        f"{settings.redis_channel_prefix}{settings.redis_positions_channel}" in channels
+    )
 
 
 @pytest.mark.anyio("asyncio")
-async def test_positions_endpoint_applies_normalization_rules() -> None:
+async def test_positions_endpoint_applies_normalization_rules(
+    account_settings_factory,
+) -> None:
     redis_manager = DummyRedisManager()
     account_id = "DU555555"
     ib_client = DummyIBClient(
@@ -485,10 +535,12 @@ async def test_positions_endpoint_applies_normalization_rules() -> None:
         ib_client_factory=lambda: ib_client,  # type: ignore[arg-type]
     )
 
-    settings = AccountServiceSettings(
-        cors_enabled=False,
-        publish_on_startup=False,
-        price_normalization_rules={"FUT:MNQ": 0.5},
+    settings = account_settings_factory(
+        {
+            "ACCOUNT_CORS_ENABLED": False,
+            "ACCOUNT_PUBLISH_ON_STARTUP": False,
+            "ACCOUNT_PRICE_NORMALIZATION_RULES": {"FUT:MNQ": 0.5},
+        }
     )
 
     app = create_app(settings=settings, resources=resources)
@@ -509,7 +561,9 @@ async def test_positions_endpoint_applies_normalization_rules() -> None:
 
 
 @pytest.mark.anyio("asyncio")
-async def test_positions_endpoint_uses_default_normalization_rules() -> None:
+async def test_positions_endpoint_uses_default_normalization_rules(
+    account_settings_factory,
+) -> None:
     redis_manager = DummyRedisManager()
     account_id = "DU777777"
     ib_client = DummyIBClient(
@@ -533,9 +587,11 @@ async def test_positions_endpoint_uses_default_normalization_rules() -> None:
         ib_client_factory=lambda: ib_client,  # type: ignore[arg-type]
     )
 
-    settings = AccountServiceSettings(
-        cors_enabled=False,
-        publish_on_startup=False,
+    settings = account_settings_factory(
+        {
+            "ACCOUNT_CORS_ENABLED": False,
+            "ACCOUNT_PUBLISH_ON_STARTUP": False,
+        }
     )
 
     app = create_app(settings=settings, resources=resources)

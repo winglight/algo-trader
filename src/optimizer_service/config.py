@@ -5,11 +5,17 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from datetime import timedelta
+from pathlib import Path
 from typing import Tuple
 
 from ..queue_manager.settings import QueueSettings, RetryPolicy
+from scripts._env_shared import _parse_env_file
 
-__all__ = ["OptimizerServiceSettings", "load_optimizer_service_settings"]
+__all__ = [
+    "OptimizerServiceSettings",
+    "load_optimizer_service_settings",
+    "load_optimizer_example_defaults",
+]
 
 
 @dataclass(slots=True, frozen=True)
@@ -85,80 +91,169 @@ def _coerce_int(value: str | None, *, default: int) -> int:
         return default
 
 
+def _stringify_env_value(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if value is None:
+        return ""
+    if isinstance(value, (tuple, list)):
+        return ",".join(str(item) for item in value)
+    if isinstance(value, dict):
+        return ",".join(f"{key}={value}" for key, value in value.items())
+    return str(value)
+
+
+def load_optimizer_example_defaults() -> dict[str, str]:
+    """Return default environment values for the Optimizer service."""
+
+    root_dir = Path(__file__).resolve().parents[2]
+    example_path = root_dir / "config" / "optimizer_service.env.example"
+    if example_path.exists():
+        return _parse_env_file(example_path)
+
+    defaults = OptimizerServiceSettings()
+    queue_defaults = defaults.queue_settings
+    retry_defaults = queue_defaults.retry_policy
+
+    baseline: dict[str, object] = {
+        "OPTIMIZER_APP_NAME": defaults.app_name,
+        "OPTIMIZER_APP_VERSION": defaults.version,
+        "OPTIMIZER_APP_DEBUG": defaults.debug,
+        "OPTIMIZER_DOCS_URL": defaults.docs_url,
+        "OPTIMIZER_REDOC_URL": defaults.redoc_url,
+        "OPTIMIZER_OPENAPI_URL": defaults.openapi_url,
+        "OPTIMIZER_CORS_ENABLED": defaults.cors_enabled,
+        "OPTIMIZER_CORS_ALLOW_ORIGINS": defaults.cors_allow_origins,
+        "OPTIMIZER_CORS_ALLOW_METHODS": defaults.cors_allow_methods,
+        "OPTIMIZER_CORS_ALLOW_HEADERS": defaults.cors_allow_headers,
+        "OPTIMIZER_REQUEST_ID_HEADER": defaults.request_id_header,
+        "OPTIMIZER_PROGRESS_CHANNEL": defaults.progress_channel,
+        "OPTIMIZER_RESULT_CHANNEL": defaults.result_channel,
+        "OPTIMIZER_PUBLISH_PROGRESS": defaults.publish_progress,
+        "OPTIMIZER_PUBLISH_RESULTS": defaults.publish_results,
+        "OPTIMIZER_STRATEGY_OUTPUT_DIR": defaults.strategy_output_dir,
+        "OPTIMIZER_STRATEGY_PACKAGE": defaults.strategy_package,
+        "OPTIMIZER_QUEUE_NAME": queue_defaults.name,
+        "OPTIMIZER_QUEUE_MAX_SIZE": queue_defaults.max_size,
+        "OPTIMIZER_QUEUE_VISIBILITY_TIMEOUT": queue_defaults.visibility_timeout.total_seconds(),
+        "OPTIMIZER_QUEUE_MAX_ATTEMPTS": retry_defaults.max_attempts,
+        "OPTIMIZER_QUEUE_BASE_DELAY": retry_defaults.base_delay,
+        "OPTIMIZER_QUEUE_BACKOFF_MULTIPLIER": retry_defaults.multiplier,
+        "OPTIMIZER_QUEUE_MAX_DELAY": retry_defaults.max_delay,
+        "OPTIMIZER_WORKER_CONCURRENCY": defaults.worker_concurrency,
+        "OPTIMIZER_WORKER_POLL_INTERVAL": defaults.worker_poll_interval,
+        "OPTIMIZER_UI_ENABLED": defaults.ui_enabled,
+        "OPTIMIZER_UI_INDEX_PATH": defaults.ui_index_path,
+        "OPTIMIZER_UI_COMPARE_PATH": defaults.ui_compare_path,
+        "OPTIMIZER_UI_STATIC_MOUNT": defaults.ui_static_mount,
+        "OPTIMIZER_SERVICE_REGISTRY_ENABLED": defaults.service_registry_enabled,
+        "OPTIMIZER_SERVICE_REGISTRY_NAME": defaults.service_registry_name,
+        "OPTIMIZER_SERVICE_REGISTRY_SCHEME": defaults.service_registry_scheme,
+        "OPTIMIZER_SERVICE_REGISTRY_HOST": defaults.service_registry_host,
+        "OPTIMIZER_SERVICE_REGISTRY_PORT": defaults.service_registry_port,
+        "OPTIMIZER_SERVICE_REGISTRY_URL": defaults.service_registry_url,
+        "OPTIMIZER_SERVICE_REGISTRY_KEY": defaults.service_registry_key,
+        "OPTIMIZER_SERVICE_REGISTRY_HEARTBEAT": defaults.service_registry_heartbeat,
+        "OPTIMIZER_MARKET_DATA_ROOT": defaults.market_data_root,
+        "OPTIMIZER_MARKET_DATA_DOM_SUBDIR": defaults.market_data_dom_subdirectory,
+        "OPTIMIZER_MARKET_DATA_MIN_POINTS": defaults.market_data_min_points,
+    }
+
+    return {key: _stringify_env_value(value) for key, value in baseline.items()}
+
+
+def _normalise_env(env: dict[str, str] | None) -> dict[str, str]:
+    if env is None:
+        return dict(os.environ)
+    return {key: (value if isinstance(value, str) else str(value)) for key, value in env.items() if value is not None}
+
+
 def load_optimizer_service_settings(
     env: dict[str, str] | None = None,
 ) -> OptimizerServiceSettings:
     """Load :class:`OptimizerServiceSettings` from environment variables."""
 
-    env = env or os.environ
+    baseline = load_optimizer_example_defaults()
+    explicit_env = _normalise_env(env)
+
+    env_map: dict[str, str] = dict(baseline)
+    env_map.update(explicit_env)
+
     defaults = OptimizerServiceSettings()
 
-    app_name = env.get("OPTIMIZER_APP_NAME", defaults.app_name)
-    version = env.get("OPTIMIZER_APP_VERSION", defaults.version)
-    debug = _coerce_bool(env.get("OPTIMIZER_APP_DEBUG"), default=defaults.debug)
+    app_name = env_map.get("OPTIMIZER_APP_NAME", defaults.app_name)
+    version = env_map.get("OPTIMIZER_APP_VERSION", defaults.version)
+    debug = _coerce_bool(env_map.get("OPTIMIZER_APP_DEBUG"), default=defaults.debug)
 
-    docs_url = env.get("OPTIMIZER_DOCS_URL", defaults.docs_url or "") or None
-    redoc_url = env.get("OPTIMIZER_REDOC_URL", defaults.redoc_url or "") or None
+    docs_url = env_map.get("OPTIMIZER_DOCS_URL", defaults.docs_url or "") or None
+    redoc_url = env_map.get("OPTIMIZER_REDOC_URL", defaults.redoc_url or "") or None
     if docs_url is None and redoc_url is not None:
         docs_url = redoc_url
     if redoc_url is None:
         redoc_url = docs_url
-    openapi_url = env.get("OPTIMIZER_OPENAPI_URL", defaults.openapi_url)
+    openapi_url = env_map.get("OPTIMIZER_OPENAPI_URL", defaults.openapi_url)
 
     cors_enabled = _coerce_bool(
-        env.get("OPTIMIZER_CORS_ENABLED"), default=defaults.cors_enabled
+        env_map.get("OPTIMIZER_CORS_ENABLED"), default=defaults.cors_enabled
     )
     cors_allow_origins = (
-        _split_env_list(env.get("OPTIMIZER_CORS_ALLOW_ORIGINS"))
+        _split_env_list(env_map.get("OPTIMIZER_CORS_ALLOW_ORIGINS"))
         or defaults.cors_allow_origins
     )
     cors_allow_methods = (
-        _split_env_list(env.get("OPTIMIZER_CORS_ALLOW_METHODS"))
+        _split_env_list(env_map.get("OPTIMIZER_CORS_ALLOW_METHODS"))
         or defaults.cors_allow_methods
     )
     cors_allow_headers = (
-        _split_env_list(env.get("OPTIMIZER_CORS_ALLOW_HEADERS"))
+        _split_env_list(env_map.get("OPTIMIZER_CORS_ALLOW_HEADERS"))
         or defaults.cors_allow_headers
     )
 
-    progress_channel = env.get("OPTIMIZER_PROGRESS_CHANNEL", defaults.progress_channel)
-    result_channel = env.get("OPTIMIZER_RESULT_CHANNEL", defaults.result_channel)
+    progress_channel = env_map.get(
+        "OPTIMIZER_PROGRESS_CHANNEL", defaults.progress_channel
+    )
+    result_channel = env_map.get("OPTIMIZER_RESULT_CHANNEL", defaults.result_channel)
     publish_progress = _coerce_bool(
-        env.get("OPTIMIZER_PUBLISH_PROGRESS"), default=defaults.publish_progress
+        env_map.get("OPTIMIZER_PUBLISH_PROGRESS"), default=defaults.publish_progress
     )
     publish_results = _coerce_bool(
-        env.get("OPTIMIZER_PUBLISH_RESULTS"), default=defaults.publish_results
+        env_map.get("OPTIMIZER_PUBLISH_RESULTS"), default=defaults.publish_results
     )
 
-    strategy_output_dir = env.get("OPTIMIZER_STRATEGY_OUTPUT_DIR", defaults.strategy_output_dir)
-    strategy_package = env.get("OPTIMIZER_STRATEGY_PACKAGE", defaults.strategy_package)
+    strategy_output_dir = env_map.get(
+        "OPTIMIZER_STRATEGY_OUTPUT_DIR", defaults.strategy_output_dir
+    )
+    strategy_package = env_map.get(
+        "OPTIMIZER_STRATEGY_PACKAGE", defaults.strategy_package
+    )
 
     # Queue level overrides fall back to shared queue environment variables when present.
-    queue_name = env.get("OPTIMIZER_QUEUE_NAME", defaults.queue_settings.name)
+    queue_name = env_map.get("OPTIMIZER_QUEUE_NAME", defaults.queue_settings.name)
     max_size = _coerce_int(
-        env.get("OPTIMIZER_QUEUE_MAX_SIZE"),
+        env_map.get("OPTIMIZER_QUEUE_MAX_SIZE"),
         default=defaults.queue_settings.max_size,
     )
     visibility_seconds = _coerce_float(
-        env.get("OPTIMIZER_QUEUE_VISIBILITY_TIMEOUT")
-        or env.get("QUEUE_VISIBILITY_TIMEOUT"),
+        env_map.get("OPTIMIZER_QUEUE_VISIBILITY_TIMEOUT")
+        or env_map.get("QUEUE_VISIBILITY_TIMEOUT"),
         default=defaults.queue_settings.visibility_timeout.total_seconds(),
     )
     retry_max_attempts = _coerce_int(
-        env.get("OPTIMIZER_QUEUE_MAX_ATTEMPTS") or env.get("QUEUE_MAX_ATTEMPTS"),
+        env_map.get("OPTIMIZER_QUEUE_MAX_ATTEMPTS")
+        or env_map.get("QUEUE_MAX_ATTEMPTS"),
         default=defaults.queue_settings.retry_policy.max_attempts,
     )
     retry_base_delay = _coerce_float(
-        env.get("OPTIMIZER_QUEUE_BASE_DELAY") or env.get("QUEUE_BASE_DELAY"),
+        env_map.get("OPTIMIZER_QUEUE_BASE_DELAY") or env_map.get("QUEUE_BASE_DELAY"),
         default=defaults.queue_settings.retry_policy.base_delay,
     )
     retry_multiplier = _coerce_float(
-        env.get("OPTIMIZER_QUEUE_BACKOFF_MULTIPLIER")
-        or env.get("QUEUE_BACKOFF_MULTIPLIER"),
+        env_map.get("OPTIMIZER_QUEUE_BACKOFF_MULTIPLIER")
+        or env_map.get("QUEUE_BACKOFF_MULTIPLIER"),
         default=defaults.queue_settings.retry_policy.multiplier,
     )
     retry_max_delay = _coerce_float(
-        env.get("OPTIMIZER_QUEUE_MAX_DELAY") or env.get("QUEUE_MAX_DELAY"),
+        env_map.get("OPTIMIZER_QUEUE_MAX_DELAY") or env_map.get("QUEUE_MAX_DELAY"),
         default=defaults.queue_settings.retry_policy.max_delay,
     )
 
@@ -175,34 +270,35 @@ def load_optimizer_service_settings(
     )
 
     worker_concurrency = _coerce_int(
-        env.get("OPTIMIZER_WORKER_CONCURRENCY"), default=defaults.worker_concurrency
+        env_map.get("OPTIMIZER_WORKER_CONCURRENCY"),
+        default=defaults.worker_concurrency,
     )
     worker_poll_interval = _coerce_float(
-        env.get("OPTIMIZER_WORKER_POLL_INTERVAL"),
+        env_map.get("OPTIMIZER_WORKER_POLL_INTERVAL"),
         default=defaults.worker_poll_interval,
     )
 
     ui_enabled = _coerce_bool(
-        env.get("OPTIMIZER_UI_ENABLED"), default=defaults.ui_enabled
+        env_map.get("OPTIMIZER_UI_ENABLED"), default=defaults.ui_enabled
     )
-    ui_index_path = env.get(
+    ui_index_path = env_map.get(
         "OPTIMIZER_UI_INDEX_PATH", defaults.ui_index_path
     ) or defaults.ui_index_path
-    ui_compare_path = env.get(
+    ui_compare_path = env_map.get(
         "OPTIMIZER_UI_COMPARE_PATH", defaults.ui_compare_path
     ) or defaults.ui_compare_path
-    ui_static_mount = env.get(
+    ui_static_mount = env_map.get(
         "OPTIMIZER_UI_STATIC_MOUNT", defaults.ui_static_mount
     ) or defaults.ui_static_mount
 
-    market_data_root = env.get(
+    market_data_root = env_map.get(
         "OPTIMIZER_MARKET_DATA_ROOT", defaults.market_data_root
     ) or defaults.market_data_root
-    market_data_dom_subdirectory = env.get(
+    market_data_dom_subdirectory = env_map.get(
         "OPTIMIZER_MARKET_DATA_DOM_SUBDIR", defaults.market_data_dom_subdirectory
     ) or defaults.market_data_dom_subdirectory
     market_data_min_points = _coerce_int(
-        env.get("OPTIMIZER_MARKET_DATA_MIN_POINTS"),
+        env_map.get("OPTIMIZER_MARKET_DATA_MIN_POINTS"),
         default=defaults.market_data_min_points,
     )
 
@@ -217,7 +313,7 @@ def load_optimizer_service_settings(
         cors_allow_origins=cors_allow_origins,
         cors_allow_methods=cors_allow_methods,
         cors_allow_headers=cors_allow_headers,
-        request_id_header=env.get(
+        request_id_header=env_map.get(
             "OPTIMIZER_REQUEST_ID_HEADER", defaults.request_id_header
         ),
         progress_channel=progress_channel,
@@ -234,33 +330,33 @@ def load_optimizer_service_settings(
         ui_compare_path=ui_compare_path,
         ui_static_mount=ui_static_mount,
         service_registry_enabled=_coerce_bool(
-            env.get("OPTIMIZER_SERVICE_REGISTRY_ENABLED"),
+            env_map.get("OPTIMIZER_SERVICE_REGISTRY_ENABLED"),
             default=defaults.service_registry_enabled,
         ),
-        service_registry_name=env.get(
+        service_registry_name=env_map.get(
             "OPTIMIZER_SERVICE_REGISTRY_NAME", defaults.service_registry_name
         ),
-        service_registry_scheme=env.get(
+        service_registry_scheme=env_map.get(
             "OPTIMIZER_SERVICE_REGISTRY_SCHEME", defaults.service_registry_scheme
         ),
-        service_registry_host=env.get(
+        service_registry_host=env_map.get(
             "OPTIMIZER_SERVICE_REGISTRY_HOST", defaults.service_registry_host
         ),
         service_registry_port=_coerce_int(
-            env.get("OPTIMIZER_SERVICE_REGISTRY_PORT"),
+            env_map.get("OPTIMIZER_SERVICE_REGISTRY_PORT"),
             default=defaults.service_registry_port,
         ),
         service_registry_url=(
-            env.get(
+            env_map.get(
                 "OPTIMIZER_SERVICE_REGISTRY_URL", defaults.service_registry_url or "",
             )
             or None
         ),
-        service_registry_key=env.get(
+        service_registry_key=env_map.get(
             "OPTIMIZER_SERVICE_REGISTRY_KEY", defaults.service_registry_key
         ),
         service_registry_heartbeat=_coerce_float(
-            env.get("OPTIMIZER_SERVICE_REGISTRY_HEARTBEAT"),
+            env_map.get("OPTIMIZER_SERVICE_REGISTRY_HEARTBEAT"),
             default=defaults.service_registry_heartbeat,
         ),
         market_data_root=market_data_root,

@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Mapping, Tuple
 
 from ..common.pricing_defaults import DEFAULT_PRICE_NORMALIZATION_RULES
+from scripts._env_shared import _parse_env_file
 
-__all__ = ["AccountServiceSettings", "load_account_settings"]
+__all__ = [
+    "AccountServiceSettings",
+    "load_account_settings",
+    "load_account_example_defaults",
+]
 
 
 @dataclass(slots=True, frozen=True)
@@ -57,96 +63,169 @@ def _coerce_bool(value: str | None, *, default: bool) -> bool:
     return value.lower() in {"1", "true", "yes", "on"}
 
 
-def load_account_settings(env: dict[str, str] | None = None) -> AccountServiceSettings:
+def _stringify_env_value(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if value is None:
+        return ""
+    if isinstance(value, (tuple, list)):
+        return ",".join(str(item) for item in value)
+    if isinstance(value, Mapping):
+        return ",".join(f"{key}={value}" for key, value in value.items())
+    return str(value)
+
+
+def load_account_example_defaults() -> dict[str, str]:
+    """Return default environment values for the Account service."""
+
+    root_dir = Path(__file__).resolve().parents[2]
+    example_path = root_dir / "config" / "account.env.example"
+    if example_path.exists():
+        return _parse_env_file(example_path)
+
+    defaults = AccountServiceSettings()
+    baseline: dict[str, object] = {
+        "ACCOUNT_APP_NAME": defaults.app_name,
+        "ACCOUNT_APP_VERSION": defaults.version,
+        "ACCOUNT_APP_DEBUG": defaults.debug,
+        "ACCOUNT_DOCS_URL": defaults.docs_url,
+        "ACCOUNT_REDOC_URL": defaults.redoc_url,
+        "ACCOUNT_OPENAPI_URL": defaults.openapi_url,
+        "ACCOUNT_CORS_ENABLED": defaults.cors_enabled,
+        "ACCOUNT_CORS_ALLOW_ORIGINS": defaults.cors_allow_origins,
+        "ACCOUNT_CORS_ALLOW_METHODS": defaults.cors_allow_methods,
+        "ACCOUNT_CORS_ALLOW_HEADERS": defaults.cors_allow_headers,
+        "ACCOUNT_REDIS_ACCOUNT_CHANNEL": defaults.redis_account_channel,
+        "ACCOUNT_REDIS_POSITIONS_CHANNEL": defaults.redis_positions_channel,
+        "ACCOUNT_REDIS_CHANNEL_PREFIX": defaults.redis_channel_prefix,
+        "ACCOUNT_PUBLISH_ON_STARTUP": defaults.publish_on_startup,
+        "ACCOUNT_SUBSCRIPTION_POLL_INTERVAL": defaults.subscription_poll_interval,
+        "ACCOUNT_SUBSCRIPTION_QUEUE": defaults.subscription_queue_name,
+        "ACCOUNT_REQUEST_ID_HEADER": defaults.request_id_header,
+        "ACCOUNT_SERVICE_REGISTRY_ENABLED": defaults.service_registry_enabled,
+        "ACCOUNT_SERVICE_REGISTRY_NAME": defaults.service_registry_name,
+        "ACCOUNT_SERVICE_REGISTRY_SCHEME": defaults.service_registry_scheme,
+        "ACCOUNT_SERVICE_REGISTRY_HOST": defaults.service_registry_host,
+        "ACCOUNT_SERVICE_REGISTRY_PORT": defaults.service_registry_port,
+        "ACCOUNT_SERVICE_REGISTRY_URL": defaults.service_registry_url,
+        "ACCOUNT_SERVICE_REGISTRY_KEY": defaults.service_registry_key,
+        "ACCOUNT_SERVICE_REGISTRY_HEARTBEAT": defaults.service_registry_heartbeat,
+    }
+
+    if defaults.price_normalization_rules:
+        baseline["ACCOUNT_PRICE_NORMALIZATION_RULES"] = ",".join(
+            f"{symbol}={scale}" for symbol, scale in defaults.price_normalization_rules.items()
+        )
+
+    return {key: _stringify_env_value(value) for key, value in baseline.items()}
+
+
+def _normalise_env(env: Mapping[str, object] | None) -> dict[str, str]:
+    if env is None:
+        return dict(os.environ)
+    normalised: dict[str, str] = {}
+    for key, value in env.items():
+        if value is None:
+            continue
+        normalised[key] = value if isinstance(value, str) else str(value)
+    return normalised
+
+
+def load_account_settings(env: Mapping[str, object] | None = None) -> AccountServiceSettings:
     """Load :class:`AccountServiceSettings` from environment variables."""
 
-    env = env or os.environ
+    baseline = load_account_example_defaults()
+    explicit_env = _normalise_env(env)
+
+    env_map: dict[str, str] = dict(baseline)
+    env_map.update(explicit_env)
+
     defaults = AccountServiceSettings()
 
-    app_name = env.get("ACCOUNT_APP_NAME", defaults.app_name)
-    version = env.get("ACCOUNT_APP_VERSION", defaults.version)
-    debug = _coerce_bool(env.get("ACCOUNT_APP_DEBUG"), default=defaults.debug)
+    app_name = env_map.get("ACCOUNT_APP_NAME", defaults.app_name)
+    version = env_map.get("ACCOUNT_APP_VERSION", defaults.version)
+    debug = _coerce_bool(env_map.get("ACCOUNT_APP_DEBUG"), default=defaults.debug)
 
-    docs_url = env.get("ACCOUNT_DOCS_URL", defaults.docs_url or "") or None
-    redoc_url = env.get("ACCOUNT_REDOC_URL", defaults.redoc_url or "") or None
+    docs_url = env_map.get("ACCOUNT_DOCS_URL", defaults.docs_url or "") or None
+    redoc_url = env_map.get("ACCOUNT_REDOC_URL", defaults.redoc_url or "") or None
     if docs_url is None and redoc_url is not None:
         docs_url = redoc_url
     if redoc_url is None:
         redoc_url = docs_url
-    openapi_url = env.get("ACCOUNT_OPENAPI_URL", defaults.openapi_url)
+    openapi_url = env_map.get("ACCOUNT_OPENAPI_URL", defaults.openapi_url)
 
     cors_enabled = _coerce_bool(
-        env.get("ACCOUNT_CORS_ENABLED"), default=defaults.cors_enabled
+        env_map.get("ACCOUNT_CORS_ENABLED"), default=defaults.cors_enabled
     )
-    cors_allow_origins = _split_env_list(env.get("ACCOUNT_CORS_ALLOW_ORIGINS")) or (
+    cors_allow_origins = _split_env_list(env_map.get("ACCOUNT_CORS_ALLOW_ORIGINS")) or (
         "*",
     )
-    cors_allow_methods = _split_env_list(env.get("ACCOUNT_CORS_ALLOW_METHODS")) or (
+    cors_allow_methods = _split_env_list(env_map.get("ACCOUNT_CORS_ALLOW_METHODS")) or (
         "*",
     )
-    cors_allow_headers = _split_env_list(env.get("ACCOUNT_CORS_ALLOW_HEADERS")) or (
+    cors_allow_headers = _split_env_list(env_map.get("ACCOUNT_CORS_ALLOW_HEADERS")) or (
         "*",
     )
 
-    redis_account_channel = env.get(
+    redis_account_channel = env_map.get(
         "ACCOUNT_REDIS_ACCOUNT_CHANNEL", defaults.redis_account_channel
     )
-    redis_positions_channel = env.get(
+    redis_positions_channel = env_map.get(
         "ACCOUNT_REDIS_POSITIONS_CHANNEL", defaults.redis_positions_channel
     )
-    redis_channel_prefix = env.get(
+    redis_channel_prefix = env_map.get(
         "ACCOUNT_REDIS_CHANNEL_PREFIX", defaults.redis_channel_prefix
     )
     publish_on_startup = _coerce_bool(
-        env.get("ACCOUNT_PUBLISH_ON_STARTUP"), default=defaults.publish_on_startup
+        env_map.get("ACCOUNT_PUBLISH_ON_STARTUP"), default=defaults.publish_on_startup
     )
     subscription_poll_interval = float(
-        env.get(
+        env_map.get(
             "ACCOUNT_SUBSCRIPTION_POLL_INTERVAL",
             str(defaults.subscription_poll_interval),
         )
     )
-    request_id_header = env.get(
+    request_id_header = env_map.get(
         "ACCOUNT_REQUEST_ID_HEADER", defaults.request_id_header
     )
-    subscription_queue_name = env.get(
+    subscription_queue_name = env_map.get(
         "ACCOUNT_SUBSCRIPTION_QUEUE", defaults.subscription_queue_name or ""
     ) or None
 
     service_registry_enabled = _coerce_bool(
-        env.get("ACCOUNT_SERVICE_REGISTRY_ENABLED"),
+        env_map.get("ACCOUNT_SERVICE_REGISTRY_ENABLED"),
         default=defaults.service_registry_enabled,
     )
-    service_registry_name = env.get(
+    service_registry_name = env_map.get(
         "ACCOUNT_SERVICE_REGISTRY_NAME", defaults.service_registry_name
     )
-    service_registry_scheme = env.get(
+    service_registry_scheme = env_map.get(
         "ACCOUNT_SERVICE_REGISTRY_SCHEME", defaults.service_registry_scheme
     )
-    service_registry_host = env.get(
+    service_registry_host = env_map.get(
         "ACCOUNT_SERVICE_REGISTRY_HOST", defaults.service_registry_host
     )
     service_registry_port = int(
-        env.get(
+        env_map.get(
             "ACCOUNT_SERVICE_REGISTRY_PORT",
             str(defaults.service_registry_port),
         )
     )
-    service_registry_url = env.get(
+    service_registry_url = env_map.get(
         "ACCOUNT_SERVICE_REGISTRY_URL", defaults.service_registry_url or ""
     ) or None
-    service_registry_key = env.get(
+    service_registry_key = env_map.get(
         "ACCOUNT_SERVICE_REGISTRY_KEY", defaults.service_registry_key
     )
     service_registry_heartbeat = float(
-        env.get(
+        env_map.get(
             "ACCOUNT_SERVICE_REGISTRY_HEARTBEAT",
             str(defaults.service_registry_heartbeat),
         )
     )
 
     price_normalization_rules = _parse_price_normalization_rules(
-        env.get("ACCOUNT_PRICE_NORMALIZATION_RULES"),
+        env_map.get("ACCOUNT_PRICE_NORMALIZATION_RULES"),
         default=defaults.price_normalization_rules,
     )
 

@@ -6,7 +6,6 @@ import pytest
 
 from src.market_data.pricing import PriceNormalizer
 from src.risk.models import LossLimit, RiskRule
-from src.risk_service.config import RiskServiceSettings
 from src.risk_service.service import RiskService
 from src.risk_service.state import RiskStateStore
 from src.risk_service.subscribers import RiskDataMonitor
@@ -33,9 +32,9 @@ class FakePubSubChannel:
 
 @pytest.mark.anyio
 async def test_monitor_triggers_loss_events(
-    dummy_publisher: DummyPublisher, risk_repository
+    dummy_publisher: DummyPublisher, risk_repository, risk_settings_factory
 ) -> None:
-    settings = RiskServiceSettings(
+    settings = risk_settings_factory(
         alerts_channel="risk.alert",
         market_data_channel_prefix="",
         market_data_ticker_channel="market.ticker",
@@ -57,8 +56,15 @@ async def test_monitor_triggers_loss_events(
     monitor = RiskDataMonitor(settings, service, pubsub, state_store)
     await monitor.start()
 
+    market_ticker_channel = (
+        f"{settings.market_data_channel_prefix}{settings.market_data_ticker_channel}"
+    )
+    account_positions_channel = (
+        f"{settings.account_channel_prefix}{settings.account_positions_channel}"
+    )
+
     await pubsub.publish(
-        "market.ticker",
+        market_ticker_channel,
         {
             "symbol": "ES",
             "mid_price": 110.0,
@@ -66,7 +72,7 @@ async def test_monitor_triggers_loss_events(
         },
     )
     await pubsub.publish(
-        "account.positions",
+        account_positions_channel,
         {
             "updated_at": "2024-05-31T12:00:00+00:00",
             "positions": [
@@ -85,7 +91,7 @@ async def test_monitor_triggers_loss_events(
     assert not dummy_publisher.messages
 
     await pubsub.publish(
-        "market.ticker",
+        market_ticker_channel,
         {
             "symbol": "ES",
             "mid_price": 95.0,
@@ -101,8 +107,10 @@ async def test_monitor_triggers_loss_events(
 
 
 @pytest.mark.anyio
-async def test_monitor_normalizes_missing_scale(dummy_publisher: DummyPublisher, risk_repository) -> None:
-    settings = RiskServiceSettings(
+async def test_monitor_normalizes_missing_scale(
+    dummy_publisher: DummyPublisher, risk_repository, risk_settings_factory
+) -> None:
+    settings = risk_settings_factory(
         alerts_channel="risk.alert",
         market_data_channel_prefix="",
         market_data_ticker_channel="market.ticker",
@@ -126,8 +134,15 @@ async def test_monitor_normalizes_missing_scale(dummy_publisher: DummyPublisher,
     monitor = RiskDataMonitor(settings, service, pubsub, state_store)
     await monitor.start()
 
+    market_ticker_channel = (
+        f"{settings.market_data_channel_prefix}{settings.market_data_ticker_channel}"
+    )
+    account_positions_channel = (
+        f"{settings.account_channel_prefix}{settings.account_positions_channel}"
+    )
+
     await pubsub.publish(
-        "market.ticker",
+        market_ticker_channel,
         {
             "symbol": "MNQ",
             "sec_type": "FUT",
@@ -136,7 +151,7 @@ async def test_monitor_normalizes_missing_scale(dummy_publisher: DummyPublisher,
         },
     )
     await pubsub.publish(
-        "account.positions",
+        account_positions_channel,
         {
             "updated_at": "2024-05-31T12:00:00+00:00",
             "positions": [
@@ -154,7 +169,7 @@ async def test_monitor_normalizes_missing_scale(dummy_publisher: DummyPublisher,
     await asyncio.sleep(0.05)
 
     await pubsub.publish(
-        "market.ticker",
+        market_ticker_channel,
         {
             "symbol": "MNQ",
             "sec_type": "FUT",
