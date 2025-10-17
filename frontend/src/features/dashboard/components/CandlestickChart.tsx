@@ -524,6 +524,7 @@ function CandlestickChart({ bars, height = 400, overlays = [] }: CandlestickChar
               return null;
             }
             const textY = layout.placement === 'above' ? layout.y - 6 : layout.y + 14;
+            const textX = Y_AXIS_WIDTH + 8;
             return (
               <g key={overlay.id}>
                 <line
@@ -539,9 +540,9 @@ function CandlestickChart({ bars, height = 400, overlays = [] }: CandlestickChar
                   onPointerDown={handleOverlayPointerDown(overlay)}
                 />
                 <text
-                  x={chartWidth - 8}
+                  x={textX}
                   y={textY}
-                  textAnchor="end"
+                  textAnchor="start"
                   fontSize={11}
                   fill={overlay.color}
                   fontWeight={600}
