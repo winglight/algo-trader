@@ -992,8 +992,7 @@ function MarketMonitorPanel({
               {signals.length === 0 ? (
                 <div className={styles.signalSummary}>暂无信号，等待 DOM 指标触发。</div>
               ) : (
-                signals
-                  .slice(-2)
+                [...signals]
                   .reverse()
                   .map((signal) => (
                     <div
