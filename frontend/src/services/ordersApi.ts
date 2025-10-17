@@ -165,13 +165,13 @@ const normalizeType = (value: string | null | undefined): OrderItem['type'] => {
   if (!normalized) {
     return 'limit';
   }
-  if (normalized.includes('market')) {
+  if (normalized === 'mkt' || normalized.includes('market')) {
     return 'market';
   }
-  if (normalized.includes('stop')) {
+  if (normalized === 'stp' || normalized.includes('stop')) {
     return 'stop';
   }
-  if (normalized.includes('limit')) {
+  if (normalized === 'lmt' || normalized.includes('limit')) {
     return 'limit';
   }
   return 'limit';
