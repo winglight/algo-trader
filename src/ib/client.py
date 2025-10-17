@@ -1386,17 +1386,30 @@ def _cancel_market_depth(client: Any, ticker: Any, contract: Any) -> None:
         return
 
     req_id = getattr(ticker, "reqId", None)
-    is_smart_depth = getattr(ticker, "isSmartDepth", False) if ticker is not None else False
     variants: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    
+    # ib_insync library expects contract object as primary parameter
+    # Priority order: contract > ticker.contract > ticker object > req_id
     if contract is not None:
         variants.append(((contract,), {}))
-        variants.append(((contract,), {"isSmartDepth": is_smart_depth}))
+        variants.append(((contract, True), {}))
+        variants.append(((contract, False), {}))
+    
+    if ticker is not None and hasattr(ticker, "contract"):
+        ticker_contract = getattr(ticker, "contract")
+        if ticker_contract is not None:
+            variants.append(((ticker_contract,), {}))
+            variants.append(((ticker_contract, True), {}))
+            variants.append(((ticker_contract, False), {}))
+    
     if ticker is not None:
         variants.append(((ticker,), {}))
-        variants.append(((ticker,), {"isSmartDepth": is_smart_depth}))
+        variants.append(((ticker, True), {}))
+        variants.append(((ticker, False), {}))
+    
+    # Fallback to req_id for direct IB API compatibility
     if req_id is not None:
         variants.append(((req_id,), {}))
-        variants.append(((req_id,), {"isSmartDepth": is_smart_depth}))
 
     if not variants:
         LOGGER.debug("No handle available for market depth cancellation")
@@ -1410,7 +1423,6 @@ def _cancel_market_depth(client: Any, ticker: Any, contract: Any) -> None:
             extra={
                 "req_id": req_id,
                 "contract": getattr(contract, "conId", None),
-                "is_smart_depth": is_smart_depth,
                 "error": str(exc),
             },
         )
@@ -1421,7 +1433,6 @@ def _cancel_market_depth(client: Any, ticker: Any, contract: Any) -> None:
         extra={
             "req_id": req_id,
             "contract": getattr(contract, "conId", None),
-            "is_smart_depth": is_smart_depth,
             "success": success,
         },
     )
