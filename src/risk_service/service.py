@@ -285,11 +285,12 @@ class RiskService:
             if events:
                 for event in events:
                     LOGGER.info(
-                        "Position rule triggered | symbol=%s rule_id=%s message=%s metrics=%s",
+                        "Position rule triggered | symbol=%s rule_id=%s message=%s metrics=%s checked_rules=%s",
                         context.symbol,
                         event.rule_id,
                         event.message,
                         event.metrics,
+                        matched_rules,
                     )
                 await self._handle_events(events)
             else:
