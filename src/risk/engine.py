@@ -30,6 +30,8 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
+TRAILING_TRIGGER_TOLERANCE = 0.5
+
 
 @dataclass(slots=True)
 class OrderEvaluationContext:
@@ -80,6 +82,8 @@ class _RuleState:
     trailing_take_profit_price: float | None = None
     stop_floor: float | None = None
     stop_ceiling: float | None = None
+    trailing_stop_has_trailed: bool = False
+    trailing_stop_last_update_price: float | None = None
 
     def reset(self) -> None:
         self.peak_price = None
@@ -93,6 +97,8 @@ class _RuleState:
         self.trailing_take_profit_price = None
         self.stop_floor = None
         self.stop_ceiling = None
+        self.trailing_stop_has_trailed = False
+        self.trailing_stop_last_update_price = None
 
 
 class RiskEngine:
@@ -564,13 +570,19 @@ class RiskEngine:
 
             if current_stop is None:
                 current_stop = candidate_stop
+                state.trailing_stop_has_trailed = False
+                state.trailing_stop_last_update_price = price
             elif candidate_stop > current_stop + tolerance:
                 current_stop = candidate_stop
+                state.trailing_stop_has_trailed = True
+                state.trailing_stop_last_update_price = price
             elif candidate_stop < current_stop - tolerance:
                 if current_stop <= (floor + tolerance if floor is not None else float("inf")):
                     current_stop = max(candidate_stop, floor if floor is not None else candidate_stop)
-            if floor is not None:
-                current_stop = max(current_stop, floor)
+            if floor is not None and current_stop is not None:
+                if current_stop < floor - tolerance:
+                    current_stop = floor
+                    state.trailing_stop_last_update_price = price
             state.trailing_stop_price = current_stop
 
             if profit_threshold is not None:
@@ -580,9 +592,32 @@ class RiskEngine:
                     take_profit = candidate_take_profit
                 state.trailing_take_profit_price = take_profit
 
-            if current_stop is not None and price <= current_stop + tolerance:
+            stop_price = state.trailing_stop_price
+            last_update_price = state.trailing_stop_last_update_price
+            stop_distance = (
+                abs(price - stop_price) if stop_price is not None else None
+            )
+            near_threshold = min(
+                TRAILING_TRIGGER_TOLERANCE,
+                max(loss_threshold * 0.5, tolerance),
+            )
+            retraced = (
+                state.trailing_stop_has_trailed
+                and last_update_price is not None
+                and price < last_update_price - tolerance
+            )
+            stop_crossed = (
+                stop_price is not None and price <= (stop_price + tolerance)
+            )
+            stop_near = (
+                retraced
+                and stop_distance is not None
+                and stop_distance <= near_threshold
+            )
+
+            if stop_crossed or stop_near:
                 metrics = {
-                    "trailing_stop_price": current_stop,
+                    "trailing_stop_price": stop_price,
                     "trailing_take_profit_price": state.trailing_take_profit_price,
                     "stop_floor": state.stop_floor,
                     "stop_ceiling": state.stop_ceiling,
@@ -631,13 +666,19 @@ class RiskEngine:
 
             if current_stop is None:
                 current_stop = candidate_stop
+                state.trailing_stop_has_trailed = False
+                state.trailing_stop_last_update_price = price
             elif candidate_stop < current_stop - tolerance:
                 current_stop = candidate_stop
+                state.trailing_stop_has_trailed = True
+                state.trailing_stop_last_update_price = price
             elif candidate_stop > current_stop + tolerance:
                 if current_stop >= (ceiling - tolerance if ceiling is not None else float("-inf")):
                     current_stop = min(candidate_stop, ceiling if ceiling is not None else candidate_stop)
-            if ceiling is not None:
-                current_stop = min(current_stop, ceiling)
+            if ceiling is not None and current_stop is not None:
+                if current_stop > ceiling + tolerance:
+                    current_stop = ceiling
+                    state.trailing_stop_last_update_price = price
             state.trailing_stop_price = current_stop
 
             if profit_threshold is not None:
@@ -647,9 +688,32 @@ class RiskEngine:
                     take_profit = candidate_take_profit
                 state.trailing_take_profit_price = take_profit
 
-            if current_stop is not None and price >= current_stop - tolerance:
+            stop_price = state.trailing_stop_price
+            last_update_price = state.trailing_stop_last_update_price
+            stop_distance = (
+                abs(price - stop_price) if stop_price is not None else None
+            )
+            near_threshold = min(
+                TRAILING_TRIGGER_TOLERANCE,
+                max(loss_threshold * 0.5, tolerance),
+            )
+            retraced = (
+                state.trailing_stop_has_trailed
+                and last_update_price is not None
+                and price > last_update_price + tolerance
+            )
+            stop_crossed = (
+                stop_price is not None and price >= (stop_price - tolerance)
+            )
+            stop_near = (
+                retraced
+                and stop_distance is not None
+                and stop_distance <= near_threshold
+            )
+
+            if stop_crossed or stop_near:
                 metrics = {
-                    "trailing_stop_price": current_stop,
+                    "trailing_stop_price": stop_price,
                     "trailing_take_profit_price": state.trailing_take_profit_price,
                     "stop_floor": state.stop_floor,
                     "stop_ceiling": state.stop_ceiling,
