@@ -105,6 +105,13 @@
 
 .pnlItem .detailValue {
   font-size: 1.05rem;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.2;
+}
+
+.pnlAmount {
+  display: block;
 }
 
 .pnlPositive {
@@ -116,7 +123,8 @@
 }
 
 .pnlPercent {
-  margin-left: 0.25rem;
+  margin-left: 0;
+  margin-top: 0.1rem;
   font-size: 0.8rem;
   font-weight: 500;
   color: var(--color-text-tertiary);
