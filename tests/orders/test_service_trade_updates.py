@@ -12,7 +12,6 @@ from src.orders import (
     OrderStatus,
     OrderSubmission,
     OrderType,
-    OrdersServiceSettings,
     TradeUpdate,
 )
 
@@ -27,10 +26,12 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
-async def test_trade_updates_buffer_until_ib_identifier_is_known():
+async def test_trade_updates_buffer_until_ib_identifier_is_known(
+    orders_settings_factory,
+):
     engine, repository = await _create_repository()
     publisher = DummyPublisher()
-    settings = OrdersServiceSettings()
+    settings = orders_settings_factory()
     service = OrderExecutionService(
         repository,
         settings,
@@ -121,10 +122,12 @@ async def test_trade_updates_buffer_until_ib_identifier_is_known():
     await engine.dispose()
 
 
-async def test_rejected_order_updates_persist_rejection_reason_and_pnl():
+async def test_rejected_order_updates_persist_rejection_reason_and_pnl(
+    orders_settings_factory,
+):
     engine, repository = await _create_repository()
     publisher = DummyPublisher()
-    settings = OrdersServiceSettings()
+    settings = orders_settings_factory()
     service = OrderExecutionService(
         repository,
         settings,
@@ -203,10 +206,12 @@ async def test_rejected_order_updates_persist_rejection_reason_and_pnl():
     await engine.dispose()
 
 
-async def test_trade_update_infers_filled_status_from_quantities():
+async def test_trade_update_infers_filled_status_from_quantities(
+    orders_settings_factory,
+):
     engine, repository = await _create_repository()
     publisher = DummyPublisher()
-    settings = OrdersServiceSettings()
+    settings = orders_settings_factory()
     service = OrderExecutionService(
         repository,
         settings,
@@ -268,10 +273,12 @@ async def test_trade_update_infers_filled_status_from_quantities():
     await engine.dispose()
 
 
-async def test_trade_update_does_not_override_explicit_terminal_state():
+async def test_trade_update_does_not_override_explicit_terminal_state(
+    orders_settings_factory,
+):
     engine, repository = await _create_repository()
     publisher = DummyPublisher()
-    settings = OrdersServiceSettings()
+    settings = orders_settings_factory()
     service = OrderExecutionService(
         repository,
         settings,
