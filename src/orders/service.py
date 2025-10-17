@@ -351,29 +351,21 @@ class OrderExecutionService:
         updates: dict[str, Any] = {}
         status_changed = False
         new_status = self._coerce_status(update.status)
-        if new_status is not None and new_status != order.status:
+        if new_status is not None:
+            if new_status is OrderStatus.PENDING_SUBMIT:
+                new_status = OrderStatus.SUBMITTED
             updates["status"] = new_status
-            status_changed = True
+            status_changed = new_status != order.status
 
         event_time = update.event_time or datetime.now(timezone.utc)
 
+        if update.realized_pnl is not None or update.unrealized_pnl is not None:
+            realized = update.realized_pnl or 0.0
+            unrealized = update.unrealized_pnl or 0.0
+            updates["pnl"] = realized + unrealized
+
         if update.commission is not None:
             updates["commission"] = update.commission
-        if update.realized_pnl is not None:
-            updates["realized_pnl"] = update.realized_pnl
-        if update.unrealized_pnl is not None:
-            updates["unrealized_pnl"] = update.unrealized_pnl
-
-        payload = dict(order.raw_payload or {})
-        if update.message:
-            payload["last_event"] = dict(update.message)
-        payload["last_event_time"] = event_time.isoformat()
-        updates["raw_payload"] = payload
-
-        if update.order_id and update.order_id != order.order_id:
-            updates["order_id"] = update.order_id
-        if update.client_order_id and update.client_order_id != order.client_order_id:
-            updates["client_order_id"] = update.client_order_id
 
         if not updates:
             return order
@@ -398,9 +390,6 @@ class OrderExecutionService:
         tif: str,
         now: datetime,
     ) -> OrderRecord:
-        payload = dict(submission.raw_payload or {})
-        payload["tif"] = tif
-
         record = OrderRecord(
             command_id=command_id,
             order_id=submission.order_id,
@@ -413,7 +402,7 @@ class OrderExecutionService:
             price=submission.limit_price,
             limit_price=submission.limit_price,
             stop_price=submission.stop_price,
-            status=OrderStatus.PENDING_SUBMIT,
+            status=OrderStatus.SUBMITTED,
             order_timestamp=now,
             order_source=submission.order_source,
             strategy=submission.strategy,
@@ -427,7 +416,6 @@ class OrderExecutionService:
             invoker=submission.invoker,
             invoker_type=submission.invoker_type,
             invoker_price=submission.invoker_price,
-            raw_payload=payload,
         )
 
         return await self._repository.create(record)
@@ -456,12 +444,16 @@ class OrderExecutionService:
 
         expected_quantity = submission.quantity or 0.0
         if submission.order_type is OrderType.MARKET:
-            if filled is None or filled == 0.0:
-                filled = expected_quantity or None
-            if remaining is None:
-                remaining = max(expected_quantity - (filled or 0.0), 0.0) if expected_quantity else None
-            if expected_quantity and filled is not None and filled >= expected_quantity:
-                status = OrderStatus.FILLED
+            filled = expected_quantity or filled or 0.0
+            remaining = 0.0
+            status = OrderStatus.FILLED
+            if filled == 0.0:
+                filled = expected_quantity or 0.0
+        else:
+            if filled is None and expected_quantity:
+                filled = None
+            if remaining is None and expected_quantity:
+                remaining = max(expected_quantity - (filled or 0.0), 0.0) if filled is not None else None
 
         if (
             status is OrderStatus.SUBMITTED
@@ -472,22 +464,21 @@ class OrderExecutionService:
         ):
             status = OrderStatus.FILLED
 
-        payload = dict(order.raw_payload or {})
-        contract_exchange: str | None = None
-        if result.contract:
-            payload["ib_contract"] = dict(result.contract)
-            exchange_value = result.contract.get("exchange") if isinstance(result.contract, Mapping) else None
-            if isinstance(exchange_value, str) and exchange_value.strip():
-                contract_exchange = exchange_value.strip().upper()
-        payload["tif"] = tif
-
         updates: dict[str, Any] = {
             "status": status,
-            "ib_order_id": ib_order_id,
-            "exchange": contract_exchange or exchange,
+            "exchange": exchange,
             "sec_type": sec_type,
-            "raw_payload": payload,
         }
+
+        if result.contract and isinstance(result.contract, Mapping):
+            exchange_value = result.contract.get("exchange")
+            if isinstance(exchange_value, str) and exchange_value.strip():
+                updates["exchange"] = exchange_value.strip().upper()
+
+        if ib_order_id:
+            updates["ib_order_id"] = ib_order_id
+            if not submission.order_id and (order.order_id is None or order.order_id != ib_order_id):
+                updates.setdefault("order_id", ib_order_id)
 
         if submission.client_order_id and submission.client_order_id != order.client_order_id:
             updates["client_order_id"] = submission.client_order_id
@@ -523,19 +514,12 @@ class OrderExecutionService:
             return
 
         event_time = datetime.now(timezone.utc)
-        payload = dict(order.raw_payload or {})
-        payload.setdefault("submission_error", {})
-        payload["submission_error"] = {
-            "message": str(error),
-            "timestamp": event_time.isoformat(),
-        }
 
         try:
             updated = await self._repository.update_fields(
                 order.id,
                 {
                     "status": OrderStatus.REJECTED,
-                    "raw_payload": payload,
                 },
             )
         except Exception:  # pragma: no cover - defensive logging
@@ -552,7 +536,10 @@ class OrderExecutionService:
     async def _locate_order(self, update: TradeUpdate) -> OrderRecord | None:
         record = None
         if update.ib_order_id is not None:
-            record = await self._repository.get_by_ib_order_id(str(update.ib_order_id))
+            identifier = str(update.ib_order_id)
+            record = await self._repository.get_by_ib_order_id(identifier)
+            if record is None:
+                record = await self._repository.get_by_order_id(identifier)
         if record is None and update.client_order_id:
             record = await self._repository.get_by_client_order_id(update.client_order_id)
         return record
@@ -574,10 +561,6 @@ class OrderExecutionService:
                 f"order {order.id} is already in terminal state: {order.status.value if order.status else 'unknown'}"
             )
         event_time = datetime.now(timezone.utc)
-        payload = dict(order.raw_payload or {})
-        payload["cancelled_at"] = event_time.isoformat()
-        if reason:
-            payload["cancel_reason"] = reason
 
         identifier = order.ib_order_id or order.order_id or order.client_order_id
         if identifier is not None:
@@ -595,7 +578,6 @@ class OrderExecutionService:
             order.id,
             {
                 "status": OrderStatus.CANCELLED,
-                "raw_payload": payload,
             },
         )
         if updated is None:

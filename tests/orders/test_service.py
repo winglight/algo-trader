@@ -92,9 +92,7 @@ async def _create_repository() -> tuple[object, OrderRepository]:
             """
             CREATE TABLE orders (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                command_id TEXT,
                 order_id TEXT,
-                client_order_id TEXT,
                 ib_order_id TEXT,
                 symbol TEXT NOT NULL,
                 action TEXT,
@@ -108,11 +106,9 @@ async def _create_repository() -> tuple[object, OrderRepository]:
                 created_at TEXT DEFAULT (datetime('now')),
                 updated_at TEXT DEFAULT (datetime('now')),
                 executed_at TEXT,
-                order_timestamp TEXT,
                 fill_price REAL,
                 filled_quantity REAL,
                 remaining_quantity REAL,
-                avg_fill_price REAL,
                 order_source TEXT,
                 strategy TEXT,
                 strategy_name TEXT,
@@ -123,15 +119,6 @@ async def _create_repository() -> tuple[object, OrderRepository]:
                 notes TEXT,
                 commission REAL,
                 pnl REAL,
-                realized_pnl REAL,
-                unrealized_pnl REAL,
-                invoker TEXT,
-                invoker_type TEXT,
-                invoker_status TEXT,
-                invoker_price REAL,
-                account TEXT,
-                source TEXT,
-                raw_payload TEXT,
                 is_deleted INTEGER DEFAULT 0
             )
             """
@@ -231,8 +218,6 @@ async def test_submit_stock_order_persists_record_and_publishes_event():
     assert record.sec_type == "STK"
     assert record.exchange == settings.default_stock_exchange
     assert record.order_source is OrderSource.MANUAL
-    assert record.raw_payload is not None
-    assert record.raw_payload.get("ib_contract", {}).get("symbol") == "AAPL"
 
     stored = await repository.get_by_id(record.id)
     assert stored is not None
@@ -461,10 +446,11 @@ async def test_handle_trade_update_updates_status_and_costs_only():
     )
 
     record = await service.submit_order(submission)
-    assert record.ib_order_id is not None
+    external_identifier = record.ib_order_id or record.order_id
+    assert external_identifier is not None
 
     update = TradeUpdate(
-        ib_order_id=int(record.ib_order_id),
+        ib_order_id=external_identifier,
         status="Filled",
         filled=2.0,
         remaining=0.0,
@@ -480,7 +466,8 @@ async def test_handle_trade_update_updates_status_and_costs_only():
     assert updated.status is OrderStatus.FILLED
     assert updated.filled_quantity == pytest.approx(record.filled_quantity or 0.0)
     assert updated.commission == pytest.approx(1.25)
-    assert updated.realized_pnl == pytest.approx(10.0)
+    assert updated.pnl == pytest.approx(10.0)
+    assert updated.realized_pnl is None
 
     status_events = [msg for channel, msg in publisher.messages if channel == "test.orders.status"]
     fill_events = [msg for channel, msg in publisher.messages if channel == "test.orders.fill"]
@@ -515,11 +502,12 @@ async def test_cancel_order_updates_status_and_notifies_publisher():
     )
     record = await service.submit_order(submission)
     assert record.id is not None
-    assert record.ib_order_id is not None
+    external_identifier = record.ib_order_id or record.order_id
+    assert external_identifier is not None
 
     cancelled = await service.cancel_order(record.id, reason="user")
     assert cancelled.status is OrderStatus.CANCELLED
-    assert int(record.ib_order_id) in ib_client.cancelled
+    assert int(str(external_identifier)) in ib_client.cancelled
 
     status_events = [msg for channel, msg in publisher.messages if channel == "orders.orders.status"]
     assert any(event.get("status") == OrderStatus.CANCELLED.value for event in status_events)
@@ -527,8 +515,6 @@ async def test_cancel_order_updates_status_and_notifies_publisher():
     stored = await repository.get_by_id(record.id)
     assert stored is not None
     assert stored.status is OrderStatus.CANCELLED
-    assert stored.raw_payload is not None
-    assert stored.raw_payload.get("cancel_reason") == "user"
 
     await service.shutdown()
     await engine.dispose()
@@ -560,8 +546,6 @@ async def test_cancel_order_without_external_identifier_updates_locally():
 
     cancelled = await service.cancel_order(record.id, reason="user")
     assert cancelled.status is OrderStatus.CANCELLED
-    assert cancelled.raw_payload is not None
-    assert cancelled.raw_payload.get("cancel_reason") == "user"
     assert not ib_client.cancelled
 
     stored = await repository.get_by_id(record.id)

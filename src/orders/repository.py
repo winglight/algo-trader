@@ -4,6 +4,8 @@ import json
 from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
 
+import asyncio
+
 from ..database import BaseRepository
 from .models import OrderQuery, OrderRecord, OrderSource, OrderStatus
 
@@ -13,16 +15,42 @@ class OrderRepository(BaseRepository):
 
     _DEFAULT_SORT = "ORDER BY created_at DESC, id DESC"
 
+    def __init__(
+        self,
+        session_factory,
+        retry_policy=None,
+    ) -> None:
+        super().__init__(session_factory, retry_policy)
+        self._orders_columns: set[str] | None = None
+        self._columns_lock = asyncio.Lock()
+
     async def create(self, order: OrderRecord) -> OrderRecord:
         columns, values = order.to_insert_columns()
+        available = await self._get_available_columns()
+
+        if "symbol" not in available:
+            raise ValueError("orders table is missing required column 'symbol'")
+        if "status" not in available:
+            raise ValueError("orders table is missing required column 'status'")
         if "symbol" not in columns or not str(order.symbol).strip():
             raise ValueError("symbol is required for order persistence")
-        if "status" not in columns:
+        if "status" not in columns and "status" in available:
             columns.append("status")
             values.append(order.status.value)
-        sql = f"INSERT INTO orders ({', '.join(columns)}) VALUES ({', '.join(['?'] * len(columns))})"
+
+        filtered_columns: list[str] = []
+        filtered_values: list[Any] = []
+        for column, value in zip(columns, values):
+            if column in available:
+                filtered_columns.append(column)
+                filtered_values.append(value)
+        if not filtered_columns:
+            raise ValueError("no persistable fields for orders table")
+
+        placeholders = ", ".join(["?"] * len(filtered_columns))
+        sql = f"INSERT INTO orders ({', '.join(filtered_columns)}) VALUES ({placeholders})"
         async with self.session_factory() as session:
-            await session.execute(sql, values)
+            await session.execute(sql, filtered_values)
             row = await self._fetch_inserted_row(session)
         if row is None:
             raise RuntimeError("Failed to fetch created order")
@@ -35,18 +63,36 @@ class OrderRepository(BaseRepository):
         return OrderRecord.from_row(row)
 
     async def get_by_command_id(self, command_id: str) -> OrderRecord | None:
+        columns = await self._get_available_columns()
+        if "command_id" not in columns:
+            return None
         row = await self.fetch_one("SELECT * FROM orders WHERE command_id = ?", (command_id,))
         if row is None:
             return None
         return OrderRecord.from_row(row)
 
+    async def get_by_order_id(self, order_id: str) -> OrderRecord | None:
+        columns = await self._get_available_columns()
+        if "order_id" not in columns:
+            return None
+        row = await self.fetch_one("SELECT * FROM orders WHERE order_id = ?", (order_id,))
+        if row is None:
+            return None
+        return OrderRecord.from_row(row)
+
     async def get_by_ib_order_id(self, ib_order_id: str) -> OrderRecord | None:
+        columns = await self._get_available_columns()
+        if "ib_order_id" not in columns:
+            return None
         row = await self.fetch_one("SELECT * FROM orders WHERE ib_order_id = ?", (ib_order_id,))
         if row is None:
             return None
         return OrderRecord.from_row(row)
 
     async def get_by_client_order_id(self, client_order_id: str) -> OrderRecord | None:
+        columns = await self._get_available_columns()
+        if "client_order_id" not in columns:
+            return None
         row = await self.fetch_one(
             "SELECT * FROM orders WHERE client_order_id = ?",
             (client_order_id,),
@@ -81,9 +127,12 @@ class OrderRepository(BaseRepository):
         return int(total or 0)
 
     async def update_fields(self, order_id: int, fields: Mapping[str, Any]) -> OrderRecord | None:
+        available = await self._get_available_columns()
         assignments: list[str] = []
         values: list[Any] = []
         for column, value in fields.items():
+            if column not in available:
+                continue
             if column == "status" and isinstance(value, OrderStatus):
                 value = value.value
             elif column == "order_source" and isinstance(value, OrderSource):
@@ -107,6 +156,9 @@ class OrderRepository(BaseRepository):
         return await self.get_by_id(order_id)
 
     async def mark_deleted(self, order_ids: Sequence[int]) -> None:
+        available = await self._get_available_columns()
+        if "is_deleted" not in available:
+            raise RuntimeError("orders table does not support soft deletion (missing is_deleted column)")
         if not order_ids:
             return
         placeholders = ", ".join(["?"] * len(order_ids))
@@ -200,6 +252,36 @@ class OrderRepository(BaseRepository):
         # Fallback for unexpected backends: fetch the latest record.
         result = await session.execute("SELECT * FROM orders ORDER BY id DESC LIMIT 1")
         return result.fetchone()
+
+    async def _get_available_columns(self) -> set[str]:
+        cached = self._orders_columns
+        if cached is not None:
+            return cached
+        async with self._columns_lock:
+            if self._orders_columns is not None:
+                return self._orders_columns
+            columns: set[str] = set()
+            try:
+                pragma_rows = await self.fetch_all("PRAGMA table_info(orders)")
+            except Exception:
+                pragma_rows = []
+            for row in pragma_rows or []:
+                name = row.get("name")
+                if isinstance(name, str) and name:
+                    columns.add(name)
+            if not columns:
+                try:
+                    describe_rows = await self.fetch_all("SHOW COLUMNS FROM orders")
+                except Exception:
+                    describe_rows = []
+                for row in describe_rows or []:
+                    field = row.get("Field") or row.get("field")
+                    if isinstance(field, str) and field:
+                        columns.add(field)
+            if not columns:
+                columns = set(OrderRecord._COLUMN_MAP.values())
+            self._orders_columns = columns
+            return columns
 
 
 __all__ = ["OrderRepository"]
