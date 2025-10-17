@@ -25,6 +25,7 @@ from ..redis_client.service_registry import (
 from ..server.docs_ui import configure_redoc_docs
 from ..server.middleware import RequestIdMiddleware
 from ..risk.repository import RiskRuleRepository
+from ..strategy.orders_client import AsyncOrdersClient
 from .config import RiskServiceSettings
 from .resources import RiskServiceResources
 from .routes import include_routes
@@ -96,12 +97,23 @@ def create_app(
                 "Risk service database factory was not provided and automatic configuration failed"
             )
 
+    orders_client = resources.orders_client
+    orders_client_created = False
+    if orders_client is None and settings.orders_rest_base_url:
+        orders_client = AsyncOrdersClient(
+            settings.orders_rest_base_url,
+            timeout=settings.orders_rest_timeout,
+        )
+        resources.orders_client = orders_client
+        orders_client_created = True
+
     risk_service = RiskService(
         settings,
         engine=resources.engine,
         publisher=resources.publisher,
         repository=resources.repository,
         state_store=resources.state_store,
+        orders_client=orders_client,
     )
 
     @asynccontextmanager
@@ -192,6 +204,8 @@ def create_app(
         app.state.risk_state_store = state_store
         if monitor is not None:
             app.state.risk_monitor = monitor
+        if orders_client is not None:
+            app.state.orders_client = orders_client
 
         if market_data_helper is not None and settings.market_data_rest_instruments:
             throttles: dict[str, float | None] = {}
@@ -267,6 +281,8 @@ def create_app(
                     LOGGER.exception("Failed to unregister risk service from Redis")
             if resources.redis_manager is not None:
                 await resources.redis_manager.close()
+            if orders_client_created and orders_client is not None:
+                await orders_client.aclose()
             if database_engine is not None:
                 await database_engine.dispose()
             if logger is not None:

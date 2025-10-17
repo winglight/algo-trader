@@ -16,6 +16,7 @@
 - **FastAPI 元数据**：`RISK_APP_NAME`、`RISK_APP_VERSION`、`RISK_DOCS_URL` 等控制服务标题、版本与 OpenAPI 地址。
 - **跨域设置**：`RISK_CORS_ENABLED` 与 `RISK_CORS_ALLOW_*` 控制 Web 管理端访问策略，默认关闭，可根据部署域名开放。
 - **Redis 通道**：`RISK_ALERTS_CHANNEL`、`RISK_METRICS_CHANNEL`、`RISK_PUBLISH_METRICS`、`RISK_EVENT_HISTORY_LIMIT`、`RISK_PERFORMANCE_METRICS` 决定告警与指标推送的频道、频次及保留指标。
+- **订单服务集成**：`RISK_ORDERS_CHANNEL_PREFIX`、`RISK_ORDERS_STATUS_CHANNEL`、`RISK_ORDERS_FILL_CHANNEL` 与 Orders 服务的 Redis 频道保持一致，`RISK_ORDERS_BASE_URL`、`RISK_ORDERS_TIMEOUT` 控制风险事件自动触发的订单请求目标地址与超时，便于直接下发平仓/减仓指令。
 - **行情与仓位订阅**：生成脚本会同步写入 `MARKET_DATA_REDIS_CHANNEL_PREFIX`、`MARKET_DATA_REDIS_DOM_CHANNEL`、`MARKET_DATA_REDIS_TICKER_CHANNEL`、`MARKET_DATA_REDIS_BAR_CHANNEL`，与 Market Data / Strategy 服务保持一致；同时输出 `ACCOUNT_REDIS_CHANNEL_PREFIX`、`ACCOUNT_REDIS_POSITIONS_CHANNEL`，便于风险服务直接监听账户仓位通道，与行情价格一起驱动实时风控。
 - **风险引擎调优**：`RISK_TRAILING_COOLDOWN`、`RISK_DEFAULT_REDUCE_FRACTION`、`RISK_VIOLATION_EVENT_LEVEL` 等控制追踪止损冷却、默认减仓比例与告警等级映射。
 - **共享配置**：`REDIS_URL` 指向消息总线；脚本同时写入 `IB_*` 字段，便于在需要时复用 IB 客户端（如后续扩展到实时账户拉取）。详细含义参见《IB Connection Manager 指引》与《IB 服务客户端模板说明》。
