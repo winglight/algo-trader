@@ -6,114 +6,87 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
-from textwrap import dedent
 
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from _env_shared import load_shared_env_values
-from src.ib.config import IBGatewaySettings
+from _env_shared import (
+    apply_overrides,
+    apply_root_env_overrides,
+    load_env_file,
+    load_shared_env_values,
+    render_env_template,
+    set_value_from_template,
+)
 from src.orders.config import OrdersServiceSettings
 
 
+TEMPLATE_PATH = ROOT_DIR / "config/orders_service.env.example"
+
+
 def _default_content() -> str:
+    template_values = load_env_file(TEMPLATE_PATH, keep_quotes=True)
+    config: dict[str, str] = dict(template_values)
+
     orders_settings = OrdersServiceSettings()
+    computed_values = {
+        "ORDERS_APP_NAME": orders_settings.app_name,
+        "ORDERS_APP_VERSION": orders_settings.version,
+        "ORDERS_APP_DEBUG": orders_settings.debug,
+        "ORDERS_DOCS_URL": orders_settings.docs_url or "/docs",
+        "ORDERS_REDOC_URL": orders_settings.redoc_url or "/docs",
+        "ORDERS_OPENAPI_URL": orders_settings.openapi_url,
+        "ORDERS_REQUEST_ID_HEADER": orders_settings.request_id_header,
+        "ORDERS_REDIS_CHANNEL_PREFIX": orders_settings.redis_channel_prefix,
+        "ORDERS_REDIS_STATUS_CHANNEL": orders_settings.redis_status_channel,
+        "ORDERS_REDIS_FILL_CHANNEL": orders_settings.redis_fill_channel,
+        "ORDERS_DEFAULT_STOCK_EXCHANGE": orders_settings.default_stock_exchange,
+        "ORDERS_DEFAULT_STOCK_CURRENCY": orders_settings.default_stock_currency,
+        "ORDERS_DEFAULT_FUTURE_EXCHANGE": orders_settings.default_future_exchange,
+        "ORDERS_DEFAULT_FUTURE_CURRENCY": orders_settings.default_future_currency,
+        "ORDERS_DEFAULT_TIF": orders_settings.default_time_in_force,
+        "ORDERS_ENABLE_STATUS_EVENTS": orders_settings.enable_status_events,
+        "ORDERS_ENABLE_FILL_EVENTS": orders_settings.enable_fill_events,
+        "ORDERS_SERVICE_REGISTRY_ENABLED": orders_settings.service_registry_enabled,
+        "ORDERS_SERVICE_REGISTRY_NAME": orders_settings.service_registry_name,
+        "ORDERS_SERVICE_REGISTRY_SCHEME": orders_settings.service_registry_scheme,
+        "ORDERS_SERVICE_REGISTRY_HOST": orders_settings.service_registry_host,
+        "ORDERS_SERVICE_REGISTRY_PORT": orders_settings.service_registry_port,
+        "ORDERS_SERVICE_REGISTRY_URL": orders_settings.service_registry_url or "",
+        "ORDERS_SERVICE_REGISTRY_KEY": orders_settings.service_registry_key,
+        "ORDERS_SERVICE_REGISTRY_HEARTBEAT": orders_settings.service_registry_heartbeat,
+        "ORDERS_AUTO_CONFIGURE_IB": 1,
+    }
 
-    shared_env = load_shared_env_values()
-    shared_env_with_quotes = load_shared_env_values(
-        ("MARIADB_URL",), keep_quotes=True, prefer_env=False
+    for key, value in computed_values.items():
+        set_value_from_template(config, template_values, key, value)
+
+    shared_env = load_shared_env_values(
+        (
+            "LOG_DIR",
+            "LOG_LEVEL",
+            "LOG_STREAM",
+            "REDIS_URL",
+            "MARIADB_URL",
+            "IB_GATEWAY_HOST",
+            "IB_GATEWAY_PORT",
+            "IB_CLIENT_ID",
+            "IB_CONNECT_TIMEOUT",
+            "IB_READ_ONLY",
+            "IB_ACCOUNT",
+            "IB_MARKET_DATA_DEPTH_ROWS",
+            "IB_MARKET_DATA_QUEUE_SIZE",
+        ),
+        keep_quotes=True,
+        prefer_env=False,
     )
-    log_dir = shared_env.get("LOG_DIR", "logs")
-    log_level = shared_env.get("LOG_LEVEL", "INFO") or "INFO"
-    log_stream = shared_env.get("LOG_STREAM", "1") or "1"
+    apply_overrides(config, shared_env)
 
-    base_ib = IBGatewaySettings()
-    ib_host = shared_env["IB_GATEWAY_HOST"] or base_ib.host
-    try:
-        ib_port = int(shared_env["IB_GATEWAY_PORT"])
-    except (TypeError, ValueError):
-        ib_port = base_ib.port
-    ib_settings = IBGatewaySettings(host=ib_host, port=ib_port)
+    apply_root_env_overrides(config)
 
-    return (
-        dedent(
-            f"""
-            # Orders service environment configuration
-            # Generated from scripts/generate_orders_env.py
-            #
-            # Copy this file to `.env.orders` (或类似路径) 并根据部署环境调整变量。
-            # 服务在启动时会读取这些变量。详见 docs/ib_service_client_template.md
-            # 与 docs/ib_connection_manager.md 获取更多配置说明。
-
-            # FastAPI metadata
-            ORDERS_APP_NAME="{orders_settings.app_name}"
-            ORDERS_APP_VERSION="{orders_settings.version}"
-            ORDERS_APP_DEBUG={str(orders_settings.debug).lower()}
-            ORDERS_DOCS_URL="{orders_settings.docs_url or '/docs'}"
-            ORDERS_REDOC_URL="{orders_settings.redoc_url or '/docs'}"
-            ORDERS_OPENAPI_URL="{orders_settings.openapi_url}"
-
-            # Request correlation
-            ORDERS_REQUEST_ID_HEADER="{orders_settings.request_id_header}"
-
-            # Redis publish/subscribe channels
-            ORDERS_REDIS_CHANNEL_PREFIX="{orders_settings.redis_channel_prefix}"
-            ORDERS_REDIS_STATUS_CHANNEL="{orders_settings.redis_status_channel}"
-            ORDERS_REDIS_FILL_CHANNEL="{orders_settings.redis_fill_channel}"
-
-            # Default order parameters
-            ORDERS_DEFAULT_STOCK_EXCHANGE="{orders_settings.default_stock_exchange}"
-            ORDERS_DEFAULT_STOCK_CURRENCY="{orders_settings.default_stock_currency}"
-            ORDERS_DEFAULT_FUTURE_EXCHANGE="{orders_settings.default_future_exchange}"
-            ORDERS_DEFAULT_FUTURE_CURRENCY="{orders_settings.default_future_currency}"
-            ORDERS_DEFAULT_TIF="{orders_settings.default_time_in_force}"
-
-            # Event publishing
-            ORDERS_ENABLE_STATUS_EVENTS={str(orders_settings.enable_status_events).lower()}
-            ORDERS_ENABLE_FILL_EVENTS={str(orders_settings.enable_fill_events).lower()}
-
-            # Service discovery registration
-            ORDERS_SERVICE_REGISTRY_ENABLED={str(orders_settings.service_registry_enabled).lower()}
-            ORDERS_SERVICE_REGISTRY_NAME="{orders_settings.service_registry_name}"
-            ORDERS_SERVICE_REGISTRY_SCHEME="{orders_settings.service_registry_scheme}"
-            ORDERS_SERVICE_REGISTRY_HOST="{orders_settings.service_registry_host}"
-            ORDERS_SERVICE_REGISTRY_PORT={orders_settings.service_registry_port}
-            ORDERS_SERVICE_REGISTRY_URL="{orders_settings.service_registry_url or ''}"
-            ORDERS_SERVICE_REGISTRY_KEY="{orders_settings.service_registry_key}"
-            ORDERS_SERVICE_REGISTRY_HEARTBEAT={orders_settings.service_registry_heartbeat}
-
-            # Automatic IB client setup (1 to enable, 0 to disable)
-            ORDERS_AUTO_CONFIGURE_IB=1
-
-            # Logging configuration
-            LOG_DIR={log_dir}
-            LOG_LEVEL={log_level}
-            LOG_STREAM={log_stream}
-
-            # Shared directories
-            DATA_DIR=data
-
-            # Redis connection URL
-            REDIS_URL={shared_env["REDIS_URL"]}
-
-            # MariaDB connection (inherits values from the root `.env`)
-            MARIADB_URL={shared_env_with_quotes["MARIADB_URL"]}
-
-            # IB Gateway connection (see docs/ib_connection_manager.md for details)
-            IB_GATEWAY_HOST={ib_settings.host}
-            IB_GATEWAY_PORT={ib_settings.port}
-            IB_CLIENT_ID={ib_settings.client_id}
-            IB_CONNECT_TIMEOUT={ib_settings.connect_timeout}
-            IB_READ_ONLY={str(ib_settings.read_only).lower()}
-            IB_ACCOUNT="{ib_settings.account or ''}"
-            IB_MARKET_DATA_DEPTH_ROWS={ib_settings.market_data_depth_rows}
-            IB_MARKET_DATA_QUEUE_SIZE={ib_settings.market_data_queue_size}
-            """
-        ).strip()
-        + "\n"
-    )
+    return render_env_template(TEMPLATE_PATH, config)
 
 
 def generate_orders_env(path: Path, *, overwrite: bool = False) -> Path:

@@ -7,20 +7,28 @@ import argparse
 import os
 import sys
 from pathlib import Path
-from textwrap import dedent
 
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from _env_shared import load_shared_env_values
+from _env_shared import (
+    apply_overrides,
+    apply_root_env_overrides,
+    load_env_file,
+    load_shared_env_values,
+    render_env_template,
+    set_value_from_template,
+)
 from src.account.config import load_account_settings
-from src.ib.config import IBGatewaySettings
 from src.risk.config import load_risk_settings
 from src.risk_service.config import load_risk_service_settings
 
 from scripts.pubsub_channels import resolve_market_data_channels
+
+
+TEMPLATE_PATH = ROOT_DIR / "config/risk_service.env.example"
 
 
 def _serialise_cors(values: tuple[str, ...]) -> str:
@@ -36,58 +44,137 @@ def _serialise_metrics(values: tuple[str, ...]) -> str:
 
 
 def _default_content() -> str:
+    template_values = load_env_file(TEMPLATE_PATH, keep_quotes=True)
+    template_defaults = load_env_file(TEMPLATE_PATH, keep_quotes=False)
+    config: dict[str, str] = dict(template_values)
+
     env = dict(os.environ)
+    project_env = load_env_file(ROOT_DIR / ".env", keep_quotes=False)
+    base_defaults: dict[str, str] = {}
+    base_defaults.update(template_defaults)
+    base_defaults.update(project_env)
+    for key, value in base_defaults.items():
+        if key not in env and value is not None and value != "":
+            env[key] = value
 
     service_settings = load_risk_service_settings(env)
     engine_settings = load_risk_settings(env)
     market_channels = resolve_market_data_channels(env)
     account_settings = load_account_settings(env)
 
-    shared_env = load_shared_env_values()
-    shared_env_with_quotes = load_shared_env_values(
-        ("MARIADB_URL",), keep_quotes=True, prefer_env=False
+    shared_env = load_shared_env_values(
+        (
+            "LOG_DIR",
+            "LOG_LEVEL",
+            "LOG_STREAM",
+            "REDIS_URL",
+            "MARIADB_URL",
+            "MARIADB_POOL_SIZE",
+            "MARIADB_MAX_OVERFLOW",
+            "MARIADB_POOL_RECYCLE",
+            "IB_GATEWAY_HOST",
+            "IB_GATEWAY_PORT",
+            "IB_CLIENT_ID",
+            "IB_CONNECT_TIMEOUT",
+            "IB_READ_ONLY",
+            "IB_ACCOUNT",
+            "IB_MARKET_DATA_DEPTH_ROWS",
+            "IB_MARKET_DATA_QUEUE_SIZE",
+        ),
+        keep_quotes=True,
+        prefer_env=False,
     )
     market_env = load_shared_env_values(
         ("MARKET_DATA_SERVICE_URL", "MARKET_DATA_SERVICE_TIMEOUT")
     )
-    redis_url = shared_env["REDIS_URL"]
-    log_dir = shared_env.get("LOG_DIR", "logs")
-    log_level = shared_env.get("LOG_LEVEL", "INFO") or "INFO"
-    log_stream = shared_env.get("LOG_STREAM", "1") or "1"
-    mariadb_url = env.get("MARIADB_URL") or shared_env_with_quotes["MARIADB_URL"]
-    mariadb_pool_size = env.get("MARIADB_POOL_SIZE", "5")
-    mariadb_max_overflow = env.get("MARIADB_MAX_OVERFLOW", "10")
-    mariadb_pool_recycle = env.get("MARIADB_POOL_RECYCLE", "1800")
-    mariadb_echo = env.get("MARIADB_ECHO", "false").strip().lower()
-    if mariadb_echo not in {"true", "false"}:
-        mariadb_echo = "false"
-
     market_data_base_url = (
         env.get("RISK_MARKET_DATA_BASE_URL")
         or market_env.get("MARKET_DATA_SERVICE_URL")
-        or "http://localhost:8103"
+        or template_defaults.get("RISK_MARKET_DATA_BASE_URL", "")
     )
     market_data_timeout = (
         env.get("RISK_MARKET_DATA_TIMEOUT")
         or market_env.get("MARKET_DATA_SERVICE_TIMEOUT")
-        or "5.0"
+        or template_defaults.get("RISK_MARKET_DATA_TIMEOUT", "")
     )
-
-    base_ib = IBGatewaySettings()
-    ib_host = shared_env["IB_GATEWAY_HOST"] or base_ib.host
-    try:
-        ib_port = int(shared_env["IB_GATEWAY_PORT"])
-    except (TypeError, ValueError):
-        ib_port = base_ib.port
-    ib_settings = IBGatewaySettings(host=ib_host, port=ib_port)
 
     performance_metrics = _serialise_metrics(service_settings.performance_metric_keys)
     orders_base_url = (
         env.get("RISK_ORDERS_BASE_URL")
         or service_settings.orders_rest_base_url
-        or "http://localhost:8101"
+        or template_defaults.get("RISK_ORDERS_BASE_URL", "")
     )
     orders_timeout = env.get("RISK_ORDERS_TIMEOUT") or str(service_settings.orders_rest_timeout)
+
+    mariadb_echo = env.get("MARIADB_ECHO")
+    if mariadb_echo is None:
+        mariadb_echo = template_defaults.get("MARIADB_ECHO", "false")
+    mariadb_echo_normalised = str(mariadb_echo).strip().lower()
+    if mariadb_echo_normalised not in {"true", "false"}:
+        mariadb_echo_normalised = "false"
+
+    computed_values = {
+        "RISK_APP_NAME": service_settings.app_name,
+        "RISK_APP_VERSION": service_settings.version,
+        "RISK_APP_DEBUG": service_settings.debug,
+        "RISK_DOCS_URL": service_settings.docs_url or "/docs",
+        "RISK_REDOC_URL": service_settings.redoc_url or "/docs",
+        "RISK_OPENAPI_URL": service_settings.openapi_url,
+        "RISK_REQUEST_ID_HEADER": service_settings.request_id_header,
+        "RISK_CORS_ENABLED": service_settings.cors_enabled,
+        "RISK_CORS_ALLOW_ORIGINS": _serialise_cors(service_settings.cors_allow_origins),
+        "RISK_CORS_ALLOW_METHODS": _serialise_cors(service_settings.cors_allow_methods),
+        "RISK_CORS_ALLOW_HEADERS": _serialise_cors(service_settings.cors_allow_headers),
+        "RISK_ALERTS_CHANNEL": service_settings.alerts_channel,
+        "RISK_METRICS_CHANNEL": service_settings.metrics_channel,
+        "RISK_PUBLISH_METRICS": service_settings.publish_metrics,
+        "RISK_EVENT_HISTORY_LIMIT": service_settings.event_history_limit,
+        "RISK_PERFORMANCE_METRICS": performance_metrics,
+        "RISK_ORDERS_CHANNEL_PREFIX": service_settings.orders_channel_prefix,
+        "RISK_ORDERS_STATUS_CHANNEL": service_settings.orders_status_channel,
+        "RISK_ORDERS_FILL_CHANNEL": service_settings.orders_fill_channel,
+        "RISK_ORDERS_BASE_URL": orders_base_url,
+        "RISK_ORDERS_TIMEOUT": orders_timeout,
+        "MARKET_DATA_REDIS_CHANNEL_PREFIX": market_channels[
+            "MARKET_DATA_REDIS_CHANNEL_PREFIX"
+        ],
+        "MARKET_DATA_REDIS_DOM_CHANNEL": market_channels[
+            "MARKET_DATA_REDIS_DOM_CHANNEL"
+        ],
+        "MARKET_DATA_REDIS_TICKER_CHANNEL": market_channels[
+            "MARKET_DATA_REDIS_TICKER_CHANNEL"
+        ],
+        "MARKET_DATA_REDIS_BAR_CHANNEL": market_channels[
+            "MARKET_DATA_REDIS_BAR_CHANNEL"
+        ],
+        "RISK_MARKET_DATA_BASE_URL": market_data_base_url,
+        "RISK_MARKET_DATA_TIMEOUT": market_data_timeout,
+        "ACCOUNT_REDIS_CHANNEL_PREFIX": account_settings.redis_channel_prefix,
+        "ACCOUNT_REDIS_POSITIONS_CHANNEL": account_settings.redis_positions_channel,
+        "RISK_TRAILING_COOLDOWN": engine_settings.trailing_cooldown_seconds,
+        "RISK_DEFAULT_REDUCE_FRACTION": engine_settings.default_reduce_fraction,
+        "RISK_VIOLATION_EVENT_LEVEL": engine_settings.violation_event_level.value,
+        "RISK_WARNING_EVENT_LEVEL": engine_settings.warning_event_level.value,
+        "RISK_INFO_EVENT_LEVEL": engine_settings.info_event_level.value,
+        "RISK_SERVICE_REGISTRY_ENABLED": service_settings.service_registry_enabled,
+        "RISK_SERVICE_REGISTRY_NAME": service_settings.service_registry_name,
+        "RISK_SERVICE_REGISTRY_SCHEME": service_settings.service_registry_scheme,
+        "RISK_SERVICE_REGISTRY_HOST": service_settings.service_registry_host,
+        "RISK_SERVICE_REGISTRY_PORT": service_settings.service_registry_port,
+        "RISK_SERVICE_REGISTRY_URL": service_settings.service_registry_url or "",
+        "RISK_SERVICE_REGISTRY_KEY": service_settings.service_registry_key,
+        "RISK_SERVICE_REGISTRY_HEARTBEAT": service_settings.service_registry_heartbeat,
+        "MARIADB_ECHO": mariadb_echo_normalised,
+    }
+
+    for key, value in computed_values.items():
+        set_value_from_template(config, template_values, key, value)
+
+    apply_overrides(config, shared_env)
+
+    apply_root_env_overrides(config)
+
+    return render_env_template(TEMPLATE_PATH, config)
 
     return (
         dedent(
