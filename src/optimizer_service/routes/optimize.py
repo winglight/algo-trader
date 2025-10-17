@@ -36,8 +36,32 @@ router = APIRouter(prefix="/optimize", tags=["optimizer"])
 compat_router = APIRouter(prefix="/api", tags=["optimizer"], include_in_schema=False)
 
 _DEFAULT_METADATA = OptimizerMetadataResponse(
-    base_metrics=["mid_price", "bid_volume", "ask_volume", "delta_volume"],
-    feature_metrics=["pressure_ratio", "order_imbalance", "sweep_rate", "depth_score"],
+    base_metrics=[
+        "obi5",
+        "ofi",
+        "trend_score",
+        "cvd",
+        "mid_price",
+        "bid_volume",
+        "ask_volume",
+        "delta_volume",
+    ],
+    feature_metrics=[
+        "stacking",
+        "pulling",
+        "wall",
+        "cancel_rate",
+        "absorption",
+        "sweep",
+        "fake_breakout",
+        "wall_pull_no_follow",
+        "obi_ofi_reversal",
+        "spread",
+        "pressure_ratio",
+        "order_imbalance",
+        "sweep_rate",
+        "depth_score",
+    ],
     algorithms=["grid", "bayesian", "random"],
     defaults={"algorithm": "grid", "iterations": 250, "frequency_minutes": 0},
 )
