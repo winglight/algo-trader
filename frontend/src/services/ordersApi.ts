@@ -246,6 +246,11 @@ const resolveSource = (payload: OrderRecordPayload): string => {
     return metadataSource;
   }
 
+  const orderSource = normalize(payload.order_source);
+  if (orderSource) {
+    return orderSource;
+  }
+
   const strategyName = normalize(payload.strategy_name);
   if (strategyName) {
     return strategyName;
@@ -253,11 +258,6 @@ const resolveSource = (payload: OrderRecordPayload): string => {
   const strategy = normalize(payload.strategy);
   if (strategy) {
     return strategy;
-  }
-
-  const orderSource = normalize(payload.order_source);
-  if (orderSource) {
-    return orderSource;
   }
 
   return '—';
@@ -422,6 +422,18 @@ export const mapOrderEventToChanges = (
   }
   if (payload.client_order_id !== undefined) {
     changes.clientOrderId = toNullableString(payload.client_order_id);
+  }
+  if (payload.order_source !== undefined) {
+    changes.orderSource = toNullableString(payload.order_source);
+  }
+  if (payload.strategy_name !== undefined) {
+    changes.strategyName = toNullableString(payload.strategy_name);
+  }
+  if (payload.strategy !== undefined) {
+    changes.strategy = toNullableString(payload.strategy);
+  }
+  if (payload.rule_id !== undefined) {
+    changes.ruleId = toNullableString(payload.rule_id);
   }
   if (payload.quantity !== undefined && payload.quantity !== null) {
     changes.quantity = toNumber(payload.quantity);

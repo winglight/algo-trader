@@ -1,5 +1,6 @@
 import clsx from 'clsx';
 import type { OrderItem } from '@features/dashboard/types';
+import { resolveOrderSourceLabel, resolveOrderStrategyLabel } from '../utils/orderLabels';
 import styles from './OrderSummaryCard.module.css';
 
 interface OrderSummaryCardProps {
@@ -10,10 +11,7 @@ interface OrderSummaryCardProps {
   cancelling?: boolean;
 }
 
-const statusInfo: Record<
-  OrderItem['status'],
-  { label: string; className: keyof typeof styles }
-> = {
+const statusInfo: Record<OrderItem['status'], { label: string; className: keyof typeof styles }> = {
   working: { label: '挂单', className: 'statusWorking' },
   pending: { label: '待触发', className: 'statusPending' },
   filled: { label: '已成交', className: 'statusFilled' },
@@ -77,9 +75,6 @@ function OrderSummaryCard({
   const remaining = order.remaining ?? Math.max(order.quantity - order.filled, 0);
   const cancellable = onCancel ? isCancellable(order) : false;
 
-  const strategyLabel =
-    order.strategyName ?? order.strategy ?? order.ruleId ?? order.orderSource ?? '—';
-
   const pnlValue = order.pnl ?? null;
   const pnlClass =
     pnlValue === null
@@ -102,9 +97,11 @@ function OrderSummaryCard({
     entryPrice === null || entryPrice === undefined
       ? typeLabel
       : `${typeLabel}@${formatNumber(entryPrice, 2)}`;
+  const sourceLabel = resolveOrderSourceLabel(order);
+  const strategyLabel = resolveOrderStrategyLabel(order);
 
   const lineOne = buildLineItems([
-    { key: 'side', text: `${sideText} ${order.quantity} ${symbolLabel}`, className: styles.primary },
+    { key: 'side', text: `${sideText} ${order.quantity} ${symbolLabel}` },
     { key: 'type', text: typeSummary },
     { key: 'fill', text: `成交 ${order.filled}/${remaining}` },
     { key: 'status-text', text: `状态 ${status.label}` }
@@ -118,7 +115,7 @@ function OrderSummaryCard({
   ]);
 
   const lineThree = buildLineItems([
-    { key: 'source', text: `来源 ${order.source}` },
+    { key: 'source', text: `来源 ${sourceLabel}` },
     { key: 'strategy', text: `策略 ${strategyLabel}` },
     { key: 'account', text: `账户 ${order.account ?? '—'}` },
     { key: 'ib', text: `IB ${order.ibOrderId ?? '—'}` },
