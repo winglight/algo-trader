@@ -47,6 +47,9 @@ def _default_content() -> str:
     shared_env_with_quotes = load_shared_env_values(
         ("MARIADB_URL",), keep_quotes=True, prefer_env=False
     )
+    market_env = load_shared_env_values(
+        ("MARKET_DATA_SERVICE_URL", "MARKET_DATA_SERVICE_TIMEOUT")
+    )
     redis_url = shared_env["REDIS_URL"]
     log_dir = shared_env.get("LOG_DIR", "logs")
     log_level = shared_env.get("LOG_LEVEL", "INFO") or "INFO"
@@ -58,6 +61,17 @@ def _default_content() -> str:
     mariadb_echo = env.get("MARIADB_ECHO", "false").strip().lower()
     if mariadb_echo not in {"true", "false"}:
         mariadb_echo = "false"
+
+    market_data_base_url = (
+        env.get("RISK_MARKET_DATA_BASE_URL")
+        or market_env.get("MARKET_DATA_SERVICE_URL")
+        or "http://localhost:8103"
+    )
+    market_data_timeout = (
+        env.get("RISK_MARKET_DATA_TIMEOUT")
+        or market_env.get("MARKET_DATA_SERVICE_TIMEOUT")
+        or "5.0"
+    )
 
     base_ib = IBGatewaySettings()
     ib_host = shared_env["IB_GATEWAY_HOST"] or base_ib.host
@@ -109,6 +123,10 @@ def _default_content() -> str:
             MARKET_DATA_REDIS_DOM_CHANNEL="{market_channels['MARKET_DATA_REDIS_DOM_CHANNEL']}"
             MARKET_DATA_REDIS_TICKER_CHANNEL="{market_channels['MARKET_DATA_REDIS_TICKER_CHANNEL']}"
             MARKET_DATA_REDIS_BAR_CHANNEL="{market_channels['MARKET_DATA_REDIS_BAR_CHANNEL']}"
+
+            # Market data service client (defaults to MARKET_DATA_SERVICE_* from the root `.env`)
+            RISK_MARKET_DATA_BASE_URL="{market_data_base_url}"
+            RISK_MARKET_DATA_TIMEOUT={market_data_timeout}
 
             # Account position subscription channel
             ACCOUNT_REDIS_CHANNEL_PREFIX="{account_settings.redis_channel_prefix}"
