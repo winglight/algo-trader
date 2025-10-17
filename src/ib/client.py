@@ -1268,12 +1268,15 @@ def _trade_to_update(trade: Any, source: str, fill: Any | None = None) -> TradeU
     }
 
     rejection: dict[str, Any] = {}
+    rejection_reasons: list[str] = []
     advanced_error = getattr(trade, "advancedError", None)
     if advanced_error not in (None, ""):
         rejection["advancedError"] = advanced_error
+        rejection_reasons.append(str(advanced_error).strip())
     why_held = _safe_get(status, "whyHeld")
     if why_held not in (None, ""):
         rejection["whyHeld"] = why_held
+        rejection_reasons.append(str(why_held).strip())
     log_entries = getattr(trade, "log", None)
     if log_entries:
         last_entry = log_entries[-1]
@@ -1281,6 +1284,7 @@ def _trade_to_update(trade: Any, source: str, fill: Any | None = None) -> TradeU
         log_message = getattr(last_entry, "message", None)
         if log_message not in (None, ""):
             log_info["message"] = log_message
+            rejection_reasons.append(str(log_message).strip())
         log_time = getattr(last_entry, "time", None)
         if log_time not in (None, ""):
             log_info["time"] = log_time
@@ -1288,6 +1292,20 @@ def _trade_to_update(trade: Any, source: str, fill: Any | None = None) -> TradeU
             rejection["log"] = log_info
     if rejection:
         message["rejection"] = rejection
+    if rejection_reasons:
+        deduped = []
+        seen = set()
+        for reason in rejection_reasons:
+            text = reason.strip()
+            if not text:
+                continue
+            marker = text.lower()
+            if marker in seen:
+                continue
+            seen.add(marker)
+            deduped.append(text)
+        if deduped:
+            update.rejection_reason = "; ".join(deduped)
 
     update.commission = _add_optional_numbers(
         update.commission, _optional_float(_safe_get(commission_report, "commission"))

@@ -17,6 +17,11 @@ export interface OrderRecordPayload {
   price?: number | string | null;
   limit_price?: number | string | null;
   stop_price?: number | string | null;
+  commission?: number | string | null;
+  pnl?: number | string | null;
+  realized_pnl?: number | string | null;
+  unrealized_pnl?: number | string | null;
+  rejection_reason?: string | null;
   created_at?: string | null;
   updated_at?: string | null;
   timestamp?: string | null;
@@ -337,6 +342,9 @@ export const mapOrderRecord = (payload: OrderRecordPayload): OrderItem => {
     recordMap.fill_price ?? recordMap.avg_fill_price ?? recordMap.last_fill_price;
   const commissionCandidate = recordMap.commission;
   const pnlCandidate = recordMap.pnl ?? recordMap.realized_pnl;
+  const realizedCandidate = recordMap.realized_pnl;
+  const unrealizedCandidate = recordMap.unrealized_pnl;
+  const rejectionCandidate = recordMap.rejection_reason;
   const accountCandidate = recordMap.account;
   const exchangeCandidate = recordMap.exchange;
   const secTypeCandidate = recordMap.sec_type;
@@ -379,6 +387,9 @@ export const mapOrderRecord = (payload: OrderRecordPayload): OrderItem => {
     secType: toNullableString(secTypeCandidate),
     commission: toNullableNumber(commissionCandidate),
     pnl: toNullableNumber(pnlCandidate),
+    realizedPnl: toNullableNumber(realizedCandidate),
+    unrealizedPnl: toNullableNumber(unrealizedCandidate),
+    rejectionReason: toNullableString(rejectionCandidate),
     strategy: toNullableString(payload.strategy),
     strategyName: toNullableString(payload.strategy_name),
     parentOrderId: toNullableString(payload.parent_order_id),
@@ -536,6 +547,15 @@ export const mapOrderEventToChanges = (
   if (payload.pnl !== undefined || recordMap.realized_pnl !== undefined) {
     const pnlCandidate = payload.pnl ?? recordMap.realized_pnl;
     changes.pnl = toNullableNumber(pnlCandidate);
+  }
+  if (recordMap.realized_pnl !== undefined) {
+    changes.realizedPnl = toNullableNumber(recordMap.realized_pnl);
+  }
+  if (recordMap.unrealized_pnl !== undefined) {
+    changes.unrealizedPnl = toNullableNumber(recordMap.unrealized_pnl);
+  }
+  if (recordMap.rejection_reason !== undefined) {
+    changes.rejectionReason = toNullableString(recordMap.rejection_reason);
   }
   if (payload.fill_delta !== undefined) {
     // ensure filled value stays in sync when IB reports incremental fills only
