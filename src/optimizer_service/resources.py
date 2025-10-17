@@ -9,6 +9,7 @@ from ..app_logging.config import LoggingConfig
 from ..queue_manager.queue import TaskQueue
 from ..redis_client.manager import RedisClientManager
 from .plan_store import OptimizerPlanStore
+from .plan_repository import OptimizerPlanRepository
 from .repository import OptimizerJobRepository
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -28,6 +29,7 @@ class OptimizerServiceResources:
     redis_manager: RedisClientManager | None = None
     database_factory: Callable[[], "AsyncEngine"] | None = None
     repository: OptimizerJobRepository | None = None
+    plan_repository: OptimizerPlanRepository | None = None
     queue: TaskQueue | None = None
     publisher: "PubSubChannel" | None = None
     engine: "OptimizerEngine" | None = None
