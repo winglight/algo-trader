@@ -204,6 +204,7 @@ const normalizeSelection = (value: unknown): string[] => {
 };
 
 const DAY_IN_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_FREQUENCY_MINUTES = 1440;
 
 const parseDateOnly = (value: string | null | undefined): number | null => {
   if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
@@ -551,7 +552,8 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
   const [metadata, setMetadata] = useState<OptimizerMetadata>({
     algorithms: [],
     baseMetrics: [],
-    featureMetrics: []
+    featureMetrics: [],
+    defaults: {}
   });
   const [metadataStatus, setMetadataStatus] = useState<'idle' | 'loading' | 'succeeded' | 'failed'>('idle');
   const [metadataError, setMetadataError] = useState<string | null>(null);
@@ -597,8 +599,14 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
 
   const startDate = startDateState.value;
   const endDate = endDateState.value;
-  const [frequencyMinutes, setFrequencyMinutes] = useState(
-    plan?.frequencyMinutes != null ? String(plan.frequencyMinutes) : ''
+  const [frequencyMinutes, setFrequencyMinutes] = useState(() => {
+    if (plan?.frequencyMinutes != null) {
+      return String(plan.frequencyMinutes);
+    }
+    return String(DEFAULT_FREQUENCY_MINUTES);
+  });
+  const [frequencyMinutesEdited, setFrequencyMinutesEdited] = useState(
+    Boolean(plan?.frequencyMinutes != null)
   );
   const [iterations, setIterations] = useState(plan?.iterations != null ? String(plan.iterations) : '');
   const [selectedBaseMetrics, setSelectedBaseMetrics] = useState<string[]>(plan?.baseMetrics ?? []);
@@ -689,7 +697,7 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
 
   useEffect(() => {
     if (!token) {
-      setMetadata({ algorithms: [], baseMetrics: [], featureMetrics: [] });
+      setMetadata({ algorithms: [], baseMetrics: [], featureMetrics: [], defaults: {} });
       setMetadataStatus('idle');
       setMetadataError(null);
       return;
@@ -730,6 +738,8 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
       setDomCoverage(null);
       setDomCoverageStatus('idle');
       setDomCoverageError(null);
+      setFrequencyMinutes(String(DEFAULT_FREQUENCY_MINUTES));
+      setFrequencyMinutesEdited(false);
       return;
     }
     setName(plan.name ?? '');
@@ -738,7 +748,13 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
     setAlgorithm(plan.algorithm ?? '');
     setStartDateState({ value: formatDateInput(plan.startDate), source: plan.startDate ? 'plan' : 'unknown' });
     setEndDateState({ value: formatDateInput(plan.endDate), source: plan.endDate ? 'plan' : 'unknown' });
-    setFrequencyMinutes(plan.frequencyMinutes != null ? String(plan.frequencyMinutes) : '');
+    if (plan.frequencyMinutes != null) {
+      setFrequencyMinutes(String(plan.frequencyMinutes));
+      setFrequencyMinutesEdited(true);
+    } else {
+      setFrequencyMinutes(String(DEFAULT_FREQUENCY_MINUTES));
+      setFrequencyMinutesEdited(false);
+    }
     setIterations(plan.iterations != null ? String(plan.iterations) : '');
     setSelectedBaseMetrics(plan.baseMetrics ?? []);
     setSelectedFeatureMetrics(plan.featureMetrics ?? []);
@@ -792,6 +808,24 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
     }
     setAlgorithm(metadata.algorithms[0]);
   }, [algorithm, metadata.algorithms]);
+
+  useEffect(() => {
+    if (plan) {
+      return;
+    }
+    if (frequencyMinutesEdited) {
+      return;
+    }
+    const metadataFrequency = metadata.defaults.frequency_minutes;
+    const resolved =
+      typeof metadataFrequency === 'number' && Number.isFinite(metadataFrequency)
+        ? metadataFrequency
+        : DEFAULT_FREQUENCY_MINUTES;
+    const next = String(resolved);
+    if (frequencyMinutes !== next) {
+      setFrequencyMinutes(next);
+    }
+  }, [frequencyMinutes, frequencyMinutesEdited, metadata.defaults, plan]);
 
   useEffect(() => {
     if (plan) {
@@ -891,6 +925,11 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
     setSelectedFeatureMetrics((previous) =>
       previous.includes(metric) ? previous.filter((item) => item !== metric) : [...previous, metric]
     );
+  };
+
+  const handleFrequencyMinutesChange = (value: string) => {
+    setFrequencyMinutes(value);
+    setFrequencyMinutesEdited(true);
   };
 
   const handleSymbolChange = (value: string) => {
@@ -1182,7 +1221,7 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
             <span>执行频率（分钟）</span>
             <input
               value={frequencyMinutes}
-              onChange={(event) => setFrequencyMinutes(event.target.value)}
+              onChange={(event) => handleFrequencyMinutesChange(event.target.value)}
               placeholder="60"
               inputMode="numeric"
             />
