@@ -14,6 +14,28 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from _env_shared import load_shared_env_values
+
+
+def _ensure_root_env_loaded() -> None:
+    """Populate ``os.environ`` with values from the root ``.env`` when missing."""
+
+    # ``load_optimizer_service_settings`` imports the Optimizer service package which
+    # initialises parts of the application at import time. Those modules expect
+    # certain configuration keys such as ``MARIADB_URL`` to be available in the
+    # process environment. When this script runs via ``generate_all_envs.sh`` the
+    # parent process typically hasn't loaded ``.env`` yet, so the application logs
+    # noisy warnings about missing database URLs. We pre-fill the environment with
+    # the relevant values from ``.env`` to avoid the false alarm.
+    required_keys = ("MARIADB_URL",)
+    root_values = load_shared_env_values(required_keys, prefer_env=False)
+
+    for key, value in root_values.items():
+        if key not in os.environ and value:
+            os.environ[key] = value
+
+
+_ensure_root_env_loaded()
+
 from src.ib.config import IBGatewaySettings
 from src.optimizer_service.config import load_optimizer_service_settings
 
