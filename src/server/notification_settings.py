@@ -8,6 +8,7 @@ import json
 import logging
 from dataclasses import dataclass, field
 from importlib.util import find_spec
+from pathlib import Path
 from typing import Any, Mapping, MutableMapping, Sequence
 
 import httpx
@@ -232,7 +233,12 @@ class NotificationSettingsRepository(BaseRepository):
 
 
 class NotificationSettingsManager:
-    """Load and persist notification preference data."""
+    """Load and persist notification preference data.
+
+    Settings are stored in the database ``config`` table via
+    :class:`NotificationSettingsRepository`. Legacy JSON files are migrated on
+    first access so subsequent reads no longer depend on the filesystem.
+    """
 
     DEFAULT_MODULES: Mapping[str, str] = {
         "default": "General Notifications",
@@ -256,6 +262,7 @@ class NotificationSettingsManager:
         module_definitions: Mapping[str, str] | None = None,
         logger: logging.Logger | None = None,
         repository: NotificationSettingsRepository | None = None,
+        settings_path: str | Path | None = None,
     ) -> None:
         self._logger = logger or logging.getLogger(__name__)
         self._definitions = dict(self.DEFAULT_MODULES)
@@ -265,6 +272,8 @@ class NotificationSettingsManager:
         self._repository = repository
         self._loaded = False
         self._description = _DEFAULT_DESCRIPTION
+        self._path = self._resolve_settings_path(settings_path)
+        self._file_consumed = False
         self._default_settings = NotificationSettings(
             modules=self._build_default_modules(),
             reminder=TradingReminderSettings(),
@@ -328,7 +337,14 @@ class NotificationSettingsManager:
                     loaded_mapping, description = record
                     update_description = not description
 
+        if loaded_mapping is None:
+            file_payload = self._load_from_file()
+            if file_payload is not None:
+                loaded_mapping = file_payload
+                should_persist = self._repository is not None
+
         if loaded_mapping is not None:
+            self._apply_module_definitions(loaded_mapping)
             self._settings = NotificationSettings.from_mapping(
                 loaded_mapping,
                 module_definitions=self._definitions,
@@ -365,6 +381,8 @@ class NotificationSettingsManager:
         await self._repository.save(payload, self._description or _DEFAULT_DESCRIPTION)
 
     def _persist_to_file(self, payload: Mapping[str, Any]) -> None:
+        if self._path is None:
+            return
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             serialized = json.dumps(dict(payload), ensure_ascii=False, indent=2)
@@ -377,6 +395,8 @@ class NotificationSettingsManager:
             )
 
     def _load_from_file(self) -> Mapping[str, Any] | None:
+        if self._path is None:
+            return None
         if self._file_consumed:
             return None
         self._file_consumed = True
@@ -407,6 +427,26 @@ class NotificationSettingsManager:
         if key in self._TELEGRAM_ENABLED_DEFAULTS:
             return ChannelPreferences(telegram=True)
         return ChannelPreferences()
+
+    def _apply_module_definitions(self, payload: Mapping[str, Any]) -> None:
+        definitions = payload.get("moduleDefinitions") if isinstance(payload, Mapping) else None
+        if not isinstance(definitions, Mapping):
+            return
+        normalized = {str(key): str(value) for key, value in definitions.items()}
+        if not normalized:
+            return
+        self._definitions.update(normalized)
+        self._default_settings = NotificationSettings(
+            modules=self._build_default_modules(),
+            reminder=TradingReminderSettings(),
+        )
+
+    def _resolve_settings_path(self, path: str | Path | None) -> Path | None:
+        if path is None:
+            base_dir = Path(__file__).resolve().parents[2]
+            return base_dir / "data" / "notification_settings.json"
+        resolved = Path(path)
+        return resolved
 
 
 class NotificationDispatcher:
