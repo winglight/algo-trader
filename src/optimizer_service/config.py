@@ -5,11 +5,17 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from datetime import timedelta
+from pathlib import Path
 from typing import Tuple
 
 from ..queue_manager.settings import QueueSettings, RetryPolicy
+from scripts._env_shared import _parse_env_file
 
-__all__ = ["OptimizerServiceSettings", "load_optimizer_service_settings"]
+__all__ = [
+    "OptimizerServiceSettings",
+    "load_optimizer_service_settings",
+    "load_optimizer_example_defaults",
+]
 
 
 @dataclass(slots=True, frozen=True)
@@ -83,6 +89,77 @@ def _coerce_int(value: str | None, *, default: int) -> int:
         return int(value)
     except ValueError:
         return default
+
+
+def _stringify_env_value(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if value is None:
+        return ""
+    if isinstance(value, (tuple, list)):
+        return ",".join(str(item) for item in value)
+    if isinstance(value, dict):
+        return ",".join(f"{key}={value}" for key, value in value.items())
+    return str(value)
+
+
+def load_optimizer_example_defaults() -> dict[str, str]:
+    """Return default environment values for the Optimizer service."""
+
+    root_dir = Path(__file__).resolve().parents[2]
+    example_path = root_dir / "config" / "optimizer_service.env.example"
+    if example_path.exists():
+        return _parse_env_file(example_path)
+
+    defaults = OptimizerServiceSettings()
+    queue_defaults = defaults.queue_settings
+    retry_defaults = queue_defaults.retry_policy
+
+    baseline: dict[str, object] = {
+        "OPTIMIZER_APP_NAME": defaults.app_name,
+        "OPTIMIZER_APP_VERSION": defaults.version,
+        "OPTIMIZER_APP_DEBUG": defaults.debug,
+        "OPTIMIZER_DOCS_URL": defaults.docs_url,
+        "OPTIMIZER_REDOC_URL": defaults.redoc_url,
+        "OPTIMIZER_OPENAPI_URL": defaults.openapi_url,
+        "OPTIMIZER_CORS_ENABLED": defaults.cors_enabled,
+        "OPTIMIZER_CORS_ALLOW_ORIGINS": defaults.cors_allow_origins,
+        "OPTIMIZER_CORS_ALLOW_METHODS": defaults.cors_allow_methods,
+        "OPTIMIZER_CORS_ALLOW_HEADERS": defaults.cors_allow_headers,
+        "OPTIMIZER_REQUEST_ID_HEADER": defaults.request_id_header,
+        "OPTIMIZER_PROGRESS_CHANNEL": defaults.progress_channel,
+        "OPTIMIZER_RESULT_CHANNEL": defaults.result_channel,
+        "OPTIMIZER_PUBLISH_PROGRESS": defaults.publish_progress,
+        "OPTIMIZER_PUBLISH_RESULTS": defaults.publish_results,
+        "OPTIMIZER_STRATEGY_OUTPUT_DIR": defaults.strategy_output_dir,
+        "OPTIMIZER_STRATEGY_PACKAGE": defaults.strategy_package,
+        "OPTIMIZER_QUEUE_NAME": queue_defaults.name,
+        "OPTIMIZER_QUEUE_MAX_SIZE": queue_defaults.max_size,
+        "OPTIMIZER_QUEUE_VISIBILITY_TIMEOUT": queue_defaults.visibility_timeout.total_seconds(),
+        "OPTIMIZER_QUEUE_MAX_ATTEMPTS": retry_defaults.max_attempts,
+        "OPTIMIZER_QUEUE_BASE_DELAY": retry_defaults.base_delay,
+        "OPTIMIZER_QUEUE_BACKOFF_MULTIPLIER": retry_defaults.multiplier,
+        "OPTIMIZER_QUEUE_MAX_DELAY": retry_defaults.max_delay,
+        "OPTIMIZER_WORKER_CONCURRENCY": defaults.worker_concurrency,
+        "OPTIMIZER_WORKER_POLL_INTERVAL": defaults.worker_poll_interval,
+        "OPTIMIZER_UI_ENABLED": defaults.ui_enabled,
+        "OPTIMIZER_UI_INDEX_PATH": defaults.ui_index_path,
+        "OPTIMIZER_UI_COMPARE_PATH": defaults.ui_compare_path,
+        "OPTIMIZER_UI_STATIC_MOUNT": defaults.ui_static_mount,
+        "OPTIMIZER_SERVICE_REGISTRY_ENABLED": defaults.service_registry_enabled,
+        "OPTIMIZER_SERVICE_REGISTRY_NAME": defaults.service_registry_name,
+        "OPTIMIZER_SERVICE_REGISTRY_SCHEME": defaults.service_registry_scheme,
+        "OPTIMIZER_SERVICE_REGISTRY_HOST": defaults.service_registry_host,
+        "OPTIMIZER_SERVICE_REGISTRY_PORT": defaults.service_registry_port,
+        "OPTIMIZER_SERVICE_REGISTRY_URL": defaults.service_registry_url,
+        "OPTIMIZER_SERVICE_REGISTRY_KEY": defaults.service_registry_key,
+        "OPTIMIZER_SERVICE_REGISTRY_HEARTBEAT": defaults.service_registry_heartbeat,
+        "OPTIMIZER_MARKET_DATA_ROOT": defaults.market_data_root,
+        "OPTIMIZER_MARKET_DATA_DOM_SUBDIR": defaults.market_data_dom_subdirectory,
+        "OPTIMIZER_MARKET_DATA_MIN_POINTS": defaults.market_data_min_points,
+    }
+
+    return {key: _stringify_env_value(value) for key, value in baseline.items()}
 
 
 def load_optimizer_service_settings(

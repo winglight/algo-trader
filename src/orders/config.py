@@ -4,8 +4,15 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from pathlib import Path
 
-__all__ = ["OrdersServiceSettings", "load_orders_settings"]
+from scripts._env_shared import _parse_env_file
+
+__all__ = [
+    "OrdersServiceSettings",
+    "load_orders_settings",
+    "load_orders_example_defaults",
+]
 
 
 @dataclass(slots=True, frozen=True)
@@ -43,6 +50,54 @@ def _coerce_bool(value: str | None, *, default: bool) -> bool:
     if value is None:
         return default
     return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _stringify_env_value(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if value is None:
+        return ""
+    return str(value)
+
+
+def load_orders_example_defaults() -> dict[str, str]:
+    """Return default environment values for the Orders service."""
+
+    root_dir = Path(__file__).resolve().parents[2]
+    example_path = root_dir / "config" / "orders_service.env.example"
+    if example_path.exists():
+        return _parse_env_file(example_path)
+
+    defaults = OrdersServiceSettings()
+    baseline: dict[str, object] = {
+        "ORDERS_APP_NAME": defaults.app_name,
+        "ORDERS_APP_VERSION": defaults.version,
+        "ORDERS_APP_DEBUG": defaults.debug,
+        "ORDERS_DOCS_URL": defaults.docs_url,
+        "ORDERS_REDOC_URL": defaults.redoc_url,
+        "ORDERS_OPENAPI_URL": defaults.openapi_url,
+        "ORDERS_REQUEST_ID_HEADER": defaults.request_id_header,
+        "ORDERS_REDIS_STATUS_CHANNEL": defaults.redis_status_channel,
+        "ORDERS_REDIS_FILL_CHANNEL": defaults.redis_fill_channel,
+        "ORDERS_REDIS_CHANNEL_PREFIX": defaults.redis_channel_prefix,
+        "ORDERS_DEFAULT_STOCK_EXCHANGE": defaults.default_stock_exchange,
+        "ORDERS_DEFAULT_STOCK_CURRENCY": defaults.default_stock_currency,
+        "ORDERS_DEFAULT_FUTURE_EXCHANGE": defaults.default_future_exchange,
+        "ORDERS_DEFAULT_FUTURE_CURRENCY": defaults.default_future_currency,
+        "ORDERS_DEFAULT_TIF": defaults.default_time_in_force,
+        "ORDERS_ENABLE_STATUS_EVENTS": defaults.enable_status_events,
+        "ORDERS_ENABLE_FILL_EVENTS": defaults.enable_fill_events,
+        "ORDERS_SERVICE_REGISTRY_ENABLED": defaults.service_registry_enabled,
+        "ORDERS_SERVICE_REGISTRY_NAME": defaults.service_registry_name,
+        "ORDERS_SERVICE_REGISTRY_SCHEME": defaults.service_registry_scheme,
+        "ORDERS_SERVICE_REGISTRY_HOST": defaults.service_registry_host,
+        "ORDERS_SERVICE_REGISTRY_PORT": defaults.service_registry_port,
+        "ORDERS_SERVICE_REGISTRY_URL": defaults.service_registry_url,
+        "ORDERS_SERVICE_REGISTRY_KEY": defaults.service_registry_key,
+        "ORDERS_SERVICE_REGISTRY_HEARTBEAT": defaults.service_registry_heartbeat,
+    }
+
+    return {key: _stringify_env_value(value) for key, value in baseline.items()}
 
 
 def load_orders_settings(env: dict[str, str] | None = None) -> OrdersServiceSettings:
