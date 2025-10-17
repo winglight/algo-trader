@@ -94,9 +94,19 @@ def _default_content() -> str:
             OPTIMIZER_QUEUE_BACKOFF_MULTIPLIER={retry_policy.multiplier}
             OPTIMIZER_QUEUE_MAX_DELAY={retry_policy.max_delay}
 
+            # Strategy discovery
+            OPTIMIZER_STRATEGY_OUTPUT_DIR="{service_settings.strategy_output_dir}"
+            OPTIMIZER_STRATEGY_PACKAGE="{service_settings.strategy_package}"
+
             # Worker runtime
             OPTIMIZER_WORKER_CONCURRENCY={service_settings.worker_concurrency}
             OPTIMIZER_WORKER_POLL_INTERVAL={service_settings.worker_poll_interval}
+
+            # Optimizer UI
+            OPTIMIZER_UI_ENABLED={str(service_settings.ui_enabled).lower()}
+            OPTIMIZER_UI_INDEX_PATH="{service_settings.ui_index_path}"
+            OPTIMIZER_UI_COMPARE_PATH="{service_settings.ui_compare_path}"
+            OPTIMIZER_UI_STATIC_MOUNT="{service_settings.ui_static_mount}"
 
             # Service discovery registration
             OPTIMIZER_SERVICE_REGISTRY_ENABLED={str(service_settings.service_registry_enabled).lower()}
