@@ -354,14 +354,48 @@ class NotificationSettingsManager:
             await self._persist_unlocked()
 
     async def _persist_unlocked(self) -> None:
-        if self._repository is None:
-            self._logger.debug(
-                "Notification settings repository not configured; skipping persistence"
-            )
-            return
         payload = self._settings.to_dict()
         payload["moduleDefinitions"] = dict(self._definitions)
+        self._persist_to_file(payload)
+        if self._repository is None:
+            self._logger.debug(
+                "Notification settings repository not configured; persisted to file only"
+            )
+            return
         await self._repository.save(payload, self._description or _DEFAULT_DESCRIPTION)
+
+    def _persist_to_file(self, payload: Mapping[str, Any]) -> None:
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            serialized = json.dumps(dict(payload), ensure_ascii=False, indent=2)
+            tmp_path = self._path.with_name(f"{self._path.name}.tmp")
+            tmp_path.write_text(serialized + "\n", encoding="utf-8")
+            tmp_path.replace(self._path)
+        except Exception as exc:  # pragma: no cover - defensive persistence guard
+            self._logger.warning(
+                "Failed to persist notification settings to %s: %s", self._path, exc
+            )
+
+    def _load_from_file(self) -> Mapping[str, Any] | None:
+        if self._file_consumed:
+            return None
+        self._file_consumed = True
+        try:
+            if not self._path.exists():
+                return None
+            raw = self._path.read_text(encoding="utf-8")
+            parsed = json.loads(raw)
+        except FileNotFoundError:
+            return None
+        except Exception as exc:  # pragma: no cover - corrupt file should not crash
+            self._logger.warning("Failed to load notification settings from %s: %s", self._path, exc)
+            return None
+        if not isinstance(parsed, Mapping):
+            self._logger.warning(
+                "Notification settings file %s does not contain an object", self._path
+            )
+            return None
+        return dict(parsed)
 
     def _build_default_modules(self) -> dict[str, ChannelPreferences]:
         modules: dict[str, ChannelPreferences] = {}
