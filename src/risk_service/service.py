@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections import Counter, deque
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -22,6 +23,8 @@ from .config import RiskServiceSettings
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .state import RiskStateStore
+
+LOGGER = logging.getLogger(__name__)
 
 __all__ = [
     "RiskRuleConflictError",
@@ -273,9 +276,28 @@ class RiskService:
 
     async def evaluate_position(self, context: PositionRiskContext) -> Sequence[RiskEvent]:
         async with self._lock:
+            matched_rules = [
+                rule.rule_id
+                for rule in self.engine.list_rules()
+                if rule.enabled and rule.matches(context.symbol)
+            ]
             events = self.engine.evaluate_position(context)
             if events:
+                for event in events:
+                    LOGGER.info(
+                        "Position rule triggered | symbol=%s rule_id=%s message=%s metrics=%s",
+                        context.symbol,
+                        event.rule_id,
+                        event.message,
+                        event.metrics,
+                    )
                 await self._handle_events(events)
+            else:
+                LOGGER.debug(
+                    "Position evaluation complete | symbol=%s 规则未触发 checked_rules=%s",
+                    context.symbol,
+                    matched_rules,
+                )
             return events
 
     async def list_recent_events(self, limit: int | None = None) -> Sequence[RiskEvent]:
