@@ -1032,6 +1032,8 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
             return httpx.Response(200, json={"job": job_payload})
         if request.url.path == "/optimizer/tasks/demo-job/result":
             return httpx.Response(200, json=result_payload)
+        if request.url.path == "/optimizer/tasks/demo-job/stop" and request.method == "POST":
+            return httpx.Response(200, json={"accepted": True, "status": "stopping"})
         if request.url.path == "/optimize/metadata" and request.method == "GET":
             return httpx.Response(200, json=metadata_payload)
         if request.url.path == "/optimize/dom/coverage" and request.method == "GET":
@@ -1677,6 +1679,15 @@ def test_optimizer_proxy_routes(
     assert result.status_code == 200
     assert result.json()["result"]["best_parameters"]["lookback"] == 5
 
+    stop_response = client.post(
+        "/optimizer/tasks/demo-job/stop",
+        headers=headers,
+    )
+    assert stop_response.status_code == 200
+    stop_payload = stop_response.json()
+    assert stop_payload["accepted"] is True
+    assert stop_payload["status"] == "stopping"
+
     coverage = client.get(
         "/optimizer/dom/coverage",
         params={"symbol": "ESM4", "limit": 10},
@@ -1796,6 +1807,13 @@ def test_optimizer_proxy_routes(
         if entry["path"] == f"/optimize/plans/{plan_id}/run" and entry["method"] == "POST"
     )
     assert plan_run_entry["path"].endswith("/run")
+
+    stop_entry = next(
+        entry
+        for entry in captured
+        if entry["path"] == "/optimizer/tasks/demo-job/stop" and entry["method"] == "POST"
+    )
+    assert stop_entry["path"].endswith("/stop")
 
     metadata_entry = next(
         entry
