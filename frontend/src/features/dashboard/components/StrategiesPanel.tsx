@@ -68,6 +68,9 @@ function StrategiesPanel({
             };
 
             const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+              if (event.currentTarget !== event.target) {
+                return;
+              }
               if (event.key === 'Enter' || event.key === ' ') {
                 event.preventDefault();
                 handleInspect();
