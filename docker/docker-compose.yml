@@ -1,0 +1,182 @@
+services:
+  # Main backend service
+  backend:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: algo-trader-backend
+    ports:
+      - "8000:8000"
+    environment:
+      PYTHONPATH: /app/src
+      APP_ENV: production
+      LOG_DIR: /app/logs
+      DATA_DIR: /app/data
+      # Service URLs for docker environment
+      REDIS_URL: redis://redis:6379/0
+      ACCOUNT_SERVICE_URL: http://account-service:8100
+      ORDERS_SERVICE_URL: http://orders-service:8101
+      MARKET_DATA_SERVICE_URL: http://market-data-service:8102
+      RISK_SERVICE_URL: http://risk-service:8103
+      STRATEGY_SERVICE_URL: http://strategy-service:8105
+      OPTIMIZER_SERVICE_URL: http://optimizer-service:8106
+      # Database connection
+      MARIADB_URL: mariadb://app_user:change_me@mariadb:3306/algo_trader
+      # IB Gateway connection
+      IB_GATEWAY_HOST: ib-gateway
+      IB_GATEWAY_PORT: 4002
+    volumes:
+      - ../config:/app/config
+      - ../data:/app/data
+      - ../logs:/app/logs
+      - ../src/strategies:/app/src/strategies
+
+    command: ["uvicorn", "server.application:create_app", "--host", "0.0.0.0", "--port", "8000", "--factory"]
+
+  # Account service
+  account-service:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.account
+    container_name: algo-trader-account
+    ports:
+      - "8100:8100"
+    env_file:
+      - .env
+      - ../config/account.docker.env
+    volumes:
+      - ../config:/app/config
+      - ../data:/app/data
+      - ../logs:/app/logs
+      - ../src/strategies:/app/src/strategies
+
+  # Orders service
+  orders-service:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.orders
+    container_name: algo-trader-orders
+    ports:
+      - "8101:8101"
+    env_file:
+      - .env
+      - ../config/orders_service.docker.env
+    volumes:
+      - ../config:/app/config
+      - ../data:/app/data
+      - ../logs:/app/logs
+      - ../src/strategies:/app/src/strategies
+
+  # Market data service
+  market-data-service:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.market_data
+    container_name: algo-trader-market-data
+    ports:
+      - "8102:8102"
+    env_file:
+      - .env
+      - ../config/market_data_service.docker.env
+    volumes:
+      - ../config:/app/config
+      - ../data:/app/data
+      - ../logs:/app/logs
+      - ../src/strategies:/app/src/strategies
+
+  # Risk service
+  risk-service:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.risk
+    container_name: algo-trader-risk
+    ports:
+      - "8103:8103"
+    env_file:
+      - .env
+      - ../config/risk_service.docker.env
+    volumes:
+      - ../config:/app/config
+      - ../data:/app/data
+      - ../logs:/app/logs
+      - ../src/strategies:/app/src/strategies
+
+  # Strategy service
+  strategy-service:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.strategy
+    container_name: algo-trader-strategy
+    ports:
+      - "8105:8105"
+    env_file:
+      - .env
+      - ../config/strategy_service.docker.env
+    volumes:
+      - ../config:/app/config
+      - ../data:/app/data
+      - ../logs:/app/logs
+      - ../src/strategies:/app/src/strategies
+    depends_on:
+      orders-service:
+        condition: service_started
+
+  # Optimizer service
+  optimizer-service:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.optimizer
+    container_name: algo-trader-optimizer
+    ports:
+      - "8106:8106"
+    env_file:
+      - .env
+      - ../config/optimizer_service.docker.env
+    volumes:
+      - ../config:/app/config
+      - ../data:/app/data
+      - ../logs:/app/logs
+      - ../src/strategies:/app/src/strategies
+
+  # Frontend service
+  frontend:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.frontend
+    container_name: algo-trader-frontend
+    ports:
+      - "5173:80"
+    environment:
+      VITE_API_BASE_URL: http://backend:8000
+      VITE_WS_URL: ws://backend:8000/ws
+    depends_on:
+      backend:
+        condition: service_started
+
+
+
+  # IB Gateway (optional - not built or started by default)
+  ib-gateway:
+    image: ghcr.io/gnzsnz/ib-gateway:latest
+    container_name: algo-trader-ib-gateway
+    ports:
+      - "4002:4002"
+      - "5900:5900"
+    environment:
+      TWS_USERID: ${IB_USERNAME:-}
+      TWS_PASSWORD: ${IB_PASSWORD:-}
+      TRADING_MODE: paper
+      VNC_SERVER_PASSWORD: ${VNC_PASSWORD:-password}
+    volumes:
+      - ib_gateway_data:/opt/ibc
+    profiles:
+      - ib-gateway
+    restart: unless-stopped
+
+volumes:
+  ib_gateway_data:
+
+networks:
+  default:
+    name: stack
+    external: true
