@@ -107,6 +107,9 @@ CREATE TABLE orders (
     notes TEXT,
     commission REAL,
     pnl REAL,
+    realized_pnl REAL,
+    unrealized_pnl REAL,
+    rejection_reason TEXT,
     is_deleted INTEGER DEFAULT 0
 )
 """
