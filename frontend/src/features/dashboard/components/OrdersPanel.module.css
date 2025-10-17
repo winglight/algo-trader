@@ -1,113 +1,24 @@
 
 .card {
-  gap: 0;
-}
-
-.tableScroller {
-  border: 1px solid var(--color-border-subtle);
-  border-radius: 14px;
-  overflow-x: auto;
-  overflow-y: hidden;
-  background: var(--color-surface);
-  box-shadow: 0 8px 18px rgba(15, 23, 42, 0.08);
-}
-
-.table {
-  width: 100%;
-  min-width: 880px;
-  border-collapse: collapse;
-  font-size: 0.8rem;
-}
-
-.table thead {
-  background: #f3f6fc;
-  color: var(--color-text-secondary);
-}
-
-.table th,
-.table td {
-  padding: 0.55rem 0.75rem;
-  border-bottom: 1px solid var(--color-border-subtle);
-  text-align: left;
-  color: var(--color-text-primary);
-}
-
-.table tbody tr:nth-child(even) {
-  background: #f8faff;
-}
-
-.symbolButton {
-  border: none;
-  background: none;
-  color: var(--color-primary);
-  cursor: pointer;
-  text-decoration: underline;
-  padding: 0;
-  font: inherit;
-}
-
-.status {
-  display: inline-flex;
-  align-items: center;
-  padding: 0.2rem 0.6rem;
-  border-radius: 999px;
-  font-size: 0.7rem;
-  font-weight: 600;
-}
-
-.statusWorking {
-  background-color: rgba(16, 185, 129, 0.15);
-  color: #047857;
-}
-
-.statusFilled {
-  background-color: rgba(37, 99, 235, 0.15);
-  color: #1d4ed8;
-}
-
-.statusCancelled,
-.statusRejected {
-  background-color: rgba(248, 113, 113, 0.15);
-  color: #b91c1c;
-}
-
-.statusPending {
-  background-color: rgba(250, 204, 21, 0.18);
-  color: #b45309;
-}
-
-.actions {
   display: flex;
-  gap: 0.4rem;
+  flex-direction: column;
+  gap: var(--spacing-md);
 }
 
-.actionButton {
-  border: 1px solid var(--color-border-subtle);
-  border-radius: 8px;
-  background: var(--color-surface);
+.cardList {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: var(--spacing-md);
+}
+
+.empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 160px;
+  border: 1px dashed rgba(148, 163, 184, 0.35);
+  border-radius: var(--radius-lg);
   color: var(--color-text-secondary);
-  padding: 0.35rem 0.65rem;
-  font-size: 0.75rem;
-  cursor: pointer;
-  transition: border-color 0.2s ease, color 0.2s ease, transform 0.15s ease;
-}
-
-.actionButton:hover {
-  border-color: #bfd7ff;
-  color: var(--color-primary-dark);
-  transform: translateY(-1px);
-}
-
-.tableScroller::-webkit-scrollbar {
-  height: 6px;
-}
-
-.tableScroller::-webkit-scrollbar-track {
-  background: #e5ecff;
-  border-radius: 999px;
-}
-
-.tableScroller::-webkit-scrollbar-thumb {
-  background: #93c5fd;
-  border-radius: 999px;
+  font-size: 0.85rem;
+  background: rgba(15, 23, 42, 0.25);
 }
