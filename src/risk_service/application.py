@@ -26,7 +26,11 @@ from ..server.docs_ui import configure_redoc_docs
 from ..server.middleware import RequestIdMiddleware
 from ..risk.repository import RiskRuleRepository
 from ..strategy.orders_client import AsyncOrdersClient
-from .config import RiskServiceSettings
+from .config import (
+    RiskServiceSettings,
+    load_risk_example_defaults,
+    load_risk_service_settings,
+)
 from .resources import RiskServiceResources
 from .routes import include_routes
 from .service import RiskService
@@ -51,7 +55,7 @@ def _should_auto_configure_database(env: Mapping[str, str]) -> bool:
 
 def _build_database_factory_from_env(env: Mapping[str, str]) -> Callable[[], AsyncEngine] | None:
     try:
-        settings = DatabaseSettings.from_env()
+        settings = DatabaseSettings.from_env(env=env)
     except Exception as exc:  # pragma: no cover - configuration failure
         LOGGER.warning("Failed to load database settings from environment: %s", exc)
         return None
@@ -77,7 +81,12 @@ def create_app(
 ) -> FastAPI:
     """Create and configure the Risk FastAPI application."""
 
-    settings = settings or RiskServiceSettings()
+    baseline_env = load_risk_example_defaults()
+    env_map: dict[str, str] = dict(baseline_env)
+    env_map.update(os.environ)
+
+    if settings is None:
+        settings = load_risk_service_settings(env_map)
     provided_resources = resources
     resources = resources or RiskServiceResources()
 
@@ -88,8 +97,8 @@ def create_app(
             fallback_module_name="risk_service",
         )
 
-    if resources.database_factory is None and _should_auto_configure_database(os.environ):
-        auto_factory = _build_database_factory_from_env(os.environ)
+    if resources.database_factory is None and _should_auto_configure_database(env_map):
+        auto_factory = _build_database_factory_from_env(env_map)
         if auto_factory is not None:
             resources.database_factory = auto_factory
         else:

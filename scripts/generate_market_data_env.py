@@ -23,6 +23,7 @@ from _env_shared import (
 )
 from src.market_data.config import (
     load_market_data_api_settings,
+    load_market_data_example_defaults,
     load_market_data_settings,
 )
 
@@ -49,6 +50,7 @@ def _default_content() -> str:
     env = dict(os.environ)
     project_env = load_env_file(ROOT_DIR / ".env", keep_quotes=False)
     base_defaults: dict[str, str] = {}
+    base_defaults.update(load_market_data_example_defaults())
     base_defaults.update(template_defaults)
     base_defaults.update(project_env)
     shared_market_env = load_shared_env_values(

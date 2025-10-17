@@ -20,7 +20,11 @@ from _env_shared import (
     render_env_template,
     set_value_from_template,
 )
-from src.strategy_service.config import load_strategy_service_settings
+from src.market_data.config import load_market_data_example_defaults
+from src.strategy_service.config import (
+    load_strategy_example_defaults,
+    load_strategy_service_settings,
+)
 
 from scripts.pubsub_channels import resolve_market_data_channels
 
@@ -60,6 +64,8 @@ def _default_content() -> str:
     env = dict(os.environ)
     project_env = load_env_file(ROOT_DIR / ".env", keep_quotes=False)
     base_defaults: dict[str, str] = {}
+    base_defaults.update(load_strategy_example_defaults())
+    base_defaults.update(load_market_data_example_defaults())
     base_defaults.update(template_defaults)
     base_defaults.update(project_env)
     for key, value in base_defaults.items():
