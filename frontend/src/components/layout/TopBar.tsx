@@ -15,7 +15,7 @@ function TopBar({ onOpenNotifications, onOpenLogs, onOpenConfiguration }: TopBar
   const unreadCount = useAppSelector((state) => state.notifications.unreadCount);
   const { user, token } = useAppSelector((state) => state.auth);
 
-  const roleLabel = user?.roles?.length ? user.roles.join(', ') : '未分配角色';
+  const roleLabel = user?.roles?.length ? user.roles.join(', ') : '';
   const isConnected = status === 'connected';
   const statusText =
     status === 'connected'
