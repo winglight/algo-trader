@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Mapping
 
 import httpx
@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 __all__ = [
     "OrderRecordPayload",
     "OrderListResponse",
+    "OrderSyncResponse",
     "OrderServiceClient",
     "OrderServiceError",
     "OrderServiceResponseError",
@@ -63,6 +64,21 @@ class OrderListResponse(BaseModel):
     page: int = Field(..., ge=1, description="Current page number")
     page_size: int = Field(..., ge=1, description="Configured page size")
     has_next: bool = Field(..., description="Whether more records are available")
+
+
+class OrderSyncResponse(BaseModel):
+    """Response payload structure for the order synchronisation endpoint."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    updated: list[OrderRecordPayload] = Field(
+        default_factory=list,
+        description="Orders updated during the synchronisation run",
+    )
+    received_at: datetime = Field(
+        default_factory=lambda: datetime.now(timezone.utc),
+        description="Timestamp reported by the downstream service",
+    )
 
 
 class OrderServiceError(RuntimeError):
@@ -166,6 +182,12 @@ class OrderServiceClient:
                 "Orders service returned an unexpected payload",
             )
         return payload
+
+    async def sync_orders(self) -> OrderSyncResponse:
+        """Request synchronisation with the downstream broker service."""
+
+        payload = await self._request("POST", "/orders/sync")
+        return OrderSyncResponse.model_validate(payload)
 
     async def _ensure_client(self) -> httpx.AsyncClient:
         if self._client is None:

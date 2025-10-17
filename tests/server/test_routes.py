@@ -2969,6 +2969,7 @@ def test_orders_proxy_routes() -> None:
         "updated_at": "2024-05-01T00:00:00+00:00",
     }
     cancel_all_payload = {"cancelled": [1], "failed": []}
+    sync_payload = {"updated": [order_record], "received_at": "2024-05-01T12:00:00+00:00"}
     captured: list[dict[str, Any]] = []
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -2989,6 +2990,8 @@ def test_orders_proxy_routes() -> None:
             return httpx.Response(200, json={"order": order_record})
         if request.method == "POST" and request.url.path == "/orders/cancel_all":
             return httpx.Response(200, json=cancel_all_payload)
+        if request.method == "POST" and request.url.path == "/orders/sync":
+            return httpx.Response(200, json=sync_payload)
         return httpx.Response(404)
 
     transport = httpx.MockTransport(handler)
@@ -3060,6 +3063,15 @@ def test_orders_proxy_routes() -> None:
             headers=headers,
         )
         assert bulk.status_code == 200
+
+        synchronised = client.post(
+            "/orders/sync",
+            headers=headers,
+        )
+        assert synchronised.status_code == 200
+        body = synchronised.json()
+        assert body["updated"][0]["id"] == order_record["id"]
+        assert body["received_at"] == sync_payload["received_at"]
 
         compat_listing = client.get(
             "/api/orders",
