@@ -6,7 +6,7 @@ import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 from uuid import uuid4
 
 from ..ib.client import IBAsyncClient
@@ -110,6 +110,8 @@ class OrderExecutionService:
         self._publisher = publisher
         self._ib_client: IBAsyncClient | None = None
         self._ib_lock = asyncio.Lock()
+        self._pending_updates: dict[str, list[TradeUpdate]] = {}
+        self._pending_updates_lock = asyncio.Lock()
 
     def _normalise_side(self, side: OrderSide | str) -> OrderSide:
         if isinstance(side, OrderSide):
@@ -366,60 +368,33 @@ class OrderExecutionService:
 
         return processed
 
-    async def handle_trade_update(self, update: TradeUpdate) -> OrderRecord | None:
+    async def handle_trade_update(
+        self, update: TradeUpdate, *, _skip_cache: bool = False
+    ) -> OrderRecord | None:
         """Apply trade updates coming from the IB gateway to persisted orders."""
 
         order = await self._locate_order(update)
         if order is None:
-            LOGGER.warning(
-                "Received trade update without matching order: ib_order_id=%s client_order_id=%s",
+            if _skip_cache:
+                LOGGER.debug(
+                    "Discarding unmatched trade update during replay: ib_order_id=%s order_id=%s client_order_id=%s",
+                    update.ib_order_id,
+                    update.order_id,
+                    update.client_order_id,
+                )
+                return None
+
+            cached = await self._cache_trade_update(update)
+            LOGGER.debug(
+                "Buffered trade update awaiting matching order: ib_order_id=%s order_id=%s client_order_id=%s cached=%s",
                 update.ib_order_id,
+                update.order_id,
                 update.client_order_id,
+                cached,
             )
             return None
 
-        updates: dict[str, Any] = {}
-        status_changed = False
-        new_status = self._coerce_status(update.status)
-        if new_status is not None:
-            if new_status is OrderStatus.PENDING_SUBMIT:
-                new_status = OrderStatus.SUBMITTED
-            updates["status"] = new_status
-            status_changed = new_status != order.status
-
-        event_time = update.event_time or datetime.now(timezone.utc)
-
-        if update.realized_pnl is not None or update.unrealized_pnl is not None:
-            realized = update.realized_pnl or 0.0
-            unrealized = update.unrealized_pnl or 0.0
-            updates["pnl"] = realized + unrealized
-
-        if update.commission is not None:
-            updates["commission"] = update.commission
-
-        filled_quantity = update.filled if update.filled is not None else None
-        if filled_quantity is not None:
-            updates["filled_quantity"] = filled_quantity
-
-        if update.avg_fill_price is not None:
-            updates["avg_fill_price"] = update.avg_fill_price
-            updates["fill_price"] = update.avg_fill_price
-        elif update.last_fill_price is not None:
-            updates["fill_price"] = update.last_fill_price
-
-        if not updates:
-            return order
-
-        if order.id is None:
-            raise OrderNotFoundError("order is missing a primary key identifier")
-
-        updated = await self._repository.update_fields(order.id, updates)
-        if updated is None:
-            raise OrderNotFoundError("failed to update order record for trade event")
-
-        await self._maybe_publish_status(updated, event_time, status_changed, update)
-
-        return updated
+        return await self._apply_trade_update(order, update)
 
     async def _create_pending_record(
         self,
@@ -544,6 +519,13 @@ class OrderExecutionService:
         if fill_delta > 0:
             await self._maybe_publish_fill(updated, event_time, fill_delta, None)
 
+        identifiers = [
+            self._normalise_identifier(updated.ib_order_id),
+            self._normalise_identifier(updated.order_id),
+            self._normalise_identifier(updated.client_order_id),
+        ]
+        updated = await self._replay_cached_updates(updated, identifiers)
+
         return updated
 
     async def _mark_submission_failed(self, order: OrderRecord, error: Exception) -> None:
@@ -577,9 +559,123 @@ class OrderExecutionService:
             record = await self._repository.get_by_ib_order_id(identifier)
             if record is None:
                 record = await self._repository.get_by_order_id(identifier)
+        if record is None and update.order_id:
+            record = await self._repository.get_by_order_id(str(update.order_id))
         if record is None and update.client_order_id:
             record = await self._repository.get_by_client_order_id(update.client_order_id)
         return record
+
+    async def _cache_trade_update(self, update: TradeUpdate) -> bool:
+        identifiers: list[str] = []
+        for identifier in (
+            update.ib_order_id,
+            update.order_id,
+            update.client_order_id,
+        ):
+            normalised = self._normalise_identifier(identifier)
+            if normalised is not None and normalised not in identifiers:
+                identifiers.append(normalised)
+        if not identifiers:
+            return False
+        async with self._pending_updates_lock:
+            for identifier in identifiers:
+                bucket = self._pending_updates.setdefault(identifier, [])
+                bucket.append(update)
+        return True
+
+    async def _replay_cached_updates(
+        self, order: OrderRecord, identifiers: Iterable[str | None]
+    ) -> OrderRecord:
+        pending = await self._drain_cached_updates(identifiers)
+        record = order
+        for cached in pending:
+            record = await self._apply_trade_update(record, cached)
+        return record
+
+    async def _drain_cached_updates(
+        self, identifiers: Iterable[str | None]
+    ) -> list[TradeUpdate]:
+        keys: list[str] = []
+        for identifier in identifiers:
+            normalised = self._normalise_identifier(identifier)
+            if normalised is not None and normalised not in keys:
+                keys.append(normalised)
+        if not keys:
+            return []
+        async with self._pending_updates_lock:
+            drained: list[TradeUpdate] = []
+            for key in keys:
+                drained.extend(self._pending_updates.pop(key, []))
+        unique: list[TradeUpdate] = []
+        seen: set[int] = set()
+        for item in drained:
+            marker = id(item)
+            if marker in seen:
+                continue
+            seen.add(marker)
+            unique.append(item)
+        return unique
+
+    async def _apply_trade_update(
+        self, order: OrderRecord, update: TradeUpdate
+    ) -> OrderRecord:
+        updates: dict[str, Any] = {}
+        status_changed = False
+        new_status = self._coerce_status(update.status)
+        if new_status is not None:
+            if new_status is OrderStatus.PENDING_SUBMIT:
+                new_status = OrderStatus.SUBMITTED
+            updates["status"] = new_status
+            status_changed = new_status != order.status
+
+        event_time = update.event_time or datetime.now(timezone.utc)
+
+        if update.realized_pnl is not None or update.unrealized_pnl is not None:
+            realized = update.realized_pnl or 0.0
+            unrealized = update.unrealized_pnl or 0.0
+            updates["pnl"] = realized + unrealized
+
+        if update.commission is not None:
+            updates["commission"] = update.commission
+
+        if update.filled is not None:
+            updates["filled_quantity"] = update.filled
+
+        if update.remaining is not None:
+            updates["remaining_quantity"] = update.remaining
+
+        if update.avg_fill_price is not None:
+            updates["avg_fill_price"] = update.avg_fill_price
+            updates["fill_price"] = update.avg_fill_price
+        elif update.last_fill_price is not None:
+            updates["fill_price"] = update.last_fill_price
+
+        if not updates:
+            return order
+
+        if order.id is None:
+            raise OrderNotFoundError("order is missing a primary key identifier")
+
+        previous_filled = order.filled_quantity or 0.0
+
+        updated = await self._repository.update_fields(order.id, updates)
+        if updated is None:
+            raise OrderNotFoundError("failed to update order record for trade event")
+
+        await self._maybe_publish_status(updated, event_time, status_changed, update)
+
+        current_filled = updated.filled_quantity or 0.0
+        fill_delta = max(current_filled - previous_filled, 0.0)
+        if fill_delta > 0:
+            await self._maybe_publish_fill(updated, event_time, fill_delta, update)
+
+        return updated
+
+    def _normalise_identifier(self, identifier: str | int | None) -> str | None:
+        if identifier is None:
+            return None
+        text = str(identifier).strip()
+        return text or None
 
     async def _cancel_record(
         self, order: OrderRecord, reason: str | None = None
