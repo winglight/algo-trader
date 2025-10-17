@@ -76,6 +76,10 @@ class _RuleState:
     last_position_timestamp: datetime | None = None
     last_position_quantity: float = 0.0
     missing_loss_limit_warned: bool = False
+    trailing_stop_price: float | None = None
+    trailing_take_profit_price: float | None = None
+    stop_floor: float | None = None
+    stop_ceiling: float | None = None
 
     def reset(self) -> None:
         self.peak_price = None
@@ -85,6 +89,10 @@ class _RuleState:
         self.last_position_timestamp = None
         self.last_position_quantity = 0.0
         self.missing_loss_limit_warned = False
+        self.trailing_stop_price = None
+        self.trailing_take_profit_price = None
+        self.stop_floor = None
+        self.stop_ceiling = None
 
 
 class RiskEngine:
@@ -514,50 +522,150 @@ class RiskEngine:
             return ()
         if state.cooldown_until and now < state.cooldown_until:
             return ()
+
         quantity = context.quantity
+        if math.isclose(quantity, 0.0, abs_tol=1e-9):
+            return ()
+
+        percent_ratio = self._coerce_positive(trailing.percent)
         events: list[RiskEvent] = []
+        tolerance = 1e-9
+
         if quantity > 0:
             if state.peak_price is None or price > state.peak_price:
                 state.peak_price = price
-            threshold = 0.0
-            if trailing.price_distance:
-                threshold = max(threshold, trailing.price_distance)
-            if trailing.percent:
-                profit = state.peak_price - context.avg_cost
+
+            peak = state.peak_price or price
+            percent_candidate = None
+            if percent_ratio is not None:
+                profit = max(peak - context.avg_cost, 0.0)
                 if profit > 0:
-                    threshold = max(threshold, profit * trailing.percent)
-            if threshold > 0 and state.peak_price - price >= threshold - 1e-9:
+                    percent_candidate = profit * percent_ratio
+
+            loss_threshold = self._resolve_trailing_threshold(
+                rule.stop_loss_offset,
+                trailing.price_distance,
+                percent_candidate,
+            )
+            if loss_threshold is None:
+                return ()
+            profit_threshold = self._resolve_trailing_threshold(
+                rule.take_profit_offset,
+                trailing.price_distance,
+                percent_candidate,
+            )
+
+            floor_offset = self._coerce_positive(rule.stop_loss_offset) or loss_threshold
+            state.stop_floor = context.avg_cost - floor_offset
+
+            candidate_stop = price - loss_threshold
+            current_stop = state.trailing_stop_price
+            floor = state.stop_floor
+
+            if current_stop is None:
+                current_stop = candidate_stop
+            elif candidate_stop > current_stop + tolerance:
+                current_stop = candidate_stop
+            elif candidate_stop < current_stop - tolerance:
+                if current_stop <= (floor + tolerance if floor is not None else float("inf")):
+                    current_stop = max(candidate_stop, floor if floor is not None else candidate_stop)
+            if floor is not None:
+                current_stop = max(current_stop, floor)
+            state.trailing_stop_price = current_stop
+
+            if profit_threshold is not None:
+                candidate_take_profit = price + profit_threshold
+                take_profit = state.trailing_take_profit_price
+                if take_profit is None or candidate_take_profit > take_profit + tolerance:
+                    take_profit = candidate_take_profit
+                state.trailing_take_profit_price = take_profit
+
+            if current_stop is not None and price <= current_stop + tolerance:
+                metrics = {
+                    "trailing_stop_price": current_stop,
+                    "trailing_take_profit_price": state.trailing_take_profit_price,
+                    "stop_floor": state.stop_floor,
+                    "stop_ceiling": state.stop_ceiling,
+                    "trailing_loss_threshold": loss_threshold,
+                    "trailing_profit_threshold": profit_threshold,
+                }
                 events.append(
                     self._build_close_event(
                         rule,
                         context,
                         now,
-                        f"Price {price:.2f} retraced {state.peak_price - price:.2f} from peak",
+                        f"Price {price:.2f} crossed trailing stop {current_stop:.2f}",
+                        extra_metrics=metrics,
                     )
                 )
         else:
             if state.trough_price is None or price < state.trough_price:
                 state.trough_price = price
-            threshold = 0.0
-            if trailing.price_distance:
-                threshold = max(threshold, trailing.price_distance)
-            if trailing.percent and state.trough_price is not None:
-                profit = context.avg_cost - state.trough_price
+
+            trough = state.trough_price or price
+            percent_candidate = None
+            if percent_ratio is not None:
+                profit = max(context.avg_cost - trough, 0.0)
                 if profit > 0:
-                    threshold = max(threshold, profit * trailing.percent)
-            if (
-                threshold > 0
-                and state.trough_price is not None
-                and price - state.trough_price >= threshold - 1e-9
-            ):
+                    percent_candidate = profit * percent_ratio
+
+            loss_threshold = self._resolve_trailing_threshold(
+                rule.stop_loss_offset,
+                trailing.price_distance,
+                percent_candidate,
+            )
+            if loss_threshold is None:
+                return ()
+            profit_threshold = self._resolve_trailing_threshold(
+                rule.take_profit_offset,
+                trailing.price_distance,
+                percent_candidate,
+            )
+
+            ceiling_offset = self._coerce_positive(rule.stop_loss_offset) or loss_threshold
+            state.stop_ceiling = context.avg_cost + ceiling_offset
+
+            candidate_stop = price + loss_threshold
+            current_stop = state.trailing_stop_price
+            ceiling = state.stop_ceiling
+
+            if current_stop is None:
+                current_stop = candidate_stop
+            elif candidate_stop < current_stop - tolerance:
+                current_stop = candidate_stop
+            elif candidate_stop > current_stop + tolerance:
+                if current_stop >= (ceiling - tolerance if ceiling is not None else float("-inf")):
+                    current_stop = min(candidate_stop, ceiling if ceiling is not None else candidate_stop)
+            if ceiling is not None:
+                current_stop = min(current_stop, ceiling)
+            state.trailing_stop_price = current_stop
+
+            if profit_threshold is not None:
+                candidate_take_profit = price - profit_threshold
+                take_profit = state.trailing_take_profit_price
+                if take_profit is None or candidate_take_profit < take_profit - tolerance:
+                    take_profit = candidate_take_profit
+                state.trailing_take_profit_price = take_profit
+
+            if current_stop is not None and price >= current_stop - tolerance:
+                metrics = {
+                    "trailing_stop_price": current_stop,
+                    "trailing_take_profit_price": state.trailing_take_profit_price,
+                    "stop_floor": state.stop_floor,
+                    "stop_ceiling": state.stop_ceiling,
+                    "trailing_loss_threshold": loss_threshold,
+                    "trailing_profit_threshold": profit_threshold,
+                }
                 events.append(
                     self._build_close_event(
                         rule,
                         context,
                         now,
-                        f"Price {price:.2f} rebounded {price - state.trough_price:.2f} from trough",
+                        f"Price {price:.2f} crossed trailing stop {current_stop:.2f}",
+                        extra_metrics=metrics,
                     )
                 )
+
         if events and self.settings.trailing_cooldown_seconds > 0:
             state.cooldown_until = now + timedelta(seconds=self.settings.trailing_cooldown_seconds)
         return tuple(events)
@@ -640,6 +748,30 @@ class RiskEngine:
                 seconds=self.settings.trailing_cooldown_seconds
             )
         return tuple(events), True
+
+    @staticmethod
+    def _coerce_positive(value: float | int | None) -> float | None:
+        if value is None:
+            return None
+        try:
+            numeric = float(value)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(numeric) or numeric <= 0:
+            return None
+        return numeric
+
+    def _resolve_trailing_threshold(
+        self, *candidates: float | int | None
+    ) -> float | None:
+        values: list[float] = []
+        for raw_value in candidates:
+            candidate = self._coerce_positive(raw_value)
+            if candidate is not None:
+                values.append(candidate)
+        if not values:
+            return None
+        return max(values)
 
     def _resolve_atr_multiplier(self, rule: RiskRule) -> float | None:
         trailing = rule.trailing_stop
