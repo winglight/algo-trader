@@ -1,0 +1,42 @@
+# syntax=docker/dockerfile:1
+# Base image for all algo-trader backend services
+FROM python:3.11-slim AS base
+
+# Set Python environment variables
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+# Set working directory
+WORKDIR /app
+
+# Install system dependencies
+RUN apt-get update && apt-get install -y \
+    gcc \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy and install Python dependencies
+COPY requirements.txt ./
+RUN pip install --no-cache-dir --timeout 300 -r requirements.txt
+
+# Copy common source code and configuration
+COPY src ./src
+COPY config ./config
+COPY scripts ./scripts
+COPY .env.example ./
+
+# Create necessary directories
+RUN mkdir -p /app/config
+
+# Copy and setup entrypoint script
+COPY docker/entrypoint.sh /entrypoint.sh
+RUN chmod +x /entrypoint.sh
+
+# Set common environment variables
+ENV PYTHONPATH=/app/src \
+    LOG_DIR=/app/logs \
+    DATA_DIR=/app/data
+
+# Make scripts executable
+RUN chmod +x ./scripts/backend.sh
+
+# This base image will be extended by specific service images
