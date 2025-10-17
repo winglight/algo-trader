@@ -473,6 +473,12 @@ async def test_handle_trade_update_updates_status_and_costs_only():
     )
 
     record = await service.submit_order(submission)
+    assert await repository.count(OrderQuery(symbol="AAPL")) == 1
+
+    original_limit = record.limit_price
+    original_quantity = record.quantity
+    original_remaining = record.remaining_quantity
+    original_notes = record.notes
     external_identifier = record.ib_order_id or record.order_id
     assert external_identifier is not None
     assert ib_client.trade_update_handler is not None
@@ -498,6 +504,13 @@ async def test_handle_trade_update_updates_status_and_costs_only():
     assert updated.realized_pnl is None
     assert updated.fill_price == pytest.approx(171.5)
     assert updated.avg_fill_price == pytest.approx(171.5)
+    assert updated.limit_price == original_limit
+    assert updated.quantity == original_quantity
+    assert updated.remaining_quantity == original_remaining
+    assert updated.notes == original_notes
+
+    # ensure trade updates never create duplicate orders
+    assert await repository.count(OrderQuery(symbol="AAPL")) == 1
 
     status_events = [msg for channel, msg in publisher.messages if channel == "test.orders.status"]
     fill_events = [msg for channel, msg in publisher.messages if channel == "test.orders.fill"]
