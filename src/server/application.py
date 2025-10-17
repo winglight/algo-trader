@@ -59,7 +59,11 @@ except Exception:  # pragma: no cover - database optional
     create_session_factory = None  # type: ignore[assignment]
 
 from .notifications import NotificationManager, NotificationRepository
-from .notification_settings import NotificationDispatcher, NotificationSettingsManager
+from .notification_settings import (
+    NotificationDispatcher,
+    NotificationSettingsManager,
+    NotificationSettingsRepository,
+)
 from .market_data import BackfillManager, MarketDataCatalog, MarketDataServiceClient
 from .market_stream import MarketSubscriptionStreamManager
 from .market_subscriptions import MarketSubscriptionCoordinator
@@ -315,6 +319,7 @@ def create_app(
         database_engine = None
         session_factory = None
         notification_repository = None
+        notification_settings_repository = None
         redis_forward_task = None
         redis_forward_stop: asyncio.Event | None = None
         if resources.database_factory is not None:
@@ -334,6 +339,9 @@ def create_app(
             if session_factory is not None:
                 notification_repository = NotificationRepository(session_factory)
                 app.state.notification_repository = notification_repository
+                notification_settings_repository = NotificationSettingsRepository(session_factory)
+                app.state.notification_settings_repository = notification_settings_repository
+                await notification_settings_manager.configure_repository(notification_settings_repository)
                 if resources.notification_manager is None:
                     current_manager = getattr(app.state, "notifications", None)
                     max_size = getattr(current_manager, "_max_size", 200) if current_manager else 200
@@ -392,6 +400,10 @@ def create_app(
                 redis_forward_stop.set()
             if redis_forward_task is not None:
                 await redis_forward_task
+            if notification_settings_repository is not None:
+                await notification_settings_manager.configure_repository(None)
+                app.state.notification_settings_repository = None
+                notification_settings_repository = None
             if resources.redis_manager is not None:
                 await resources.redis_manager.close()
             dispatcher = getattr(app.state, "notification_dispatcher", None)
@@ -442,6 +454,7 @@ def create_app(
     )
     app.state.notifications = notifications
     app.state.notification_repository = None
+    app.state.notification_settings_repository = None
 
     service_registry = resources.service_registry or ServiceRegistry()
     if settings.managed_services:
