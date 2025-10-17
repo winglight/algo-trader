@@ -669,6 +669,78 @@ class OrderExecutionService:
         if update.remaining is not None:
             updates["remaining_quantity"] = update.remaining
 
+        status_for_update = updates.get("status")
+        allowed_for_inference = status_for_update is None or status_for_update in {
+            OrderStatus.SUBMITTED,
+            OrderStatus.PRESUBMITTED,
+            OrderStatus.UNKNOWN,
+        }
+        if allowed_for_inference and order.status in {
+            OrderStatus.CANCELLED,
+            OrderStatus.API_CANCELLED,
+            OrderStatus.REJECTED,
+            OrderStatus.INACTIVE,
+        }:
+            allowed_for_inference = False
+
+        if allowed_for_inference:
+            if "filled_quantity" in updates:
+                filled_total_raw = updates["filled_quantity"]
+            else:
+                filled_total_raw = order.filled_quantity
+            if "remaining_quantity" in updates:
+                remaining_total_raw = updates["remaining_quantity"]
+            else:
+                remaining_total_raw = order.remaining_quantity
+
+            try:
+                quantity_total = float(order.quantity) if order.quantity is not None else None
+            except (TypeError, ValueError):
+                quantity_total = None
+
+            try:
+                filled_total = float(filled_total_raw) if filled_total_raw is not None else None
+            except (TypeError, ValueError):
+                filled_total = None
+
+            try:
+                remaining_total = (
+                    float(remaining_total_raw) if remaining_total_raw is not None else None
+                )
+            except (TypeError, ValueError):
+                remaining_total = None
+
+            if (
+                remaining_total is None
+                and quantity_total is not None
+                and filled_total is not None
+            ):
+                remaining_total = quantity_total - filled_total
+
+            tolerance = 1e-9
+            filled_reached = (
+                quantity_total is not None
+                and filled_total is not None
+                and filled_total >= max(quantity_total - tolerance, 0.0)
+                and filled_total > 0.0
+            )
+            remaining_exhausted = (
+                remaining_total is not None and remaining_total <= 0.0 + tolerance
+            )
+
+            if filled_reached or remaining_exhausted:
+                updates["status"] = OrderStatus.FILLED
+                status_changed = order.status != OrderStatus.FILLED
+                updates["remaining_quantity"] = 0.0
+                if (
+                    "filled_quantity" not in updates
+                    and quantity_total is not None
+                    and filled_total is not None
+                ):
+                    updates["filled_quantity"] = filled_total
+                if order.executed_at is None and filled_total is not None and filled_total > 0.0:
+                    updates.setdefault("executed_at", event_time)
+
         if update.avg_fill_price is not None:
             updates["avg_fill_price"] = update.avg_fill_price
             updates["fill_price"] = update.avg_fill_price
