@@ -42,6 +42,10 @@ def _default_content() -> str:
     shared_env_with_quotes = load_shared_env_values(
         ("MARIADB_URL",), keep_quotes=True, prefer_env=False
     )
+    shared_orders_env = load_shared_env_values(
+        ("ORDERS_SERVICE_URL", "ORDERS_SERVICE_TIMEOUT"),
+        prefer_env=True,
+    )
     redis_url = shared_env["REDIS_URL"]
     log_dir = shared_env.get("LOG_DIR", "logs")
     log_level = shared_env.get("LOG_LEVEL", "INFO") or "INFO"
@@ -63,6 +67,14 @@ def _default_content() -> str:
     ib_settings = IBGatewaySettings(host=ib_host, port=ib_port)
 
     performance_periods = _serialise_periods(service_settings.performance_periods)
+
+    strategy_orders_base_url = (
+        (shared_orders_env.get("ORDERS_SERVICE_URL") or "").strip()
+        or (service_settings.orders_service_base_url or "")
+    )
+    strategy_orders_timeout = (shared_orders_env.get("ORDERS_SERVICE_TIMEOUT") or "").strip()
+    if not strategy_orders_timeout:
+        strategy_orders_timeout = str(service_settings.orders_service_timeout)
 
     return (
         dedent(
@@ -108,6 +120,10 @@ def _default_content() -> str:
             # Metrics scheduling
             STRATEGY_METRICS_REFRESH_INTERVAL={service_settings.metrics_refresh_interval}
             STRATEGY_PERFORMANCE_PERIODS="{performance_periods}"
+
+            # Orders service REST integration
+            STRATEGY_ORDERS_BASE_URL="{strategy_orders_base_url}"
+            STRATEGY_ORDERS_TIMEOUT={strategy_orders_timeout}
 
             # Logging configuration
             LOG_DIR={log_dir}
