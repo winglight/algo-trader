@@ -133,11 +133,6 @@
   color: var(--color-text-primary);
 }
 
-.primary {
-  font-weight: 600;
-  color: var(--color-text-primary);
-}
-
 .textMuted {
   color: var(--color-text-secondary);
 }
