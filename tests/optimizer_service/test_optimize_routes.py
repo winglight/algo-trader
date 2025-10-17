@@ -75,7 +75,35 @@ def test_optimizer_optimize_routes(tmp_path, monkeypatch):
         metadata = client.get("/optimize/metadata")
         assert metadata.status_code == 200
         body = metadata.json()
-        assert "base_metrics" in body and body["algorithms"]
+        expected_base_metrics = [
+            "obi5",
+            "ofi",
+            "trend_score",
+            "cvd",
+            "mid_price",
+            "bid_volume",
+            "ask_volume",
+            "delta_volume",
+        ]
+        expected_feature_metrics = [
+            "stacking",
+            "pulling",
+            "wall",
+            "cancel_rate",
+            "absorption",
+            "sweep",
+            "fake_breakout",
+            "wall_pull_no_follow",
+            "obi_ofi_reversal",
+            "spread",
+            "pressure_ratio",
+            "order_imbalance",
+            "sweep_rate",
+            "depth_score",
+        ]
+        assert body["base_metrics"] == expected_base_metrics
+        assert body["feature_metrics"] == expected_feature_metrics
+        assert body["algorithms"]
 
         symbols = client.get("/optimize/dom/symbols")
         assert symbols.json()["symbols"] == ["ES"]
