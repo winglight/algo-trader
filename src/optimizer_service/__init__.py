@@ -13,6 +13,7 @@ from .models import (
     OptimizerJobStatus,
     OptimizerTaskDefinition,
 )
+from .plan_repository import OptimizerPlanRepository
 from .repository import OptimizerJobRepository
 from .resources import OptimizerServiceResources
 from .service import OptimizerService
@@ -24,6 +25,7 @@ __all__ = [
     "OptimizerServiceSettings",
     "OptimizerServiceResources",
     "OptimizerJobRepository",
+    "OptimizerPlanRepository",
     "BacktestDataset",
     "DOMDatasetLoader",
     "GridSearchBacktestEngine",
