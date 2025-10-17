@@ -22,7 +22,6 @@ from src.market_data import (
     RealTimeDataUnavailableError,
     create_app,
 )
-from src.market_data.config import MarketDataServiceSettings
 from src.market_data.service import (
     MarketDataService,
     SubscriptionNotFoundError,
@@ -277,7 +276,9 @@ class StubMarketDataService:
         return matches
 
 
-def _create_application(tmp_path, service=None) -> tuple[TestClient, HistoricalDataProvider]:
+def _create_application(
+    tmp_path, service=None, *, settings: MarketDataApiSettings
+) -> tuple[TestClient, HistoricalDataProvider]:
     indexer = LocalDataIndexer(tmp_path)
     provider = HistoricalDataProvider(tmp_path, indexer=indexer)
 
@@ -286,14 +287,18 @@ def _create_application(tmp_path, service=None) -> tuple[TestClient, HistoricalD
         indexer=indexer,
         market_data_service=service,
     )
-    settings = MarketDataApiSettings(debug=True)
     app = create_app(settings=settings, resources=resources)
     client = TestClient(app)
     return client, provider
 
 
-def test_fetch_historical_range(tmp_path) -> None:
-    client, provider = _create_application(tmp_path)
+def test_fetch_historical_range(
+    tmp_path, market_data_api_settings_factory
+) -> None:
+    settings = market_data_api_settings_factory(
+        {"MARKET_DATA_APP_DEBUG": True}
+    )
+    client, provider = _create_application(tmp_path, settings=settings)
 
     start = datetime(2024, 1, 1, tzinfo=UTC)
     bars = _generate_bars(start, 5)
@@ -318,8 +323,13 @@ def test_fetch_historical_range(tmp_path) -> None:
         assert payload["items"][0]["open"] == pytest.approx(bars[1].open)
 
 
-def test_fetch_historical_range_uses_ib_fallback_when_cache_empty(tmp_path) -> None:
+def test_fetch_historical_range_uses_ib_fallback_when_cache_empty(
+    tmp_path, market_data_api_settings_factory
+) -> None:
     stub_service = StubMarketDataService()
+    settings = market_data_api_settings_factory(
+        {"MARKET_DATA_APP_DEBUG": True}
+    )
     base = datetime(2024, 4, 1, tzinfo=UTC)
     stub_service.direct_bars_payload = [
         {
@@ -341,7 +351,9 @@ def test_fetch_historical_range_uses_ib_fallback_when_cache_empty(tmp_path) -> N
             "volume": 120.0,
         },
     ]
-    client, _ = _create_application(tmp_path, service=stub_service)
+    client, _ = _create_application(
+        tmp_path, service=stub_service, settings=settings
+    )
 
     with client:
         response = client.get(
@@ -361,7 +373,9 @@ def test_fetch_historical_range_uses_ib_fallback_when_cache_empty(tmp_path) -> N
         assert payload["items"][0]["close"] == pytest.approx(15005.0)
 
 
-def test_startup_survives_redis_connection_failure(tmp_path) -> None:
+def test_startup_survives_redis_connection_failure(
+    tmp_path, market_data_api_settings_factory
+) -> None:
     class FailingRedisManager:
         def __init__(self) -> None:
             self.closed = False
@@ -383,7 +397,9 @@ def test_startup_survives_redis_connection_failure(tmp_path) -> None:
         market_data_service=stub_service,
         redis_manager=redis_manager,  # type: ignore[arg-type]
     )
-    settings = MarketDataApiSettings(service_registry_enabled=True)
+    settings = market_data_api_settings_factory(
+        {"MARKET_DATA_SERVICE_REGISTRY_ENABLED": True}
+    )
     app = create_app(settings=settings, resources=resources)
 
     with TestClient(app) as client:
@@ -398,8 +414,13 @@ def test_startup_survives_redis_connection_failure(tmp_path) -> None:
     assert resources.redis_manager is None
 
 
-def test_fetch_kline_aggregation(tmp_path) -> None:
-    client, provider = _create_application(tmp_path)
+def test_fetch_kline_aggregation(
+    tmp_path, market_data_api_settings_factory
+) -> None:
+    settings = market_data_api_settings_factory(
+        {"MARKET_DATA_APP_DEBUG": True}
+    )
+    client, provider = _create_application(tmp_path, settings=settings)
 
     start = datetime(2024, 2, 1, tzinfo=UTC)
     bars = _generate_bars(start, 6)
@@ -426,8 +447,13 @@ def test_fetch_kline_aggregation(tmp_path) -> None:
         assert first["high"] == pytest.approx(max(bar.high for bar in bars[:2]))
 
 
-def test_fetch_kline_uses_ib_fallback_when_cache_empty(tmp_path) -> None:
+def test_fetch_kline_uses_ib_fallback_when_cache_empty(
+    tmp_path, market_data_api_settings_factory
+) -> None:
     stub_service = StubMarketDataService()
+    settings = market_data_api_settings_factory(
+        {"MARKET_DATA_APP_DEBUG": True}
+    )
     base = datetime(2024, 4, 2, tzinfo=UTC)
     stub_service.direct_bars_payload = [
         {
@@ -441,7 +467,9 @@ def test_fetch_kline_uses_ib_fallback_when_cache_empty(tmp_path) -> None:
         }
         for offset in (0, 5, 10)
     ]
-    client, _ = _create_application(tmp_path, service=stub_service)
+    client, _ = _create_application(
+        tmp_path, service=stub_service, settings=settings
+    )
 
     end_time = base + timedelta(minutes=10)
 
@@ -462,10 +490,13 @@ def test_fetch_kline_uses_ib_fallback_when_cache_empty(tmp_path) -> None:
         assert payload["count"] == 3
         assert payload["items"][0]["timestamp"] == base.isoformat()
         assert payload["items"][0]["open"] == pytest.approx(15000.0)
-
-
-def test_get_availability(tmp_path) -> None:
-    client, provider = _create_application(tmp_path)
+def test_get_availability(
+    tmp_path, market_data_api_settings_factory
+) -> None:
+    settings = market_data_api_settings_factory(
+        {"MARKET_DATA_APP_DEBUG": True}
+    )
+    client, provider = _create_application(tmp_path, settings=settings)
 
     start = datetime(2024, 3, 1, tzinfo=UTC)
     bars = _generate_bars(start, 3)
@@ -494,11 +525,16 @@ def test_get_availability(tmp_path) -> None:
         assert missing_payload["file_count"] == 0
         assert missing_payload["suggested_start"]
         assert missing_payload["suggested_end"]
-
-
-def test_subscription_routes_use_stub_service(tmp_path) -> None:
+def test_subscription_routes_use_stub_service(
+    tmp_path, market_data_api_settings_factory
+) -> None:
     stub_service = StubMarketDataService()
-    client, _ = _create_application(tmp_path, service=stub_service)
+    settings = market_data_api_settings_factory(
+        {"MARKET_DATA_APP_DEBUG": True}
+    )
+    client, _ = _create_application(
+        tmp_path, service=stub_service, settings=settings
+    )
 
     with client:
         response = client.post(
@@ -554,9 +590,16 @@ def test_subscription_routes_use_stub_service(tmp_path) -> None:
         assert missing.status_code == 404
 
 
-def test_subscription_start_allows_replacing_existing_subscription(tmp_path) -> None:
+def test_subscription_start_allows_replacing_existing_subscription(
+    tmp_path, market_data_api_settings_factory
+) -> None:
     stub_service = StubMarketDataService()
-    client, _ = _create_application(tmp_path, service=stub_service)
+    settings = market_data_api_settings_factory(
+        {"MARKET_DATA_APP_DEBUG": True}
+    )
+    client, _ = _create_application(
+        tmp_path, service=stub_service, settings=settings
+    )
 
     with client:
         initial = client.post(
@@ -605,7 +648,9 @@ def test_subscription_start_allows_replacing_existing_subscription(tmp_path) -> 
         ("/market/dom/latest", "get_latest_dom_by_symbol"),
     ],
 )
-def test_latest_routes_report_realtime_failures(tmp_path, endpoint, method_name) -> None:
+def test_latest_routes_report_realtime_failures(
+    tmp_path, market_data_api_settings_factory, endpoint, method_name
+) -> None:
     stub_service = StubMarketDataService()
 
     async def _fail(*args, **kwargs):
@@ -615,7 +660,12 @@ def test_latest_routes_report_realtime_failures(tmp_path, endpoint, method_name)
 
     setattr(stub_service, method_name, _fail)
 
-    client, _ = _create_application(tmp_path, service=stub_service)
+    settings = market_data_api_settings_factory(
+        {"MARKET_DATA_APP_DEBUG": True}
+    )
+    client, _ = _create_application(
+        tmp_path, service=stub_service, settings=settings
+    )
 
     with client:
         response = client.get(
@@ -635,8 +685,10 @@ def test_latest_routes_report_realtime_failures(tmp_path, endpoint, method_name)
 
 
 @pytest.mark.anyio()
-async def test_upsert_subscription_adds_new_owner_without_restart(monkeypatch) -> None:
-    settings = MarketDataServiceSettings()
+async def test_upsert_subscription_adds_new_owner_without_restart(
+    monkeypatch, market_data_service_settings_factory
+) -> None:
+    settings = market_data_service_settings_factory()
     service = MarketDataService(settings)
 
     bootstrap_calls: list[str] = []
@@ -691,8 +743,10 @@ async def test_upsert_subscription_adds_new_owner_without_restart(monkeypatch) -
 
 
 @pytest.mark.anyio()
-async def test_upsert_subscription_upgrades_features_in_place(monkeypatch) -> None:
-    settings = MarketDataServiceSettings()
+async def test_upsert_subscription_upgrades_features_in_place(
+    monkeypatch, market_data_service_settings_factory
+) -> None:
+    settings = market_data_service_settings_factory()
     service = MarketDataService(settings)
 
     bootstrap_calls: list[str] = []
@@ -756,8 +810,10 @@ async def test_upsert_subscription_upgrades_features_in_place(monkeypatch) -> No
 
 
 @pytest.mark.anyio()
-async def test_remove_subscription_only_stops_on_last_owner(monkeypatch) -> None:
-    settings = MarketDataServiceSettings()
+async def test_remove_subscription_only_stops_on_last_owner(
+    monkeypatch, market_data_service_settings_factory
+) -> None:
+    settings = market_data_service_settings_factory()
     service = MarketDataService(settings)
 
     bootstrap_calls: list[str] = []
