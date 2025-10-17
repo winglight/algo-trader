@@ -1,0 +1,6 @@
+# syntax=docker/dockerfile:1
+FROM algo-trader-base:latest
+
+EXPOSE 8101
+
+CMD ["./scripts/backend.sh", "orders"]

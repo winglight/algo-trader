@@ -1,0 +1,27 @@
+# Python cache and compiled files
+__pycache__/
+*.py[cod]
+*.so
+
+# Log files
+*.log
+logs/
+
+# Git and environment files
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+
+# Development and testing directories
+data/
+docs/
+demo/
+tests/
+
+# Docker compose file
+docker-compose.yml
+
+# Specific data directories
+data/market-data/
