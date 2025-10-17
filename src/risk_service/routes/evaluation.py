@@ -54,7 +54,10 @@ async def evaluate_position(
         fallback_price = resolved_price
     if payload.unrealized_pnl is None and resolved_price is not None:
         fallback_unrealized = compute_unrealized_pnl(
-            payload.quantity, payload.avg_cost, resolved_price
+            payload.quantity,
+            payload.avg_cost,
+            resolved_price,
+            symbol=payload.symbol,
         )
     events = await service.evaluate_position(
         payload.to_context(
