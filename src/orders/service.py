@@ -573,20 +573,23 @@ class OrderExecutionService:
             raise OrderExecutionError(
                 f"order {order.id} is already in terminal state: {order.status.value if order.status else 'unknown'}"
             )
-        identifier = order.ib_order_id or order.order_id or order.client_order_id
-        if identifier is None:
-            raise OrderExecutionError("order is missing external identifiers for cancellation")
-        client = await self._ensure_ib_client()
-        try:
-            await client.cancel_order(identifier)
-        except IBOrderError as exc:
-            raise OrderExecutionError(str(exc)) from exc
-
         event_time = datetime.now(timezone.utc)
         payload = dict(order.raw_payload or {})
         payload["cancelled_at"] = event_time.isoformat()
         if reason:
             payload["cancel_reason"] = reason
+
+        identifier = order.ib_order_id or order.order_id or order.client_order_id
+        if identifier is not None:
+            client = await self._ensure_ib_client()
+            try:
+                await client.cancel_order(identifier)
+            except IBOrderError as exc:
+                raise OrderExecutionError(str(exc)) from exc
+        else:
+            LOGGER.warning(
+                "Cancelling order %s without external identifier", order.id
+            )
 
         updated = await self._repository.update_fields(
             order.id,
