@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Mapping, Tuple
 
 from ..common.pricing_defaults import DEFAULT_PRICE_NORMALIZATION_RULES
+from scripts._env_shared import _parse_env_file
 
-__all__ = ["AccountServiceSettings", "load_account_settings"]
+__all__ = [
+    "AccountServiceSettings",
+    "load_account_settings",
+    "load_account_example_defaults",
+]
 
 
 @dataclass(slots=True, frozen=True)
@@ -55,6 +61,63 @@ def _coerce_bool(value: str | None, *, default: bool) -> bool:
     if value is None:
         return default
     return value.lower() in {"1", "true", "yes", "on"}
+
+
+def _stringify_env_value(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if value is None:
+        return ""
+    if isinstance(value, (tuple, list)):
+        return ",".join(str(item) for item in value)
+    if isinstance(value, Mapping):
+        return ",".join(f"{key}={value}" for key, value in value.items())
+    return str(value)
+
+
+def load_account_example_defaults() -> dict[str, str]:
+    """Return default environment values for the Account service."""
+
+    root_dir = Path(__file__).resolve().parents[2]
+    example_path = root_dir / "config" / "account.env.example"
+    if example_path.exists():
+        return _parse_env_file(example_path)
+
+    defaults = AccountServiceSettings()
+    baseline: dict[str, object] = {
+        "ACCOUNT_APP_NAME": defaults.app_name,
+        "ACCOUNT_APP_VERSION": defaults.version,
+        "ACCOUNT_APP_DEBUG": defaults.debug,
+        "ACCOUNT_DOCS_URL": defaults.docs_url,
+        "ACCOUNT_REDOC_URL": defaults.redoc_url,
+        "ACCOUNT_OPENAPI_URL": defaults.openapi_url,
+        "ACCOUNT_CORS_ENABLED": defaults.cors_enabled,
+        "ACCOUNT_CORS_ALLOW_ORIGINS": defaults.cors_allow_origins,
+        "ACCOUNT_CORS_ALLOW_METHODS": defaults.cors_allow_methods,
+        "ACCOUNT_CORS_ALLOW_HEADERS": defaults.cors_allow_headers,
+        "ACCOUNT_REDIS_ACCOUNT_CHANNEL": defaults.redis_account_channel,
+        "ACCOUNT_REDIS_POSITIONS_CHANNEL": defaults.redis_positions_channel,
+        "ACCOUNT_REDIS_CHANNEL_PREFIX": defaults.redis_channel_prefix,
+        "ACCOUNT_PUBLISH_ON_STARTUP": defaults.publish_on_startup,
+        "ACCOUNT_SUBSCRIPTION_POLL_INTERVAL": defaults.subscription_poll_interval,
+        "ACCOUNT_SUBSCRIPTION_QUEUE": defaults.subscription_queue_name,
+        "ACCOUNT_REQUEST_ID_HEADER": defaults.request_id_header,
+        "ACCOUNT_SERVICE_REGISTRY_ENABLED": defaults.service_registry_enabled,
+        "ACCOUNT_SERVICE_REGISTRY_NAME": defaults.service_registry_name,
+        "ACCOUNT_SERVICE_REGISTRY_SCHEME": defaults.service_registry_scheme,
+        "ACCOUNT_SERVICE_REGISTRY_HOST": defaults.service_registry_host,
+        "ACCOUNT_SERVICE_REGISTRY_PORT": defaults.service_registry_port,
+        "ACCOUNT_SERVICE_REGISTRY_URL": defaults.service_registry_url,
+        "ACCOUNT_SERVICE_REGISTRY_KEY": defaults.service_registry_key,
+        "ACCOUNT_SERVICE_REGISTRY_HEARTBEAT": defaults.service_registry_heartbeat,
+    }
+
+    if defaults.price_normalization_rules:
+        baseline["ACCOUNT_PRICE_NORMALIZATION_RULES"] = ",".join(
+            f"{symbol}={scale}" for symbol, scale in defaults.price_normalization_rules.items()
+        )
+
+    return {key: _stringify_env_value(value) for key, value in baseline.items()}
 
 
 def load_account_settings(env: dict[str, str] | None = None) -> AccountServiceSettings:

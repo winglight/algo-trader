@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Mapping, Tuple
 
 from ..common.pricing_defaults import DEFAULT_PRICE_NORMALIZATION_RULES
+from scripts._env_shared import _parse_env_file
 
-__all__ = ["RiskServiceSettings", "load_risk_service_settings"]
+__all__ = [
+    "RiskServiceSettings",
+    "load_risk_service_settings",
+    "load_risk_example_defaults",
+]
 
 
 @dataclass(slots=True, frozen=True)
@@ -80,6 +86,88 @@ def _coerce_optional_float(value: str | None, *, default: float | None) -> float
         return float(value)
     except ValueError:
         return default
+
+
+def _stringify_env_value(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if value is None:
+        return ""
+    if isinstance(value, (tuple, list)):
+        return ",".join(str(item) for item in value)
+    if isinstance(value, Mapping):
+        return ",".join(f"{key}={value}" for key, value in value.items())
+    return str(value)
+
+
+def load_risk_example_defaults() -> dict[str, str]:
+    """Return default environment values for the Risk service."""
+
+    root_dir = Path(__file__).resolve().parents[2]
+    example_path = root_dir / "config" / "risk_service.env.example"
+    if example_path.exists():
+        return _parse_env_file(example_path)
+
+    defaults = RiskServiceSettings()
+    baseline: dict[str, object] = {
+        "RISK_APP_NAME": defaults.app_name,
+        "RISK_APP_VERSION": defaults.version,
+        "RISK_APP_DEBUG": defaults.debug,
+        "RISK_DOCS_URL": defaults.docs_url,
+        "RISK_REDOC_URL": defaults.redoc_url,
+        "RISK_OPENAPI_URL": defaults.openapi_url,
+        "RISK_CORS_ENABLED": defaults.cors_enabled,
+        "RISK_CORS_ALLOW_ORIGINS": defaults.cors_allow_origins,
+        "RISK_CORS_ALLOW_METHODS": defaults.cors_allow_methods,
+        "RISK_CORS_ALLOW_HEADERS": defaults.cors_allow_headers,
+        "RISK_REQUEST_ID_HEADER": defaults.request_id_header,
+        "RISK_ALERTS_CHANNEL": defaults.alerts_channel,
+        "RISK_METRICS_CHANNEL": defaults.metrics_channel,
+        "RISK_PUBLISH_METRICS": defaults.publish_metrics,
+        "RISK_EVENT_HISTORY_LIMIT": defaults.event_history_limit,
+        "RISK_PERFORMANCE_METRICS": defaults.performance_metric_keys,
+        "MARKET_DATA_REDIS_CHANNEL_PREFIX": defaults.market_data_channel_prefix,
+        "MARKET_DATA_REDIS_DOM_CHANNEL": defaults.market_data_dom_channel,
+        "MARKET_DATA_REDIS_TICKER_CHANNEL": defaults.market_data_ticker_channel,
+        "MARKET_DATA_REDIS_BAR_CHANNEL": defaults.market_data_bar_channel,
+        "RISK_MARKET_DATA_BASE_URL": defaults.market_data_rest_base_url,
+        "RISK_MARKET_DATA_TIMEOUT": defaults.market_data_rest_timeout,
+        "RISK_MARKET_DATA_DOM_THROTTLE_SECONDS": defaults.market_data_dom_throttle_seconds,
+        "RISK_MARKET_DATA_TICKER_THROTTLE_SECONDS": (
+            defaults.market_data_ticker_throttle_seconds
+        ),
+        "RISK_MARKET_DATA_BAR_THROTTLE_SECONDS": defaults.market_data_bar_throttle_seconds,
+        "RISK_ORDERS_CHANNEL_PREFIX": defaults.orders_channel_prefix,
+        "RISK_ORDERS_STATUS_CHANNEL": defaults.orders_status_channel,
+        "RISK_ORDERS_FILL_CHANNEL": defaults.orders_fill_channel,
+        "RISK_ORDERS_BASE_URL": defaults.orders_rest_base_url,
+        "RISK_ORDERS_TIMEOUT": defaults.orders_rest_timeout,
+        "ACCOUNT_REDIS_CHANNEL_PREFIX": defaults.account_channel_prefix,
+        "ACCOUNT_REDIS_POSITIONS_CHANNEL": defaults.account_positions_channel,
+        "RISK_SERVICE_REGISTRY_ENABLED": defaults.service_registry_enabled,
+        "RISK_SERVICE_REGISTRY_NAME": defaults.service_registry_name,
+        "RISK_SERVICE_REGISTRY_SCHEME": defaults.service_registry_scheme,
+        "RISK_SERVICE_REGISTRY_HOST": defaults.service_registry_host,
+        "RISK_SERVICE_REGISTRY_PORT": defaults.service_registry_port,
+        "RISK_SERVICE_REGISTRY_URL": defaults.service_registry_url,
+        "RISK_SERVICE_REGISTRY_KEY": defaults.service_registry_key,
+        "RISK_SERVICE_REGISTRY_HEARTBEAT": defaults.service_registry_heartbeat,
+    }
+
+    if defaults.market_data_rest_instruments:
+        baseline["RISK_MARKET_DATA_SYMBOLS"] = ",".join(
+            f"{symbol}:{timeframe}" if timeframe else symbol
+            for symbol, timeframe in defaults.market_data_rest_instruments
+        )
+    else:
+        baseline["RISK_MARKET_DATA_SYMBOLS"] = ""
+
+    if defaults.price_normalization_rules:
+        baseline["RISK_PRICE_NORMALIZATION_RULES"] = ",".join(
+            f"{symbol}={scale}" for symbol, scale in defaults.price_normalization_rules.items()
+        )
+
+    return {key: _stringify_env_value(value) for key, value in baseline.items()}
 
 
 def _parse_symbol_timeframes(value: str | None) -> Tuple[Tuple[str, str | None], ...]:
