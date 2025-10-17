@@ -10,16 +10,19 @@ import pytest
 pytest.importorskip("fastapi")
 
 from src.app_logging import setup_logging
-from src.market_data import MarketDataApiSettings, create_app
+from src.market_data import create_app
 
 
 def test_market_data_app_configures_logging(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    market_data_api_settings_factory,
 ) -> None:
     monkeypatch.setenv("LOG_DIRECTORY", str(tmp_path))
     monkeypatch.setenv("LOG_STREAM", "1")
 
-    app = create_app(settings=MarketDataApiSettings())
+    settings = market_data_api_settings_factory()
+    app = create_app(settings=settings)
 
     resources = app.state.resources
     assert resources.logging_config is not None
@@ -32,12 +35,15 @@ def test_market_data_app_configures_logging(
 
 
 def test_market_data_module_logs_are_written(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    market_data_api_settings_factory,
 ) -> None:
     monkeypatch.setenv("LOG_DIRECTORY", str(tmp_path))
     monkeypatch.setenv("LOG_STREAM", "0")
 
-    app = create_app(settings=MarketDataApiSettings())
+    settings = market_data_api_settings_factory()
+    app = create_app(settings=settings)
 
     resources = app.state.resources
     assert resources.logging_config is not None
