@@ -2,7 +2,7 @@ import React from 'react';
 import { renderToString } from 'react-dom/server';
 import { Provider } from 'react-redux';
 import { configureStore } from '@reduxjs/toolkit';
-import OptimizerPlanForm from './OptimizerPlanForm';
+import OptimizerPlanForm, { resolveDefaultDateRange } from './OptimizerPlanForm';
 import type { OptimizerPlan } from './types';
 
 const plan: OptimizerPlan = {
@@ -55,5 +55,40 @@ if (!html.includes('更新计划')) {
 
 if (!html.includes('lookback')) {
   throw new Error('表单应展示已有参数字段');
+}
+
+const emptyStore = configureStore({
+  reducer: {
+    auth: () => ({ token: 'token' }),
+    optimizerPlans: () => ({
+      plans: [],
+      status: 'idle',
+      error: null,
+      selectedPlanId: null,
+      mutationStatus: 'idle',
+      mutationError: null,
+      runStatus: 'idle',
+      runError: null,
+      reports: {},
+      reportsStatus: 'idle',
+      reportsError: null
+    })
+  }
+});
+
+const { startDate: defaultStart, endDate: defaultEnd } = resolveDefaultDateRange();
+
+const defaultHtml = renderToString(
+  <Provider store={emptyStore}>
+    <OptimizerPlanForm plan={null} onSubmit={() => Promise.resolve()} />
+  </Provider>
+);
+
+if (!defaultHtml.includes(`value="${defaultStart}"`)) {
+  throw new Error('新建计划时应默认填充开始日期');
+}
+
+if (!defaultHtml.includes(`value="${defaultEnd}"`)) {
+  throw new Error('新建计划时应默认填充结束日期');
 }
 
