@@ -37,7 +37,7 @@ _LAZY_IMPORTS = {
     "OrderExecutionService": ("src.orders.service", "OrderExecutionService"),
     "OrderNotFoundError": ("src.orders.service", "OrderNotFoundError"),
     "OrderSubmission": ("src.orders.service", "OrderSubmission"),
-    "TradeUpdate": ("src.orders.service", "TradeUpdate"),
+    "TradeUpdate": ("src.orders.trade_update", "TradeUpdate"),
     "create_app": ("src.orders.application", "create_app"),
 }
 
