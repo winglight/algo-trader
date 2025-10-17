@@ -30,6 +30,8 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
+TRAILING_TRIGGER_TOLERANCE = 0.5
+
 
 @dataclass(slots=True)
 class OrderEvaluationContext:
@@ -580,22 +582,65 @@ class RiskEngine:
                     take_profit = candidate_take_profit
                 state.trailing_take_profit_price = take_profit
 
-            if current_stop is not None and price <= current_stop + tolerance:
-                metrics = {
-                    "trailing_stop_price": current_stop,
-                    "trailing_take_profit_price": state.trailing_take_profit_price,
+            stop_price = state.trailing_stop_price
+            take_profit_price = state.trailing_take_profit_price
+            stop_distance = (
+                abs(price - stop_price) if stop_price is not None else None
+            )
+            take_profit_distance = (
+                abs(price - take_profit_price)
+                if take_profit_price is not None
+                else None
+            )
+
+            stop_crossed = (
+                stop_price is not None and price <= (stop_price + tolerance)
+            )
+            stop_near = (
+                stop_distance is not None
+                and stop_distance <= TRAILING_TRIGGER_TOLERANCE
+            )
+            take_profit_crossed = (
+                take_profit_price is not None
+                and price >= (take_profit_price - tolerance)
+            )
+            take_profit_near = (
+                take_profit_distance is not None
+                and take_profit_distance <= TRAILING_TRIGGER_TOLERANCE
+            )
+
+            trigger_message: str | None = None
+            trigger_metrics: dict[str, float | int | str | None] | None = None
+
+            if stop_price is not None and (stop_crossed or stop_near):
+                trigger_message = (
+                    f"Price {price:.2f} reached trailing stop {stop_price:.2f}"
+                )
+            elif take_profit_price is not None and (
+                take_profit_crossed or take_profit_near
+            ):
+                trigger_message = (
+                    f"Price {price:.2f} reached trailing take profit {take_profit_price:.2f}"
+                )
+
+            if trigger_message:
+                trigger_metrics = {
+                    "trailing_stop_price": stop_price,
+                    "trailing_take_profit_price": take_profit_price,
                     "stop_floor": state.stop_floor,
                     "stop_ceiling": state.stop_ceiling,
                     "trailing_loss_threshold": loss_threshold,
                     "trailing_profit_threshold": profit_threshold,
+                    "trailing_stop_distance": stop_distance,
+                    "trailing_take_profit_distance": take_profit_distance,
                 }
                 events.append(
                     self._build_close_event(
                         rule,
                         context,
                         now,
-                        f"Price {price:.2f} crossed trailing stop {current_stop:.2f}",
-                        extra_metrics=metrics,
+                        trigger_message,
+                        extra_metrics=trigger_metrics,
                     )
                 )
         else:
@@ -647,22 +692,65 @@ class RiskEngine:
                     take_profit = candidate_take_profit
                 state.trailing_take_profit_price = take_profit
 
-            if current_stop is not None and price >= current_stop - tolerance:
-                metrics = {
-                    "trailing_stop_price": current_stop,
-                    "trailing_take_profit_price": state.trailing_take_profit_price,
+            stop_price = state.trailing_stop_price
+            take_profit_price = state.trailing_take_profit_price
+            stop_distance = (
+                abs(price - stop_price) if stop_price is not None else None
+            )
+            take_profit_distance = (
+                abs(price - take_profit_price)
+                if take_profit_price is not None
+                else None
+            )
+
+            stop_crossed = (
+                stop_price is not None and price >= (stop_price - tolerance)
+            )
+            stop_near = (
+                stop_distance is not None
+                and stop_distance <= TRAILING_TRIGGER_TOLERANCE
+            )
+            take_profit_crossed = (
+                take_profit_price is not None
+                and price <= (take_profit_price + tolerance)
+            )
+            take_profit_near = (
+                take_profit_distance is not None
+                and take_profit_distance <= TRAILING_TRIGGER_TOLERANCE
+            )
+
+            trigger_message: str | None = None
+            trigger_metrics: dict[str, float | int | str | None] | None = None
+
+            if stop_price is not None and (stop_crossed or stop_near):
+                trigger_message = (
+                    f"Price {price:.2f} reached trailing stop {stop_price:.2f}"
+                )
+            elif take_profit_price is not None and (
+                take_profit_crossed or take_profit_near
+            ):
+                trigger_message = (
+                    f"Price {price:.2f} reached trailing take profit {take_profit_price:.2f}"
+                )
+
+            if trigger_message:
+                trigger_metrics = {
+                    "trailing_stop_price": stop_price,
+                    "trailing_take_profit_price": take_profit_price,
                     "stop_floor": state.stop_floor,
                     "stop_ceiling": state.stop_ceiling,
                     "trailing_loss_threshold": loss_threshold,
                     "trailing_profit_threshold": profit_threshold,
+                    "trailing_stop_distance": stop_distance,
+                    "trailing_take_profit_distance": take_profit_distance,
                 }
                 events.append(
                     self._build_close_event(
                         rule,
                         context,
                         now,
-                        f"Price {price:.2f} crossed trailing stop {current_stop:.2f}",
-                        extra_metrics=metrics,
+                        trigger_message,
+                        extra_metrics=trigger_metrics,
                     )
                 )
 

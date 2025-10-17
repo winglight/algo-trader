@@ -16,6 +16,7 @@ from src.risk import (
     RiskRule,
     TrailingStopConfig,
 )
+from src.risk.engine import TRAILING_TRIGGER_TOLERANCE
 from src.risk_service.state import PriceState
 
 
@@ -140,9 +141,199 @@ def test_trailing_stop_generates_event_after_retrace() -> None:
     event = events[0]
     assert event.rule_id == "trail"
     assert event.actions[0].action is RiskActionType.CLOSE_POSITION
-    assert "crossed trailing stop" in event.message
+    assert "trailing stop" in event.message
     assert event.metrics is not None
     assert event.metrics.get("trailing_stop_price") == pytest.approx(102.0)
+
+
+def test_trailing_stop_triggers_at_tolerance_gap_long() -> None:
+    settings = RiskEngineSettings(trailing_cooldown_seconds=0)
+    engine = RiskEngine(settings=settings)
+    rule = RiskRule(
+        rule_id="trail-gap-long",
+        symbol="CL",
+        trailing_stop=TrailingStopConfig(price_distance=2.0),
+        loss_limit=LossLimit(max_unrealized=500.0),
+        rule_type="trailing",
+    )
+    engine.upsert_rule(rule)
+
+    baseline = PositionRiskContext(
+        symbol="CL",
+        quantity=1,
+        avg_cost=100.0,
+        market_price=100.0,
+    )
+    engine.evaluate_position(baseline)
+
+    peak = PositionRiskContext(
+        symbol="CL",
+        quantity=1,
+        avg_cost=100.0,
+        market_price=110.0,
+    )
+    engine.evaluate_position(peak)
+
+    state = engine._state[rule.rule_id]
+    stop_price = state.trailing_stop_price
+    assert stop_price is not None
+    near_stop_price = stop_price + TRAILING_TRIGGER_TOLERANCE
+    near_stop = PositionRiskContext(
+        symbol="CL",
+        quantity=1,
+        avg_cost=100.0,
+        market_price=near_stop_price,
+    )
+    events = engine.evaluate_position(near_stop)
+    assert events
+    event = events[0]
+    assert event.rule_id == "trail-gap-long"
+    assert event.actions[0].action is RiskActionType.CLOSE_POSITION
+    assert "trailing stop" in event.message
+    assert event.metrics is not None
+    assert event.metrics.get("trailing_stop_distance") == pytest.approx(
+        TRAILING_TRIGGER_TOLERANCE
+    )
+
+
+def test_trailing_stop_triggers_on_cross_long() -> None:
+    settings = RiskEngineSettings(trailing_cooldown_seconds=0)
+    engine = RiskEngine(settings=settings)
+    rule = RiskRule(
+        rule_id="trail-cross-long",
+        symbol="CL",
+        trailing_stop=TrailingStopConfig(price_distance=2.0),
+        loss_limit=LossLimit(max_unrealized=500.0),
+        rule_type="trailing",
+    )
+    engine.upsert_rule(rule)
+
+    baseline = PositionRiskContext(
+        symbol="CL",
+        quantity=1,
+        avg_cost=100.0,
+        market_price=100.0,
+    )
+    engine.evaluate_position(baseline)
+
+    peak = PositionRiskContext(
+        symbol="CL",
+        quantity=1,
+        avg_cost=100.0,
+        market_price=110.0,
+    )
+    engine.evaluate_position(peak)
+
+    state = engine._state[rule.rule_id]
+    stop_price = state.trailing_stop_price
+    assert stop_price is not None
+    cross_price = stop_price - (TRAILING_TRIGGER_TOLERANCE + 0.25)
+    below_stop = PositionRiskContext(
+        symbol="CL",
+        quantity=1,
+        avg_cost=100.0,
+        market_price=cross_price,
+    )
+    events = engine.evaluate_position(below_stop)
+    assert events
+    event = events[0]
+    assert event.rule_id == "trail-cross-long"
+    assert event.actions[0].action is RiskActionType.CLOSE_POSITION
+    assert "trailing stop" in event.message
+
+
+def test_trailing_stop_triggers_at_tolerance_gap_short() -> None:
+    settings = RiskEngineSettings(trailing_cooldown_seconds=0)
+    engine = RiskEngine(settings=settings)
+    rule = RiskRule(
+        rule_id="trail-gap-short",
+        symbol="CL",
+        trailing_stop=TrailingStopConfig(price_distance=2.0),
+        loss_limit=LossLimit(max_unrealized=500.0),
+        rule_type="trailing",
+    )
+    engine.upsert_rule(rule)
+
+    baseline = PositionRiskContext(
+        symbol="CL",
+        quantity=-1,
+        avg_cost=100.0,
+        market_price=100.0,
+    )
+    engine.evaluate_position(baseline)
+
+    trough = PositionRiskContext(
+        symbol="CL",
+        quantity=-1,
+        avg_cost=100.0,
+        market_price=90.0,
+    )
+    engine.evaluate_position(trough)
+
+    state = engine._state[rule.rule_id]
+    stop_price = state.trailing_stop_price
+    assert stop_price is not None
+    near_stop_price = stop_price - TRAILING_TRIGGER_TOLERANCE
+    near_stop = PositionRiskContext(
+        symbol="CL",
+        quantity=-1,
+        avg_cost=100.0,
+        market_price=near_stop_price,
+    )
+    events = engine.evaluate_position(near_stop)
+    assert events
+    event = events[0]
+    assert event.rule_id == "trail-gap-short"
+    assert event.actions[0].action is RiskActionType.CLOSE_POSITION
+    assert "trailing stop" in event.message
+    assert event.metrics is not None
+    assert event.metrics.get("trailing_stop_distance") == pytest.approx(
+        TRAILING_TRIGGER_TOLERANCE
+    )
+
+
+def test_trailing_stop_ignores_price_between_levels() -> None:
+    settings = RiskEngineSettings(trailing_cooldown_seconds=0)
+    engine = RiskEngine(settings=settings)
+    rule = RiskRule(
+        rule_id="trail-between",
+        symbol="CL",
+        trailing_stop=TrailingStopConfig(price_distance=2.0),
+        loss_limit=LossLimit(max_unrealized=500.0),
+        rule_type="trailing",
+    )
+    engine.upsert_rule(rule)
+
+    baseline = PositionRiskContext(
+        symbol="CL",
+        quantity=1,
+        avg_cost=100.0,
+        market_price=100.0,
+    )
+    engine.evaluate_position(baseline)
+
+    peak = PositionRiskContext(
+        symbol="CL",
+        quantity=1,
+        avg_cost=100.0,
+        market_price=110.0,
+    )
+    engine.evaluate_position(peak)
+
+    state = engine._state[rule.rule_id]
+    stop_price = state.trailing_stop_price
+    take_profit = state.trailing_take_profit_price
+    assert stop_price is not None
+    assert take_profit is not None
+    between_price = stop_price + (take_profit - stop_price) / 2
+    between = PositionRiskContext(
+        symbol="CL",
+        quantity=1,
+        avg_cost=100.0,
+        market_price=between_price,
+    )
+    events = engine.evaluate_position(between)
+    assert not events
 
 
 def test_trailing_rule_emits_loss_limit_close() -> None:
@@ -217,7 +408,7 @@ def test_trailing_stop_percent_tracks_profit_for_longs() -> None:
     event = events[0]
     assert event.rule_id == "trail-percent"
     assert event.actions[0].action is RiskActionType.CLOSE_POSITION
-    assert "crossed trailing stop" in event.message
+    assert "trailing stop" in event.message
     assert event.metrics is not None
     assert event.metrics.get("trailing_stop_price") == pytest.approx(115.0)
 
@@ -277,7 +468,7 @@ def test_trailing_state_tracks_long_stop_and_profit_levels() -> None:
     exit_events = engine.evaluate_position(exit_ctx)
     assert exit_events
     exit_event = exit_events[0]
-    assert "crossed trailing stop" in exit_event.message
+    assert "trailing stop" in exit_event.message
     assert exit_event.metrics is not None
     assert exit_event.metrics.get("trailing_stop_price") == pytest.approx(107.0)
 
@@ -327,7 +518,7 @@ def test_trailing_state_tracks_short_stop_and_profit_levels() -> None:
     events = engine.evaluate_position(rebound)
     assert events
     event = events[0]
-    assert "crossed trailing stop" in event.message
+    assert "trailing stop" in event.message
     assert event.metrics is not None
     assert event.metrics.get("trailing_stop_price") == pytest.approx(98.0)
 
@@ -533,7 +724,7 @@ def test_atr_trailing_falls_back_to_distance_without_atr() -> None:
     events = engine.evaluate_position(retrace)
     assert events
     event = events[0]
-    assert "crossed trailing stop" in event.message
+    assert "trailing stop" in event.message
     assert event.actions[0].action is RiskActionType.CLOSE_POSITION
     assert event.metrics is not None
     assert event.metrics.get("trailing_stop_price") == pytest.approx(102.0)
