@@ -13,7 +13,9 @@ const computeFloatingPnl = (position: PositionItem, markPrice: number) => {
   if (!position.quantity) {
     return 0;
   }
-  const raw = (markPrice - position.avgPrice) * Math.abs(position.quantity) * directionFactor;
+  const multiplier = position.multiplier ?? 1;
+  const raw =
+    (markPrice - position.avgPrice) * Math.abs(position.quantity) * multiplier * directionFactor;
   return Number(raw.toFixed(2));
 };
 

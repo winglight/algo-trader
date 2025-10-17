@@ -1,5 +1,5 @@
 import type { AccountSummary, PositionItem } from '@features/dashboard/types';
-import { normalizePriceByTick } from '@features/dashboard/utils/priceFormatting';
+import { getTickValue, normalizePriceByTick } from '@features/dashboard/utils/priceFormatting';
 import { resolveRequestUrl } from './config.js';
 
 export interface AccountSummaryPayload {
@@ -32,6 +32,13 @@ export interface AccountPositionsPayload {
     markPrice?: number | null;
     unrealized_pnl?: number | null;
     unrealizedPnL?: number | null;
+    multiplier?: number | null;
+    contract_multiplier?: number | null;
+    contractMultiplier?: number | null;
+    point_value?: number | null;
+    pointValue?: number | null;
+    price_scale?: number | null;
+    priceScale?: number | null;
   }>;
   count: number;
 }
@@ -224,6 +231,36 @@ export const mapAccountPositions = (payload: AccountPositionsPayload): PositionI
     const quantity = rawSize;
     const absQuantity = Math.abs(rawSize);
     const avgCost = parseNumber(position.avg_cost) ?? 0;
+    const multiplier = (() => {
+      const explicitCandidates: Array<number | null> = [
+        parseNumber(position.multiplier),
+        parseNumber(position.contract_multiplier),
+        parseNumber(position.contractMultiplier),
+        parseNumber(position.point_value),
+        parseNumber(position.pointValue)
+      ];
+      for (const candidate of explicitCandidates) {
+        if (isFiniteNumber(candidate) && candidate > 0) {
+          return candidate;
+        }
+      }
+
+      const priceScaleCandidates: Array<number | null> = [
+        parseNumber(position.price_scale),
+        parseNumber(position.priceScale)
+      ];
+      for (const priceScale of priceScaleCandidates) {
+        if (isFiniteNumber(priceScale) && priceScale !== 0) {
+          const inverted = 1 / priceScale;
+          if (isFiniteNumber(inverted) && inverted > 0) {
+            return inverted;
+          }
+        }
+      }
+
+      const fallback = getTickValue(position.symbol);
+      return isFiniteNumber(fallback) && fallback > 0 ? fallback : 1;
+    })();
 
     const markPriceCandidate =
       parseNumber(position.market_price) ??
@@ -249,9 +286,10 @@ export const mapAccountPositions = (payload: AccountPositionsPayload): PositionI
 
     const markPrice = normalizedMark;
     const effectiveAvg = normalizedAvg;
-    const pnl = unrealized ??
+    const pnl =
+      unrealized ??
       (markPrice != null
-        ? (markPrice - effectiveAvg) * absQuantity * (direction === 'long' ? 1 : -1)
+        ? (markPrice - effectiveAvg) * absQuantity * multiplier * (direction === 'long' ? 1 : -1)
         : 0);
 
     return {
@@ -261,7 +299,8 @@ export const mapAccountPositions = (payload: AccountPositionsPayload): PositionI
       quantity,
       avgPrice: effectiveAvg,
       markPrice,
-      pnl
+      pnl,
+      multiplier
     };
   });
 };

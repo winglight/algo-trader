@@ -119,8 +119,9 @@ const normalizePositionsWithSymbols = (
 
     mutated = true;
     const directionFactor = position.direction === 'long' ? 1 : -1;
+    const multiplier = position.multiplier ?? 1;
     const pnl = Number(
-      ((normalizedPrice - position.avgPrice) * Math.abs(position.quantity) * directionFactor).toFixed(2)
+      ((normalizedPrice - position.avgPrice) * Math.abs(position.quantity) * multiplier * directionFactor).toFixed(2)
     );
 
     return {
