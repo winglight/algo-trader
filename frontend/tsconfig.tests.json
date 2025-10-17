@@ -21,6 +21,7 @@
     "src/utils/timezone.test.ts",
     "src/store/thunks/optimizer.domCoverage.test.ts",
     "src/store/thunks/optimizerPlans.test.ts",
+    "src/store/slices/accountSlice.test.ts",
     "src/store/slices/strategiesSlice.detail.test.ts",
     "src/store/slices/monitorSlice.test.ts",
     "src/features/optimizer/components/OptimizerJobList.test.tsx",
