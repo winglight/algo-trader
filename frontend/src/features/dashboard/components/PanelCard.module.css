@@ -55,6 +55,12 @@
   box-shadow: 0 6px 14px rgba(37, 99, 235, 0.14);
 }
 
+.actionButton:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
 .primaryAction {
   background: var(--color-primary);
   border-color: var(--color-primary);
@@ -66,6 +72,12 @@
   background: var(--color-primary-dark);
   border-color: var(--color-primary-dark);
   color: #fff;
+}
+
+.primaryAction:disabled {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: rgba(255, 255, 255, 0.75);
 }
 
 .content {

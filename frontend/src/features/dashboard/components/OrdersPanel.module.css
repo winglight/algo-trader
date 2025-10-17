@@ -5,6 +5,11 @@
   gap: var(--spacing-md);
 }
 
+.meta {
+  font-size: 0.8rem;
+  color: var(--color-text-secondary);
+}
+
 .scrollArea {
   max-height: 300px;
   overflow-y: auto;

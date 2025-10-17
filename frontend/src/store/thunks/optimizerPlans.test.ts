@@ -73,7 +73,8 @@ const createState = (overrides?: Partial<RootState['optimizerPlans']>): RootStat
     system: {} as RootState['system'],
     logs: {} as RootState['logs'],
     monitor: {} as RootState['monitor'],
-    ui: {} as RootState['ui']
+    ui: {} as RootState['ui'],
+    toast: {} as RootState['toast']
   } satisfies RootState;
 };
 

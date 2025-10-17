@@ -127,34 +127,55 @@ function OrderSummaryCard({
     { key: 'strategy', text: `策略 ${strategyLabel}` }
   ]);
 
+  const lineMeta = buildLineItems([
+    { key: 'updated', text: `最新更新 ${formatShortDateTime(order.updatedAt)}` }
+  ]);
+
+  const handleCardClick = () => {
+    if (onViewDetail) {
+      onViewDetail(order);
+    }
+  };
+
   return (
-    <div className={cardClass}>
+    <div
+      className={clsx(cardClass, onViewDetail && styles.cardInteractive)}
+      role={onViewDetail ? 'button' : undefined}
+      tabIndex={onViewDetail ? 0 : undefined}
+      onClick={handleCardClick}
+      onKeyDown={(event) => {
+        if (!onViewDetail) {
+          return;
+        }
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          onViewDetail(order);
+        }
+      }}
+    >
       <div className={styles.topRow}>
         <div className={styles.symbolGroup}>
           <button
             type="button"
             className={styles.symbolButton}
-            onClick={() => onSelectSymbol?.(symbolLabel)}
+            onClick={(event) => {
+              event.stopPropagation();
+              onSelectSymbol?.(symbolLabel);
+            }}
           >
             {symbolLabel}
           </button>
           <span className={clsx(styles.statusChip, styles[status.className])}>{status.label}</span>
         </div>
         <div className={styles.actionGroup}>
-          {onViewDetail ? (
-            <button
-              type="button"
-              className={styles.actionButton}
-              onClick={() => onViewDetail(order)}
-            >
-              详情
-            </button>
-          ) : null}
           {onCancel ? (
             <button
               type="button"
               className={styles.actionButton}
-              onClick={() => onCancel(order)}
+              onClick={(event) => {
+                event.stopPropagation();
+                onCancel(order);
+              }}
               disabled={!cancellable || Boolean(cancelling)}
             >
               {cancelling ? '撤单中…' : '撤单'}
@@ -187,6 +208,16 @@ function OrderSummaryCard({
         <div className={styles.line}>
           {lineThree.map(({ key, text, className }) => (
             <span key={key} className={clsx(styles.item, className)}>
+              {text}
+            </span>
+          ))}
+        </div>
+      ) : null}
+
+      {lineMeta.length ? (
+        <div className={styles.line}>
+          {lineMeta.map(({ key, text, className }) => (
+            <span key={key} className={clsx(styles.item, styles.metaItem, className)}>
               {text}
             </span>
           ))}

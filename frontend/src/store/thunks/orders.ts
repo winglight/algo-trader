@@ -7,11 +7,13 @@ import {
   cancelOrder as cancelOrderRequest,
   cancelAllOrders as cancelAllOrdersRequest,
   createOrder as createOrderRequest,
+  syncOrders as syncOrdersRequest,
   closePosition as closePositionRequest,
   reversePosition as reversePositionRequest,
   type OrderListResult,
   type CancelAllOrdersResponse,
-  type CreateOrderRequest
+  type CreateOrderRequest,
+  type SyncOrdersResult
 } from '@services/ordersApi';
 import { addToast } from '@store/slices/toastSlice';
 
@@ -121,6 +123,30 @@ export const cancelAllOrders = createAsyncThunk<CancelAllOrdersResponse, string 
         throw new Error(error.message);
       }
       thunkAPI.dispatch(addToast({ message: '批量撤单失败', variant: 'error' }));
+      throw error;
+    }
+  }
+);
+
+export const syncOrdersWithBroker = createAsyncThunk<SyncOrdersResult, void, { state: RootState }>(
+  'orders/syncWithBroker',
+  async (_arg, thunkAPI) => {
+    const state = thunkAPI.getState();
+    const token = requireToken(state);
+
+    try {
+      const result = await syncOrdersRequest(token);
+      const message = result.updated.length
+        ? `已同步 ${result.updated.length} 条订单状态`
+        : '订单状态已同步';
+      thunkAPI.dispatch(addToast({ message, variant: 'success' }));
+      return result;
+    } catch (error) {
+      if (error instanceof OrdersApiError) {
+        thunkAPI.dispatch(addToast({ message: `同步订单失败：${error.message}`, variant: 'error' }));
+        throw new Error(error.message);
+      }
+      thunkAPI.dispatch(addToast({ message: '同步订单失败', variant: 'error' }));
       throw error;
     }
   }
