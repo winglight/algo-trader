@@ -13,6 +13,7 @@ import {
   type CancelAllOrdersResponse,
   type CreateOrderRequest
 } from '@services/ordersApi';
+import { addToast } from '@store/slices/toastSlice';
 
 const requireToken = (state: RootState): string => {
   const token = state.auth.token;
@@ -91,11 +92,14 @@ export const cancelOrderById = createAsyncThunk<OrderItem, CancelOrderArgs, { st
 
     try {
       const record = await cancelOrderRequest(token, id, { reason });
+      thunkAPI.dispatch(addToast({ message: '撤单请求已提交', variant: 'success' }));
       return record;
     } catch (error) {
       if (error instanceof OrdersApiError) {
+        thunkAPI.dispatch(addToast({ message: `撤单失败：${error.message}`, variant: 'error' }));
         throw new Error(error.message);
       }
+      thunkAPI.dispatch(addToast({ message: '撤单失败', variant: 'error' }));
       throw error;
     }
   }
@@ -109,11 +113,14 @@ export const cancelAllOrders = createAsyncThunk<CancelAllOrdersResponse, string 
 
     try {
       const result: CancelAllOrdersResponse = await cancelAllOrdersRequest(token, reason ? { reason } : {});
+      thunkAPI.dispatch(addToast({ message: '批量撤单请求已提交', variant: 'success' }));
       return result;
     } catch (error) {
       if (error instanceof OrdersApiError) {
+        thunkAPI.dispatch(addToast({ message: `批量撤单失败：${error.message}`, variant: 'error' }));
         throw new Error(error.message);
       }
+      thunkAPI.dispatch(addToast({ message: '批量撤单失败', variant: 'error' }));
       throw error;
     }
   }
@@ -126,11 +133,15 @@ export const submitOrder = createAsyncThunk<OrderItem, CreateOrderArgs, { state:
     const token = requireToken(state);
 
     try {
-      return await createOrderRequest(token, payload);
+      const result = await createOrderRequest(token, payload);
+      thunkAPI.dispatch(addToast({ message: '下单请求已提交', variant: 'success' }));
+      return result;
     } catch (error) {
       if (error instanceof OrdersApiError) {
+        thunkAPI.dispatch(addToast({ message: `下单失败：${error.message}`, variant: 'error' }));
         throw new Error(error.message);
       }
+      thunkAPI.dispatch(addToast({ message: '下单失败', variant: 'error' }));
       throw error;
     }
   }
@@ -143,11 +154,15 @@ export const closePosition = createAsyncThunk<OrderItem, ClosePositionArgs, { st
     const token = requireToken(state);
 
     try {
-      return await closePositionRequest(token, symbol);
+      const result = await closePositionRequest(token, symbol);
+      thunkAPI.dispatch(addToast({ message: `平仓指令已提交 (${symbol})`, variant: 'success' }));
+      return result;
     } catch (error) {
       if (error instanceof OrdersApiError) {
+        thunkAPI.dispatch(addToast({ message: `平仓失败：${error.message}`, variant: 'error' }));
         throw new Error(error.message);
       }
+      thunkAPI.dispatch(addToast({ message: '平仓失败', variant: 'error' }));
       throw error;
     }
   }
@@ -160,11 +175,15 @@ export const reversePosition = createAsyncThunk<OrderItem, ReversePositionArgs, 
     const token = requireToken(state);
 
     try {
-      return await reversePositionRequest(token, symbol);
+      const result = await reversePositionRequest(token, symbol);
+      thunkAPI.dispatch(addToast({ message: `反手指令已提交 (${symbol})`, variant: 'success' }));
+      return result;
     } catch (error) {
       if (error instanceof OrdersApiError) {
+        thunkAPI.dispatch(addToast({ message: `反手失败：${error.message}`, variant: 'error' }));
         throw new Error(error.message);
       }
+      thunkAPI.dispatch(addToast({ message: '反手失败', variant: 'error' }));
       throw error;
     }
   }

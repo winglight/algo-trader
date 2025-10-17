@@ -52,9 +52,10 @@ function PositionsPanel({
       ) : (
         <div className={styles.cardsList}>
           {positions.map((position) => {
-            const quantity = Math.abs(position.quantity ?? 0);
+            const quantityValue = position.quantity ?? 0;
+            const absoluteQuantity = Math.abs(quantityValue);
             const avgPrice = position.avgPrice ?? 0;
-            const notional = quantity && avgPrice ? quantity * avgPrice : null;
+            const notional = absoluteQuantity && avgPrice ? absoluteQuantity * avgPrice : null;
             const pnlPercent = notional ? (position.pnl / notional) * 100 : null;
             const formattedPnlPercent = formatPercent(pnlPercent);
 
