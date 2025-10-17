@@ -6,7 +6,7 @@ import type {
   MarketTickerSnapshot
 } from '@features/dashboard/types';
 import { extractRootSymbol } from '@features/dashboard/utils/priceFormatting';
-import { mapMarketBar } from './marketApi';
+import { dedupeMarketBars, mapMarketBar } from './marketApi';
 import { normalizeTimestampToUtc } from '../utils/timezone.js';
 
 type NullableNumber = number | string | null | undefined;
@@ -379,14 +379,15 @@ export const normalizeBarEventPayload = (
         bars.push(mapped);
       }
     }
-    if (bars.length) {
+    const normalizedBars = dedupeMarketBars(bars);
+    if (normalizedBars.length) {
       result.snapshot = {
         symbol: resolvedSymbol ?? context.symbol ?? '',
         timeframe: resolvedTimeframe ?? context.timeframe ?? '',
         intervalSeconds: parsedInterval,
         durationSeconds: parsedDuration,
-        bars,
-        end: bars[bars.length - 1]?.timestamp ?? null
+        bars: normalizedBars,
+        end: normalizedBars[normalizedBars.length - 1]?.timestamp ?? null
       };
       return result;
     }

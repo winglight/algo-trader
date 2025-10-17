@@ -245,6 +245,25 @@ const ensureInitialMarketSubscription = (
   return task;
 };
 
+export const dedupeMarketBars = (bars: MarketBar[]): MarketBar[] => {
+  if (!Array.isArray(bars) || bars.length <= 1) {
+    return Array.isArray(bars) ? [...bars] : [];
+  }
+
+  const merged = new Map<string, MarketBar>();
+
+  for (const bar of bars) {
+    if (!bar || typeof bar.timestamp !== 'string') {
+      continue;
+    }
+    merged.set(bar.timestamp, bar);
+  }
+
+  return Array.from(merged.values()).sort(
+    (left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp)
+  );
+};
+
 const buildKlineFromHistoricalBars = (
   symbol: string,
   timeframe: string | null,
@@ -255,9 +274,11 @@ const buildKlineFromHistoricalBars = (
   if (!Array.isArray(bars) || bars.length === 0) {
     return null;
   }
-  const normalizedBars = bars
-    .map((item) => mapMarketBar(item as MarketDataBarPayload))
-    .filter((bar): bar is MarketBar => Boolean(bar));
+  const normalizedBars = dedupeMarketBars(
+    bars
+      .map((item) => mapMarketBar(item as MarketDataBarPayload))
+      .filter((bar): bar is MarketBar => Boolean(bar))
+  );
   if (!normalizedBars.length) {
     return null;
   }
@@ -287,9 +308,11 @@ export const mapMarketBar = (payload: MarketDataBarPayload): MarketBar | null =>
 };
 
 export const mapMarketKline = (payload: MarketDataKlineResponsePayload): MarketKlineSnapshot => {
-  const bars = (payload.items ?? [])
-    .map(mapMarketBar)
-    .filter((bar): bar is MarketBar => Boolean(bar));
+  const bars = dedupeMarketBars(
+    (payload.items ?? [])
+      .map(mapMarketBar)
+      .filter((bar): bar is MarketBar => Boolean(bar))
+  );
   return {
     symbol: payload.symbol,
     timeframe: payload.timeframe,
