@@ -7,7 +7,8 @@ import {
   closePosition,
   fetchOrders,
   reversePosition,
-  submitOrder
+  submitOrder,
+  syncOrdersWithBroker
 } from '@store/thunks/orders';
 
 type RequestStatus = 'idle' | 'loading' | 'succeeded' | 'failed';
@@ -36,6 +37,8 @@ interface OrdersState {
   createStatus: RequestStatus;
   createError?: string;
   lastCreatedOrderId?: string;
+  syncStatus: RequestStatus;
+  syncError?: string;
 }
 
 const createInitialFilters = (): OrdersFilters => ({
@@ -56,7 +59,8 @@ const initialState: OrdersState = {
   cancellingIds: [],
   bulkCancelStatus: 'idle',
   cancelAllSummary: null,
-  createStatus: 'idle'
+  createStatus: 'idle',
+  syncStatus: 'idle'
 };
 
 const mergeRawPayload = (
@@ -196,6 +200,22 @@ const ordersSlice = createSlice({
       .addCase(fetchOrders.rejected, (state, action) => {
         state.status = 'failed';
         state.error = action.error.message ?? '订单列表加载失败';
+      })
+      .addCase(syncOrdersWithBroker.pending, (state) => {
+        state.syncStatus = 'loading';
+        state.syncError = undefined;
+      })
+      .addCase(syncOrdersWithBroker.fulfilled, (state, action) => {
+        state.syncStatus = 'succeeded';
+        state.syncError = undefined;
+        for (const order of action.payload.updated) {
+          upsertOrderItem(state, order);
+        }
+        state.lastUpdated = action.payload.receivedAt;
+      })
+      .addCase(syncOrdersWithBroker.rejected, (state, action) => {
+        state.syncStatus = 'failed';
+        state.syncError = action.error.message ?? '同步订单失败';
       })
       .addCase(cancelOrderById.pending, (state, action) => {
         if (!state.cancellingIds.includes(action.meta.arg.id)) {

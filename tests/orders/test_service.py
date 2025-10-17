@@ -63,6 +63,7 @@ class DummyIBClient:
         self.disconnected = False
         self.cancelled: list[int] = []
         self.fail_next_cancel = False
+        self.trade_update_handler = None
 
     async def place_stock_order(self, request):
         self.stock_requests.append(request)
@@ -80,6 +81,31 @@ class DummyIBClient:
 
     async def disconnect(self) -> None:  # pragma: no cover - invoked during shutdown
         self.disconnected = True
+
+    def set_trade_update_handler(self, handler):
+        self.trade_update_handler = handler
+
+    async def request_open_orders(self):
+        return []
+
+    async def request_executions(self):
+        return []
+
+
+class PollingIBClient(DummyIBClient):
+    def __init__(self) -> None:
+        super().__init__()
+        self.poll_update: TradeUpdate | None = None
+        self.polled = False
+
+    async def request_open_orders(self):
+        if self.poll_update is None or self.polled:
+            return []
+        self.polled = True
+        return [self.poll_update]
+
+    async def request_executions(self):
+        return []
 
 
 async def _create_repository() -> tuple[object, OrderRepository]:
@@ -107,6 +133,7 @@ async def _create_repository() -> tuple[object, OrderRepository]:
                 updated_at TEXT DEFAULT (datetime('now')),
                 executed_at TEXT,
                 fill_price REAL,
+                avg_fill_price REAL,
                 filled_quantity REAL,
                 remaining_quantity REAL,
                 order_source TEXT,
@@ -448,6 +475,7 @@ async def test_handle_trade_update_updates_status_and_costs_only():
     record = await service.submit_order(submission)
     external_identifier = record.ib_order_id or record.order_id
     assert external_identifier is not None
+    assert ib_client.trade_update_handler is not None
 
     update = TradeUpdate(
         ib_order_id=external_identifier,
@@ -601,6 +629,53 @@ async def test_cancel_all_orders_collects_failures():
     remaining = await repository.get_by_id(failed_id)
     assert remaining is not None
     assert remaining.status is OrderStatus.SUBMITTED
+
+    await service.shutdown()
+    await engine.dispose()
+
+
+async def test_sync_with_broker_polls_and_updates():
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    ib_client = PollingIBClient()
+    settings = OrdersServiceSettings(redis_channel_prefix="test.")
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=lambda: ib_client,
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    submission = OrderSubmission(
+        symbol="TSLA",
+        side=OrderSide.BUY,
+        quantity=1,
+        order_type=OrderType.MARKET,
+    )
+
+    record = await service.submit_order(submission)
+    assert record.id is not None
+    identifier = record.ib_order_id or record.order_id
+    assert identifier is not None
+
+    ib_client.poll_update = TradeUpdate(
+        ib_order_id=identifier,
+        status="Filled",
+        filled=1.0,
+        remaining=0.0,
+        avg_fill_price=175.25,
+        event_time=datetime.now(timezone.utc),
+    )
+
+    updates = await service.sync_with_broker()
+    assert ib_client.polled is True
+    assert updates
+    assert updates[0].status is OrderStatus.FILLED
+
+    refreshed = await repository.get_by_id(record.id)
+    assert refreshed is not None
+    assert refreshed.status is OrderStatus.FILLED
+    assert refreshed.avg_fill_price == 175.25
 
     await service.shutdown()
     await engine.dispose()
