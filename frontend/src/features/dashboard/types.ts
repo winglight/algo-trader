@@ -36,16 +36,36 @@ export interface PositionItem {
 
 export interface OrderItem {
   id: string;
+  orderId?: string | null;
+  ibOrderId?: string | null;
+  clientOrderId?: string | null;
   symbol: string;
   side: 'buy' | 'sell';
   type: 'limit' | 'market' | 'stop';
   quantity: number;
   filled: number;
+  remaining?: number;
   price?: number;
+  limitPrice?: number | null;
+  stopPrice?: number | null;
+  fillPrice?: number | null;
   status: 'working' | 'filled' | 'cancelled' | 'rejected' | 'pending';
   source: string;
   updatedAt: string;
+  createdAt?: string | null;
+  executedAt?: string | null;
+  account?: string | null;
+  exchange?: string | null;
+  secType?: string | null;
+  commission?: number | null;
+  pnl?: number | null;
+  strategy?: string | null;
+  strategyName?: string | null;
+  parentOrderId?: string | null;
   ruleId?: string | null;
+  notes?: string | null;
+  orderSource?: string | null;
+  raw?: Record<string, unknown>;
 }
 
 export interface RiskRuleAtrConfig {

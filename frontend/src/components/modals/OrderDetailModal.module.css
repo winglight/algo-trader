@@ -1,47 +1,87 @@
-.grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 0.75rem;
+.container {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-lg);
 }
 
-.card {
-  background: #f8fafc;
-  border: 1px solid #d0d7f0;
-  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.08);
-  border-radius: 12px;
-  padding: 0.75rem;
+.summaryGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: var(--spacing-md);
+}
+
+.summaryCard {
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
-  color: #1f2937;
+  padding: var(--spacing-md);
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(15, 23, 42, 0.45);
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.18);
 }
 
 .label {
-  font-size: 0.75rem;
-  color: #4b5563;
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-text-tertiary);
 }
 
 .value {
   font-size: 0.95rem;
   font-weight: 600;
-  color: #111827;
+  color: var(--color-text-primary);
+  word-break: break-word;
+}
+
+.valueMuted {
+  color: var(--color-text-secondary);
+}
+
+.valuePositive {
+  color: #86efac;
+}
+
+.valueNegative {
+  color: #fca5a5;
 }
 
 .sectionTitle {
   font-weight: 600;
-  margin-top: 1rem;
-  margin-bottom: 0.5rem;
-  color: #1f2937;
+  font-size: 0.95rem;
+  color: var(--color-text-secondary);
+  border-left: 3px solid var(--color-primary);
+  padding-left: var(--spacing-sm);
 }
 
-.raw {
-  background: #f8fafc;
-  border: 1px solid #d0d7f0;
-  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.06);
-  border-radius: 12px;
-  padding: 0.75rem;
-  font-size: 0.78rem;
+.detailList {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--spacing-md);
+}
+
+.detailItem {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: var(--spacing-md);
+  border-radius: var(--radius-md);
+  border: 1px dashed rgba(148, 163, 184, 0.35);
+  background: rgba(15, 23, 42, 0.35);
+}
+
+.detailKey {
+  font-size: 0.7rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-text-tertiary);
+}
+
+.detailValue {
+  font-size: 0.88rem;
+  color: var(--color-text-primary);
   white-space: pre-wrap;
   word-break: break-word;
-  color: #1f2937;
+  line-height: 1.45;
 }
