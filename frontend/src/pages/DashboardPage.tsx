@@ -27,7 +27,6 @@ import { AccountRealtimeClient } from '@services/accountRealtime';
 import { MarketRealtimeClient } from '@services/marketRealtime';
 import { resolveDurationSeconds } from '@services/marketApi';
 import { RiskRealtimeClient } from '@services/riskRealtime';
-import OrdersRealtimeClient from '@services/ordersRealtime';
 import NotificationsRealtimeClient from '@services/notificationsRealtime';
 import { StrategyRealtimeClient } from '@services/strategyRealtime';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
@@ -69,6 +68,7 @@ import { setMonitorActive as setMonitorActiveAction } from '@store/slices/monito
 import type { UpsertRiskRuleInput } from '@services/riskApi';
 import { computeRiskTargets } from '../utils/riskDefaults';
 import { toUpsertInputFromRule } from '../utils/riskRules';
+import useOrdersRealtime from '../hooks/useOrdersRealtime';
 
 const ANALYTICS_RANGE_DAYS: Record<AccountAnalyticsRange, number> = {
   '1m': 30,
@@ -229,11 +229,12 @@ function DashboardPage() {
   const ordersReady = ordersState.status === 'succeeded' || ordersState.status === 'loading';
   const notificationsReady = notificationsStatus === 'succeeded' || notificationsStatus === 'loading';
 
+  useOrdersRealtime({ enabled: ordersReady });
+
   const chartTimeframeRef = useRef<string | null>(chartTimeframe || null);
   const chartDurationSecondsRef = useRef<number | null>(chartDurationSeconds ?? null);
   const marketRealtimeRef = useRef<MarketRealtimeClient | null>(null);
   const riskRealtimeRef = useRef<RiskRealtimeClient | null>(null);
-  const ordersRealtimeRef = useRef<OrdersRealtimeClient | null>(null);
   const notificationsRealtimeRef = useRef<NotificationsRealtimeClient | null>(null);
   const strategyRealtimeRef = useRef<StrategyRealtimeClient | null>(null);
 
@@ -426,31 +427,6 @@ function DashboardPage() {
       dispatch(resetStrategySave());
     }
   }, [dispatch, strategyEditorOpen, strategySaveStatus]);
-
-  useEffect(() => {
-    if (!token || !ordersReady) {
-      if (ordersRealtimeRef.current) {
-        void ordersRealtimeRef.current.disconnect();
-        ordersRealtimeRef.current = null;
-      }
-      return;
-    }
-    if (ordersRealtimeRef.current) {
-      return;
-    }
-    const client = new OrdersRealtimeClient({
-      dispatch,
-      tokenProvider: () => store.getState().auth.token
-    });
-    ordersRealtimeRef.current = client;
-    void client.connect();
-    return () => {
-      void client.disconnect();
-      if (ordersRealtimeRef.current === client) {
-        ordersRealtimeRef.current = null;
-      }
-    };
-  }, [dispatch, ordersReady, store, token]);
 
   useEffect(() => {
     if (!token || !notificationsReady) {
