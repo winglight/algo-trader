@@ -360,14 +360,27 @@ class NotificationSettingsManager:
             await self._persist_unlocked()
 
     async def _persist_unlocked(self) -> None:
-        if self._repository is None:
-            self._logger.debug(
-                "Notification settings repository not configured; skipping persistence"
-            )
-            return
         payload = self._settings.to_dict()
         payload["moduleDefinitions"] = dict(self._definitions)
+        self._persist_to_file(payload)
+        if self._repository is None:
+            self._logger.debug(
+                "Notification settings repository not configured; persisted to file only"
+            )
+            return
         await self._repository.save(payload, self._description or _DEFAULT_DESCRIPTION)
+
+    def _persist_to_file(self, payload: Mapping[str, Any]) -> None:
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            serialized = json.dumps(dict(payload), ensure_ascii=False, indent=2)
+            tmp_path = self._path.with_name(f"{self._path.name}.tmp")
+            tmp_path.write_text(serialized + "\n", encoding="utf-8")
+            tmp_path.replace(self._path)
+        except Exception as exc:  # pragma: no cover - defensive persistence guard
+            self._logger.warning(
+                "Failed to persist notification settings to %s: %s", self._path, exc
+            )
 
     def _load_from_file(self) -> Mapping[str, Any] | None:
         if self._file_consumed:
