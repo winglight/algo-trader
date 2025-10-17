@@ -103,6 +103,27 @@ CREATE TABLE IF NOT EXISTS optimizer_jobs (
 CREATE INDEX idx_optimizer_jobs_status ON optimizer_jobs (status);
 CREATE INDEX idx_optimizer_jobs_created_at ON optimizer_jobs (created_at);
 
+CREATE TABLE IF NOT EXISTS optimizer_plans (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    plan_id VARCHAR(191) NOT NULL,
+    name VARCHAR(255) NOT NULL,
+    strategy VARCHAR(128) NOT NULL,
+    symbol VARCHAR(32) NOT NULL,
+    algorithm VARCHAR(64) NOT NULL,
+    base_metrics JSON NULL,
+    feature_metrics JSON NULL,
+    parameters JSON NULL,
+    start_date VARCHAR(32) NULL,
+    end_date VARCHAR(32) NULL,
+    frequency_minutes INT NULL,
+    iterations INT NULL,
+    created_at VARCHAR(64) NOT NULL,
+    updated_at VARCHAR(64) NOT NULL,
+    is_active TINYINT(1) NOT NULL DEFAULT 0,
+    last_run_at VARCHAR(64) NULL,
+    CONSTRAINT uq_optimizer_plans_plan_id UNIQUE KEY (plan_id)
+);
+
 CREATE TABLE IF NOT EXISTS notifications (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     notification_id VARCHAR(64) NOT NULL,
