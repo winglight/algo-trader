@@ -90,6 +90,16 @@ export interface CancelAllOrdersResponse {
   [key: string]: unknown;
 }
 
+export interface SyncOrdersResponsePayload {
+  updated?: OrderRecordPayload[] | null;
+  received_at?: string | null;
+}
+
+export interface SyncOrdersResult {
+  updated: OrderItem[];
+  receivedAt: string;
+}
+
 export class OrdersApiError extends Error {
   constructor(message: string, public readonly status?: number) {
     super(message);
@@ -627,6 +637,21 @@ export const cancelAllOrders = async (
     init.body = JSON.stringify({ reason: options.reason });
   }
   return requestJson<CancelAllOrdersResponse>('/orders/cancel_all', token, init);
+};
+
+export const syncOrders = async (token: string): Promise<SyncOrdersResult> => {
+  const payload = await requestJson<SyncOrdersResponsePayload>(
+    '/orders/sync',
+    token,
+    { method: 'POST' },
+    { errorMessage: '同步订单状态失败' }
+  );
+  const updated = Array.isArray(payload.updated)
+    ? payload.updated.map(mapOrderRecord)
+    : [];
+  const receivedAt =
+    typeof payload.received_at === 'string' ? payload.received_at : new Date().toISOString();
+  return { updated, receivedAt };
 };
 
 export const createOrder = async (

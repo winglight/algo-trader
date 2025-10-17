@@ -37,7 +37,14 @@ import { fetchMarketSnapshot } from '@store/thunks/fetchMarketSnapshot';
 import { setSelectedSymbol, updateDepthSnapshot } from '@store/slices/marketSlice';
 import { fetchNotifications } from '@store/thunks/notifications';
 import { refreshAccountSummary, refreshAccountPositions } from '@store/thunks/account';
-import { cancelOrderById, closePosition, fetchOrders, reversePosition, submitOrder } from '@store/thunks/orders';
+import {
+  cancelOrderById,
+  closePosition,
+  fetchOrders,
+  reversePosition,
+  submitOrder,
+  syncOrdersWithBroker
+} from '@store/thunks/orders';
 import type { CreateOrderArgs } from '@store/thunks/orders';
 import { loadRiskOverview } from '@store/thunks/loadRiskOverview';
 import { saveRiskRule, type SaveRiskRuleArgs } from '@store/thunks/riskRules';
@@ -657,6 +664,10 @@ function DashboardPage() {
     void dispatch(fetchOrders({ page: ordersState.page }));
   }, [dispatch, ordersState.page]);
 
+  const handleSyncOrders = useCallback(() => {
+    void dispatch(syncOrdersWithBroker());
+  }, [dispatch]);
+
   const handleOpenOrderEntry = useCallback(() => {
     dispatch(resetOrderCreation());
     setOrderEntrySymbol(selectedSymbol ?? symbols[0]?.symbol ?? '');
@@ -1018,6 +1029,9 @@ function DashboardPage() {
             onViewDetail={setSelectedOrder}
             onCancel={handleCancelOrder}
             onRefresh={handleRefreshOrders}
+            onSync={handleSyncOrders}
+            syncInProgress={ordersState.syncStatus === 'loading'}
+            lastUpdated={ordersState.lastUpdated}
             onCreateOrder={handleOpenOrderEntry}
           />
           <RiskRulesPanel
