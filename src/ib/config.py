@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from typing import Mapping
 
 
 @dataclass(slots=True)
@@ -44,9 +45,14 @@ class IBGatewaySettings:
             raise ValueError("Market data queue size must be positive")
 
     @classmethod
-    def from_env(cls, prefix: str = "IB_") -> "IBGatewaySettings":
+    def from_env(
+        cls,
+        prefix: str = "IB_",
+        env: Mapping[str, str] | None = None,
+    ) -> "IBGatewaySettings":
         """Construct settings from environment variables."""
 
+        source = env or os.environ
         mapping = {
             "host": str,
             "port": int,
@@ -61,19 +67,19 @@ class IBGatewaySettings:
         kwargs: dict[str, object] = {}
         for field, caster in mapping.items():
             env_key = f"{prefix}{field.upper()}"
-            value = os.getenv(env_key)
+            value = source.get(env_key)
             if not value:
                 gateway_key = f"{prefix}GATEWAY_{field.upper()}"
-                value = os.getenv(gateway_key)
+                value = source.get(gateway_key)
             if value is None or value == "":
                 continue
             kwargs[field] = caster(value)
 
         fallback_key = f"{prefix}CLIENT_ID_FALLBACKS"
-        fallback_value = os.getenv(fallback_key)
+        fallback_value = source.get(fallback_key)
         if not fallback_value:
             gateway_key = f"{prefix}GATEWAY_CLIENT_ID_FALLBACKS"
-            fallback_value = os.getenv(gateway_key)
+            fallback_value = source.get(gateway_key)
         if fallback_value:
             kwargs["client_id_fallbacks"] = _parse_client_id_fallbacks(fallback_value)
 
