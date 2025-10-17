@@ -1,24 +1,18 @@
 from __future__ import annotations
 
-from pathlib import Path
+import asyncio
 from datetime import datetime
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from src.database.engine import create_async_engine
+from src.database.settings import DatabaseSettings
 from src.optimizer_service.application import create_app
 from src.optimizer_service.config import OptimizerServiceSettings
 from src.optimizer_service.resources import OptimizerServiceResources
-
-
-class _DummyRepository:
-    async def list_jobs(self):  # pragma: no cover - trivial
-        return []
-
-    async def create(self, record):  # pragma: no cover - trivial
-        return record
-
-    async def update(self, record):  # pragma: no cover - trivial
-        return record
+from src.optimizer_service.plan_repository import OPTIMIZER_PLANS_SCHEMA
+from src.optimizer_service.repository import OPTIMIZER_JOBS_SCHEMA
 
 
 def _create_dom_files(base: Path) -> None:
@@ -64,7 +58,17 @@ def test_optimizer_optimize_routes(tmp_path, monkeypatch):
         strategy_package="tests.generated",
     )
 
-    resources = OptimizerServiceResources(repository=_DummyRepository())
+    db_settings = DatabaseSettings(dsn="sqlite+memory://")
+    engine = create_async_engine(db_settings)
+
+    async def setup_schema() -> None:
+        async with engine.begin() as session:
+            await session.execute(OPTIMIZER_JOBS_SCHEMA)
+            await session.execute(OPTIMIZER_PLANS_SCHEMA)
+
+    asyncio.run(setup_schema())
+
+    resources = OptimizerServiceResources(database_factory=lambda: engine)
     app = create_app(settings=settings, resources=resources)
 
     with TestClient(app) as client:
@@ -149,3 +153,5 @@ def test_optimizer_optimize_routes(tmp_path, monkeypatch):
 
         compat_metadata = client.get("/api/optimize/metadata")
         assert compat_metadata.status_code == 200
+
+    asyncio.run(engine.dispose())
