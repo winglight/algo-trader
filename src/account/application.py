@@ -23,7 +23,11 @@ from ..redis_client.service_registry import (
 from ..server.docs_ui import configure_redoc_docs
 from ..server.middleware import RequestIdMiddleware
 
-from .config import AccountServiceSettings
+from .config import (
+    AccountServiceSettings,
+    load_account_example_defaults,
+    load_account_settings,
+)
 from .environment import ensure_account_env_loaded
 from .resources import AccountServiceResources
 from .routes import include_routes
@@ -51,7 +55,7 @@ def _build_ib_client_factory_from_env(env: Mapping[str, str]) -> Callable[[], IB
     """Create an :class:`IBAsyncClient` factory using environment variables."""
 
     try:
-        settings = IBGatewaySettings.from_env()
+        settings = IBGatewaySettings.from_env(env=env)
     except Exception as exc:  # pragma: no cover - defensive logging
         LOGGER.warning("Failed to load IB gateway settings from environment: %s", exc)
         return None
@@ -92,7 +96,12 @@ def create_app(
 
     ensure_account_env_loaded()
 
-    settings = settings or AccountServiceSettings()
+    baseline_env = load_account_example_defaults()
+    env_map: dict[str, str] = dict(baseline_env)
+    env_map.update(os.environ)
+
+    if settings is None:
+        settings = load_account_settings(env_map)
     provided_resources = resources
     resources = resources or AccountServiceResources()
 
@@ -107,8 +116,8 @@ def create_app(
     if settings.subscription_queue_name:
         subscription_queue = resources.queues.get(settings.subscription_queue_name)
 
-    if resources.ib_client_factory is None and _should_auto_configure_ib(os.environ):
-        auto_factory = _build_ib_client_factory_from_env(os.environ)
+    if resources.ib_client_factory is None and _should_auto_configure_ib(env_map):
+        auto_factory = _build_ib_client_factory_from_env(env_map)
         if auto_factory is not None:
             resources.ib_client_factory = auto_factory
         else:
