@@ -964,29 +964,41 @@ class IBAsyncClient:
     def _emit_trade_snapshot(self, trade: Any, source: str) -> None:
         if self._trade_update_handler is None or trade is None:
             return
-        status = getattr(trade, "orderStatus", None)
-        order = getattr(trade, "order", None)
-        if status is None and order is None:
-            return
-        update = TradeUpdate(
-            ib_order_id=_safe_get(order, "orderId") or _safe_get(status, "orderId"),
-            status=getattr(status, "status", None),
-            filled=_optional_float(getattr(status, "filled", None)),
-            remaining=_optional_float(getattr(status, "remaining", None)),
-            avg_fill_price=_optional_float(getattr(status, "avgFillPrice", None)),
-            last_fill_price=_optional_float(getattr(status, "lastFillPrice", None)),
-            event_time=datetime.now(timezone.utc),
-            message={
-                "source": source,
-                "order": _order_to_dict(order),
-                "status": _order_status_to_dict(status),
-                "contract": _contract_to_dict(getattr(trade, "contract", None)),
-            },
-        )
+        if hasattr(trade, "orderStatus"):
+            update = _trade_to_update(trade, source)
+        else:
+            status = getattr(trade, "orderStatus", None)
+            order = getattr(trade, "order", None)
+            if status is None and order is None:
+                return
+            update = TradeUpdate(
+                ib_order_id=_safe_get(order, "orderId") or _safe_get(status, "orderId"),
+                status=getattr(status, "status", None),
+                filled=_optional_float(getattr(status, "filled", None)),
+                remaining=_optional_float(getattr(status, "remaining", None)),
+                avg_fill_price=_optional_float(getattr(status, "avgFillPrice", None)),
+                last_fill_price=_optional_float(getattr(status, "lastFillPrice", None)),
+                event_time=datetime.now(timezone.utc),
+                message={
+                    "source": source,
+                    "order": _order_to_dict(order),
+                    "status": _order_status_to_dict(status),
+                    "contract": _contract_to_dict(getattr(trade, "contract", None)),
+                    "commissionReport": _commission_report_to_dict(
+                        getattr(trade, "commissionReport", None)
+                    ),
+                },
+            )
         self._dispatch_trade_update(update)
 
     def _on_order_status_event(self, *args: Any) -> None:
         if not args:
+            return
+
+        first = args[0]
+        if hasattr(first, "orderStatus"):
+            update = _trade_to_update(first, "orderStatusEvent")
+            self._dispatch_trade_update(update)
             return
 
         order_id = args[0] if len(args) > 0 else None
@@ -1000,6 +1012,10 @@ class IBAsyncClient:
         message: Mapping[str, Any] = {
             "source": "orderStatusEvent",
             "client_id": client_id,
+            "order": {},
+            "status": {},
+            "contract": {},
+            "commissionReport": {},
             "raw": {
                 "order_id": order_id,
                 "status": status,
@@ -1026,6 +1042,14 @@ class IBAsyncClient:
         if not args:
             return
 
+        first = args[0]
+        if hasattr(first, "orderStatus"):
+            trade = first
+            fill = args[1] if len(args) > 1 else None
+            update = _trade_to_update(trade, "execDetailsEvent", fill=fill)
+            self._dispatch_trade_update(update)
+            return
+
         req_id = args[0] if len(args) > 0 else None
         contract = args[1] if len(args) > 1 else None
         execution = args[2] if len(args) > 2 else None
@@ -1045,6 +1069,9 @@ class IBAsyncClient:
             "source": "execDetailsEvent",
             "req_id": req_id,
             "contract": _contract_to_dict(contract),
+            "order": {},
+            "status": {},
+            "commissionReport": {},
             "execution": {
                 "side": _safe_get(execution, "side"),
                 "perm_id": _safe_get(execution, "permId"),
@@ -1151,12 +1178,12 @@ def _cancel_market_data(client: Any, ticker: Any, contract: Any) -> None:
 
     req_id = getattr(ticker, "reqId", None)
     variants: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
-    if req_id is not None:
-        variants.append(((req_id,), {}))
-    if ticker is not None:
-        variants.append(((ticker,), {}))
     if contract is not None:
         variants.append(((contract,), {}))
+    if ticker is not None:
+        variants.append(((ticker,), {}))
+    if req_id is not None:
+        variants.append(((req_id,), {}))
 
     if not variants:
         LOGGER.debug("No handle available for market data cancellation")
@@ -1185,6 +1212,156 @@ def _cancel_market_data(client: Any, ticker: Any, contract: Any) -> None:
     )
 
 
+def _add_optional_numbers(base: float | None, delta: float | None) -> float | None:
+    if delta is None:
+        return base
+    if base is None:
+        return delta
+    return base + delta
+
+
+def _trade_to_update(trade: Any, source: str, fill: Any | None = None) -> TradeUpdate:
+    status = getattr(trade, "orderStatus", None)
+    order = getattr(trade, "order", None)
+    contract = getattr(trade, "contract", None)
+    commission_report = getattr(trade, "commissionReport", None)
+
+    ib_order_id_raw = _safe_get(order, "orderId") or _safe_get(status, "orderId")
+    ib_order_id_int = _optional_int(ib_order_id_raw)
+    ib_order_id = ib_order_id_int if ib_order_id_int is not None else ib_order_id_raw
+
+    client_order_id: str | None = None
+    client_ref = _safe_get(order, "orderRef") or _safe_get(order, "clientOrderId")
+    if client_ref not in (None, ""):
+        client_order_id = str(client_ref)
+
+    perm_id = _safe_get(order, "permId") or _safe_get(order, "orderId")
+    order_identifier: str | None = None
+    if perm_id not in (None, ""):
+        order_identifier = str(perm_id)
+
+    update = TradeUpdate(
+        ib_order_id=ib_order_id,
+        status=_safe_get(status, "status"),
+        filled=_optional_float(_safe_get(status, "filled")),
+        remaining=_optional_float(_safe_get(status, "remaining")),
+        avg_fill_price=_optional_float(_safe_get(status, "avgFillPrice")),
+        last_fill_price=_optional_float(_safe_get(status, "lastFillPrice")),
+        last_fill_quantity=_optional_float(
+            _safe_get(status, "lastFillQty") or _safe_get(status, "lastFillQuantity")
+        ),
+        commission=_optional_float(_safe_get(status, "commission")),
+        realized_pnl=_optional_float(_safe_get(status, "realizedPNL")),
+        unrealized_pnl=_optional_float(_safe_get(status, "unrealizedPNL")),
+        event_time=datetime.now(timezone.utc),
+        message=None,
+        client_order_id=client_order_id,
+        order_id=order_identifier,
+    )
+
+    message: dict[str, Any] = {
+        "source": source,
+        "order": _order_to_dict(order),
+        "status": _order_status_to_dict(status),
+        "contract": _contract_to_dict(contract),
+        "commissionReport": _commission_report_to_dict(commission_report),
+    }
+
+    rejection: dict[str, Any] = {}
+    advanced_error = getattr(trade, "advancedError", None)
+    if advanced_error not in (None, ""):
+        rejection["advancedError"] = advanced_error
+    why_held = _safe_get(status, "whyHeld")
+    if why_held not in (None, ""):
+        rejection["whyHeld"] = why_held
+    log_entries = getattr(trade, "log", None)
+    if log_entries:
+        last_entry = log_entries[-1]
+        log_info: dict[str, Any] = {}
+        log_message = getattr(last_entry, "message", None)
+        if log_message not in (None, ""):
+            log_info["message"] = log_message
+        log_time = getattr(last_entry, "time", None)
+        if log_time not in (None, ""):
+            log_info["time"] = log_time
+        if log_info:
+            rejection["log"] = log_info
+    if rejection:
+        message["rejection"] = rejection
+
+    update.commission = _add_optional_numbers(
+        update.commission, _optional_float(_safe_get(commission_report, "commission"))
+    )
+    update.realized_pnl = _add_optional_numbers(
+        update.realized_pnl, _optional_float(_safe_get(commission_report, "realizedPNL"))
+    )
+    update.unrealized_pnl = _add_optional_numbers(
+        update.unrealized_pnl, _optional_float(_safe_get(commission_report, "unrealizedPNL"))
+    )
+
+    if fill is not None:
+        update = _fill_to_update(trade, fill, source=source, base_update=update, message=message)
+    else:
+        update.message = message
+
+    return update
+
+
+def _fill_to_update(
+    trade: Any,
+    fill: Any,
+    *,
+    source: str,
+    base_update: TradeUpdate | None = None,
+    message: dict[str, Any] | None = None,
+) -> TradeUpdate:
+    update = base_update or _trade_to_update(trade, source)
+    payload = message or (dict(update.message) if update.message else {})
+
+    execution = getattr(fill, "execution", fill)
+
+    last_price = _optional_float(_safe_get(execution, "price"))
+    if last_price is not None:
+        update.last_fill_price = last_price
+
+    last_quantity = _optional_float(_safe_get(execution, "shares"))
+    if last_quantity is not None:
+        update.last_fill_quantity = last_quantity
+
+    cum_quantity = _optional_float(_safe_get(execution, "cumQty"))
+    if cum_quantity is not None:
+        update.filled = cum_quantity
+
+    avg_price = _optional_float(_safe_get(execution, "avgPrice"))
+    if avg_price is not None:
+        update.avg_fill_price = avg_price
+
+    timestamp = getattr(fill, "time", None) or _safe_get(execution, "time")
+    if timestamp:
+        with suppress(Exception):
+            update.event_time = _parse_ib_datetime(timestamp)
+
+    fill_report = getattr(fill, "commissionReport", None)
+    update.commission = _add_optional_numbers(
+        update.commission, _optional_float(_safe_get(fill_report, "commission"))
+    )
+    update.realized_pnl = _add_optional_numbers(
+        update.realized_pnl, _optional_float(_safe_get(fill_report, "realizedPNL"))
+    )
+    update.unrealized_pnl = _add_optional_numbers(
+        update.unrealized_pnl, _optional_float(_safe_get(fill_report, "unrealizedPNL"))
+    )
+
+    payload["fill"] = {
+        "time": timestamp,
+        "execution": _execution_to_dict(execution),
+        "commissionReport": _commission_report_to_dict(fill_report),
+    }
+
+    update.message = payload
+    return update
+
+
 def _cancel_market_depth(client: Any, ticker: Any, contract: Any) -> None:
     cancel = getattr(client, "cancelMktDepth", None)
     if not callable(cancel):
@@ -1193,15 +1370,15 @@ def _cancel_market_depth(client: Any, ticker: Any, contract: Any) -> None:
     req_id = getattr(ticker, "reqId", None)
     is_smart_depth = getattr(ticker, "isSmartDepth", False) if ticker is not None else False
     variants: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
-    if req_id is not None:
-        variants.append(((req_id,), {}))
-        variants.append(((req_id,), {"isSmartDepth": is_smart_depth}))
-    if ticker is not None:
-        variants.append(((ticker,), {}))
-        variants.append(((ticker,), {"isSmartDepth": is_smart_depth}))
     if contract is not None:
         variants.append(((contract,), {}))
         variants.append(((contract,), {"isSmartDepth": is_smart_depth}))
+    if ticker is not None:
+        variants.append(((ticker,), {}))
+        variants.append(((ticker,), {"isSmartDepth": is_smart_depth}))
+    if req_id is not None:
+        variants.append(((req_id,), {}))
+        variants.append(((req_id,), {"isSmartDepth": is_smart_depth}))
 
     if not variants:
         LOGGER.debug("No handle available for market depth cancellation")
@@ -1239,15 +1416,15 @@ def _cancel_tick_by_tick(client: Any, ticker: Any, contract: Any, tick_type: str
 
     req_id = getattr(ticker, "reqId", None)
     variants: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
-    if req_id is not None:
-        variants.append(((req_id,), {}))
-        variants.append(((req_id,), {"tickType": tick_type}))
-    if ticker is not None:
-        variants.append(((ticker,), {}))
-        variants.append(((ticker,), {"tickType": tick_type}))
     if contract is not None:
         variants.append(((contract,), {"tickType": tick_type}))
         variants.append(((contract,), {}))
+    if ticker is not None:
+        variants.append(((ticker,), {}))
+        variants.append(((ticker,), {"tickType": tick_type}))
+    if req_id is not None:
+        variants.append(((req_id,), {}))
+        variants.append(((req_id,), {"tickType": tick_type}))
 
     if not variants:
         LOGGER.debug(
@@ -1451,6 +1628,52 @@ def _order_status_to_dict(status: Any) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for field in fields:
         value = getattr(status, field, None)
+        if value not in (None, ""):
+            result[field] = value
+    return result
+
+
+def _commission_report_to_dict(report: Any) -> dict[str, Any]:
+    if report is None:
+        return {}
+    fields = [
+        "execId",
+        "commission",
+        "currency",
+        "realizedPNL",
+        "unrealizedPNL",
+        "yield",
+        "yieldRedemptionDate",
+    ]
+    result: dict[str, Any] = {}
+    for field in fields:
+        attr = field
+        if field == "yield":
+            attr = "yield_"
+        value = getattr(report, attr, None)
+        if value not in (None, ""):
+            result[field] = value
+    return result
+
+
+def _execution_to_dict(execution: Any) -> dict[str, Any]:
+    if execution is None:
+        return {}
+    fields = [
+        "orderId",
+        "price",
+        "shares",
+        "cumQty",
+        "avgPrice",
+        "permId",
+        "clientId",
+        "time",
+        "side",
+        "lastLiquidity",
+    ]
+    result: dict[str, Any] = {}
+    for field in fields:
+        value = getattr(execution, field, None)
         if value not in (None, ""):
             result[field] = value
     return result

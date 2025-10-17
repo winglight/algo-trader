@@ -683,3 +683,95 @@ def test_get_historical_ticks():
         assert fake_ib.historical_tick_requests[0][4] == "BID_ASK"
 
     asyncio.run(main())
+
+
+def test_trade_payload_generates_enriched_update():
+    settings = IBGatewaySettings()
+    client = IBAsyncClient(settings)
+    updates: list = []
+    client._dispatch_trade_update = updates.append  # type: ignore[assignment]
+
+    status = SimpleNamespace(
+        orderId="9001",
+        status="Filled",
+        filled=10,
+        remaining=0,
+        avgFillPrice=101.5,
+        lastFillPrice=101.5,
+        lastFillQty=5,
+        realizedPNL=2.0,
+        unrealizedPNL=0.0,
+        commission=0.5,
+        whyHeld="Margin",
+    )
+    order = SimpleNamespace(orderId="9001", orderRef="client-123", permId=555)
+    contract = SimpleNamespace(conId=1, symbol="AAPL", secType="STK", currency="USD")
+    commission_report = SimpleNamespace(
+        execId="E1",
+        commission=0.2,
+        currency="USD",
+        realizedPNL=1.1,
+        unrealizedPNL=-0.5,
+    )
+    trade = SimpleNamespace(
+        orderStatus=status,
+        order=order,
+        contract=contract,
+        commissionReport=commission_report,
+        advancedError="Advanced failure",
+        log=[SimpleNamespace(message="Rejected: margin", time="20240301 12:00:00")],
+    )
+    fill_report = SimpleNamespace(commission=0.1, realizedPNL=0.4, unrealizedPNL=0.0, currency="USD")
+    execution = SimpleNamespace(
+        orderId=9001,
+        price=101.75,
+        shares=5,
+        cumQty=10,
+        avgPrice=101.6,
+        permId=555,
+        clientId=7,
+        time="20240301 12:34:56",
+        side="BOT",
+        lastLiquidity=1,
+    )
+    fill = SimpleNamespace(
+        time="20240301 12:34:56",
+        execution=execution,
+        commissionReport=fill_report,
+    )
+
+    client._on_exec_details_event(trade, fill)
+    assert updates, "Trade update was not dispatched"
+
+    update = updates[-1]
+    assert isinstance(update.ib_order_id, int)
+    assert update.ib_order_id == 9001
+    assert update.client_order_id == "client-123"
+    assert update.commission == pytest.approx(0.5 + 0.2 + 0.1)
+    assert update.realized_pnl == pytest.approx(2.0 + 1.1 + 0.4)
+    assert update.unrealized_pnl == pytest.approx(-0.5)
+    assert update.last_fill_price == pytest.approx(101.75)
+    assert update.filled == pytest.approx(10)
+    assert update.event_time == datetime(2024, 3, 1, 12, 34, 56, tzinfo=timezone.utc)
+
+    message = update.message
+    assert message["contract"]["symbol"] == "AAPL"
+    assert message["commissionReport"]["commission"] == pytest.approx(0.2)
+    assert message["fill"]["commissionReport"]["commission"] == pytest.approx(0.1)
+    assert message["rejection"]["advancedError"] == "Advanced failure"
+    assert message["rejection"]["log"]["message"] == "Rejected: margin"
+
+
+def test_order_status_tuple_path_still_emits_update():
+    client = IBAsyncClient(IBGatewaySettings())
+    updates: list = []
+    client._dispatch_trade_update = updates.append  # type: ignore[assignment]
+
+    client._on_order_status_event(1001, "Filled", "5", "0", "100.5", None, None, None, 77)
+
+    assert updates, "Legacy tuple event did not dispatch an update"
+    update = updates[-1]
+    assert update.ib_order_id == 1001
+    assert update.status == "Filled"
+    assert update.filled == pytest.approx(5.0)
+    assert "raw" in update.message
