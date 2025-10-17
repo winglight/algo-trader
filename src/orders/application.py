@@ -24,7 +24,11 @@ from ..redis_client.service_registry import (
 from ..redis_client.pubsub import PubSubChannel
 from ..server.docs_ui import configure_redoc_docs
 from ..server.middleware import RequestIdMiddleware
-from .config import OrdersServiceSettings
+from .config import (
+    OrdersServiceSettings,
+    load_orders_example_defaults,
+    load_orders_settings,
+)
 from .repository import OrderRepository
 from .resources import OrdersServiceResources
 from .routes import include_routes
@@ -52,7 +56,7 @@ def _should_auto_configure_database(env: Mapping[str, str]) -> bool:
 
 def _build_database_factory_from_env(env: Mapping[str, str]) -> Callable[[], AsyncEngine] | None:
     try:
-        settings = DatabaseSettings.from_env()
+        settings = DatabaseSettings.from_env(env=env)
     except Exception as exc:  # pragma: no cover - configuration failure
         LOGGER.warning("Failed to load database settings from environment: %s", exc)
         return None
@@ -65,7 +69,7 @@ def _build_database_factory_from_env(env: Mapping[str, str]) -> Callable[[], Asy
 
 def _build_ib_client_factory_from_env(env: Mapping[str, str]) -> Callable[[], IBAsyncClient] | None:
     try:
-        settings = IBGatewaySettings.from_env()
+        settings = IBGatewaySettings.from_env(env=env)
     except Exception as exc:  # pragma: no cover - configuration failure
         LOGGER.warning("Failed to load IB gateway settings from environment: %s", exc)
         return None
@@ -89,7 +93,12 @@ def create_app(
     settings: OrdersServiceSettings | None = None,
     resources: OrdersServiceResources | None = None,
 ) -> FastAPI:
-    settings = settings or OrdersServiceSettings()
+    baseline_env = load_orders_example_defaults()
+    env_map: dict[str, str] = dict(baseline_env)
+    env_map.update(os.environ)
+
+    if settings is None:
+        settings = load_orders_settings(env_map)
     provided_resources = resources
     resources = resources or OrdersServiceResources()
 
@@ -100,8 +109,8 @@ def create_app(
             fallback_module_name="orders_service",
         )
 
-    if resources.database_factory is None and _should_auto_configure_database(os.environ):
-        auto_factory = _build_database_factory_from_env(os.environ)
+    if resources.database_factory is None and _should_auto_configure_database(env_map):
+        auto_factory = _build_database_factory_from_env(env_map)
         if auto_factory is not None:
             resources.database_factory = auto_factory
         else:
@@ -109,8 +118,8 @@ def create_app(
                 "Database factory was not provided and automatic configuration failed"
             )
 
-    if resources.ib_client_factory is None and _should_auto_configure_ib(os.environ):
-        auto_factory = _build_ib_client_factory_from_env(os.environ)
+    if resources.ib_client_factory is None and _should_auto_configure_ib(env_map):
+        auto_factory = _build_ib_client_factory_from_env(env_map)
         if auto_factory is not None:
             resources.ib_client_factory = auto_factory
         else:

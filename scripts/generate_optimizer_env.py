@@ -7,13 +7,19 @@ import argparse
 import os
 import sys
 from pathlib import Path
-from textwrap import dedent
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from _env_shared import load_shared_env_values
+from _env_shared import (
+    apply_overrides,
+    apply_root_env_overrides,
+    load_env_file,
+    load_shared_env_values,
+    render_env_template,
+    set_value_from_template,
+)
 
 
 def _ensure_root_env_loaded() -> None:
@@ -36,8 +42,13 @@ def _ensure_root_env_loaded() -> None:
 
 _ensure_root_env_loaded()
 
-from src.ib.config import IBGatewaySettings
-from src.optimizer_service.config import load_optimizer_service_settings
+from src.optimizer_service.config import (
+    load_optimizer_example_defaults,
+    load_optimizer_service_settings,
+)
+
+
+TEMPLATE_PATH = ROOT_DIR / "config/optimizer_service.env.example"
 
 
 def _serialise(values: tuple[str, ...]) -> str:
@@ -47,121 +58,103 @@ def _serialise(values: tuple[str, ...]) -> str:
 
 
 def _default_content() -> str:
+    template_values = load_env_file(TEMPLATE_PATH, keep_quotes=True)
+    template_defaults = load_env_file(TEMPLATE_PATH, keep_quotes=False)
+    config: dict[str, str] = dict(template_values)
+
     env = dict(os.environ)
+    project_env = load_env_file(ROOT_DIR / ".env", keep_quotes=False)
+    base_defaults: dict[str, str] = {}
+    base_defaults.update(load_optimizer_example_defaults())
+    base_defaults.update(template_defaults)
+    base_defaults.update(project_env)
+    for key, value in base_defaults.items():
+        if key not in env and value is not None and value != "":
+            env[key] = value
 
     service_settings = load_optimizer_service_settings(env)
-
-    shared_env = load_shared_env_values()
-    shared_env_with_quotes = load_shared_env_values(
-        ("MARIADB_URL",), keep_quotes=True, prefer_env=False
-    )
-    redis_url = shared_env["REDIS_URL"]
-    log_dir = shared_env.get("LOG_DIR", "logs")
-    log_level = shared_env.get("LOG_LEVEL", "INFO") or "INFO"
-    log_stream = shared_env.get("LOG_STREAM", "1") or "1"
-
-    base_ib = IBGatewaySettings()
-    ib_host = shared_env["IB_GATEWAY_HOST"] or base_ib.host
-    try:
-        ib_port = int(shared_env["IB_GATEWAY_PORT"])
-    except (TypeError, ValueError):
-        ib_port = base_ib.port
-    ib_settings = IBGatewaySettings(host=ib_host, port=ib_port)
 
     queue_settings = service_settings.queue_settings
     retry_policy = queue_settings.retry_policy
     visibility_timeout = queue_settings.visibility_timeout.total_seconds()
 
-    return (
-        dedent(
-            f"""
-            # Optimizer service environment configuration
-            # Generated from scripts/generate_optimizer_env.py
-            #
-            # Copy this file to `.env.optimizer`（或类似路径）并根据部署环境调整。
-            # 服务会读取这些变量构建 FastAPI、队列调度与进度推送设置，
-            # 并保留 IB 连接参数便于需要时访问 IB 网关。
-            # 参阅 docs/ib_service_client_template.md 与 docs/ib_connection_manager.md
-            # 获取 IB 连接的详细说明。
+    computed_values = {
+        "OPTIMIZER_APP_NAME": service_settings.app_name,
+        "OPTIMIZER_APP_VERSION": service_settings.version,
+        "OPTIMIZER_APP_DEBUG": service_settings.debug,
+        "OPTIMIZER_DOCS_URL": service_settings.docs_url or "/docs",
+        "OPTIMIZER_REDOC_URL": service_settings.redoc_url or "/docs",
+        "OPTIMIZER_OPENAPI_URL": service_settings.openapi_url,
+        "OPTIMIZER_REQUEST_ID_HEADER": service_settings.request_id_header,
+        "OPTIMIZER_CORS_ENABLED": service_settings.cors_enabled,
+        "OPTIMIZER_CORS_ALLOW_ORIGINS": _serialise(
+            service_settings.cors_allow_origins
+        ),
+        "OPTIMIZER_CORS_ALLOW_METHODS": _serialise(
+            service_settings.cors_allow_methods
+        ),
+        "OPTIMIZER_CORS_ALLOW_HEADERS": _serialise(
+            service_settings.cors_allow_headers
+        ),
+        "OPTIMIZER_PROGRESS_CHANNEL": service_settings.progress_channel,
+        "OPTIMIZER_RESULT_CHANNEL": service_settings.result_channel,
+        "OPTIMIZER_PUBLISH_PROGRESS": service_settings.publish_progress,
+        "OPTIMIZER_PUBLISH_RESULTS": service_settings.publish_results,
+        "OPTIMIZER_QUEUE_NAME": queue_settings.name,
+        "OPTIMIZER_QUEUE_MAX_SIZE": queue_settings.max_size,
+        "OPTIMIZER_QUEUE_VISIBILITY_TIMEOUT": visibility_timeout,
+        "OPTIMIZER_QUEUE_MAX_ATTEMPTS": retry_policy.max_attempts,
+        "OPTIMIZER_QUEUE_BASE_DELAY": retry_policy.base_delay,
+        "OPTIMIZER_QUEUE_BACKOFF_MULTIPLIER": retry_policy.multiplier,
+        "OPTIMIZER_QUEUE_MAX_DELAY": retry_policy.max_delay,
+        "OPTIMIZER_STRATEGY_OUTPUT_DIR": service_settings.strategy_output_dir,
+        "OPTIMIZER_STRATEGY_PACKAGE": service_settings.strategy_package,
+        "OPTIMIZER_WORKER_CONCURRENCY": service_settings.worker_concurrency,
+        "OPTIMIZER_WORKER_POLL_INTERVAL": service_settings.worker_poll_interval,
+        "OPTIMIZER_UI_ENABLED": service_settings.ui_enabled,
+        "OPTIMIZER_UI_INDEX_PATH": service_settings.ui_index_path,
+        "OPTIMIZER_UI_COMPARE_PATH": service_settings.ui_compare_path,
+        "OPTIMIZER_UI_STATIC_MOUNT": service_settings.ui_static_mount,
+        "OPTIMIZER_SERVICE_REGISTRY_ENABLED": service_settings.service_registry_enabled,
+        "OPTIMIZER_SERVICE_REGISTRY_NAME": service_settings.service_registry_name,
+        "OPTIMIZER_SERVICE_REGISTRY_SCHEME": service_settings.service_registry_scheme,
+        "OPTIMIZER_SERVICE_REGISTRY_HOST": service_settings.service_registry_host,
+        "OPTIMIZER_SERVICE_REGISTRY_PORT": service_settings.service_registry_port,
+        "OPTIMIZER_SERVICE_REGISTRY_URL": service_settings.service_registry_url or "",
+        "OPTIMIZER_SERVICE_REGISTRY_KEY": service_settings.service_registry_key,
+        "OPTIMIZER_SERVICE_REGISTRY_HEARTBEAT": service_settings.service_registry_heartbeat,
+        "OPTIMIZER_MARKET_DATA_ROOT": service_settings.market_data_root,
+        "OPTIMIZER_MARKET_DATA_DOM_SUBDIR": service_settings.market_data_dom_subdirectory,
+        "OPTIMIZER_MARKET_DATA_MIN_POINTS": service_settings.market_data_min_points,
+    }
 
-            # FastAPI metadata
-            OPTIMIZER_APP_NAME="{service_settings.app_name}"
-            OPTIMIZER_APP_VERSION="{service_settings.version}"
-            OPTIMIZER_APP_DEBUG={str(service_settings.debug).lower()}
-            OPTIMIZER_DOCS_URL="{service_settings.docs_url or '/docs'}"
-            OPTIMIZER_REDOC_URL="{service_settings.redoc_url or '/docs'}"
-            OPTIMIZER_OPENAPI_URL="{service_settings.openapi_url}"
+    for key, value in computed_values.items():
+        set_value_from_template(config, template_values, key, value)
 
-            # Request correlation
-            OPTIMIZER_REQUEST_ID_HEADER="{service_settings.request_id_header}"
-
-            # CORS configuration
-            OPTIMIZER_CORS_ENABLED={str(service_settings.cors_enabled).lower()}
-            OPTIMIZER_CORS_ALLOW_ORIGINS={_serialise(service_settings.cors_allow_origins)}
-            OPTIMIZER_CORS_ALLOW_METHODS={_serialise(service_settings.cors_allow_methods)}
-            OPTIMIZER_CORS_ALLOW_HEADERS={_serialise(service_settings.cors_allow_headers)}
-
-            # Redis publish/subscribe channels
-            OPTIMIZER_PROGRESS_CHANNEL="{service_settings.progress_channel}"
-            OPTIMIZER_RESULT_CHANNEL="{service_settings.result_channel}"
-            OPTIMIZER_PUBLISH_PROGRESS={str(service_settings.publish_progress).lower()}
-            OPTIMIZER_PUBLISH_RESULTS={str(service_settings.publish_results).lower()}
-
-            # Queue configuration
-            OPTIMIZER_QUEUE_NAME="{queue_settings.name}"
-            OPTIMIZER_QUEUE_MAX_SIZE={queue_settings.max_size}
-            OPTIMIZER_QUEUE_VISIBILITY_TIMEOUT={visibility_timeout}
-            OPTIMIZER_QUEUE_MAX_ATTEMPTS={retry_policy.max_attempts}
-            OPTIMIZER_QUEUE_BASE_DELAY={retry_policy.base_delay}
-            OPTIMIZER_QUEUE_BACKOFF_MULTIPLIER={retry_policy.multiplier}
-            OPTIMIZER_QUEUE_MAX_DELAY={retry_policy.max_delay}
-
-            # Worker runtime
-            OPTIMIZER_WORKER_CONCURRENCY={service_settings.worker_concurrency}
-            OPTIMIZER_WORKER_POLL_INTERVAL={service_settings.worker_poll_interval}
-
-            # Service discovery registration
-            OPTIMIZER_SERVICE_REGISTRY_ENABLED={str(service_settings.service_registry_enabled).lower()}
-            OPTIMIZER_SERVICE_REGISTRY_NAME="{service_settings.service_registry_name}"
-            OPTIMIZER_SERVICE_REGISTRY_SCHEME="{service_settings.service_registry_scheme}"
-            OPTIMIZER_SERVICE_REGISTRY_HOST="{service_settings.service_registry_host}"
-            OPTIMIZER_SERVICE_REGISTRY_PORT={service_settings.service_registry_port}
-            OPTIMIZER_SERVICE_REGISTRY_URL="{service_settings.service_registry_url or ''}"
-            OPTIMIZER_SERVICE_REGISTRY_KEY="{service_settings.service_registry_key}"
-            OPTIMIZER_SERVICE_REGISTRY_HEARTBEAT={service_settings.service_registry_heartbeat}
-
-            # Logging configuration
-            LOG_DIR={log_dir}
-            LOG_LEVEL={log_level}
-            LOG_STREAM={log_stream}
-
-            # Shared directories
-            DATA_DIR=data
-
-            # Market data inputs
-            OPTIMIZER_MARKET_DATA_ROOT="{service_settings.market_data_root}"
-            OPTIMIZER_MARKET_DATA_DOM_SUBDIR="{service_settings.market_data_dom_subdirectory}"
-            OPTIMIZER_MARKET_DATA_MIN_POINTS={service_settings.market_data_min_points}
-
-            # Shared Redis connection
-            REDIS_URL={redis_url}
-
-            # MariaDB connection (inherits values from the root `.env`)
-            MARIADB_URL={shared_env_with_quotes["MARIADB_URL"]}
-
-            # IB Gateway connection (optional)
-            IB_GATEWAY_HOST={ib_settings.host}
-            IB_GATEWAY_PORT={ib_settings.port}
-            IB_CLIENT_ID={ib_settings.client_id}
-            IB_CONNECT_TIMEOUT={ib_settings.connect_timeout}
-            IB_READ_ONLY={str(ib_settings.read_only).lower()}
-            IB_ACCOUNT="{ib_settings.account or ''}"
-            IB_MARKET_DATA_DEPTH_ROWS={ib_settings.market_data_depth_rows}
-            IB_MARKET_DATA_QUEUE_SIZE={ib_settings.market_data_queue_size}
-            """
-        ).strip()
-        + "\n"
+    shared_env = load_shared_env_values(
+        (
+            "REDIS_URL",
+            "MARIADB_URL",
+            "LOG_DIR",
+            "LOG_LEVEL",
+            "LOG_STREAM",
+            "IB_GATEWAY_HOST",
+            "IB_GATEWAY_PORT",
+            "IB_CLIENT_ID",
+            "IB_CONNECT_TIMEOUT",
+            "IB_READ_ONLY",
+            "IB_ACCOUNT",
+            "IB_MARKET_DATA_DEPTH_ROWS",
+            "IB_MARKET_DATA_QUEUE_SIZE",
+        ),
+        keep_quotes=True,
+        prefer_env=False,
     )
+    apply_overrides(config, shared_env)
+
+    apply_root_env_overrides(config)
+
+    return render_env_template(TEMPLATE_PATH, config)
 
 
 def generate_optimizer_env(path: Path, *, overwrite: bool = False) -> Path:

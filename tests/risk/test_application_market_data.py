@@ -2,7 +2,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from src.risk_service.application import create_app
-from src.risk_service.config import RiskServiceSettings
 from src.risk_service.resources import RiskServiceResources
 from src.server.market_data import (
     MarketDataSubscriptionResponse,
@@ -16,7 +15,9 @@ class _StubRepository:
 
 
 @pytest.mark.anyio("asyncio")
-async def test_risk_application_bootstraps_market_data(monkeypatch) -> None:
+async def test_risk_application_bootstraps_market_data(
+    monkeypatch, risk_settings_factory
+) -> None:
     start_payloads: list[dict[str, object]] = []
     stop_payloads: list[str] = []
     subscription_ids: list[str] = []
@@ -65,9 +66,7 @@ async def test_risk_application_bootstraps_market_data(monkeypatch) -> None:
         _DummyClient,
     )
 
-    settings = RiskServiceSettings(
-        market_data_rest_instruments=(("ES", "1s"),),
-    )
+    settings = risk_settings_factory(market_data_rest_instruments=(("ES", "1s"),))
     resources = RiskServiceResources(repository=_StubRepository())
     app = create_app(settings=settings, resources=resources)
 
