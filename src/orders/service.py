@@ -400,21 +400,12 @@ class OrderExecutionService:
         filled_quantity = update.filled if update.filled is not None else None
         if filled_quantity is not None:
             updates["filled_quantity"] = filled_quantity
-        if update.remaining is not None:
-            updates["remaining_quantity"] = update.remaining
 
         if update.avg_fill_price is not None:
             updates["avg_fill_price"] = update.avg_fill_price
             updates["fill_price"] = update.avg_fill_price
         elif update.last_fill_price is not None:
             updates["fill_price"] = update.last_fill_price
-
-        if (
-            filled_quantity is not None
-            and filled_quantity > 0
-            and order.executed_at is None
-        ):
-            updates["executed_at"] = event_time
 
         if not updates:
             return order
