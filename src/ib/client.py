@@ -10,7 +10,7 @@ from collections import deque
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, TypeVar
+from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, Mapping, TypeVar
 
 from ib_async import IB, Order
 
@@ -28,6 +28,7 @@ from .market_data import (
     TickByTickMidPoint,
 )
 from .orders import FutureOrderRequest, OrderResult, StockOrderRequest
+from ..orders.trade_update import TradeUpdate
 
 T = TypeVar("T")
 CallRunner = Callable[[Callable[[IB], T], IB], Awaitable[T]]
@@ -93,6 +94,9 @@ class IBAsyncClient:
         self._connect_lock = asyncio.Lock()
         self._connected = asyncio.Event()
         self._client_id = settings.client_id
+        self._trade_update_handler: Callable[[TradeUpdate], Awaitable[None]] | None = None
+        self._order_status_listener: Callable[..., None] | None = None
+        self._exec_details_listener: Callable[..., None] | None = None
 
     @property
     def is_connected(self) -> bool:
@@ -101,6 +105,18 @@ class IBAsyncClient:
     @property
     def client_id(self) -> int:
         return self._client_id
+
+    def set_trade_update_handler(
+        self, handler: Callable[[TradeUpdate], Awaitable[None]] | None
+    ) -> None:
+        """Register a coroutine callback to receive trade updates."""
+
+        self._trade_update_handler = handler
+        ib = self._ib
+        if ib is not None and handler is not None:
+            self._install_order_listeners(ib)
+        elif ib is not None and handler is None:
+            self._remove_order_listeners(ib)
 
     async def connect(self) -> None:
         """Connect to the configured IB gateway."""
@@ -211,6 +227,8 @@ class IBAsyncClient:
                 self._loop = asyncio.get_running_loop()
                 self._connected.set()
                 self._client_id = client_id
+                if self._trade_update_handler is not None:
+                    self._install_order_listeners(ib)
                 LOGGER.debug(
                     "Connected to IB gateway: host=%s port=%s client_id=%s",
                     self._settings.host,
@@ -243,6 +261,7 @@ class IBAsyncClient:
             self._connected.clear()
 
         if ib is not None:
+            self._remove_order_listeners(ib)
             await asyncio.to_thread(ib.disconnect)
             LOGGER.debug(
                 "Disconnected from IB gateway: host=%s port=%s client_id=%s",
@@ -377,6 +396,107 @@ class IBAsyncClient:
                 raise IBOrderError("Failed to cancel order") from exc
 
         await self._run_with_ib(cancel)
+
+    async def request_open_orders(self) -> list[TradeUpdate]:
+        """Retrieve open orders from IB and convert them into trade updates."""
+
+        async def fetch(ib: IB) -> list[TradeUpdate]:
+            method = getattr(ib, "reqOpenOrdersAsync", None)
+            if not callable(method):
+                LOGGER.debug("IB client does not expose reqOpenOrdersAsync; skipping poll")
+                return []
+            try:
+                trades = await method()
+            except Exception as exc:  # pragma: no cover - network failure
+                LOGGER.exception("Failed to request open orders from IB", exc_info=exc)
+                return []
+
+            updates: list[TradeUpdate] = []
+            for trade in trades or []:
+                status = getattr(trade, "orderStatus", None)
+                order = getattr(trade, "order", None)
+                updates.append(
+                    TradeUpdate(
+                        ib_order_id=_safe_get(order, "orderId") or _safe_get(status, "orderId"),
+                        status=getattr(status, "status", None),
+                        filled=_optional_float(getattr(status, "filled", None)),
+                        remaining=_optional_float(getattr(status, "remaining", None)),
+                        avg_fill_price=_optional_float(getattr(status, "avgFillPrice", None)),
+                        last_fill_price=_optional_float(getattr(status, "lastFillPrice", None)),
+                        event_time=datetime.now(timezone.utc),
+                        message={
+                            "source": "poll.open_orders",
+                            "status": _order_status_to_dict(status),
+                            "order": _order_to_dict(order),
+                            "contract": _contract_to_dict(getattr(trade, "contract", None)),
+                        },
+                    )
+                )
+            return updates
+
+        return await self._run_with_ib_async(fetch)
+
+    async def request_executions(self) -> list[TradeUpdate]:
+        """Request the latest executions from IB."""
+
+        async def fetch(ib: IB) -> list[TradeUpdate]:
+            method = getattr(ib, "reqExecutionsAsync", None)
+            if not callable(method):
+                LOGGER.debug("IB client does not expose reqExecutionsAsync; skipping poll")
+                return []
+
+            try:
+                executions = await method()  # type: ignore[misc]
+            except TypeError:
+                try:
+                    executions = await method(None)  # type: ignore[misc]
+                except Exception as exc:  # pragma: no cover - unexpected signature
+                    LOGGER.exception("Failed to request executions from IB", exc_info=exc)
+                    return []
+            except Exception as exc:  # pragma: no cover - network failure
+                LOGGER.exception("Failed to request executions from IB", exc_info=exc)
+                return []
+
+            updates: list[TradeUpdate] = []
+            for entry in executions or []:
+                contract = getattr(entry, "contract", None)
+                execution = getattr(entry, "execution", entry)
+                order_id = _safe_get(execution, "orderId")
+                if order_id is None:
+                    continue
+                last_price = _optional_float(_safe_get(execution, "price"))
+                last_quantity = _optional_float(_safe_get(execution, "shares"))
+                avg_price = _optional_float(_safe_get(execution, "avgPrice"))
+                cum_quantity = _optional_float(_safe_get(execution, "cumQty"))
+                exec_time = _safe_get(execution, "time")
+                event_time = None
+                if exec_time:
+                    with suppress(Exception):
+                        event_time = _parse_ib_datetime(exec_time)
+
+                updates.append(
+                    TradeUpdate(
+                        ib_order_id=order_id,
+                        filled=cum_quantity,
+                        avg_fill_price=avg_price,
+                        last_fill_price=last_price,
+                        last_fill_quantity=last_quantity,
+                        event_time=event_time or datetime.now(timezone.utc),
+                        message={
+                            "source": "poll.executions",
+                            "contract": _contract_to_dict(contract),
+                            "execution": {
+                                "side": _safe_get(execution, "side"),
+                                "perm_id": _safe_get(execution, "permId"),
+                                "client_id": _safe_get(execution, "clientId"),
+                                "last_liquidity": _safe_get(execution, "lastLiquidity"),
+                            },
+                        },
+                    )
+                )
+            return updates
+
+        return await self._run_with_ib_async(fetch)
 
     async def get_historical_data(
         self,
@@ -747,8 +867,7 @@ class IBAsyncClient:
         except Exception as exc:  # pragma: no cover - runtime failure
             raise IBOrderError("Failed to submit order") from exc
 
-    @staticmethod
-    def _place_order(ib: IB, contract: Any, order: Any) -> OrderResult:
+    def _place_order(self, ib: IB, contract: Any, order: Any) -> OrderResult:
         trade = ib.placeOrder(contract, order)
 
         timeout_seconds = 20.0
@@ -763,6 +882,8 @@ class IBAsyncClient:
 
         status = getattr(trade, "orderStatus", None)
         order_obj = getattr(trade, "order", order)
+        if self._trade_update_handler is not None:
+            self._emit_trade_snapshot(trade, "trade.placeOrder")
         return OrderResult(
             order_id=int(getattr(order_obj, "orderId", 0) or 0),
             status=getattr(status, "status", ""),
@@ -771,6 +892,177 @@ class IBAsyncClient:
             avg_fill_price=_optional_float(getattr(status, "avgFillPrice", None)) if status else None,
             contract=_contract_to_dict(getattr(trade, "contract", contract)),
         )
+
+    def _install_order_listeners(self, ib: IB) -> None:
+        if self._trade_update_handler is None:
+            return
+
+        if self._order_status_listener is None:
+            order_status_event = getattr(ib, "orderStatusEvent", None)
+            if order_status_event is not None:
+
+                def _handle_order_status(*args: Any) -> None:
+                    self._on_order_status_event(*args)
+
+                try:
+                    order_status_event += _handle_order_status  # type: ignore[operator]
+                except Exception:  # pragma: no cover - event binding failures
+                    LOGGER.exception("Failed to attach orderStatusEvent handler")
+                else:
+                    self._order_status_listener = _handle_order_status
+
+        if self._exec_details_listener is None:
+            exec_details_event = getattr(ib, "execDetailsEvent", None)
+            if exec_details_event is not None:
+
+                def _handle_exec_details(*args: Any) -> None:
+                    self._on_exec_details_event(*args)
+
+                try:
+                    exec_details_event += _handle_exec_details  # type: ignore[operator]
+                except Exception:  # pragma: no cover - event binding failures
+                    LOGGER.exception("Failed to attach execDetailsEvent handler")
+                else:
+                    self._exec_details_listener = _handle_exec_details
+
+    def _remove_order_listeners(self, ib: IB) -> None:
+        if self._order_status_listener is not None:
+            order_status_event = getattr(ib, "orderStatusEvent", None)
+            if order_status_event is not None:
+                with suppress(Exception):
+                    order_status_event -= self._order_status_listener  # type: ignore[operator]
+            self._order_status_listener = None
+
+        if self._exec_details_listener is not None:
+            exec_details_event = getattr(ib, "execDetailsEvent", None)
+            if exec_details_event is not None:
+                with suppress(Exception):
+                    exec_details_event -= self._exec_details_listener  # type: ignore[operator]
+            self._exec_details_listener = None
+
+    def _dispatch_trade_update(self, update: TradeUpdate) -> None:
+        handler = self._trade_update_handler
+        if handler is None:
+            return
+
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            with suppress(RuntimeError):
+                loop = asyncio.get_running_loop()
+        if loop is None or loop.is_closed():
+            LOGGER.debug("Dropping trade update; event loop unavailable")
+            return
+
+        async def _invoke() -> None:
+            try:
+                await handler(update)
+            except Exception:  # pragma: no cover - consumer failures
+                LOGGER.exception("Trade update handler raised an exception")
+
+        asyncio.run_coroutine_threadsafe(_invoke(), loop)
+
+    def _emit_trade_snapshot(self, trade: Any, source: str) -> None:
+        if self._trade_update_handler is None or trade is None:
+            return
+        status = getattr(trade, "orderStatus", None)
+        order = getattr(trade, "order", None)
+        if status is None and order is None:
+            return
+        update = TradeUpdate(
+            ib_order_id=_safe_get(order, "orderId") or _safe_get(status, "orderId"),
+            status=getattr(status, "status", None),
+            filled=_optional_float(getattr(status, "filled", None)),
+            remaining=_optional_float(getattr(status, "remaining", None)),
+            avg_fill_price=_optional_float(getattr(status, "avgFillPrice", None)),
+            last_fill_price=_optional_float(getattr(status, "lastFillPrice", None)),
+            event_time=datetime.now(timezone.utc),
+            message={
+                "source": source,
+                "order": _order_to_dict(order),
+                "status": _order_status_to_dict(status),
+                "contract": _contract_to_dict(getattr(trade, "contract", None)),
+            },
+        )
+        self._dispatch_trade_update(update)
+
+    def _on_order_status_event(self, *args: Any) -> None:
+        if not args:
+            return
+
+        order_id = args[0] if len(args) > 0 else None
+        status = args[1] if len(args) > 1 else None
+        filled = args[2] if len(args) > 2 else None
+        remaining = args[3] if len(args) > 3 else None
+        avg_price = args[4] if len(args) > 4 else None
+        last_fill = args[7] if len(args) > 7 else None
+        client_id = args[8] if len(args) > 8 else None
+
+        message: Mapping[str, Any] = {
+            "source": "orderStatusEvent",
+            "client_id": client_id,
+            "raw": {
+                "order_id": order_id,
+                "status": status,
+                "filled": filled,
+                "remaining": remaining,
+                "avg_fill_price": avg_price,
+                "last_fill_price": last_fill,
+            },
+        }
+
+        update = TradeUpdate(
+            ib_order_id=order_id,
+            status=str(status) if status is not None else None,
+            filled=_optional_float(filled),
+            remaining=_optional_float(remaining),
+            avg_fill_price=_optional_float(avg_price),
+            last_fill_price=_optional_float(last_fill),
+            event_time=datetime.now(timezone.utc),
+            message=message,
+        )
+        self._dispatch_trade_update(update)
+
+    def _on_exec_details_event(self, *args: Any) -> None:
+        if not args:
+            return
+
+        req_id = args[0] if len(args) > 0 else None
+        contract = args[1] if len(args) > 1 else None
+        execution = args[2] if len(args) > 2 else None
+
+        order_id = _safe_get(execution, "orderId")
+        last_price = _optional_float(_safe_get(execution, "price"))
+        last_quantity = _optional_float(_safe_get(execution, "shares"))
+        cum_quantity = _optional_float(_safe_get(execution, "cumQty"))
+        avg_price = _optional_float(_safe_get(execution, "avgPrice"))
+        event_time: datetime | None = None
+        exec_time = _safe_get(execution, "time")
+        if exec_time:
+            with suppress(Exception):
+                event_time = _parse_ib_datetime(exec_time)
+
+        message: Mapping[str, Any] = {
+            "source": "execDetailsEvent",
+            "req_id": req_id,
+            "contract": _contract_to_dict(contract),
+            "execution": {
+                "side": _safe_get(execution, "side"),
+                "perm_id": _safe_get(execution, "permId"),
+                "client_id": _safe_get(execution, "clientId"),
+                "last_liquidity": _safe_get(execution, "lastLiquidity"),
+            },
+        }
+
+        update = TradeUpdate(
+            ib_order_id=order_id,
+            filled=cum_quantity,
+            avg_fill_price=avg_price,
+            last_fill_price=last_price,
+            last_fill_quantity=last_quantity,
+            event_time=event_time or datetime.now(timezone.utc),
+            message=message,
+        )
+        self._dispatch_trade_update(update)
 
     async def _run_with_ib(self, func: Callable[[IB], T]) -> T:
         return await self._execute_with_reconnect_sync(func)
@@ -782,6 +1074,8 @@ class IBAsyncClient:
         last_exc: Exception | None = None
         for attempt in range(2):
             ib = await self.ensure_connected()
+            if self._trade_update_handler is not None:
+                self._install_order_listeners(ib)
             try:
                 if self._call_runner is not None:
                     return await self._call_runner(func, ib)
@@ -812,6 +1106,8 @@ class IBAsyncClient:
         last_exc: Exception | None = None
         for attempt in range(2):
             ib = await self.ensure_connected()
+            if self._trade_update_handler is not None:
+                self._install_order_listeners(ib)
             try:
                 # For async functions, we can call them directly since we're already in an async context
                 return await func(ib)
@@ -1110,6 +1406,51 @@ def _contract_to_dict(contract: Any) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for field in fields:
         value = getattr(contract, field, None)
+        if value not in (None, ""):
+            result[field] = value
+    return result
+
+
+def _order_to_dict(order: Any) -> dict[str, Any]:
+    if order is None:
+        return {}
+    fields = [
+        "orderId",
+        "clientId",
+        "permId",
+        "action",
+        "orderType",
+        "totalQuantity",
+        "lmtPrice",
+        "auxPrice",
+        "tif",
+        "account",
+    ]
+    result: dict[str, Any] = {}
+    for field in fields:
+        value = getattr(order, field, None)
+        if value not in (None, ""):
+            result[field] = value
+    return result
+
+
+def _order_status_to_dict(status: Any) -> dict[str, Any]:
+    if status is None:
+        return {}
+    fields = [
+        "status",
+        "filled",
+        "remaining",
+        "avgFillPrice",
+        "lastFillPrice",
+        "permId",
+        "parentId",
+        "clientId",
+        "whyHeld",
+    ]
+    result: dict[str, Any] = {}
+    for field in fields:
+        value = getattr(status, field, None)
         if value not in (None, ""):
             result[field] = value
     return result
