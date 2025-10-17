@@ -43,6 +43,11 @@ class OrderRecordPayload(BaseModel):
     updated_at: datetime | None = Field(
         None, description="Timestamp when the record was last updated",
     )
+    commission: float | None = Field(None, description="Total commission reported by IB")
+    pnl: float | None = Field(None, description="Combined realized and unrealized PnL")
+    realized_pnl: float | None = Field(None, description="Realized profit and loss")
+    unrealized_pnl: float | None = Field(None, description="Unrealized profit and loss")
+    rejection_reason: str | None = Field(None, description="Latest rejection explanation from IB")
 
 
 class OrderListResponse(BaseModel):

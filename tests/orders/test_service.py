@@ -146,6 +146,9 @@ async def _create_repository() -> tuple[object, OrderRepository]:
                 notes TEXT,
                 commission REAL,
                 pnl REAL,
+                realized_pnl REAL,
+                unrealized_pnl REAL,
+                rejection_reason TEXT,
                 is_deleted INTEGER DEFAULT 0
             )
             """
@@ -371,6 +374,7 @@ async def test_submit_order_surfaces_ib_errors():
     records = await repository.list(OrderQuery(symbol="MNQ"))
     assert len(records) == 1
     assert records[0].status is OrderStatus.REJECTED
+    assert records[0].rejection_reason == "contract is not tradable"
 
     await service.shutdown()
     await engine.dispose()
@@ -501,7 +505,8 @@ async def test_handle_trade_update_updates_status_and_costs_only():
     assert updated.filled_quantity == pytest.approx(2.0)
     assert updated.commission == pytest.approx(1.25)
     assert updated.pnl == pytest.approx(10.0)
-    assert updated.realized_pnl is None
+    assert updated.realized_pnl == pytest.approx(10.0)
+    assert updated.unrealized_pnl is None
     assert updated.fill_price == pytest.approx(171.5)
     assert updated.avg_fill_price == pytest.approx(171.5)
     assert updated.limit_price == original_limit
@@ -517,7 +522,8 @@ async def test_handle_trade_update_updates_status_and_costs_only():
 
     assert len(status_events) >= 2
     assert any(event.get("status") == OrderStatus.FILLED.value for event in status_events)
-    assert not fill_events, "fill events should not be emitted for trade sync updates"
+    assert fill_events, "fill events should capture executed quantities"
+    assert fill_events[-1]["fill_delta"] == pytest.approx(2.0)
 
     await service.shutdown()
     await engine.dispose()
