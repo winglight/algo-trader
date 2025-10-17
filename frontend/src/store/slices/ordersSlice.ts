@@ -76,6 +76,20 @@ const mergeRawPayload = (
   return { ...(current ?? {}), ...next };
 };
 
+const mergeOrderFields = (
+  existing: OrderItem,
+  incoming: Partial<OrderItem>
+): OrderItem => {
+  const filtered: Partial<Record<keyof OrderItem, OrderItem[keyof OrderItem]>> = {};
+  for (const key of Object.keys(incoming) as (keyof OrderItem)[]) {
+    const value = incoming[key];
+    if (value !== null && value !== undefined) {
+      filtered[key] = value as OrderItem[keyof OrderItem];
+    }
+  }
+  return { ...existing, ...filtered } as OrderItem;
+};
+
 const upsertOrderItem = (state: OrdersState, order: OrderItem) => {
   const { raw, ...rest } = order;
   const index = state.items.findIndex((item) => item.id === order.id);
@@ -85,8 +99,7 @@ const upsertOrderItem = (state: OrdersState, order: OrderItem) => {
   }
   const existing = state.items[index];
   state.items[index] = {
-    ...existing,
-    ...rest,
+    ...mergeOrderFields(existing, rest),
     raw: mergeRawPayload(existing.raw, raw)
   };
 };
@@ -99,8 +112,7 @@ const updateOrderItem = (state: OrdersState, id: string, changes: Partial<OrderI
   const existing = state.items[index];
   const { raw, ...rest } = changes;
   state.items[index] = {
-    ...existing,
-    ...rest,
+    ...mergeOrderFields(existing, rest),
     raw: mergeRawPayload(existing.raw, raw)
   };
 };
