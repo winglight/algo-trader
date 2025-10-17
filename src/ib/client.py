@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import logging
+import time
 from collections import deque
 from contextlib import suppress
 from dataclasses import dataclass
@@ -749,6 +750,17 @@ class IBAsyncClient:
     @staticmethod
     def _place_order(ib: IB, contract: Any, order: Any) -> OrderResult:
         trade = ib.placeOrder(contract, order)
+
+        timeout_seconds = 20.0
+        deadline = time.monotonic() + timeout_seconds
+        try:
+            while not trade.isDone():
+                ib.waitOnUpdate()
+                if time.monotonic() >= deadline:
+                    break
+        except Exception:  # pragma: no cover - defensive wait guard
+            LOGGER.warning("IB trade wait loop interrupted", exc_info=True)
+
         status = getattr(trade, "orderStatus", None)
         order_obj = getattr(trade, "order", order)
         return OrderResult(

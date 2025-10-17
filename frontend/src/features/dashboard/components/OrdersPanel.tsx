@@ -30,16 +30,18 @@ function OrdersPanel({
       {orders.length === 0 ? (
         <div className={styles.empty}>暂无委托记录</div>
       ) : (
-        <div className={styles.cardList}>
-          {orders.map((order) => (
-            <OrderSummaryCard
-              key={order.id}
-              order={order}
-              onSelectSymbol={onSelectSymbol}
-              onViewDetail={onViewDetail}
-              onCancel={onCancel}
-            />
-          ))}
+        <div className={styles.scrollArea}>
+          <div className={styles.cardList}>
+            {orders.map((order) => (
+              <OrderSummaryCard
+                key={order.id}
+                order={order}
+                onSelectSymbol={onSelectSymbol}
+                onViewDetail={onViewDetail}
+                onCancel={onCancel}
+              />
+            ))}
+          </div>
         </div>
       )}
     </PanelCard>

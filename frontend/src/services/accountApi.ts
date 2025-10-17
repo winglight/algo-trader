@@ -219,9 +219,10 @@ const parseNumber = (value: unknown): number | null => {
 
 export const mapAccountPositions = (payload: AccountPositionsPayload): PositionItem[] => {
   return payload.positions.map((position) => {
-    const size = Number(position.position ?? 0);
-    const direction = size >= 0 ? 'long' : 'short';
-    const quantity = Math.abs(size);
+    const rawSize = Number(position.position ?? 0);
+    const direction = rawSize >= 0 ? 'long' : 'short';
+    const quantity = rawSize;
+    const absQuantity = Math.abs(rawSize);
     const avgCost = parseNumber(position.avg_cost) ?? 0;
 
     const markPriceCandidate =
@@ -250,7 +251,7 @@ export const mapAccountPositions = (payload: AccountPositionsPayload): PositionI
     const effectiveAvg = normalizedAvg;
     const pnl = unrealized ??
       (markPrice != null
-        ? (markPrice - effectiveAvg) * quantity * (direction === 'long' ? 1 : -1)
+        ? (markPrice - effectiveAvg) * absQuantity * (direction === 'long' ? 1 : -1)
         : 0);
 
     return {

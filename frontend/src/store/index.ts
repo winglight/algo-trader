@@ -15,6 +15,7 @@ import documentationReducer from './slices/documentationSlice';
 import systemReducer from './slices/systemSlice';
 import logsReducer from './slices/logsSlice';
 import monitorReducer from './slices/monitorSlice';
+import toastReducer from './slices/toastSlice';
 
 export const store = configureStore({
   reducer: {
@@ -33,7 +34,8 @@ export const store = configureStore({
     documentation: documentationReducer,
     system: systemReducer,
     logs: logsReducer,
-    monitor: monitorReducer
+    monitor: monitorReducer,
+    toast: toastReducer
   }
 });
 

@@ -72,8 +72,19 @@ function OrderSummaryCard({
   cancelling
 }: OrderSummaryCardProps) {
   const status = statusInfo[order.status];
-  const remaining = order.remaining ?? Math.max(order.quantity - order.filled, 0);
   const cancellable = onCancel ? isCancellable(order) : false;
+
+  const cardClass = clsx(
+    styles.card,
+    order.side === 'buy' ? styles.cardBuy : styles.cardSell,
+    {
+      [styles.cardFilled]: order.status === 'filled',
+      [styles.cardCancelled]: order.status === 'cancelled',
+      [styles.cardRejected]: order.status === 'rejected',
+      [styles.cardPending]: order.status === 'pending',
+      [styles.cardWorking]: order.status === 'working'
+    }
+  );
 
   const pnlValue = order.pnl ?? null;
   const pnlClass =
@@ -85,6 +96,7 @@ function OrderSummaryCard({
       ? styles.textNegative
       : styles.textMuted;
 
+  const quantityValue = Math.abs(order.quantity ?? 0);
   const symbolLabel = order.symbol || '—';
   const sideText = order.side === 'buy' ? '买入' : '卖出';
   const typeLabel = order.type === 'market' ? '市价' : order.type.toUpperCase();
@@ -101,29 +113,22 @@ function OrderSummaryCard({
   const strategyLabel = resolveOrderStrategyLabel(order);
 
   const lineOne = buildLineItems([
-    { key: 'side', text: `${sideText} ${order.quantity} ${symbolLabel}` },
-    { key: 'type', text: typeSummary },
-    { key: 'fill', text: `成交 ${order.filled}/${remaining}` },
-    { key: 'status-text', text: `状态 ${status.label}` }
+    { key: 'summary', text: `${sideText} ${quantityValue} ${symbolLabel}` },
+    { key: 'type', text: typeSummary }
   ]);
 
   const lineTwo = buildLineItems([
     { key: 'pnl', text: `PnL ${formatSignedNumber(order.pnl)}`, className: pnlClass },
-    { key: 'commission', text: `手续费 ${formatNumber(order.commission, 2)}` },
-    { key: 'created', text: `创建 ${formatShortDateTime(order.createdAt)}` },
-    { key: 'updated', text: `更新 ${formatShortDateTime(order.updatedAt)}` }
+    { key: 'commission', text: `手续费 ${formatNumber(order.commission, 2)}` }
   ]);
 
   const lineThree = buildLineItems([
     { key: 'source', text: `来源 ${sourceLabel}` },
-    { key: 'strategy', text: `策略 ${strategyLabel}` },
-    { key: 'account', text: `账户 ${order.account ?? '—'}` },
-    { key: 'ib', text: `IB ${order.ibOrderId ?? '—'}` },
-    { key: 'orderId', text: `委托 ${order.orderId ?? '—'}` }
+    { key: 'strategy', text: `策略 ${strategyLabel}` }
   ]);
 
   return (
-    <div className={styles.card}>
+    <div className={cardClass}>
       <div className={styles.topRow}>
         <div className={styles.symbolGroup}>
           <button
@@ -160,8 +165,8 @@ function OrderSummaryCard({
 
       {lineOne.length ? (
         <div className={styles.line}>
-          {lineOne.map(({ key, text, className }, index) => (
-            <span key={key} className={clsx(styles.item, index === 0 && styles.itemPrimary, className)}>
+          {lineOne.map(({ key, text, className }) => (
+            <span key={key} className={clsx(styles.item, className)}>
               {text}
             </span>
           ))}
@@ -170,8 +175,8 @@ function OrderSummaryCard({
 
       {lineTwo.length ? (
         <div className={styles.line}>
-          {lineTwo.map(({ key, text, className }, index) => (
-            <span key={key} className={clsx(styles.item, index === 0 && styles.itemPrimary, className)}>
+          {lineTwo.map(({ key, text, className }) => (
+            <span key={key} className={clsx(styles.item, className)}>
               {text}
             </span>
           ))}
@@ -180,8 +185,8 @@ function OrderSummaryCard({
 
       {lineThree.length ? (
         <div className={styles.line}>
-          {lineThree.map(({ key, text, className }, index) => (
-            <span key={key} className={clsx(styles.item, index === 0 && styles.itemPrimary, className)}>
+          {lineThree.map(({ key, text, className }) => (
+            <span key={key} className={clsx(styles.item, className)}>
               {text}
             </span>
           ))}

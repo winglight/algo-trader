@@ -117,11 +117,14 @@ const notificationsSlice = createSlice({
       })
       .addCase(initializeDashboard.fulfilled, (state, action) => {
         const notifications = [...action.payload.snapshot.notifications].sort(sortByTimestampDesc);
-        state.items = notifications;
-        state.unreadIds = notifications.filter((item) => !item.read).map((item) => item.id);
+        const existing = state.items.filter(
+          (item) => !notifications.some((incoming) => incoming.id === item.id)
+        );
+        state.items = [...notifications, ...existing].slice(0, 100);
+        state.unreadIds = state.items.filter((item) => !item.read).map((item) => item.id);
         const overview = action.payload.notificationsOverview;
-        state.unreadCount = overview?.unread ?? state.unreadIds.length;
-        state.total = overview?.total ?? notifications.length;
+        state.unreadCount = state.unreadIds.length;
+        state.total = Math.max(overview?.total ?? notifications.length, state.items.length);
         state.lastFetchedAt = overview?.receivedAt ?? new Date().toISOString();
         state.status = 'succeeded';
         state.acknowledgingIds = [];
@@ -137,10 +140,13 @@ const notificationsSlice = createSlice({
       })
       .addCase(fetchNotifications.fulfilled, (state, action) => {
         const notifications = [...action.payload.items].sort(sortByTimestampDesc);
-        state.items = notifications;
-        state.unreadIds = notifications.filter((item) => !item.read).map((item) => item.id);
-        state.unreadCount = action.payload.unread;
-        state.total = action.payload.total;
+        const existing = state.items.filter(
+          (item) => !notifications.some((incoming) => incoming.id === item.id)
+        );
+        state.items = [...notifications, ...existing].slice(0, 100);
+        state.unreadIds = state.items.filter((item) => !item.read).map((item) => item.id);
+        state.unreadCount = state.unreadIds.length;
+        state.total = Math.max(action.payload.total, state.items.length);
         state.lastFetchedAt = action.payload.receivedAt;
         state.status = 'succeeded';
         state.acknowledgingIds = [];

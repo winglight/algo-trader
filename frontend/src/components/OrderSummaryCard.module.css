@@ -1,32 +1,60 @@
 .card {
   display: flex;
   flex-direction: column;
-  gap: 0.6rem;
-  padding: 0.95rem 1.1rem;
-  border-radius: 1rem;
-  border: 1px solid rgba(148, 163, 184, 0.28);
-  background: rgba(15, 23, 42, 0.5);
-  box-shadow: 0 12px 26px rgba(15, 23, 42, 0.2);
-  transition: box-shadow 0.2s ease, transform 0.2s ease;
+  gap: 0.5rem;
+  padding: 0.9rem 1rem;
+  border-radius: 1.2rem;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: linear-gradient(160deg, rgba(250, 252, 255, 0.96), #ffffff);
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.12);
+  transition: box-shadow 0.18s ease, transform 0.18s ease;
 }
 
 .card:hover {
   transform: translateY(-2px);
-  box-shadow: 0 18px 38px rgba(15, 23, 42, 0.28);
+  box-shadow: 0 18px 36px rgba(15, 23, 42, 0.16);
+}
+
+.cardBuy {
+  border-color: rgba(96, 165, 250, 0.35);
+  background: linear-gradient(160deg, rgba(226, 241, 255, 0.8), #ffffff);
+}
+
+.cardSell {
+  border-color: rgba(244, 114, 182, 0.35);
+  background: linear-gradient(160deg, rgba(255, 237, 237, 0.85), #ffffff);
+}
+
+.cardFilled {
+  border-color: rgba(74, 222, 128, 0.35);
+}
+
+.cardWorking {
+  border-color: rgba(96, 165, 250, 0.35);
+}
+
+.cardCancelled,
+.cardRejected {
+  border-color: rgba(148, 163, 184, 0.35);
+  opacity: 0.95;
+}
+
+.cardPending {
+  border-color: rgba(250, 204, 21, 0.35);
 }
 
 .topRow {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.8rem;
+  gap: 0.6rem;
 }
 
 .symbolGroup {
   display: flex;
   align-items: center;
-  gap: 0.6rem;
   flex-wrap: wrap;
+  gap: 0.45rem;
 }
 
 .symbolButton {
@@ -52,57 +80,59 @@
   border-radius: 999px;
   font-size: 0.68rem;
   font-weight: 600;
+  letter-spacing: 0.04em;
 }
 
 .statusWorking {
-  background: rgba(59, 130, 246, 0.18);
-  color: #93c5fd;
+  background: rgba(96, 165, 250, 0.16);
+  color: #1d4ed8;
 }
 
 .statusPending {
-  background: rgba(251, 191, 36, 0.2);
-  color: #facc15;
+  background: rgba(250, 204, 21, 0.22);
+  color: #b45309;
 }
 
 .statusFilled {
   background: rgba(34, 197, 94, 0.2);
-  color: #86efac;
+  color: #15803d;
 }
 
 .statusCancelled {
-  background: rgba(148, 163, 184, 0.28);
-  color: var(--color-text-secondary);
+  background: rgba(148, 163, 184, 0.2);
+  color: #475569;
 }
 
 .statusRejected {
   background: rgba(248, 113, 113, 0.2);
-  color: #fca5a5;
+  color: #b91c1c;
 }
 
 .actionGroup {
   display: flex;
-  gap: 0.45rem;
+  gap: 0.4rem;
 }
 
 .actionButton {
   border: 1px solid rgba(148, 163, 184, 0.35);
   border-radius: 999px;
-  padding: 0.32rem 0.75rem;
-  background: rgba(15, 23, 42, 0.45);
+  padding: 0.28rem 0.65rem;
+  background: rgba(15, 23, 42, 0.05);
   color: var(--color-text-secondary);
-  font-size: 0.72rem;
+  font-size: 0.7rem;
   cursor: pointer;
-  transition: border-color 0.18s ease, color 0.18s ease, transform 0.18s ease;
+  transition: background 0.18s ease, border-color 0.18s ease, transform 0.18s ease;
 }
 
 .actionButton:hover:not(:disabled) {
-  border-color: rgba(96, 165, 250, 0.55);
+  background: rgba(59, 130, 246, 0.12);
+  border-color: rgba(96, 165, 250, 0.5);
   color: var(--color-primary);
   transform: translateY(-1px);
 }
 
 .actionButton:disabled {
-  opacity: 0.6;
+  opacity: 0.55;
   cursor: not-allowed;
 }
 
@@ -111,7 +141,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 0.45rem;
-  font-size: 0.84rem;
+  font-size: 0.85rem;
   color: var(--color-text-primary);
 }
 
@@ -125,12 +155,7 @@
 .item:not(:first-child)::before {
   content: '·';
   color: var(--color-text-tertiary);
-  margin-right: 0.45rem;
-}
-
-.itemPrimary {
-  font-weight: 600;
-  color: var(--color-text-primary);
+  margin-right: 0.4rem;
 }
 
 .textMuted {
@@ -138,9 +163,9 @@
 }
 
 .textPositive {
-  color: #86efac;
+  color: #15803d;
 }
 
 .textNegative {
-  color: #fca5a5;
+  color: #b91c1c;
 }

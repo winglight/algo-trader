@@ -10,6 +10,8 @@ import {
   subscribeWebSocket,
   type WebSocketSubscription
 } from './websocketHub';
+import { pushNotification } from '@store/slices/notificationsSlice';
+import type { NotificationItem } from '@features/dashboard/types';
 
 interface OrdersRealtimeClientOptions {
   dispatch: AppDispatch;
@@ -29,6 +31,22 @@ interface WebSocketEnvelope {
 
 const DEFAULT_POLL_INTERVAL = 15000;
 const DEFAULT_REFRESH_DEBOUNCE = 1200;
+
+const ORDER_STATUS_EVENTS = new Set(['filled', 'cancelled', 'canceled', 'apicancelled', 'rejected']);
+
+const resolveOrderIdentifier = (payload: OrderEventPayload): string | null => {
+  const candidates = [payload.id, payload.order_id, payload.client_order_id, payload.ib_order_id];
+  for (const candidate of candidates) {
+    if (candidate === undefined || candidate === null) {
+      continue;
+    }
+    const text = String(candidate).trim();
+    if (text) {
+      return text;
+    }
+  }
+  return null;
+};
 
 export class OrdersRealtimeClient {
   private socketHandle: WebSocketSubscription | null = null;
@@ -173,6 +191,76 @@ export class OrdersRealtimeClient {
     }, this.refreshDebounceMs);
   }
 
+  private emitOrderNotification(payload: OrderEventPayload, timestamp?: string) {
+    const statusRaw = payload.status ? String(payload.status) : '';
+    if (!statusRaw) {
+      return;
+    }
+    const statusKey = statusRaw.replace(/\s+/g, '').toLowerCase();
+    if (!ORDER_STATUS_EVENTS.has(statusKey)) {
+      return;
+    }
+
+    const identifier = resolveOrderIdentifier(payload);
+    const symbol = payload.symbol ? String(payload.symbol) : undefined;
+    const filled = payload.filled_quantity ?? payload.filled;
+    const formattedFilled =
+      filled !== null && filled !== undefined && !Number.isNaN(Number(filled))
+        ? Number(filled).toString()
+        : null;
+
+    const descriptors: Record<string, { title: string; message: string; severity: NotificationItem['severity']; event: string }> = {
+      filled: {
+        title: '订单已成交',
+        message: `${symbol ?? '订单'}${identifier ? ` (${identifier})` : ''} 已成交${formattedFilled ? `，成交量 ${formattedFilled}` : ''}`,
+        severity: 'info',
+        event: 'order_filled'
+      },
+      cancelled: {
+        title: '订单已撤销',
+        message: `${symbol ?? '订单'}${identifier ? ` (${identifier})` : ''} 已撤销`,
+        severity: 'warning',
+        event: 'order_cancelled'
+      },
+      canceled: {
+        title: '订单已撤销',
+        message: `${symbol ?? '订单'}${identifier ? ` (${identifier})` : ''} 已撤销`,
+        severity: 'warning',
+        event: 'order_cancelled'
+      },
+      apicancelled: {
+        title: '订单已撤销',
+        message: `${symbol ?? '订单'}${identifier ? ` (${identifier})` : ''} 已撤销`,
+        severity: 'warning',
+        event: 'order_cancelled'
+      },
+      rejected: {
+        title: '订单被拒绝',
+        message: `${symbol ?? '订单'}${identifier ? ` (${identifier})` : ''} 被交易所拒绝`,
+        severity: 'error',
+        event: 'order_rejected'
+      }
+    };
+
+    const descriptor = descriptors[statusKey];
+    if (!descriptor) {
+      return;
+    }
+
+    const notification: NotificationItem = {
+      id: `order-${identifier ?? symbol ?? 'unknown'}-${Date.now()}`,
+      severity: descriptor.severity,
+      title: descriptor.title,
+      message: descriptor.message,
+      timestamp: timestamp ?? new Date().toISOString(),
+      channel: 'orders',
+      status: statusRaw,
+      event: descriptor.event
+    };
+
+    this.dispatch(pushNotification(notification));
+  }
+
   private handleMessage(raw: string) {
     let envelope: WebSocketEnvelope;
     try {
@@ -221,6 +309,9 @@ export class OrdersRealtimeClient {
             )
           ) {
             this.triggerAccountRefresh();
+          }
+          if (payload.status_changed !== false) {
+            this.emitOrderNotification(payload, envelope.timestamp);
           }
         }
         break;
