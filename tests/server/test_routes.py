@@ -51,6 +51,7 @@ from server.pricing import PriceNormalizer
 from server.risk import RiskServiceClient
 from server.strategy import StrategyServiceClient
 from server.services import RestartResult
+from src.server.routes.orders import _normalise_submission_payload
 from queue_manager.queue import TaskQueue
 from queue_manager.settings import QueueSettings
 from src.app_logging.config import LoggingConfig
@@ -3048,7 +3049,32 @@ def test_orders_proxy_routes() -> None:
             headers=headers,
         )
         assert compat_listing.status_code == 200
-        assert captured[-1]["path"] == "/orders"
+    assert captured[-1]["path"] == "/orders"
+
+
+def test_normalise_submission_payload_for_futures() -> None:
+    payload = {
+        "symbol": " mnq ",
+        "side": "sell",
+        "order_type": "mkt",
+        "quantity": 2,
+        "destination": "globex",
+        "time_in_force": "day",
+        "currency": "usd",
+        "order_source": "Manual",
+        "sec_type": "fut",
+    }
+
+    normalized = _normalise_submission_payload(payload)
+
+    assert normalized["symbol"] == "MNQ"
+    assert normalized["side"] == "SELL"
+    assert normalized["order_type"] == "MKT"
+    assert normalized["tif"] == "DAY"
+    assert normalized["exchange"] == "CME"
+    assert normalized["currency"] == "USD"
+    assert normalized["order_source"] == "manual"
+    assert "destination" not in normalized
 
 
 def test_orders_proxy_error_response() -> None:
