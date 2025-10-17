@@ -35,17 +35,17 @@ const formatSignedNumber = (value: number | null | undefined): string => {
   if (value === null || value === undefined || !Number.isFinite(value)) {
     return '—';
   }
-  const formatted = Math.abs(value).toFixed(2);
+  const magnitude = Math.abs(value).toFixed(2);
   if (value > 0) {
-    return `+${formatted}`;
+    return `+${magnitude}`;
   }
   if (value < 0) {
-    return `-${formatted}`;
+    return `-${magnitude}`;
   }
   return '0.00';
 };
 
-const formatTimestamp = (value: string | null | undefined): string => {
+const formatShortDateTime = (value: string | null | undefined): string => {
   if (!value) {
     return '—';
   }
@@ -53,12 +53,18 @@ const formatTimestamp = (value: string | null | undefined): string => {
   if (Number.isNaN(parsed.getTime())) {
     return value;
   }
-  return `${parsed.toLocaleDateString()} ${parsed.toLocaleTimeString([], {
+  return parsed.toLocaleString(undefined, {
+    month: '2-digit',
+    day: '2-digit',
     hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit'
-  })}`;
+    minute: '2-digit'
+  });
 };
+
+const buildLineItems = (
+  items: Array<{ key: string; text: string; className?: string } | null | undefined>
+) =>
+  items.filter((item): item is { key: string; text: string; className?: string } => Boolean(item));
 
 function OrderSummaryCard({
   order,
@@ -77,18 +83,51 @@ function OrderSummaryCard({
   const pnlValue = order.pnl ?? null;
   const pnlClass =
     pnlValue === null
-      ? styles.valueMuted
+      ? styles.textMuted
       : pnlValue > 0
-      ? styles.valuePositive
+      ? styles.textPositive
       : pnlValue < 0
-      ? styles.valueNegative
-      : styles.valueMuted;
+      ? styles.textNegative
+      : styles.textMuted;
 
   const symbolLabel = order.symbol || '—';
+  const sideText = order.side === 'buy' ? '买入' : '卖出';
+  const typeLabel = order.type === 'market' ? '市价' : order.type.toUpperCase();
+  const entryPrice =
+    order.type === 'market'
+      ? order.fillPrice ?? null
+      : order.limitPrice ?? order.price ?? order.stopPrice ?? null;
+
+  const typeSummary =
+    entryPrice === null || entryPrice === undefined
+      ? typeLabel
+      : `${typeLabel}@${formatNumber(entryPrice, 2)}`;
+
+  const lineOne = buildLineItems([
+    { key: 'side', text: `${sideText} ${order.quantity} ${symbolLabel}`, className: styles.primary },
+    { key: 'type', text: typeSummary },
+    { key: 'fill', text: `成交 ${order.filled}/${remaining}` },
+    { key: 'status-text', text: `状态 ${status.label}` }
+  ]);
+
+  const lineTwo = buildLineItems([
+    { key: 'pnl', text: `PnL ${formatSignedNumber(order.pnl)}`, className: pnlClass },
+    { key: 'commission', text: `手续费 ${formatNumber(order.commission, 2)}` },
+    { key: 'created', text: `创建 ${formatShortDateTime(order.createdAt)}` },
+    { key: 'updated', text: `更新 ${formatShortDateTime(order.updatedAt)}` }
+  ]);
+
+  const lineThree = buildLineItems([
+    { key: 'source', text: `来源 ${order.source}` },
+    { key: 'strategy', text: `策略 ${strategyLabel}` },
+    { key: 'account', text: `账户 ${order.account ?? '—'}` },
+    { key: 'ib', text: `IB ${order.ibOrderId ?? '—'}` },
+    { key: 'orderId', text: `委托 ${order.orderId ?? '—'}` }
+  ]);
 
   return (
     <div className={styles.card}>
-      <div className={styles.header}>
+      <div className={styles.topRow}>
         <div className={styles.symbolGroup}>
           <button
             type="button"
@@ -99,7 +138,7 @@ function OrderSummaryCard({
           </button>
           <span className={clsx(styles.statusChip, styles[status.className])}>{status.label}</span>
         </div>
-        <div className={styles.headerActions}>
+        <div className={styles.actionGroup}>
           {onViewDetail ? (
             <button
               type="button"
@@ -122,87 +161,35 @@ function OrderSummaryCard({
         </div>
       </div>
 
-      <div className={styles.metaRow}>
-        <span>
-          {order.side === 'buy' ? '买入' : '卖出'} ·{' '}
-          {order.type === 'market' ? '市价' : order.type.toUpperCase()}
-        </span>
-        <span>ID {order.id}</span>
-      </div>
-      <div className={styles.metaRow}>
-        <span>委托号：{order.orderId ?? '—'}</span>
-        <span>IB：{order.ibOrderId ?? '—'}</span>
-      </div>
+      {lineOne.length ? (
+        <div className={styles.line}>
+          {lineOne.map(({ key, text, className }, index) => (
+            <span key={key} className={clsx(styles.item, index === 0 && styles.itemPrimary, className)}>
+              {text}
+            </span>
+          ))}
+        </div>
+      ) : null}
 
-      <div className={styles.metrics}>
-        <div className={styles.metric}>
-          <span className={styles.label}>委托数量</span>
-          <span className={styles.value}>{order.quantity}</span>
+      {lineTwo.length ? (
+        <div className={styles.line}>
+          {lineTwo.map(({ key, text, className }, index) => (
+            <span key={key} className={clsx(styles.item, index === 0 && styles.itemPrimary, className)}>
+              {text}
+            </span>
+          ))}
         </div>
-        <div className={styles.metric}>
-          <span className={styles.label}>成交 / 剩余</span>
-          <span className={styles.value}>
-            {order.filled} / {remaining}
-          </span>
-        </div>
-        <div className={styles.metric}>
-          <span className={styles.label}>委托价</span>
-          <span className={clsx(styles.value, !order.limitPrice && !order.price && styles.valueMuted)}>
-            {order.limitPrice !== null && order.limitPrice !== undefined
-              ? formatNumber(order.limitPrice, 2)
-              : order.price !== undefined
-              ? formatNumber(order.price, 2)
-              : '市价'}
-          </span>
-        </div>
-        <div className={styles.metric}>
-          <span className={styles.label}>成交价</span>
-          <span className={clsx(styles.value, order.fillPrice == null && styles.valueMuted)}>
-            {formatNumber(order.fillPrice, 2)}
-          </span>
-        </div>
-        <div className={styles.metric}>
-          <span className={styles.label}>手续费</span>
-          <span className={clsx(styles.value, order.commission == null && styles.valueMuted)}>
-            {formatNumber(order.commission, 2)}
-          </span>
-        </div>
-        <div className={styles.metric}>
-          <span className={styles.label}>盈亏</span>
-          <span className={clsx(styles.value, pnlClass)}>{formatSignedNumber(pnlValue)}</span>
-        </div>
-      </div>
+      ) : null}
 
-      <div className={styles.context}>
-        <div className={styles.contextItem}>
-          <span className={styles.label}>来源</span>
-          <span className={styles.value}>{order.source}</span>
+      {lineThree.length ? (
+        <div className={styles.line}>
+          {lineThree.map(({ key, text, className }, index) => (
+            <span key={key} className={clsx(styles.item, index === 0 && styles.itemPrimary, className)}>
+              {text}
+            </span>
+          ))}
         </div>
-        <div className={styles.contextItem}>
-          <span className={styles.label}>策略 / 规则</span>
-          <span className={clsx(styles.value, !strategyLabel || strategyLabel === '—' ? styles.valueMuted : undefined)}>
-            {strategyLabel}
-          </span>
-        </div>
-        <div className={styles.contextItem}>
-          <span className={styles.label}>交易所 / 品种</span>
-          <span className={clsx(styles.value, styles.valueMuted)}>
-            {(order.exchange ?? '—') + ' / ' + (order.secType ?? '—')}
-          </span>
-        </div>
-        <div className={styles.contextItem}>
-          <span className={styles.label}>账户</span>
-          <span className={clsx(styles.value, !order.account ? styles.valueMuted : undefined)}>
-            {order.account ?? '—'}
-          </span>
-        </div>
-      </div>
-
-      <div className={styles.footer}>
-        <span>创建 {formatTimestamp(order.createdAt)}</span>
-        <span>更新时间 {formatTimestamp(order.updatedAt)}</span>
-        <span>执行 {formatTimestamp(order.executedAt)}</span>
-      </div>
+      ) : null}
     </div>
   );
 }
