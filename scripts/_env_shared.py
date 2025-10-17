@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Mapping
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 
@@ -15,23 +15,6 @@ if str(ROOT_DIR) not in sys.path:
 SRC_DIR = ROOT_DIR / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
-
-_SHARED_DEFAULTS: dict[str, str] = {
-    "IB_GATEWAY_HOST": "127.0.0.1",
-    "IB_GATEWAY_PORT": "4002",
-    "REDIS_URL": "redis://127.0.0.1:6379/0",
-    "MARIADB_URL": "mariadb://app_user:change_me@127.0.0.1:3306/algo_trader",
-    "MARIADB_POOL_SIZE": "10",
-    "MARIADB_MAX_OVERFLOW": "5",
-    "MARIADB_POOL_RECYCLE": "1800",
-    "MARIADB_RETRY_ATTEMPTS": "3",
-    "MARIADB_RETRY_BASE_DELAY": "0.2",
-    "LOG_DIR": "logs",
-    "LOG_LEVEL": "INFO",
-    "LOG_STREAM": "1",
-    "BACKFILL_QUEUE_NAME": "backfill",
-}
-
 
 def _strip_inline_comment(value: str) -> str:
     """Remove inline ``#`` comments while keeping literal hashes inside values."""
@@ -107,13 +90,16 @@ def _parse_env_file(path: Path, *, keep_quotes: bool = False) -> dict[str, str]:
     return values
 
 
-def _load_candidate_envs(*, keep_quotes: bool = False) -> list[dict[str, str]]:
-    candidates: list[dict[str, str]] = []
-    for name in (".env", ".env.example"):
-        path = ROOT_DIR / name
-        if path.exists():
-            candidates.append(_parse_env_file(path, keep_quotes=keep_quotes))
-    return candidates
+def _load_env_file(path: Path, *, keep_quotes: bool = False) -> dict[str, str]:
+    if not path.exists():
+        return {}
+    return _parse_env_file(path, keep_quotes=keep_quotes)
+
+
+def load_env_file(path: Path, *, keep_quotes: bool = False) -> dict[str, str]:
+    """Expose parsing of arbitrary ``.env``-style files for generators."""
+
+    return _load_env_file(path, keep_quotes=keep_quotes)
 
 
 def _value_from_environ(key: str) -> str | None:
@@ -150,8 +136,18 @@ def load_shared_env_values(
         must be preserved (for example when retaining surrounding quotes).
     """
 
-    keys = tuple(keys) if keys is not None else tuple(_SHARED_DEFAULTS.keys())
-    env_sources = _load_candidate_envs(keep_quotes=keep_quotes)
+    example_values = _load_env_file(ROOT_DIR / ".env.example", keep_quotes=keep_quotes)
+    env_values = _load_env_file(ROOT_DIR / ".env", keep_quotes=keep_quotes)
+
+    if keys is None:
+        seen: dict[str, None] = {}
+        for mapping in (env_values, example_values):
+            for key in mapping:
+                if key not in seen:
+                    seen[key] = None
+        keys = tuple(seen.keys())
+    else:
+        keys = tuple(keys)
     resolved: dict[str, str] = {}
 
     for key in keys:
@@ -162,8 +158,8 @@ def load_shared_env_values(
             continue
 
         found = False
-        for source in env_sources:
-            candidate = source.get(key)
+        for candidate_source in (env_values, example_values):
+            candidate = candidate_source.get(key)
             if candidate is not None and candidate != "":
                 resolved[key] = candidate
                 found = True
@@ -175,7 +171,101 @@ def load_shared_env_values(
         if not prefer_env and env_value is not None:
             resolved[key] = env_value
         else:
-            resolved[key] = _SHARED_DEFAULTS.get(key, "")
+            resolved[key] = ""
 
     return resolved
+
+
+def _infer_quote_style(template_value: str | None) -> str | None:
+    if not template_value:
+        return None
+    if len(template_value) >= 2 and template_value[0] == template_value[-1]:
+        if template_value[0] in {'"', "'"}:
+            return template_value[0]
+    return None
+
+
+def format_env_value(value: object, *, quote: str | None = None) -> str:
+    if isinstance(value, bool):
+        result = "true" if value else "false"
+    elif value is None:
+        result = ""
+    else:
+        result = str(value)
+
+    if quote:
+        return f"{quote}{result}{quote}"
+    return result
+
+
+def set_value_from_template(
+    target: dict[str, str],
+    template_values: Mapping[str, str],
+    key: str,
+    value: object,
+    *,
+    quote: str | None = None,
+) -> None:
+    template_quote = _infer_quote_style(template_values.get(key))
+    resolved_quote = quote if quote is not None else template_quote
+    target[key] = format_env_value(value, quote=resolved_quote)
+
+
+def apply_overrides(target: dict[str, str], overrides: Mapping[str, str]) -> None:
+    for key, value in overrides.items():
+        if value is None or value == "":
+            continue
+        target[key] = value
+
+
+def apply_root_env_overrides(target: dict[str, str]) -> None:
+    project_env = _load_env_file(ROOT_DIR / ".env", keep_quotes=True)
+    for key in tuple(target.keys()):
+        candidate = project_env.get(key)
+        if candidate is not None and candidate != "":
+            quote = _infer_quote_style(target.get(key))
+            target[key] = (
+                format_env_value(candidate, quote=quote)
+                if quote
+                else candidate
+            )
+
+    for key in tuple(target.keys()):
+        env_value = _value_from_environ(key)
+        if env_value is not None and env_value != "":
+            quote = _infer_quote_style(target.get(key))
+            target[key] = (
+                format_env_value(env_value, quote=quote)
+                if quote
+                else env_value
+            )
+
+
+def render_env_template(template_path: Path, values: Mapping[str, str]) -> str:
+    template_lines = template_path.read_text(encoding="utf-8").splitlines()
+    rendered: list[str] = []
+    seen_keys: set[str] = set()
+
+    for raw_line in template_lines:
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in raw_line:
+            rendered.append(raw_line)
+            continue
+
+        key, _, _ = raw_line.partition("=")
+        key = key.strip()
+        if key in values:
+            rendered.append(f"{key}={values[key]}")
+            seen_keys.add(key)
+        else:
+            rendered.append(raw_line)
+
+    extra_keys = [key for key in values.keys() if key not in seen_keys]
+    if extra_keys:
+        if rendered and rendered[-1] != "":
+            rendered.append("")
+        for key in sorted(extra_keys):
+            rendered.append(f"{key}={values[key]}")
+
+    return "\n".join(rendered).rstrip() + "\n"
 
