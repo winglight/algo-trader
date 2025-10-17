@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from typing import Mapping
 
 
 @dataclass(slots=True, frozen=True)
@@ -35,14 +36,19 @@ class DatabaseSettings:
     retry_policy: RetryPolicy = field(default_factory=RetryPolicy)
 
     @classmethod
-    def from_env(cls, prefix: str = "MARIADB_") -> "DatabaseSettings":
+    def from_env(
+        cls,
+        prefix: str = "MARIADB_",
+        env: Mapping[str, str] | None = None,
+    ) -> "DatabaseSettings":
         """Construct settings from environment variables."""
-        
+
         # Get DSN from MARIADB_URL environment variable
-        dsn = os.getenv("MARIADB_URL")
+        source = env or os.environ
+        dsn = source.get("MARIADB_URL")
         if not dsn:
             raise ValueError("MARIADB_URL environment variable is required")
-        
+
         # Parse other optional settings
         kwargs: dict[str, object] = {"dsn": dsn}
         
@@ -55,7 +61,7 @@ class DatabaseSettings:
         
         for field, caster in mapping.items():
             env_key = f"{prefix}{field.upper()}"
-            value = os.getenv(env_key)
+            value = source.get(env_key)
             if value is not None and value != "":
                 kwargs[field] = caster(value)
         
