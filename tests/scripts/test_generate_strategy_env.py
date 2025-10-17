@@ -19,6 +19,9 @@ def test_strategy_env_uses_root_orders_settings(
             (
                 "ORDERS_SERVICE_URL=http://orders.example.com:9000",
                 "ORDERS_SERVICE_TIMEOUT=15.5",
+                "ORDERS_REDIS_CHANNEL_PREFIX=strategy.",
+                "ORDERS_REDIS_STATUS_CHANNEL=orders.status.dev",
+                "ORDERS_REDIS_FILL_CHANNEL=orders.fill.dev",
             )
         )
         + "\n",
@@ -32,3 +35,6 @@ def test_strategy_env_uses_root_orders_settings(
 
     assert "STRATEGY_ORDERS_BASE_URL=\"http://orders.example.com:9000\"" in content
     assert "STRATEGY_ORDERS_TIMEOUT=15.5" in content
+    assert "STRATEGY_ORDERS_CHANNEL_PREFIX=\"strategy.\"" in content
+    assert "STRATEGY_ORDERS_STATUS_CHANNEL=\"orders.status.dev\"" in content
+    assert "STRATEGY_ORDERS_FILL_CHANNEL=\"orders.fill.dev\"" in content

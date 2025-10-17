@@ -45,6 +45,12 @@ _ORDERS_ROOT_KEYS: tuple[str, ...] = (
     "ORDERS_SERVICE_TIMEOUT",
 )
 
+_ORDERS_REDIS_ROOT_KEYS: tuple[str, ...] = (
+    "ORDERS_REDIS_CHANNEL_PREFIX",
+    "ORDERS_REDIS_STATUS_CHANNEL",
+    "ORDERS_REDIS_FILL_CHANNEL",
+)
+
 _MARKET_DATA_ROOT_KEYS: tuple[str, ...] = (
     "MARKET_DATA_SERVICE_URL",
     "MARKET_DATA_SERVICE_TIMEOUT",
@@ -135,6 +141,33 @@ def _apply_strategy_orders_settings(project_root: pathlib.Path) -> None:
         _apply_replacements(strategy_env_path, replacements)
 
 
+def _apply_strategy_orders_channels(project_root: pathlib.Path) -> None:
+    strategy_env_path = project_root / "config/strategy_service.env"
+    if not strategy_env_path.exists():
+        return
+
+    root_values = _load_root_env_values(project_root, _ORDERS_REDIS_ROOT_KEYS)
+    if not root_values:
+        return
+
+    replacements: dict[str, str] = {}
+
+    channel_prefix = root_values.get("ORDERS_REDIS_CHANNEL_PREFIX", "").strip()
+    if channel_prefix:
+        replacements["STRATEGY_ORDERS_CHANNEL_PREFIX"] = channel_prefix
+
+    status_channel = root_values.get("ORDERS_REDIS_STATUS_CHANNEL", "").strip()
+    if status_channel:
+        replacements["STRATEGY_ORDERS_STATUS_CHANNEL"] = status_channel
+
+    fill_channel = root_values.get("ORDERS_REDIS_FILL_CHANNEL", "").strip()
+    if fill_channel:
+        replacements["STRATEGY_ORDERS_FILL_CHANNEL"] = fill_channel
+
+    if replacements:
+        _apply_replacements(strategy_env_path, replacements)
+
+
 def _apply_risk_market_data_settings(project_root: pathlib.Path) -> None:
     risk_env_path = project_root / "config/risk_service.env"
     if not risk_env_path.exists():
@@ -172,6 +205,7 @@ def _run_generators(generator_scripts: Iterable[str]) -> None:
     print(f"Environment files generated in {project_root / 'config'}")
     _copy_ib_settings(project_root, ENV_OUTPUT_PATHS)
     _apply_strategy_orders_settings(project_root)
+    _apply_strategy_orders_channels(project_root)
     _apply_risk_market_data_settings(project_root)
 
 
