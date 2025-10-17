@@ -42,7 +42,10 @@ def _ensure_root_env_loaded() -> None:
 
 _ensure_root_env_loaded()
 
-from src.optimizer_service.config import load_optimizer_service_settings
+from src.optimizer_service.config import (
+    load_optimizer_example_defaults,
+    load_optimizer_service_settings,
+)
 
 
 TEMPLATE_PATH = ROOT_DIR / "config/optimizer_service.env.example"
@@ -62,6 +65,7 @@ def _default_content() -> str:
     env = dict(os.environ)
     project_env = load_env_file(ROOT_DIR / ".env", keep_quotes=False)
     base_defaults: dict[str, str] = {}
+    base_defaults.update(load_optimizer_example_defaults())
     base_defaults.update(template_defaults)
     base_defaults.update(project_env)
     for key, value in base_defaults.items():
