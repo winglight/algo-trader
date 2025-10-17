@@ -19,6 +19,19 @@ from .repository import OrderRepository
 
 LOGGER = logging.getLogger(__name__)
 
+_INDEX_FUTURE_SYMBOLS: frozenset[str] = frozenset(
+    {
+        "ES",
+        "MES",
+        "NQ",
+        "MNQ",
+        "YM",
+        "MYM",
+        "RTY",
+        "M2K",
+    }
+)
+
 __all__ = [
     "OrderExecutionError",
     "OrderNotFoundError",
@@ -117,6 +130,54 @@ class OrderExecutionService:
         self._ib_client: IBAsyncClient | None = None
         self._ib_lock = asyncio.Lock()
 
+    def _normalise_side(self, side: OrderSide | str) -> OrderSide:
+        if isinstance(side, OrderSide):
+            return side
+        try:
+            return OrderSide(str(side).strip().upper())
+        except ValueError as exc:
+            raise OrderExecutionError(f"unsupported order side: {side}") from exc
+
+    def _normalise_order_type(self, order_type: OrderType | str) -> OrderType:
+        if isinstance(order_type, OrderType):
+            return order_type
+        text = str(order_type).strip().upper()
+        try:
+            return OrderType(text)
+        except ValueError as exc:
+            raise OrderExecutionError(f"unsupported order type: {order_type}") from exc
+
+    def _normalise_order_source(
+        self, source: OrderSource | str | None
+    ) -> OrderSource | None:
+        if source is None or isinstance(source, OrderSource):
+            return source
+        text = str(source).strip().lower()
+        try:
+            return OrderSource(text)
+        except ValueError:
+            LOGGER.debug("Unknown order source received: %s", source)
+            return None
+
+    def _normalise_exchange(
+        self, symbol: str, sec_type: str, exchange: str | None
+    ) -> str:
+        normalized_exchange = (exchange or "").strip().upper()
+        normalized_sec_type = sec_type.strip().upper()
+        if normalized_sec_type == "FUT":
+            symbol_key = symbol.strip().upper()
+            if symbol_key in _INDEX_FUTURE_SYMBOLS and normalized_exchange in {
+                "",
+                "GLOBEX",
+                "SMART",
+            }:
+                return "CME"
+        return normalized_exchange or (
+            self._settings.default_future_exchange
+            if normalized_sec_type == "FUT"
+            else self._settings.default_stock_exchange
+        )
+
     @property
     def repository(self) -> OrderRepository:
         """Expose the underlying repository for read-only access."""
@@ -142,24 +203,48 @@ class OrderExecutionService:
     async def submit_order(self, submission: OrderSubmission) -> OrderRecord:
         """Submit an order to IBKR and persist the initial record."""
 
-        if submission.quantity <= 0:
+        try:
+            quantity = float(submission.quantity)
+        except (TypeError, ValueError) as exc:
+            raise OrderExecutionError("quantity must be greater than zero") from exc
+        if quantity <= 0:
             raise OrderExecutionError("quantity must be greater than zero")
+        submission.quantity = quantity
 
-        if submission.order_type not in {OrderType.MARKET, OrderType.LIMIT}:
+        side = self._normalise_side(submission.side)
+        if submission.side is not side:
+            submission.side = side
+
+        order_type = self._normalise_order_type(submission.order_type)
+        if submission.order_type is not order_type:
+            submission.order_type = order_type
+
+        submission.order_source = self._normalise_order_source(submission.order_source)
+
+        if order_type not in {OrderType.MARKET, OrderType.LIMIT}:
             raise OrderExecutionError(
-                f"unsupported order type for submission: {submission.order_type.value}"
+                f"unsupported order type for submission: {order_type.value}"
             )
 
-        tif = submission.tif or self._settings.default_time_in_force
-        normalized_sec_type = (submission.sec_type or "STK").upper()
+        tif = (submission.tif or self._settings.default_time_in_force).strip().upper()
+        submission.tif = tif
+
+        normalized_sec_type = (submission.sec_type or "STK").strip().upper()
+        submission.sec_type = normalized_sec_type
+        exchange = self._normalise_exchange(
+            submission.symbol,
+            normalized_sec_type,
+            submission.exchange,
+        )
+        submission.exchange = exchange
+
         if normalized_sec_type == "FUT":
             sec_type = "FUT"
-            exchange = submission.exchange or self._settings.default_future_exchange
-            currency = submission.currency or self._settings.default_future_currency
+            currency = (submission.currency or self._settings.default_future_currency).strip().upper()
         else:
             sec_type = "STK"
-            exchange = submission.exchange or self._settings.default_stock_exchange
-            currency = submission.currency or self._settings.default_stock_currency
+            currency = (submission.currency or self._settings.default_stock_currency).strip().upper()
+        submission.currency = currency
 
         command_id = submission.command_id or str(uuid4())
         now = datetime.now(timezone.utc)
@@ -271,31 +356,13 @@ class OrderExecutionService:
             status_changed = True
 
         event_time = update.event_time or datetime.now(timezone.utc)
-        previous_filled = order.filled_quantity or 0.0
-        new_filled = previous_filled
-        if update.filled is not None:
-            updates["filled_quantity"] = update.filled
-            new_filled = update.filled
-        if update.remaining is not None:
-            updates["remaining_quantity"] = update.remaining
-        if update.avg_fill_price is not None:
-            updates["avg_fill_price"] = update.avg_fill_price
-        if update.last_fill_price is not None:
-            updates["fill_price"] = update.last_fill_price
-            updates.setdefault("executed_at", event_time)
-        elif new_filled > previous_filled:
-            updates.setdefault("executed_at", event_time)
-        if update.last_fill_quantity is not None and update.filled is None:
-            new_filled = previous_filled + update.last_fill_quantity
-            updates["filled_quantity"] = new_filled
+
         if update.commission is not None:
             updates["commission"] = update.commission
         if update.realized_pnl is not None:
             updates["realized_pnl"] = update.realized_pnl
         if update.unrealized_pnl is not None:
             updates["unrealized_pnl"] = update.unrealized_pnl
-        if update.order_id and update.order_id != order.order_id:
-            updates["order_id"] = update.order_id
 
         payload = dict(order.raw_payload or {})
         if update.message:
@@ -303,6 +370,8 @@ class OrderExecutionService:
         payload["last_event_time"] = event_time.isoformat()
         updates["raw_payload"] = payload
 
+        if update.order_id and update.order_id != order.order_id:
+            updates["order_id"] = update.order_id
         if update.client_order_id and update.client_order_id != order.client_order_id:
             updates["client_order_id"] = update.client_order_id
 
@@ -316,10 +385,7 @@ class OrderExecutionService:
         if updated is None:
             raise OrderNotFoundError("failed to update order record for trade event")
 
-        fill_delta = max((updated.filled_quantity or 0.0) - previous_filled, 0.0)
         await self._maybe_publish_status(updated, event_time, status_changed, update)
-        if fill_delta > 0:
-            await self._maybe_publish_fill(updated, event_time, fill_delta, update)
 
         return updated
 
@@ -381,19 +447,44 @@ class OrderExecutionService:
         event_time = datetime.now(timezone.utc)
         ib_order_id = str(result.order_id) if result.order_id else None
         status = self._coerce_status(result.status) or OrderStatus.SUBMITTED
+        if status is OrderStatus.PENDING_SUBMIT:
+            status = OrderStatus.SUBMITTED
+
         filled = result.filled if result.filled is not None else None
         remaining = result.remaining if result.remaining is not None else None
         avg_fill_price = result.avg_fill_price
 
+        expected_quantity = submission.quantity or 0.0
+        if submission.order_type is OrderType.MARKET:
+            if filled is None or filled == 0.0:
+                filled = expected_quantity or None
+            if remaining is None:
+                remaining = max(expected_quantity - (filled or 0.0), 0.0) if expected_quantity else None
+            if expected_quantity and filled is not None and filled >= expected_quantity:
+                status = OrderStatus.FILLED
+
+        if (
+            status is OrderStatus.SUBMITTED
+            and remaining is not None
+            and remaining <= 0
+            and filled is not None
+            and filled > 0
+        ):
+            status = OrderStatus.FILLED
+
         payload = dict(order.raw_payload or {})
+        contract_exchange: str | None = None
         if result.contract:
             payload["ib_contract"] = dict(result.contract)
+            exchange_value = result.contract.get("exchange") if isinstance(result.contract, Mapping) else None
+            if isinstance(exchange_value, str) and exchange_value.strip():
+                contract_exchange = exchange_value.strip().upper()
         payload["tif"] = tif
 
         updates: dict[str, Any] = {
             "status": status,
             "ib_order_id": ib_order_id,
-            "exchange": exchange,
+            "exchange": contract_exchange or exchange,
             "sec_type": sec_type,
             "raw_payload": payload,
         }

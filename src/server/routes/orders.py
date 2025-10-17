@@ -45,7 +45,9 @@ class OrderSubmissionRequest(BaseModel):
     limit_price: float | None = None
     stop_price: float | None = None
     tif: str | None = None
+    time_in_force: str | None = None
     exchange: str | None = None
+    destination: str | None = None
     currency: str | None = None
     account: str | None = None
     sec_type: str | None = None
@@ -79,6 +81,67 @@ class SymbolOnlyRequest(BaseModel):
     """Payload for position-derived order helpers."""
 
     symbol: str
+
+
+_INDEX_FUTURE_SYMBOLS: frozenset[str] = frozenset(
+    {
+        "ES",
+        "MES",
+        "NQ",
+        "MNQ",
+        "YM",
+        "MYM",
+        "RTY",
+        "M2K",
+    }
+)
+
+
+def _normalise_submission_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    normalized = dict(payload)
+    symbol = str(normalized.get("symbol", "")).strip().upper()
+    if symbol:
+        normalized["symbol"] = symbol
+
+    side = normalized.get("side")
+    if isinstance(side, str) and side.strip():
+        normalized["side"] = side.strip().upper()
+
+    order_type = normalized.get("order_type") or normalized.get("type")
+    if isinstance(order_type, str) and order_type.strip():
+        normalized["order_type"] = order_type.strip().upper()
+    if "type" in normalized and normalized["type"]:
+        normalized["type"] = str(normalized["type"]).strip().upper()
+
+    tif = normalized.get("tif") or normalized.get("time_in_force")
+    if isinstance(tif, str) and tif.strip():
+        normalized["tif"] = tif.strip().upper()
+
+    destination = normalized.get("destination")
+    exchange_value = normalized.get("exchange") or destination
+    sec_type = str(normalized.get("sec_type", "")).strip().upper()
+    if exchange_value is not None:
+        exchange_value = str(exchange_value).strip().upper()
+    if sec_type:
+        normalized["sec_type"] = sec_type
+    if sec_type == "FUT":
+        symbol_key = symbol or str(normalized.get("symbol", "")).strip().upper()
+        if exchange_value in {None, "", "GLOBEX", "SMART"} and symbol_key in _INDEX_FUTURE_SYMBOLS:
+            exchange_value = "CME"
+    if exchange_value:
+        normalized["exchange"] = exchange_value
+    if "destination" in normalized:
+        normalized.pop("destination")
+
+    currency = normalized.get("currency")
+    if isinstance(currency, str) and currency.strip():
+        normalized["currency"] = currency.strip().upper()
+
+    order_source = normalized.get("order_source")
+    if isinstance(order_source, str) and order_source.strip():
+        normalized["order_source"] = order_source.strip().lower()
+
+    return normalized
 
 
 def _get_orders_client(request: Request) -> OrderServiceClient:
@@ -267,7 +330,7 @@ async def submit_order(
 ) -> OrderResponse:
     client = _get_orders_client(request)
     try:
-        record = await client.submit_order(payload.model_dump())
+        record = await client.submit_order(_normalise_submission_payload(payload.model_dump()))
     except OrderServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -296,7 +359,8 @@ async def close_position(
             detail="No open position for the requested symbol",
         )
 
-    order_payload = _build_order_from_position(
+    order_payload = _normalise_submission_payload(
+        _build_order_from_position(
         position,
         requested_symbol=payload.symbol,
         double_quantity=False,
@@ -334,7 +398,8 @@ async def reverse_position(
             detail="No open position for the requested symbol",
         )
 
-    order_payload = _build_order_from_position(
+    order_payload = _normalise_submission_payload(
+        _build_order_from_position(
         position,
         requested_symbol=payload.symbol,
         double_quantity=True,

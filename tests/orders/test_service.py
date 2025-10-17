@@ -289,6 +289,44 @@ async def test_submit_future_order_uses_future_defaults():
     await engine.dispose()
 
 
+async def test_submit_future_order_normalises_exchange():
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    future_result = OrderResult(
+        order_id=404,
+        status="Submitted",
+        filled=0.0,
+        remaining=0.0,
+        avg_fill_price=None,
+        contract={"symbol": "MNQ", "secType": "FUT", "exchange": "CME"},
+    )
+    ib_client = DummyIBClient(future_result=future_result)
+    settings = OrdersServiceSettings()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=lambda: ib_client,
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    submission = OrderSubmission(
+        symbol="MNQ",
+        side="SELL",
+        quantity=2,
+        order_type="MKT",
+        sec_type="FUT",
+        exchange="GLOBEX",
+    )
+
+    record = await service.submit_order(submission)
+    assert record.exchange == "CME"
+    assert ib_client.future_requests
+    assert ib_client.future_requests[-1].exchange == "CME"
+
+    await service.shutdown()
+    await engine.dispose()
+
+
 async def test_submit_order_surfaces_ib_errors():
     engine, repository = await _create_repository()
     publisher = DummyPublisher()
@@ -320,6 +358,42 @@ async def test_submit_order_surfaces_ib_errors():
     records = await repository.list(OrderQuery(symbol="MNQ"))
     assert len(records) == 1
     assert records[0].status is OrderStatus.REJECTED
+
+    await service.shutdown()
+    await engine.dispose()
+
+
+async def test_submit_market_order_returns_filled_record():
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    stock_result = OrderResult(
+        order_id=505,
+        status="PendingSubmit",
+        filled=0.0,
+        remaining=0.0,
+        avg_fill_price=None,
+        contract={"symbol": "AAPL", "secType": "STK", "exchange": "SMART"},
+    )
+    ib_client = DummyIBClient(stock_result=stock_result)
+    settings = OrdersServiceSettings()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=lambda: ib_client,
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    submission = OrderSubmission(
+        symbol="AAPL",
+        side="BUY",
+        quantity=3,
+        order_type="MKT",
+    )
+
+    record = await service.submit_order(submission)
+    assert record.status is OrderStatus.FILLED
+    assert record.filled_quantity == pytest.approx(3.0)
+    assert record.remaining_quantity == pytest.approx(0.0)
 
     await service.shutdown()
     await engine.dispose()
@@ -364,7 +438,7 @@ async def test_submit_order_fails_before_ib_when_persistence_errors(monkeypatch)
     await engine.dispose()
 
 
-async def test_handle_trade_update_updates_record_and_publishes_fill():
+async def test_handle_trade_update_updates_status_and_costs_only():
     engine, repository = await _create_repository()
     publisher = DummyPublisher()
     ib_client = DummyIBClient()
@@ -403,7 +477,7 @@ async def test_handle_trade_update_updates_record_and_publishes_fill():
     updated = await service.handle_trade_update(update)
     assert updated is not None
     assert updated.status is OrderStatus.FILLED
-    assert updated.filled_quantity == pytest.approx(2.0)
+    assert updated.filled_quantity == pytest.approx(record.filled_quantity or 0.0)
     assert updated.commission == pytest.approx(1.25)
     assert updated.realized_pnl == pytest.approx(10.0)
 
@@ -412,8 +486,7 @@ async def test_handle_trade_update_updates_record_and_publishes_fill():
 
     assert len(status_events) >= 2
     assert any(event.get("status") == OrderStatus.FILLED.value for event in status_events)
-    assert fill_events, "fill event should be published"
-    assert fill_events[-1]["fill_delta"] == pytest.approx(2.0)
+    assert not fill_events, "fill events should not be emitted for trade sync updates"
 
     await service.shutdown()
     await engine.dispose()
@@ -435,7 +508,8 @@ async def test_cancel_order_updates_status_and_notifies_publisher():
         symbol="AAPL",
         side=OrderSide.SELL,
         quantity=1,
-        order_type=OrderType.MARKET,
+        order_type=OrderType.LIMIT,
+        limit_price=150.0,
         order_source=OrderSource.MANUAL,
     )
     record = await service.submit_order(submission)
@@ -475,13 +549,15 @@ async def test_cancel_all_orders_collects_failures():
         symbol="AAPL",
         side=OrderSide.BUY,
         quantity=1,
-        order_type=OrderType.MARKET,
+        order_type=OrderType.LIMIT,
+        limit_price=175.0,
     )
     submission2 = OrderSubmission(
         symbol="MSFT",
         side=OrderSide.SELL,
         quantity=2,
-        order_type=OrderType.MARKET,
+        order_type=OrderType.LIMIT,
+        limit_price=320.0,
     )
 
     order1 = await service.submit_order(submission1)
