@@ -12,6 +12,7 @@ from src.orders import (
     OrderExecutionError,
     OrderExecutionService,
     OrderQuery,
+    OrderRecord,
     OrderSide,
     OrderSource,
     OrderStatus,
@@ -528,6 +529,44 @@ async def test_cancel_order_updates_status_and_notifies_publisher():
     assert stored.status is OrderStatus.CANCELLED
     assert stored.raw_payload is not None
     assert stored.raw_payload.get("cancel_reason") == "user"
+
+    await service.shutdown()
+    await engine.dispose()
+
+
+async def test_cancel_order_without_external_identifier_updates_locally():
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    ib_client = DummyIBClient()
+    settings = OrdersServiceSettings()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=lambda: ib_client,
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    record = await repository.create(
+        OrderRecord(
+            symbol="AAPL",
+            side=OrderSide.BUY,
+            quantity=1.0,
+            order_type=OrderType.LIMIT,
+            limit_price=150.0,
+            status=OrderStatus.SUBMITTED,
+        )
+    )
+    assert record.id is not None
+
+    cancelled = await service.cancel_order(record.id, reason="user")
+    assert cancelled.status is OrderStatus.CANCELLED
+    assert cancelled.raw_payload is not None
+    assert cancelled.raw_payload.get("cancel_reason") == "user"
+    assert not ib_client.cancelled
+
+    stored = await repository.get_by_id(record.id)
+    assert stored is not None
+    assert stored.status is OrderStatus.CANCELLED
 
     await service.shutdown()
     await engine.dispose()
