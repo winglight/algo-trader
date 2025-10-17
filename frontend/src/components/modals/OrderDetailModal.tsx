@@ -127,9 +127,19 @@ function OrderDetailModal({ open, order, onClose }: OrderDetailModalProps) {
               : styles.valueMuted
         },
         {
+          label: '已实现 / 未实现',
+          value: `${formatSignedNumber(order.realizedPnl)} / ${formatSignedNumber(order.unrealizedPnl)}`,
+          muted: order.realizedPnl == null && order.unrealizedPnl == null
+        },
+        {
           label: '佣金',
           value: formatNumber(order.commission, 2),
           muted: order.commission == null
+        },
+        {
+          label: '拒单原因',
+          value: order.rejectionReason ?? '—',
+          muted: !order.rejectionReason
         },
         { label: '来源', value: sourceLabel, muted: sourceLabel === '—' },
         {

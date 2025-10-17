@@ -289,10 +289,18 @@ class OrderExecutionService:
                 )
                 result = await client.place_stock_order(request)
         except IBOrderError as exc:
-            await self._mark_submission_failed(pending_record, exc)
+            await self._mark_submission_failed(
+                pending_record,
+                exc,
+                reason=str(exc) or None,
+            )
             raise OrderExecutionError(str(exc)) from exc
         except Exception as exc:
-            await self._mark_submission_failed(pending_record, exc)
+            await self._mark_submission_failed(
+                pending_record,
+                exc,
+                reason=str(exc) or None,
+            )
             raise
 
         return await self._finalise_submission(
@@ -528,7 +536,13 @@ class OrderExecutionService:
 
         return updated
 
-    async def _mark_submission_failed(self, order: OrderRecord, error: Exception) -> None:
+    async def _mark_submission_failed(
+        self,
+        order: OrderRecord,
+        error: Exception,
+        *,
+        reason: str | None = None,
+    ) -> None:
         if order.id is None:
             return
 
@@ -539,6 +553,7 @@ class OrderExecutionService:
                 order.id,
                 {
                     "status": OrderStatus.REJECTED,
+                    "rejection_reason": (reason or str(error) or "").strip() or None,
                 },
             )
         except Exception:  # pragma: no cover - defensive logging
@@ -630,13 +645,23 @@ class OrderExecutionService:
 
         event_time = update.event_time or datetime.now(timezone.utc)
 
-        if update.realized_pnl is not None or update.unrealized_pnl is not None:
-            realized = update.realized_pnl or 0.0
-            unrealized = update.unrealized_pnl or 0.0
-            updates["pnl"] = realized + unrealized
+        realized = update.realized_pnl
+        unrealized = update.unrealized_pnl
+        if realized is not None:
+            updates["realized_pnl"] = realized
+        if unrealized is not None:
+            updates["unrealized_pnl"] = unrealized
+        if realized is not None or unrealized is not None:
+            base_realized = realized if realized is not None else 0.0
+            base_unrealized = unrealized if unrealized is not None else 0.0
+            updates["pnl"] = base_realized + base_unrealized
 
         if update.commission is not None:
             updates["commission"] = update.commission
+
+        if update.rejection_reason is not None:
+            text = str(update.rejection_reason).strip()
+            updates["rejection_reason"] = text or None
 
         if update.filled is not None:
             updates["filled_quantity"] = update.filled
@@ -801,6 +826,11 @@ class OrderExecutionService:
             "filled_quantity": record.filled_quantity,
             "remaining_quantity": record.remaining_quantity,
             "avg_fill_price": record.avg_fill_price,
+            "commission": record.commission,
+            "pnl": record.pnl,
+            "realized_pnl": record.realized_pnl,
+            "unrealized_pnl": record.unrealized_pnl,
+            "rejection_reason": record.rejection_reason,
             "exchange": record.exchange,
             "sec_type": record.sec_type,
             "order_source": record.order_source.value if record.order_source else None,
