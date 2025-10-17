@@ -7,7 +7,6 @@ import pytest
 
 from src.orders.models import OrderSide, OrderSource
 from src.risk.models import RiskAction, RiskActionType, RiskEvent, RiskEventLevel
-from src.risk_service.config import RiskServiceSettings
 from src.risk_service.service import RiskService
 from src.strategy.orders_client import OrderSubmissionRequest, OrdersClientUnavailable
 
@@ -48,9 +47,11 @@ def _sample_event(quantity: float = 1.0) -> RiskEvent:
 
 
 @pytest.mark.anyio("asyncio")
-async def test_risk_service_dispatches_orders_when_actions_present() -> None:
+async def test_risk_service_dispatches_orders_when_actions_present(
+    risk_settings_factory,
+) -> None:
     client = _StubOrdersClient()
-    service = RiskService(settings=RiskServiceSettings(), orders_client=client)
+    service = RiskService(settings=risk_settings_factory(), orders_client=client)
 
     await service._handle_events((_sample_event(),))
 
@@ -64,9 +65,11 @@ async def test_risk_service_dispatches_orders_when_actions_present() -> None:
 
 
 @pytest.mark.anyio("asyncio")
-async def test_risk_service_retries_orders_on_transient_failure() -> None:
+async def test_risk_service_retries_orders_on_transient_failure(
+    risk_settings_factory,
+) -> None:
     client = _StubOrdersClient(fail_next=True)
-    service = RiskService(settings=RiskServiceSettings(), orders_client=client)
+    service = RiskService(settings=risk_settings_factory(), orders_client=client)
 
     await service._handle_events((_sample_event(2.0),))
 
