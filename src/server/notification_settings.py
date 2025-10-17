@@ -8,7 +8,6 @@ import json
 import logging
 from dataclasses import dataclass, field
 from importlib.util import find_spec
-from pathlib import Path
 from typing import Any, Mapping, MutableMapping, Sequence
 
 import httpx
@@ -254,19 +253,16 @@ class NotificationSettingsManager:
     def __init__(
         self,
         *,
-        storage_path: str | Path | None = None,
         module_definitions: Mapping[str, str] | None = None,
         logger: logging.Logger | None = None,
         repository: NotificationSettingsRepository | None = None,
     ) -> None:
-        self._path = Path(storage_path) if storage_path else Path("data/notification_settings.json")
         self._logger = logger or logging.getLogger(__name__)
         self._definitions = dict(self.DEFAULT_MODULES)
         if module_definitions:
             self._definitions.update({str(key): str(value) for key, value in module_definitions.items()})
         self._lock = asyncio.Lock()
         self._repository = repository
-        self._file_consumed = False
         self._loaded = False
         self._description = _DEFAULT_DESCRIPTION
         self._default_settings = NotificationSettings(
@@ -286,6 +282,12 @@ class NotificationSettingsManager:
             previous_settings = copy.deepcopy(self._settings) if self._loaded else None
             self._repository = repository
             if repository is None:
+                self._description = _DEFAULT_DESCRIPTION
+                if previous_settings is not None:
+                    self._settings = previous_settings
+                else:
+                    self._settings = copy.deepcopy(self._default_settings)
+                self._loaded = True
                 return
             self._loaded = False
             await self._ensure_loaded_unlocked(prefer=previous_settings)
@@ -313,8 +315,8 @@ class NotificationSettingsManager:
 
         loaded_mapping: Mapping[str, Any] | None = None
         description = self._description
-        loaded_from_repository = False
         update_description = False
+        should_persist = False
 
         if self._repository is not None:
             try:
@@ -324,21 +326,7 @@ class NotificationSettingsManager:
             else:
                 if record is not None:
                     loaded_mapping, description = record
-                    loaded_from_repository = True
                     update_description = not description
-
-        should_persist = False
-        if loaded_mapping is None:
-            file_mapping = self._load_from_file()
-            if file_mapping is not None:
-                loaded_mapping = file_mapping
-                should_persist = True
-            elif prefer is not None:
-                self._settings = copy.deepcopy(prefer)
-                should_persist = True
-            else:
-                self._settings = copy.deepcopy(self._default_settings)
-                should_persist = True
 
         if loaded_mapping is not None:
             self._settings = NotificationSettings.from_mapping(
@@ -346,8 +334,14 @@ class NotificationSettingsManager:
                 module_definitions=self._definitions,
                 defaults=self._default_settings,
             )
-            if loaded_from_repository and not loaded_mapping:
+            if self._repository is not None and not loaded_mapping:
                 should_persist = True
+        elif prefer is not None:
+            self._settings = copy.deepcopy(prefer)
+            should_persist = self._repository is not None
+        else:
+            self._settings = copy.deepcopy(self._default_settings)
+            should_persist = self._repository is not None
 
         for key in self._definitions:
             if key not in self._settings.modules:
