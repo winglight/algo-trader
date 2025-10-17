@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import atexit
 import logging
+import traceback
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -86,6 +87,14 @@ class DepthSubscriber:
     ) -> None:
         """Subscribe to market depth updates for ``symbol``."""
 
+        # 添加详细日志来追踪订阅操作
+        LOGGER.warning(
+            "Starting subscription for symbol %s, force_restart=%s. Call stack:\n%s",
+            symbol,
+            force_restart,
+            "".join(traceback.format_stack())
+        )
+
         if self._loop is None:
             self._loop = asyncio.get_running_loop()
 
@@ -110,6 +119,7 @@ class DepthSubscriber:
                 LOGGER.debug("Reused existing depth stream for %s", symbol)
                 return
             if existing and force_restart:
+                LOGGER.warning("Force restarting existing stream for symbol %s", symbol)
                 callbacks = list(existing.callbacks)
                 if callback not in callbacks:
                     callbacks.append(callback)
@@ -119,6 +129,7 @@ class DepthSubscriber:
                 callbacks = [callback]
 
         if prior_stream is not None:
+            LOGGER.warning("Cancelling prior stream for symbol %s due to restart", symbol)
             await self._cancel_depth_stream(symbol, prior_stream)
 
         ticker, contract = await self._start_depth_stream(symbol, depth_levels, metadata)
@@ -155,6 +166,13 @@ class DepthSubscriber:
 
     async def unsubscribe(self, symbol: str) -> None:
         """Stop streaming market depth for ``symbol`` if active."""
+
+        # 添加详细日志来追踪取消订阅操作
+        LOGGER.warning(
+            "Unsubscribing from symbol %s. Call stack:\n%s",
+            symbol,
+            "".join(traceback.format_stack())
+        )
 
         with self._streams_lock:
             stream = self._streams.pop(symbol, None)
@@ -221,48 +239,33 @@ class DepthSubscriber:
         return ticker, contract
 
     async def _cancel_depth_stream(self, symbol: str, stream: _DepthStream) -> None:
-        def _cancel() -> None:
-            ib = self._connection_manager.get_ib_instance()
-            if ib is None:
-                return
-            try:
-                handles = [
-                    getattr(stream.ticker, "reqId", None),
-                    stream.ticker,
-                    getattr(stream.ticker, "contract", None),
-                    stream.contract,
-                ]
-                is_smart_depth = getattr(stream.ticker, "isSmartDepth", False)
-                attempted: set[tuple[tuple[Any, ...], tuple[tuple[str, Any], ...]]] = set()
-                for handle in handles:
-                    if handle is None:
-                        continue
-                    for args, kwargs in (
-                        ((handle,), {}),
-                        ((handle, is_smart_depth), {}),
-                        ((handle,), {"isSmartDepth": is_smart_depth}),
-                    ):
-                        key = (args, tuple(sorted(kwargs.items())))
-                        if key in attempted:
-                            continue
-                        attempted.add(key)
-                        try:
-                            ib.cancelMktDepth(*args, **kwargs)
-                        except TypeError:
-                            continue
-                        return
-                LOGGER.debug(
-                    "Unable to cancel market depth stream for %s with available handles",
-                    symbol,
-                )
-            except Exception as exc:  # pragma: no cover - network interaction
-                LOGGER.error("cancelMktDepth error for %s: %s", symbol, exc)
-
-        await asyncio.to_thread(
-            self._connection_manager.run_in_connection_thread,
-            _cancel,
-            timeout=self._cancel_timeout,
+        """Cancel a depth stream and clean up resources."""
+        
+        # 添加详细日志来追踪取消操作的调用栈
+        LOGGER.warning(
+            "Cancelling depth stream for symbol %s, reqId %s. Call stack:\n%s",
+            symbol,
+            stream.req_id,
+            "".join(traceback.format_stack())
         )
+        
+        try:
+            if stream.req_id is not None:
+                LOGGER.info("Cancelling market depth for symbol %s with reqId %s", symbol, stream.req_id)
+                await self.ib.cancelMktDepth(stream.req_id)
+            elif stream.ticker is not None:
+                LOGGER.info("Cancelling market depth for symbol %s with ticker %s", symbol, stream.ticker)
+                await self.ib.cancelMktDepth(stream.ticker)
+            else:
+                LOGGER.warning("No reqId or ticker available for cancelling depth stream for symbol %s", symbol)
+        except Exception as e:
+            LOGGER.error("Error cancelling depth stream for symbol %s: %s", symbol, e)
+        
+        # Clean up the stream
+        if stream.ticker is not None:
+            stream.ticker.updateEvent -= stream.callback
+        
+        LOGGER.info("Depth stream cancelled for symbol %s", symbol)
 
     def _get_callbacks(
         self, symbol: str
