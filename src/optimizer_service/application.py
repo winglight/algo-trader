@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -29,6 +30,7 @@ from .backtest import GridSearchBacktestEngine
 from .config import OptimizerServiceSettings
 from .data_loader import DOMDatasetLoader
 from .generation import StrategyGenerator
+from .plan_repository import OptimizerPlanRepository
 from .plan_store import OptimizerPlanStore
 from .repository import OptimizerJobRepository
 from .resources import OptimizerServiceResources
@@ -100,6 +102,7 @@ def create_app(
         LOGGER.info("Database factory already provided")
 
     repository = resources.repository
+    plan_repository = resources.plan_repository
     publisher = resources.publisher
     queue = resources.queue
 
@@ -146,14 +149,28 @@ def create_app(
             publisher_obj = publisher
 
         database_engine = None
+        session_factory = None
         repository_obj = repository
-        if repository_obj is None:
+        plan_repository_obj = plan_repository
+        if repository_obj is None or plan_repository_obj is None:
             if resources.database_factory is None:
-                raise RuntimeError("Optimizer service requires a database factory or repository instance")
+                raise RuntimeError(
+                    "Optimizer service requires a database factory to create repositories"
+                )
             database_engine = resources.database_factory()
             app.state.database_engine = database_engine
             session_factory = database_engine.session_factory()
+        if repository_obj is None:
+            assert session_factory is not None  # for mypy
             repository_obj = OptimizerJobRepository(session_factory)
+        if plan_repository_obj is None:
+            if session_factory is None:
+                if resources.database_factory is None:  # pragma: no cover - defensive
+                    raise RuntimeError("Optimizer service requires a database factory for plans")
+                database_engine = resources.database_factory()
+                app.state.database_engine = database_engine
+                session_factory = database_engine.session_factory()
+            plan_repository_obj = OptimizerPlanRepository(session_factory)
 
         queue_obj = queue or TaskQueue(settings.queue_settings)
 
@@ -166,7 +183,10 @@ def create_app(
                 minimum_points=settings.market_data_min_points,
             )
             engine_obj = GridSearchBacktestEngine({}, loader=loader)
-        plan_store = resources.plan_store or OptimizerPlanStore()
+        plan_store = resources.plan_store or OptimizerPlanStore(
+            plan_repository_obj, lock=asyncio.Lock()
+        )
+        await plan_store.startup()
 
         service = OptimizerService(
             settings=settings,
@@ -185,6 +205,7 @@ def create_app(
         await worker.start()
 
         resources.repository = repository_obj
+        resources.plan_repository = plan_repository_obj
         resources.queue = queue_obj
         resources.publisher = publisher_obj
         resources.plan_store = plan_store
@@ -193,6 +214,7 @@ def create_app(
         app.state.optimizer_service = service
         app.state.optimizer_worker = worker
         app.state.optimizer_repository = repository_obj
+        app.state.optimizer_plan_repository = plan_repository_obj
         app.state.optimizer_queue = queue_obj
         app.state.optimizer_plan_store = plan_store
         app.state.resources = resources

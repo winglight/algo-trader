@@ -241,14 +241,14 @@ async def get_plan_data_range(request: Request, symbol: str = Query(...)) -> Opt
 @router.get("/plans", response_model=OptimizerPlanListResponse)
 async def list_plans(request: Request) -> OptimizerPlanListResponse:
     store = _get_plan_store(request)
-    plans = [OptimizerPlanModel.from_domain(plan) for plan in store.list_plans()]
+    plans = [OptimizerPlanModel.from_domain(plan) for plan in await store.list_plans()]
     return OptimizerPlanListResponse(plans=plans)
 
 
 @router.post("/plans", response_model=OptimizerPlanResponse, status_code=status.HTTP_201_CREATED)
 async def create_plan(payload: OptimizerPlanPayload, request: Request) -> OptimizerPlanResponse:
     store = _get_plan_store(request)
-    plan = store.create_plan(payload.as_dict())
+    plan = await store.create_plan(payload.as_dict())
     return OptimizerPlanResponse(plan=OptimizerPlanModel.from_domain(plan))
 
 
@@ -256,7 +256,7 @@ async def create_plan(payload: OptimizerPlanPayload, request: Request) -> Optimi
 async def update_plan(plan_id: str, payload: OptimizerPlanPayload, request: Request) -> OptimizerPlanResponse:
     store = _get_plan_store(request)
     try:
-        plan = store.update_plan(plan_id, payload.as_dict())
+        plan = await store.update_plan(plan_id, payload.as_dict())
     except KeyError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     return OptimizerPlanResponse(plan=OptimizerPlanModel.from_domain(plan))
@@ -265,7 +265,7 @@ async def update_plan(plan_id: str, payload: OptimizerPlanPayload, request: Requ
 @router.delete("/plans/{plan_id}")
 async def delete_plan(plan_id: str, request: Request) -> dict[str, bool]:
     store = _get_plan_store(request)
-    if not store.delete_plan(plan_id):
+    if not await store.delete_plan(plan_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="plan not found")
     return {"deleted": True}
 
@@ -274,7 +274,7 @@ async def delete_plan(plan_id: str, request: Request) -> dict[str, bool]:
 async def start_plan(plan_id: str, request: Request) -> OptimizerPlanResponse:
     store = _get_plan_store(request)
     try:
-        plan = store.set_active(plan_id, active=True)
+        plan = await store.set_active(plan_id, active=True)
     except KeyError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     return OptimizerPlanResponse(plan=OptimizerPlanModel.from_domain(plan))
@@ -284,7 +284,7 @@ async def start_plan(plan_id: str, request: Request) -> OptimizerPlanResponse:
 async def stop_plan(plan_id: str, request: Request) -> OptimizerPlanResponse:
     store = _get_plan_store(request)
     try:
-        plan = store.set_active(plan_id, active=False)
+        plan = await store.set_active(plan_id, active=False)
     except KeyError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     return OptimizerPlanResponse(plan=OptimizerPlanModel.from_domain(plan))
@@ -294,8 +294,8 @@ async def stop_plan(plan_id: str, request: Request) -> OptimizerPlanResponse:
 async def run_plan(plan_id: str, request: Request) -> OptimizerPlanRunResponse:
     store = _get_plan_store(request)
     try:
-        report = store.run_plan(plan_id)
-        plan = store.update_plan(plan_id, {})
+        report = await store.run_plan(plan_id)
+        plan = await store.get_plan(plan_id)
     except KeyError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     return OptimizerPlanRunResponse(
@@ -308,7 +308,7 @@ async def run_plan(plan_id: str, request: Request) -> OptimizerPlanRunResponse:
 async def list_plan_reports(plan_id: str, request: Request) -> OptimizerPlanReportListResponse:
     store = _get_plan_store(request)
     reports = [
-        OptimizerPlanReportModel.from_domain(report) for report in store.list_reports(plan_id)
+        OptimizerPlanReportModel.from_domain(report) for report in await store.list_reports(plan_id)
     ]
     return OptimizerPlanReportListResponse(reports=reports)
 
@@ -316,7 +316,7 @@ async def list_plan_reports(plan_id: str, request: Request) -> OptimizerPlanRepo
 @router.post("/tasks/{task_id}/stop", response_model=OptimizerTaskStopResponse)
 async def stop_optimizer_task(task_id: str, request: Request) -> OptimizerTaskStopResponse:
     store = _get_plan_store(request)
-    accepted = store.complete_task(task_id, state="stopped")
+    accepted = await store.complete_task(task_id, state="stopped")
     return OptimizerTaskStopResponse(accepted=accepted)
 
 
