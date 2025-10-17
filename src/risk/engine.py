@@ -419,6 +419,15 @@ class RiskEngine:
         price = context.market_price
         if price is None:
             return None
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug(
+                "Static exits evaluation | rule=%s symbol=%s price=%s avg_cost=%s quantity=%s",
+                rule.rule_id,
+                context.symbol,
+                price,
+                context.avg_cost,
+                context.quantity,
+            )
         offset_loss = rule.stop_loss_offset
         offset_profit = rule.take_profit_offset
         stop_loss_price = rule.stop_loss_price

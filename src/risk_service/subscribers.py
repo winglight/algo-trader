@@ -147,7 +147,7 @@ class RiskDataMonitor:
         )
         if market_price is not None:
             LOGGER.debug(
-                "Evaluating position context | symbol=%s market_price=%s avg_cost=%s price_scale=%s position_found=%s price_found=%s",
+                "Position context ready | symbol=%s market_price=%s avg_cost=%s price_scale=%s position_found=%s price_found=%s",
                 position.symbol,
                 market_price,
                 position.avg_cost,
