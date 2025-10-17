@@ -39,6 +39,14 @@
 ## 4. 单元测试
 - `tests/risk/test_engine.py` 覆盖仓位阻断、浮亏平仓、追踪止损与止盈等级等关键场景，确保逻辑可回归。
 
+### 4.1 调试日志
+- 通过在风险服务运行环境（如 `config/risk_service.env.example`）中设置 `LOG_LEVEL=DEBUG`，即可开启新增的调试日志。
+- 观察 `risk_service.subscribers`、`risk_service.service` 与 `risk.engine` 命名空间下的 DEBUG 输出，可确认：
+  - 行情订阅处理到了有效的价格快照，并显示仓位均价/精度信息。
+  - 每次仓位评估所参与的规则 ID，以及是否产生了风险事件。
+  - 固定止损/止盈、追踪止损与 ATR 触发条件的阈值比较结果。
+- 若日志中可见阈值、比较符号（`<=`、`>=` 等）与触发状态，则说明整条规则评估链路工作正常。
+
 ## 5. 后续工作
 - 将 `RiskEngine` 注入独立 FastAPI 服务，暴露规则 CRUD 与评估接口。
 - 将事件发布至 Redis/WebSocket，并补充绩效汇总逻辑。
