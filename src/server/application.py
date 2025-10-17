@@ -300,6 +300,10 @@ def create_app(
             fallback_module_name="server",
         )
 
+    notification_settings_manager = (
+        resources.notification_settings_manager or NotificationSettingsManager()
+    )
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         register_asyncio_loop(asyncio.get_running_loop())
@@ -440,9 +444,6 @@ def create_app(
     hub.set_allowed_topics(allowed_topics or None)
     app.state.websocket_hub = hub
 
-    notification_settings_manager = (
-        resources.notification_settings_manager or NotificationSettingsManager()
-    )
     app.state.notification_settings = notification_settings_manager
     notification_dispatcher = resources.notification_dispatcher or NotificationDispatcher(
         notification_settings_manager,
