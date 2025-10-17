@@ -57,6 +57,19 @@ class DummyRedis:
         return None
 
 
+class TimeoutRedis(DummyRedis):
+    def __init__(self):
+        super().__init__()
+        self.closed = False
+
+    async def publish(self, channel: str, payload: str) -> int:
+        raise asyncio.TimeoutError
+
+    async def close(self):
+        self.closed = True
+        await asyncio.sleep(0)
+
+
 def test_publish_serialises_payload():
     redis_client = DummyRedis()
     manager = RedisClientManager(RedisSettings(), client_factory=lambda _: redis_client)
@@ -126,3 +139,24 @@ def test_publish_logs_truncated_payload(caplog):
         logged_payload = message.split("payload: ", 1)[1]
         assert len(logged_payload) <= 100
         assert logged_payload.endswith("...")
+
+
+def test_publish_retries_after_timeout_and_reconnects():
+    timeout_client = TimeoutRedis()
+    success_client = DummyRedis()
+    clients = iter([timeout_client, success_client])
+
+    manager = RedisClientManager(
+        RedisSettings(), client_factory=lambda _: next(clients)
+    )
+    asyncio.run(manager.init_pool())
+
+    pubsub = PubSubChannel(manager)
+    result = asyncio.run(pubsub.publish("orders", {"id": 42}))
+
+    assert result == 1
+    assert timeout_client.closed is True
+    assert len(success_client.published) == 1
+    channel, payload = success_client.published[0]
+    assert channel == "orders"
+    assert json.loads(payload) == {"id": 42}
