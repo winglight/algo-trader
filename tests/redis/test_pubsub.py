@@ -98,3 +98,42 @@ def test_listen_yields_decoded_messages():
     assert results == [{"foo": "bar"}]
     assert dummy_pubsub.unsubscribed == ["events"]
     assert dummy_pubsub.closed is True
+
+
+def test_publish_retries_after_timeout():
+    class TimeoutOnceRedis(DummyRedis):
+        def __init__(self):
+            super().__init__()
+            self._should_timeout = True
+            self.closed = False
+
+        async def publish(self, channel: str, payload: str) -> int:
+            if self._should_timeout:
+                self._should_timeout = False
+                raise asyncio.TimeoutError("timeout")
+            return await super().publish(channel, payload)
+
+        async def close(self):
+            self.closed = True
+            await asyncio.sleep(0)
+            await super().close()
+
+    first_client = TimeoutOnceRedis()
+    second_client = DummyRedis()
+    clients = [first_client, second_client]
+
+    def factory(_: dict[str, Any]) -> DummyRedis:
+        return clients.pop(0)
+
+    manager = RedisClientManager(RedisSettings(), client_factory=factory)
+    asyncio.run(manager.init_pool())
+
+    pubsub = PubSubChannel(manager)
+    result = asyncio.run(pubsub.publish("orders", {"id": 42}))
+
+    assert result == 1
+    assert first_client.closed is True
+    assert len(second_client.published) == 1
+    channel, payload = second_client.published[0]
+    assert channel == "orders"
+    assert json.loads(payload) == {"id": 42}
