@@ -1,9 +1,8 @@
 from src.strategy.resources import StrategyServiceResources
-from src.strategy_service.config import StrategyServiceSettings
 
 
-def test_refresh_templates_discovers_generated_strategy():
-    settings = StrategyServiceSettings()
+def test_refresh_templates_discovers_generated_strategy(strategy_settings_factory):
+    settings = strategy_settings_factory({"publish_status_events": False})
     resources = StrategyServiceResources()
     resources.initialise(settings)
 

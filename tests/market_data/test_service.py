@@ -11,7 +11,6 @@ from ib_async import Contract, Future
 
 from src.market_data import (
     MarketDataService,
-    MarketDataServiceSettings,
     MarketDataSubscription,
     RealTimeDataUnavailableError,
 )
@@ -160,8 +159,12 @@ class FakeIBClient:
         await self.bar_streams[contract].put(_STOP)
 
 
-def test_subscription_resolved_bar_size_uses_metadata_timeframe() -> None:
-    settings = MarketDataServiceSettings(default_bar_size="1 min")
+def test_subscription_resolved_bar_size_uses_metadata_timeframe(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {"MARKET_DATA_DEFAULT_BAR_SIZE": "1 min"}
+    )
     subscription = MarketDataSubscription(
         symbol="ES",
         enable_bars=True,
@@ -172,8 +175,12 @@ def test_subscription_resolved_bar_size_uses_metadata_timeframe() -> None:
     assert subscription.resolved_bar_size(settings) == "5 mins"
 
 
-def test_subscription_resolved_bar_size_uses_bar_timeframe_field() -> None:
-    settings = MarketDataServiceSettings(default_bar_size="1 min")
+def test_subscription_resolved_bar_size_uses_bar_timeframe_field(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {"MARKET_DATA_DEFAULT_BAR_SIZE": "1 min"}
+    )
     subscription = MarketDataSubscription(
         symbol="ES",
         enable_bars=True,
@@ -184,8 +191,12 @@ def test_subscription_resolved_bar_size_uses_bar_timeframe_field() -> None:
     assert subscription.resolved_bar_size(settings) == "1 hour"
 
 
-def test_subscription_resolved_bar_size_falls_back_to_default_on_invalid_timeframe() -> None:
-    settings = MarketDataServiceSettings(default_bar_size="2 mins")
+def test_subscription_resolved_bar_size_falls_back_to_default_on_invalid_timeframe(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {"MARKET_DATA_DEFAULT_BAR_SIZE": "2 mins"}
+    )
     subscription = MarketDataSubscription(
         symbol="ES",
         enable_bars=True,
@@ -212,8 +223,12 @@ class StubHistoricalProvider:
         self.fetch_calls.append((symbol, timeframe))
         return list(self.bars)
 
-def test_default_contract_factory_routes_futures_through_primary_exchange() -> None:
-    settings = MarketDataServiceSettings(default_future_exchange="CME")
+def test_default_contract_factory_routes_futures_through_primary_exchange(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {"MARKET_DATA_DEFAULT_FUTURE_EXCHANGE": "CME"}
+    )
     service = MarketDataService(settings)
     config = MarketDataSubscription(
         symbol="MNQ",
@@ -230,8 +245,12 @@ def test_default_contract_factory_routes_futures_through_primary_exchange() -> N
     assert contract.primaryExchange in {"", None}
 
 
-def test_default_contract_factory_respects_existing_primary_exchange() -> None:
-    settings = MarketDataServiceSettings(default_future_exchange="CME")
+def test_default_contract_factory_respects_existing_primary_exchange(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {"MARKET_DATA_DEFAULT_FUTURE_EXCHANGE": "CME"}
+    )
     service = MarketDataService(settings)
     config = MarketDataSubscription(
         symbol="MNQ",
@@ -248,8 +267,12 @@ def test_default_contract_factory_respects_existing_primary_exchange() -> None:
     assert contract.primaryExchange == "CME"
 
 
-def test_default_contract_factory_ignores_root_local_symbol_for_futures() -> None:
-    settings = MarketDataServiceSettings(default_future_exchange="CME")
+def test_default_contract_factory_ignores_root_local_symbol_for_futures(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {"MARKET_DATA_DEFAULT_FUTURE_EXCHANGE": "CME"}
+    )
     service = MarketDataService(settings)
     config = MarketDataSubscription(
         symbol="MNQ",
@@ -264,8 +287,12 @@ def test_default_contract_factory_ignores_root_local_symbol_for_futures() -> Non
     assert getattr(contract, "localSymbol", "") in {"", None}
 
 
-def test_default_contract_factory_infers_future_expiry(monkeypatch: pytest.MonkeyPatch) -> None:
-    settings = MarketDataServiceSettings(default_future_exchange="CME")
+def test_default_contract_factory_infers_future_expiry(
+    market_data_service_settings_factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = market_data_service_settings_factory(
+        {"MARKET_DATA_DEFAULT_FUTURE_EXCHANGE": "CME"}
+    )
     service = MarketDataService(settings)
 
     inferred_expiry = "20251219"
@@ -294,8 +321,12 @@ def test_default_contract_factory_infers_future_expiry(monkeypatch: pytest.Monke
     assert calls["metadata"] == {}
 
 
-def test_default_contract_factory_promotes_index_future_symbol() -> None:
-    settings = MarketDataServiceSettings(default_future_exchange="CME")
+def test_default_contract_factory_promotes_index_future_symbol(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {"MARKET_DATA_DEFAULT_FUTURE_EXCHANGE": "CME"}
+    )
     service = MarketDataService(settings)
     config = MarketDataSubscription(
         symbol="MNQ",
@@ -337,8 +368,12 @@ def test_infer_future_expiry_from_local_symbol() -> None:
 
 
 @pytest.mark.anyio
-async def test_upsert_subscription_infers_future_identifier() -> None:
-    settings = MarketDataServiceSettings(auto_restart=False)
+async def test_upsert_subscription_infers_future_identifier(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {"MARKET_DATA_AUTO_RESTART": False}
+    )
     fake_ib = FakeIBClient()
     service = MarketDataService(
         settings,
@@ -366,15 +401,19 @@ async def test_upsert_subscription_infers_future_identifier() -> None:
 
 
 @pytest.mark.anyio
-async def test_market_data_service_publishes_depth_and_price() -> None:
-    settings = MarketDataServiceSettings(
-        redis_dom_channel="market.dom",
-        redis_ticker_channel="market.ticker",
-        redis_channel_prefix="md.",
-        default_depth_rows=5,
-        dom_throttle_seconds=0.0,
-        price_throttle_seconds=0.0,
-        auto_restart=False,
+async def test_market_data_service_publishes_depth_and_price(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {
+            "MARKET_DATA_REDIS_DOM_CHANNEL": "market.dom",
+            "MARKET_DATA_REDIS_TICKER_CHANNEL": "market.ticker",
+            "MARKET_DATA_REDIS_CHANNEL_PREFIX": "md.",
+            "MARKET_DATA_DEFAULT_DEPTH_ROWS": 5,
+            "MARKET_DATA_DOM_THROTTLE_SECONDS": 0.0,
+            "MARKET_DATA_PRICE_THROTTLE_SECONDS": 0.0,
+            "MARKET_DATA_AUTO_RESTART": False,
+        }
     )
     publisher = RecordingPublisher()
     fake_ib = FakeIBClient()
@@ -444,7 +483,10 @@ async def test_market_data_service_publishes_depth_and_price() -> None:
 
     assert len(publisher.messages) == 2
     dom_channel, dom_payload = publisher.messages[0]
-    assert dom_channel == "md.market.dom"
+    expected_dom_channel = (
+        f"{settings.redis_channel_prefix}{settings.redis_dom_channel}"
+    )
+    assert dom_channel == expected_dom_channel
     assert dom_payload["subscription_id"] == dom_id
     assert dom_payload["symbol"] == "ES"
     assert dom_payload["best_bid"]["price"] == 4520.25
@@ -458,7 +500,10 @@ async def test_market_data_service_publishes_depth_and_price() -> None:
     assert dom_payload["metadata"]["price_scale"] == pytest.approx(1.0)
 
     price_channel, price_payload = publisher.messages[1]
-    assert price_channel == "md.market.ticker"
+    expected_price_channel = (
+        f"{settings.redis_channel_prefix}{settings.redis_ticker_channel}"
+    )
+    assert price_channel == expected_price_channel
     assert price_payload["subscription_id"] == price_id
     assert price_payload["symbol"] == "AAPL"
     assert price_payload["mid_price"] == pytest.approx((190.1 + 190.2) / 2)
@@ -479,12 +524,16 @@ async def test_market_data_service_publishes_depth_and_price() -> None:
 
 
 @pytest.mark.anyio
-async def test_price_normalization_rules_scale_payloads() -> None:
-    settings = MarketDataServiceSettings(
-        price_normalization_rules={"FUT:MNQ": 0.5},
-        dom_throttle_seconds=0.0,
-        price_throttle_seconds=0.0,
-        auto_restart=False,
+async def test_price_normalization_rules_scale_payloads(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {
+            "MARKET_DATA_PRICE_NORMALIZATION_RULES": {"FUT:MNQ": 0.5},
+            "MARKET_DATA_DOM_THROTTLE_SECONDS": 0.0,
+            "MARKET_DATA_PRICE_THROTTLE_SECONDS": 0.0,
+            "MARKET_DATA_AUTO_RESTART": False,
+        }
     )
     publisher = RecordingPublisher()
     fake_ib = FakeIBClient()
@@ -542,13 +591,19 @@ async def test_price_normalization_rules_scale_payloads() -> None:
 
     assert len(publisher.messages) == 2
 
+    expected_dom_channel = (
+        f"{settings.redis_channel_prefix}{settings.redis_dom_channel}"
+    )
+    expected_ticker_channel = (
+        f"{settings.redis_channel_prefix}{settings.redis_ticker_channel}"
+    )
     dom_payload = next(
-        payload for channel, payload in publisher.messages if channel.endswith("market.dom")
+        payload for channel, payload in publisher.messages if channel == expected_dom_channel
     )
     ticker_payload = next(
         payload
         for channel, payload in publisher.messages
-        if channel.endswith("market.ticker")
+        if channel == expected_ticker_channel
     )
 
     assert dom_payload["subscription_id"] == sub_id
@@ -570,11 +625,15 @@ async def test_price_normalization_rules_scale_payloads() -> None:
 
 
 @pytest.mark.anyio
-async def test_throttle_controls_publish_frequency() -> None:
-    settings = MarketDataServiceSettings(
-        dom_throttle_seconds=0.05,
-        price_throttle_seconds=0.05,
-        auto_restart=False,
+async def test_throttle_controls_publish_frequency(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {
+            "MARKET_DATA_DOM_THROTTLE_SECONDS": 0.05,
+            "MARKET_DATA_PRICE_THROTTLE_SECONDS": 0.05,
+            "MARKET_DATA_AUTO_RESTART": False,
+        }
     )
     publisher = RecordingPublisher()
     fake_ib = FakeIBClient()
@@ -632,12 +691,16 @@ async def test_throttle_controls_publish_frequency() -> None:
 
 
 @pytest.mark.anyio
-async def test_market_data_service_streams_bars() -> None:
-    settings = MarketDataServiceSettings(
-        redis_bar_channel="market.bar",
-        redis_channel_prefix="md.",
-        bar_throttle_seconds=0.0,
-        auto_restart=False,
+async def test_market_data_service_streams_bars(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {
+            "MARKET_DATA_REDIS_BAR_CHANNEL": "market.bar",
+            "MARKET_DATA_REDIS_CHANNEL_PREFIX": "md.",
+            "MARKET_DATA_BAR_THROTTLE_SECONDS": 0.0,
+            "MARKET_DATA_AUTO_RESTART": False,
+        }
     )
     publisher = RecordingPublisher()
     fake_ib = FakeIBClient()
@@ -709,12 +772,15 @@ async def test_market_data_service_streams_bars() -> None:
 
     assert len(publisher.messages) >= 2
     snapshot_channel, snapshot_payload = publisher.messages[0]
-    assert snapshot_channel == "md.market.bar"
+    expected_bar_channel = (
+        f"{settings.redis_channel_prefix}{settings.redis_bar_channel}"
+    )
+    assert snapshot_channel == expected_bar_channel
     assert snapshot_payload["is_snapshot"] is True
     assert len(snapshot_payload["bars"]) == 2
 
     update_channel, update_payload = publisher.messages[-1]
-    assert update_channel == "md.market.bar"
+    assert update_channel == expected_bar_channel
     assert update_payload["is_snapshot"] is False
     assert update_payload["bar"]["close"] == pytest.approx(71.5)
     latest_bar = await service.get_latest_bar(sub_id)
@@ -726,8 +792,12 @@ async def test_market_data_service_streams_bars() -> None:
 
 
 @pytest.mark.anyio
-async def test_get_latest_ticker_snapshot_without_active_subscription() -> None:
-    settings = MarketDataServiceSettings(auto_restart=False)
+async def test_get_latest_ticker_snapshot_without_active_subscription(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {"MARKET_DATA_AUTO_RESTART": False}
+    )
     fake_ib = FakeIBClient()
     service = MarketDataService(
         settings,
@@ -781,8 +851,15 @@ async def test_get_latest_ticker_snapshot_without_active_subscription() -> None:
 
 
 @pytest.mark.anyio
-async def test_get_latest_dom_snapshot_without_active_subscription() -> None:
-    settings = MarketDataServiceSettings(auto_restart=False, default_depth_rows=5)
+async def test_get_latest_dom_snapshot_without_active_subscription(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {
+            "MARKET_DATA_AUTO_RESTART": False,
+            "MARKET_DATA_DEFAULT_DEPTH_ROWS": 5,
+        }
+    )
     fake_ib = FakeIBClient()
     service = MarketDataService(
         settings,
@@ -826,8 +903,12 @@ async def test_get_latest_dom_snapshot_without_active_subscription() -> None:
 
 
 @pytest.mark.anyio
-async def test_get_latest_bar_snapshot_without_active_subscription() -> None:
-    settings = MarketDataServiceSettings(auto_restart=False)
+async def test_get_latest_bar_snapshot_without_active_subscription(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {"MARKET_DATA_AUTO_RESTART": False}
+    )
     fake_ib = FakeIBClient()
     service = MarketDataService(
         settings,
@@ -890,8 +971,15 @@ async def test_get_latest_bar_snapshot_without_active_subscription() -> None:
 
 
 @pytest.mark.anyio
-async def test_fetch_direct_bars_can_disable_regular_trading_hours() -> None:
-    settings = MarketDataServiceSettings(auto_restart=False, default_bar_use_rth=True)
+async def test_fetch_direct_bars_can_disable_regular_trading_hours(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {
+            "MARKET_DATA_AUTO_RESTART": False,
+            "MARKET_DATA_DEFAULT_BAR_USE_RTH": True,
+        }
+    )
     fake_ib = FakeIBClient()
     service = MarketDataService(
         settings,
@@ -939,8 +1027,12 @@ async def test_fetch_direct_bars_can_disable_regular_trading_hours() -> None:
 
 
 @pytest.mark.anyio
-async def test_get_latest_bar_snapshot_reports_reason_on_failure() -> None:
-    settings = MarketDataServiceSettings(auto_restart=False)
+async def test_get_latest_bar_snapshot_reports_reason_on_failure(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {"MARKET_DATA_AUTO_RESTART": False}
+    )
     fake_ib = FakeIBClient()
     service = MarketDataService(
         settings,
@@ -963,8 +1055,12 @@ async def test_get_latest_bar_snapshot_reports_reason_on_failure() -> None:
 
 
 @pytest.mark.anyio
-async def test_bootstrap_subscription_prefers_cached_bars(tmp_path) -> None:
-    settings = MarketDataServiceSettings(auto_restart=False)
+async def test_bootstrap_subscription_prefers_cached_bars(
+    market_data_service_settings_factory, tmp_path
+) -> None:
+    settings = market_data_service_settings_factory(
+        {"MARKET_DATA_AUTO_RESTART": False}
+    )
     fake_ib = FakeIBClient()
     contract_id = "ES-CONTRACT"
 
@@ -1017,8 +1113,15 @@ async def test_bootstrap_subscription_prefers_cached_bars(tmp_path) -> None:
 
 
 @pytest.mark.anyio
-async def test_get_latest_dom_snapshot_reports_reason_on_failure() -> None:
-    settings = MarketDataServiceSettings(auto_restart=False, default_depth_rows=5)
+async def test_get_latest_dom_snapshot_reports_reason_on_failure(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {
+            "MARKET_DATA_AUTO_RESTART": False,
+            "MARKET_DATA_DEFAULT_DEPTH_ROWS": 5,
+        }
+    )
     fake_ib = FakeIBClient()
     service = MarketDataService(
         settings,
@@ -1048,8 +1151,12 @@ async def test_get_latest_dom_snapshot_reports_reason_on_failure() -> None:
 
 
 @pytest.mark.anyio
-async def test_get_latest_ticker_snapshot_reports_reason_on_failure() -> None:
-    settings = MarketDataServiceSettings(auto_restart=False)
+async def test_get_latest_ticker_snapshot_reports_reason_on_failure(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {"MARKET_DATA_AUTO_RESTART": False}
+    )
     fake_ib = FakeIBClient()
     service = MarketDataService(
         settings,
@@ -1079,8 +1186,10 @@ async def test_get_latest_ticker_snapshot_reports_reason_on_failure() -> None:
 
 
 @pytest.mark.anyio
-async def test_default_contract_factory_uses_service_defaults() -> None:
-    settings = MarketDataServiceSettings()
+async def test_default_contract_factory_uses_service_defaults(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory()
     fake_ib = FakeIBClient()
     service = MarketDataService(settings, ib_client_factory=lambda: fake_ib)
 
@@ -1096,10 +1205,14 @@ async def test_default_contract_factory_uses_service_defaults() -> None:
 
 
 @pytest.mark.anyio
-async def test_default_contract_factory_applies_future_defaults_and_metadata() -> None:
-    settings = MarketDataServiceSettings(
-        default_future_exchange="CME",
-        default_future_currency="USD",
+async def test_default_contract_factory_applies_future_defaults_and_metadata(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {
+            "MARKET_DATA_DEFAULT_FUTURE_EXCHANGE": "CME",
+            "MARKET_DATA_DEFAULT_FUTURE_CURRENCY": "USD",
+        }
     )
     fake_ib = FakeIBClient()
     service = MarketDataService(settings, ib_client_factory=lambda: fake_ib)
@@ -1128,8 +1241,12 @@ async def test_default_contract_factory_applies_future_defaults_and_metadata() -
 
 
 @pytest.mark.anyio
-async def test_default_contract_factory_normalises_index_future_routing() -> None:
-    settings = MarketDataServiceSettings(default_future_exchange="CME")
+async def test_default_contract_factory_normalises_index_future_routing(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {"MARKET_DATA_DEFAULT_FUTURE_EXCHANGE": "CME"}
+    )
     fake_ib = FakeIBClient()
     service = MarketDataService(settings, ib_client_factory=lambda: fake_ib)
 

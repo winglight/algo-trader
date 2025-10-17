@@ -5,11 +5,7 @@ from typing import Any, Iterable
 import pytest
 
 from src.ib.market_data import DOMLevel, DOMSnapshot, HistoricalBar
-from src.market_data import (
-    MarketDataService,
-    MarketDataServiceSettings,
-    MarketDataSubscription,
-)
+from src.market_data import MarketDataService, MarketDataSubscription
 
 
 class RecordingPersistenceWorker:
@@ -108,8 +104,12 @@ def anyio_backend() -> str:
 
 
 @pytest.mark.anyio
-async def test_market_data_service_persists_dom_and_bars() -> None:
-    settings = MarketDataServiceSettings(auto_restart=False)
+async def test_market_data_service_persists_dom_and_bars(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {"MARKET_DATA_AUTO_RESTART": False}
+    )
     persistence = RecordingPersistenceWorker()
     client = FakeIBClient()
 

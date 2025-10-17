@@ -25,7 +25,12 @@ from ..redis_client.pubsub import PubSubChannel
 from ..redis_client.settings import RedisSettings
 from ..server.docs_ui import configure_redoc_docs
 from ..server.middleware import RequestIdMiddleware
-from .config import MarketDataApiSettings, load_market_data_settings
+from .config import (
+    MarketDataApiSettings,
+    load_market_data_api_settings,
+    load_market_data_example_defaults,
+    load_market_data_settings,
+)
 from .environment import ensure_market_data_env_loaded
 from .persistence import ParquetPersistenceWorker
 from .query import MarketDataQueryService
@@ -189,11 +194,16 @@ def create_app(
 
     ensure_market_data_env_loaded()
 
-    settings = settings or MarketDataApiSettings()
+    baseline_env = load_market_data_example_defaults()
+    env_map: dict[str, str] = dict(baseline_env)
+    env_map.update(os.environ)
+
+    if settings is None:
+        settings = load_market_data_api_settings(env_map)
     provided_resources = resources
     resources = resources or MarketDataApiResources()
     if provided_resources is None:
-        _auto_configure_redis_manager(resources, os.environ)
+        _auto_configure_redis_manager(resources, env_map)
 
     if provided_resources is None and resources.logging_config is None:
         resources.logging_config = build_logging_config(
@@ -215,7 +225,7 @@ def create_app(
             logger_handle = setup_logging(resources.logging_config)
             app.state.logger = logger_handle
 
-        market_settings = resources.market_data_service_settings or load_market_data_settings()
+        market_settings = resources.market_data_service_settings or load_market_data_settings(env_map)
         resources.market_data_service_settings = market_settings
 
         desired_base_path = Path(market_settings.persistence.base_path)
@@ -287,7 +297,7 @@ def create_app(
         app.state.resources = resources
         app.state.settings = settings
 
-        ib_settings = resources.ib_gateway_settings or IBGatewaySettings.from_env()
+        ib_settings = resources.ib_gateway_settings or IBGatewaySettings.from_env(env=env_map)
         publisher = resources.redis_pubsub
         if publisher is None and active_redis_manager is not None:
             publisher = PubSubChannel(active_redis_manager)

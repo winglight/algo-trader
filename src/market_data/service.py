@@ -32,7 +32,7 @@ from ..ib.market_data import DOMLevel, DOMSnapshot, HistoricalBar, RealTimePrice
 from ..redis_client.pubsub import PubSubChannel
 from .config import MarketDataServiceSettings, MarketDataSubscription
 from .dom_metrics import DOMAnalyticsProcessor
-from .pricing import PriceNormalizationContext
+from .pricing import PriceNormalizationContext, PriceNormalizer
 from .storage import DataUnavailableError, HistoricalDataProvider
 from .persistence import ParquetPersistenceWorker
 
@@ -559,6 +559,9 @@ class MarketDataService:
         self._bar_watermarks: dict[str, str] = {}
         self._passive_configs: dict[str, _PassiveSubscriptionRecord] = {}
         self._dom_processors: dict[str, DOMAnalyticsProcessor] = {}
+        self._price_normalizer = PriceNormalizer(
+            rules=self.settings.price_normalization_rules
+        )
 
     async def startup(self) -> None:
         """Optionally warm up the IB connection."""
@@ -1879,12 +1882,24 @@ class MarketDataService:
         config: MarketDataSubscription,
         metadata: Mapping[str, Any] | None = None,
     ) -> PriceNormalizationContext:
-        return PriceNormalizationContext(scale=1.0, source="default")
+        metadata = metadata or {}
+        return self._price_normalizer.resolve(
+            config.symbol,
+            config.sec_type,
+            metadata,
+        )
 
     @staticmethod
     def _strip_price_annotations(metadata: dict[str, Any]) -> None:
         metadata.pop("price_scale", None)
         metadata.pop("price_scale_source", None)
+
+    @staticmethod
+    def _attach_price_annotations(
+        metadata: dict[str, Any], context: PriceNormalizationContext
+    ) -> None:
+        metadata["price_scale"] = context.scale
+        metadata["price_scale_source"] = context.source
 
     def _normalise_bar_values(
         self,
@@ -2049,6 +2064,7 @@ class MarketDataService:
         metadata = dict(handle.config.metadata or {})
         self._strip_price_annotations(metadata)
         context = self._normalization_context(handle.config, metadata)
+        self._attach_price_annotations(metadata, context)
         for collection in (bids, asks):
             for level in collection:
                 price = level.get("price")
@@ -2081,6 +2097,8 @@ class MarketDataService:
             "metadata": metadata,
             "exchanges": [dict(exchange) for exchange in snapshot.exchanges],
         }
+        payload["price_scale"] = context.scale
+        payload["price_scale_source"] = context.source
         return payload
 
     def _serialize_price_tick(
@@ -2089,6 +2107,7 @@ class MarketDataService:
         metadata = dict(handle.config.metadata or {})
         self._strip_price_annotations(metadata)
         context = self._normalization_context(handle.config, metadata)
+        self._attach_price_annotations(metadata, context)
 
         bid = context.apply(tick.bid)
         ask = context.apply(tick.ask)
@@ -2124,6 +2143,8 @@ class MarketDataService:
             "spread": spread,
             "metadata": metadata,
         }
+        payload["price_scale"] = context.scale
+        payload["price_scale_source"] = context.source
         return payload
 
     def _serialize_bar_snapshot(
@@ -2133,6 +2154,7 @@ class MarketDataService:
         self._strip_price_annotations(metadata)
         context = self._normalization_context(handle.config, metadata)
         bar_payload = [self._export_bar(record) for record in bars]
+        self._attach_price_annotations(metadata, context)
         return {
             "subscription_id": handle.config.subscription_id,
             "symbol": handle.config.symbol,
@@ -2158,6 +2180,7 @@ class MarketDataService:
         self._strip_price_annotations(metadata)
         ctx = context or self._normalization_context(handle.config, metadata)
         bar_payload = self._export_bar(bar)
+        self._attach_price_annotations(metadata, ctx)
         payload = {
             "subscription_id": handle.config.subscription_id,
             "symbol": handle.config.symbol,
@@ -2171,6 +2194,8 @@ class MarketDataService:
             "is_snapshot": False,
             "metadata": metadata,
         }
+        payload["price_scale"] = ctx.scale
+        payload["price_scale_source"] = ctx.source
         return payload
 
 

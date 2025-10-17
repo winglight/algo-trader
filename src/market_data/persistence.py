@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import inspect
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -44,10 +45,12 @@ class ParquetPersistenceWorker:
         self.settings = settings
         self._queue: asyncio.Queue[_PersistenceMessage | None] | None = None
         self._task: asyncio.Task[None] | None = None
-        self._bar_writers: dict[str, ParquetWriter] = {}
-        self._dom_writer: ParquetWriter | None = None
-        self._dom_metrics_writer: ParquetWriter | None = None
+        self._bar_writers: dict[tuple[str, str], ParquetWriter] = {}
+        self._dom_writers: dict[str, ParquetWriter] = {}
+        self._dom_metrics_writers: dict[str, ParquetWriter] = {}
         self._bars_root: Path | None = None
+        self._dom_base_path: Path | None = None
+        self._dom_metrics_base_path: Path | None = None
         self._bar_schema: Any | None = None
         self._dom_schema: Any | None = None
         self._dom_metrics_schema: Any | None = None
@@ -97,10 +100,8 @@ class ParquetPersistenceWorker:
 
         writers: list[ParquetWriter] = []
         writers.extend(self._bar_writers.values())
-        if self._dom_writer is not None:
-            writers.append(self._dom_writer)
-        if self._dom_metrics_writer is not None:
-            writers.append(self._dom_metrics_writer)
+        writers.extend(self._dom_writers.values())
+        writers.extend(self._dom_metrics_writers.values())
 
         for writer in writers:
             with contextlib.suppress(Exception):  # pragma: no cover - defensive
@@ -277,18 +278,8 @@ class ParquetPersistenceWorker:
         self._dom_metrics_schema = dom_metrics_schema
         self._bar_writers.clear()
 
-        self._dom_writer = ParquetWriter(
-            dom_path,
-            dom_schema,
-            partition_columns=self.settings.dom_partition_columns,
-            legacy_file_prefixes=("dom",),
-        )
-        self._dom_metrics_writer = ParquetWriter(
-            dom_metrics_path,
-            dom_metrics_schema,
-            partition_columns=self.settings.dom_metrics_partition_columns,
-            legacy_file_prefixes=("dom_metrics",),
-        )
+        self._dom_base_path = dom_path
+        self._dom_metrics_base_path = dom_metrics_path
 
     async def _enqueue_groups(
         self,
@@ -346,14 +337,14 @@ class ParquetPersistenceWorker:
         pending.clear()
 
         for message in messages:
-            writer = self._resolve_writer(message)
+            writer, partitions = self._resolve_writer(message)
             if writer is None:
                 continue
             try:
                 await asyncio.to_thread(
                     writer.write_batch,
                     message.records,
-                    message.partition_keys,
+                    partitions,
                 )
             except Exception as exc:
                 LOGGER.exception("Failed to write %s batch to Parquet", message.kind)
@@ -377,22 +368,47 @@ class ParquetPersistenceWorker:
         with contextlib.suppress(asyncio.QueueFull):
             queue.put_nowait(None)
 
-    def _resolve_writer(self, message: _PersistenceMessage) -> ParquetWriter | None:
+    def _resolve_writer(
+        self, message: _PersistenceMessage
+    ) -> tuple[ParquetWriter | None, Mapping[str, Any]]:
+        partitions = dict(message.partition_keys)
+        symbol = partitions.get("symbol")
         if message.kind == "bar":
             timeframe = message.timeframe
             if not timeframe:
                 LOGGER.warning("Bar batch missing timeframe; skipping write")
-                return None
-            return self._bar_writer_for(timeframe)
-        if message.kind == "dom":
-            return self._dom_writer
-        if message.kind == "dom_metrics":
-            return self._dom_metrics_writer
-        LOGGER.warning("Unknown persistence kind: %s", message.kind)
-        return None
+                return None, partitions
+            if symbol is None:
+                LOGGER.warning("Bar batch missing symbol; skipping write")
+                return None, partitions
+            writer = self._bar_writer_for(timeframe, str(symbol))
+        elif message.kind == "dom":
+            if symbol is None:
+                LOGGER.warning("DOM batch missing symbol; skipping write")
+                return None, partitions
+            writer = self._dom_writer_for(str(symbol))
+        elif message.kind == "dom_metrics":
+            if symbol is None:
+                LOGGER.warning("DOM metrics batch missing symbol; skipping write")
+                return None, partitions
+            writer = self._dom_metrics_writer_for(str(symbol))
+        else:
+            LOGGER.warning("Unknown persistence kind: %s", message.kind)
+            return None, partitions
 
-    def _bar_writer_for(self, timeframe: str) -> ParquetWriter | None:
-        writer = self._bar_writers.get(timeframe)
+        if writer is None:
+            return None, partitions
+
+        partition_payload = dict(partitions)
+        date_value = partition_payload.get("date")
+        if date_value is not None and hasattr(writer, "date_partition_name"):
+            partition_payload["date"] = _format_partition_component("date", date_value)
+
+        return writer, partition_payload
+
+    def _bar_writer_for(self, timeframe: str, symbol: str) -> ParquetWriter | None:
+        key = (timeframe, symbol)
+        writer = self._bar_writers.get(key)
         if writer is not None:
             return writer
 
@@ -401,7 +417,7 @@ class ParquetPersistenceWorker:
 
         root = self._bars_root or Path(self.settings.base_path)
         timeframe_key = timeframe.replace(" ", "_").replace("/", "-")
-        dataset_dir = root / timeframe_key
+        dataset_dir = root / timeframe_key / _format_partition_component("symbol", symbol)
         dataset_dir.mkdir(parents=True, exist_ok=True)
 
         schema = self._bar_schema
@@ -426,14 +442,155 @@ class ParquetPersistenceWorker:
             )
             self._bar_schema = schema
 
-        writer = ParquetWriter(
+        writer = self._initialise_writer(
             dataset_dir,
             schema,
-            partition_columns=self.settings.bar_partition_columns,
-            legacy_file_prefixes=("bars",),
+            partition_columns=_filtered_partitions(
+                self.settings.bar_partition_columns
+            ),
+            file_prefix="bars",
+            date_partition_name="",
         )
-        self._bar_writers[timeframe] = writer
+        self._bar_writers[key] = writer
         return writer
+
+    def _dom_writer_for(self, symbol: str) -> ParquetWriter | None:
+        writer = self._dom_writers.get(symbol)
+        if writer is not None:
+            return writer
+
+        if ParquetWriter is None or ensure_schema is None:
+            return None
+
+        base_path = self._dom_base_path or Path(self.settings.base_path) / self.settings.dom_subdirectory
+        dataset_dir = base_path / _format_partition_component("symbol", symbol)
+        dataset_dir.mkdir(parents=True, exist_ok=True)
+
+        schema = self._dom_schema
+        if schema is None:
+            schema = ensure_schema(
+                {
+                    "subscription_id": str,
+                    "symbol": str,
+                    "exchange": str,
+                    "currency": str,
+                    "timestamp": "datetime64[us]",
+                    "depth": int,
+                    "mid_price": float,
+                    "spread": float,
+                    "total_bid_size": float,
+                    "total_ask_size": float,
+                    "best_bid_price": float,
+                    "best_bid_size": float,
+                    "best_ask_price": float,
+                    "best_ask_size": float,
+                    "bids": str,
+                    "asks": str,
+                    "metadata": str,
+                    "exchanges": str,
+                }
+            )
+            self._dom_schema = schema
+
+        writer = self._initialise_writer(
+            dataset_dir,
+            schema,
+            partition_columns=_filtered_partitions(
+                self.settings.dom_partition_columns
+            ),
+            file_prefix="dom",
+            date_partition_name="",
+        )
+        self._dom_writers[symbol] = writer
+        return writer
+
+    def _dom_metrics_writer_for(self, symbol: str) -> ParquetWriter | None:
+        writer = self._dom_metrics_writers.get(symbol)
+        if writer is not None:
+            return writer
+
+        if ParquetWriter is None or ensure_schema is None:
+            return None
+
+        base_path = self._dom_metrics_base_path or Path(self.settings.base_path) / "dom_metrics"
+        dataset_dir = base_path / _format_partition_component("symbol", symbol)
+        dataset_dir.mkdir(parents=True, exist_ok=True)
+
+        schema = self._dom_metrics_schema
+        if schema is None:
+            schema = ensure_schema(
+                {
+                    "subscription_id": str,
+                    "symbol": str,
+                    "exchange": str,
+                    "currency": str,
+                    "timestamp": "datetime64[us]",
+                    "mid_price": float,
+                    "spread": float,
+                    "total_bid_size": float,
+                    "total_ask_size": float,
+                    "obi": float,
+                    "ofi": float,
+                    "cvd": float,
+                    "imbalance_ratio": float,
+                    "stacking_intensity_buy": float,
+                    "stacking_intensity_sell": float,
+                    "pulling_intensity_buy": float,
+                    "pulling_intensity_sell": float,
+                    "wall_strength_buy": float,
+                    "wall_strength_sell": float,
+                    "fake_breakout_prob": float,
+                    "delta_mid_price": float,
+                    "delta_spread": float,
+                    "metadata": str,
+                }
+            )
+            self._dom_metrics_schema = schema
+
+        writer = self._initialise_writer(
+            dataset_dir,
+            schema,
+            partition_columns=_filtered_partitions(
+                self.settings.dom_metrics_partition_columns
+            ),
+            file_prefix="dom_metrics",
+            date_partition_name="",
+        )
+        self._dom_metrics_writers[symbol] = writer
+        return writer
+
+    def _initialise_writer(
+        self,
+        path: Path,
+        schema: Any,
+        *,
+        partition_columns: Iterable[str] | Sequence[str],
+        file_prefix: str,
+        date_partition_name: str | None = "date",
+    ) -> ParquetWriter:
+        """Create a :class:`ParquetWriter` compatible with varying constructor signatures."""
+
+        kwargs: dict[str, Any] = {"partition_columns": tuple(partition_columns)}
+
+        try:
+            signature = inspect.signature(ParquetWriter)
+        except (TypeError, ValueError):  # pragma: no cover - C extensions without signature
+            signature = None
+
+        if signature is None:
+            kwargs["file_prefix"] = file_prefix
+            if date_partition_name is not None:
+                kwargs["date_partition_name"] = date_partition_name
+        else:
+            parameters = signature.parameters
+            if "file_prefix" in parameters:
+                kwargs["file_prefix"] = file_prefix
+            if "legacy_file_prefixes" in parameters:
+                kwargs["legacy_file_prefixes"] = (file_prefix,)
+            if date_partition_name is not None and "date_partition_name" in parameters:
+                kwargs["date_partition_name"] = date_partition_name
+
+        return ParquetWriter(path, schema, **kwargs)
 
     def _normalise_bar_record(
         self,
@@ -556,6 +713,16 @@ def _build_dom_metrics_partitions(subscription: MarketDataSubscription) -> Mappi
     return {
         "symbol": subscription.symbol,
     }
+
+
+def _filtered_partitions(columns: Iterable[str] | Sequence[str]) -> tuple[str, ...]:
+    return tuple(column for column in columns if column != "symbol")
+
+
+def _format_partition_component(prefix: str, value: Any) -> str:
+    token = str(value)
+    sanitized = token.replace("/", "_")
+    return f"{prefix}={sanitized}"
 
 
 def _coerce_timestamp(value: Any) -> datetime | None:
