@@ -19,6 +19,7 @@ from src.optimizer_service.models import (
     OptimizerParameterSpace,
     OptimizerTaskDefinition,
 )
+from src.optimizer_service.plan_repository import OPTIMIZER_PLANS_SCHEMA
 from src.optimizer_service.repository import OPTIMIZER_JOBS_SCHEMA
 from src.optimizer_service.service import OptimizerEngine
 
@@ -73,6 +74,7 @@ def _create_test_client() -> tuple[TestClient, DummyPublisher, ImmediateEngine, 
     async def setup_schema() -> None:
         async with engine.begin() as session:
             await session.execute(OPTIMIZER_JOBS_SCHEMA)
+            await session.execute(OPTIMIZER_PLANS_SCHEMA)
 
     asyncio.run(setup_schema())
 
@@ -137,3 +139,60 @@ def test_optimizer_application_endpoints() -> None:
     assert any(channel == "optimizer.result" for channel, _ in publisher.messages)
 
     asyncio.run(engine.dispose())
+
+
+def _build_persistent_resources(tmp_path: Path) -> tuple[OptimizerServiceSettings, OptimizerServiceResources]:
+    db_path = tmp_path / "optimizer.db"
+    db_settings = DatabaseSettings(dsn=f"sqlite:///{db_path}")
+
+    async def setup_schema() -> None:
+        engine = create_async_engine(db_settings)
+        async with engine.begin() as session:
+            await session.execute(OPTIMIZER_JOBS_SCHEMA)
+            await session.execute(OPTIMIZER_PLANS_SCHEMA)
+        await engine.dispose()
+
+    asyncio.run(setup_schema())
+
+    def database_factory() -> Any:
+        return create_async_engine(db_settings)
+
+    resources = OptimizerServiceResources(
+        database_factory=database_factory,
+        publisher=DummyPublisher(),  # type: ignore[arg-type]
+        engine=ImmediateEngine(),
+    )
+
+    settings = OptimizerServiceSettings(
+        strategy_output_dir=str(tmp_path / "strategies"),
+        strategy_package="tests.generated",
+    )
+
+    return settings, resources
+
+
+def test_optimizer_plan_persistence_across_restarts(tmp_path: Path) -> None:
+    settings, resources = _build_persistent_resources(tmp_path)
+
+    def create_client() -> TestClient:
+        fresh_resources = OptimizerServiceResources(
+            database_factory=resources.database_factory,
+            publisher=DummyPublisher(),  # type: ignore[arg-type]
+            engine=ImmediateEngine(),
+        )
+        app = create_app(settings=settings, resources=fresh_resources)
+        return TestClient(app)
+
+    with create_client() as client:
+        created = client.post(
+            "/optimize/plans",
+            json={"name": "Persist", "strategy": "grid", "symbol": "ES"},
+        )
+        assert created.status_code == 201
+        plan_id = created.json()["plan"]["id"]
+
+    with create_client() as client:
+        listing = client.get("/optimize/plans")
+        assert listing.status_code == 200
+        plan_ids = [plan["id"] for plan in listing.json()["plans"]]
+        assert plan_id in plan_ids
