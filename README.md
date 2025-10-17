@@ -6,7 +6,7 @@ Algo Trader 是一个围绕 Interactive Brokers 网关构建的自动化量化�
 ## 当前功能模块
 - **FastAPI 主程序**：`src/server` 提供 `create_app()` 工厂、生命周期管理、认证中间件、WebSocket 集线器及健康检查、文档聚合等路由，能够在启动阶段统一初始化日志、Redis、数据库与内部队列资源。
 - **配置管理**：通过 `AppSettings` 支持从环境变量加载应用元信息、CORS、JWT、托管子服务与 WebSocket 通道配置，便于在 `.env` 或部署环境中集中控制行为。
-- **统一日志**：`src/app_logging` 实现结构化 JSON 日志、按天滚动、`request_id` 上下文绑定与控制台输出开关，可在任意服务中一致化记录关键事件。
+- **统一日志**：`src/app_logging` 实现结构化 JSON 日志、按天滚动、`request_id` 上下文绑定与控制台输出开关，可在任意服务中一致化记录关键事件。默认过滤 IB API 取消订阅错误（代码 300，消息 “Can't find EId”），避免噪声干扰定位真实问题。
 - **Redis 客户端封装**：提供 `RedisSettings`、`RedisClientManager` 与 `PubSubChannel`，涵盖连接初始化、健康检查、JSON 序列化及发布/订阅封装，方便与消息总线集成。
 - **内存任务队列**：`src/queue_manager` 包含可见性超时、指数退避重试与异步 Worker 封装，支持后续订单、风控等子服务调度任务。
 - **数据库访问层**：`src/database` 提供基于异步引擎的会话工厂、仓储基类、初始化/迁移工具，当前默认以 SQLite 适配单元测试，未来可切换到 MariaDB。
