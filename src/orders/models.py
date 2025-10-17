@@ -129,6 +129,7 @@ class OrderRecord(BaseModel):
     pnl: float | None = None
     realized_pnl: float | None = None
     unrealized_pnl: float | None = None
+    rejection_reason: str | None = None
     invoker: str | None = None
     invoker_type: str | None = None
     invoker_status: str | None = None
@@ -170,6 +171,7 @@ class OrderRecord(BaseModel):
         "pnl": "pnl",
         "realized_pnl": "realized_pnl",
         "unrealized_pnl": "unrealized_pnl",
+        "rejection_reason": "rejection_reason",
         "invoker": "invoker",
         "invoker_type": "invoker_type",
         "invoker_status": "invoker_status",
