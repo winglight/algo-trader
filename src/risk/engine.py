@@ -433,7 +433,17 @@ class RiskEngine:
                 stop_candidates.append(stop_loss_price)
             if stop_candidates:
                 threshold = max(stop_candidates)
-                if price <= threshold + tolerance:
+                triggered = price <= threshold + tolerance
+                logger.debug(
+                    "Static stop-loss check | rule=%s symbol=%s side=long price=%s threshold=%s comparator='<=', candidates=%s triggered=%s",
+                    rule.rule_id,
+                    context.symbol,
+                    price,
+                    threshold,
+                    stop_candidates,
+                    triggered,
+                )
+                if triggered:
                     difference = max(threshold - price, 0.0)
                     message = (
                         f"Price {price:.2f} reached stop-loss price {threshold:.2f}"
@@ -454,7 +464,17 @@ class RiskEngine:
                 profit_candidates.append(take_profit_price)
             if profit_candidates:
                 threshold = min(profit_candidates)
-                if price >= threshold - tolerance:
+                triggered = price >= threshold - tolerance
+                logger.debug(
+                    "Static take-profit check | rule=%s symbol=%s side=long price=%s threshold=%s comparator='>=', candidates=%s triggered=%s",
+                    rule.rule_id,
+                    context.symbol,
+                    price,
+                    threshold,
+                    profit_candidates,
+                    triggered,
+                )
+                if triggered:
                     difference = max(price - threshold, 0.0)
                     message = (
                         f"Price {price:.2f} reached take-profit price {threshold:.2f}"
@@ -477,7 +497,17 @@ class RiskEngine:
                 stop_candidates.append(stop_loss_price)
             if stop_candidates:
                 threshold = min(stop_candidates)
-                if price >= threshold - tolerance:
+                triggered = price >= threshold - tolerance
+                logger.debug(
+                    "Static stop-loss check | rule=%s symbol=%s side=short price=%s threshold=%s comparator='>=', candidates=%s triggered=%s",
+                    rule.rule_id,
+                    context.symbol,
+                    price,
+                    threshold,
+                    stop_candidates,
+                    triggered,
+                )
+                if triggered:
                     difference = max(price - threshold, 0.0)
                     message = (
                         f"Price {price:.2f} reached stop-loss price {threshold:.2f}"
@@ -498,7 +528,17 @@ class RiskEngine:
                 profit_candidates.append(take_profit_price)
             if profit_candidates:
                 threshold = max(profit_candidates)
-                if price <= threshold + tolerance:
+                triggered = price <= threshold + tolerance
+                logger.debug(
+                    "Static take-profit check | rule=%s symbol=%s side=short price=%s threshold=%s comparator='<=', candidates=%s triggered=%s",
+                    rule.rule_id,
+                    context.symbol,
+                    price,
+                    threshold,
+                    profit_candidates,
+                    triggered,
+                )
+                if triggered:
                     difference = max(threshold - price, 0.0)
                     message = (
                         f"Price {price:.2f} reached take-profit price {threshold:.2f}"
@@ -560,6 +600,15 @@ class RiskEngine:
                 trailing.price_distance,
                 percent_candidate,
             )
+            logger.debug(
+                "Trailing threshold resolved | rule=%s symbol=%s side=long price=%s loss_threshold=%s profit_threshold=%s percent_candidate=%s",
+                rule.rule_id,
+                context.symbol,
+                price,
+                loss_threshold,
+                profit_threshold,
+                percent_candidate,
+            )
 
             floor_offset = self._coerce_positive(rule.stop_loss_offset) or loss_threshold
             state.stop_floor = context.avg_cost - floor_offset
@@ -614,8 +663,21 @@ class RiskEngine:
                 and stop_distance is not None
                 and stop_distance <= near_threshold
             )
+            triggered = stop_crossed or stop_near
+            logger.debug(
+                "Trailing stop evaluation | rule=%s symbol=%s side=long price=%s comparator='<=', stop_price=%s candidate_stop=%s floor=%s triggered=%s stop_crossed=%s stop_near=%s",
+                rule.rule_id,
+                context.symbol,
+                price,
+                stop_price,
+                candidate_stop,
+                floor,
+                triggered,
+                stop_crossed,
+                stop_near,
+            )
 
-            if stop_crossed or stop_near:
+            if triggered:
                 metrics = {
                     "trailing_stop_price": stop_price,
                     "trailing_take_profit_price": state.trailing_take_profit_price,
@@ -654,6 +716,15 @@ class RiskEngine:
             profit_threshold = self._resolve_trailing_threshold(
                 rule.take_profit_offset,
                 trailing.price_distance,
+                percent_candidate,
+            )
+            logger.debug(
+                "Trailing threshold resolved | rule=%s symbol=%s side=short price=%s loss_threshold=%s profit_threshold=%s percent_candidate=%s",
+                rule.rule_id,
+                context.symbol,
+                price,
+                loss_threshold,
+                profit_threshold,
                 percent_candidate,
             )
 
@@ -710,8 +781,21 @@ class RiskEngine:
                 and stop_distance is not None
                 and stop_distance <= near_threshold
             )
+            triggered = stop_crossed or stop_near
+            logger.debug(
+                "Trailing stop evaluation | rule=%s symbol=%s side=short price=%s comparator='>=', stop_price=%s candidate_stop=%s ceiling=%s triggered=%s stop_crossed=%s stop_near=%s",
+                rule.rule_id,
+                context.symbol,
+                price,
+                stop_price,
+                candidate_stop,
+                ceiling,
+                triggered,
+                stop_crossed,
+                stop_near,
+            )
 
-            if stop_crossed or stop_near:
+            if triggered:
                 metrics = {
                     "trailing_stop_price": stop_price,
                     "trailing_take_profit_price": state.trailing_take_profit_price,
@@ -761,7 +845,17 @@ class RiskEngine:
                 state.peak_price = price
             peak = state.peak_price or price
             stop_price = peak - threshold
-            if price <= stop_price + tolerance:
+            triggered = price <= stop_price + tolerance
+            logger.debug(
+                "ATR trailing stop check | rule=%s symbol=%s side=long price=%s threshold_price=%s comparator='<=', threshold=%s triggered=%s",
+                rule.rule_id,
+                context.symbol,
+                price,
+                stop_price,
+                threshold,
+                triggered,
+            )
+            if triggered:
                 metrics = {
                     "atr": atr_value,
                     "atr_multiplier": multiplier,
@@ -786,7 +880,17 @@ class RiskEngine:
                 state.trough_price = price
             trough = state.trough_price or price
             stop_price = trough + threshold
-            if price >= stop_price - tolerance:
+            triggered = price >= stop_price - tolerance
+            logger.debug(
+                "ATR trailing stop check | rule=%s symbol=%s side=short price=%s threshold_price=%s comparator='>=', threshold=%s triggered=%s",
+                rule.rule_id,
+                context.symbol,
+                price,
+                stop_price,
+                threshold,
+                triggered,
+            )
+            if triggered:
                 metrics = {
                     "atr": atr_value,
                     "atr_multiplier": multiplier,
@@ -834,8 +938,21 @@ class RiskEngine:
             if candidate is not None:
                 values.append(candidate)
         if not values:
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug(
+                    "Resolve trailing threshold | candidates=%s -> None",
+                    candidates,
+                )
             return None
-        return max(values)
+        resolved = max(values)
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug(
+                "Resolve trailing threshold | candidates=%s filtered=%s -> %s",
+                candidates,
+                values,
+                resolved,
+            )
+        return resolved
 
     def _resolve_atr_multiplier(self, rule: RiskRule) -> float | None:
         trailing = rule.trailing_stop
@@ -846,6 +963,11 @@ class RiskEngine:
                 value = None
             else:
                 if math.isfinite(value) and value > 0:
+                    logger.debug(
+                        "Resolved ATR multiplier from trailing config | rule=%s multiplier=%s",
+                        rule.rule_id,
+                        value,
+                    )
                     return value
 
         params = rule.atr_params
@@ -865,9 +987,25 @@ class RiskEngine:
                 break
 
         if candidate is None:
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug(
+                    "Resolved ATR multiplier | rule=%s source=%s -> None",
+                    rule.rule_id,
+                    params,
+                )
             return None
         if not math.isfinite(candidate) or candidate <= 0:
+            logger.debug(
+                "Resolved ATR multiplier rejected | rule=%s value=%s",
+                rule.rule_id,
+                candidate,
+            )
             return None
+        logger.debug(
+            "Resolved ATR multiplier | rule=%s value=%s",
+            rule.rule_id,
+            candidate,
+        )
         return candidate
 
     @staticmethod
