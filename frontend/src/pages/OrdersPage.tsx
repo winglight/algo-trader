@@ -19,6 +19,7 @@ import {
   resetOrderCreation
 } from '@store/slices/ordersSlice';
 import type { CreateOrderArgs } from '@store/thunks/orders';
+import useOrdersRealtime from '../hooks/useOrdersRealtime';
 
 const statusOptions: Array<{ value: 'all' | OrderItem['status']; label: string }> = [
   { value: 'all', label: '全部状态' },
@@ -50,6 +51,10 @@ function OrdersPage() {
   const [orderEntryOpen, setOrderEntryOpen] = useState(false);
   const [orderEntrySymbol, setOrderEntrySymbol] = useState('');
   const [inspectedOrder, setInspectedOrder] = useState<OrderItem | null>(null);
+
+  const ordersReady = ordersState.status === 'succeeded' || ordersState.status === 'loading';
+
+  useOrdersRealtime({ enabled: ordersReady });
 
   useEffect(() => {
     if (ordersState.status === 'idle') {
