@@ -54,7 +54,7 @@ class PriceState:
     def best_price(self) -> float | None:
         """Return the most suitable price for risk calculations."""
 
-        for value in (self.mid_price, self.last, self.bid, self.ask, self.close):
+        for value in (self.last, self.mid_price, self.bid, self.ask, self.close):
             if value is not None:
                 return value
         return None
