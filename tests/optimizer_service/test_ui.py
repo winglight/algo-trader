@@ -38,8 +38,8 @@ def _create_app_with_resources(settings: OptimizerServiceSettings):
     return app, engine
 
 
-def test_optimizer_ui_routes_and_static_assets() -> None:
-    settings = OptimizerServiceSettings()
+def test_optimizer_ui_routes_and_static_assets(optimizer_settings_factory) -> None:
+    settings = optimizer_settings_factory()
     app, engine = _create_app_with_resources(settings)
 
     with TestClient(app) as client:
@@ -59,8 +59,8 @@ def test_optimizer_ui_routes_and_static_assets() -> None:
     asyncio.run(engine.dispose())
 
 
-def test_optimizer_ui_can_be_disabled() -> None:
-    settings = OptimizerServiceSettings(ui_enabled=False)
+def test_optimizer_ui_can_be_disabled(optimizer_settings_factory) -> None:
+    settings = optimizer_settings_factory(ui_enabled=False)
     app, engine = _create_app_with_resources(settings)
 
     with TestClient(app) as client:

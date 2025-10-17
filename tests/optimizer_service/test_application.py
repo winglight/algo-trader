@@ -25,12 +25,14 @@ from src.optimizer_service.service import OptimizerEngine
 
 
 def test_optimizer_app_configures_logging(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    optimizer_settings_factory,
 ) -> None:
     monkeypatch.setenv("LOG_DIRECTORY", str(tmp_path))
     monkeypatch.setenv("LOG_RETENTION_DAYS", "5")
 
-    app = create_app(settings=OptimizerServiceSettings())
+    app = create_app(settings=optimizer_settings_factory())
 
     resources = app.state.resources
     assert resources.logging_config is not None
@@ -67,7 +69,9 @@ class ImmediateEngine(OptimizerEngine):
         )
 
 
-def _create_test_client() -> tuple[TestClient, DummyPublisher, ImmediateEngine, Any]:
+def _create_test_client(
+    settings: OptimizerServiceSettings,
+) -> tuple[TestClient, DummyPublisher, ImmediateEngine, Any]:
     db_settings = DatabaseSettings(dsn="sqlite+memory://")
     engine = create_async_engine(db_settings)
 
@@ -87,14 +91,14 @@ def _create_test_client() -> tuple[TestClient, DummyPublisher, ImmediateEngine, 
         engine=optimizer_engine,
     )
 
-    settings = OptimizerServiceSettings(publish_progress=True, publish_results=True)
     app = create_app(settings=settings, resources=resources)
     client = TestClient(app)
     return client, publisher, optimizer_engine, engine
 
 
-def test_optimizer_application_endpoints() -> None:
-    client, publisher, _, engine = _create_test_client()
+def test_optimizer_application_endpoints(optimizer_settings_factory) -> None:
+    settings = optimizer_settings_factory(publish_progress=True, publish_results=True)
+    client, publisher, _, engine = _create_test_client(settings)
 
     payload = {
         "strategy_id": "sma-crossover",
@@ -135,13 +139,15 @@ def test_optimizer_application_endpoints() -> None:
         result_data = result_response.json()
         assert result_data["result"]["metrics"]["score"] == 6
 
-    assert any(channel == "optimizer.progress" for channel, _ in publisher.messages)
-    assert any(channel == "optimizer.result" for channel, _ in publisher.messages)
+    assert any(channel == settings.progress_channel for channel, _ in publisher.messages)
+    assert any(channel == settings.result_channel for channel, _ in publisher.messages)
 
     asyncio.run(engine.dispose())
 
 
-def _build_persistent_resources(tmp_path: Path) -> tuple[OptimizerServiceSettings, OptimizerServiceResources]:
+def _build_persistent_resources(
+    tmp_path: Path, optimizer_settings_factory
+) -> tuple[OptimizerServiceSettings, OptimizerServiceResources]:
     db_path = tmp_path / "optimizer.db"
     db_settings = DatabaseSettings(dsn=f"sqlite:///{db_path}")
 
@@ -163,7 +169,7 @@ def _build_persistent_resources(tmp_path: Path) -> tuple[OptimizerServiceSetting
         engine=ImmediateEngine(),
     )
 
-    settings = OptimizerServiceSettings(
+    settings = optimizer_settings_factory(
         strategy_output_dir=str(tmp_path / "strategies"),
         strategy_package="tests.generated",
     )
@@ -171,8 +177,10 @@ def _build_persistent_resources(tmp_path: Path) -> tuple[OptimizerServiceSetting
     return settings, resources
 
 
-def test_optimizer_plan_persistence_across_restarts(tmp_path: Path) -> None:
-    settings, resources = _build_persistent_resources(tmp_path)
+def test_optimizer_plan_persistence_across_restarts(
+    tmp_path: Path, optimizer_settings_factory
+) -> None:
+    settings, resources = _build_persistent_resources(tmp_path, optimizer_settings_factory)
 
     def create_client() -> TestClient:
         fresh_resources = OptimizerServiceResources(

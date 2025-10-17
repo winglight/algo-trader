@@ -9,7 +9,6 @@ from fastapi.testclient import TestClient
 from src.database.engine import create_async_engine
 from src.database.settings import DatabaseSettings
 from src.optimizer_service.application import create_app
-from src.optimizer_service.config import OptimizerServiceSettings
 from src.optimizer_service.resources import OptimizerServiceResources
 from src.optimizer_service.plan_repository import OPTIMIZER_PLANS_SCHEMA
 from src.optimizer_service.repository import OPTIMIZER_JOBS_SCHEMA
@@ -47,15 +46,15 @@ def _create_dom_files(base: Path) -> None:
             (dom_root / file_name).write_text("{}", encoding="utf-8")
 
 
-def test_optimizer_optimize_routes(tmp_path, monkeypatch):
+def test_optimizer_optimize_routes(tmp_path, optimizer_settings_factory):
     storage_root = tmp_path / "storage"
     _create_dom_files(storage_root)
-    monkeypatch.setenv("OPTIMIZER_MARKET_DATA_ROOT", str(storage_root))
-    monkeypatch.setenv("OPTIMIZER_MARKET_DATA_DOM_SUBDIR", "dom")
 
-    settings = OptimizerServiceSettings(
+    settings = optimizer_settings_factory(
         strategy_output_dir=str(tmp_path / "strategies"),
         strategy_package="tests.generated",
+        market_data_root=str(storage_root),
+        market_data_dom_subdirectory="dom",
     )
 
     db_settings = DatabaseSettings(dsn="sqlite+memory://")

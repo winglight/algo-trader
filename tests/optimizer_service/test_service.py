@@ -7,7 +7,6 @@ from src.optimizer_service import (
     OptimizerJobRequest,
     OptimizerJobStatus,
     OptimizerService,
-    OptimizerServiceSettings,
 )
 from src.optimizer_service.models import OptimizerParameterSpace
 from src.optimizer_service.service import OptimizerEngine
@@ -49,8 +48,8 @@ class StubEngine(OptimizerEngine):
 
 
 @pytest.mark.anyio("asyncio")
-async def test_submit_job_enqueues_task() -> None:
-    settings = OptimizerServiceSettings()
+async def test_submit_job_enqueues_task(optimizer_settings_factory) -> None:
+    settings = optimizer_settings_factory()
     service = OptimizerService(settings=settings)
     request = OptimizerJobRequest(
         strategy_id="mean-reversion",
@@ -72,8 +71,8 @@ async def test_submit_job_enqueues_task() -> None:
 
 
 @pytest.mark.anyio("asyncio")
-async def test_worker_processes_job_and_publishes_progress() -> None:
-    settings = OptimizerServiceSettings(publish_progress=True, publish_results=True)
+async def test_worker_processes_job_and_publishes_progress(optimizer_settings_factory) -> None:
+    settings = optimizer_settings_factory(publish_progress=True, publish_results=True)
     publisher = StubPublisher()
     engine = StubEngine()
     service = OptimizerService(settings=settings, engine=engine, publisher=publisher)
