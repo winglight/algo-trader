@@ -16,6 +16,7 @@ from ..redis_client.pubsub import PubSubChannel
 from .config import OrdersServiceSettings
 from .models import OrderRecord, OrderSide, OrderSource, OrderStatus, OrderType
 from .repository import OrderRepository
+from .trade_update import TradeUpdate
 
 LOGGER = logging.getLogger(__name__)
 
@@ -82,26 +83,6 @@ class OrderSubmission:
     invoker: str | None = None
     invoker_type: str | None = None
     invoker_price: float | None = None
-
-
-@dataclass(slots=True)
-class TradeUpdate:
-    """Incoming trade update emitted by the IB gateway."""
-
-    ib_order_id: str | int | None
-    status: str | None = None
-    filled: float | None = None
-    remaining: float | None = None
-    avg_fill_price: float | None = None
-    last_fill_price: float | None = None
-    last_fill_quantity: float | None = None
-    commission: float | None = None
-    realized_pnl: float | None = None
-    unrealized_pnl: float | None = None
-    event_time: datetime | None = None
-    message: Mapping[str, Any] | None = None
-    client_order_id: str | None = None
-    order_id: str | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -196,6 +177,9 @@ class OrderExecutionService:
         self._ib_client = None
         if client is not None:
             try:
+                setter = getattr(client, "set_trade_update_handler", None)
+                if callable(setter):
+                    setter(None)
                 await client.disconnect()
             except Exception:  # pragma: no cover - defensive cleanup
                 LOGGER.exception("Failed to disconnect IB client during shutdown")
@@ -344,6 +328,43 @@ class OrderExecutionService:
             else:
                 cancelled += 1
         return BulkCancelResult(cancelled=cancelled, failed=failures)
+
+    async def sync_with_broker(self) -> list[OrderRecord]:
+        """Poll IB for order status updates when realtime events are unavailable."""
+
+        client = await self._ensure_ib_client()
+        updates: list[TradeUpdate] = []
+
+        poll_open = getattr(client, "request_open_orders", None)
+        if callable(poll_open):
+            try:
+                updates.extend(await poll_open())
+            except Exception:  # pragma: no cover - network failure
+                LOGGER.exception("Failed to poll open orders from IB")
+
+        poll_exec = getattr(client, "request_executions", None)
+        if callable(poll_exec):
+            try:
+                updates.extend(await poll_exec())
+            except Exception:  # pragma: no cover - network failure
+                LOGGER.exception("Failed to poll executions from IB")
+
+        processed: list[OrderRecord] = []
+        seen: set[int] = set()
+        for update in updates:
+            try:
+                record = await self.handle_trade_update(update)
+            except OrderExecutionError:
+                LOGGER.exception("Failed to process trade update from IB poll")
+                continue
+            if record is None or record.id is None:
+                continue
+            if record.id in seen:
+                continue
+            seen.add(record.id)
+            processed.append(record)
+
+        return processed
 
     async def handle_trade_update(self, update: TradeUpdate) -> OrderRecord | None:
         """Apply trade updates coming from the IB gateway to persisted orders."""
@@ -619,6 +640,9 @@ class OrderExecutionService:
             if self._ib_client_factory is None:
                 raise OrderExecutionError("IB client factory is not configured")
             client = self._ib_client_factory()
+            setter = getattr(client, "set_trade_update_handler", None)
+            if callable(setter):
+                setter(self.handle_trade_update)
             self._ib_client = client
         return self._ib_client
 

@@ -6,6 +6,7 @@ export interface PanelAction {
   label: string;
   onClick?: () => void;
   variant?: 'primary' | 'default';
+  disabled?: boolean;
 }
 
 export interface PanelCardProps {
@@ -32,7 +33,8 @@ function PanelCard({ title, children, actions, footer, dense = false, className 
                   styles.actionButton,
                   action.variant === 'primary' && styles.primaryAction
                 )}
-                onClick={action.onClick}
+                onClick={action.disabled ? undefined : action.onClick}
+                disabled={action.disabled}
               >
                 {action.label}
               </button>
