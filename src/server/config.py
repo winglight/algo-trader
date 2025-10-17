@@ -6,9 +6,9 @@ import os
 from dataclasses import dataclass, field
 from typing import Mapping, Tuple
 
-from ..common.pricing_defaults import DEFAULT_PRICE_NORMALIZATION_RULES
+from src.common.pricing_defaults import DEFAULT_PRICE_NORMALIZATION_RULES
 
-from .services import ManagedServiceConfig, parse_managed_services
+from src.server.services import ManagedServiceConfig, parse_managed_services
 
 __all__ = [
     "AppSettings",
