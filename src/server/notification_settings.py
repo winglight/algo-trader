@@ -7,17 +7,28 @@ import copy
 import json
 import logging
 from dataclasses import dataclass, field
+from importlib.util import find_spec
 from pathlib import Path
-from typing import Any, Mapping, MutableMapping
+from typing import Any, Mapping, MutableMapping, Sequence
 
 import httpx
+
+if find_spec("database") is not None:  # pragma: no cover - optional package layout
+    from database import BaseRepository
+else:  # pragma: no cover - fallback when executed as part of the src package
+    from src.database import BaseRepository
 
 __all__ = [
     "ChannelPreferences",
     "NotificationSettings",
+    "NotificationSettingsRepository",
     "NotificationSettingsManager",
     "NotificationDispatcher",
 ]
+
+
+_CONFIG_KEY = "notifications.settings"
+_DEFAULT_DESCRIPTION = "Notification delivery preferences"
 
 
 def _bool(value: Any, default: bool = False) -> bool:
@@ -169,6 +180,58 @@ class NotificationSettings:
         )
 
 
+class NotificationSettingsRepository(BaseRepository):
+    """MariaDB-backed persistence for notification preference settings."""
+
+    CONFIG_KEY = _CONFIG_KEY
+    DEFAULT_DESCRIPTION = _DEFAULT_DESCRIPTION
+
+    async def load(self) -> tuple[dict[str, Any], str | None] | None:
+        row = await self.fetch_one(
+            "SELECT config_value, description FROM config WHERE config_key = ?",
+            (self.CONFIG_KEY,),
+        )
+        if row is None:
+            return None
+        if isinstance(row, Mapping):
+            raw_value = row.get("config_value")
+            description = row.get("description")
+        else:
+            raw_value = row[0] if len(row) > 0 else None
+            description = row[1] if len(row) > 1 else None
+
+        if isinstance(raw_value, (bytes, bytearray)):
+            raw_value = raw_value.decode("utf-8")
+
+        if raw_value in (None, ""):
+            return ({}, description)
+
+        try:
+            data = json.loads(str(raw_value))
+        except json.JSONDecodeError as exc:  # pragma: no cover - defensive parsing guard
+            raise ValueError("Stored notification settings payload is invalid JSON") from exc
+
+        if isinstance(data, Mapping):
+            payload = dict(data)
+        else:
+            payload = {}
+
+        return payload, description
+
+    async def save(self, payload: Mapping[str, Any], description: str | None = None) -> None:
+        serialized = json.dumps(dict(payload), ensure_ascii=False)
+        description = description if description is not None else self.DEFAULT_DESCRIPTION
+        result = await self.execute(
+            "UPDATE config SET config_value = ?, description = ? WHERE config_key = ?",
+            (serialized, description, self.CONFIG_KEY),
+        )
+        if getattr(result, "rowcount", 0) == 0:
+            await self.execute(
+                "INSERT INTO config (config_key, config_value, description) VALUES (?, ?, ?)",
+                (self.CONFIG_KEY, serialized, description),
+            )
+
+
 class NotificationSettingsManager:
     """Load and persist notification preference data."""
 
@@ -186,12 +249,15 @@ class NotificationSettingsManager:
         "queue_status": "Queue Status",
     }
 
+    _TELEGRAM_ENABLED_DEFAULTS: Sequence[str] = ("default", "order_filled")
+
     def __init__(
         self,
         *,
         storage_path: str | Path | None = None,
         module_definitions: Mapping[str, str] | None = None,
         logger: logging.Logger | None = None,
+        repository: NotificationSettingsRepository | None = None,
     ) -> None:
         self._path = Path(storage_path) if storage_path else Path("data/notification_settings.json")
         self._logger = logger or logging.getLogger(__name__)
@@ -199,49 +265,141 @@ class NotificationSettingsManager:
         if module_definitions:
             self._definitions.update({str(key): str(value) for key, value in module_definitions.items()})
         self._lock = asyncio.Lock()
-        self._settings = NotificationSettings(
-            modules={key: ChannelPreferences() for key in self._definitions}
+        self._repository = repository
+        self._file_consumed = False
+        self._loaded = False
+        self._description = _DEFAULT_DESCRIPTION
+        self._default_settings = NotificationSettings(
+            modules=self._build_default_modules(),
+            reminder=TradingReminderSettings(),
         )
-        self._load()
+        self._settings = copy.deepcopy(self._default_settings)
 
     @property
     def definitions(self) -> Mapping[str, str]:
         return dict(self._definitions)
 
+    async def configure_repository(
+        self, repository: NotificationSettingsRepository | None
+    ) -> None:
+        async with self._lock:
+            previous_settings = copy.deepcopy(self._settings) if self._loaded else None
+            self._repository = repository
+            if repository is None:
+                return
+            self._loaded = False
+            await self._ensure_loaded_unlocked(prefer=previous_settings)
+
     async def get_settings(self) -> NotificationSettings:
         async with self._lock:
+            await self._ensure_loaded_unlocked()
             return copy.deepcopy(self._settings)
 
     async def update_settings(self, settings: NotificationSettings) -> NotificationSettings:
         async with self._lock:
+            await self._ensure_loaded_unlocked()
             self._settings = copy.deepcopy(settings)
-            self._settings.modules.update(
-                {key: self._settings.modules.get(key, ChannelPreferences()) for key in self._definitions}
-            )
-            self._save_unlocked()
+            for key in self._definitions:
+                if key not in self._settings.modules:
+                    self._settings.modules[key] = self._default_channel_preferences(key)
+            await self._persist_unlocked()
             return copy.deepcopy(self._settings)
 
-    def _load(self) -> None:
+    async def _ensure_loaded_unlocked(
+        self, *, prefer: NotificationSettings | None = None
+    ) -> None:
+        if self._loaded:
+            return
+
+        loaded_mapping: Mapping[str, Any] | None = None
+        description = self._description
+        loaded_from_repository = False
+        update_description = False
+
+        if self._repository is not None:
+            try:
+                record = await self._repository.load()
+            except Exception as exc:  # pragma: no cover - defensive logging
+                self._logger.warning("Failed to load notification settings from repository: %s", exc)
+            else:
+                if record is not None:
+                    loaded_mapping, description = record
+                    loaded_from_repository = True
+                    update_description = not description
+
+        should_persist = False
+        if loaded_mapping is None:
+            file_mapping = self._load_from_file()
+            if file_mapping is not None:
+                loaded_mapping = file_mapping
+                should_persist = True
+            elif prefer is not None:
+                self._settings = copy.deepcopy(prefer)
+                should_persist = True
+            else:
+                self._settings = copy.deepcopy(self._default_settings)
+                should_persist = True
+
+        if loaded_mapping is not None:
+            self._settings = NotificationSettings.from_mapping(
+                loaded_mapping,
+                module_definitions=self._definitions,
+                defaults=self._default_settings,
+            )
+            if loaded_from_repository and not loaded_mapping:
+                should_persist = True
+
+        for key in self._definitions:
+            if key not in self._settings.modules:
+                self._settings.modules[key] = self._default_channel_preferences(key)
+
+        self._description = description or _DEFAULT_DESCRIPTION
+        self._loaded = True
+
+        if self._repository is not None and (should_persist or update_description):
+            await self._persist_unlocked()
+
+    async def _persist_unlocked(self) -> None:
+        if self._repository is None:
+            self._logger.debug(
+                "Notification settings repository not configured; skipping persistence"
+            )
+            return
+        payload = self._settings.to_dict()
+        payload["moduleDefinitions"] = dict(self._definitions)
+        await self._repository.save(payload, self._description or _DEFAULT_DESCRIPTION)
+
+    def _load_from_file(self) -> Mapping[str, Any] | None:
+        if self._file_consumed:
+            return None
+        self._file_consumed = True
         try:
             if not self._path.exists():
-                return
-            raw = json.loads(self._path.read_text(encoding="utf-8"))
-            loaded = NotificationSettings.from_mapping(
-                raw, module_definitions=self._definitions, defaults=self._settings
+                return None
+            raw = self._path.read_text(encoding="utf-8")
+            parsed = json.loads(raw)
+        except FileNotFoundError:
+            return None
+        except Exception as exc:  # pragma: no cover - corrupt file should not crash
+            self._logger.warning("Failed to load notification settings from %s: %s", self._path, exc)
+            return None
+        if not isinstance(parsed, Mapping):
+            self._logger.warning(
+                "Notification settings file %s does not contain an object", self._path
             )
-            self._settings = loaded
-        except Exception as exc:  # pragma: no cover - corrupted file should not crash
-            self._logger.warning("Failed to load notification settings: %s", exc)
+            return None
+        return dict(parsed)
 
-    def _save_unlocked(self) -> None:
-        try:
-            if not self._path.parent.exists():
-                self._path.parent.mkdir(parents=True, exist_ok=True)
-            payload = self._settings.to_dict()
-            payload["moduleDefinitions"] = dict(self._definitions)
-            self._path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        except Exception as exc:  # pragma: no cover - disk failure is non deterministic
-            self._logger.error("Failed to persist notification settings: %s", exc)
+    def _build_default_modules(self) -> dict[str, ChannelPreferences]:
+        modules: dict[str, ChannelPreferences] = {}
+        for key in self._definitions:
+            modules[key] = self._default_channel_preferences(key)
+        return modules
+
+    def _default_channel_preferences(self, key: str) -> ChannelPreferences:
+        if key in self._TELEGRAM_ENABLED_DEFAULTS:
+            return ChannelPreferences(telegram=True)
+        return ChannelPreferences()
 
 
 class NotificationDispatcher:
