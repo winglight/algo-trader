@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
 import re
 from typing import Any, Mapping
 
 from ..common.pricing_defaults import DEFAULT_PRICE_NORMALIZATION_RULES
+from scripts._env_shared import _parse_env_file
 
 __all__ = [
     "MarketDataApiSettings",
@@ -16,6 +18,7 @@ __all__ = [
     "MarketDataSubscription",
     "load_market_data_api_settings",
     "load_market_data_settings",
+    "load_market_data_example_defaults",
 ]
 
 
@@ -41,6 +44,93 @@ def _coerce_int(value: str | None, *, default: int) -> int:
         return int(value)
     except (TypeError, ValueError):
         return default
+
+
+def _stringify_env_value(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if value is None:
+        return ""
+    if isinstance(value, (tuple, list)):
+        return ",".join(str(item) for item in value)
+    if isinstance(value, Mapping):
+        return ",".join(f"{key}={value}" for key, value in value.items())
+    return str(value)
+
+
+def load_market_data_example_defaults() -> dict[str, str]:
+    """Return default environment values for the Market Data service."""
+
+    root_dir = Path(__file__).resolve().parents[2]
+    example_path = root_dir / "config" / "market_data_service.env.example"
+    if example_path.exists():
+        return _parse_env_file(example_path)
+
+    api_defaults = MarketDataApiSettings()
+    service_defaults = MarketDataServiceSettings()
+    persistence_defaults = service_defaults.persistence
+
+    baseline: dict[str, object] = {
+        "MARKET_DATA_APP_NAME": api_defaults.app_name,
+        "MARKET_DATA_APP_VERSION": api_defaults.version,
+        "MARKET_DATA_APP_DEBUG": api_defaults.debug,
+        "MARKET_DATA_DOCS_URL": api_defaults.docs_url,
+        "MARKET_DATA_REDOC_URL": api_defaults.redoc_url,
+        "MARKET_DATA_OPENAPI_URL": api_defaults.openapi_url,
+        "MARKET_DATA_REQUEST_ID_HEADER": api_defaults.request_id_header,
+        "MARKET_DATA_DEFAULT_TIMEFRAME": api_defaults.default_timeframe,
+        "MARKET_DATA_CORS_ENABLED": api_defaults.cors_enabled,
+        "MARKET_DATA_CORS_ALLOW_ORIGINS": api_defaults.cors_allow_origins,
+        "MARKET_DATA_CORS_ALLOW_METHODS": api_defaults.cors_allow_methods,
+        "MARKET_DATA_CORS_ALLOW_HEADERS": api_defaults.cors_allow_headers,
+        "MARKET_DATA_REDIS_DOM_CHANNEL": service_defaults.redis_dom_channel,
+        "MARKET_DATA_REDIS_TICKER_CHANNEL": service_defaults.redis_ticker_channel,
+        "MARKET_DATA_REDIS_BAR_CHANNEL": service_defaults.redis_bar_channel,
+        "MARKET_DATA_REDIS_CHANNEL_PREFIX": service_defaults.redis_channel_prefix,
+        "MARKET_DATA_DEFAULT_DEPTH_ROWS": service_defaults.default_depth_rows,
+        "MARKET_DATA_DOM_THROTTLE_SECONDS": service_defaults.dom_throttle_seconds,
+        "MARKET_DATA_PRICE_THROTTLE_SECONDS": service_defaults.price_throttle_seconds,
+        "MARKET_DATA_BAR_THROTTLE_SECONDS": service_defaults.bar_throttle_seconds,
+        "MARKET_DATA_AUTO_RESTART": service_defaults.auto_restart,
+        "MARKET_DATA_RESTART_DELAY_SECONDS": service_defaults.restart_delay_seconds,
+        "MARKET_DATA_DEFAULT_BAR_SIZE": service_defaults.default_bar_size,
+        "MARKET_DATA_DEFAULT_BAR_DURATION": service_defaults.default_bar_duration,
+        "MARKET_DATA_DEFAULT_BAR_WHAT_TO_SHOW": service_defaults.default_bar_what_to_show,
+        "MARKET_DATA_DEFAULT_BAR_USE_RTH": service_defaults.default_bar_use_rth,
+        "MARKET_DATA_DEFAULT_STOCK_EXCHANGE": service_defaults.default_stock_exchange,
+        "MARKET_DATA_DEFAULT_STOCK_CURRENCY": service_defaults.default_stock_currency,
+        "MARKET_DATA_DEFAULT_FOREX_EXCHANGE": service_defaults.default_forex_exchange,
+        "MARKET_DATA_DEFAULT_FOREX_CURRENCY": service_defaults.default_forex_currency,
+        "MARKET_DATA_DEFAULT_FUTURE_EXCHANGE": service_defaults.default_future_exchange,
+        "MARKET_DATA_DEFAULT_FUTURE_CURRENCY": service_defaults.default_future_currency,
+        "MARKET_DATA_DEFAULT_INDEX_EXCHANGE": service_defaults.default_index_exchange,
+        "MARKET_DATA_DEFAULT_INDEX_CURRENCY": service_defaults.default_index_currency,
+        "MARKET_DATA_PERSISTENCE_ENABLED": persistence_defaults.enabled,
+        "MARKET_DATA_PERSISTENCE_BASE_PATH": persistence_defaults.base_path,
+        "MARKET_DATA_PERSISTENCE_BARS_SUBDIR": persistence_defaults.bars_subdirectory,
+        "MARKET_DATA_PERSISTENCE_DOM_SUBDIR": persistence_defaults.dom_subdirectory,
+        "MARKET_DATA_PERSISTENCE_FLUSH_INTERVAL_SECONDS": (
+            persistence_defaults.flush_interval_seconds
+        ),
+        "MARKET_DATA_PERSISTENCE_MAX_BATCH_SIZE": persistence_defaults.max_batch_size,
+        "MARKET_DATA_PERSISTENCE_MAX_QUEUE_SIZE": persistence_defaults.max_queue_size,
+        "MARKET_DATA_SERVICE_REGISTRY_ENABLED": api_defaults.service_registry_enabled,
+        "MARKET_DATA_SERVICE_REGISTRY_NAME": api_defaults.service_registry_name,
+        "MARKET_DATA_SERVICE_REGISTRY_SCHEME": api_defaults.service_registry_scheme,
+        "MARKET_DATA_SERVICE_REGISTRY_HOST": api_defaults.service_registry_host,
+        "MARKET_DATA_SERVICE_REGISTRY_PORT": api_defaults.service_registry_port,
+        "MARKET_DATA_SERVICE_REGISTRY_URL": api_defaults.service_registry_url,
+        "MARKET_DATA_SERVICE_REGISTRY_KEY": api_defaults.service_registry_key,
+        "MARKET_DATA_SERVICE_REGISTRY_HEARTBEAT": api_defaults.service_registry_heartbeat,
+    }
+
+    if service_defaults.price_normalization_rules:
+        baseline["MARKET_DATA_PRICE_NORMALIZATION_RULES"] = ",".join(
+            f"{symbol}={scale}"
+            for symbol, scale in service_defaults.price_normalization_rules.items()
+        )
+
+    return {key: _stringify_env_value(value) for key, value in baseline.items()}
 
 
 def _parse_price_normalization_rules(
