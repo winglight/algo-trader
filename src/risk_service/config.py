@@ -9,6 +9,11 @@ from typing import Mapping, Tuple
 
 from ..common.pricing_defaults import DEFAULT_PRICE_NORMALIZATION_RULES
 from scripts._env_shared import _parse_env_file
+from scripts.pubsub_channels import (
+    resolve_account_channels,
+    resolve_market_data_channels,
+    resolve_orders_channels,
+)
 
 __all__ = [
     "RiskServiceSettings",
@@ -191,61 +196,111 @@ def _parse_symbol_timeframes(value: str | None) -> Tuple[Tuple[str, str | None],
     return tuple(parsed)
 
 
-def load_risk_service_settings(env: dict[str, str] | None = None) -> RiskServiceSettings:
+def _normalise_env(env: Mapping[str, object] | None) -> dict[str, str]:
+    if env is None:
+        return dict(os.environ)
+    normalised: dict[str, str] = {}
+    for key, value in env.items():
+        if value is None:
+            continue
+        normalised[key] = value if isinstance(value, str) else str(value)
+    return normalised
+
+
+def _build_risk_env(env: Mapping[str, object] | None) -> dict[str, str]:
+    baseline = load_risk_example_defaults()
+    explicit_env = _normalise_env(env)
+
+    helper_env = dict(baseline)
+    helper_env.update(explicit_env)
+
+    merged: dict[str, str] = dict(baseline)
+    market_channels = resolve_market_data_channels(helper_env)
+    merged.update(market_channels)
+
+    orders_channels = resolve_orders_channels(helper_env)
+    merged.update(orders_channels)
+    merged["RISK_ORDERS_CHANNEL_PREFIX"] = orders_channels[
+        "ORDERS_REDIS_CHANNEL_PREFIX"
+    ]
+    merged["RISK_ORDERS_STATUS_CHANNEL"] = orders_channels[
+        "ORDERS_REDIS_STATUS_CHANNEL"
+    ]
+    merged["RISK_ORDERS_FILL_CHANNEL"] = orders_channels[
+        "ORDERS_REDIS_FILL_CHANNEL"
+    ]
+
+    account_channels = resolve_account_channels(helper_env)
+    merged.update(account_channels)
+
+    merged.update(explicit_env)
+    return merged
+
+
+def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskServiceSettings:
     """Load :class:`RiskServiceSettings` from environment variables."""
 
-    env = env or os.environ
+    env_map = _build_risk_env(env)
     defaults = RiskServiceSettings()
 
-    app_name = env.get("RISK_APP_NAME", defaults.app_name)
-    version = env.get("RISK_APP_VERSION", defaults.version)
-    debug = _coerce_bool(env.get("RISK_APP_DEBUG"), default=defaults.debug)
+    app_name = env_map.get("RISK_APP_NAME", defaults.app_name)
+    version = env_map.get("RISK_APP_VERSION", defaults.version)
+    debug = _coerce_bool(env_map.get("RISK_APP_DEBUG"), default=defaults.debug)
 
-    docs_url = env.get("RISK_DOCS_URL", defaults.docs_url or "") or None
-    redoc_url = env.get("RISK_REDOC_URL", defaults.redoc_url or "") or None
+    docs_url = env_map.get("RISK_DOCS_URL", defaults.docs_url or "") or None
+    redoc_url = env_map.get("RISK_REDOC_URL", defaults.redoc_url or "") or None
     if docs_url is None and redoc_url is not None:
         docs_url = redoc_url
     if redoc_url is None:
         redoc_url = docs_url
-    openapi_url = env.get("RISK_OPENAPI_URL", defaults.openapi_url)
+    openapi_url = env_map.get("RISK_OPENAPI_URL", defaults.openapi_url)
 
-    cors_enabled = _coerce_bool(env.get("RISK_CORS_ENABLED"), default=defaults.cors_enabled)
+    cors_enabled = _coerce_bool(
+        env_map.get("RISK_CORS_ENABLED"), default=defaults.cors_enabled
+    )
     cors_allow_origins = (
-        _split_env_list(env.get("RISK_CORS_ALLOW_ORIGINS")) or defaults.cors_allow_origins
+        _split_env_list(env_map.get("RISK_CORS_ALLOW_ORIGINS"))
+        or defaults.cors_allow_origins
     )
     cors_allow_methods = (
-        _split_env_list(env.get("RISK_CORS_ALLOW_METHODS")) or defaults.cors_allow_methods
+        _split_env_list(env_map.get("RISK_CORS_ALLOW_METHODS"))
+        or defaults.cors_allow_methods
     )
     cors_allow_headers = (
-        _split_env_list(env.get("RISK_CORS_ALLOW_HEADERS")) or defaults.cors_allow_headers
+        _split_env_list(env_map.get("RISK_CORS_ALLOW_HEADERS"))
+        or defaults.cors_allow_headers
     )
 
-    alerts_channel = env.get("RISK_ALERTS_CHANNEL", defaults.alerts_channel)
-    metrics_channel = env.get("RISK_METRICS_CHANNEL", defaults.metrics_channel)
+    alerts_channel = env_map.get("RISK_ALERTS_CHANNEL", defaults.alerts_channel)
+    metrics_channel = env_map.get("RISK_METRICS_CHANNEL", defaults.metrics_channel)
     publish_metrics = _coerce_bool(
-        env.get("RISK_PUBLISH_METRICS"), default=defaults.publish_metrics
+        env_map.get("RISK_PUBLISH_METRICS"), default=defaults.publish_metrics
     )
-    history_limit = int(env.get("RISK_EVENT_HISTORY_LIMIT", defaults.event_history_limit))
+    history_limit = int(
+        env_map.get("RISK_EVENT_HISTORY_LIMIT", defaults.event_history_limit)
+    )
     performance_metric_keys = tuple(
-        key for key in _split_env_list(env.get("RISK_PERFORMANCE_METRICS")) or defaults.performance_metric_keys
+        key
+        for key in _split_env_list(env_map.get("RISK_PERFORMANCE_METRICS"))
+        or defaults.performance_metric_keys
     )
-    market_data_channel_prefix = env.get(
+    market_data_channel_prefix = env_map.get(
         "MARKET_DATA_REDIS_CHANNEL_PREFIX", defaults.market_data_channel_prefix
     )
-    market_data_dom_channel = env.get(
+    market_data_dom_channel = env_map.get(
         "MARKET_DATA_REDIS_DOM_CHANNEL", defaults.market_data_dom_channel
     )
-    market_data_ticker_channel = env.get(
+    market_data_ticker_channel = env_map.get(
         "MARKET_DATA_REDIS_TICKER_CHANNEL", defaults.market_data_ticker_channel
     )
-    market_data_bar_channel = env.get(
+    market_data_bar_channel = env_map.get(
         "MARKET_DATA_REDIS_BAR_CHANNEL", defaults.market_data_bar_channel
     )
-    market_data_rest_base_url = env.get(
+    market_data_rest_base_url = env_map.get(
         "RISK_MARKET_DATA_BASE_URL",
         defaults.market_data_rest_base_url or "",
     ) or None
-    market_data_rest_timeout_raw = env.get("RISK_MARKET_DATA_TIMEOUT")
+    market_data_rest_timeout_raw = env_map.get("RISK_MARKET_DATA_TIMEOUT")
     market_data_rest_timeout = _coerce_optional_float(
         market_data_rest_timeout_raw,
         default=defaults.market_data_rest_timeout,
@@ -253,52 +308,52 @@ def load_risk_service_settings(env: dict[str, str] | None = None) -> RiskService
     if market_data_rest_timeout is None:
         market_data_rest_timeout = defaults.market_data_rest_timeout
     market_data_rest_instruments = (
-        _parse_symbol_timeframes(env.get("RISK_MARKET_DATA_SYMBOLS"))
+        _parse_symbol_timeframes(env_map.get("RISK_MARKET_DATA_SYMBOLS"))
         or defaults.market_data_rest_instruments
     )
     dom_throttle_seconds = _coerce_optional_float(
-        env.get("RISK_MARKET_DATA_DOM_THROTTLE_SECONDS"),
+        env_map.get("RISK_MARKET_DATA_DOM_THROTTLE_SECONDS"),
         default=defaults.market_data_dom_throttle_seconds,
     )
     ticker_throttle_seconds = _coerce_optional_float(
-        env.get("RISK_MARKET_DATA_TICKER_THROTTLE_SECONDS"),
+        env_map.get("RISK_MARKET_DATA_TICKER_THROTTLE_SECONDS"),
         default=defaults.market_data_ticker_throttle_seconds,
     )
     bar_throttle_seconds = _coerce_optional_float(
-        env.get("RISK_MARKET_DATA_BAR_THROTTLE_SECONDS"),
+        env_map.get("RISK_MARKET_DATA_BAR_THROTTLE_SECONDS"),
         default=defaults.market_data_bar_throttle_seconds,
     )
-    orders_channel_prefix = env.get(
+    orders_channel_prefix = env_map.get(
         "RISK_ORDERS_CHANNEL_PREFIX",
-        env.get("ORDERS_REDIS_CHANNEL_PREFIX", defaults.orders_channel_prefix),
+        env_map.get("ORDERS_REDIS_CHANNEL_PREFIX", defaults.orders_channel_prefix),
     )
-    orders_status_channel = env.get(
+    orders_status_channel = env_map.get(
         "RISK_ORDERS_STATUS_CHANNEL",
-        env.get("ORDERS_REDIS_STATUS_CHANNEL", defaults.orders_status_channel),
+        env_map.get("ORDERS_REDIS_STATUS_CHANNEL", defaults.orders_status_channel),
     )
-    orders_fill_channel = env.get(
+    orders_fill_channel = env_map.get(
         "RISK_ORDERS_FILL_CHANNEL",
-        env.get("ORDERS_REDIS_FILL_CHANNEL", defaults.orders_fill_channel),
+        env_map.get("ORDERS_REDIS_FILL_CHANNEL", defaults.orders_fill_channel),
     )
-    orders_rest_base_url = env.get(
+    orders_rest_base_url = env_map.get(
         "RISK_ORDERS_BASE_URL",
         defaults.orders_rest_base_url or "",
     ) or None
-    orders_rest_timeout_raw = env.get("RISK_ORDERS_TIMEOUT")
+    orders_rest_timeout_raw = env_map.get("RISK_ORDERS_TIMEOUT")
     orders_rest_timeout = _coerce_optional_float(
         orders_rest_timeout_raw,
         default=defaults.orders_rest_timeout,
     )
     if orders_rest_timeout is None:
         orders_rest_timeout = defaults.orders_rest_timeout
-    account_channel_prefix = env.get(
+    account_channel_prefix = env_map.get(
         "ACCOUNT_REDIS_CHANNEL_PREFIX", defaults.account_channel_prefix
     )
-    account_positions_channel = env.get(
+    account_positions_channel = env_map.get(
         "ACCOUNT_REDIS_POSITIONS_CHANNEL", defaults.account_positions_channel
     )
     price_normalization_rules = _parse_price_normalization_rules(
-        env.get("RISK_PRICE_NORMALIZATION_RULES"),
+        env_map.get("RISK_PRICE_NORMALIZATION_RULES"),
         default=defaults.price_normalization_rules,
     )
 
@@ -313,7 +368,7 @@ def load_risk_service_settings(env: dict[str, str] | None = None) -> RiskService
         cors_allow_origins=cors_allow_origins,
         cors_allow_methods=cors_allow_methods,
         cors_allow_headers=cors_allow_headers,
-        request_id_header=env.get("RISK_REQUEST_ID_HEADER", defaults.request_id_header),
+        request_id_header=env_map.get("RISK_REQUEST_ID_HEADER", defaults.request_id_header),
         alerts_channel=alerts_channel,
         metrics_channel=metrics_channel,
         publish_metrics=publish_metrics,
@@ -338,33 +393,33 @@ def load_risk_service_settings(env: dict[str, str] | None = None) -> RiskService
         account_positions_channel=account_positions_channel,
         price_normalization_rules=price_normalization_rules,
         service_registry_enabled=_coerce_bool(
-            env.get("RISK_SERVICE_REGISTRY_ENABLED"),
+            env_map.get("RISK_SERVICE_REGISTRY_ENABLED"),
             default=defaults.service_registry_enabled,
         ),
-        service_registry_name=env.get(
+        service_registry_name=env_map.get(
             "RISK_SERVICE_REGISTRY_NAME", defaults.service_registry_name
         ),
-        service_registry_scheme=env.get(
+        service_registry_scheme=env_map.get(
             "RISK_SERVICE_REGISTRY_SCHEME", defaults.service_registry_scheme
         ),
-        service_registry_host=env.get(
+        service_registry_host=env_map.get(
             "RISK_SERVICE_REGISTRY_HOST", defaults.service_registry_host
         ),
         service_registry_port=int(
-            env.get(
+            env_map.get(
                 "RISK_SERVICE_REGISTRY_PORT",
                 str(defaults.service_registry_port),
             )
         ),
         service_registry_url=(
-            env.get("RISK_SERVICE_REGISTRY_URL", defaults.service_registry_url or "")
+            env_map.get("RISK_SERVICE_REGISTRY_URL", defaults.service_registry_url or "")
             or None
         ),
-        service_registry_key=env.get(
+        service_registry_key=env_map.get(
             "RISK_SERVICE_REGISTRY_KEY", defaults.service_registry_key
         ),
         service_registry_heartbeat=float(
-            env.get(
+            env_map.get(
                 "RISK_SERVICE_REGISTRY_HEARTBEAT",
                 str(defaults.service_registry_heartbeat),
             )
