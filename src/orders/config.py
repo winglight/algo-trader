@@ -100,87 +100,102 @@ def load_orders_example_defaults() -> dict[str, str]:
     return {key: _stringify_env_value(value) for key, value in baseline.items()}
 
 
+def _normalise_env(env: dict[str, str] | None) -> dict[str, str]:
+    if env is None:
+        return dict(os.environ)
+    return {key: (value if isinstance(value, str) else str(value)) for key, value in env.items() if value is not None}
+
+
 def load_orders_settings(env: dict[str, str] | None = None) -> OrdersServiceSettings:
     """Load :class:`OrdersServiceSettings` from environment variables."""
 
-    env = env or os.environ
+    baseline = load_orders_example_defaults()
+    explicit_env = _normalise_env(env)
+
+    env_map: dict[str, str] = dict(baseline)
+    env_map.update(explicit_env)
+
     defaults = OrdersServiceSettings()
 
-    docs_url = env.get("ORDERS_DOCS_URL", defaults.docs_url or "") or None
-    redoc_url = env.get("ORDERS_REDOC_URL", defaults.redoc_url or "") or None
+    docs_url = env_map.get("ORDERS_DOCS_URL", defaults.docs_url or "") or None
+    redoc_url = env_map.get("ORDERS_REDOC_URL", defaults.redoc_url or "") or None
     if docs_url is None and redoc_url is not None:
         docs_url = redoc_url
     if redoc_url is None:
         redoc_url = docs_url
 
     return OrdersServiceSettings(
-        app_name=env.get("ORDERS_APP_NAME", defaults.app_name),
-        version=env.get("ORDERS_APP_VERSION", defaults.version),
-        debug=_coerce_bool(env.get("ORDERS_APP_DEBUG"), default=defaults.debug),
+        app_name=env_map.get("ORDERS_APP_NAME", defaults.app_name),
+        version=env_map.get("ORDERS_APP_VERSION", defaults.version),
+        debug=_coerce_bool(env_map.get("ORDERS_APP_DEBUG"), default=defaults.debug),
         docs_url=docs_url,
         redoc_url=redoc_url,
-        openapi_url=env.get("ORDERS_OPENAPI_URL", defaults.openapi_url),
-        request_id_header=env.get("ORDERS_REQUEST_ID_HEADER", defaults.request_id_header),
-        redis_status_channel=env.get(
+        openapi_url=env_map.get("ORDERS_OPENAPI_URL", defaults.openapi_url),
+        request_id_header=env_map.get(
+            "ORDERS_REQUEST_ID_HEADER", defaults.request_id_header
+        ),
+        redis_status_channel=env_map.get(
             "ORDERS_REDIS_STATUS_CHANNEL", defaults.redis_status_channel
         ),
-        redis_fill_channel=env.get(
+        redis_fill_channel=env_map.get(
             "ORDERS_REDIS_FILL_CHANNEL", defaults.redis_fill_channel
         ),
-        redis_channel_prefix=env.get(
+        redis_channel_prefix=env_map.get(
             "ORDERS_REDIS_CHANNEL_PREFIX", defaults.redis_channel_prefix
         ),
-        default_stock_exchange=env.get(
+        default_stock_exchange=env_map.get(
             "ORDERS_DEFAULT_STOCK_EXCHANGE", defaults.default_stock_exchange
         ),
-        default_stock_currency=env.get(
+        default_stock_currency=env_map.get(
             "ORDERS_DEFAULT_STOCK_CURRENCY", defaults.default_stock_currency
         ),
-        default_future_exchange=env.get(
+        default_future_exchange=env_map.get(
             "ORDERS_DEFAULT_FUTURE_EXCHANGE", defaults.default_future_exchange
         ),
-        default_future_currency=env.get(
+        default_future_currency=env_map.get(
             "ORDERS_DEFAULT_FUTURE_CURRENCY", defaults.default_future_currency
         ),
-        default_time_in_force=env.get(
+        default_time_in_force=env_map.get(
             "ORDERS_DEFAULT_TIF", defaults.default_time_in_force
         ),
         enable_status_events=_coerce_bool(
-            env.get("ORDERS_ENABLE_STATUS_EVENTS"),
+            env_map.get("ORDERS_ENABLE_STATUS_EVENTS"),
             default=defaults.enable_status_events,
         ),
         enable_fill_events=_coerce_bool(
-            env.get("ORDERS_ENABLE_FILL_EVENTS"),
+            env_map.get("ORDERS_ENABLE_FILL_EVENTS"),
             default=defaults.enable_fill_events,
         ),
         service_registry_enabled=_coerce_bool(
-            env.get("ORDERS_SERVICE_REGISTRY_ENABLED"),
+            env_map.get("ORDERS_SERVICE_REGISTRY_ENABLED"),
             default=defaults.service_registry_enabled,
         ),
-        service_registry_name=env.get(
+        service_registry_name=env_map.get(
             "ORDERS_SERVICE_REGISTRY_NAME", defaults.service_registry_name
         ),
-        service_registry_scheme=env.get(
+        service_registry_scheme=env_map.get(
             "ORDERS_SERVICE_REGISTRY_SCHEME", defaults.service_registry_scheme
         ),
-        service_registry_host=env.get(
+        service_registry_host=env_map.get(
             "ORDERS_SERVICE_REGISTRY_HOST", defaults.service_registry_host
         ),
         service_registry_port=int(
-            env.get(
+            env_map.get(
                 "ORDERS_SERVICE_REGISTRY_PORT",
                 str(defaults.service_registry_port),
             )
         ),
         service_registry_url=(
-            env.get("ORDERS_SERVICE_REGISTRY_URL", defaults.service_registry_url or "")
+            env_map.get(
+                "ORDERS_SERVICE_REGISTRY_URL", defaults.service_registry_url or ""
+            )
             or None
         ),
-        service_registry_key=env.get(
+        service_registry_key=env_map.get(
             "ORDERS_SERVICE_REGISTRY_KEY", defaults.service_registry_key
         ),
         service_registry_heartbeat=float(
-            env.get(
+            env_map.get(
                 "ORDERS_SERVICE_REGISTRY_HEARTBEAT",
                 str(defaults.service_registry_heartbeat),
             )
