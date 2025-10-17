@@ -61,6 +61,8 @@ def extract_index_future_root(symbol: str | None) -> str:
     if symbol is None:
         return ""
     token = str(symbol).strip().upper()
+    if token.startswith("FUT:"):
+        token = token[4:]
     if not token:
         return ""
     letters = "".join(ch for ch in token if ch.isalpha())
