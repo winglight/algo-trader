@@ -14,6 +14,7 @@ from ..common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
 if TYPE_CHECKING:  # pragma: no cover - for typing only
     from ..database.engine import AsyncEngine
     from ..redis_client.pubsub import PubSubChannel
+    from ..strategy.orders_client import AsyncOrdersClient
     from .state import RiskStateStore
     from .subscribers import RiskDataMonitor
 
@@ -33,3 +34,4 @@ class RiskServiceResources:
     state_store: "RiskStateStore" | None = None
     monitor: "RiskDataMonitor" | None = None
     market_data_helper: MarketDataSubscriptionBootstrapper | None = None
+    orders_client: "AsyncOrdersClient" | None = None

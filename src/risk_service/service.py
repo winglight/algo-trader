@@ -11,14 +11,21 @@ from typing import Iterable, Mapping, MutableMapping, Protocol, Sequence, TYPE_C
 
 from sqlalchemy.exc import IntegrityError
 
+from ..orders.models import OrderSource
 from ..risk.engine import (
     OrderEvaluationContext,
     PositionRiskContext,
     RiskDecision,
     RiskEngine,
 )
-from ..risk.models import RiskActionType, RiskEvent, RiskEventLevel, RiskRule
+from ..risk.models import RiskAction, RiskActionType, RiskEvent, RiskEventLevel, RiskRule
 from ..risk.repository import RiskRuleRepository
+from ..strategy.orders_client import (
+    OrderSubmissionRequest,
+    OrdersClientError,
+    OrdersClientResponseError,
+    OrdersClientUnavailable,
+)
 from .config import RiskServiceSettings
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -49,6 +56,13 @@ class RiskRuleConflictError(RuntimeError):
 class Publisher(Protocol):  # pragma: no cover - typing protocol
     async def publish(self, channel: str, message: Mapping[str, object]) -> int:  # noqa: D401
         """Publish a message to the configured Redis channel."""
+
+
+class OrdersClient(Protocol):  # pragma: no cover - typing protocol
+    async def submit_order(
+        self, submission: "OrderSubmissionRequest"
+    ) -> Mapping[str, object]:  # noqa: D401
+        """Submit an order to the downstream orders service."""
 
 
 @dataclass(slots=True)
@@ -180,23 +194,29 @@ class RiskService:
         publisher: Publisher | None = None,
         repository: RiskRuleRepository | None = None,
         state_store: "RiskStateStore" | None = None,
+        orders_client: OrdersClient | None = None,
     ) -> None:
         self.settings = settings or RiskServiceSettings()
         self.engine = engine or RiskEngine()
         self._publisher = publisher
         self._repository = repository
         self._state_store = state_store
+        self._orders_client = orders_client
         self._tracker = RiskPerformanceTracker(
             history_limit=self.settings.event_history_limit,
             tracked_metrics=self.settings.performance_metric_keys,
         )
         self._lock = asyncio.Lock()
+        self._order_queue: deque[_PendingOrder] = deque()
 
     def set_publisher(self, publisher: Publisher | None) -> None:
         self._publisher = publisher
 
     def set_repository(self, repository: RiskRuleRepository | None) -> None:
         self._repository = repository
+
+    def set_orders_client(self, client: OrdersClient | None) -> None:
+        self._orders_client = client
 
     def set_state_store(self, store: "RiskStateStore" | None) -> None:
         self._state_store = store
@@ -335,6 +355,7 @@ class RiskService:
                     self.settings.metrics_channel,
                     self._serialize_snapshot(snapshot),
                 )
+        await self._dispatch_order_actions(events)
 
     def _serialize_event(self, event: RiskEvent) -> Mapping[str, object]:
         return {
@@ -378,3 +399,118 @@ class RiskService:
                 for rule_id, metrics in snapshot.rule_metrics.items()
             },
         }
+
+    async def _dispatch_order_actions(self, events: Sequence[RiskEvent]) -> None:
+        client = self._orders_client
+        if client is None:
+            return
+
+        for event in events:
+            for action in event.actions:
+                if action.action not in {
+                    RiskActionType.CLOSE_POSITION,
+                    RiskActionType.REDUCE_POSITION,
+                }:
+                    continue
+                submission = self._build_order_submission(event, action)
+                if submission is None:
+                    continue
+                self._order_queue.append(
+                    _PendingOrder(event=event, action=action, submission=submission)
+                )
+
+        if not self._order_queue:
+            return
+
+        await self._process_order_queue(client)
+
+    def _build_order_submission(
+        self, event: RiskEvent, action: RiskAction
+    ) -> "OrderSubmissionRequest" | None:
+        side = action.side
+        quantity = action.quantity
+        if side is None:
+            LOGGER.warning(
+                "Risk order action missing side; skipping submission | rule_id=%s action=%s symbol=%s",
+                event.rule_id,
+                action.action.value,
+                action.symbol,
+            )
+            return None
+        if quantity is None or quantity <= 0:
+            LOGGER.warning(
+                "Risk order action missing quantity; skipping submission | rule_id=%s action=%s symbol=%s quantity=%s",
+                event.rule_id,
+                action.action.value,
+                action.symbol,
+                quantity,
+            )
+            return None
+
+        notes = action.description or event.message
+        submission = OrderSubmissionRequest(
+            symbol=action.symbol,
+            side=side,
+            quantity=abs(quantity),
+            order_source=OrderSource.RISK,
+            rule_id=event.rule_id,
+            notes=notes,
+        )
+        return submission
+
+    async def _process_order_queue(self, client: OrdersClient) -> None:
+        for _ in range(len(self._order_queue)):
+            pending = self._order_queue.popleft()
+            try:
+                await client.submit_order(pending.submission)
+            except OrdersClientUnavailable:
+                LOGGER.warning(
+                    "Orders service unavailable; will retry risk action | rule_id=%s action=%s symbol=%s quantity=%s",
+                    pending.event.rule_id,
+                    pending.action.action.value,
+                    pending.submission.symbol,
+                    pending.submission.quantity,
+                )
+                self._order_queue.appendleft(pending)
+                break
+            except OrdersClientResponseError as exc:
+                LOGGER.error(
+                    "Orders service rejected risk action | rule_id=%s action=%s symbol=%s quantity=%s status=%s detail=%s",
+                    pending.event.rule_id,
+                    pending.action.action.value,
+                    pending.submission.symbol,
+                    pending.submission.quantity,
+                    getattr(exc, "status_code", None),
+                    getattr(exc, "detail", None),
+                )
+            except OrdersClientError:
+                LOGGER.exception(
+                    "Orders client failure while submitting risk action | rule_id=%s action=%s",
+                    pending.event.rule_id,
+                    pending.action.action.value,
+                )
+                self._order_queue.appendleft(pending)
+                break
+            except Exception:
+                LOGGER.exception(
+                    "Unexpected error while submitting risk action | rule_id=%s action=%s",
+                    pending.event.rule_id,
+                    pending.action.action.value,
+                )
+                self._order_queue.appendleft(pending)
+                break
+            else:
+                LOGGER.info(
+                    "Submitted risk order | rule_id=%s action=%s symbol=%s quantity=%s",
+                    pending.event.rule_id,
+                    pending.action.action.value,
+                    pending.submission.symbol,
+                    pending.submission.quantity,
+                )
+
+
+@dataclass(slots=True)
+class _PendingOrder:
+    event: RiskEvent
+    action: RiskAction
+    submission: "OrderSubmissionRequest"
