@@ -145,6 +145,16 @@ class RiskDataMonitor:
             market_price=market_price,
             unrealized_pnl=unrealized,
         )
+        if market_price is not None:
+            LOGGER.debug(
+                "Evaluating position context | symbol=%s market_price=%s avg_cost=%s price_scale=%s position_found=%s price_found=%s",
+                position.symbol,
+                market_price,
+                position.avg_cost,
+                position.price_scale,
+                position is not None,
+                price is not None,
+            )
         try:
             await self._service.evaluate_position(context)
         except Exception:  # pragma: no cover - defensive logging
