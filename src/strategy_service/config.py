@@ -5,9 +5,10 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Tuple
+from typing import Mapping, Tuple
 
 from scripts._env_shared import _parse_env_file
+from scripts.pubsub_channels import resolve_market_data_channels, resolve_orders_channels
 
 __all__ = [
     "StrategyServiceSettings",
@@ -179,85 +180,123 @@ def _parse_symbol_timeframes(value: str | None) -> Tuple[Tuple[str, str | None],
     return tuple(parsed)
 
 
+def _normalise_env(env: Mapping[str, object] | None) -> dict[str, str]:
+    if env is None:
+        return dict(os.environ)
+    normalised: dict[str, str] = {}
+    for key, value in env.items():
+        if value is None:
+            continue
+        normalised[key] = value if isinstance(value, str) else str(value)
+    return normalised
+
+
+def _build_strategy_env(env: Mapping[str, object] | None) -> dict[str, str]:
+    baseline = load_strategy_example_defaults()
+    explicit_env = _normalise_env(env)
+
+    helper_env = dict(baseline)
+    helper_env.update(explicit_env)
+
+    merged: dict[str, str] = dict(baseline)
+    market_channels = resolve_market_data_channels(helper_env)
+    merged.update(market_channels)
+
+    orders_channels = resolve_orders_channels(helper_env)
+    merged.update(orders_channels)
+    merged["STRATEGY_ORDERS_CHANNEL_PREFIX"] = orders_channels[
+        "ORDERS_REDIS_CHANNEL_PREFIX"
+    ]
+    merged["STRATEGY_ORDERS_STATUS_CHANNEL"] = orders_channels[
+        "ORDERS_REDIS_STATUS_CHANNEL"
+    ]
+    merged["STRATEGY_ORDERS_FILL_CHANNEL"] = orders_channels[
+        "ORDERS_REDIS_FILL_CHANNEL"
+    ]
+
+    merged.update(explicit_env)
+    return merged
+
+
 def load_strategy_service_settings(
-    env: dict[str, str] | None = None,
+    env: Mapping[str, object] | None = None,
 ) -> StrategyServiceSettings:
     """Load :class:`StrategyServiceSettings` from environment variables."""
 
-    env = env or os.environ
+    env_map = _build_strategy_env(env)
     defaults = StrategyServiceSettings()
 
-    app_name = env.get("STRATEGY_APP_NAME", defaults.app_name)
-    version = env.get("STRATEGY_APP_VERSION", defaults.version)
-    debug = _coerce_bool(env.get("STRATEGY_APP_DEBUG"), default=defaults.debug)
+    app_name = env_map.get("STRATEGY_APP_NAME", defaults.app_name)
+    version = env_map.get("STRATEGY_APP_VERSION", defaults.version)
+    debug = _coerce_bool(env_map.get("STRATEGY_APP_DEBUG"), default=defaults.debug)
 
-    docs_url = env.get("STRATEGY_DOCS_URL", defaults.docs_url or "") or None
-    redoc_url = env.get("STRATEGY_REDOC_URL", defaults.redoc_url or "") or None
+    docs_url = env_map.get("STRATEGY_DOCS_URL", defaults.docs_url or "") or None
+    redoc_url = env_map.get("STRATEGY_REDOC_URL", defaults.redoc_url or "") or None
     if docs_url is None and redoc_url is not None:
         docs_url = redoc_url
     if redoc_url is None:
         redoc_url = docs_url
-    openapi_url = env.get("STRATEGY_OPENAPI_URL", defaults.openapi_url)
+    openapi_url = env_map.get("STRATEGY_OPENAPI_URL", defaults.openapi_url)
 
     cors_enabled = _coerce_bool(
-        env.get("STRATEGY_CORS_ENABLED"), default=defaults.cors_enabled
+        env_map.get("STRATEGY_CORS_ENABLED"), default=defaults.cors_enabled
     )
     cors_allow_origins = (
-        _split_env_list(env.get("STRATEGY_CORS_ALLOW_ORIGINS"))
+        _split_env_list(env_map.get("STRATEGY_CORS_ALLOW_ORIGINS"))
         or defaults.cors_allow_origins
     )
     cors_allow_methods = (
-        _split_env_list(env.get("STRATEGY_CORS_ALLOW_METHODS"))
+        _split_env_list(env_map.get("STRATEGY_CORS_ALLOW_METHODS"))
         or defaults.cors_allow_methods
     )
     cors_allow_headers = (
-        _split_env_list(env.get("STRATEGY_CORS_ALLOW_HEADERS"))
+        _split_env_list(env_map.get("STRATEGY_CORS_ALLOW_HEADERS"))
         or defaults.cors_allow_headers
     )
 
-    status_channel = env.get("STRATEGY_STATUS_CHANNEL", defaults.status_channel)
-    metrics_channel = env.get("STRATEGY_METRICS_CHANNEL", defaults.metrics_channel)
+    status_channel = env_map.get("STRATEGY_STATUS_CHANNEL", defaults.status_channel)
+    metrics_channel = env_map.get("STRATEGY_METRICS_CHANNEL", defaults.metrics_channel)
     publish_status_events = _coerce_bool(
-        env.get("STRATEGY_PUBLISH_STATUS_EVENTS"),
+        env_map.get("STRATEGY_PUBLISH_STATUS_EVENTS"),
         default=defaults.publish_status_events,
     )
     publish_metric_events = _coerce_bool(
-        env.get("STRATEGY_PUBLISH_METRIC_EVENTS"),
+        env_map.get("STRATEGY_PUBLISH_METRIC_EVENTS"),
         default=defaults.publish_metric_events,
     )
     metrics_refresh_interval = _coerce_float(
-        env.get("STRATEGY_METRICS_REFRESH_INTERVAL"),
+        env_map.get("STRATEGY_METRICS_REFRESH_INTERVAL"),
         default=defaults.metrics_refresh_interval,
     )
     performance_periods = (
-        _split_env_list(env.get("STRATEGY_PERFORMANCE_PERIODS"))
+        _split_env_list(env_map.get("STRATEGY_PERFORMANCE_PERIODS"))
         or defaults.performance_periods
     )
-    strategy_source_dir = env.get(
+    strategy_source_dir = env_map.get(
         "STRATEGY_SOURCE_DIR",
         defaults.strategy_source_dir,
     )
-    strategy_package = env.get(
+    strategy_package = env_map.get(
         "STRATEGY_PACKAGE",
         defaults.strategy_package,
     )
-    market_data_channel_prefix = env.get(
+    market_data_channel_prefix = env_map.get(
         "MARKET_DATA_REDIS_CHANNEL_PREFIX", defaults.market_data_channel_prefix
     )
-    market_data_dom_channel = env.get(
+    market_data_dom_channel = env_map.get(
         "MARKET_DATA_REDIS_DOM_CHANNEL", defaults.market_data_dom_channel
     )
-    market_data_ticker_channel = env.get(
+    market_data_ticker_channel = env_map.get(
         "MARKET_DATA_REDIS_TICKER_CHANNEL", defaults.market_data_ticker_channel
     )
-    market_data_bar_channel = env.get(
+    market_data_bar_channel = env_map.get(
         "MARKET_DATA_REDIS_BAR_CHANNEL", defaults.market_data_bar_channel
     )
-    market_data_rest_base_url = env.get(
+    market_data_rest_base_url = env_map.get(
         "STRATEGY_MARKET_DATA_BASE_URL",
         defaults.market_data_rest_base_url or "",
     ) or None
-    market_data_rest_timeout_raw = env.get("STRATEGY_MARKET_DATA_TIMEOUT")
+    market_data_rest_timeout_raw = env_map.get("STRATEGY_MARKET_DATA_TIMEOUT")
     market_data_rest_timeout = _coerce_optional_float(
         market_data_rest_timeout_raw,
         default=defaults.market_data_rest_timeout,
@@ -265,37 +304,37 @@ def load_strategy_service_settings(
     if market_data_rest_timeout is None:
         market_data_rest_timeout = defaults.market_data_rest_timeout
     market_data_rest_instruments = (
-        _parse_symbol_timeframes(env.get("STRATEGY_MARKET_DATA_SYMBOLS"))
+        _parse_symbol_timeframes(env_map.get("STRATEGY_MARKET_DATA_SYMBOLS"))
         or defaults.market_data_rest_instruments
     )
     dom_throttle_seconds = _coerce_optional_float(
-        env.get("STRATEGY_MARKET_DATA_DOM_THROTTLE_SECONDS"),
+        env_map.get("STRATEGY_MARKET_DATA_DOM_THROTTLE_SECONDS"),
         default=defaults.market_data_dom_throttle_seconds,
     )
     ticker_throttle_seconds = _coerce_optional_float(
-        env.get("STRATEGY_MARKET_DATA_TICKER_THROTTLE_SECONDS"),
+        env_map.get("STRATEGY_MARKET_DATA_TICKER_THROTTLE_SECONDS"),
         default=defaults.market_data_ticker_throttle_seconds,
     )
     bar_throttle_seconds = _coerce_optional_float(
-        env.get("STRATEGY_MARKET_DATA_BAR_THROTTLE_SECONDS"),
+        env_map.get("STRATEGY_MARKET_DATA_BAR_THROTTLE_SECONDS"),
         default=defaults.market_data_bar_throttle_seconds,
     )
-    orders_service_base_url = env.get(
+    orders_service_base_url = env_map.get(
         "STRATEGY_ORDERS_BASE_URL", defaults.orders_service_base_url or ""
     ) or None
     orders_service_timeout = _coerce_optional_float(
-        env.get("STRATEGY_ORDERS_TIMEOUT"),
+        env_map.get("STRATEGY_ORDERS_TIMEOUT"),
         default=defaults.orders_service_timeout,
     )
     if orders_service_timeout is None or orders_service_timeout <= 0:
         orders_service_timeout = defaults.orders_service_timeout
-    orders_channel_prefix = env.get(
+    orders_channel_prefix = env_map.get(
         "STRATEGY_ORDERS_CHANNEL_PREFIX", defaults.orders_channel_prefix
     )
-    orders_status_channel = env.get(
+    orders_status_channel = env_map.get(
         "STRATEGY_ORDERS_STATUS_CHANNEL", defaults.orders_status_channel
     )
-    orders_fill_channel = env.get(
+    orders_fill_channel = env_map.get(
         "STRATEGY_ORDERS_FILL_CHANNEL", defaults.orders_fill_channel
     )
 
@@ -310,7 +349,7 @@ def load_strategy_service_settings(
         cors_allow_origins=cors_allow_origins,
         cors_allow_methods=cors_allow_methods,
         cors_allow_headers=cors_allow_headers,
-        request_id_header=env.get(
+        request_id_header=env_map.get(
             "STRATEGY_REQUEST_ID_HEADER", defaults.request_id_header
         ),
         status_channel=status_channel,
