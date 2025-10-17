@@ -2,7 +2,7 @@ import React from 'react';
 import { renderToString } from 'react-dom/server';
 import { Provider } from 'react-redux';
 import { configureStore } from '@reduxjs/toolkit';
-import OptimizerPlanForm, { resolveDefaultDateRange } from './OptimizerPlanForm';
+import OptimizerPlanForm, { getTrustedClipboardText, resolveDefaultDateRange } from './OptimizerPlanForm';
 import type { OptimizerPlan } from './types';
 
 const plan: OptimizerPlan = {
@@ -90,5 +90,38 @@ if (!defaultHtml.includes(`value="${defaultStart}"`)) {
 
 if (!defaultHtml.includes(`value="${defaultEnd}"`)) {
   throw new Error('新建计划时应默认填充结束日期');
+}
+
+type ClipboardEventInput = Parameters<typeof getTrustedClipboardText>[0];
+
+const createClipboardEvent = (overrides: Partial<ClipboardEventInput> = {}): ClipboardEventInput => ({
+  isTrusted: true,
+  clipboardData: {
+    types: ['text/plain'],
+    getData: () => ' {"foo": "bar" } '
+  },
+  ...overrides
+});
+
+if (getTrustedClipboardText(createClipboardEvent({ isTrusted: false })) !== null) {
+  throw new Error('不可信的粘贴事件不应被处理');
+}
+
+if (
+  getTrustedClipboardText(
+    createClipboardEvent({
+      clipboardData: {
+        types: ['text/html'],
+        getData: () => '<p>{"foo": "bar" }</p>'
+      }
+    })
+  ) !== null
+) {
+  throw new Error('非 text/plain 类型的粘贴不应被处理');
+}
+
+const trustedText = getTrustedClipboardText(createClipboardEvent());
+if (trustedText !== '{"foo": "bar" }') {
+  throw new Error('可信的纯文本粘贴应返回剪贴板内容');
 }
 
