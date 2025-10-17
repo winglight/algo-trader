@@ -47,6 +47,18 @@ const BASE_METRIC_PARAMETER_TEMPLATES: Record<string, Record<string, unknown[]>>
   },
   mid_price: {
     mid_price_offset_ticks: [0.5, 1, 1.5]
+  },
+  bid_volume: {
+    bid_volume_threshold: [200, 300, 400],
+    bid_volume_window_seconds: [5, 10, 15]
+  },
+  ask_volume: {
+    ask_volume_threshold: [150, 225, 300],
+    ask_volume_window_seconds: [5, 10, 15]
+  },
+  delta_volume: {
+    delta_volume_threshold: [100, 150, 200],
+    delta_volume_window_seconds: [10, 20, 30]
   }
 };
 
@@ -83,6 +95,22 @@ const FEATURE_PARAMETER_TEMPLATES: Record<string, Record<string, unknown[]>> = {
   },
   spread: {
     delta_ticks: [1, 2, 3]
+  },
+  pressure_ratio: {
+    pressure_ratio_threshold: [1.05, 1.1, 1.15],
+    pressure_ratio_window_seconds: [15, 30, 45]
+  },
+  order_imbalance: {
+    order_imbalance_threshold: [0.1, 0.15, 0.2],
+    order_imbalance_window_seconds: [10, 20, 30]
+  },
+  sweep_rate: {
+    sweep_rate_threshold: [0.2, 0.3, 0.4],
+    sweep_rate_window_seconds: [5, 10, 15]
+  },
+  depth_score: {
+    depth_score_threshold: [0.45, 0.55, 0.65],
+    depth_score_window_seconds: [10, 20, 30]
   }
 };
 
@@ -92,6 +120,9 @@ const METRIC_LABELS: Record<string, string> = {
   trend_score: '趋势评分',
   cvd: '累计成交量差 (CVD)',
   mid_price: '中间价',
+  bid_volume: '买盘体量',
+  ask_volume: '卖盘体量',
+  delta_volume: '成交量差值',
   stacking: '堆单强度',
   pulling: '撤单强度',
   wall: '墙单强度',
@@ -101,7 +132,11 @@ const METRIC_LABELS: Record<string, string> = {
   fake_breakout: '假突破启发式',
   wall_pull_no_follow: '撤墙+无跟随',
   obi_ofi_reversal: 'OBI/OFI 快速反转',
-  spread: '价差变化'
+  spread: '价差变化',
+  pressure_ratio: '买卖压力比',
+  order_imbalance: '订单不平衡',
+  sweep_rate: '扫单速率',
+  depth_score: '深度得分'
 };
 
 const clone = <T,>(value: T): T => {
@@ -376,6 +411,7 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
   const [dataRangeError, setDataRangeError] = useState<string | null>(null);
 
   const lastFetchedSymbolRef = useRef<string | null>(null);
+  const autoSelectDefaultsRef = useRef(false);
 
   useEffect(() => {
     if (!token) {
@@ -456,6 +492,35 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
     }
     setAlgorithm(metadata.algorithms[0]);
   }, [algorithm, metadata.algorithms]);
+
+  useEffect(() => {
+    if (plan) {
+      autoSelectDefaultsRef.current = true;
+      return;
+    }
+    if (autoSelectDefaultsRef.current) {
+      return;
+    }
+    if (metadataStatus !== 'succeeded') {
+      return;
+    }
+    const baseFromMetadata = metadata.baseMetrics ?? [];
+    const featureFromMetadata = metadata.featureMetrics ?? [];
+    if (selectedBaseMetrics.length === 0 && baseFromMetadata.length > 0) {
+      setSelectedBaseMetrics(baseFromMetadata);
+    }
+    if (selectedFeatureMetrics.length === 0 && featureFromMetadata.length > 0) {
+      setSelectedFeatureMetrics(featureFromMetadata);
+    }
+    autoSelectDefaultsRef.current = true;
+  }, [
+    metadata.baseMetrics,
+    metadata.featureMetrics,
+    metadataStatus,
+    plan,
+    selectedBaseMetrics.length,
+    selectedFeatureMetrics.length
+  ]);
 
   useEffect(() => {
     const templates = buildParameterTemplates(selectedBaseMetrics, selectedFeatureMetrics);
