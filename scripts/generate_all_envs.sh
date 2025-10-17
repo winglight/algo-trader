@@ -45,6 +45,11 @@ _ORDERS_ROOT_KEYS: tuple[str, ...] = (
     "ORDERS_SERVICE_TIMEOUT",
 )
 
+_MARKET_DATA_ROOT_KEYS: tuple[str, ...] = (
+    "MARKET_DATA_SERVICE_URL",
+    "MARKET_DATA_SERVICE_TIMEOUT",
+)
+
 
 def _extract_values(path: pathlib.Path, keys: Iterable[str]) -> dict[str, str]:
     values: dict[str, str] = {}
@@ -130,6 +135,28 @@ def _apply_strategy_orders_settings(project_root: pathlib.Path) -> None:
         _apply_replacements(strategy_env_path, replacements)
 
 
+def _apply_risk_market_data_settings(project_root: pathlib.Path) -> None:
+    risk_env_path = project_root / "config/risk_service.env"
+    if not risk_env_path.exists():
+        return
+
+    root_values = _load_root_env_values(project_root, _MARKET_DATA_ROOT_KEYS)
+    if not root_values:
+        return
+
+    replacements: dict[str, str] = {}
+    market_base_url = root_values.get("MARKET_DATA_SERVICE_URL", "").strip()
+    if market_base_url:
+        replacements["RISK_MARKET_DATA_BASE_URL"] = market_base_url
+
+    market_timeout = root_values.get("MARKET_DATA_SERVICE_TIMEOUT", "").strip()
+    if market_timeout:
+        replacements["RISK_MARKET_DATA_TIMEOUT"] = market_timeout
+
+    if replacements:
+        _apply_replacements(risk_env_path, replacements)
+
+
 def _run_generators(generator_scripts: Iterable[str]) -> None:
     script_dir = pathlib.Path(__file__).resolve().parent
     project_root = script_dir.parent
@@ -145,6 +172,7 @@ def _run_generators(generator_scripts: Iterable[str]) -> None:
     print(f"Environment files generated in {project_root / 'config'}")
     _copy_ib_settings(project_root, ENV_OUTPUT_PATHS)
     _apply_strategy_orders_settings(project_root)
+    _apply_risk_market_data_settings(project_root)
 
 
 def main(args: list[str]) -> None:
