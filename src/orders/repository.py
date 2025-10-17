@@ -235,23 +235,25 @@ class OrderRepository(BaseRepository):
                 result = await session.execute(sql)
             except Exception:  # pragma: no cover - backend specific
                 continue
-            row = result.fetchone()
-            if row is None:
+            rows = await self._consume(result, many=False)
+            if not rows:
                 continue
-            inserted_id = row["inserted_id"] if isinstance(row, Mapping) else row[0]
+            row = rows[0]
+            inserted_id = row.get("inserted_id")
             if inserted_id in (None, 0):
                 continue
             result = await session.execute(
                 "SELECT * FROM orders WHERE id = ?",
                 (int(inserted_id),),
             )
-            record = result.fetchone()
-            if record is not None:
-                return record
+            record_rows = await self._consume(result, many=False)
+            if record_rows:
+                return record_rows[0]
 
         # Fallback for unexpected backends: fetch the latest record.
         result = await session.execute("SELECT * FROM orders ORDER BY id DESC LIMIT 1")
-        return result.fetchone()
+        rows = await self._consume(result, many=False)
+        return rows[0] if rows else None
 
     async def _get_available_columns(self) -> set[str]:
         cached = self._orders_columns

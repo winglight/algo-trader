@@ -258,6 +258,15 @@ class OrderExecutionService:
                 now,
             )
         except Exception as exc:
+            LOGGER.exception(
+                "Failed to persist order prior to IB submission",
+                extra={
+                    "orders.symbol": submission.symbol,
+                    "orders.side": submission.side.value if isinstance(submission.side, OrderSide) else submission.side,
+                    "orders.quantity": submission.quantity,
+                    "orders.type": submission.order_type.value if isinstance(submission.order_type, OrderType) else submission.order_type,
+                },
+            )
             raise OrderExecutionError("failed to persist order before submission") from exc
 
         client = await self._ensure_ib_client()
