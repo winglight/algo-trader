@@ -58,6 +58,7 @@ function PositionsPanel({
             const notional = absoluteQuantity && avgPrice ? absoluteQuantity * avgPrice : null;
             const pnlPercent = notional ? (position.pnl / notional) * 100 : null;
             const formattedPnlPercent = formatPercent(pnlPercent);
+            const pnlPercentLabel = formattedPnlPercent === '—' ? '—' : `(${formattedPnlPercent})`;
 
             return (
               <article key={position.id} className={styles.positionCard}>
@@ -106,8 +107,8 @@ function PositionsPanel({
                         position.pnl >= 0 ? styles.pnlPositive : styles.pnlNegative
                       }`}
                     >
-                      {position.pnl.toFixed(2)}{' '}
-                      <span className={styles.pnlPercent}>({formattedPnlPercent})</span>
+                      <span className={styles.pnlAmount}>{position.pnl.toFixed(2)}</span>
+                      <span className={styles.pnlPercent}>{pnlPercentLabel}</span>
                     </span>
                   </div>
                 </div>
