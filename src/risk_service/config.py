@@ -49,6 +49,11 @@ class RiskServiceSettings:
     market_data_dom_throttle_seconds: float | None = None
     market_data_ticker_throttle_seconds: float | None = 0.25
     market_data_bar_throttle_seconds: float | None = None
+    orders_channel_prefix: str = ""
+    orders_status_channel: str = "orders.status"
+    orders_fill_channel: str = "orders.fill"
+    orders_rest_base_url: str | None = "http://127.0.0.1:8101"
+    orders_rest_timeout: float = 10.0
     account_channel_prefix: str = ""
     account_positions_channel: str = "account.positions"
     price_normalization_rules: Mapping[str, float] = field(
@@ -175,6 +180,29 @@ def load_risk_service_settings(env: dict[str, str] | None = None) -> RiskService
         env.get("RISK_MARKET_DATA_BAR_THROTTLE_SECONDS"),
         default=defaults.market_data_bar_throttle_seconds,
     )
+    orders_channel_prefix = env.get(
+        "RISK_ORDERS_CHANNEL_PREFIX",
+        env.get("ORDERS_REDIS_CHANNEL_PREFIX", defaults.orders_channel_prefix),
+    )
+    orders_status_channel = env.get(
+        "RISK_ORDERS_STATUS_CHANNEL",
+        env.get("ORDERS_REDIS_STATUS_CHANNEL", defaults.orders_status_channel),
+    )
+    orders_fill_channel = env.get(
+        "RISK_ORDERS_FILL_CHANNEL",
+        env.get("ORDERS_REDIS_FILL_CHANNEL", defaults.orders_fill_channel),
+    )
+    orders_rest_base_url = env.get(
+        "RISK_ORDERS_BASE_URL",
+        defaults.orders_rest_base_url or "",
+    ) or None
+    orders_rest_timeout_raw = env.get("RISK_ORDERS_TIMEOUT")
+    orders_rest_timeout = _coerce_optional_float(
+        orders_rest_timeout_raw,
+        default=defaults.orders_rest_timeout,
+    )
+    if orders_rest_timeout is None:
+        orders_rest_timeout = defaults.orders_rest_timeout
     account_channel_prefix = env.get(
         "ACCOUNT_REDIS_CHANNEL_PREFIX", defaults.account_channel_prefix
     )
@@ -213,6 +241,11 @@ def load_risk_service_settings(env: dict[str, str] | None = None) -> RiskService
         market_data_dom_throttle_seconds=dom_throttle_seconds,
         market_data_ticker_throttle_seconds=ticker_throttle_seconds,
         market_data_bar_throttle_seconds=bar_throttle_seconds,
+        orders_channel_prefix=orders_channel_prefix,
+        orders_status_channel=orders_status_channel,
+        orders_fill_channel=orders_fill_channel,
+        orders_rest_base_url=orders_rest_base_url,
+        orders_rest_timeout=orders_rest_timeout,
         account_channel_prefix=account_channel_prefix,
         account_positions_channel=account_positions_channel,
         price_normalization_rules=price_normalization_rules,
