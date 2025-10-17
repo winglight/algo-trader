@@ -4,6 +4,8 @@ import styles from './AppShell.module.css';
 import NotificationCenterModal from '../modals/NotificationCenterModal';
 import LogsModal from '../modals/LogsModal';
 import ConfigurationModal from '../modals/ConfigurationModal';
+import ToastCenter from '../ToastCenter';
+import NotificationWatcher from '../NotificationWatcher';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import { loadSystemInfo } from '@store/thunks/system';
 
@@ -39,6 +41,8 @@ function AppShell({ children }: AppShellProps) {
         <LogsModal open={logsOpen} onClose={() => setLogsOpen(false)} />
         <ConfigurationModal open={configurationOpen} onClose={() => setConfigurationOpen(false)} />
       </div>
+      <ToastCenter position="top-right" />
+      <NotificationWatcher />
     </div>
   );
 }

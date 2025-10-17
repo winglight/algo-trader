@@ -338,17 +338,19 @@ function OrdersPage() {
             <div className={styles.emptyCell}>暂无符合条件的订单记录。</div>
           ) : null}
           {ordersState.items.length > 0 ? (
-            <div className={styles.cardList}>
-              {ordersState.items.map((order) => (
-                <OrderSummaryCard
-                  key={order.id}
-                  order={order}
-                  onSelectSymbol={handleSelectSymbolFilter}
-                  onViewDetail={handleViewOrderDetail}
-                  onCancel={handleCancelOrder}
-                  cancelling={ordersState.cancellingIds.includes(order.id)}
-                />
-              ))}
+            <div className={styles.cardsScroll}>
+              <div className={styles.cardList}>
+                {ordersState.items.map((order) => (
+                  <OrderSummaryCard
+                    key={order.id}
+                    order={order}
+                    onSelectSymbol={handleSelectSymbolFilter}
+                    onViewDetail={handleViewOrderDetail}
+                    onCancel={handleCancelOrder}
+                    cancelling={ordersState.cancellingIds.includes(order.id)}
+                  />
+                ))}
+              </div>
             </div>
           ) : null}
         </div>
