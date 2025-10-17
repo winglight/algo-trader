@@ -3,6 +3,13 @@ from datetime import datetime, timezone
 import pytest
 
 from src.market_data.pricing import PriceNormalizer
+from src.risk import (
+    PositionRiskContext,
+    RiskActionType,
+    RiskEngine,
+    RiskEventLevel,
+    RiskRule,
+)
 from src.risk_service.state import (
     PositionState,
     PriceState,
@@ -174,3 +181,34 @@ def test_best_price_prefers_live_quotes_over_stale_close() -> None:
     price = PriceState(symbol="BTC", close=26000.0, bid=24918.25, ask=24918.75)
 
     assert price.best_price() == pytest.approx(24918.25)
+
+
+def test_best_price_prefers_last_trade_for_static_take_profit() -> None:
+    price = PriceState(
+        symbol="ES",
+        mid_price=99.0,
+        last=101.0,
+        bid=98.75,
+        ask=99.25,
+    )
+
+    best = price.best_price()
+    assert best == pytest.approx(101.0)
+
+    engine = RiskEngine()
+    rule = RiskRule(rule_id="tp-last", symbol="ES", take_profit_price=100.0)
+    engine.upsert_rule(rule)
+
+    context = PositionRiskContext(
+        symbol="ES",
+        quantity=1,
+        avg_cost=95.0,
+        market_price=best,
+    )
+
+    events = engine.evaluate_position(context)
+    assert events
+    event = events[0]
+    assert event.level is RiskEventLevel.WARNING
+    assert event.actions[0].action is RiskActionType.CLOSE_POSITION
+    assert "take-profit price" in event.message
