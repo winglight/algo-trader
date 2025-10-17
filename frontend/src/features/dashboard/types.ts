@@ -32,6 +32,7 @@ export interface PositionItem {
   avgPrice: number;
   markPrice: number | null;
   pnl: number;
+  multiplier?: number;
 }
 
 export interface OrderItem {
