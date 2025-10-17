@@ -10,6 +10,7 @@ from typing import Any
 
 from .config import LoggingConfig
 from .context import ContextRequestIdManager, RequestIdFilter
+from .ib_filters import IBError300Filter
 
 __all__ = ["setup_logging"]
 
@@ -74,7 +75,9 @@ def setup_logging(config: LoggingConfig) -> logging.Logger:
 
     manager = ContextRequestIdManager()
     request_id_filter = RequestIdFilter(manager)
+    ib_filter = IBError300Filter()
     handler.addFilter(request_id_filter)
+    handler.addFilter(ib_filter)
 
     formatter: logging.Formatter
     if config.json_format:
@@ -128,6 +131,7 @@ def setup_logging(config: LoggingConfig) -> logging.Logger:
         stream_handler = logging.StreamHandler()
         stream_handler.setLevel(level)
         stream_handler.addFilter(request_id_filter)
+        stream_handler.addFilter(ib_filter)
         stream_handler.setFormatter(formatter)
         stream_handler._algo_trader_managed = True  # type: ignore[attr-defined]
         root_logger.addHandler(stream_handler)
