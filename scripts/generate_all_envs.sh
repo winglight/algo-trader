@@ -40,6 +40,11 @@ _IB_SETTING_KEYS: tuple[str, ...] = (
     "IB_MARKET_DATA_QUEUE_SIZE",
 )
 
+_ORDERS_ROOT_KEYS: tuple[str, ...] = (
+    "ORDERS_SERVICE_URL",
+    "ORDERS_SERVICE_TIMEOUT",
+)
+
 
 def _extract_values(path: pathlib.Path, keys: Iterable[str]) -> dict[str, str]:
     values: dict[str, str] = {}
@@ -94,6 +99,37 @@ def _copy_ib_settings(project_root: pathlib.Path, env_paths: Iterable[pathlib.Pa
         _apply_replacements(env_path, replacements)
 
 
+def _load_root_env_values(
+    project_root: pathlib.Path, keys: Iterable[str]
+) -> dict[str, str]:
+    env_path = project_root / ".env"
+    if not env_path.exists():
+        return {}
+    return _extract_values(env_path, keys)
+
+
+def _apply_strategy_orders_settings(project_root: pathlib.Path) -> None:
+    strategy_env_path = project_root / "config/strategy_service.env"
+    if not strategy_env_path.exists():
+        return
+
+    root_values = _load_root_env_values(project_root, _ORDERS_ROOT_KEYS)
+    if not root_values:
+        return
+
+    replacements: dict[str, str] = {}
+    orders_base_url = root_values.get("ORDERS_SERVICE_URL", "").strip()
+    if orders_base_url:
+        replacements["STRATEGY_ORDERS_BASE_URL"] = orders_base_url
+
+    orders_timeout = root_values.get("ORDERS_SERVICE_TIMEOUT", "").strip()
+    if orders_timeout:
+        replacements["STRATEGY_ORDERS_TIMEOUT"] = orders_timeout
+
+    if replacements:
+        _apply_replacements(strategy_env_path, replacements)
+
+
 def _run_generators(generator_scripts: Iterable[str]) -> None:
     script_dir = pathlib.Path(__file__).resolve().parent
     project_root = script_dir.parent
@@ -108,6 +144,7 @@ def _run_generators(generator_scripts: Iterable[str]) -> None:
 
     print(f"Environment files generated in {project_root / 'config'}")
     _copy_ib_settings(project_root, ENV_OUTPUT_PATHS)
+    _apply_strategy_orders_settings(project_root)
 
 
 def main(args: list[str]) -> None:
