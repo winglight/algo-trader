@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import json
 from collections.abc import AsyncIterator
 from typing import Any
@@ -98,3 +99,30 @@ def test_listen_yields_decoded_messages():
     assert results == [{"foo": "bar"}]
     assert dummy_pubsub.unsubscribed == ["events"]
     assert dummy_pubsub.closed is True
+
+
+def test_publish_logs_truncated_payload(caplog):
+    redis_client = DummyRedis()
+    manager = RedisClientManager(RedisSettings(), client_factory=lambda _: redis_client)
+    asyncio.run(manager.init_pool())
+
+    pubsub = PubSubChannel(manager)
+    caplog.set_level(logging.DEBUG)
+
+    long_payload = {"data": "x" * 200}
+    asyncio.run(pubsub.publish("orders", long_payload))
+
+    log_messages = [record.getMessage() for record in caplog.records]
+    assert any("Publishing to channel orders payload:" in message for message in log_messages)
+
+    truncated_messages = [
+        message
+        for message in log_messages
+        if "Publishing to channel orders payload:" in message
+    ]
+    assert truncated_messages, "Expected truncated log entry to be recorded"
+
+    for message in truncated_messages:
+        logged_payload = message.split("payload: ", 1)[1]
+        assert len(logged_payload) <= 100
+        assert logged_payload.endswith("...")
