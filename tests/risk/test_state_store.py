@@ -64,8 +64,14 @@ async def test_state_store_updates_positions_and_prices() -> None:
     assert cached_price.price_scale is None
     assert cached_price.price_scale_source is None
 
-    unrealized = compute_unrealized_pnl(state.quantity, state.avg_cost, cached_price.best_price())
-    assert unrealized == pytest.approx((4101.25 - 4100.5) * 2)
+    unrealized = compute_unrealized_pnl(
+        state.quantity,
+        state.avg_cost,
+        cached_price.best_price(),
+        symbol=state.symbol,
+        price_scale=state.price_scale,
+    )
+    assert unrealized == pytest.approx((4101.25 - 4100.5) * 2 * 50)
 
 
 @pytest.mark.anyio
