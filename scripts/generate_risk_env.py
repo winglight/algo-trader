@@ -82,6 +82,12 @@ def _default_content() -> str:
     ib_settings = IBGatewaySettings(host=ib_host, port=ib_port)
 
     performance_metrics = _serialise_metrics(service_settings.performance_metric_keys)
+    orders_base_url = (
+        env.get("RISK_ORDERS_BASE_URL")
+        or service_settings.orders_rest_base_url
+        or "http://localhost:8101"
+    )
+    orders_timeout = env.get("RISK_ORDERS_TIMEOUT") or str(service_settings.orders_rest_timeout)
 
     return (
         dedent(
@@ -117,6 +123,13 @@ def _default_content() -> str:
             RISK_PUBLISH_METRICS={str(service_settings.publish_metrics).lower()}
             RISK_EVENT_HISTORY_LIMIT={service_settings.event_history_limit}
             RISK_PERFORMANCE_METRICS="{performance_metrics}"
+
+            # Orders service integration
+            RISK_ORDERS_CHANNEL_PREFIX="{service_settings.orders_channel_prefix}"
+            RISK_ORDERS_STATUS_CHANNEL="{service_settings.orders_status_channel}"
+            RISK_ORDERS_FILL_CHANNEL="{service_settings.orders_fill_channel}"
+            RISK_ORDERS_BASE_URL="{orders_base_url}"
+            RISK_ORDERS_TIMEOUT={orders_timeout}
 
             # Market data subscription channels (shared with strategy & market_data services)
             MARKET_DATA_REDIS_CHANNEL_PREFIX="{market_channels['MARKET_DATA_REDIS_CHANNEL_PREFIX']}"
