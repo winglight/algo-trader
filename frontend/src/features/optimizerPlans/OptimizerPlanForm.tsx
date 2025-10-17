@@ -1,10 +1,15 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { OptimizerDomCoverageEntry } from '@features/optimizer/types';
 import type { OptimizerPlan } from './types';
 import type {
   OptimizerMetadata,
   OptimizerPlanMutationParams
 } from '@services/optimizerApi';
-import { fetchOptimizerMetadata, fetchOptimizerPlanDataRange } from '@services/optimizerApi';
+import {
+  fetchOptimizerDomCoverage,
+  fetchOptimizerMetadata,
+  fetchOptimizerPlanDataRange
+} from '@services/optimizerApi';
 import { useAppSelector } from '@store/hooks';
 import styles from './OptimizerPlanForm.module.css';
 
@@ -196,6 +201,154 @@ const normalizeSelection = (value: unknown): string[] => {
     .map((entry) => (typeof entry === 'string' ? entry : String(entry)))
     .map((entry) => entry.trim())
     .filter((entry) => entry.length > 0);
+};
+
+const DAY_IN_MS = 24 * 60 * 60 * 1000;
+
+const parseDateOnly = (value: string | null | undefined): number | null => {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return null;
+  }
+  const timestamp = Date.parse(`${value}T00:00:00.000Z`);
+  return Number.isNaN(timestamp) ? null : timestamp;
+};
+
+const formatBigInt = (value: bigint): string => {
+  const text = value.toString();
+  return text.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+};
+
+const formatNumber = (value: number): string => {
+  return Number.isFinite(value) ? value.toLocaleString() : '--';
+};
+
+type ParameterAnalysis = {
+  lengths: number[];
+  dimension: number;
+  warnings: string[];
+};
+
+const analyzeBaseParameterText = (text: string): ParameterAnalysis => {
+  try {
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { lengths: [], dimension: 0, warnings: ['基础参数 JSON 需为对象，已忽略。'] };
+    }
+    const entries = Object.entries(parsed as Record<string, unknown>);
+    if (entries.length === 0) {
+      return { lengths: [], dimension: 0, warnings: ['基础参数 JSON 为空，无法估算组合数。'] };
+    }
+    const lengths: number[] = [];
+    let invalidCount = 0;
+    entries.forEach(([, value]) => {
+      if (Array.isArray(value) && value.length > 0) {
+        lengths.push(value.length);
+      } else {
+        invalidCount += 1;
+      }
+    });
+    const warnings: string[] = [];
+    if (invalidCount > 0) {
+      warnings.push(`有 ${invalidCount} 个基础参数项无效，已忽略。`);
+    }
+    if (lengths.length === 0) {
+      warnings.push('未找到有效的基础参数数组。');
+    }
+    return { lengths, dimension: lengths.length, warnings };
+  } catch (error) {
+    return {
+      lengths: [],
+      dimension: 0,
+      warnings: ['基础参数 JSON 解析失败，无法估算组合数。']
+    };
+  }
+};
+
+const analyzeFeatureParameterText = (text: string): ParameterAnalysis => {
+  if (!text.trim()) {
+    return { lengths: [], dimension: 0, warnings: [] };
+  }
+  try {
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { lengths: [], dimension: 0, warnings: ['特征参数 JSON 需为对象，已忽略。'] };
+    }
+    const entries = Object.entries(parsed as Record<string, unknown>);
+    if (entries.length === 0) {
+      return { lengths: [], dimension: 0, warnings: [] };
+    }
+    const lengths: number[] = [];
+    let invalidMetricCount = 0;
+    let invalidFieldCount = 0;
+    entries.forEach(([, config]) => {
+      if (!config || typeof config !== 'object' || Array.isArray(config)) {
+        invalidMetricCount += 1;
+        return;
+      }
+      Object.values(config as Record<string, unknown>).forEach((value) => {
+        if (Array.isArray(value) && value.length > 0) {
+          lengths.push(value.length);
+        } else {
+          invalidFieldCount += 1;
+        }
+      });
+    });
+    const warnings: string[] = [];
+    if (invalidMetricCount > 0) {
+      warnings.push(`有 ${invalidMetricCount} 个特征指标配置无效，已忽略。`);
+    }
+    if (invalidFieldCount > 0) {
+      warnings.push(`有 ${invalidFieldCount} 个特征参数项无效，已忽略。`);
+    }
+    return { lengths, dimension: lengths.length, warnings };
+  } catch (error) {
+    return {
+      lengths: [],
+      dimension: 0,
+      warnings: ['特征参数 JSON 解析失败，无法估算组合数。']
+    };
+  }
+};
+
+const computeSamplesInRange = (
+  coverage: OptimizerDomCoverageEntry[] | null,
+  range: { startMs: number; endMs: number; durationMs: number }
+): { samples: number | null; overlapRatio: number | null } => {
+  if (!coverage || coverage.length === 0) {
+    return { samples: null, overlapRatio: null };
+  }
+  let accumulatedSamples = 0;
+  let accumulatedDuration = 0;
+  coverage.forEach((entry) => {
+    if (!entry.startAt || !entry.endAt) {
+      return;
+    }
+    const startMs = Date.parse(entry.startAt);
+    const endMs = Date.parse(entry.endAt);
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+      return;
+    }
+    const overlapStart = Math.max(startMs, range.startMs);
+    const overlapEnd = Math.min(endMs, range.endMs);
+    if (overlapEnd <= overlapStart) {
+      return;
+    }
+    const coverageDuration = endMs - startMs;
+    if (coverageDuration <= 0) {
+      return;
+    }
+    const overlapDuration = overlapEnd - overlapStart;
+    accumulatedDuration += overlapDuration;
+    accumulatedSamples += Math.round((entry.samples * overlapDuration) / coverageDuration);
+  });
+  if (accumulatedDuration <= 0) {
+    return { samples: 0, overlapRatio: 0 };
+  }
+  const overlapRatio = range.durationMs > 0 ? Math.min(1, accumulatedDuration / range.durationMs) : null;
+  return {
+    samples: accumulatedSamples,
+    overlapRatio
+  };
 };
 
 type ClipboardEventLike = {
@@ -460,8 +613,79 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
   const [dataRangeStatus, setDataRangeStatus] = useState<'idle' | 'loading'>('idle');
   const [dataRangeError, setDataRangeError] = useState<string | null>(null);
 
+  const [domCoverage, setDomCoverage] = useState<OptimizerDomCoverageEntry[] | null>(null);
+  const [domCoverageStatus, setDomCoverageStatus] = useState<'idle' | 'loading' | 'succeeded' | 'failed'>(
+    'idle'
+  );
+  const [domCoverageError, setDomCoverageError] = useState<string | null>(null);
+  const domCoverageCacheRef = useRef<Map<string, OptimizerDomCoverageEntry[]>>(new Map());
+  const [rangeConfirmedAt, setRangeConfirmedAt] = useState<number | null>(() => (plan ? Date.now() : null));
+  const lastConfirmedSymbolRef = useRef<string | null>(plan?.symbol ? plan.symbol.toUpperCase() : null);
+
   const lastFetchedSymbolRef = useRef<string | null>(null);
   const autoSelectDefaultsRef = useRef(false);
+
+  const loadDomCoverage = useCallback(
+    async (targetSymbol: string, options?: { force?: boolean }) => {
+      const trimmed = targetSymbol.trim().toUpperCase();
+      if (!trimmed) {
+        setDomCoverage(null);
+        setDomCoverageStatus('idle');
+        setDomCoverageError(null);
+        return null;
+      }
+      if (!token) {
+        setDomCoverageStatus('failed');
+        setDomCoverageError('登录后可获取 DOM 覆盖数据。');
+        return null;
+      }
+      if (!options?.force) {
+        const cached = domCoverageCacheRef.current.get(trimmed);
+        if (cached) {
+          setDomCoverage(cached);
+          setDomCoverageStatus('succeeded');
+          setDomCoverageError(null);
+          return cached;
+        }
+      }
+      setDomCoverageStatus('loading');
+      setDomCoverageError(null);
+      try {
+        const response = await fetchOptimizerDomCoverage(token, trimmed, 1);
+        domCoverageCacheRef.current.set(trimmed, response);
+        setDomCoverage(response);
+        setDomCoverageStatus('succeeded');
+        return response;
+      } catch (coverageError) {
+        setDomCoverageStatus('failed');
+        setDomCoverageError(
+          coverageError instanceof Error ? coverageError.message : '获取 DOM 覆盖失败，请稍后重试。'
+        );
+        return null;
+      }
+    },
+    [token]
+  );
+
+  const handleConfirmRange = useCallback(
+    (options?: { force?: boolean }) => {
+      const trimmed = symbol.trim().toUpperCase();
+      if (!trimmed) {
+        setDomCoverageStatus('failed');
+        setDomCoverageError('请先输入标的符号。');
+        return;
+      }
+      if (!token) {
+        setDomCoverageStatus('failed');
+        setDomCoverageError('登录后可获取 DOM 覆盖数据。');
+        return;
+      }
+      setRangeConfirmedAt(Date.now());
+      lastConfirmedSymbolRef.current = trimmed;
+      void loadDomCoverage(trimmed, { force: options?.force });
+    },
+    [loadDomCoverage, symbol, token]
+  );
 
   useEffect(() => {
     if (!token) {
@@ -501,6 +725,11 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
 
   useEffect(() => {
     if (!plan) {
+      setRangeConfirmedAt(null);
+      lastConfirmedSymbolRef.current = null;
+      setDomCoverage(null);
+      setDomCoverageStatus('idle');
+      setDomCoverageError(null);
       return;
     }
     setName(plan.name ?? '');
@@ -519,7 +748,28 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
     setFeatureParametersText(stringify(plan.parameters.features ?? {}));
     setBaseEdited(true);
     setFeatureEdited(true);
-  }, [plan?.algorithm, plan?.baseMetrics, plan?.endDate, plan?.frequencyMinutes, plan?.id, plan?.iterations, plan?.name, plan?.parameters, plan?.startDate, plan?.strategy, plan?.symbol, plan?.featureMetrics]);
+    if (plan.symbol && token) {
+      const normalizedSymbol = plan.symbol.toUpperCase();
+      lastConfirmedSymbolRef.current = normalizedSymbol;
+      setRangeConfirmedAt(Date.now());
+      void loadDomCoverage(normalizedSymbol);
+    }
+  }, [
+    loadDomCoverage,
+    plan?.algorithm,
+    plan?.baseMetrics,
+    plan?.endDate,
+    plan?.featureMetrics,
+    plan?.frequencyMinutes,
+    plan?.id,
+    plan?.iterations,
+    plan?.name,
+    plan?.parameters,
+    plan?.startDate,
+    plan?.strategy,
+    plan?.symbol,
+    token
+  ]);
 
   useEffect(() => {
     if (plan) {
@@ -643,6 +893,19 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
     );
   };
 
+  const handleSymbolChange = (value: string) => {
+    const next = value.toUpperCase();
+    setSymbol(next);
+    const trimmed = next.trim();
+    if (lastConfirmedSymbolRef.current && trimmed !== lastConfirmedSymbolRef.current) {
+      lastConfirmedSymbolRef.current = null;
+      setRangeConfirmedAt(null);
+      setDomCoverage(null);
+      setDomCoverageStatus('idle');
+      setDomCoverageError(null);
+    }
+  };
+
   const handleParameterPaste = useCallback(
     (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
       const text = getTrustedClipboardText(event);
@@ -754,6 +1017,108 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
   const resolvedBaseMetrics = mergeMetricOptions(metadata.baseMetrics, selectedBaseMetrics);
   const resolvedFeatureMetrics = mergeMetricOptions(metadata.featureMetrics, selectedFeatureMetrics);
 
+  const stats = useMemo(() => {
+    const trimmedSymbol = symbol.trim().toUpperCase();
+    const rangeStart = parseDateOnly(startDate);
+    const rangeEnd = parseDateOnly(endDate);
+    const hasRange = rangeStart !== null && rangeEnd !== null && rangeEnd >= rangeStart;
+    const range = hasRange
+      ? {
+          startMs: rangeStart!,
+          endMs: rangeEnd! + DAY_IN_MS,
+          durationMs: rangeEnd! + DAY_IN_MS - rangeStart!
+        }
+      : null;
+
+    const baseMetricCount = selectedBaseMetrics.length;
+    const featureMetricCount = selectedFeatureMetrics.length;
+    const totalMetricCount = baseMetricCount + featureMetricCount;
+
+    const baseAnalysis = analyzeBaseParameterText(baseParametersText);
+    const featureAnalysis = analyzeFeatureParameterText(featureParametersText);
+    const parameterLengths = [...baseAnalysis.lengths, ...featureAnalysis.lengths];
+    const parameterDimension = baseAnalysis.dimension + featureAnalysis.dimension;
+    const combinationCount = parameterLengths.length
+      ? parameterLengths.reduce<bigint>((accumulator, value) => accumulator * BigInt(value), 1n)
+      : null;
+
+    const hasConfirmedSymbol =
+      rangeConfirmedAt !== null && trimmedSymbol && lastConfirmedSymbolRef.current === trimmedSymbol;
+    let samples: number | null = null;
+    let overlapRatio: number | null = null;
+    if (hasConfirmedSymbol && range) {
+      const sampleResult = computeSamplesInRange(domCoverage, range);
+      samples = sampleResult.samples;
+      overlapRatio = sampleResult.overlapRatio;
+    }
+
+    const rangeDays = range ? Math.round(range.durationMs / DAY_IN_MS) : null;
+
+    const statusMessages: Array<{ type: 'info' | 'warning' | 'error'; text: string }> = [];
+    if (!trimmedSymbol) {
+      statusMessages.push({ type: 'info', text: '请输入标的后点击“计算统计”。' });
+    }
+    if (!token) {
+      statusMessages.push({ type: 'info', text: '登录后可获取 DOM 覆盖数据。' });
+    }
+    if (!range) {
+      statusMessages.push({ type: 'info', text: '请填写有效的开始/结束日期以估算样本量。' });
+    }
+    if (!hasConfirmedSymbol && trimmedSymbol) {
+      statusMessages.push({ type: 'info', text: '尚未确认区间，点击“计算统计”以刷新统计。' });
+    }
+    if (domCoverageStatus === 'loading') {
+      statusMessages.push({ type: 'info', text: '正在获取 DOM 覆盖信息...' });
+    }
+    if (domCoverageStatus === 'failed' && domCoverageError) {
+      statusMessages.push({ type: 'error', text: domCoverageError });
+    }
+    if (
+      domCoverageStatus === 'succeeded' &&
+      hasConfirmedSymbol &&
+      range &&
+      (!domCoverage || domCoverage.length === 0)
+    ) {
+      statusMessages.push({ type: 'warning', text: '当前标的暂无 DOM 覆盖数据。' });
+    }
+    if (overlapRatio !== null && overlapRatio < 1) {
+      statusMessages.push({
+        type: 'warning',
+        text: `所选区间仅覆盖 ${(overlapRatio * 100).toFixed(1)}% 的 DOM 数据。`
+      });
+    }
+    [...baseAnalysis.warnings, ...featureAnalysis.warnings].forEach((message) => {
+      if (message) {
+        statusMessages.push({ type: 'warning', text: message });
+      }
+    });
+
+    return {
+      rangeDays,
+      samples,
+      overlapRatio,
+      baseMetricCount,
+      featureMetricCount,
+      totalMetricCount,
+      combinationCount,
+      parameterDimension,
+      statusMessages
+    };
+  }, [
+    baseParametersText,
+    domCoverage,
+    domCoverageError,
+    domCoverageStatus,
+    endDate,
+    featureParametersText,
+    rangeConfirmedAt,
+    selectedBaseMetrics,
+    selectedFeatureMetrics,
+    startDate,
+    symbol,
+    token
+  ]);
+
   return (
     <form className={styles.form} onSubmit={handleSubmit}>
       <section className={styles.section}>
@@ -771,7 +1136,7 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
             <span>标的</span>
             <input
               value={symbol}
-              onChange={(event) => setSymbol(event.target.value.toUpperCase())}
+              onChange={(event) => handleSymbolChange(event.target.value)}
               onBlur={() => fetchDataRange(true)}
               placeholder="ESM4"
               required
@@ -795,7 +1160,10 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
             <span>开始日期</span>
             <input
               value={startDate}
-              onChange={(event) => setStartDateState({ value: event.target.value, source: 'user' })}
+              onChange={(event) => {
+                setStartDateState({ value: event.target.value, source: 'user' });
+                setRangeConfirmedAt(null);
+              }}
               placeholder="2024-06-01"
             />
           </label>
@@ -803,7 +1171,10 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
             <span>结束日期</span>
             <input
               value={endDate}
-              onChange={(event) => setEndDateState({ value: event.target.value, source: 'user' })}
+              onChange={(event) => {
+                setEndDateState({ value: event.target.value, source: 'user' });
+                setRangeConfirmedAt(null);
+              }}
               placeholder="2024-06-30"
             />
           </label>
@@ -830,6 +1201,89 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
           <p className={styles.helperText}>正在获取标的数据范围...</p>
         ) : null}
         {dataRangeError ? <p className={styles.helperTextError}>{dataRangeError}</p> : null}
+      </section>
+
+      <section className={styles.section}>
+        <div className={styles.sectionHeader}>
+          <h3 className={styles.sectionTitle}>区间统计</h3>
+          <div className={styles.sectionActions}>
+            <button
+              type="button"
+              className={styles.inlineButton}
+              onClick={() => handleConfirmRange()}
+              disabled={domCoverageStatus === 'loading'}
+            >
+              {rangeConfirmedAt ? '重新计算' : '计算统计'}
+            </button>
+            <button
+              type="button"
+              className={styles.inlineGhostButton}
+              onClick={() => handleConfirmRange({ force: true })}
+              disabled={domCoverageStatus === 'loading'}
+            >
+              刷新覆盖
+            </button>
+          </div>
+        </div>
+        <div className={styles.statsGrid}>
+          <div className={styles.statsItem}>
+            <span className={styles.statsLabel}>区间长度</span>
+            <span className={styles.statsValue}>
+              {stats.rangeDays !== null ? `${formatNumber(stats.rangeDays)} 天` : '--'}
+            </span>
+            <span className={styles.statsHint}>
+              {startDate && endDate ? `${startDate || '--'} ~ ${endDate || '--'}` : '等待有效日期'}
+            </span>
+          </div>
+          <div className={styles.statsItem}>
+            <span className={styles.statsLabel}>样本量预估</span>
+            <span className={styles.statsValue}>
+              {stats.samples !== null ? formatNumber(stats.samples) : '--'}
+            </span>
+            <span className={styles.statsHint}>
+              {stats.overlapRatio !== null
+                ? `覆盖率 ${(stats.overlapRatio * 100).toFixed(1)}%`
+                : '等待 DOM 覆盖结果'}
+            </span>
+          </div>
+          <div className={styles.statsItem}>
+            <span className={styles.statsLabel}>指标数量</span>
+            <span className={styles.statsValue}>{formatNumber(stats.totalMetricCount)}</span>
+            <span className={styles.statsHint}>
+              基础 {formatNumber(stats.baseMetricCount)} / 特征 {formatNumber(stats.featureMetricCount)}
+            </span>
+          </div>
+          <div className={styles.statsItem}>
+            <span className={styles.statsLabel}>参数组合</span>
+            <span className={styles.statsValue}>
+              {stats.combinationCount !== null ? formatBigInt(stats.combinationCount) : '--'}
+            </span>
+            <span className={styles.statsHint}>
+              {stats.parameterDimension > 0
+                ? `参数维度 ${formatNumber(stats.parameterDimension)}`
+                : '等待有效参数 JSON'}
+            </span>
+          </div>
+        </div>
+        {stats.statusMessages.length ? (
+          <div className={styles.statusList}>
+            {stats.statusMessages.map((message, index) => (
+              <p
+                // eslint-disable-next-line react/no-array-index-key
+                key={`${message.type}-${index}`}
+                className={
+                  message.type === 'error'
+                    ? styles.statusError
+                    : message.type === 'warning'
+                    ? styles.statusWarning
+                    : styles.statusInfo
+                }
+              >
+                {message.text}
+              </p>
+            ))}
+          </div>
+        ) : null}
       </section>
 
       <section className={styles.section}>
