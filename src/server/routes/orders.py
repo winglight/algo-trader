@@ -361,10 +361,11 @@ async def close_position(
 
     order_payload = _normalise_submission_payload(
         _build_order_from_position(
-        position,
-        requested_symbol=payload.symbol,
-        double_quantity=False,
-        source_tag="close-position",
+            position,
+            requested_symbol=payload.symbol,
+            double_quantity=False,
+            source_tag="close-position",
+        )
     )
 
     client = _get_orders_client(request)
@@ -400,10 +401,11 @@ async def reverse_position(
 
     order_payload = _normalise_submission_payload(
         _build_order_from_position(
-        position,
-        requested_symbol=payload.symbol,
-        double_quantity=True,
-        source_tag="reverse-position",
+            position,
+            requested_symbol=payload.symbol,
+            double_quantity=True,
+            source_tag="reverse-position",
+        )
     )
 
     client = _get_orders_client(request)
