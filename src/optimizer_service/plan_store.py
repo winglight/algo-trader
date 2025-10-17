@@ -121,6 +121,11 @@ class OptimizerPlanStore:
     async def create_plan(self, payload: dict[str, Any]) -> OptimizerPlan:
         plan_id = str(uuid4())
         now = datetime.now(UTC)
+        if "frequency_minutes" in payload:
+            frequency_minutes = self._normalise_int(payload.get("frequency_minutes"))
+        else:
+            frequency_minutes = 1440
+
         candidate = OptimizerPlan(
             id=plan_id,
             name=str(payload.get("name") or "未命名计划"),
@@ -132,7 +137,7 @@ class OptimizerPlanStore:
             parameters=dict(payload.get("parameters") or {}),
             start_date=self._normalise_date(payload.get("start_date")),
             end_date=self._normalise_date(payload.get("end_date")),
-            frequency_minutes=self._normalise_int(payload.get("frequency_minutes")),
+            frequency_minutes=frequency_minutes,
             iterations=self._normalise_int(payload.get("iterations")),
             created_at=now,
             updated_at=now,

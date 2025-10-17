@@ -92,6 +92,10 @@ if (!defaultHtml.includes(`value="${defaultEnd}"`)) {
   throw new Error('新建计划时应默认填充结束日期');
 }
 
+if (!defaultHtml.includes('value="1440"')) {
+  throw new Error('新建计划时应默认填充执行频率 1440 分钟');
+}
+
 type ClipboardEventInput = Parameters<typeof getTrustedClipboardText>[0];
 
 const createClipboardEvent = (overrides: Partial<ClipboardEventInput> = {}): ClipboardEventInput => ({
