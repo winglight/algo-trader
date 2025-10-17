@@ -27,7 +27,11 @@ from ..redis_client.service_registry import (
 from ..server.docs_ui import configure_redoc_docs
 from ..server.middleware import RequestIdMiddleware
 from .backtest import GridSearchBacktestEngine
-from .config import OptimizerServiceSettings
+from .config import (
+    OptimizerServiceSettings,
+    load_optimizer_example_defaults,
+    load_optimizer_service_settings,
+)
 from .data_loader import DOMDatasetLoader
 from .generation import StrategyGenerator
 from .plan_repository import OptimizerPlanRepository
@@ -49,7 +53,7 @@ def _should_auto_configure_database(env: Mapping[str, str]) -> bool:
 
 def _build_database_factory_from_env(env: Mapping[str, str]) -> Callable[[], AsyncEngine] | None:
     try:
-        settings = DatabaseSettings.from_env()
+        settings = DatabaseSettings.from_env(env=env)
     except Exception as exc:  # pragma: no cover - configuration failure
         LOGGER.warning("Failed to load database settings from environment: %s", exc)
         return None
@@ -75,7 +79,12 @@ def create_app(
 ) -> FastAPI:
     """Create and configure the optimizer FastAPI application."""
 
-    settings = settings or OptimizerServiceSettings()
+    baseline_env = load_optimizer_example_defaults()
+    env_map: dict[str, str] = dict(baseline_env)
+    env_map.update(os.environ)
+
+    if settings is None:
+        settings = load_optimizer_service_settings(env_map)
     provided_resources = resources
     resources = resources or OptimizerServiceResources()
 
@@ -86,9 +95,9 @@ def create_app(
             fallback_module_name="optimizer_service",
         )
 
-    if resources.database_factory is None and _should_auto_configure_database(os.environ):
+    if resources.database_factory is None and _should_auto_configure_database(env_map):
         LOGGER.info("Auto-configuring database factory from environment")
-        auto_factory = _build_database_factory_from_env(os.environ)
+        auto_factory = _build_database_factory_from_env(env_map)
         if auto_factory is not None:
             resources.database_factory = auto_factory
             LOGGER.info("Database factory auto-configuration successful")

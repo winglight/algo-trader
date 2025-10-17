@@ -6,7 +6,10 @@ import os
 from typing import Mapping
 
 from _env_shared import load_shared_env_values
-from src.market_data.config import load_market_data_settings
+from src.market_data.config import (
+    load_market_data_example_defaults,
+    load_market_data_settings,
+)
 
 __all__ = [
     "MARKET_CHANNEL_ENV_VARS",
@@ -32,7 +35,9 @@ def resolve_market_data_channels(env: Mapping[str, str] | None = None) -> dict[s
     names that were configured for the Market Data service.
     """
 
-    merged_env: dict[str, str] = dict(os.environ)
+    baseline = load_market_data_example_defaults()
+    merged_env: dict[str, str] = dict(baseline)
+    merged_env.update(os.environ)
     if env:
         merged_env.update(env)
 
