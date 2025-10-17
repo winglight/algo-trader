@@ -17,6 +17,16 @@ from .serialization import deserialize_message, serialize_message
 LOGGER = logging.getLogger(__name__)
 
 
+def _truncate_payload(payload: str, *, max_length: int = 100) -> str:
+    """Truncate payloads longer than ``max_length`` characters."""
+
+    if len(payload) <= max_length:
+        return payload
+    if max_length <= 3:
+        return payload[:max_length]
+    return payload[: max_length - 3] + "..."
+
+
 class PubSubChannel:
     """Redis publish/subscribe utilities built on top of ``redis.asyncio``."""
 
@@ -36,7 +46,13 @@ class PubSubChannel:
 
         client = await self._manager.get_client()
         payload = self._encoder(message)
-        LOGGER.debug("Publishing to channel %s payload: %s", channel, payload)
+        truncated_payload = _truncate_payload(payload)
+        LOGGER.debug(
+            "Publishing to channel %s payload: %s",
+            channel,
+            truncated_payload,
+            extra={"payload": payload},
+        )
         return await client.publish(channel, payload)
 
     async def subscribe(self, channel: str):
