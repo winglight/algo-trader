@@ -247,6 +247,13 @@ def _build_order_from_position(
         "source": source_tag,
     }
 
+    if source_tag == "reverse-position":
+        payload["strategy_name"] = "reverse order"
+        payload["strategy"] = "reverse order"
+    elif source_tag == "close-position":
+        payload["strategy_name"] = "close order"
+        payload["strategy"] = "close order"
+
     sec_type = (position.sec_type or "STK").strip().upper()
     if sec_type:
         payload["sec_type"] = sec_type

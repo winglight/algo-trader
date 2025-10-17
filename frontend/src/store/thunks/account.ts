@@ -11,20 +11,22 @@ const requireToken = (state: RootState): string => {
   return token;
 };
 
-export const refreshAccountSummary = createAsyncThunk<void, void, { state: RootState }>(
+type RefreshOptions = { refresh?: boolean } | undefined;
+
+export const refreshAccountSummary = createAsyncThunk<void, RefreshOptions, { state: RootState }>(
   'account/refreshSummary',
-  async (_, thunkAPI) => {
+  async (options, thunkAPI) => {
     const token = requireToken(thunkAPI.getState());
-    const payload = await fetchAccountSummary(token);
+    const payload = await fetchAccountSummary(token, { refresh: Boolean(options?.refresh) });
     thunkAPI.dispatch(setAccountSummary(mapAccountSummary(payload)));
   }
 );
 
-export const refreshAccountPositions = createAsyncThunk<void, void, { state: RootState }>(
+export const refreshAccountPositions = createAsyncThunk<void, RefreshOptions, { state: RootState }>(
   'account/refreshPositions',
-  async (_, thunkAPI) => {
+  async (options, thunkAPI) => {
     const token = requireToken(thunkAPI.getState());
-    const payload = await fetchAccountPositions(token);
+    const payload = await fetchAccountPositions(token, { refresh: Boolean(options?.refresh) });
     thunkAPI.dispatch(setPositions(mapAccountPositions(payload)));
   }
 );

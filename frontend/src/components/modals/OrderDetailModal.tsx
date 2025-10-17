@@ -2,6 +2,7 @@ import clsx from 'clsx';
 import Modal from './Modal';
 import styles from './OrderDetailModal.module.css';
 import type { OrderItem } from '@features/dashboard/types';
+import { resolveOrderSourceLabel, resolveOrderStrategyLabel } from '../../utils/orderLabels';
 
 interface OrderDetailModalProps {
   open: boolean;
@@ -84,6 +85,8 @@ function OrderDetailModal({ open, order, onClose }: OrderDetailModalProps) {
       : order
       ? Math.max(order.quantity - order.filled, 0)
       : 0;
+  const sourceLabel = order ? resolveOrderSourceLabel(order) : '—';
+  const strategyLabel = order ? resolveOrderStrategyLabel(order) : '—';
 
   const summaryCards = order
     ? [
@@ -128,11 +131,11 @@ function OrderDetailModal({ open, order, onClose }: OrderDetailModalProps) {
           value: formatNumber(order.commission, 2),
           muted: order.commission == null
         },
-        { label: '来源', value: order.source },
+        { label: '来源', value: sourceLabel, muted: sourceLabel === '—' },
         {
           label: '策略 / 规则',
-          value: order.strategyName ?? order.strategy ?? order.ruleId ?? '—',
-          muted: !(order.strategyName || order.strategy || order.ruleId)
+          value: strategyLabel,
+          muted: strategyLabel === '—'
         },
         {
           label: '交易所 / 品种',
