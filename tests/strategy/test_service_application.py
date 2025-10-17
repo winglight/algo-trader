@@ -10,16 +10,27 @@ from src.server.market_data import (
     MarketDataSubscriptionResponse,
     MarketDataSubscriptionStopResponse,
 )
+from src.strategy.repository import StrategyRiskSettingsRepository as BaseRiskRepository
 from src.strategy_service.application import create_app
-from src.strategy_service.config import StrategyServiceSettings
 from src.strategy.resources import StrategyServiceResources
 
 
-def test_create_app_auto_configures_risk_repository(monkeypatch) -> None:
+def test_create_app_auto_configures_risk_repository(
+    monkeypatch, strategy_settings_factory
+) -> None:
     monkeypatch.setenv("MARIADB_URL", "sqlite:///:memory:")
     monkeypatch.delenv("STRATEGY_AUTO_CONFIGURE_DATABASE", raising=False)
 
-    settings = StrategyServiceSettings()
+    class _StubRiskRepository(BaseRiskRepository):
+        async def list(self):  # type: ignore[override]
+            return []
+
+    monkeypatch.setattr(
+        "src.strategy_service.application.StrategyRiskSettingsRepository",
+        lambda session_factory: _StubRiskRepository(session_factory, ensure_schema=True),
+    )
+
+    settings = strategy_settings_factory({"publish_status_events": False})
     app = create_app(settings=settings)
 
     with TestClient(app) as client:
@@ -76,7 +87,7 @@ class _StubRedis:
         await asyncio.sleep(0)
 
 
-def test_create_app_injects_pubsub_dependency(monkeypatch) -> None:
+def test_create_app_injects_pubsub_dependency(monkeypatch, strategy_settings_factory) -> None:
     monkeypatch.delenv("MARIADB_URL", raising=False)
     monkeypatch.setenv("STRATEGY_AUTO_CONFIGURE_DATABASE", "false")
 
@@ -85,7 +96,13 @@ def test_create_app_injects_pubsub_dependency(monkeypatch) -> None:
         RedisSettings(), client_factory=lambda _: stub_redis
     )
     resources = StrategyServiceResources(redis_manager=manager)
-    settings = StrategyServiceSettings()
+    settings = strategy_settings_factory({
+        "publish_status_events": False,
+        "market_data_dom_channel": "test.market.dom",
+        "market_data_ticker_channel": "test.market.ticker",
+        "market_data_bar_channel": "test.market.bar",
+        "orders_channel_prefix": "orders.",
+    })
     app = create_app(settings=settings, resources=resources)
 
     with TestClient(app) as client:
@@ -102,7 +119,9 @@ def test_create_app_injects_pubsub_dependency(monkeypatch) -> None:
 
 
 @pytest.mark.anyio("asyncio")
-async def test_strategy_application_bootstraps_market_data(monkeypatch) -> None:
+async def test_strategy_application_bootstraps_market_data(
+    monkeypatch, strategy_settings_factory
+) -> None:
     start_payloads: list[dict[str, object]] = []
     stop_payloads: list[str] = []
     subscription_ids: list[str] = []
@@ -153,8 +172,11 @@ async def test_strategy_application_bootstraps_market_data(monkeypatch) -> None:
         _DummyClient,
     )
 
-    settings = StrategyServiceSettings(
-        market_data_rest_instruments=(("ES", "1s"),),
+    settings = strategy_settings_factory(
+        {
+            "publish_status_events": False,
+            "market_data_rest_instruments": (("ES", "1s"),),
+        }
     )
     resources = StrategyServiceResources()
     app = create_app(settings=settings, resources=resources)
