@@ -17,6 +17,7 @@ __all__ = [
     "OptimizerJobResponse",
     "OptimizerJobResultPayload",
     "OptimizerJobResultResponse",
+    "OptimizerTaskStopResponse",
     "OptimizerParameterSpacePayload",
     "OptimizerPlanPayload",
     "OptimizerPlanListResponse",
@@ -185,6 +186,19 @@ class OptimizerJobResultResponse(BaseModel):
         ..., description="Result data returned by the optimizer service"
     )
     error: str | None = Field(None, description="Optional failure description")
+
+
+class OptimizerTaskStopResponse(BaseModel):
+    """Response payload confirming a stop request for an optimizer task."""
+
+    accepted: bool = Field(
+        ...,
+        description="Indicates whether the downstream service accepted the stop request",
+    )
+    status: str = Field(
+        ...,
+        description="Downstream status describing the resulting task state",
+    )
 
 
 class OptimizerMetadataResponse(BaseModel):
@@ -376,6 +390,17 @@ class OptimizerServiceClient:
             "GET", f"/optimizer/tasks/{job_id}/result"
         )
         return OptimizerJobResultResponse.model_validate(response)
+
+    async def stop_job(self, job_id: str) -> OptimizerTaskStopResponse:
+        """Request termination of an optimizer job."""
+
+        response = await self._request("POST", f"/optimizer/tasks/{job_id}/stop")
+        if not isinstance(response, Mapping):
+            raise OptimizerServiceResponseError(
+                502,
+                "Optimizer service returned an unexpected payload",
+            )
+        return OptimizerTaskStopResponse.model_validate(response)
 
     async def get_dom_coverage(
         self, symbol: str, *, limit: int | None = None
