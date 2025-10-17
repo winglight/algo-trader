@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Iterable, Mapping
 
+from ..common.pricing_defaults import resolve_index_future_point_value
 from ..market_data.pricing import PriceNormalizationContext, PriceNormalizer
 
 
@@ -63,12 +64,16 @@ def compute_unrealized_pnl(
     quantity: float,
     avg_cost: float,
     market_price: float | None,
+    *,
+    symbol: str | None = None,
+    price_scale: float | None = None,
 ) -> float | None:
     """Compute unrealized PnL given quantity, cost basis, and market price."""
 
     if market_price is None:
         return None
-    return (market_price - avg_cost) * quantity
+    multiplier = _resolve_point_value(symbol, price_scale)
+    return (market_price - avg_cost) * quantity * multiplier
 
 
 class RiskStateStore:
@@ -209,6 +214,15 @@ def _parse_datetime(value: object) -> datetime | None:
 class _NormalizationResult:
     context: PriceNormalizationContext
     apply_scale: bool
+
+
+def _resolve_point_value(symbol: str | None, price_scale: float | None) -> float:
+    point_value = resolve_index_future_point_value(symbol)
+    if point_value and point_value > 0:
+        return point_value
+    if price_scale and price_scale > 0:
+        return 1.0 / price_scale
+    return 1.0
 
 
 def _apply_normalization(
