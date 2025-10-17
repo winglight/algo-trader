@@ -12,6 +12,7 @@ import type {
 } from '@features/dashboard/types';
 import { initializeDashboard } from '@store/thunks/initializeDashboard';
 import { fetchMarketSnapshot } from '@store/thunks/fetchMarketSnapshot';
+import { dedupeMarketBars } from '@services/marketApi';
 
 type RequestStatus = 'idle' | 'loading' | 'succeeded' | 'failed';
 
@@ -76,8 +77,7 @@ const marketSlice = createSlice({
         state.kline = null;
         return;
       }
-      const nextBars = [...(snapshot.bars ?? [])];
-      nextBars.sort((left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp));
+      const nextBars = dedupeMarketBars(snapshot.bars ?? []);
       if (Number.isFinite(MAX_KLINE_POINTS) && nextBars.length > MAX_KLINE_POINTS) {
         nextBars.splice(0, nextBars.length - MAX_KLINE_POINTS);
       }
@@ -91,16 +91,10 @@ const marketSlice = createSlice({
         state.kline.symbol === normalizedSnapshot.symbol &&
         state.kline.timeframe === normalizedSnapshot.timeframe
       ) {
-        const merged = new Map<string, MarketBar>();
-        for (const bar of state.kline.bars) {
-          merged.set(bar.timestamp, bar);
-        }
-        for (const bar of normalizedSnapshot.bars) {
-          merged.set(bar.timestamp, bar);
-        }
-        const mergedBars = Array.from(merged.values()).sort(
-          (left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp)
-        );
+        const mergedBars = dedupeMarketBars([
+          ...state.kline.bars,
+          ...normalizedSnapshot.bars
+        ]);
         if (Number.isFinite(MAX_KLINE_POINTS) && mergedBars.length > MAX_KLINE_POINTS) {
           mergedBars.splice(0, mergedBars.length - MAX_KLINE_POINTS);
         }
