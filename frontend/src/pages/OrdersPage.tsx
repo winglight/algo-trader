@@ -2,6 +2,7 @@ import { type ChangeEvent, useCallback, useEffect, useMemo, useState } from 'rea
 import type { OrderItem } from '@features/dashboard/types';
 import OrderDetailModal from '@components/modals/OrderDetailModal';
 import OrderEntryModal from '@components/modals/OrderEntryModal';
+import OrderSummaryCard from '@components/OrderSummaryCard';
 import PageHeader from './components/PageHeader';
 import layoutStyles from './PageLayout.module.css';
 import styles from './OrdersPage.module.css';
@@ -27,27 +28,6 @@ const statusOptions: Array<{ value: 'all' | OrderItem['status']; label: string }
   { value: 'cancelled', label: '已撤销' },
   { value: 'rejected', label: '拒单' }
 ];
-
-const statusLabelMap: Record<OrderItem['status'], { label: string; className: string }> = {
-  working: { label: '挂单', className: styles.statusWorking },
-  pending: { label: '待触发', className: styles.statusPending },
-  filled: { label: '已成交', className: styles.statusFilled },
-  cancelled: { label: '已撤销', className: styles.statusCancelled },
-  rejected: { label: '拒单', className: styles.statusRejected }
-};
-
-const isCancellable = (order: OrderItem): boolean =>
-  order.status === 'working' || order.status === 'pending';
-
-const formatPrice = (value: number | undefined): string => {
-  if (value === null || value === undefined) {
-    return '—';
-  }
-  if (Number.isFinite(value)) {
-    return value.toFixed(2);
-  }
-  return value.toString();
-};
 
 const formatTimestamp = (value: string | undefined): string => {
   if (!value) {
@@ -134,6 +114,16 @@ function OrdersPage() {
     void dispatch(fetchOrders({ page: 1 }));
   }, [dispatch]);
 
+  const handleSelectSymbolFilter = useCallback(
+    (symbol: string) => {
+      const trimmed = symbol.trim();
+      setSymbolInput(trimmed);
+      dispatch(setSymbolFilter(trimmed));
+      void dispatch(fetchOrders({ page: 1 }));
+    },
+    [dispatch]
+  );
+
   const handleIncludeDeletedChange = useCallback(
     (event: ChangeEvent<HTMLInputElement>) => {
       dispatch(setIncludeDeleted(event.target.checked));
@@ -170,6 +160,13 @@ function OrdersPage() {
       void dispatch(cancelOrderById({ id: order.id }));
     },
     [dispatch]
+  );
+
+  const handleViewOrderDetail = useCallback(
+    (order: OrderItem) => {
+      setInspectedOrder(order);
+    },
+    []
   );
 
   const handleCancelAll = useCallback(() => {
@@ -333,79 +330,27 @@ function OrdersPage() {
         ) : null}
         {orderCreationError ? <div className={styles.errorBanner}>{orderCreationError}</div> : null}
 
-        <div className={styles.tableWrapper}>
-          <table className={styles.table}>
-            <thead>
-              <tr>
-                <th>订单号</th>
-                <th>合约</th>
-                <th>方向</th>
-                <th>类型</th>
-                <th>数量</th>
-                <th>成交</th>
-                <th>价格</th>
-                <th>状态</th>
-                <th>来源</th>
-                <th>更新时间</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {isLoading && ordersState.items.length === 0 ? (
-                <tr>
-                  <td colSpan={11} className={styles.emptyCell}>
-                    正在加载订单数据…
-                  </td>
-                </tr>
-              ) : null}
-              {!isLoading && ordersState.items.length === 0 ? (
-                <tr>
-                  <td colSpan={11} className={styles.emptyCell}>
-                    暂无符合条件的订单记录。
-                  </td>
-                </tr>
-              ) : null}
-              {ordersState.items.map((order) => {
-                const statusInfo = statusLabelMap[order.status];
-                const cancelling = ordersState.cancellingIds.includes(order.id);
-                return (
-                  <tr key={order.id} className={styles.tableRow}>
-                    <td>{order.id}</td>
-                    <td>{order.symbol}</td>
-                    <td>{order.side === 'buy' ? '买入' : '卖出'}</td>
-                    <td>{order.type.toUpperCase()}</td>
-                    <td>{order.quantity}</td>
-                    <td>{order.filled}</td>
-                    <td>{formatPrice(order.price)}</td>
-                    <td>
-                      <span className={`${styles.statusTag} ${statusInfo.className}`}>{statusInfo.label}</span>
-                    </td>
-                    <td>{order.source}</td>
-                    <td>{formatTimestamp(order.updatedAt)}</td>
-                    <td>
-                      <div className={styles.rowActions}>
-                        <button
-                          type="button"
-                          className={`${styles.button} ${styles.ghostButton}`}
-                          onClick={() => setInspectedOrder(order)}
-                        >
-                          详情
-                        </button>
-                        <button
-                          type="button"
-                          className={`${styles.button} ${styles.dangerButton}`}
-                          onClick={() => handleCancelOrder(order)}
-                          disabled={!isCancellable(order) || cancelling}
-                        >
-                          {cancelling ? '撤单中…' : '撤单'}
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+        <div className={styles.cardsContainer}>
+          {isLoading && ordersState.items.length === 0 ? (
+            <div className={styles.emptyCell}>正在加载订单数据…</div>
+          ) : null}
+          {!isLoading && ordersState.items.length === 0 ? (
+            <div className={styles.emptyCell}>暂无符合条件的订单记录。</div>
+          ) : null}
+          {ordersState.items.length > 0 ? (
+            <div className={styles.cardList}>
+              {ordersState.items.map((order) => (
+                <OrderSummaryCard
+                  key={order.id}
+                  order={order}
+                  onSelectSymbol={handleSelectSymbolFilter}
+                  onViewDetail={handleViewOrderDetail}
+                  onCancel={handleCancelOrder}
+                  cancelling={ordersState.cancellingIds.includes(order.id)}
+                />
+              ))}
+            </div>
+          ) : null}
         </div>
 
         <div className={styles.pagination}>

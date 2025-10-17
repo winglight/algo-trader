@@ -4,6 +4,7 @@ import { logout } from '@store/slices/authSlice';
 import { upsertOrder, updateOrder } from '@store/slices/ordersSlice';
 import { fetchOrders } from '@store/thunks/orders';
 import { mapOrderEventToChanges, mapOrderRecord, type OrderEventPayload } from './ordersApi';
+import { refreshAccountPositions, refreshAccountSummary } from '@store/thunks/account';
 import {
   isAuthenticationFailureCloseEvent,
   subscribeWebSocket,
@@ -34,6 +35,7 @@ export class OrdersRealtimeClient {
   private pollTimer: number | null = null;
   private pollingPromise: Promise<void> | null = null;
   private refreshTimer: number | null = null;
+  private accountRefreshTimer: number | null = null;
   private started = false;
 
   private readonly dispatch: AppDispatch;
@@ -61,6 +63,10 @@ export class OrdersRealtimeClient {
     if (this.refreshTimer) {
       window.clearTimeout(this.refreshTimer);
       this.refreshTimer = null;
+    }
+    if (this.accountRefreshTimer) {
+      window.clearTimeout(this.accountRefreshTimer);
+      this.accountRefreshTimer = null;
     }
     this.stopPolling();
     this.socketHandle?.dispose();
@@ -156,6 +162,17 @@ export class OrdersRealtimeClient {
     this.socketHandle?.send(message);
   }
 
+  private triggerAccountRefresh() {
+    if (this.accountRefreshTimer) {
+      return;
+    }
+    this.accountRefreshTimer = window.setTimeout(() => {
+      this.accountRefreshTimer = null;
+      void this.dispatch(refreshAccountPositions());
+      void this.dispatch(refreshAccountSummary());
+    }, this.refreshDebounceMs);
+  }
+
   private handleMessage(raw: string) {
     let envelope: WebSocketEnvelope;
     try {
@@ -195,6 +212,16 @@ export class OrdersRealtimeClient {
         if (payload) {
           this.dispatch(upsertOrder(mapOrderRecord(payload)));
           this.scheduleRefresh();
+          const statusText =
+            typeof payload.status === 'string' ? payload.status.trim().toLowerCase() : '';
+          const normalizedStatus = statusText.replace(/\s+/g, ' ');
+          if (
+            ['filled', 'cancelled', 'canceled', 'api cancelled', 'apicancelled', 'rejected'].some(
+              (token) => normalizedStatus.includes(token)
+            )
+          ) {
+            this.triggerAccountRefresh();
+          }
         }
         break;
       case 'orders.fill':
@@ -204,6 +231,7 @@ export class OrdersRealtimeClient {
             this.dispatch(updateOrder(update));
           }
           this.scheduleRefresh();
+          this.triggerAccountRefresh();
         }
         break;
       default:

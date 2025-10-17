@@ -376,6 +376,25 @@ class OrderExecutionService:
         if update.commission is not None:
             updates["commission"] = update.commission
 
+        filled_quantity = update.filled if update.filled is not None else None
+        if filled_quantity is not None:
+            updates["filled_quantity"] = filled_quantity
+        if update.remaining is not None:
+            updates["remaining_quantity"] = update.remaining
+
+        if update.avg_fill_price is not None:
+            updates["avg_fill_price"] = update.avg_fill_price
+            updates["fill_price"] = update.avg_fill_price
+        elif update.last_fill_price is not None:
+            updates["fill_price"] = update.last_fill_price
+
+        if (
+            filled_quantity is not None
+            and filled_quantity > 0
+            and order.executed_at is None
+        ):
+            updates["executed_at"] = event_time
+
         if not updates:
             return order
 
@@ -452,17 +471,14 @@ class OrderExecutionService:
         avg_fill_price = result.avg_fill_price
 
         expected_quantity = submission.quantity or 0.0
-        if submission.order_type is OrderType.MARKET:
-            filled = expected_quantity or filled or 0.0
-            remaining = 0.0
+        if (
+            submission.order_type is OrderType.MARKET
+            and filled is not None
+            and expected_quantity
+            and filled >= expected_quantity
+        ):
             status = OrderStatus.FILLED
-            if filled == 0.0:
-                filled = expected_quantity or 0.0
-        else:
-            if filled is None and expected_quantity:
-                filled = None
-            if remaining is None and expected_quantity:
-                remaining = max(expected_quantity - (filled or 0.0), 0.0) if filled is not None else None
+            remaining = 0.0
 
         if (
             status is OrderStatus.SUBMITTED

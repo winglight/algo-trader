@@ -59,13 +59,32 @@ const initialState: OrdersState = {
   createStatus: 'idle'
 };
 
+const mergeRawPayload = (
+  current: Record<string, unknown> | undefined,
+  next: Record<string, unknown> | undefined
+): Record<string, unknown> | undefined => {
+  if (!current && !next) {
+    return undefined;
+  }
+  if (!next) {
+    return current ? { ...current } : undefined;
+  }
+  return { ...(current ?? {}), ...next };
+};
+
 const upsertOrderItem = (state: OrdersState, order: OrderItem) => {
+  const { raw, ...rest } = order;
   const index = state.items.findIndex((item) => item.id === order.id);
   if (index === -1) {
-    state.items.unshift(order);
+    state.items.unshift({ ...rest, raw: raw ? { ...raw } : undefined });
     return;
   }
-  state.items[index] = { ...state.items[index], ...order };
+  const existing = state.items[index];
+  state.items[index] = {
+    ...existing,
+    ...rest,
+    raw: mergeRawPayload(existing.raw, raw)
+  };
 };
 
 const updateOrderItem = (state: OrdersState, id: string, changes: Partial<OrderItem>) => {
@@ -73,7 +92,13 @@ const updateOrderItem = (state: OrdersState, id: string, changes: Partial<OrderI
   if (index === -1) {
     return;
   }
-  state.items[index] = { ...state.items[index], ...changes };
+  const existing = state.items[index];
+  const { raw, ...rest } = changes;
+  state.items[index] = {
+    ...existing,
+    ...rest,
+    raw: mergeRawPayload(existing.raw, raw)
+  };
 };
 
 const removeOrderItem = (state: OrdersState, id: string) => {

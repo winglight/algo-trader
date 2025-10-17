@@ -149,6 +149,28 @@ const toNumber = (value: unknown): number => {
   return 0;
 };
 
+const toNullableNumber = (value: unknown): number | null => {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value === 'string') {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+};
+
+const toNullableString = (value: unknown): string | null => {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  const text = String(value).trim();
+  return text.length > 0 ? text : null;
+};
+
 const normalizeSide = (value: string | null | undefined): OrderItem['side'] => {
   const normalized = value?.toString().trim().toLowerCase();
   if (normalized === 'buy' || normalized === 'b' || normalized === 'long') {
@@ -265,6 +287,13 @@ const resolvePrice = (payload: OrderRecordPayload): number | undefined => {
   return undefined;
 };
 
+const normalisePayload = (payload: OrderRecordPayload | OrderEventPayload | undefined): Record<string, unknown> => {
+  if (!payload || typeof payload !== 'object') {
+    return {};
+  }
+  return { ...payload };
+};
+
 const mapOrderSideToPayload = (side: CreateOrderRequest['side']): 'BUY' | 'SELL' => {
   return side === 'sell' ? 'SELL' : 'BUY';
 };
@@ -286,19 +315,69 @@ const normalizeSecTypeForOrder = (secType?: string | null): string => {
   return text || 'STK';
 };
 
-export const mapOrderRecord = (payload: OrderRecordPayload): OrderItem => ({
-  id: payload.id !== undefined && payload.id !== null ? String(payload.id) : '—',
-  symbol: payload.symbol ?? '—',
-  side: normalizeSide(payload.side),
-  type: normalizeType(payload.order_type ?? payload.type ?? null),
-  quantity: toNumber(payload.quantity),
-  filled: toNumber(payload.filled_quantity ?? payload.filled ?? 0),
-  price: resolvePrice(payload),
-  status: normalizeStatus(payload.status),
-  source: resolveSource(payload),
-  updatedAt: resolveTimestamp(payload),
-  ruleId: payload.rule_id ?? null
-});
+export const mapOrderRecord = (payload: OrderRecordPayload): OrderItem => {
+  const recordMap = payload as Record<string, unknown>;
+  const quantity = toNumber(payload.quantity);
+  const filled = toNumber(payload.filled_quantity ?? payload.filled ?? 0);
+  const remaining =
+    payload.remaining_quantity !== undefined && payload.remaining_quantity !== null
+      ? toNumber(payload.remaining_quantity)
+      : Math.max(quantity - filled, 0);
+  const fillPriceCandidate =
+    recordMap.fill_price ?? recordMap.avg_fill_price ?? recordMap.last_fill_price;
+  const commissionCandidate = recordMap.commission;
+  const pnlCandidate = recordMap.pnl ?? recordMap.realized_pnl;
+  const accountCandidate = recordMap.account;
+  const exchangeCandidate = recordMap.exchange;
+  const secTypeCandidate = recordMap.sec_type;
+  const notesCandidate = recordMap.notes;
+
+  const createdAt = typeof payload.created_at === 'string' ? payload.created_at : null;
+  const executedAt =
+    typeof recordMap.executed_at === 'string' ? (recordMap.executed_at as string) : null;
+
+  let notes: string | null = null;
+  if (typeof notesCandidate === 'string') {
+    const trimmed = notesCandidate.trim();
+    if (trimmed.length) {
+      notes = trimmed;
+    }
+  }
+
+  return {
+    id: payload.id !== undefined && payload.id !== null ? String(payload.id) : '—',
+    orderId: toNullableString(payload.order_id),
+    ibOrderId: toNullableString(payload.ib_order_id),
+    clientOrderId: toNullableString(payload.client_order_id),
+    symbol: payload.symbol ?? '—',
+    side: normalizeSide(payload.side),
+    type: normalizeType(payload.order_type ?? payload.type ?? null),
+    quantity,
+    filled,
+    remaining,
+    price: resolvePrice(payload),
+    limitPrice: toNullableNumber(payload.limit_price),
+    stopPrice: toNullableNumber(payload.stop_price),
+    fillPrice: toNullableNumber(fillPriceCandidate),
+    status: normalizeStatus(payload.status),
+    source: resolveSource(payload),
+    updatedAt: resolveTimestamp(payload),
+    createdAt,
+    executedAt,
+    account: toNullableString(accountCandidate),
+    exchange: toNullableString(exchangeCandidate),
+    secType: toNullableString(secTypeCandidate),
+    commission: toNullableNumber(commissionCandidate),
+    pnl: toNullableNumber(pnlCandidate),
+    strategy: toNullableString(payload.strategy),
+    strategyName: toNullableString(payload.strategy_name),
+    parentOrderId: toNullableString(payload.parent_order_id),
+    ruleId: payload.rule_id ?? null,
+    notes,
+    orderSource: toNullableString(payload.order_source),
+    raw: normalisePayload(payload)
+  };
+};
 
 const resolveIdentifier = (payload: OrderEventPayload): string | null => {
   const candidates = [payload.id, payload.order_id, payload.client_order_id, payload.ib_order_id];
@@ -323,6 +402,7 @@ export const mapOrderEventToChanges = (
   }
 
   const changes: Partial<OrderItem> = {};
+  const recordMap = payload as Record<string, unknown>;
 
   if (payload.symbol !== undefined && payload.symbol !== null) {
     changes.symbol = String(payload.symbol);
@@ -334,6 +414,15 @@ export const mapOrderEventToChanges = (
   if (typeSource !== null && typeSource !== undefined) {
     changes.type = normalizeType(typeSource);
   }
+  if (payload.order_id !== undefined) {
+    changes.orderId = toNullableString(payload.order_id);
+  }
+  if (payload.ib_order_id !== undefined) {
+    changes.ibOrderId = toNullableString(payload.ib_order_id);
+  }
+  if (payload.client_order_id !== undefined) {
+    changes.clientOrderId = toNullableString(payload.client_order_id);
+  }
   if (payload.quantity !== undefined && payload.quantity !== null) {
     changes.quantity = toNumber(payload.quantity);
   }
@@ -341,12 +430,32 @@ export const mapOrderEventToChanges = (
     const filledValue = payload.filled_quantity ?? payload.filled ?? 0;
     changes.filled = toNumber(filledValue);
   }
+  if (payload.remaining_quantity !== undefined && payload.remaining_quantity !== null) {
+    changes.remaining = toNumber(payload.remaining_quantity);
+  } else if (changes.quantity !== undefined && changes.filled !== undefined) {
+    changes.remaining = Math.max(changes.quantity - changes.filled, 0);
+  }
   if (payload.status !== undefined && payload.status !== null) {
     changes.status = normalizeStatus(payload.status);
   }
   const price = resolvePrice(payload);
   if (price !== undefined) {
     changes.price = price;
+  }
+  if (payload.limit_price !== undefined) {
+    changes.limitPrice = toNullableNumber(payload.limit_price);
+  }
+  if (payload.stop_price !== undefined) {
+    changes.stopPrice = toNullableNumber(payload.stop_price);
+  }
+  if (
+    recordMap.fill_price !== undefined ||
+    recordMap.avg_fill_price !== undefined ||
+    payload.last_fill_price !== undefined
+  ) {
+    const fillPriceCandidate =
+      recordMap.fill_price ?? recordMap.avg_fill_price ?? payload.last_fill_price;
+    changes.fillPrice = toNullableNumber(fillPriceCandidate);
   }
   if (
     payload.order_source !== undefined ||
@@ -357,8 +466,64 @@ export const mapOrderEventToChanges = (
   ) {
     changes.source = resolveSource(payload);
   }
+  if (payload.order_source !== undefined) {
+    changes.orderSource = toNullableString(payload.order_source);
+  }
+  if (payload.strategy !== undefined) {
+    changes.strategy = toNullableString(payload.strategy);
+  }
+  if (payload.strategy_name !== undefined) {
+    changes.strategyName = toNullableString(payload.strategy_name);
+  }
+  if (payload.parent_order_id !== undefined) {
+    changes.parentOrderId = toNullableString(payload.parent_order_id);
+  }
+  if (recordMap.account !== undefined) {
+    changes.account = toNullableString(recordMap.account);
+  }
+  if (recordMap.exchange !== undefined) {
+    changes.exchange = toNullableString(recordMap.exchange);
+  }
+  if (recordMap.sec_type !== undefined) {
+    changes.secType = toNullableString(recordMap.sec_type);
+  }
+  if (payload.rule_id !== undefined) {
+    changes.ruleId = toNullableString(payload.rule_id);
+  }
+  if (recordMap.notes !== undefined) {
+    if (typeof recordMap.notes === 'string') {
+      const trimmed = recordMap.notes.trim();
+      changes.notes = trimmed.length ? trimmed : null;
+    } else {
+      changes.notes = null;
+    }
+  }
   if (payload.timestamp || payload.updated_at || payload.created_at) {
     changes.updatedAt = resolveTimestamp(payload);
+  }
+  if (payload.created_at !== undefined) {
+    changes.createdAt = typeof payload.created_at === 'string' ? payload.created_at : null;
+  }
+  if (recordMap.executed_at !== undefined) {
+    changes.executedAt =
+      typeof recordMap.executed_at === 'string' ? (recordMap.executed_at as string) : null;
+  }
+  if (payload.commission !== undefined) {
+    changes.commission = toNullableNumber(payload.commission);
+  }
+  if (payload.pnl !== undefined || recordMap.realized_pnl !== undefined) {
+    const pnlCandidate = payload.pnl ?? recordMap.realized_pnl;
+    changes.pnl = toNullableNumber(pnlCandidate);
+  }
+  if (payload.fill_delta !== undefined) {
+    // ensure filled value stays in sync when IB reports incremental fills only
+    const delta = toNumber(payload.fill_delta);
+    if (delta > 0 && changes.filled === undefined) {
+      changes.filled = delta;
+    }
+  }
+  if (Object.keys(recordMap).length) {
+    changes.raw = normalisePayload(payload);
   }
 
   return { id: identifier, changes };

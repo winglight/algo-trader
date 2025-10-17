@@ -377,8 +377,8 @@ async def test_submit_market_order_returns_filled_record():
     )
 
     record = await service.submit_order(submission)
-    assert record.status is OrderStatus.FILLED
-    assert record.filled_quantity == pytest.approx(3.0)
+    assert record.status is OrderStatus.SUBMITTED
+    assert record.filled_quantity == pytest.approx(0.0)
     assert record.remaining_quantity == pytest.approx(0.0)
 
     await service.shutdown()
@@ -464,10 +464,12 @@ async def test_handle_trade_update_updates_status_and_costs_only():
     updated = await service.handle_trade_update(update)
     assert updated is not None
     assert updated.status is OrderStatus.FILLED
-    assert updated.filled_quantity == pytest.approx(record.filled_quantity or 0.0)
+    assert updated.filled_quantity == pytest.approx(2.0)
     assert updated.commission == pytest.approx(1.25)
     assert updated.pnl == pytest.approx(10.0)
     assert updated.realized_pnl is None
+    assert updated.fill_price == pytest.approx(171.5)
+    assert updated.avg_fill_price == pytest.approx(171.5)
 
     status_events = [msg for channel, msg in publisher.messages if channel == "test.orders.status"]
     fill_events = [msg for channel, msg in publisher.messages if channel == "test.orders.fill"]
