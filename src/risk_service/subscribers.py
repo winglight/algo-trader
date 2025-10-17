@@ -131,7 +131,13 @@ class RiskDataMonitor:
         self, position: PositionState, price: PriceState | None
     ) -> None:
         market_price = price.best_price() if price else None
-        unrealized = compute_unrealized_pnl(position.quantity, position.avg_cost, market_price)
+        unrealized = compute_unrealized_pnl(
+            position.quantity,
+            position.avg_cost,
+            market_price,
+            symbol=position.symbol,
+            price_scale=position.price_scale,
+        )
         context = PositionRiskContext(
             symbol=position.symbol,
             quantity=position.quantity,
