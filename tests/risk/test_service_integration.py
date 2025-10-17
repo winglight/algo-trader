@@ -8,16 +8,17 @@ from src.orders.models import OrderSide
 from src.risk.engine import OrderEvaluationContext, PositionRiskContext
 from src.risk.models import LossLimit, PositionLimit, RiskRule, TrailingStopConfig
 from src.risk.repository import RiskRuleRepository
-from src.risk_service.config import RiskServiceSettings
 from src.risk_service.service import RiskService
 from tests.risk.conftest import DummyPublisher
 
 
 @pytest.mark.anyio("asyncio")
 async def test_service_tracks_account_and_orders_flow(
-    dummy_publisher: DummyPublisher, risk_repository: RiskRuleRepository
+    dummy_publisher: DummyPublisher,
+    risk_repository: RiskRuleRepository,
+    risk_settings_factory,
 ) -> None:
-    settings = RiskServiceSettings(publish_metrics=True)
+    settings = risk_settings_factory(publish_metrics=True)
     service = RiskService(
         settings=settings, publisher=dummy_publisher, repository=risk_repository
     )
@@ -78,9 +79,11 @@ async def test_service_tracks_account_and_orders_flow(
 
 @pytest.mark.anyio("asyncio")
 async def test_service_recovers_state_after_rule_restart(
-    dummy_publisher: DummyPublisher, risk_repository: RiskRuleRepository
+    dummy_publisher: DummyPublisher,
+    risk_repository: RiskRuleRepository,
+    risk_settings_factory,
 ) -> None:
-    settings = RiskServiceSettings(publish_metrics=False)
+    settings = risk_settings_factory(publish_metrics=False)
     service = RiskService(
         settings=settings, publisher=dummy_publisher, repository=risk_repository
     )
@@ -128,10 +131,12 @@ async def test_service_recovers_state_after_rule_restart(
 
 @pytest.mark.anyio("asyncio")
 async def test_service_startup_loads_persisted_rules(
-    dummy_publisher: DummyPublisher, risk_repository: RiskRuleRepository
+    dummy_publisher: DummyPublisher,
+    risk_repository: RiskRuleRepository,
+    risk_settings_factory,
 ) -> None:
     initial_service = RiskService(
-        settings=RiskServiceSettings(),
+        settings=risk_settings_factory(),
         publisher=dummy_publisher,
         repository=risk_repository,
     )
@@ -147,7 +152,7 @@ async def test_service_startup_loads_persisted_rules(
 
     # Instantiate a new service instance sharing the same repository.
     reloaded_service = RiskService(
-        settings=RiskServiceSettings(),
+        settings=risk_settings_factory(),
         publisher=dummy_publisher,
         repository=risk_repository,
     )

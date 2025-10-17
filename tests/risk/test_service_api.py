@@ -12,20 +12,19 @@ from src.risk.models import LossLimit, PositionLimit, RiskRule
 from src.risk.repository import RiskRuleRepository
 from src.risk.engine import OrderEvaluationContext
 from src.risk_service import create_app
-from src.risk_service.config import RiskServiceSettings
 from src.risk_service.resources import RiskServiceResources
 from src.risk_service.service import RiskService
 from tests.risk.conftest import DummyPublisher
 
 
 def test_risk_service_app_configures_logging(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, risk_settings_factory
 ) -> None:
     monkeypatch.setenv("LOG_DIR", str(tmp_path))
     monkeypatch.setenv("LOG_FORMAT", "%(message)s")
     monkeypatch.setenv("LOG_JSON", "0")
 
-    app = create_app(settings=RiskServiceSettings())
+    app = create_app(settings=risk_settings_factory())
 
     resources = app.state.resources
     assert resources.logging_config is not None
@@ -38,9 +37,15 @@ def test_risk_service_app_configures_logging(
 
 @pytest.fixture
 async def risk_service(
-    dummy_publisher: DummyPublisher, risk_repository: RiskRuleRepository
+    dummy_publisher: DummyPublisher,
+    risk_repository: RiskRuleRepository,
+    risk_settings_factory,
 ) -> RiskService:
-    service = RiskService(publisher=dummy_publisher, repository=risk_repository)
+    service = RiskService(
+        settings=risk_settings_factory(),
+        publisher=dummy_publisher,
+        repository=risk_repository,
+    )
     await service.startup()
     try:
         yield service
@@ -71,9 +76,14 @@ async def test_risk_service_rule_crud(risk_service: RiskService) -> None:
 
 @pytest.mark.anyio("asyncio")
 async def test_risk_service_evaluation_records_events(
-    dummy_publisher: DummyPublisher, risk_repository: RiskRuleRepository
+    dummy_publisher: DummyPublisher,
+    risk_repository: RiskRuleRepository,
+    risk_settings_factory,
 ) -> None:
-    service = RiskService(publisher=dummy_publisher, repository=risk_repository)
+    settings = risk_settings_factory()
+    service = RiskService(
+        settings=settings, publisher=dummy_publisher, repository=risk_repository
+    )
     await service.startup()
     await service.upsert_rule(
         RiskRule(
@@ -93,8 +103,8 @@ async def test_risk_service_evaluation_records_events(
     )
     assert not decision.permitted
     assert len(dummy_publisher.messages) >= 2
-    assert dummy_publisher.messages[0][0] == "risk.alert"
-    assert dummy_publisher.messages[1][0] == "risk.metric"
+    assert dummy_publisher.messages[0][0] == settings.alerts_channel
+    assert dummy_publisher.messages[1][0] == settings.metrics_channel
 
     snapshot = await service.performance_snapshot()
     assert snapshot.total_events == 1
@@ -103,19 +113,24 @@ async def test_risk_service_evaluation_records_events(
 
 @pytest.fixture
 def risk_client(
-    dummy_publisher: DummyPublisher, risk_repository_sync: RiskRuleRepository
-) -> Iterator[Tuple[TestClient, DummyPublisher]]:
+    dummy_publisher: DummyPublisher,
+    risk_repository_sync: RiskRuleRepository,
+    risk_settings_factory,
+) -> Iterator[Tuple[TestClient, DummyPublisher, RiskServiceSettings]]:
+    settings = risk_settings_factory()
     resources = RiskServiceResources(
         publisher=dummy_publisher,
         repository=risk_repository_sync,
     )
-    app = create_app(RiskServiceSettings(), resources)
+    app = create_app(settings, resources)
     with TestClient(app) as client:
-        yield client, dummy_publisher
+        yield client, dummy_publisher, settings
 
 
-def test_risk_service_endpoints_flow(risk_client: tuple[TestClient, DummyPublisher]) -> None:
-    client, publisher = risk_client
+def test_risk_service_endpoints_flow(
+    risk_client: tuple[TestClient, DummyPublisher, RiskServiceSettings]
+) -> None:
+    client, publisher, settings = risk_client
 
     rule_payload = {
         "rule_id": "rule-1",
@@ -203,5 +218,6 @@ def test_risk_service_endpoints_flow(risk_client: tuple[TestClient, DummyPublish
     assert metrics["actions"]["close_position"] == 1
     assert metrics["rules"]["rule-1"]["events"] == 2
 
-    assert Counter(channel for channel, _ in publisher.messages)["risk.alert"] == 2
-    assert Counter(channel for channel, _ in publisher.messages)["risk.metric"] == 2
+    counts = Counter(channel for channel, _ in publisher.messages)
+    assert counts[settings.alerts_channel] == 2
+    assert counts[settings.metrics_channel] == 2
