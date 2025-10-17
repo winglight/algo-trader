@@ -198,6 +198,56 @@ const normalizeSelection = (value: unknown): string[] => {
     .filter((entry) => entry.length > 0);
 };
 
+type ClipboardEventLike = {
+  isTrusted?: boolean;
+  nativeEvent?: { isTrusted?: boolean } | null;
+  clipboardData?: Pick<DataTransfer, 'types' | 'getData'>;
+};
+
+const hasPlainTextType = (types?: DataTransfer['types'] | readonly string[]): boolean => {
+  if (!types) {
+    return false;
+  }
+  if (Array.isArray(types)) {
+    return types.includes('text/plain');
+  }
+  const domStringList = types as unknown as DOMStringList;
+  if (typeof domStringList?.contains === 'function') {
+    return domStringList.contains('text/plain');
+  }
+  const typeSet = types as unknown as { has?: (value: string) => boolean };
+  if (typeof typeSet?.has === 'function') {
+    return typeSet.has('text/plain');
+  }
+  return false;
+};
+
+const isUserInitiatedPaste = ({ isTrusted, nativeEvent }: ClipboardEventLike): boolean => {
+  if (typeof isTrusted === 'boolean') {
+    return isTrusted;
+  }
+  if (nativeEvent && typeof nativeEvent.isTrusted === 'boolean') {
+    return nativeEvent.isTrusted;
+  }
+  return false;
+};
+
+export const getTrustedClipboardText = (event: ClipboardEventLike): string | null => {
+  if (!isUserInitiatedPaste(event)) {
+    return null;
+  }
+  const clipboardData = event.clipboardData;
+  if (!clipboardData || !hasPlainTextType(clipboardData.types)) {
+    return null;
+  }
+  const text = clipboardData.getData('text/plain');
+  if (!text) {
+    return null;
+  }
+  const trimmed = text.trim();
+  return trimmed.length > 0 ? trimmed : null;
+};
+
 const safeParseObject = (text: string, fallback: Record<string, unknown>): Record<string, unknown> => {
   if (!text.trim()) {
     return clone(fallback);
@@ -595,8 +645,8 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
 
   const handleParameterPaste = useCallback(
     (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
-      const text = event.clipboardData?.getData('text/plain');
-      if (!text || !text.trim()) {
+      const text = getTrustedClipboardText(event);
+      if (!text) {
         return;
       }
       let parsed: unknown;
@@ -862,7 +912,9 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
             />
           </label>
         </div>
-        <p className={styles.helperText}>可直接粘贴完整计划 JSON，系统会自动拆分至对应字段。</p>
+        <p className={styles.helperText}>
+          支持手动粘贴完整计划 JSON，系统会自动拆分至对应字段（仅限用户触发的粘贴）。
+        </p>
       </section>
 
       {localError ? <div className={styles.error}>{localError}</div> : null}
