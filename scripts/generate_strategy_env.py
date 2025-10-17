@@ -43,7 +43,13 @@ def _default_content() -> str:
         ("MARIADB_URL",), keep_quotes=True, prefer_env=False
     )
     shared_orders_env = load_shared_env_values(
-        ("ORDERS_SERVICE_URL", "ORDERS_SERVICE_TIMEOUT"),
+        (
+            "ORDERS_SERVICE_URL",
+            "ORDERS_SERVICE_TIMEOUT",
+            "ORDERS_REDIS_CHANNEL_PREFIX",
+            "ORDERS_REDIS_STATUS_CHANNEL",
+            "ORDERS_REDIS_FILL_CHANNEL",
+        ),
         prefer_env=True,
     )
     redis_url = shared_env["REDIS_URL"]
@@ -75,6 +81,24 @@ def _default_content() -> str:
     strategy_orders_timeout = (shared_orders_env.get("ORDERS_SERVICE_TIMEOUT") or "").strip()
     if not strategy_orders_timeout:
         strategy_orders_timeout = str(service_settings.orders_service_timeout)
+
+    strategy_orders_channel_prefix = (
+        shared_orders_env.get("ORDERS_REDIS_CHANNEL_PREFIX") or ""
+    ).strip()
+    if not strategy_orders_channel_prefix:
+        strategy_orders_channel_prefix = service_settings.orders_channel_prefix
+
+    strategy_orders_status_channel = (
+        shared_orders_env.get("ORDERS_REDIS_STATUS_CHANNEL") or ""
+    ).strip()
+    if not strategy_orders_status_channel:
+        strategy_orders_status_channel = service_settings.orders_status_channel
+
+    strategy_orders_fill_channel = (
+        shared_orders_env.get("ORDERS_REDIS_FILL_CHANNEL") or ""
+    ).strip()
+    if not strategy_orders_fill_channel:
+        strategy_orders_fill_channel = service_settings.orders_fill_channel
 
     return (
         dedent(
@@ -124,6 +148,11 @@ def _default_content() -> str:
             # Orders service REST integration
             STRATEGY_ORDERS_BASE_URL="{strategy_orders_base_url}"
             STRATEGY_ORDERS_TIMEOUT={strategy_orders_timeout}
+
+            # Orders service publish/subscribe channels (shared with the Orders service)
+            STRATEGY_ORDERS_CHANNEL_PREFIX="{strategy_orders_channel_prefix}"
+            STRATEGY_ORDERS_STATUS_CHANNEL="{strategy_orders_status_channel}"
+            STRATEGY_ORDERS_FILL_CHANNEL="{strategy_orders_fill_channel}"
 
             # Logging configuration
             LOG_DIR={log_dir}
