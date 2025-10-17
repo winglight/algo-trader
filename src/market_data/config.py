@@ -505,6 +505,25 @@ def load_market_data_example_defaults() -> dict[str, str]:
     return dict(_load_market_data_env_defaults())
 
 
+def _normalise_env(env: Mapping[str, object] | None) -> dict[str, str]:
+    if env is None:
+        return dict(os.environ)
+    normalised: dict[str, str] = {}
+    for key, value in env.items():
+        if value is None:
+            continue
+        normalised[key] = value if isinstance(value, str) else str(value)
+    return normalised
+
+
+def _build_market_data_env(env: Mapping[str, object] | None) -> dict[str, str]:
+    baseline = load_market_data_example_defaults()
+    explicit_env = _normalise_env(env)
+    merged: dict[str, str] = dict(baseline)
+    merged.update(explicit_env)
+    return merged
+
+
 def _parse_price_normalization_rules(
     raw: str | None, *, default: Mapping[str, float]
 ) -> Mapping[str, float]:
@@ -979,9 +998,9 @@ def _normalise_bar_timeframe(value: str | None) -> str:
 def load_market_data_settings(env: Mapping[str, str] | None = None) -> MarketDataServiceSettings:
     """Load :class:`MarketDataServiceSettings` from environment variables."""
 
-    env = dict(env or os.environ)
+    env_map = _build_market_data_env(env)
     defaults = _market_data_service_defaults()
-    resolved = _resolve_market_data_service_settings(env, defaults=defaults)
+    resolved = _resolve_market_data_service_settings(env_map, defaults=defaults)
     persistence_settings = MarketDataPersistenceSettings(
         **resolved["persistence"]
     )
@@ -994,7 +1013,7 @@ def load_market_data_api_settings(
 ) -> MarketDataApiSettings:
     """Load :class:`MarketDataApiSettings` from environment variables."""
 
-    env = dict(env or os.environ)
+    env_map = _build_market_data_env(env)
     defaults = _market_data_api_defaults()
-    resolved = _resolve_market_data_api_settings(env, defaults=defaults)
+    resolved = _resolve_market_data_api_settings(env_map, defaults=defaults)
     return MarketDataApiSettings(**resolved)
