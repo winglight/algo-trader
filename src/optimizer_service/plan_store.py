@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 __all__ = [
@@ -81,22 +82,46 @@ class OptimizerPlanReport:
         }
 
 
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from .plan_repository import OptimizerPlanRepository
+
+
 class OptimizerPlanStore:
     """Lightweight repository for plans and their execution history."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        repository: "OptimizerPlanRepository",
+        *,
+        lock: asyncio.Lock | None = None,
+    ) -> None:
+        self._repository: OptimizerPlanRepository = repository
         self._plans: dict[str, OptimizerPlan] = {}
         self._reports: dict[str, list[OptimizerPlanReport]] = {}
+        self._lock = lock or asyncio.Lock()
 
-    def list_plans(self) -> list[OptimizerPlan]:
-        plans = list(self._plans.values())
+    async def startup(self) -> None:
+        async with self._lock:
+            plans = await self._repository.list_plans()
+            self._plans = {plan.id: plan for plan in plans}
+            self._reports = {
+                plan.id: list(self._reports.get(plan.id, [])) for plan in plans
+            }
+
+    async def list_plans(self) -> list[OptimizerPlan]:
+        async with self._lock:
+            plans = list(self._plans.values())
         plans.sort(key=lambda item: item.updated_at, reverse=True)
         return plans
 
-    def create_plan(self, payload: dict[str, Any]) -> OptimizerPlan:
+    async def get_plan(self, plan_id: str) -> OptimizerPlan:
+        async with self._lock:
+            return self._require_plan(plan_id)
+
+    async def create_plan(self, payload: dict[str, Any]) -> OptimizerPlan:
         plan_id = str(uuid4())
         now = datetime.now(UTC)
-        plan = OptimizerPlan(
+        candidate = OptimizerPlan(
             id=plan_id,
             name=str(payload.get("name") or "未命名计划"),
             strategy=str(payload.get("strategy") or ""),
@@ -112,92 +137,110 @@ class OptimizerPlanStore:
             created_at=now,
             updated_at=now,
         )
-        self._plans[plan_id] = plan
-        return plan
+        async with self._lock:
+            stored = await self._repository.create(candidate)
+            self._plans[stored.id] = stored
+            self._reports.setdefault(stored.id, [])
+            return stored
 
-    def update_plan(self, plan_id: str, payload: dict[str, Any]) -> OptimizerPlan:
-        plan = self._require_plan(plan_id)
-        plan.name = str(payload.get("name") or plan.name)
-        plan.strategy = str(payload.get("strategy") or plan.strategy)
-        if "symbol" in payload and payload["symbol"]:
-            plan.symbol = str(payload["symbol"]).upper()
-        if "algorithm" in payload and payload["algorithm"]:
-            plan.algorithm = str(payload["algorithm"])
-        if "base_metrics" in payload:
-            plan.base_metrics = list(payload.get("base_metrics") or [])
-        if "feature_metrics" in payload:
-            plan.feature_metrics = list(payload.get("feature_metrics") or [])
-        if "parameters" in payload and isinstance(payload["parameters"], dict):
-            plan.parameters = dict(payload["parameters"])
-        if "start_date" in payload:
-            plan.start_date = self._normalise_date(payload.get("start_date"))
-        if "end_date" in payload:
-            plan.end_date = self._normalise_date(payload.get("end_date"))
-        if "frequency_minutes" in payload:
-            plan.frequency_minutes = self._normalise_int(payload.get("frequency_minutes"))
-        if "iterations" in payload:
-            plan.iterations = self._normalise_int(payload.get("iterations"))
-        plan.updated_at = datetime.now(UTC)
-        return plan
+    async def update_plan(self, plan_id: str, payload: dict[str, Any]) -> OptimizerPlan:
+        async with self._lock:
+            plan = self._require_plan(plan_id)
+            plan.name = str(payload.get("name") or plan.name)
+            plan.strategy = str(payload.get("strategy") or plan.strategy)
+            if "symbol" in payload and payload["symbol"]:
+                plan.symbol = str(payload["symbol"]).upper()
+            if "algorithm" in payload and payload["algorithm"]:
+                plan.algorithm = str(payload["algorithm"])
+            if "base_metrics" in payload:
+                plan.base_metrics = list(payload.get("base_metrics") or [])
+            if "feature_metrics" in payload:
+                plan.feature_metrics = list(payload.get("feature_metrics") or [])
+            if "parameters" in payload and isinstance(payload["parameters"], dict):
+                plan.parameters = dict(payload["parameters"])
+            if "start_date" in payload:
+                plan.start_date = self._normalise_date(payload.get("start_date"))
+            if "end_date" in payload:
+                plan.end_date = self._normalise_date(payload.get("end_date"))
+            if "frequency_minutes" in payload:
+                plan.frequency_minutes = self._normalise_int(payload.get("frequency_minutes"))
+            if "iterations" in payload:
+                plan.iterations = self._normalise_int(payload.get("iterations"))
+            plan.updated_at = datetime.now(UTC)
+            updated = await self._repository.update(plan)
+            self._plans[plan_id] = updated
+            return updated
 
-    def delete_plan(self, plan_id: str) -> bool:
-        removed = self._plans.pop(plan_id, None) is not None
-        self._reports.pop(plan_id, None)
-        return removed
+    async def delete_plan(self, plan_id: str) -> bool:
+        async with self._lock:
+            deleted = await self._repository.delete(plan_id)
+            if deleted:
+                self._plans.pop(plan_id, None)
+                self._reports.pop(plan_id, None)
+            return deleted
 
-    def set_active(self, plan_id: str, *, active: bool) -> OptimizerPlan:
-        plan = self._require_plan(plan_id)
-        plan.is_active = active
-        plan.updated_at = datetime.now(UTC)
-        return plan
+    async def set_active(self, plan_id: str, *, active: bool) -> OptimizerPlan:
+        async with self._lock:
+            plan = self._require_plan(plan_id)
+            plan.is_active = active
+            plan.updated_at = datetime.now(UTC)
+            updated = await self._repository.update(plan)
+            self._plans[plan_id] = updated
+            return updated
 
-    def run_plan(self, plan_id: str) -> OptimizerPlanReport:
-        plan = self._require_plan(plan_id)
-        task_id = str(uuid4())
-        now = datetime.now(UTC)
-        report = OptimizerPlanReport(
-            plan_id=plan_id,
-            task_id=task_id,
-            state="running",
-            created_at=now,
-            report={
-                "summary": {
-                    "best_sharpe": None,
-                    "best_max_drawdown": None,
-                    "successful_combinations": 0,
-                    "tested_combinations": 0,
-                }
-            },
-            runtime={
-                "status": "running",
-                "expected_duration_seconds": None,
-                "actual_duration_seconds": 0,
-                "tests_per_second": 0.0,
-                "estimated_total_combinations": None,
-                "actual_total_combinations": 0,
-            },
-        )
-        self._reports.setdefault(plan_id, []).insert(0, report)
-        plan.updated_at = now
-        plan.last_run_at = now
-        return report
+    async def run_plan(self, plan_id: str) -> OptimizerPlanReport:
+        async with self._lock:
+            plan = self._require_plan(plan_id)
+            task_id = str(uuid4())
+            now = datetime.now(UTC)
+            report = OptimizerPlanReport(
+                plan_id=plan_id,
+                task_id=task_id,
+                state="running",
+                created_at=now,
+                report={
+                    "summary": {
+                        "best_sharpe": None,
+                        "best_max_drawdown": None,
+                        "successful_combinations": 0,
+                        "tested_combinations": 0,
+                    }
+                },
+                runtime={
+                    "status": "running",
+                    "expected_duration_seconds": None,
+                    "actual_duration_seconds": 0,
+                    "tests_per_second": 0.0,
+                    "estimated_total_combinations": None,
+                    "actual_total_combinations": 0,
+                },
+            )
+            self._reports.setdefault(plan_id, []).insert(0, report)
+            plan.updated_at = now
+            plan.last_run_at = now
+            updated = await self._repository.update(plan)
+            self._plans[plan_id] = updated
+            return report
 
-    def list_reports(self, plan_id: str) -> list[OptimizerPlanReport]:
-        return list(self._reports.get(plan_id, []))
+    async def list_reports(self, plan_id: str) -> list[OptimizerPlanReport]:
+        async with self._lock:
+            reports = list(self._reports.get(plan_id, []))
+        return reports
 
-    def complete_task(self, task_id: str, *, state: str) -> bool:
-        for reports in self._reports.values():
-            for report in reports:
-                if report.task_id == task_id:
-                    report.state = state
-                    report.completed_at = datetime.now(UTC)
-                    if report.runtime is not None:
-                        report.runtime = {
-                            **report.runtime,
-                            "status": state,
-                            "actual_duration_seconds": report.runtime.get("actual_duration_seconds", 0),
-                        }
-                    return True
+    async def complete_task(self, task_id: str, *, state: str) -> bool:
+        async with self._lock:
+            for reports in self._reports.values():
+                for report in reports:
+                    if report.task_id == task_id:
+                        report.state = state
+                        report.completed_at = datetime.now(UTC)
+                        if report.runtime is not None:
+                            report.runtime = {
+                                **report.runtime,
+                                "status": state,
+                                "actual_duration_seconds": report.runtime.get("actual_duration_seconds", 0),
+                            }
+                        return True
         return False
 
     def _require_plan(self, plan_id: str) -> OptimizerPlan:
