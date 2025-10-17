@@ -92,12 +92,19 @@ export interface OptimizerMetadataPayload {
   algorithms?: string[] | null;
   base_metrics?: string[] | null;
   feature_metrics?: string[] | null;
+  defaults?: Record<string, unknown> | null;
+}
+
+export interface OptimizerMetadataDefaults {
+  [key: string]: unknown;
+  frequency_minutes?: number | null;
 }
 
 export interface OptimizerMetadata {
   algorithms: string[];
   baseMetrics: string[];
   featureMetrics: string[];
+  defaults: OptimizerMetadataDefaults;
 }
 
 export interface OptimizerPlanDataRangePayload {
@@ -711,10 +718,21 @@ export const fetchOptimizerMetadata = async (token: string): Promise<OptimizerMe
   const algorithmsSource = record['algorithms'] ?? record['algorithm_list'] ?? record['available_algorithms'];
   const baseSource = record['base_metrics'] ?? record['baseMetrics'] ?? record['base'];
   const featureSource = record['feature_metrics'] ?? record['featureMetrics'] ?? record['features'];
+  const defaultsRecord = normalizeRecord(record['defaults']);
+  const defaults: OptimizerMetadataDefaults = { ...defaultsRecord };
+  const rawFrequency =
+    defaultsRecord['frequency_minutes'] !== undefined
+      ? defaultsRecord['frequency_minutes']
+      : defaultsRecord['frequencyMinutes'];
+  if (rawFrequency !== undefined) {
+    const parsedFrequency = toNullableNumber(rawFrequency);
+    defaults.frequency_minutes = parsedFrequency;
+  }
   return {
     algorithms: normalizeStringArray(algorithmsSource ?? []),
     baseMetrics: normalizeStringArray(baseSource ?? []),
-    featureMetrics: normalizeStringArray(featureSource ?? [])
+    featureMetrics: normalizeStringArray(featureSource ?? []),
+    defaults
   };
 };
 

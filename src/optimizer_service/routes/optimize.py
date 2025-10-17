@@ -63,7 +63,7 @@ _DEFAULT_METADATA = OptimizerMetadataResponse(
         "depth_score",
     ],
     algorithms=["grid", "bayesian", "random"],
-    defaults={"algorithm": "grid", "iterations": 250, "frequency_minutes": 0},
+    defaults={"algorithm": "grid", "iterations": 250, "frequency_minutes": 1440},
 )
 
 
