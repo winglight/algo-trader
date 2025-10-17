@@ -1,5 +1,6 @@
 import asyncio
 from datetime import datetime, timezone
+from typing import Any
 from types import SimpleNamespace
 
 import pytest
@@ -12,12 +13,27 @@ from src.ib import (
     FutureOrderRequest,
     StockOrderRequest,
 )
+from src.ib.orders import OrderResult
+from src.orders import (
+    OrderExecutionService,
+    OrderSide,
+    OrderSource,
+    OrderSubmission,
+    OrderType,
+    OrdersServiceSettings,
+)
+from tests.orders.test_service import _create_repository, DummyIBClient, DummyPublisher
 from src.ib.client import AccountSummaryItem, PositionItem
 from src.ib.market_data import (
     DOMLevel,
     HistoricalTickBidAsk,
     TickByTickBidAsk,
 )
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
 
 
 class DummyEvent:
@@ -266,6 +282,38 @@ class FakeIB:
 
 async def instant_runner(func, ib):
     return func(ib)
+
+
+async def _prepare_order_service(order_id: int) -> tuple[OrderExecutionService, Any, DummyIBClient, Any]:
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    stock_result = OrderResult(
+        order_id=order_id,
+        status="Submitted",
+        filled=0.0,
+        remaining=0.0,
+        avg_fill_price=None,
+        contract={"symbol": "AAPL", "secType": "STK", "exchange": "SMART"},
+    )
+    ib_client = DummyIBClient(stock_result=stock_result)
+    settings = OrdersServiceSettings(redis_channel_prefix="test.ib.")
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=lambda: ib_client,
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    submission = OrderSubmission(
+        symbol="AAPL",
+        side=OrderSide.BUY,
+        quantity=1,
+        order_type=OrderType.MARKET,
+        order_source=OrderSource.MANUAL,
+    )
+
+    record = await service.submit_order(submission)
+    return service, engine, ib_client, record
 
 
 def test_connect_and_disconnect():
@@ -683,3 +731,67 @@ def test_get_historical_ticks():
         assert fake_ib.historical_tick_requests[0][4] == "BID_ASK"
 
     asyncio.run(main())
+
+
+@pytest.mark.anyio
+async def test_order_status_event_handles_trade_object_and_matches_order():
+    service, engine, _ib_client, record = await _prepare_order_service(321)
+    try:
+        client = IBAsyncClient(IBGatewaySettings())
+        updates: list[Any] = []
+
+        def capture(update):
+            updates.append(update)
+
+        client._dispatch_trade_update = capture  # type: ignore[assignment]
+
+        trade = SimpleNamespace(
+            order=SimpleNamespace(orderId=321, clientId=1),
+            orderStatus=SimpleNamespace(
+                status="Filled",
+                filled=float(record.quantity or 0.0),
+                remaining=0.0,
+                avgFillPrice=170.25,
+                lastFillPrice=170.25,
+                clientId=1,
+            ),
+        )
+
+        client._on_order_status_event(trade)
+        assert updates, "trade updates should be captured"
+        update = updates[-1]
+        assert isinstance(update.ib_order_id, (int, str))
+        assert int(update.ib_order_id) == 321
+
+        updated_record = await service.handle_trade_update(update)
+        assert updated_record is not None
+        assert updated_record.filled_quantity == pytest.approx(float(record.quantity or 0.0))
+    finally:
+        await service.shutdown()
+        await engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_order_status_event_handles_raw_arguments_and_matches_order():
+    service, engine, _ib_client, record = await _prepare_order_service(654)
+    try:
+        client = IBAsyncClient(IBGatewaySettings())
+        updates: list[Any] = []
+
+        def capture(update):
+            updates.append(update)
+
+        client._dispatch_trade_update = capture  # type: ignore[assignment]
+
+        client._on_order_status_event(654, "Filled", float(record.quantity or 0.0), 0.0, 171.5, 0, 0, 171.5, 1)
+        assert updates, "trade updates should be captured"
+        update = updates[-1]
+        assert isinstance(update.ib_order_id, (int, str))
+        assert int(update.ib_order_id) == 654
+
+        updated_record = await service.handle_trade_update(update)
+        assert updated_record is not None
+        assert updated_record.filled_quantity == pytest.approx(float(record.quantity or 0.0))
+    finally:
+        await service.shutdown()
+        await engine.dispose()

@@ -10,6 +10,7 @@ from collections import deque
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, Mapping, TypeVar
 
 from ib_async import IB, Order
@@ -989,34 +990,71 @@ class IBAsyncClient:
         if not args:
             return
 
-        order_id = args[0] if len(args) > 0 else None
-        status = args[1] if len(args) > 1 else None
-        filled = args[2] if len(args) > 2 else None
-        remaining = args[3] if len(args) > 3 else None
-        avg_price = args[4] if len(args) > 4 else None
-        last_fill = args[7] if len(args) > 7 else None
-        client_id = args[8] if len(args) > 8 else None
+        candidate = args[0]
+        order = getattr(candidate, "order", None)
+        status_obj = getattr(candidate, "orderStatus", None)
 
-        message: Mapping[str, Any] = {
-            "source": "orderStatusEvent",
-            "client_id": client_id,
-            "raw": {
-                "order_id": order_id,
-                "status": status,
-                "filled": filled,
-                "remaining": remaining,
-                "avg_fill_price": avg_price,
-                "last_fill_price": last_fill,
-            },
-        }
+        if (order is not None or status_obj is not None) and (
+            hasattr(candidate, "order") or hasattr(candidate, "orderStatus")
+        ):
+            order_id_value = _safe_get(order, "orderId") or _safe_get(status_obj, "orderId")
+            ib_order_id = _coerce_order_identifier(order_id_value)
+            status = _safe_get(status_obj, "status")
+            filled = _optional_float(_safe_get(status_obj, "filled"))
+            remaining = _optional_float(_safe_get(status_obj, "remaining"))
+            avg_price = _optional_float(_safe_get(status_obj, "avgFillPrice"))
+            last_fill = _optional_float(_safe_get(status_obj, "lastFillPrice"))
+            client_id = _safe_get(order, "clientId") or _safe_get(status_obj, "clientId")
+            message: Mapping[str, Any] = {
+                "source": "orderStatusEvent",
+                "client_id": client_id,
+                "order": _order_to_dict(order),
+                "status": _order_status_to_dict(status_obj),
+                "contract": _contract_to_dict(getattr(candidate, "contract", None)),
+            }
+        else:
+            order_id = args[0] if len(args) > 0 else None
+            status = args[1] if len(args) > 1 else None
+            filled_raw = args[2] if len(args) > 2 else None
+            remaining_raw = args[3] if len(args) > 3 else None
+            avg_price_raw = args[4] if len(args) > 4 else None
+            last_fill_raw = args[7] if len(args) > 7 else None
+            client_id = args[8] if len(args) > 8 else None
+
+            ib_order_id = _coerce_order_identifier(order_id)
+            filled = _optional_float(filled_raw)
+            remaining = _optional_float(remaining_raw)
+            avg_price = _optional_float(avg_price_raw)
+            last_fill = _optional_float(last_fill_raw)
+
+            order_ns = SimpleNamespace()
+            if ib_order_id is not None:
+                setattr(order_ns, "orderId", ib_order_id)
+            if client_id is not None:
+                setattr(order_ns, "clientId", client_id)
+            status_ns = SimpleNamespace(
+                status=status,
+                filled=filled,
+                remaining=remaining,
+                avgFillPrice=avg_price,
+                lastFillPrice=last_fill,
+                clientId=client_id,
+            )
+
+            message = {
+                "source": "orderStatusEvent",
+                "client_id": client_id,
+                "order": _order_to_dict(order_ns),
+                "status": _order_status_to_dict(status_ns),
+            }
 
         update = TradeUpdate(
-            ib_order_id=order_id,
+            ib_order_id=ib_order_id,
             status=str(status) if status is not None else None,
-            filled=_optional_float(filled),
-            remaining=_optional_float(remaining),
-            avg_fill_price=_optional_float(avg_price),
-            last_fill_price=_optional_float(last_fill),
+            filled=filled,
+            remaining=remaining,
+            avg_fill_price=avg_price,
+            last_fill_price=last_fill,
             event_time=datetime.now(timezone.utc),
             message=message,
         )
@@ -1356,6 +1394,18 @@ def _optional_float(value: Any) -> float | None:
         return float(value)
     except (TypeError, ValueError):
         return None
+
+
+def _coerce_order_identifier(value: Any) -> str | int | None:
+    if value is None:
+        return None
+    if isinstance(value, (int, str)):
+        return value
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        text = str(value).strip()
+        return text or None
 
 
 def _optional_int(value: Any) -> int | None:
