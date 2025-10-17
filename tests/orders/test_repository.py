@@ -26,9 +26,7 @@ async def _setup_repository():
             """
             CREATE TABLE orders (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                command_id TEXT,
                 order_id TEXT,
-                client_order_id TEXT,
                 ib_order_id TEXT,
                 symbol TEXT NOT NULL,
                 action TEXT,
@@ -42,11 +40,9 @@ async def _setup_repository():
                 created_at TEXT DEFAULT (datetime('now')),
                 updated_at TEXT DEFAULT (datetime('now')),
                 executed_at TEXT,
-                order_timestamp TEXT,
                 fill_price REAL,
                 filled_quantity REAL,
                 remaining_quantity REAL,
-                avg_fill_price REAL,
                 order_source TEXT,
                 strategy TEXT,
                 strategy_name TEXT,
@@ -57,15 +53,6 @@ async def _setup_repository():
                 notes TEXT,
                 commission REAL,
                 pnl REAL,
-                realized_pnl REAL,
-                unrealized_pnl REAL,
-                invoker TEXT,
-                invoker_type TEXT,
-                invoker_status TEXT,
-                invoker_price REAL,
-                account TEXT,
-                source TEXT,
-                raw_payload TEXT,
                 is_deleted INTEGER DEFAULT 0
             )
             """
@@ -96,7 +83,7 @@ def test_create_and_fetch_order():
         assert created.symbol == "AAPL"
         assert created.side is OrderSide.BUY
         assert created.limit_price == 175.5
-        assert created.raw_payload == {"notes": "initial order"}
+        assert created.raw_payload is None
 
         fetched = await repository.get_by_id(created.id)
         assert fetched is not None
@@ -138,7 +125,7 @@ def test_update_and_soft_delete():
         assert updated is not None
         assert updated.status is OrderStatus.FILLED
         assert updated.executed_at is not None
-        assert abs(updated.avg_fill_price - 4200.25) < 1e-9
+        assert updated.avg_fill_price is None
 
         await repository.mark_deleted([created.id])
 

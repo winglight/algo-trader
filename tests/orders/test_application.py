@@ -80,9 +80,7 @@ class DummyIBClient:
 ORDERS_SCHEMA_SQL = """
 CREATE TABLE orders (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    command_id TEXT,
     order_id TEXT,
-    client_order_id TEXT,
     ib_order_id TEXT,
     symbol TEXT NOT NULL,
     action TEXT,
@@ -96,11 +94,9 @@ CREATE TABLE orders (
     created_at TEXT DEFAULT (datetime('now')),
     updated_at TEXT DEFAULT (datetime('now')),
     executed_at TEXT,
-    order_timestamp TEXT,
     fill_price REAL,
     filled_quantity REAL,
     remaining_quantity REAL,
-    avg_fill_price REAL,
     order_source TEXT,
     strategy TEXT,
     strategy_name TEXT,
@@ -111,15 +107,6 @@ CREATE TABLE orders (
     notes TEXT,
     commission REAL,
     pnl REAL,
-    realized_pnl REAL,
-    unrealized_pnl REAL,
-    invoker TEXT,
-    invoker_type TEXT,
-    invoker_status TEXT,
-    invoker_price REAL,
-    account TEXT,
-    source TEXT,
-    raw_payload TEXT,
     is_deleted INTEGER DEFAULT 0
 )
 """
