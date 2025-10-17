@@ -17,6 +17,7 @@ from ..optimizer import (
     OptimizerPlanReportListResponse,
     OptimizerPlanResponse,
     OptimizerPlanRunResponse,
+    OptimizerTaskStopResponse,
     OptimizerServiceClient,
     OptimizerServiceResponseError,
     OptimizerServiceUnavailable,
@@ -450,6 +451,28 @@ async def get_optimizer_job_result(
     client = _get_optimizer_client(request)
     try:
         return await client.get_job_result(job_id)
+    except OptimizerServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except OptimizerServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.post(
+    "/tasks/{job_id}/stop",
+    response_model=OptimizerTaskStopResponse,
+    summary="Request termination of an optimizer job",
+)
+async def stop_optimizer_job(
+    job_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> OptimizerTaskStopResponse:
+    client = _get_optimizer_client(request)
+    try:
+        return await client.stop_job(job_id)
     except OptimizerServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
