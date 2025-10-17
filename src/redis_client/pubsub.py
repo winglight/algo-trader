@@ -53,7 +53,29 @@ class PubSubChannel:
             truncated_payload,
             extra={"payload": payload},
         )
-        return await client.publish(channel, payload)
+
+        if redis_exceptions is not None:  # pragma: no branch - small tuple creation
+            timeout_errors: tuple[type[BaseException], ...] = (
+                asyncio.TimeoutError,
+                redis_exceptions.TimeoutError,
+            )
+        else:
+            timeout_errors = (asyncio.TimeoutError,)
+
+        try:
+            return await client.publish(channel, payload)
+        except timeout_errors as exc:
+            LOGGER.warning(
+                "Redis publish timeout on channel %s: %s - reconnecting",
+                channel,
+                exc,
+            )
+            await self._manager.close()
+            client = await self._manager.get_client()
+            try:
+                return await client.publish(channel, payload)
+            except timeout_errors:
+                raise
 
     async def subscribe(self, channel: str):
         """Subscribe to a channel and return the Redis PubSub object."""
