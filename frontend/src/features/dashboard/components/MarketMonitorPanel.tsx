@@ -543,6 +543,9 @@ function MarketMonitorPanel({
     console.info('[MarketMonitorPanel] bars updated', { count: bars.length, latestBar });
   }, [bars]);
 
+  const hasPosition = Boolean(position && Number.isFinite(position.quantity) && position.quantity !== 0);
+  const riskRuleActive = Boolean(riskRule?.enabled);
+
   const stopLossPrice = fixedRule ? parsePrice(stopLossInput) : resolvedStopLoss;
   const takeProfitPrice = fixedRule ? parsePrice(takeProfitInput) : resolvedTakeProfit;
 
@@ -672,7 +675,7 @@ function MarketMonitorPanel({
         color: '#f59e0b'
       });
     }
-    if (position?.avgPrice != null && Number.isFinite(position.avgPrice)) {
+    if (hasPosition && position?.avgPrice != null && Number.isFinite(position.avgPrice)) {
       next.push({
         id: 'avg-price',
         price: position.avgPrice,
@@ -680,7 +683,7 @@ function MarketMonitorPanel({
         color: '#c084fc'
       });
     }
-    if (stopLossPrice != null && Number.isFinite(stopLossPrice)) {
+    if (hasPosition && riskRuleActive && stopLossPrice != null && Number.isFinite(stopLossPrice)) {
       next.push({
         id: 'stop-loss',
         price: stopLossPrice,
@@ -696,7 +699,7 @@ function MarketMonitorPanel({
           : undefined
       });
     }
-    if (takeProfitPrice != null && Number.isFinite(takeProfitPrice)) {
+    if (hasPosition && riskRuleActive && takeProfitPrice != null && Number.isFinite(takeProfitPrice)) {
       next.push({
         id: 'take-profit',
         price: takeProfitPrice,
@@ -713,7 +716,15 @@ function MarketMonitorPanel({
       });
     }
     return next;
-  }, [effectiveLastPrice, fixedRule, position, stopLossPrice, takeProfitPrice]);
+  }, [
+    effectiveLastPrice,
+    fixedRule,
+    hasPosition,
+    position,
+    riskRuleActive,
+    stopLossPrice,
+    takeProfitPrice
+  ]);
 
   const distributionMarkers = useMemo<EnrichedDistributionMarker[]>(
     () => {
