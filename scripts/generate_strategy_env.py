@@ -32,6 +32,18 @@ def _serialise_periods(values: tuple[str, ...]) -> str:
     return ",".join(values)
 
 
+def _serialise_instruments(values: tuple[tuple[str, str | None], ...]) -> str:
+    if not values:
+        return ""
+    formatted: list[str] = []
+    for symbol, timeframe in values:
+        if timeframe:
+            formatted.append(f"{symbol}:{timeframe}")
+        else:
+            formatted.append(symbol)
+    return ",".join(formatted)
+
+
 def _default_content() -> str:
     env = dict(os.environ)
 
@@ -100,6 +112,15 @@ def _default_content() -> str:
     if not strategy_orders_fill_channel:
         strategy_orders_fill_channel = service_settings.orders_fill_channel
 
+    market_data_symbols = _serialise_instruments(
+        service_settings.market_data_rest_instruments
+    )
+    market_data_base_url = service_settings.market_data_rest_base_url or ""
+    market_data_timeout = service_settings.market_data_rest_timeout
+    dom_throttle = service_settings.market_data_dom_throttle_seconds
+    ticker_throttle = service_settings.market_data_ticker_throttle_seconds
+    bar_throttle = service_settings.market_data_bar_throttle_seconds
+
     return (
         dedent(
             f"""
@@ -144,6 +165,18 @@ def _default_content() -> str:
             # Metrics scheduling
             STRATEGY_METRICS_REFRESH_INTERVAL={service_settings.metrics_refresh_interval}
             STRATEGY_PERFORMANCE_PERIODS="{performance_periods}"
+
+            # Strategy discovery
+            STRATEGY_SOURCE_DIR="{service_settings.strategy_source_dir}"
+            STRATEGY_PACKAGE="{service_settings.strategy_package}"
+
+            # Market data REST integration
+            STRATEGY_MARKET_DATA_BASE_URL="{market_data_base_url}"
+            STRATEGY_MARKET_DATA_TIMEOUT={market_data_timeout}
+            STRATEGY_MARKET_DATA_SYMBOLS="{market_data_symbols}"
+            STRATEGY_MARKET_DATA_DOM_THROTTLE_SECONDS={dom_throttle}
+            STRATEGY_MARKET_DATA_TICKER_THROTTLE_SECONDS={ticker_throttle}
+            STRATEGY_MARKET_DATA_BAR_THROTTLE_SECONDS={bar_throttle}
 
             # Orders service REST integration
             STRATEGY_ORDERS_BASE_URL="{strategy_orders_base_url}"
