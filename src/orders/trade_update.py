@@ -23,6 +23,7 @@ class TradeUpdate:
     commission: float | None = None
     realized_pnl: float | None = None
     unrealized_pnl: float | None = None
+    rejection_reason: str | None = None
     event_time: datetime | None = None
     message: Mapping[str, Any] | None = None
     client_order_id: str | None = None

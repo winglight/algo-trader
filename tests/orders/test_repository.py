@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from src.database.engine import create_async_engine, create_session_factory
 from src.database.settings import DatabaseSettings
 from src.orders import (
@@ -53,6 +55,9 @@ async def _setup_repository():
                 notes TEXT,
                 commission REAL,
                 pnl REAL,
+                realized_pnl REAL,
+                unrealized_pnl REAL,
+                rejection_reason TEXT,
                 is_deleted INTEGER DEFAULT 0
             )
             """
@@ -120,12 +125,20 @@ def test_update_and_soft_delete():
                 "avg_fill_price": 4200.25,
                 "executed_at": executed_at,
                 "commission": 1.25,
+                "realized_pnl": 1.5,
+                "unrealized_pnl": -0.5,
+                "pnl": 1.0,
+                "rejection_reason": "manual override",
             },
         )
         assert updated is not None
         assert updated.status is OrderStatus.FILLED
         assert updated.executed_at is not None
         assert updated.avg_fill_price is None
+        assert updated.realized_pnl == pytest.approx(1.5)
+        assert updated.unrealized_pnl == pytest.approx(-0.5)
+        assert updated.pnl == pytest.approx(1.0)
+        assert updated.rejection_reason == "manual override"
 
         await repository.mark_deleted([created.id])
 

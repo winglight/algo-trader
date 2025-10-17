@@ -59,6 +59,9 @@ export interface OrderItem {
   secType?: string | null;
   commission?: number | null;
   pnl?: number | null;
+  realizedPnl?: number | null;
+  unrealizedPnl?: number | null;
+  rejectionReason?: string | null;
   strategy?: string | null;
   strategyName?: string | null;
   parentOrderId?: string | null;
