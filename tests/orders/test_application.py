@@ -22,12 +22,14 @@ from src.orders import (
 
 
 def test_create_app_configures_logging_defaults(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    orders_settings_factory,
 ) -> None:
     monkeypatch.setenv("LOG_DIR", str(tmp_path))
     monkeypatch.setenv("LOG_JSON", "0")
 
-    settings = OrdersServiceSettings()
+    settings = orders_settings_factory()
     app = create_app(settings=settings)
 
     resources = app.state.resources
@@ -131,9 +133,10 @@ def _create_test_application(
     *,
     ib_client: DummyIBClient | None = None,
     redis_manager: DummyRedisManager | None = None,
+    settings: OrdersServiceSettings,
 ) -> tuple[TestClient, DummyIBClient, DummyPublisher, object]:
-    settings = DatabaseSettings(dsn="sqlite+memory://")
-    engine = create_async_engine(settings)
+    database_settings = DatabaseSettings(dsn="sqlite+memory://")
+    engine = create_async_engine(database_settings)
 
     async def setup_schema() -> None:
         async with engine.begin() as session:
@@ -151,14 +154,14 @@ def _create_test_application(
         redis_manager=redis_manager,  # type: ignore[arg-type]
     )
 
-    orders_settings = OrdersServiceSettings(redis_channel_prefix="app.")
-    app = create_app(settings=orders_settings, resources=resources)
+    app = create_app(settings=settings, resources=resources)
     client = TestClient(app)
     return client, ib_client, publisher, engine
 
 
-def test_orders_application_endpoints():
-    client, ib_client, publisher, engine = _create_test_application()
+def test_orders_application_endpoints(orders_settings_factory) -> None:
+    settings = orders_settings_factory({"ORDERS_REDIS_CHANNEL_PREFIX": "app."})
+    client, ib_client, publisher, engine = _create_test_application(settings=settings)
 
     payload = {
         "symbol": "AAPL",
@@ -206,8 +209,9 @@ def test_orders_application_endpoints():
     asyncio.run(engine.dispose())
 
 
-def test_submit_order_with_unsupported_type_returns_400():
-    client, ib_client, _, engine = _create_test_application()
+def test_submit_order_with_unsupported_type_returns_400(orders_settings_factory) -> None:
+    settings = orders_settings_factory({"ORDERS_REDIS_CHANNEL_PREFIX": "app."})
+    client, ib_client, _, engine = _create_test_application(settings=settings)
 
     with client:
         response = client.post(
@@ -226,13 +230,16 @@ def test_submit_order_with_unsupported_type_returns_400():
     asyncio.run(engine.dispose())
 
 
-def test_submit_order_returns_400_when_ib_rejects():
+def test_submit_order_returns_400_when_ib_rejects(orders_settings_factory) -> None:
     class RejectingIBClient(DummyIBClient):
         async def place_stock_order(self, request):  # type: ignore[override]
             raise IBOrderError("insufficient margin")
 
     rejecting_client = RejectingIBClient()
-    client, _, _, engine = _create_test_application(ib_client=rejecting_client)
+    settings = orders_settings_factory({"ORDERS_REDIS_CHANNEL_PREFIX": "app."})
+    client, _, _, engine = _create_test_application(
+        ib_client=rejecting_client, settings=settings
+    )
 
     with client:
         response = client.post(
@@ -250,8 +257,9 @@ def test_submit_order_returns_400_when_ib_rejects():
     asyncio.run(engine.dispose())
 
 
-def test_list_orders_rejects_unknown_status_filter():
-    client, _, _, engine = _create_test_application()
+def test_list_orders_rejects_unknown_status_filter(orders_settings_factory) -> None:
+    settings = orders_settings_factory({"ORDERS_REDIS_CHANNEL_PREFIX": "app."})
+    client, _, _, engine = _create_test_application(settings=settings)
 
     with client:
         response = client.get("/orders", params={"statuses": "INVALID"})
@@ -261,8 +269,9 @@ def test_list_orders_rejects_unknown_status_filter():
     asyncio.run(engine.dispose())
 
 
-def test_cancel_missing_order_returns_404():
-    client, _, _, engine = _create_test_application()
+def test_cancel_missing_order_returns_404(orders_settings_factory) -> None:
+    settings = orders_settings_factory({"ORDERS_REDIS_CHANNEL_PREFIX": "app."})
+    client, _, _, engine = _create_test_application(settings=settings)
 
     with client:
         response = client.delete("/orders/999")
@@ -272,8 +281,11 @@ def test_cancel_missing_order_returns_404():
     asyncio.run(engine.dispose())
 
 
-def test_readiness_reports_degraded_when_redis_missing():
-    client, _, _, engine = _create_test_application(redis_manager=DummyRedisManager())
+def test_readiness_reports_degraded_when_redis_missing(orders_settings_factory) -> None:
+    settings = orders_settings_factory({"ORDERS_REDIS_CHANNEL_PREFIX": "app."})
+    client, _, _, engine = _create_test_application(
+        redis_manager=DummyRedisManager(), settings=settings
+    )
 
     with client:
         response = client.get("/ready")
