@@ -7,6 +7,7 @@ import pytest
 from src.ib.orders import OrderResult
 from src.orders import (
     OrderExecutionService,
+    OrderRecord,
     OrderSide,
     OrderStatus,
     OrderSubmission,
@@ -197,6 +198,137 @@ async def test_rejected_order_updates_persist_rejection_reason_and_pnl():
     assert stored.realized_pnl == pytest.approx(-12.25)
     assert stored.unrealized_pnl == pytest.approx(1.75)
     assert stored.pnl == pytest.approx(-10.5)
+
+    await service.shutdown()
+    await engine.dispose()
+
+
+async def test_trade_update_infers_filled_status_from_quantities():
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    settings = OrdersServiceSettings()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=None,
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    order = await repository.create(
+        OrderRecord(
+            symbol="AAPL",
+            side=OrderSide.BUY,
+            quantity=2.0,
+            status=OrderStatus.SUBMITTED,
+            filled_quantity=1.0,
+            remaining_quantity=1.0,
+            ib_order_id="2001",
+            order_type=OrderType.MARKET,
+        )
+    )
+
+    event_time = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    update = TradeUpdate(
+        ib_order_id="2001",
+        filled=2.0,
+        remaining=0.0,
+        event_time=event_time,
+    )
+
+    updated = await service._apply_trade_update(order, update)
+
+    assert updated.status is OrderStatus.FILLED
+    assert updated.remaining_quantity == pytest.approx(0.0)
+    assert updated.filled_quantity == pytest.approx(2.0)
+    assert updated.executed_at == event_time.replace(tzinfo=None)
+
+    status_channel = service._channel(settings.redis_status_channel)
+    status_messages = [
+        message
+        for channel, message in publisher.messages
+        if channel == status_channel
+    ]
+    assert status_messages
+    status_payload = status_messages[-1]
+    assert status_payload["status"] == OrderStatus.FILLED.value
+    assert status_payload["status_changed"] is True
+
+    fill_channel = service._channel(settings.redis_fill_channel)
+    fill_messages = [
+        message
+        for channel, message in publisher.messages
+        if channel == fill_channel
+    ]
+    assert fill_messages
+    fill_payload = fill_messages[-1]
+    assert fill_payload["fill_delta"] == pytest.approx(1.0)
+    assert fill_payload["status"] == OrderStatus.FILLED.value
+
+    await service.shutdown()
+    await engine.dispose()
+
+
+async def test_trade_update_does_not_override_explicit_terminal_state():
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    settings = OrdersServiceSettings()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=None,
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    order = await repository.create(
+        OrderRecord(
+            symbol="MSFT",
+            side=OrderSide.SELL,
+            quantity=1.0,
+            status=OrderStatus.SUBMITTED,
+            filled_quantity=0.0,
+            remaining_quantity=1.0,
+            ib_order_id="2002",
+            order_type=OrderType.LIMIT,
+        )
+    )
+
+    event_time = datetime(2024, 2, 2, tzinfo=timezone.utc)
+    update = TradeUpdate(
+        ib_order_id="2002",
+        status="Cancelled",
+        filled=1.0,
+        remaining=0.0,
+        event_time=event_time,
+    )
+
+    updated = await service._apply_trade_update(order, update)
+
+    assert updated.status is OrderStatus.CANCELLED
+    assert updated.remaining_quantity == pytest.approx(0.0)
+    assert updated.filled_quantity == pytest.approx(1.0)
+    assert updated.executed_at is None
+
+    status_channel = service._channel(settings.redis_status_channel)
+    status_messages = [
+        message
+        for channel, message in publisher.messages
+        if channel == status_channel
+    ]
+    assert status_messages
+    status_payload = status_messages[-1]
+    assert status_payload["status"] == OrderStatus.CANCELLED.value
+    assert status_payload["status_changed"] is True
+
+    fill_channel = service._channel(settings.redis_fill_channel)
+    fill_messages = [
+        message
+        for channel, message in publisher.messages
+        if channel == fill_channel
+    ]
+    assert fill_messages
+    fill_payload = fill_messages[-1]
+    assert fill_payload["fill_delta"] == pytest.approx(1.0)
+    assert fill_payload["status"] == OrderStatus.CANCELLED.value
 
     await service.shutdown()
     await engine.dispose()
