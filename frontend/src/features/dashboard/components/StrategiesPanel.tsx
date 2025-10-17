@@ -1,3 +1,4 @@
+import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent } from 'react';
 import { formatDailyPnl, formatDailyTrades, getStrategyDailyStats } from '@features/strategies/utils/dailyStats';
 import PanelCard, { PanelAction } from './PanelCard';
 import styles from './StrategiesPanel.module.css';
@@ -62,17 +63,39 @@ function StrategiesPanel({
                 ? styles.valuePositive
                 : styles.valueNegative;
 
+            const handleInspect = () => {
+              onInspect(strategy);
+            };
+
+            const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                handleInspect();
+              }
+            };
+
+            const handleEdit = (event: MouseEvent<HTMLButtonElement>) => {
+              event.stopPropagation();
+              onEdit(strategy);
+            };
+
+            const handleToggle = (event: MouseEvent<HTMLButtonElement>) => {
+              event.stopPropagation();
+              onToggle(strategy);
+            };
+
             return (
-              <div key={strategy.id} className={styles.card}>
+              <div
+                key={strategy.id}
+                className={styles.card}
+                onClick={handleInspect}
+                onKeyDown={handleKeyDown}
+                role="button"
+                tabIndex={0}
+              >
                 <div className={styles.cardHeader}>
                   <div className={styles.titleGroup}>
-                    <button
-                      type="button"
-                      className={styles.nameButton}
-                      onClick={() => onInspect(strategy)}
-                    >
-                      {strategy.name}
-                    </button>
+                    <span className={styles.name}>{strategy.name}</span>
                     <div className={styles.meta}>
                       <span className={styles.symbol}>{strategy.symbol}</span>
                       <span className={styles.mode}>{modeLabelMap[strategy.mode]}</span>
@@ -96,21 +119,14 @@ function StrategiesPanel({
                   <button
                     type="button"
                     className={`${styles.actionButton} ${styles.subtleButton}`}
-                    onClick={() => onInspect(strategy)}
-                  >
-                    详情
-                  </button>
-                  <button
-                    type="button"
-                    className={`${styles.actionButton} ${styles.subtleButton}`}
-                    onClick={() => onEdit(strategy)}
+                    onClick={handleEdit}
                   >
                     编辑
                   </button>
                   <button
                     type="button"
                     className={`${styles.actionButton} ${styles.primaryButton}`}
-                    onClick={() => onToggle(strategy)}
+                    onClick={handleToggle}
                   >
                     {strategy.status === 'running' ? '停止' : '启动'}
                   </button>
