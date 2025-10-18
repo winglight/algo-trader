@@ -64,6 +64,22 @@ function OptimizerPlanDetail({
   const combinations = latestReport?.combinations ?? [];
   const baseParameters = plan ? formatBaseParameters(plan.parameters.base) : [];
   const featureParameters = plan ? formatFeatureParameters(plan.parameters.features) : [];
+  const isActive = plan?.isActive === true;
+
+  const canToggleActivation = Boolean(
+    plan && (isActive ? typeof onStop === 'function' : typeof onStart === 'function')
+  );
+
+  const handleToggleActivation = () => {
+    if (!plan || !canToggleActivation) {
+      return;
+    }
+    if (isActive) {
+      onStop?.();
+      return;
+    }
+    onStart?.();
+  };
 
   const handleExportJson = () => {
     if (!plan || combinations.length === 0) {
@@ -94,12 +110,11 @@ function OptimizerPlanDetail({
               <button type="button" onClick={onEdit} className={styles.actionButton}>
                 编辑
               </button>
-              <button type="button" onClick={onStart} className={styles.actionButton} disabled={plan.isActive}>
-                启动
-              </button>
-              <button type="button" onClick={onStop} className={styles.actionButton} disabled={!plan.isActive}>
-                停止
-              </button>
+              {canToggleActivation ? (
+                <button type="button" onClick={handleToggleActivation} className={styles.actionButton}>
+                  {isActive ? '停止' : '启动'}
+                </button>
+              ) : null}
               <button type="button" onClick={onRun} className={styles.primaryButton} disabled={runStatus === 'loading'}>
                 {runStatus === 'loading' ? '执行中...' : '立即执行'}
               </button>
