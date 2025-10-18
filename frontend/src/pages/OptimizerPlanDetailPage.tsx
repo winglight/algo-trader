@@ -209,6 +209,7 @@ function OptimizerPlanDetailPage() {
           domCoverageStatus={domCoverageStatus}
           domCoverageError={domCoverageError}
           onReloadDomCoverage={reloadDomCoverage}
+          showDomCoverage={fallbackMode === 'websocket'}
           onSelect={(jobId) => dispatch(selectOptimizerJob(jobId))}
         />
         <OptimizerJobDetail
