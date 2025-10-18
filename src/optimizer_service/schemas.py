@@ -223,6 +223,7 @@ class OptimizerJobListResponse(BaseModel):
 
 class OptimizerJobResultResponse(BaseModel):
     job_id: str
+    plan_id: str
     status: OptimizerJobStatus
     result: OptimizerJobResultModel
     error: str | None = None
@@ -233,6 +234,7 @@ class OptimizerJobResultResponse(BaseModel):
             raise ValueError("Snapshot does not contain a result")
         return cls(
             job_id=snapshot.job_id,
+            plan_id=snapshot.plan_id,
             status=snapshot.status,
             result=OptimizerJobResultModel.from_domain(snapshot.result),
             error=snapshot.error,

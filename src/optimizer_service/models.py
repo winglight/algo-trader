@@ -207,9 +207,8 @@ class OptimizerTaskDefinition:
             "metadata": dict(self.metadata),
             "parameter_space": self.parameter_space.as_dict(),
             "enqueued_at": self.enqueued_at.isoformat(),
+            "plan_id": self.plan_id,
         }
-        if self.plan_id is not None:
-            payload["plan_id"] = self.plan_id
         return payload
 
     def __post_init__(self) -> None:
