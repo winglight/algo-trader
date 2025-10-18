@@ -50,6 +50,9 @@ const isJobFromPlan = (job: OptimizerJobItem, planId: string | undefined): boole
   if (!planId) {
     return false;
   }
+  if (job.planId === planId) {
+    return true;
+  }
   const resolved = extractPlanId(job.metadata);
   return resolved === planId;
 };

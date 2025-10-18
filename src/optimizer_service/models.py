@@ -177,6 +177,7 @@ class OptimizerJobRequest:
     parameter_space: OptimizerParameterSpace
     objective: str = "sharpe"
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    plan_id: str | None = None
     job_id: str | None = None
 
     def __post_init__(self) -> None:
@@ -193,12 +194,13 @@ class OptimizerTaskDefinition:
     parameter_space: OptimizerParameterSpace
     objective: str
     metadata: Mapping[str, Any]
+    plan_id: str | None = None
     enqueued_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
     def to_payload(self) -> dict[str, Any]:
         """Convert the task definition into a serialisable mapping."""
 
-        return {
+        payload: dict[str, Any] = {
             "job_id": self.job_id,
             "strategy_id": self.strategy_id,
             "objective": self.objective,
@@ -206,6 +208,9 @@ class OptimizerTaskDefinition:
             "parameter_space": self.parameter_space.as_dict(),
             "enqueued_at": self.enqueued_at.isoformat(),
         }
+        if self.plan_id is not None:
+            payload["plan_id"] = self.plan_id
+        return payload
 
     def __post_init__(self) -> None:
         if not isinstance(self.parameter_space, OptimizerParameterSpace):
@@ -244,6 +249,7 @@ class OptimizerTaskDefinition:
             objective=objective,
             metadata=dict(metadata_raw),
             parameter_space=parameter_space,
+            plan_id=str(payload.get("plan_id")) if payload.get("plan_id") is not None else None,
             enqueued_at=enqueued_at,
         )
 
@@ -253,6 +259,7 @@ class OptimizerJobEntity:
     """Representation of a persisted optimizer job."""
 
     job_id: str
+    plan_id: str
     strategy_id: str
     objective: str
     parameter_space: OptimizerParameterSpace
@@ -272,6 +279,7 @@ class OptimizerJobEntity:
     def snapshot(self) -> "OptimizerJobSnapshot":
         return OptimizerJobSnapshot(
             job_id=self.job_id,
+            plan_id=self.plan_id,
             strategy_id=self.strategy_id,
             objective=self.objective,
             status=self.status,
@@ -291,6 +299,7 @@ class OptimizerJobEntity:
             objective=self.objective,
             metadata=dict(self.metadata),
             parameter_space=self.parameter_space.copy(),
+            plan_id=self.plan_id,
         )
 
 
@@ -310,6 +319,7 @@ class OptimizerJobSnapshot:
     """Immutable snapshot exposed to API consumers."""
 
     job_id: str
+    plan_id: str
     strategy_id: str
     objective: str
     status: OptimizerJobStatus
@@ -330,6 +340,7 @@ class OptimizerJobSnapshot:
 
         payload: MutableMapping[str, Any] = {
             "job_id": self.job_id,
+            "plan_id": self.plan_id,
             "strategy_id": self.strategy_id,
             "objective": self.objective,
             "status": self.status.value,
