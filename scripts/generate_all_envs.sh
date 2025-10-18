@@ -9,6 +9,7 @@ import sys
 from typing import Iterable
 
 DEFAULT_GENERATORS: tuple[str, ...] = (
+    "generate_root_env.py",
     "generate_account_env.py",
     "generate_market_data_env.py",
     "generate_optimizer_env.py",
