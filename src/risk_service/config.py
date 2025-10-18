@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Mapping, Tuple
 
@@ -20,6 +21,11 @@ __all__ = [
     "load_risk_service_settings",
     "load_risk_example_defaults",
 ]
+
+
+_RISK_ENV_PATH = (
+    Path(__file__).resolve().parents[2] / "config" / "risk_service.env.example"
+)
 
 
 @dataclass(slots=True, frozen=True)
@@ -105,13 +111,10 @@ def _stringify_env_value(value: object) -> str:
     return str(value)
 
 
-def load_risk_example_defaults() -> dict[str, str]:
-    """Return default environment values for the Risk service."""
-
-    root_dir = Path(__file__).resolve().parents[2]
-    example_path = root_dir / "config" / "risk_service.env.example"
-    if example_path.exists():
-        return _parse_env_file(example_path)
+@lru_cache()
+def _load_risk_env_defaults() -> Mapping[str, str]:
+    if _RISK_ENV_PATH.exists():
+        return _parse_env_file(_RISK_ENV_PATH)
 
     defaults = RiskServiceSettings()
     baseline: dict[str, object] = {
@@ -173,6 +176,12 @@ def load_risk_example_defaults() -> dict[str, str]:
         )
 
     return {key: _stringify_env_value(value) for key, value in baseline.items()}
+
+
+def load_risk_example_defaults() -> dict[str, str]:
+    """Return default environment values for the Risk service."""
+
+    return dict(_load_risk_env_defaults())
 
 
 def _parse_symbol_timeframes(value: str | None) -> Tuple[Tuple[str, str | None], ...]:

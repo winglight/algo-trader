@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from src.common import DEFAULT_PRICE_NORMALIZATION_RULES
+from src.market_data import config as md_config
+from src.risk_service import config as risk_config
 from src.risk_service.config import load_risk_service_settings
 
 
@@ -53,3 +57,38 @@ def test_risk_settings_parse_price_rules() -> None:
     assert rules.get("FUT:MNQ") == pytest.approx(0.5)
     assert rules.get("ES") == pytest.approx(0.25)
     assert "invalid" not in rules
+
+
+def test_risk_settings_follow_market_data_env_defaults(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    market_env = tmp_path / "market_data_service.env.example"
+    market_env.write_text(
+        "MARKET_DATA_REDIS_DOM_CHANNEL=qa.market.dom\n",
+        encoding="utf-8",
+    )
+
+    risk_env = tmp_path / "risk_service.env.example"
+    risk_env.write_text("", encoding="utf-8")
+
+    market_caches = [
+        md_config._load_market_data_env_defaults,
+        md_config._market_data_api_defaults,
+        md_config._market_data_persistence_defaults,
+        md_config._market_data_service_defaults,
+    ]
+    for cache in market_caches:
+        cache.cache_clear()
+
+    risk_config._load_risk_env_defaults.cache_clear()
+
+    monkeypatch.setattr(md_config, "_MARKET_DATA_ENV_PATH", market_env)
+    monkeypatch.setattr(risk_config, "_RISK_ENV_PATH", risk_env)
+
+    try:
+        settings = load_risk_service_settings({})
+        assert settings.market_data_dom_channel == "qa.market.dom"
+    finally:
+        for cache in market_caches:
+            cache.cache_clear()
+        risk_config._load_risk_env_defaults.cache_clear()

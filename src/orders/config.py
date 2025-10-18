@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
+from typing import Mapping
 
 from scripts._env_shared import _parse_env_file
 
@@ -13,6 +15,11 @@ __all__ = [
     "load_orders_settings",
     "load_orders_example_defaults",
 ]
+
+
+_ORDERS_ENV_PATH = (
+    Path(__file__).resolve().parents[2] / "config" / "orders_service.env.example"
+)
 
 
 @dataclass(slots=True, frozen=True)
@@ -60,13 +67,10 @@ def _stringify_env_value(value: object) -> str:
     return str(value)
 
 
-def load_orders_example_defaults() -> dict[str, str]:
-    """Return default environment values for the Orders service."""
-
-    root_dir = Path(__file__).resolve().parents[2]
-    example_path = root_dir / "config" / "orders_service.env.example"
-    if example_path.exists():
-        return _parse_env_file(example_path)
+@lru_cache()
+def _load_orders_env_defaults() -> Mapping[str, str]:
+    if _ORDERS_ENV_PATH.exists():
+        return _parse_env_file(_ORDERS_ENV_PATH)
 
     defaults = OrdersServiceSettings()
     baseline: dict[str, object] = {
@@ -100,20 +104,37 @@ def load_orders_example_defaults() -> dict[str, str]:
     return {key: _stringify_env_value(value) for key, value in baseline.items()}
 
 
-def _normalise_env(env: dict[str, str] | None) -> dict[str, str]:
+def load_orders_example_defaults() -> dict[str, str]:
+    """Return default environment values for the Orders service."""
+
+    return dict(_load_orders_env_defaults())
+
+
+def _normalise_env(env: Mapping[str, object] | None) -> dict[str, str]:
     if env is None:
         return dict(os.environ)
-    return {key: (value if isinstance(value, str) else str(value)) for key, value in env.items() if value is not None}
+    return {
+        key: (value if isinstance(value, str) else str(value))
+        for key, value in env.items()
+        if value is not None
+    }
 
 
-def load_orders_settings(env: dict[str, str] | None = None) -> OrdersServiceSettings:
-    """Load :class:`OrdersServiceSettings` from environment variables."""
-
+def _build_orders_env(env: Mapping[str, object] | None) -> dict[str, str]:
     baseline = load_orders_example_defaults()
     explicit_env = _normalise_env(env)
 
-    env_map: dict[str, str] = dict(baseline)
-    env_map.update(explicit_env)
+    merged: dict[str, str] = dict(baseline)
+    merged.update(explicit_env)
+    return merged
+
+
+def load_orders_settings(
+    env: Mapping[str, object] | None = None,
+) -> OrdersServiceSettings:
+    """Load :class:`OrdersServiceSettings` from environment variables."""
+
+    env_map = _build_orders_env(env)
 
     defaults = OrdersServiceSettings()
 
@@ -187,7 +208,7 @@ def load_orders_settings(env: dict[str, str] | None = None) -> OrdersServiceSett
         ),
         service_registry_url=(
             env_map.get(
-                "ORDERS_SERVICE_REGISTRY_URL", defaults.service_registry_url or ""
+                "ORDERS_SERVICE_REGISTRY_URL", defaults.service_registry_url or "",
             )
             or None
         ),
