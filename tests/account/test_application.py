@@ -143,7 +143,7 @@ async def test_create_app_initialises_dependencies(
         assert redis_manager.initialised is True
         assert created_engines, "database factory should be invoked during startup"
 
-        response = client.get("/health")
+        response = client.get("/healthz")
         assert response.status_code == 200
         payload = response.json()
         assert payload["status"] == "ok"

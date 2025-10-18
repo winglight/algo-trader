@@ -65,7 +65,7 @@
 | 服务管理 | GET | http://localhost:8000/services | `src/server/routes/services.py` L38-L42【F:src/server/routes/services.py†L38-L82】 |
 | 服务管理 | POST | http://localhost:8000/services/{service_name}/restart | `src/server/routes/services.py` L51-L72【F:src/server/routes/services.py†L51-L72】 |
 | 服务管理 | POST | http://localhost:8000/services/restart-all | `src/server/routes/services.py` L75-L82【F:src/server/routes/services.py†L75-L82】 |
-| 健康检查 | GET | http://localhost:8000/health | `src/server/routes/health.py` L12-L24【F:src/server/routes/health.py†L12-L26】 |
+| 健康检查 | GET | http://localhost:8000/healthz | `src/server/routes/health.py` L12-L24【F:src/server/routes/health.py†L12-L26】 |
 | 实时通道 | WEBSOCKET | ws://localhost:8000/ws/events | `src/server/routes/websocket.py` L15-L69【F:src/server/routes/websocket.py†L15-L69】 |
 
 ## 说明

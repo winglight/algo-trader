@@ -12,7 +12,7 @@ __all__ = ["router"]
 router = APIRouter(tags=["system"])
 
 
-@router.get("/health", summary="Health check")
+@router.get("/healthz", summary="Health check")
 async def health(request: Request) -> dict[str, object]:
     """Report readiness of the underlying storage components."""
 
