@@ -26,6 +26,14 @@ class _SubscriptionKey:
     timeframe: str | None
 
 
+@dataclass(slots=True)
+class _SubscriptionRecord:
+    """Track active subscriptions and local reference counts."""
+
+    subscription_id: str
+    count: int = 0
+
+
 class MarketDataSubscriptionBootstrapper:
     """Ensure downstream market data subscriptions are provisioned when needed."""
 
@@ -55,7 +63,7 @@ class MarketDataSubscriptionBootstrapper:
                     client.set_base_url_resolver(base_url_resolver)
         self._owns_client = client is None
         self._lock = asyncio.Lock()
-        self._subscriptions: dict[_SubscriptionKey, str] = {}
+        self._subscriptions: dict[_SubscriptionKey, _SubscriptionRecord] = {}
 
     def set_base_url_resolver(
         self, resolver: Callable[[], Awaitable[str | None]] | None
@@ -81,9 +89,10 @@ class MarketDataSubscriptionBootstrapper:
         )
 
         async with self._lock:
-            existing = self._subscriptions.get(subscription_key)
-            if existing:
-                return existing
+            record = self._subscriptions.get(subscription_key)
+            if record is not None:
+                record.count += 1
+                return record.subscription_id
 
             enable_dom = "dom" in throttles
             enable_ticker = "ticker" in throttles
@@ -114,7 +123,16 @@ class MarketDataSubscriptionBootstrapper:
 
             response = await self._client.start_subscription(request)
             subscription_id = response.subscription_id
-            self._subscriptions[subscription_key] = subscription_id
+            status = getattr(response, "status", None)
+            if status is not None and status.lower() == "attached":
+                # Defensive: ensure counters stay consistent even if server reuses streams.
+                record = self._subscriptions.get(subscription_key)
+                if record is not None:
+                    record.count += 1
+                    return record.subscription_id
+            self._subscriptions[subscription_key] = _SubscriptionRecord(
+                subscription_id=subscription_id, count=1
+            )
             return subscription_id
 
     async def release_subscription(
@@ -129,10 +147,16 @@ class MarketDataSubscriptionBootstrapper:
         key = _SubscriptionKey(owner_id=owner_id, symbol=normalized_symbol, timeframe=timeframe)
 
         async with self._lock:
-            subscription_id = self._subscriptions.pop(key, None)
+            record = self._subscriptions.get(key)
+            if record is None:
+                return
+            if record.count > 1:
+                record.count -= 1
+                return
+            self._subscriptions.pop(key, None)
+            subscription_id = record.subscription_id
 
-        if subscription_id is not None:
-            await self._client.stop_subscription(subscription_id)
+        await self._client.stop_subscription(subscription_id)
 
     async def aclose(self) -> None:
         """Close the underlying HTTP client when the bootstrapper owns it."""

@@ -51,6 +51,7 @@ async def test_risk_application_bootstraps_market_data(
             subscription_ids.append(subscription_id)
             return MarketDataSubscriptionResponse(
                 subscription_id=subscription_id,
+                status="created",
                 historical_bars=[],
                 latest_dom=None,
                 latest_ticker=None,
