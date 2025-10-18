@@ -369,11 +369,13 @@ def _sync_discovered_managed_services(
         )
 
     try:
+        asyncio.get_running_loop()
+    except RuntimeError:
         return asyncio.run(_runner())
-    except RuntimeError as exc:  # pragma: no cover - depends on runtime loop state
-        LOGGER.warning(
-            "Skipping synchronous discovery refresh due to runtime error: %s", exc
-        )
+
+    LOGGER.warning(
+        "Skipping synchronous discovery refresh because an event loop is already running"
+    )
     return settings.managed_services, {}
 
 
@@ -471,10 +473,12 @@ def create_app(
             return results
 
         try:
+            asyncio.get_running_loop()
+        except RuntimeError:
             discovered_services = asyncio.run(_resolve_required())
-        except RuntimeError as exc:  # pragma: no cover - depends on runtime loop state
+        else:
             LOGGER.warning(
-                "Skipping synchronous discovery bootstrap due to runtime error: %s", exc
+                "Skipping synchronous discovery bootstrap because an event loop is already running"
             )
             discovery_snapshot["errors"] = {
                 "__bootstrap__": "event loop unavailable",
