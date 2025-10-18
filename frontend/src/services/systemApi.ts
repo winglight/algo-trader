@@ -315,6 +315,17 @@ export const fetchServiceStatuses = async (): Promise<ServiceStatusEntry[]> => {
 
 export type ManagedServiceStatus = 'online' | 'degraded' | 'offline' | 'unknown';
 
+export type ManagedServiceRestartStatus = 'completed' | 'failed' | 'pending';
+
+export interface ManagedServiceRestartResponse {
+  mode?: string | null;
+  available?: boolean | null;
+  reason?: string | null;
+  command?: unknown;
+  docker_container?: string | null;
+  docker_host?: string | null;
+}
+
 export interface ManagedServiceStatusResponse {
   name?: string | null;
   status?: string | null;
@@ -326,6 +337,7 @@ export interface ManagedServiceStatusResponse {
   health_url?: string | null;
   log_path?: string | null;
   metadata?: Record<string, unknown> | null;
+  restart?: ManagedServiceRestartResponse | null;
 }
 
 export interface ManagedServiceStatusCacheResponse {
@@ -347,6 +359,7 @@ export interface ManagedServiceStatusEntry {
   healthUrl: string | null;
   logPath: string | null;
   metadata: Record<string, unknown> | null;
+  restart: ManagedServiceRestartInfo;
 }
 
 export interface ManagedServiceStatusCacheSummary {
@@ -360,6 +373,45 @@ export interface ManagedServiceStatusCacheSummary {
 export interface ManagedServiceStatusResult {
   services: ManagedServiceStatusEntry[];
   cache: ManagedServiceStatusCacheSummary;
+}
+
+export interface ManagedServiceRestartInfo {
+  mode: string | null;
+  available: boolean;
+  reason: string | null;
+  command: string[];
+  dockerContainer: string | null;
+  dockerHost: string | null;
+}
+
+export interface ServiceRestartResponse {
+  service?: string | null;
+  status?: string | null;
+  succeeded?: boolean | null;
+  mode?: string | null;
+  detail?: string | null;
+  command?: unknown;
+  return_code?: number | string | null;
+  stdout?: string | null;
+  stderr?: string | null;
+  duration_ms?: number | string | null;
+  log_path?: string | null;
+  status_code?: number | string | null;
+}
+
+export interface ManagedServiceRestartResult {
+  service: string;
+  status: ManagedServiceRestartStatus;
+  succeeded: boolean;
+  mode: string | null;
+  detail: string | null;
+  command: string[];
+  returnCode: number;
+  stdout: string;
+  stderr: string;
+  durationMs: number;
+  logPath: string | null;
+  statusCode: number | null;
 }
 
 interface ManagedServiceStatusListResponse {
@@ -397,6 +449,32 @@ const mapMetadata = (value: Record<string, unknown> | null | undefined): Record<
   return Object.keys(entries).length > 0 ? entries : null;
 };
 
+const toStringArray = (value: unknown): string[] => {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const result: string[] = [];
+  for (const item of value) {
+    if (typeof item === 'string') {
+      result.push(item);
+    }
+  }
+  return result;
+};
+
+const mapRestartInfo = (
+  payload: ManagedServiceRestartResponse | null | undefined
+): ManagedServiceRestartInfo => {
+  return {
+    mode: normalizeString(payload?.mode),
+    available: parseBoolean(payload?.available, false),
+    reason: normalizeString(payload?.reason),
+    command: toStringArray(payload?.command),
+    dockerContainer: normalizeString(payload?.docker_container),
+    dockerHost: normalizeString(payload?.docker_host)
+  };
+};
+
 const mapManagedServiceStatus = (payload: ManagedServiceStatusResponse): ManagedServiceStatusEntry => {
   const statusCode = toNumberOrNull(payload.status_code);
   const latency = toNumberOrNull(payload.latency_ms);
@@ -410,7 +488,8 @@ const mapManagedServiceStatus = (payload: ManagedServiceStatusResponse): Managed
     statusCode: statusCode != null ? Math.round(statusCode) : null,
     healthUrl: normalizeString(payload.health_url),
     logPath: normalizeString(payload.log_path),
-    metadata: mapMetadata(payload.metadata ?? null)
+    metadata: mapMetadata(payload.metadata ?? null),
+    restart: mapRestartInfo(payload.restart ?? null)
   };
 };
 
@@ -440,4 +519,49 @@ export const fetchManagedServiceStatuses = async (): Promise<ManagedServiceStatu
   const normalizedServices = services.map(mapManagedServiceStatus);
   const cache = mapManagedServiceStatusCache(payload.cache ?? null);
   return { services: normalizedServices, cache };
+};
+
+const mapManagedServiceRestartResult = (
+  payload: ServiceRestartResponse
+): ManagedServiceRestartResult => {
+  const service = normalizeString(payload.service, '未知服务') ?? '未知服务';
+  const succeeded = parseBoolean(payload.succeeded, false);
+  const normalizedStatus = normalizeString(payload.status)?.toLowerCase();
+  let status: ManagedServiceRestartStatus;
+  if (normalizedStatus === 'failed') {
+    status = 'failed';
+  } else if (normalizedStatus === 'pending') {
+    status = 'pending';
+  } else if (normalizedStatus === 'completed') {
+    status = 'completed';
+  } else {
+    status = succeeded ? 'completed' : 'failed';
+  }
+  const returnCode = toNumberOrNull(payload.return_code) ?? (succeeded ? 0 : 1);
+  const durationMs = toNumberOrNull(payload.duration_ms) ?? 0;
+  const statusCode = toNumberOrNull(payload.status_code);
+  const command = toStringArray(payload.command);
+  return {
+    service,
+    status,
+    succeeded,
+    mode: normalizeString(payload.mode),
+    detail: normalizeString(payload.detail),
+    command,
+    returnCode,
+    stdout: normalizeString(payload.stdout, '') ?? '',
+    stderr: normalizeString(payload.stderr, '') ?? '',
+    durationMs,
+    logPath: normalizeString(payload.log_path),
+    statusCode
+  };
+};
+
+export const restartManagedService = async (
+  name: string
+): Promise<ManagedServiceRestartResult> => {
+  const payload = await requestJson<ServiceRestartResponse>(`/services/${encodeURIComponent(name)}/restart`, {
+    method: 'POST'
+  });
+  return mapManagedServiceRestartResult(payload);
 };

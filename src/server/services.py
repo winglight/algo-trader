@@ -9,6 +9,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Awaitable, Callable, Iterable, Mapping
 from urllib import request as urllib_request
+from urllib.parse import quote
+
+import httpx
 
 __all__ = [
     "ManagedServiceConfig",
@@ -18,7 +21,10 @@ __all__ = [
     "ServiceDefinition",
     "ServiceHealthChecker",
     "ServiceRegistry",
+    "ServiceRestartContext",
     "ServiceStatus",
+    "extract_restart_metadata",
+    "normalize_restart_mode",
     "parse_managed_services",
 ]
 
@@ -32,6 +38,9 @@ class ManagedServiceConfig:
     restart_command: tuple[str, ...] | None = None
     log_path: str | None = None
     metadata: Mapping[str, str] = field(default_factory=dict)
+    restart_mode: str | None = None
+    docker_container: str | None = None
+    docker_host: str | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -43,16 +52,213 @@ class ServiceDefinition:
     restart_command: tuple[str, ...] | None = None
     log_path: str | None = None
     metadata: Mapping[str, str] = field(default_factory=dict)
+    restart_mode: str | None = None
+    docker_container: str | None = None
+    docker_host: str | None = None
 
     @classmethod
     def from_config(cls, config: ManagedServiceConfig) -> "ServiceDefinition":
+        metadata = dict(config.metadata)
+        restart_mode = normalize_restart_mode(config.restart_mode)
+        docker_container = _normalize_optional_str(config.docker_container)
+        docker_host = _normalize_optional_str(config.docker_host)
+        if not restart_mode or (restart_mode == "docker" and not docker_container):
+            extracted_mode, extracted_container, extracted_host = extract_restart_metadata(metadata)
+            restart_mode = restart_mode or extracted_mode
+            docker_container = docker_container or extracted_container
+            docker_host = docker_host or extracted_host
         return cls(
             name=config.name,
             health_url=config.health_url,
             restart_command=config.restart_command,
             log_path=config.log_path,
-            metadata=dict(config.metadata),
+            metadata=metadata,
+            restart_mode=restart_mode,
+            docker_container=docker_container,
+            docker_host=docker_host,
         )
+
+    def get_restart_context(self) -> "ServiceRestartContext":
+        command = self.restart_command
+        docker_container = _normalize_optional_str(self.docker_container)
+        docker_host = _normalize_optional_str(self.docker_host)
+        configured_mode = normalize_restart_mode(self.restart_mode)
+
+        if configured_mode == "disabled":
+            return ServiceRestartContext(
+                mode=None,
+                available=False,
+                reason="该服务已禁用重启",
+                command=command,
+                docker_container=docker_container,
+                docker_host=docker_host,
+            )
+
+        if configured_mode == "docker":
+            if docker_container:
+                return ServiceRestartContext(
+                    mode="docker",
+                    available=True,
+                    reason=None,
+                    command=command,
+                    docker_container=docker_container,
+                    docker_host=docker_host,
+                )
+            return ServiceRestartContext(
+                mode="docker",
+                available=False,
+                reason="未配置容器 ID",
+                command=command,
+                docker_container=None,
+                docker_host=docker_host,
+            )
+
+        # Determine fallback behaviour for auto / unspecified modes.
+        if configured_mode in {None, "auto"}:
+            if docker_container:
+                return ServiceRestartContext(
+                    mode="docker",
+                    available=True,
+                    reason=None,
+                    command=command,
+                    docker_container=docker_container,
+                    docker_host=docker_host,
+                )
+            if command:
+                return ServiceRestartContext(
+                    mode="command",
+                    available=True,
+                    reason=None,
+                    command=command,
+                    docker_container=None,
+                    docker_host=docker_host,
+                )
+            return ServiceRestartContext(
+                mode=None,
+                available=False,
+                reason="未配置重启方式",
+                command=None,
+                docker_container=None,
+                docker_host=docker_host,
+            )
+
+        if configured_mode == "command":
+            if command:
+                return ServiceRestartContext(
+                    mode="command",
+                    available=True,
+                    reason=None,
+                    command=command,
+                    docker_container=docker_container,
+                    docker_host=docker_host,
+                )
+            return ServiceRestartContext(
+                mode="command",
+                available=False,
+                reason="未配置重启命令",
+                command=None,
+                docker_container=docker_container,
+                docker_host=docker_host,
+            )
+
+        # Unknown mode: fallback to command if available, otherwise report unsupported mode.
+        if command:
+            return ServiceRestartContext(
+                mode="command",
+                available=True,
+                reason=None,
+                command=command,
+                docker_container=docker_container,
+                docker_host=docker_host,
+            )
+        return ServiceRestartContext(
+            mode=None,
+            available=False,
+            reason=f"未知的重启模式: {configured_mode}",
+            command=None,
+            docker_container=docker_container,
+            docker_host=docker_host,
+        )
+
+
+@dataclass(slots=True, frozen=True)
+class ServiceRestartContext:
+    """Derived restart metadata for a service."""
+
+    mode: str | None
+    available: bool
+    reason: str | None
+    command: tuple[str, ...] | None
+    docker_container: str | None
+    docker_host: str | None
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "mode": self.mode,
+            "available": self.available,
+            "reason": self.reason,
+            "command": list(self.command) if self.command else None,
+            "docker_container": self.docker_container,
+            "docker_host": self.docker_host,
+        }
+
+
+def _normalize_optional_str(value: str | None) -> str | None:
+    if value is None:
+        return None
+    text = value.strip()
+    return text or None
+
+
+def normalize_restart_mode(value: str | None) -> str | None:
+    """Normalize restart mode hints to canonical values."""
+
+    if value is None:
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    normalized = text.lower()
+    if normalized in {"docker", "container", "docker_api", "docker-remote", "docker-compose"}:
+        return "docker"
+    if normalized in {"command", "shell", "local", "process", "script"}:
+        return "command"
+    if normalized in {"disabled", "off", "none"}:
+        return "disabled"
+    if normalized in {"auto", "default", "detect"}:
+        return "auto"
+    return normalized
+
+
+def extract_restart_metadata(metadata: Mapping[str, str]) -> tuple[str | None, str | None, str | None]:
+    """Extract restart configuration hints from metadata."""
+
+    normalized: dict[str, str] = {}
+    for key, value in metadata.items():
+        if not isinstance(key, str):
+            continue
+        normalized_key = key.strip().lower().replace("-", "_")
+        normalized_value = _normalize_optional_str(str(value))
+        if normalized_key and normalized_value is not None:
+            normalized[normalized_key] = normalized_value
+
+    mode = normalize_restart_mode(
+        normalized.get("restart_mode") or normalized.get("restart")
+    )
+    docker_container = (
+        normalized.get("docker_container")
+        or normalized.get("container_id")
+        or normalized.get("container")
+        or normalized.get("docker_id")
+    )
+    docker_host = (
+        normalized.get("docker_host")
+        or normalized.get("docker_endpoint")
+        or normalized.get("docker_api")
+        or normalized.get("docker_url")
+        or normalized.get("docker_base_url")
+    )
+    return mode, docker_container, docker_host
 
 
 class ServiceNotFoundError(KeyError):
@@ -90,6 +296,8 @@ class ServiceStatus:
             payload["log_path"] = self.service.log_path
         if self.service.metadata:
             payload["metadata"] = dict(self.service.metadata)
+        restart_context = self.service.get_restart_context()
+        payload["restart"] = restart_context.to_dict()
         return payload
 
 
@@ -103,6 +311,9 @@ class RestartResult:
     stdout: str
     stderr: str
     duration_ms: float
+    mode: str = "command"
+    detail: str | None = None
+    status_code: int | None = None
 
     def to_dict(self) -> dict[str, object]:
         payload = {
@@ -112,9 +323,13 @@ class RestartResult:
             "stdout": self.stdout,
             "stderr": self.stderr,
             "duration_ms": self.duration_ms,
+            "mode": self.mode,
+            "detail": self.detail,
         }
         if self.service.log_path:
             payload["log_path"] = self.service.log_path
+        if self.status_code is not None:
+            payload["status_code"] = self.status_code
         return payload
 
 
@@ -220,7 +435,7 @@ class ServiceHealthChecker:
         )
 
 
-RestartRunner = Callable[[ServiceDefinition, tuple[str, ...]], Awaitable[RestartResult]]
+RestartRunner = Callable[[ServiceDefinition, ServiceRestartContext], Awaitable[RestartResult]]
 
 
 class ServiceController:
@@ -239,24 +454,38 @@ class ServiceController:
 
     async def restart_service(self, name: str) -> RestartResult:
         service = self._registry.get(name)
-        command = service.restart_command
-        if not command:
-            raise RestartError(f"Service '{name}' does not define a restart command")
+        context = service.get_restart_context()
+        if not context.available or context.mode is None:
+            reason = context.reason or f"Service '{name}' cannot be restarted"
+            raise RestartError(reason)
 
         try:
-            return await asyncio.wait_for(self._runner(service, command), timeout=self._timeout)
+            return await asyncio.wait_for(
+                self._runner(service, context), timeout=self._timeout
+            )
         except asyncio.TimeoutError as exc:  # pragma: no cover - defensive timeout
             raise RestartError(f"Restart command for '{name}' timed out") from exc
 
     async def restart_all(self) -> list[RestartResult]:
         results: list[RestartResult] = []
         for service in self._registry.list():
-            if not service.restart_command:
+            context = service.get_restart_context()
+            if not context.available or context.mode is None:
                 continue
             results.append(await self.restart_service(service.name))
         return results
 
     async def _default_runner(
+        self, service: ServiceDefinition, context: ServiceRestartContext
+    ) -> RestartResult:
+        if context.mode == "docker":
+            return await self._restart_docker_container(service, context)
+        if context.mode == "command" and context.command:
+            return await self._run_command(service, context.command)
+        reason = context.reason or "未找到可执行的重启策略"
+        raise RestartError(reason)
+
+    async def _run_command(
         self, service: ServiceDefinition, command: tuple[str, ...]
     ) -> RestartResult:
         start = time.monotonic()
@@ -281,6 +510,71 @@ class ServiceController:
             stdout=stdout.decode("utf-8", errors="replace"),
             stderr=stderr.decode("utf-8", errors="replace"),
             duration_ms=duration_ms,
+            mode="command",
+            detail=(
+                "重启命令执行成功"
+                if process.returncode == 0
+                else f"重启命令退出码 {process.returncode}"
+            ),
+        )
+
+    async def _restart_docker_container(
+        self, service: ServiceDefinition, context: ServiceRestartContext
+    ) -> RestartResult:
+        container_id = context.docker_container
+        if not container_id:
+            raise RestartError("未配置容器 ID")
+
+        host = context.docker_host or "http://localhost:2375"
+        host = host.strip() or "http://localhost:2375"
+        if "//" not in host:
+            host = f"http://{host}"
+        target_url = f"{host.rstrip('/')}/containers/{quote(container_id, safe='')}/restart"
+        command_repr = (
+            "docker-api",
+            "POST",
+            target_url,
+        )
+        start = time.monotonic()
+        try:
+            async with httpx.AsyncClient(timeout=self._timeout) as client:
+                response = await client.post(target_url)
+        except httpx.RequestError as exc:
+            duration_ms = (time.monotonic() - start) * 1000
+            detail = f"Docker API 请求失败: {exc}".strip()
+            return RestartResult(
+                service=service,
+                command=command_repr,
+                return_code=1,
+                stdout="",
+                stderr=str(exc),
+                duration_ms=duration_ms,
+                mode="docker",
+                detail=detail,
+            )
+
+        duration_ms = (time.monotonic() - start) * 1000
+        success = 200 <= response.status_code < 300
+        stderr_text = ""
+        stdout_text = ""
+        if response.text:
+            if success:
+                stdout_text = response.text
+            else:
+                stderr_text = response.text
+        elif not success and response.reason_phrase:
+            stderr_text = response.reason_phrase
+        detail = f"Docker API 响应状态 {response.status_code}"
+        return RestartResult(
+            service=service,
+            command=command_repr,
+            return_code=0 if success else response.status_code or 1,
+            stdout=stdout_text,
+            stderr=stderr_text,
+            duration_ms=duration_ms,
+            mode="docker",
+            detail=detail,
+            status_code=response.status_code,
         )
 
 
@@ -313,6 +607,7 @@ def parse_managed_services(value: str | None) -> tuple[ManagedServiceConfig, ...
                 if not sep:
                     continue
                 metadata[key.strip()] = value_part.strip()
+        restart_mode, docker_container, docker_host = extract_restart_metadata(metadata)
         services.append(
             ManagedServiceConfig(
                 name=name,
@@ -320,6 +615,9 @@ def parse_managed_services(value: str | None) -> tuple[ManagedServiceConfig, ...
                 restart_command=command,
                 log_path=log_path,
                 metadata=metadata,
+                restart_mode=restart_mode,
+                docker_container=docker_container,
+                docker_host=docker_host,
             )
         )
     return tuple(services)

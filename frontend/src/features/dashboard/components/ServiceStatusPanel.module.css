@@ -217,6 +217,61 @@
   border: 1px solid rgba(148, 163, 184, 0.35);
 }
 
+.serviceActions {
+  margin-top: 0.6rem;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.restartButton {
+  padding: 0.32rem 0.85rem;
+  border-radius: 999px;
+  border: 1px solid rgba(59, 130, 246, 0.45);
+  background: rgba(59, 130, 246, 0.15);
+  color: #1d4ed8;
+  font-size: 0.76rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  transition: background 0.2s ease, color 0.2s ease, border-color 0.2s ease;
+}
+
+.restartButton:hover:not(:disabled) {
+  background: rgba(59, 130, 246, 0.25);
+  border-color: rgba(59, 130, 246, 0.6);
+}
+
+.restartButton:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.restartButtonLoading {
+  cursor: progress;
+}
+
+.restartMessage {
+  font-size: 0.74rem;
+  display: inline-flex;
+  align-items: center;
+  color: var(--color-text-secondary);
+}
+
+.restartSuccess {
+  color: #047857;
+}
+
+.restartError {
+  color: #b91c1c;
+}
+
+.restartHint {
+  margin-top: 0.35rem;
+  font-size: 0.74rem;
+  color: var(--color-text-tertiary);
+}
+
 .empty {
   padding: 1.2rem 0.8rem;
   text-align: center;
