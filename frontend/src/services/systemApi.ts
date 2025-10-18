@@ -144,6 +144,19 @@ const parseBoolean = (value: unknown, fallback: boolean): boolean => {
   return fallback;
 };
 
+const toNumberOrNull = (value: unknown): number | null => {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value;
+  }
+  if (typeof value === 'string') {
+    const parsed = Number(value.trim());
+    if (Number.isFinite(parsed)) {
+      return parsed;
+    }
+  }
+  return null;
+};
+
 const mapRiskDefaults = (payload: RiskDefaultsResponse | null | undefined): RiskDefaults | null => {
   if (!payload || typeof payload !== 'object') {
     return null;
@@ -298,4 +311,133 @@ export const fetchServiceStatuses = async (): Promise<ServiceStatusEntry[]> => {
   const payload = await requestJson<ServiceStatusListResponse>('/system/services');
   const services = Array.isArray(payload.services) ? payload.services : [];
   return services.map(mapServiceStatus);
+};
+
+export type ManagedServiceStatus = 'online' | 'degraded' | 'offline' | 'unknown';
+
+export interface ManagedServiceStatusResponse {
+  name?: string | null;
+  status?: string | null;
+  healthy?: boolean | null;
+  last_checked?: string | null;
+  latency_ms?: number | string | null;
+  error?: string | null;
+  status_code?: number | string | null;
+  health_url?: string | null;
+  log_path?: string | null;
+  metadata?: Record<string, unknown> | null;
+}
+
+export interface ManagedServiceStatusCacheResponse {
+  status?: string | null;
+  last_updated?: string | null;
+  next_refresh_in?: number | string | null;
+  refresh_interval?: number | string | null;
+  error?: string | null;
+}
+
+export interface ManagedServiceStatusEntry {
+  name: string;
+  status: ManagedServiceStatus;
+  healthy: boolean;
+  lastChecked: string | null;
+  latencyMs: number | null;
+  error: string | null;
+  statusCode: number | null;
+  healthUrl: string | null;
+  logPath: string | null;
+  metadata: Record<string, unknown> | null;
+}
+
+export interface ManagedServiceStatusCacheSummary {
+  status: string;
+  lastUpdated: string | null;
+  nextRefreshIn: number | null;
+  refreshInterval: number | null;
+  error: string | null;
+}
+
+export interface ManagedServiceStatusResult {
+  services: ManagedServiceStatusEntry[];
+  cache: ManagedServiceStatusCacheSummary;
+}
+
+interface ManagedServiceStatusListResponse {
+  services?: ManagedServiceStatusResponse[] | null;
+  cache?: ManagedServiceStatusCacheResponse | null;
+}
+
+const normalizeManagedStatus = (status: string | null | undefined): ManagedServiceStatus => {
+  if (!status) {
+    return 'unknown';
+  }
+  const normalized = status.trim().toLowerCase();
+  if (normalized === 'online' || normalized === 'healthy') {
+    return 'online';
+  }
+  if (normalized === 'degraded' || normalized === 'warning') {
+    return 'degraded';
+  }
+  if (normalized === 'offline' || normalized === 'error' || normalized === 'failed') {
+    return 'offline';
+  }
+  return 'unknown';
+};
+
+const mapMetadata = (value: Record<string, unknown> | null | undefined): Record<string, unknown> | null => {
+  if (!value || typeof value !== 'object') {
+    return null;
+  }
+  const entries: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (typeof key === 'string') {
+      entries[key] = entry;
+    }
+  }
+  return Object.keys(entries).length > 0 ? entries : null;
+};
+
+const mapManagedServiceStatus = (payload: ManagedServiceStatusResponse): ManagedServiceStatusEntry => {
+  const statusCode = toNumberOrNull(payload.status_code);
+  const latency = toNumberOrNull(payload.latency_ms);
+  return {
+    name: normalizeString(payload.name, '未命名服务') ?? '未命名服务',
+    status: normalizeManagedStatus(payload.status),
+    healthy: Boolean(payload.healthy),
+    lastChecked: normalizeString(payload.last_checked),
+    latencyMs: latency,
+    error: normalizeString(payload.error),
+    statusCode: statusCode != null ? Math.round(statusCode) : null,
+    healthUrl: normalizeString(payload.health_url),
+    logPath: normalizeString(payload.log_path),
+    metadata: mapMetadata(payload.metadata ?? null)
+  };
+};
+
+const mapManagedServiceStatusCache = (
+  payload: ManagedServiceStatusCacheResponse | null | undefined
+): ManagedServiceStatusCacheSummary => {
+  const status =
+    typeof payload?.status === 'string' && payload.status.trim()
+      ? payload.status.trim().toLowerCase()
+      : 'unknown';
+  const lastUpdated = normalizeString(payload?.last_updated);
+  const nextRefreshIn = toNumberOrNull(payload?.next_refresh_in);
+  const refreshInterval = toNumberOrNull(payload?.refresh_interval);
+  const error = normalizeString(payload?.error);
+  return {
+    status,
+    lastUpdated,
+    nextRefreshIn,
+    refreshInterval,
+    error
+  };
+};
+
+export const fetchManagedServiceStatuses = async (): Promise<ManagedServiceStatusResult> => {
+  const payload = await requestJson<ManagedServiceStatusListResponse>('/services');
+  const services = Array.isArray(payload.services) ? payload.services : [];
+  const normalizedServices = services.map(mapManagedServiceStatus);
+  const cache = mapManagedServiceStatusCache(payload.cache ?? null);
+  return { services: normalizedServices, cache };
 };
