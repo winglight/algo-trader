@@ -3,6 +3,10 @@ from datetime import datetime, timezone
 
 import pytest
 
+from src.common.market_data.bootstrap import (
+    SubscriptionEnsureResult,
+    SubscriptionReleaseResult,
+)
 from src.strategy.dom_service import RedisDomService
 from src.dom.service import DomSymbolConfig
 
@@ -36,6 +40,7 @@ class _StubBootstrapper:
     def __init__(self) -> None:
         self.ensured: list[tuple[str, str, str | None, dict[str, float | None]]] = []
         self.released: list[tuple[str, str, str | None]] = []
+        self._ids: dict[tuple[str, str | None], str] = {}
 
     async def ensure_subscription(
         self,
@@ -43,18 +48,30 @@ class _StubBootstrapper:
         symbol: str,
         timeframe: str | None,
         throttles,
-    ) -> str:
+    ) -> SubscriptionEnsureResult:
         payload = dict(throttles or {})
         self.ensured.append((owner_id, symbol, timeframe, payload))
-        return f"{symbol}-subscription"
+        subscription_id = f"{symbol}-subscription"
+        self._ids[(symbol, timeframe)] = subscription_id
+        return SubscriptionEnsureResult(
+            success=True,
+            subscription_id=subscription_id,
+            attempts=1,
+        )
 
     async def release_subscription(
         self,
         owner_id: str,
         symbol: str,
         timeframe: str | None,
-    ) -> None:
+    ) -> SubscriptionReleaseResult:
         self.released.append((owner_id, symbol, timeframe))
+        subscription_id = self._ids.get((symbol, timeframe)) or f"{symbol}-subscription"
+        return SubscriptionReleaseResult(
+            success=True,
+            subscription_id=subscription_id,
+            attempts=1,
+        )
 
 
 @pytest.mark.anyio("asyncio")

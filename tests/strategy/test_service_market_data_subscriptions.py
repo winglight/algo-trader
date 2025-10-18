@@ -1,5 +1,9 @@
 import pytest
 
+from src.common.market_data.bootstrap import (
+    SubscriptionEnsureResult,
+    SubscriptionReleaseResult,
+)
 from src.strategy.base import BaseStrategy
 from src.strategy.registry import StrategyConfigModel
 from src.strategy.resources import StrategyServiceResources
@@ -14,6 +18,7 @@ class RecordingBootstrapper:
     def __init__(self) -> None:
         self.ensured: list[tuple[str, str, str | None, dict[str, float | None], dict[str, str]]] = []
         self.released: list[tuple[str, str, str | None]] = []
+        self._ids: dict[tuple[str, str | None], str] = {}
 
     async def ensure_subscription(
         self,
@@ -22,7 +27,7 @@ class RecordingBootstrapper:
         timeframe: str | None,
         throttles,  # type: ignore[override]
         metadata=None,
-    ) -> str:
+    ) -> SubscriptionEnsureResult:
         payload = (
             owner_id,
             symbol,
@@ -31,12 +36,24 @@ class RecordingBootstrapper:
             dict(metadata or {}),
         )
         self.ensured.append(payload)
-        return f"{symbol}:{timeframe or 'none'}"
+        subscription_id = f"{symbol}:{timeframe or 'none'}"
+        self._ids[(symbol, timeframe)] = subscription_id
+        return SubscriptionEnsureResult(
+            success=True,
+            subscription_id=subscription_id,
+            attempts=1,
+        )
 
     async def release_subscription(
         self, owner_id: str, symbol: str, timeframe: str | None
-    ) -> None:
+    ) -> SubscriptionReleaseResult:
         self.released.append((owner_id, symbol, timeframe))
+        subscription_id = self._ids.get((symbol, timeframe)) or f"{symbol}:{timeframe or 'none'}"
+        return SubscriptionReleaseResult(
+            success=True,
+            subscription_id=subscription_id,
+            attempts=1,
+        )
 
 
 @pytest.mark.anyio("asyncio")
