@@ -332,7 +332,7 @@ def create_app(
             if throttles:
                 for symbol, timeframe in settings.market_data_rest_instruments:
                     try:
-                        await market_data_helper.ensure_subscription(
+                        result = await market_data_helper.ensure_subscription(
                             _MARKET_DATA_OWNER_ID,
                             symbol,
                             timeframe,
@@ -343,7 +343,15 @@ def create_app(
                                 "timeframe": timeframe or "",
                             },
                         )
-                        ensured_subscriptions.append((symbol, timeframe))
+                        if result.success:
+                            ensured_subscriptions.append((symbol, timeframe))
+                        else:
+                            LOGGER.warning(
+                                "Failed to ensure market data subscription for %s (%s): %s",
+                                symbol,
+                                timeframe,
+                                result.error,
+                            )
                     except Exception:  # pragma: no cover - defensive logging
                         LOGGER.exception(
                             "Failed to ensure market data subscription for %s (%s)",
@@ -379,11 +387,18 @@ def create_app(
             if market_data_helper is not None:
                 for symbol, timeframe in ensured_subscriptions:
                     try:
-                        await market_data_helper.release_subscription(
+                        result = await market_data_helper.release_subscription(
                             _MARKET_DATA_OWNER_ID,
                             symbol,
                             timeframe,
                         )
+                        if not result.success:
+                            LOGGER.warning(
+                                "Failed to release market data subscription for %s (%s): %s",
+                                symbol,
+                                timeframe,
+                                result.error,
+                            )
                     except Exception:  # pragma: no cover - defensive cleanup
                         LOGGER.exception(
                             "Failed to release market data subscription for %s (%s)",
