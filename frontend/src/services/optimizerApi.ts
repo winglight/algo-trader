@@ -147,7 +147,10 @@ export interface OptimizerParameterGroup {
 }
 
 export interface OptimizerParameterGroupListResponse {
-  groups?: OptimizerParameterGroupPayload[] | null;
+  groups?:
+    | OptimizerParameterGroupPayload[]
+    | Record<string, OptimizerParameterGroupPayload[] | null | undefined>
+    | null;
 }
 
 export interface OptimizerMetadataPayload {
@@ -1146,8 +1149,24 @@ export const listOptimizerParameterGroups = async (
   token: string
 ): Promise<OptimizerParameterGroup[]> => {
   const response = await requestJson<OptimizerParameterGroupListResponse>('/optimize/parameter-groups', token);
-  const groups = Array.isArray(response.groups) ? response.groups : [];
-  return groups.map((item) => mapParameterGroupPayload(item ?? {}));
+  const groups = response.groups;
+  if (!groups) {
+    return [];
+  }
+  if (Array.isArray(groups)) {
+    return groups.map((item) => mapParameterGroupPayload((item ?? {}) as OptimizerParameterGroupPayload));
+  }
+  if (typeof groups === 'object') {
+    const record = groups as Record<string, unknown>;
+    const flattened = Object.values(record).flatMap((value) => {
+      if (!Array.isArray(value)) {
+        return [];
+      }
+      return value.map((item) => (item ?? {}) as OptimizerParameterGroupPayload);
+    });
+    return flattened.map((item) => mapParameterGroupPayload(item));
+  }
+  return [];
 };
 
 export const createOptimizerPlan = async (
