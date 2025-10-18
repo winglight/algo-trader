@@ -193,3 +193,66 @@ async def test_monitor_normalizes_missing_scale(
 
     await monitor.stop()
     await service.shutdown()
+
+
+@pytest.mark.anyio
+async def test_monitor_disables_rules_for_flat_positions(
+    dummy_publisher: DummyPublisher, risk_repository, risk_settings_factory
+) -> None:
+    settings = risk_settings_factory(
+        alerts_channel="risk.alert",
+        market_data_channel_prefix="",
+        market_data_ticker_channel="market.ticker",
+        account_channel_prefix="",
+        account_positions_channel="account.positions",
+    )
+    service = RiskService(settings=settings, publisher=dummy_publisher, repository=risk_repository)
+    state_store = RiskStateStore()
+    service.set_state_store(state_store)
+    await service.startup()
+
+    await service.upsert_rule(
+        RiskRule(
+            rule_id="loss",
+            symbol="ES",
+            loss_limit=LossLimit(max_unrealized=10.0),
+        )
+    )
+
+    pubsub = FakePubSubChannel()
+    monitor = RiskDataMonitor(settings, service, pubsub, state_store)
+    await monitor.start()
+
+    account_positions_channel = (
+        f"{settings.account_channel_prefix}{settings.account_positions_channel}"
+    )
+
+    rule_before = await service.get_rule("loss")
+    assert rule_before is not None and rule_before.enabled
+
+    await pubsub.publish(
+        account_positions_channel,
+        {
+            "updated_at": "2024-06-01T00:00:00+00:00",
+            "positions": [
+                {
+                    "symbol": "ES",
+                    "position": 0,
+                    "avg_cost": 100.0,
+                }
+            ],
+        },
+    )
+
+    await asyncio.sleep(0.05)
+
+    rule_after = await service.get_rule("loss")
+    assert rule_after is not None
+    assert not rule_after.enabled
+
+    stored_rule = await risk_repository.get_rule("loss")
+    assert stored_rule is not None
+    assert not stored_rule.enabled
+
+    await monitor.stop()
+    await service.shutdown()
