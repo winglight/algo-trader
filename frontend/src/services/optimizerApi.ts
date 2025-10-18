@@ -575,7 +575,7 @@ const mapPlanPayload = (payload: OptimizerPlanPayload): OptimizerPlan => {
   return {
     id: planId,
     name: normalizeString(payload.name) ?? '未命名计划',
-    strategy: normalizeString(payload.strategy) ?? 'unknown-strategy',
+    strategy: normalizeString(payload.strategy) ?? '',
     symbol: normalizeString(payload.symbol)?.toUpperCase() ?? 'UNKNOWN',
     algorithm: normalizeString(payload.algorithm) ?? 'grid',
     baseMetrics: normalizeStringArray(payload.base_metrics ?? []),
@@ -691,6 +691,7 @@ export const getOptimizerJobResult = async (
 
 export const mapOptimizerJobPayload = mapJobPayload;
 export const mapOptimizerJobResultPayload = mapResult;
+export const mapOptimizerPlanPayload = mapPlanPayload;
 
 export const fetchOptimizerDomCoverage = async (
   token: string,
