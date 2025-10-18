@@ -12,7 +12,11 @@ from fastapi import APIRouter, HTTPException, Query, Request, status
 
 from ..metadata import describe_dom_storage, list_dom_symbols
 from ..models import OptimizerJobRequest, OptimizerParameterSpace
-from ..plan_store import OptimizerPlan, OptimizerPlanStore
+from ..plan_store import (
+    DEFAULT_STRATEGY_IDENTIFIER,
+    OptimizerPlan,
+    OptimizerPlanStore,
+)
 from ..schemas import (
     OptimizerMetadataResponse,
     OptimizerParameterGroupsResponse,
@@ -377,8 +381,7 @@ async def run_plan(plan_id: str, request: Request) -> OptimizerPlanRunResponse:
 def _build_job_request_from_plan(plan: OptimizerPlan) -> OptimizerJobRequest:
     """Construct an :class:`OptimizerJobRequest` from ``plan`` settings."""
 
-    if not plan.strategy:
-        raise ValueError("计划缺少策略标识，无法执行优化任务")
+    strategy_id = str(plan.strategy or "").strip() or DEFAULT_STRATEGY_IDENTIFIER
 
     parameters = dict(plan.parameters or {})
     parameter_space_raw = parameters.get("parameter_space")
@@ -398,7 +401,7 @@ def _build_job_request_from_plan(plan: OptimizerPlan) -> OptimizerJobRequest:
         metadata.update(raw_metadata)
     metadata.setdefault("plan_id", plan.id)
     metadata.setdefault("plan", {"id": plan.id, "name": plan.name})
-    metadata.setdefault("strategy", plan.strategy)
+    metadata.setdefault("strategy", strategy_id)
     metadata.setdefault("symbol", plan.symbol)
     if plan.start_date and "start" not in metadata:
         metadata["start"] = plan.start_date
@@ -414,7 +417,7 @@ def _build_job_request_from_plan(plan: OptimizerPlan) -> OptimizerJobRequest:
         metadata["feature_metrics"] = list(plan.feature_metrics)
 
     return OptimizerJobRequest(
-        strategy_id=plan.strategy,
+        strategy_id=strategy_id,
         parameter_space=parameter_space,
         objective=objective,
         metadata=metadata,
