@@ -44,7 +44,6 @@ class OrderSubmissionPayload(BaseModel):
     trading_class: str | None = None
     command_id: str | None = None
     client_order_id: str | None = None
-    order_id: str | None = None
     order_source: OrderSource | None = None
     strategy: str | None = None
     strategy_name: str | None = None

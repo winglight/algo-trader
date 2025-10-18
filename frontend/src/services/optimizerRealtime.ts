@@ -107,8 +107,40 @@ const resolvePlanId = (
     if (metaPlan) {
       return metaPlan;
     }
+    const nestedPlan = metadata['plan'];
+    if (nestedPlan && typeof nestedPlan === 'object') {
+      const nestedId = toStringOrUndefined((nestedPlan as { id?: unknown }).id);
+      if (nestedId) {
+        return nestedId;
+      }
+    }
   }
   return fallback;
+};
+
+const resolveStrategyId = (
+  strategyId: unknown,
+  metadata: Record<string, unknown> | undefined
+): string | undefined => {
+  const direct = toStringOrUndefined(strategyId);
+  if (direct) {
+    return direct;
+  }
+  if (metadata) {
+    const metadataStrategy =
+      toStringOrUndefined(metadata['strategy_id']) ?? toStringOrUndefined(metadata['strategyId']);
+    if (metadataStrategy) {
+      return metadataStrategy;
+    }
+    const nestedStrategy = metadata['strategy'];
+    if (nestedStrategy && typeof nestedStrategy === 'object') {
+      const nestedId = toStringOrUndefined((nestedStrategy as { id?: unknown }).id);
+      if (nestedId) {
+        return nestedId;
+      }
+    }
+  }
+  return undefined;
 };
 
 const normalizeArray = (value: unknown): unknown[] => {
@@ -291,7 +323,7 @@ export class OptimizerRealtimeClient {
       status: toStatus(payload.status),
       progress: toProgress(payload.progress),
       updatedAt: toStringOrUndefined(payload.updated_at) ?? new Date().toISOString(),
-      strategyId: toStringOrUndefined(payload.strategy_id) ?? undefined,
+      strategyId: resolveStrategyId(payload.strategy_id, metadata),
       objective: toStringOrUndefined(payload.objective) ?? undefined,
       metadata,
       parameterSpace: toParameterSpaceOrUndefined(payload.parameter_space)
@@ -312,7 +344,7 @@ export class OptimizerRealtimeClient {
       status: toStatus(payload.status),
       progress: toProgress(payload.progress ?? 1),
       updatedAt: toStringOrUndefined(payload.updated_at) ?? new Date().toISOString(),
-      strategyId: toStringOrUndefined(payload.strategy_id) ?? undefined,
+      strategyId: resolveStrategyId(payload.strategy_id, metadata),
       objective: toStringOrUndefined(payload.objective) ?? undefined,
       metadata,
       parameterSpace: toParameterSpaceOrUndefined(payload.parameter_space),

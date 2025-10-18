@@ -30,7 +30,7 @@ async def test_service_tracks_account_and_orders_flow(
         position_limit=PositionLimit(max_net=1),
         loss_limit=LossLimit(max_unrealized=30.0),
     )
-    await service.upsert_rule(rule)
+    persisted_rule = await service.upsert_rule(rule)
 
     # Orders service submits a BUY order which breaches position limit.
     decision = await service.evaluate_order(
@@ -42,7 +42,7 @@ async def test_service_tracks_account_and_orders_flow(
         )
     )
     assert decision.permitted is False
-    assert decision.events[0].rule_id == "intraday-risk"
+    assert decision.events[0].rule_id == persisted_rule.rule_id
 
     # Account snapshot indicates a floating loss that also breaches the loss guard.
     events = await service.evaluate_position(
@@ -54,7 +54,7 @@ async def test_service_tracks_account_and_orders_flow(
         )
     )
     assert events
-    assert events[0].rule_id == "intraday-risk"
+    assert events[0].rule_id == persisted_rule.rule_id
 
     snapshot = await service.performance_snapshot()
     assert snapshot.total_events == 3
@@ -95,7 +95,7 @@ async def test_service_recovers_state_after_rule_restart(
     )
 
     await service.startup()
-    await service.upsert_rule(trailing_rule)
+    stored_rule = await service.upsert_rule(trailing_rule)
 
     # Warm up the rule to record an initial peak and trigger a stop.
     await service.evaluate_position(
@@ -107,8 +107,8 @@ async def test_service_recovers_state_after_rule_restart(
     assert triggered
 
     # Remove the rule to simulate a restart/resync and verify state is cleared.
-    await service.remove_rule("trail")
-    await service.upsert_rule(trailing_rule)
+    await service.remove_rule(stored_rule.rule_id)
+    recreated_rule = await service.upsert_rule(trailing_rule)
 
     # First evaluation after restart should only capture the new peak without firing events.
     warmup = await service.evaluate_position(
@@ -121,7 +121,7 @@ async def test_service_recovers_state_after_rule_restart(
         PositionRiskContext(symbol="CL", quantity=1, avg_cost=100.0, market_price=102.0)
     )
     assert events
-    assert events[0].rule_id == "trail"
+    assert events[0].rule_id == recreated_rule.rule_id
 
     await service.shutdown()
 
@@ -141,7 +141,7 @@ async def test_service_startup_loads_persisted_rules(
         repository=risk_repository,
     )
     await initial_service.startup()
-    await initial_service.upsert_rule(
+    persisted_rule = await initial_service.upsert_rule(
         RiskRule(
             rule_id="persisted",
             symbol="ES",
@@ -157,7 +157,7 @@ async def test_service_startup_loads_persisted_rules(
         repository=risk_repository,
     )
     await reloaded_service.startup()
-    restored = await reloaded_service.get_rule("persisted")
+    restored = await reloaded_service.get_rule(persisted_rule.rule_id)
     assert restored is not None
     assert restored.position_limit is not None
     assert restored.position_limit.max_net == 3
