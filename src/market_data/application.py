@@ -34,6 +34,7 @@ from ..server.docs_ui import configure_redoc_docs
 from ..server.middleware import RequestIdMiddleware
 from .config import (
     MarketDataApiSettings,
+    MarketDataServiceSettings,
     load_market_data_api_settings,
     load_market_data_example_defaults,
     load_market_data_settings,
@@ -184,28 +185,30 @@ def _ensure_provider(
     return provider
 
 
-def _build_registration_metadata(settings: MarketDataApiSettings) -> dict[str, str]:
+def _build_registration_metadata(
+    api_settings: MarketDataApiSettings, service_settings: MarketDataServiceSettings
+) -> dict[str, str]:
     rest_config = ServiceRestConfig(
         base_url=resolve_service_base_url(
-            settings.service_registry_url,
-            settings.service_registry_scheme,
-            settings.service_registry_host,
-            settings.service_registry_port,
+            api_settings.service_registry_url,
+            api_settings.service_registry_scheme,
+            api_settings.service_registry_host,
+            api_settings.service_registry_port,
         )
     )
     redis_config = ServiceRedisConfig(
-        channel_prefix=settings.redis_channel_prefix,
+        channel_prefix=service_settings.redis_channel_prefix,
         channels={
-            "dom": settings.redis_dom_channel,
-            "ticker": settings.redis_ticker_channel,
-            "bar": settings.redis_bar_channel,
+            "dom": service_settings.redis_dom_channel,
+            "ticker": service_settings.redis_ticker_channel,
+            "bar": service_settings.redis_bar_channel,
         },
     )
     config_metadata = ServiceConfigMetadata(rest=rest_config, redis=redis_config)
     return build_service_metadata(
-        version=settings.version,
-        docs_url=settings.docs_url,
-        openapi_url=settings.openapi_url,
+        version=api_settings.version,
+        docs_url=api_settings.docs_url,
+        openapi_url=api_settings.openapi_url,
         config=config_metadata,
     )
 
@@ -297,7 +300,9 @@ def create_app(
                             scheme=settings.service_registry_scheme,
                             host=settings.service_registry_host,
                             port=settings.service_registry_port,
-                            metadata=_build_registration_metadata(settings),
+                            metadata=_build_registration_metadata(
+                                settings, market_settings
+                            ),
                             heartbeat_interval=settings.service_registry_heartbeat,
                         )
                         registrar = ServiceRegistrar(active_redis_manager, registration)
