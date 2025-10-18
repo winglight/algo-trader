@@ -2,7 +2,8 @@ import { useMemo, useState } from 'react';
 import PanelCard, { PanelAction } from '@features/dashboard/components/PanelCard';
 import type {
   OptimizerDomCoverageEntry,
-  OptimizerJobItem
+  OptimizerJobItem,
+  OptimizerMetricSet
 } from '@features/optimizer/types';
 import type { RequestStatus } from '@store/slices/optimizerSlice';
 import { downloadCombinationsAsCsv, downloadCombinationsAsJson } from '@features/optimizer/utils/export';
@@ -23,6 +24,25 @@ const statusLabel: Record<OptimizerJobItem['status'], string> = {
   running: '运行中',
   completed: '已完成',
   failed: '失败'
+};
+
+const renderHorizonSummary = (horizons: Record<string, OptimizerMetricSet>) => {
+  const entries = Object.entries(horizons);
+  if (entries.length === 0) {
+    return <span className={styles.muted}>—</span>;
+  }
+  return (
+    <ul className={styles.horizonList}>
+      {entries.map(([horizon, metrics]) => (
+        <li key={horizon}>
+          <span className={styles.horizonLabel}>{horizon}</span>
+          <span className={styles.horizonValues}>
+            夏普 {metrics.sharpeRatio.toFixed(4)} · 回撤 {metrics.maxDrawdown.toFixed(4)} · 收益 {metrics.totalReturn.toFixed(4)}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
 };
 
 const formatValue = (value: unknown): string => {
@@ -357,6 +377,14 @@ function OptimizerJobDetail({
                       ))}
                   </ul>
                 </div>
+                <div>
+                  <h4 className={styles.subTitle}>分时段表现</h4>
+                  {Object.keys(job.result.horizonMetrics).length === 0 ? (
+                    <p className={styles.placeholder}>暂无分时段统计。</p>
+                  ) : (
+                    renderHorizonSummary(job.result.horizonMetrics)
+                  )}
+                </div>
                 <div className={styles.combinationSection}>
                   <div className={styles.combinationHeader}>
                     <h4 className={styles.subTitle}>组合评估（共 {job.result.combinationCount} 组）</h4>
@@ -411,8 +439,9 @@ function OptimizerJobDetail({
                             <th>夏普比率</th>
                             <th>最大回撤</th>
                             <th>总收益率</th>
-                            <th>评分</th>
-                            <th>参数</th>
+                          <th>评分</th>
+                          <th>分时段指标</th>
+                          <th>参数</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -424,6 +453,7 @@ function OptimizerJobDetail({
                               <td>{combo.metrics.maxDrawdown.toFixed(4)}</td>
                               <td>{combo.metrics.totalReturn.toFixed(4)}</td>
                               <td>{combo.metrics.score.toFixed(4)}</td>
+                              <td>{renderHorizonSummary(combo.metrics.horizons)}</td>
                               <td className={styles.parametersCell}>
                                 {Object.entries(combo.parameters).map(([key, value]) => (
                                   <div key={key}>

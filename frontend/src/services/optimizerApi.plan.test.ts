@@ -3,41 +3,43 @@ import { mapOptimizerPlanPayload, serializePlanMutation } from './optimizerApi';
 
 type Payload = ReturnType<typeof serializePlanMutation>;
 
-const payloadWithoutStrategy: Payload = serializePlanMutation({ name: '计划A', strategy: '   ' });
+const serialized: Payload = serializePlanMutation({
+  name: '计划A',
+  symbol: 'ESM4',
+  algorithm: 'grid',
+  baseMetrics: ['sharpe'],
+  featureMetrics: ['drawdown'],
+  frequencyMinutes: 60,
+  iterations: 120
+});
 
-if (Object.prototype.hasOwnProperty.call(payloadWithoutStrategy, 'strategy')) {
-  throw new Error('空策略值不应被序列化到请求负载中');
+if (serialized.symbol !== 'ESM4') {
+  throw new Error('序列化后的标的应与输入匹配');
 }
 
-const payloadWithStrategy: Payload = serializePlanMutation({ strategy: ' breakout ' });
+if (serialized.algorithm !== 'grid') {
+  throw new Error('序列化后的算法应与输入匹配');
+}
 
-if (payloadWithStrategy.strategy !== 'breakout') {
-  throw new Error('应序列化去除空白后的策略 ID');
+if (!Array.isArray(serialized.base_metrics) || serialized.base_metrics[0] !== 'sharpe') {
+  throw new Error('基础指标应序列化为 snake_case 字段');
 }
 
 const createPlanPayload = (overrides: OptimizerPlanPayload = {}): OptimizerPlanPayload => ({
   id: 'plan-1',
   name: '计划B',
   symbol: 'btcusdt',
-  algorithm: 'grid',
+  algorithm: ' grid ',
   parameters: { base: {}, features: {} },
   ...overrides
 });
 
-const planWithoutStrategy = mapOptimizerPlanPayload(createPlanPayload({ strategy: '   ' }));
+const mappedPlan = mapOptimizerPlanPayload(createPlanPayload());
 
-if (planWithoutStrategy.strategy !== '') {
-  throw new Error('空白策略字段应映射为空字符串以触发默认标签');
+if (mappedPlan.algorithm !== 'grid') {
+  throw new Error('算法字段应在映射时自动去除空白');
 }
 
-const planWithMissingStrategy = mapOptimizerPlanPayload(createPlanPayload());
-
-if (planWithMissingStrategy.strategy !== '') {
-  throw new Error('缺失的策略字段应映射为空字符串以触发默认标签');
-}
-
-const planWithValidStrategy = mapOptimizerPlanPayload(createPlanPayload({ strategy: ' swing ' }));
-
-if (planWithValidStrategy.strategy !== 'swing') {
-  throw new Error('有效策略字段应保留去除空白后的值');
+if (mappedPlan.symbol !== 'BTCUSDT') {
+  throw new Error('标的应在映射时统一为大写');
 }

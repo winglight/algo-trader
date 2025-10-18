@@ -80,6 +80,11 @@ function OptimizerPlansPage() {
             label: '新建计划',
             variant: 'primary',
             onClick: () => navigate('/optimizer/plans/new')
+          },
+          {
+            label: '计划对比',
+            variant: 'secondary',
+            onClick: () => navigate('/optimizer/compare')
           }
         ]}
       />
