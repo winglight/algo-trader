@@ -293,7 +293,6 @@ class OptimizerPlanPayload(BaseModel):
     """Payload accepted when creating or updating a plan."""
 
     name: str | None = None
-    strategy: str | None = None
     symbol: str | None = None
     algorithm: str | None = None
     base_metrics: Sequence[str] | None = None
@@ -308,7 +307,6 @@ class OptimizerPlanPayload(BaseModel):
         payload: dict[str, Any] = {}
         for field_name in (
             "name",
-            "strategy",
             "symbol",
             "algorithm",
             "base_metrics",
@@ -328,7 +326,6 @@ class OptimizerPlanPayload(BaseModel):
 class OptimizerPlanModel(BaseModel):
     id: str
     name: str
-    strategy: str
     symbol: str
     algorithm: str
     base_metrics: list[str]
@@ -348,7 +345,6 @@ class OptimizerPlanModel(BaseModel):
         return cls(
             id=plan.id,
             name=plan.name,
-            strategy=plan.strategy,
             symbol=plan.symbol,
             algorithm=plan.algorithm,
             base_metrics=list(plan.base_metrics),
