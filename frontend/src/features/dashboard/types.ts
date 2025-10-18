@@ -38,7 +38,6 @@ export interface PositionItem {
 
 export interface OrderItem {
   id: string;
-  orderId?: string | null;
   ibOrderId?: string | null;
   clientOrderId?: string | null;
   symbol: string;
