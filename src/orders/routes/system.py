@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Request
 
 __all__ = ["router"]
@@ -9,13 +11,10 @@ __all__ = ["router"]
 router = APIRouter(tags=["system"])
 
 
-@router.get("/health", summary="Liveness probe")
-async def healthcheck() -> dict[str, str]:
-    return {"status": "ok"}
+@router.get("/health", summary="Health check")
+async def health(request: Request) -> dict[str, object]:
+    """Return overall orders service health information."""
 
-
-@router.get("/ready", summary="Readiness probe")
-async def readiness(request: Request) -> dict[str, object]:
     resources = getattr(request.app.state, "resources", None)
 
     redis_ready = True
@@ -28,12 +27,15 @@ async def readiness(request: Request) -> dict[str, object]:
     ):
         database_ready = False
 
-    status = "ready" if redis_ready and database_ready else "degraded"
+    dependencies: dict[str, bool] = {
+        "redis": redis_ready,
+        "database": database_ready,
+    }
+
+    status = "ok" if all(dependencies.values()) else "degraded"
 
     return {
         "status": status,
-        "dependencies": {
-            "redis": redis_ready,
-            "database": database_ready,
-        },
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "dependencies": dependencies,
     }
