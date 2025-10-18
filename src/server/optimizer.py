@@ -279,6 +279,7 @@ class OptimizerJobResultResponse(BaseModel):
     """Result payload returned for completed jobs."""
 
     job_id: str = Field(..., description="Identifier of the job that produced the result")
+    plan_id: str = Field(..., description="Identifier of the plan associated with the job")
     status: str = Field(..., description="Latest status of the job")
     result: OptimizerJobResultPayload = Field(
         ..., description="Result data returned by the optimizer service"
