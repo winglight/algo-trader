@@ -92,7 +92,11 @@ def test_create_app_initializes_resources() -> None:
         database_factory=lambda: engine,
         queues={"default": queue},
     )
-    settings = AppSettings(app_name="Test Backend", version="1.2.3")
+    settings = AppSettings(
+        app_name="Test Backend",
+        version="1.2.3",
+        service_discovery_enabled=False,
+    )
 
     app = create_app(settings=settings, resources=resources)
 
@@ -124,7 +128,10 @@ def test_create_app_auto_configures_redis_from_env(
         "socket_timeout=1.5&health_check_interval=7.5",
     )
 
-    app = create_app(settings=AppSettings(), resources=AppResources())
+    app = create_app(
+        settings=AppSettings(service_discovery_enabled=False),
+        resources=AppResources(),
+    )
 
     resources = app.state.resources
     manager = resources.redis_manager
@@ -149,7 +156,10 @@ def test_redis_url_without_password_does_not_set_username(
     monkeypatch.setenv("SERVER_AUTO_CONFIGURE_REDIS", "1")
     monkeypatch.setenv("REDIS_URL", "redis://example-user@redis.host:6379/0")
 
-    app = create_app(settings=AppSettings(), resources=AppResources())
+    app = create_app(
+        settings=AppSettings(service_discovery_enabled=False),
+        resources=AppResources(),
+    )
 
     manager = app.state.resources.redis_manager
     assert manager is not None

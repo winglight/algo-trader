@@ -44,13 +44,13 @@ class StrategyServiceSettings:
     market_data_dom_channel: str = "market.dom"
     market_data_ticker_channel: str = "market.ticker"
     market_data_bar_channel: str = "market.bar"
-    market_data_rest_base_url: str | None = "http://127.0.0.1:8102"
+    market_data_rest_base_url: str | None = None
     market_data_rest_timeout: float = 20.0
     market_data_rest_instruments: Tuple[Tuple[str, str | None], ...] = tuple()
     market_data_dom_throttle_seconds: float | None = 0.05
     market_data_ticker_throttle_seconds: float | None = 0.05
     market_data_bar_throttle_seconds: float | None = 1.0
-    orders_service_base_url: str | None = "http://127.0.0.1:8101"
+    orders_service_base_url: str | None = None
     orders_service_timeout: float = 10.0
     orders_channel_prefix: str = ""
     orders_status_channel: str = "orders.status"
@@ -148,12 +148,6 @@ def load_strategy_example_defaults() -> dict[str, str]:
         "STRATEGY_PERFORMANCE_PERIODS": defaults.performance_periods,
         "STRATEGY_SOURCE_DIR": defaults.strategy_source_dir,
         "STRATEGY_PACKAGE": defaults.strategy_package,
-        "MARKET_DATA_REDIS_CHANNEL_PREFIX": defaults.market_data_channel_prefix,
-        "MARKET_DATA_REDIS_DOM_CHANNEL": defaults.market_data_dom_channel,
-        "MARKET_DATA_REDIS_TICKER_CHANNEL": defaults.market_data_ticker_channel,
-        "MARKET_DATA_REDIS_BAR_CHANNEL": defaults.market_data_bar_channel,
-        "STRATEGY_MARKET_DATA_BASE_URL": defaults.market_data_rest_base_url,
-        "STRATEGY_MARKET_DATA_TIMEOUT": defaults.market_data_rest_timeout,
         "STRATEGY_MARKET_DATA_DOM_THROTTLE_SECONDS": (
             defaults.market_data_dom_throttle_seconds
         ),
@@ -163,11 +157,6 @@ def load_strategy_example_defaults() -> dict[str, str]:
         "STRATEGY_MARKET_DATA_BAR_THROTTLE_SECONDS": (
             defaults.market_data_bar_throttle_seconds
         ),
-        "STRATEGY_ORDERS_BASE_URL": defaults.orders_service_base_url,
-        "STRATEGY_ORDERS_TIMEOUT": defaults.orders_service_timeout,
-        "STRATEGY_ORDERS_CHANNEL_PREFIX": defaults.orders_channel_prefix,
-        "STRATEGY_ORDERS_STATUS_CHANNEL": defaults.orders_status_channel,
-        "STRATEGY_ORDERS_FILL_CHANNEL": defaults.orders_fill_channel,
         "STRATEGY_SERVICE_REGISTRY_ENABLED": defaults.service_registry_enabled,
         "STRATEGY_SERVICE_REGISTRY_NAME": defaults.service_registry_name,
         "STRATEGY_SERVICE_REGISTRY_SCHEME": defaults.service_registry_scheme,
