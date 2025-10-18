@@ -9,11 +9,13 @@ interface OptimizerPlanDetailProps {
   reports: OptimizerPlanReport[];
   reportsStatus: RequestStatus;
   runStatus: RequestStatus;
+  stopTaskStatus?: RequestStatus;
   onRefreshReports?: () => void;
   onViewReports?: () => void;
   onStart?: () => void;
   onStop?: () => void;
   onRun?: () => void;
+  onStopTask?: (taskId: string) => void;
   onDelete?: () => void;
   onEdit?: () => void;
 }
@@ -47,16 +49,36 @@ const formatFeatureParameters = (
   }));
 };
 
+const COMPLETED_TASK_STATES = new Set([
+  'completed',
+  'finished',
+  'success',
+  'succeeded',
+  'failed',
+  'cancelled',
+  'canceled',
+  'stopped'
+]);
+
+const resolveReportState = (value: string | null | undefined): string => {
+  if (typeof value !== 'string') {
+    return '';
+  }
+  return value.trim().toLowerCase();
+};
+
 function OptimizerPlanDetail({
   plan,
   reports,
   reportsStatus,
   runStatus,
+  stopTaskStatus = 'idle',
   onRefreshReports,
   onViewReports,
   onStart,
   onStop,
   onRun,
+  onStopTask,
   onDelete,
   onEdit
 }: OptimizerPlanDetailProps) {
@@ -65,6 +87,22 @@ function OptimizerPlanDetail({
   const baseParameters = plan ? formatBaseParameters(plan.parameters.base) : [];
   const featureParameters = plan ? formatFeatureParameters(plan.parameters.features) : [];
   const isActive = plan?.isActive === true;
+
+  const activeReport = reports.find((report) => {
+    const normalized = resolveReportState(report.state);
+    if (COMPLETED_TASK_STATES.has(normalized)) {
+      return false;
+    }
+    if (normalized === 'stopping') {
+      return true;
+    }
+    return report.completedAt == null;
+  });
+
+  const activeTaskId = activeReport?.taskId ?? null;
+  const hasActiveTask = Boolean(activeTaskId);
+  const canStopTask = hasActiveTask && typeof onStopTask === 'function';
+  const canRunTask = typeof onRun === 'function';
 
   const canToggleActivation = Boolean(
     plan && (isActive ? typeof onStop === 'function' : typeof onStart === 'function')
@@ -80,6 +118,44 @@ function OptimizerPlanDetail({
     }
     onStart?.();
   };
+
+  const handlePrimaryAction = () => {
+    if (!plan) {
+      return;
+    }
+    if (hasActiveTask) {
+      if (activeTaskId && canStopTask) {
+        onStopTask?.(activeTaskId);
+      }
+      return;
+    }
+    if (canRunTask) {
+      onRun?.();
+    }
+  };
+
+  const isRunPending = runStatus === 'loading';
+  const isStopTaskPending = stopTaskStatus === 'loading';
+  const primaryButtonDisabled = hasActiveTask
+    ? isStopTaskPending || !canStopTask
+    : isRunPending || !canRunTask;
+  const primaryButtonLabel = hasActiveTask
+    ? isStopTaskPending
+      ? '停止中...'
+      : '停止任务'
+    : isRunPending
+      ? '执行中...'
+      : '立即执行';
+
+  const taskStatusMessage = hasActiveTask
+    ? stopTaskStatus === 'failed'
+      ? '停止任务失败'
+      : stopTaskStatus === 'succeeded'
+        ? '停止请求已发送'
+        : '任务运行中'
+    : runStatus === 'failed'
+      ? '执行任务失败'
+      : undefined;
 
   const handleExportJson = () => {
     if (!plan || combinations.length === 0) {
@@ -115,13 +191,19 @@ function OptimizerPlanDetail({
                   {isActive ? '停止' : '启动'}
                 </button>
               ) : null}
-              <button type="button" onClick={onRun} className={styles.primaryButton} disabled={runStatus === 'loading'}>
-                {runStatus === 'loading' ? '执行中...' : '立即执行'}
+              <button
+                type="button"
+                onClick={handlePrimaryAction}
+                className={styles.primaryButton}
+                disabled={primaryButtonDisabled || !plan}
+              >
+                {primaryButtonLabel}
               </button>
               <button type="button" onClick={onDelete} className={styles.dangerButton}>
                 删除
               </button>
             </div>
+            {taskStatusMessage ? <p className={styles.statusMessage}>{taskStatusMessage}</p> : null}
           </div>
 
           <section className={styles.section}>
