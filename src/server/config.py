@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from typing import Mapping, Tuple
+from typing import Any, Mapping, Tuple
+from urllib.parse import urljoin
 
 from src.common.pricing_defaults import DEFAULT_PRICE_NORMALIZATION_RULES
 
 from src.server.services import ManagedServiceConfig, parse_managed_services
+from .discovery import ServiceInstance, build_service_url
 
 __all__ = [
     "AppSettings",
@@ -373,7 +375,115 @@ def _coerce_str(value: str | None, default: str) -> str:
     return stripped or default
 
 
-def load_app_settings(env: dict[str, str] | None = None) -> AppSettings:
+def _metadata_to_str(metadata: Mapping[str, Any]) -> dict[str, str]:
+    payload: dict[str, str] = {}
+    for key, value in metadata.items():
+        if not isinstance(key, str):
+            continue
+        if isinstance(value, str):
+            payload[key] = value
+        else:
+            payload[key] = str(value)
+    return payload
+
+
+def _merge_managed_service_config(
+    config: ManagedServiceConfig,
+    instance: ServiceInstance | None,
+) -> ManagedServiceConfig:
+    if instance is None:
+        return config
+
+    base_url = build_service_url(instance) or build_service_url(instance, default=config.health_url)
+    health_default = None
+    if base_url:
+        health_default = urljoin(f"{base_url.rstrip('/')}/", "health")
+    discovered_health = build_service_url(
+        instance,
+        metadata_keys=("health_url", "health_endpoint", "health_path", "health"),
+        default=health_default,
+    )
+    merged_metadata = dict(config.metadata)
+    instance_metadata = _metadata_to_str(instance.metadata)
+    if base_url:
+        instance_metadata.setdefault("url", base_url)
+    if instance.status:
+        instance_metadata.setdefault("status", instance.status)
+    if instance.updated_at:
+        instance_metadata.setdefault("updated_at", instance.updated_at)
+    for key, value in instance_metadata.items():
+        merged_metadata.setdefault(key, value)
+
+    return ManagedServiceConfig(
+        name=config.name,
+        health_url=config.health_url or discovered_health,
+        restart_command=config.restart_command,
+        log_path=config.log_path,
+        metadata=merged_metadata,
+    )
+
+
+def _config_from_discovery(
+    name: str, instance: ServiceInstance | None
+) -> ManagedServiceConfig | None:
+    if instance is None:
+        return None
+    base_url = build_service_url(instance)
+    if not base_url:
+        return None
+    health_default = urljoin(f"{base_url.rstrip('/')}/", "health")
+    health_url = build_service_url(
+        instance,
+        metadata_keys=("health_url", "health_endpoint", "health_path", "health"),
+        default=health_default,
+    )
+    metadata = _metadata_to_str(instance.metadata)
+    metadata.setdefault("url", base_url)
+    if instance.status:
+        metadata.setdefault("status", instance.status)
+    if instance.updated_at:
+        metadata.setdefault("updated_at", instance.updated_at)
+    return ManagedServiceConfig(name=name, health_url=health_url, metadata=metadata)
+
+
+def _merge_managed_services_with_discovery(
+    base: tuple[ManagedServiceConfig, ...],
+    discovered: Mapping[str, ServiceInstance | None],
+) -> tuple[ManagedServiceConfig, ...]:
+    if not discovered:
+        return base
+
+    merged: list[ManagedServiceConfig] = []
+    seen: set[str] = set()
+    for config in base:
+        seen.add(config.name)
+        merged.append(_merge_managed_service_config(config, discovered.get(config.name)))
+
+    for name, instance in discovered.items():
+        if name in seen:
+            continue
+        created = _config_from_discovery(name, instance)
+        if created is not None:
+            merged.append(created)
+
+    return tuple(merged)
+
+
+def _service_url_from_discovery(
+    name: str,
+    discovered: Mapping[str, ServiceInstance | None],
+    fallback: str | None,
+) -> str | None:
+    instance = discovered.get(name)
+    url = build_service_url(instance, default=fallback) if instance else fallback
+    return url or None
+
+
+def load_app_settings(
+    env: dict[str, str] | None = None,
+    *,
+    discovered_services: Mapping[str, ServiceInstance | None] | None = None,
+) -> AppSettings:
     """Load :class:`AppSettings` from environment variables."""
 
     env = env or os.environ
@@ -458,16 +568,27 @@ def load_app_settings(env: dict[str, str] | None = None) -> AppSettings:
         )
         or defaults.service_discovery_registry_key
     )
-    account_service_url = env.get("ACCOUNT_SERVICE_URL", defaults.account_service_url or "") or None
+    discovered_services = discovered_services or {}
+
+    account_fallback = env.get("ACCOUNT_SERVICE_URL", defaults.account_service_url or "") or None
+    account_service_url = _service_url_from_discovery(
+        "account", discovered_services, account_fallback
+    )
     account_request_timeout = float(
         env.get("ACCOUNT_SERVICE_TIMEOUT", str(defaults.account_request_timeout))
     )
-    orders_service_url = env.get("ORDERS_SERVICE_URL", defaults.orders_service_url or "") or None
+    orders_fallback = env.get("ORDERS_SERVICE_URL", defaults.orders_service_url or "") or None
+    orders_service_url = _service_url_from_discovery(
+        "orders", discovered_services, orders_fallback
+    )
     orders_request_timeout = float(
         env.get("ORDERS_SERVICE_TIMEOUT", str(defaults.orders_request_timeout))
     )
-    market_data_service_url = (
+    market_data_fallback = (
         env.get("MARKET_DATA_SERVICE_URL", defaults.market_data_service_url or "") or None
+    )
+    market_data_service_url = _service_url_from_discovery(
+        "market-data", discovered_services, market_data_fallback
     )
     market_data_request_timeout = float(
         env.get(
@@ -495,18 +616,27 @@ def load_app_settings(env: dict[str, str] | None = None) -> AppSettings:
         env.get("MARKET_DATA_POLL_RECOVERY"),
         defaults.market_data_poll_recovery,
     )
-    risk_service_url = env.get("RISK_SERVICE_URL", defaults.risk_service_url or "") or None
+    risk_fallback = env.get("RISK_SERVICE_URL", defaults.risk_service_url or "") or None
+    risk_service_url = _service_url_from_discovery(
+        "risk", discovered_services, risk_fallback
+    )
     risk_request_timeout = float(
         env.get("RISK_SERVICE_TIMEOUT", str(defaults.risk_request_timeout))
     )
-    strategy_service_url = (
+    strategy_fallback = (
         env.get("STRATEGY_SERVICE_URL", defaults.strategy_service_url or "") or None
+    )
+    strategy_service_url = _service_url_from_discovery(
+        "strategy", discovered_services, strategy_fallback
     )
     strategy_request_timeout = float(
         env.get("STRATEGY_SERVICE_TIMEOUT", str(defaults.strategy_request_timeout))
     )
-    optimizer_service_url = (
+    optimizer_fallback = (
         env.get("OPTIMIZER_SERVICE_URL", defaults.optimizer_service_url or "") or None
+    )
+    optimizer_service_url = _service_url_from_discovery(
+        "optimizer", discovered_services, optimizer_fallback
     )
     optimizer_request_timeout = float(
         env.get("OPTIMIZER_SERVICE_TIMEOUT", str(defaults.optimizer_request_timeout))
@@ -615,7 +745,9 @@ def load_app_settings(env: dict[str, str] | None = None) -> AppSettings:
         websocket_channels=websocket_channels,
         websocket_channel_prefix=websocket_channel_prefix,
         websocket_channel_mappings=websocket_channel_mappings,
-        managed_services=managed_services,
+        managed_services=_merge_managed_services_with_discovery(
+            managed_services, discovered_services
+        ),
         service_health_timeout=service_health_timeout,
         service_restart_timeout=service_restart_timeout,
         service_discovery_enabled=service_discovery_enabled,
