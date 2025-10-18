@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -16,7 +17,7 @@ from .metrics import (
 )
 from .runtime import DomRuntimeTelemetryService
 from .dom_service import RedisDomService
-from .registry import StrategyRegistry
+from .registry import StrategyConfigModel, StrategyRegistry
 from .repository import (
     StrategyRepository,
     StrategyRiskSettingsRecord,
@@ -38,10 +39,155 @@ __all__ = ["StrategyServiceResources"]
 
 LOGGER = logging.getLogger(__name__)
 
+_MARKET_DATA_OWNER_ID = "strategy-service"
+
 if TYPE_CHECKING:  # pragma: no cover - import only for typing
     from src.strategy_service.config import StrategyServiceSettings
 
 
+def _normalise_symbol(symbol: str | None) -> str | None:
+    if symbol is None:
+        return None
+    cleaned = symbol.strip().upper()
+    return cleaned or None
+
+
+def _normalise_timeframe(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip().lower()
+    if not cleaned:
+        return None
+    if cleaned.startswith("bar_"):
+        return cleaned
+    if cleaned[0].isdigit():
+        return f"bar_{cleaned}"
+    return cleaned
+
+
+class StrategyMarketDataCoordinator:
+    """Track strategy lifecycles and manage shared market data subscriptions."""
+
+    def __init__(
+        self,
+        bootstrapper: MarketDataSubscriptionBootstrapper,
+        *,
+        owner_id: str,
+        throttles: Mapping[str, float | None],
+    ) -> None:
+        self._bootstrapper = bootstrapper
+        self._owner_id = owner_id
+        self._throttles = dict(throttles)
+        self._strategy_targets: dict[str, tuple[str, str | None]] = {}
+        self._subscription_counts: dict[tuple[str, str | None], int] = {}
+        self._lock = asyncio.Lock()
+
+    async def ensure(
+        self,
+        strategy_id: str,
+        symbol: str | None,
+        timeframe: str | None,
+        *,
+        metadata: Mapping[str, str] | None = None,
+    ) -> None:
+        normalised_symbol = _normalise_symbol(symbol)
+        normalised_timeframe = _normalise_timeframe(timeframe)
+        key = None if normalised_symbol is None else (normalised_symbol, normalised_timeframe)
+
+        async with self._lock:
+            current = self._strategy_targets.get(strategy_id)
+            if current == key:
+                return
+            if current is not None and current != key:
+                await self._release_target_locked(strategy_id, current)
+            if key is None:
+                self._strategy_targets.pop(strategy_id, None)
+                return
+            await self._ensure_target_locked(strategy_id, key, metadata)
+
+    async def release(self, strategy_id: str) -> None:
+        async with self._lock:
+            current = self._strategy_targets.get(strategy_id)
+            if current is None:
+                return
+            await self._release_target_locked(strategy_id, current)
+
+    async def sync(
+        self,
+        desired: Mapping[str, tuple[str | None, str | None]],
+        *,
+        metadata_provider: Callable[[str], Mapping[str, str]] | None = None,
+    ) -> None:
+        current_ids = set(self._strategy_targets.keys())
+        desired_ids = set(desired.keys())
+
+        for strategy_id in current_ids - desired_ids:
+            await self.release(strategy_id)
+
+        for strategy_id in desired_ids:
+            symbol, timeframe = desired[strategy_id]
+            metadata = metadata_provider(strategy_id) if metadata_provider else None
+            await self.ensure(
+                strategy_id,
+                symbol,
+                timeframe,
+                metadata=metadata,
+            )
+
+    async def release_all(self) -> None:
+        async with self._lock:
+            pending = list(self._strategy_targets.items())
+            for strategy_id, key in pending:
+                await self._release_target_locked(strategy_id, key)
+            self._strategy_targets.clear()
+            self._subscription_counts.clear()
+
+    async def _ensure_target_locked(
+        self,
+        strategy_id: str,
+        key: tuple[str, str | None],
+        metadata: Mapping[str, str] | None,
+    ) -> None:
+        if not self._throttles:
+            return
+        symbol, timeframe = key
+        count = self._subscription_counts.get(key, 0)
+        if count == 0:
+            metadata_payload: dict[str, str] = {
+                "source": "strategy-service",
+                "strategy_id": strategy_id,
+            }
+            if metadata:
+                for mk, mv in metadata.items():
+                    if mv is None:
+                        continue
+                    metadata_payload[str(mk)] = str(mv)
+            await self._bootstrapper.ensure_subscription(
+                self._owner_id,
+                symbol,
+                timeframe,
+                self._throttles,
+                metadata=metadata_payload,
+            )
+            self._subscription_counts[key] = 1
+        else:
+            self._subscription_counts[key] = count + 1
+        self._strategy_targets[strategy_id] = key
+
+    async def _release_target_locked(
+        self, strategy_id: str, key: tuple[str, str | None]
+    ) -> None:
+        symbol, timeframe = key
+        count = self._subscription_counts.get(key, 0)
+        if count <= 1:
+            self._subscription_counts.pop(key, None)
+            self._strategy_targets.pop(strategy_id, None)
+            await self._bootstrapper.release_subscription(
+                self._owner_id, symbol, timeframe
+            )
+        else:
+            self._subscription_counts[key] = count - 1
+            self._strategy_targets.pop(strategy_id, None)
 @dataclass(slots=True)
 class StrategyServiceResources:
     """Collection of components required by the strategy service."""
@@ -59,12 +205,17 @@ class StrategyServiceResources:
     logging_config: LoggingConfig | None = None
     runtime_telemetry: DomRuntimeTelemetryService | None = None
     market_data_bootstrapper: MarketDataSubscriptionBootstrapper | None = None
+    subscription_coordinator: StrategyMarketDataCoordinator | None = None
+    market_data_throttles: dict[str, float | None] = field(default_factory=dict)
     dom_service: RedisDomService | None = None
     risk_manager: StrategyRiskManager | None = None
     orders_client: AsyncOrdersClient | None = None
     order_executor: StrategyOrderExecutor | None = None
     _settings: "StrategyServiceSettings | None" = field(
         default=None, init=False, repr=False
+    )
+    _strategy_configs: dict[str, StrategyConfigModel] = field(
+        default_factory=dict, init=False, repr=False
     )
 
     def initialise(self, settings: "StrategyServiceSettings | None" = None) -> None:
@@ -94,6 +245,15 @@ class StrategyServiceResources:
             )
             for key, value in channel_dependencies.items():
                 self.shared_dependencies.setdefault(key, value)
+            if not self.market_data_throttles:
+                throttles: dict[str, float | None] = {}
+                if settings.market_data_dom_throttle_seconds is not None:
+                    throttles["dom"] = settings.market_data_dom_throttle_seconds
+                if settings.market_data_ticker_throttle_seconds is not None:
+                    throttles["ticker"] = settings.market_data_ticker_throttle_seconds
+                if settings.market_data_bar_throttle_seconds is not None:
+                    throttles["bar"] = settings.market_data_bar_throttle_seconds
+                self.market_data_throttles = throttles
         if self.market_data_bootstrapper is not None:
             self.shared_dependencies.setdefault(
                 "market_data_bootstrapper", self.market_data_bootstrapper
@@ -193,6 +353,12 @@ class StrategyServiceResources:
         if bootstrapper is not None:
             updates["market_data_bootstrapper"] = bootstrapper
             self.market_data_bootstrapper = bootstrapper
+            if self.subscription_coordinator is None:
+                self.subscription_coordinator = StrategyMarketDataCoordinator(
+                    bootstrapper,
+                    owner_id=_MARKET_DATA_OWNER_ID,
+                    throttles=self.market_data_throttles,
+                )
         if not updates:
             return
         self.shared_dependencies.update(updates)
@@ -217,6 +383,7 @@ class StrategyServiceResources:
                 self.manager.register(strategy, auto_start=False)
             except StrategyRegistrationError:
                 continue
+            self._strategy_configs[strategy.name] = config
             loaded.append(strategy.name)
         await self.refresh_risk_settings()
         return loaded
@@ -231,6 +398,95 @@ class StrategyServiceResources:
             if record is not None
         ]
         self.risk_manager.configure_strategies(configs)
+
+    def get_strategy_config(self, strategy_id: str) -> StrategyConfigModel | None:
+        return self._strategy_configs.get(strategy_id)
+
+    def _strategy_metadata_payload(self, strategy_id: str) -> Mapping[str, str]:
+        metadata: dict[str, str] = {}
+        config = self.get_strategy_config(strategy_id)
+        if config is not None:
+            if config.strategy_origin:
+                metadata["strategy_origin"] = config.strategy_origin
+            if config.data_source:
+                metadata["data_source"] = config.data_source
+        return metadata
+
+    def derive_subscription_target(
+        self, strategy: BaseStrategy
+    ) -> tuple[str | None, str | None]:
+        symbol_value = getattr(strategy, "symbol", None)
+        if not symbol_value and hasattr(strategy, "primary_symbol"):
+            symbol_value = getattr(strategy, "primary_symbol")
+        if not symbol_value:
+            config = self.get_strategy_config(strategy.name)
+            if config and config.primary_symbol:
+                symbol_value = config.primary_symbol
+        if symbol_value is not None and not isinstance(symbol_value, str):
+            symbol_value = str(symbol_value)
+        symbol = _normalise_symbol(symbol_value if isinstance(symbol_value, str) else None)
+
+        timeframe: str | None = None
+        candidates: list[str] = []
+        for attr in ("bar_timeframe", "timeframe", "interval"):
+            value = getattr(strategy, attr, None)
+            if value is None:
+                continue
+            if not isinstance(value, str):
+                value = str(value)
+            candidates.append(value)
+        if not candidates:
+            config = self.get_strategy_config(strategy.name)
+            if config is not None:
+                params = dict(config.parameters or {})
+                for key in ("bar_timeframe", "timeframe", "interval"):
+                    param_value = params.get(key)
+                    if param_value is None:
+                        continue
+                    if not isinstance(param_value, str):
+                        param_value = str(param_value)
+                    candidates.append(param_value)
+                    break
+        for candidate in candidates:
+            resolved = _normalise_timeframe(candidate)
+            if resolved:
+                timeframe = resolved
+                break
+        return symbol, timeframe
+
+    def attach_market_data_handlers(self, runner: StrategyRunner) -> None:
+        coordinator = self.subscription_coordinator
+        if coordinator is None:
+            return
+
+        async def _on_started(strategy: BaseStrategy) -> None:
+            symbol, timeframe = self.derive_subscription_target(strategy)
+            metadata = self._strategy_metadata_payload(strategy.name)
+            await coordinator.ensure(
+                strategy.name,
+                symbol,
+                timeframe,
+                metadata=metadata,
+            )
+
+        async def _on_stopped(strategy: BaseStrategy) -> None:
+            await coordinator.release(strategy.name)
+
+        runner.add_lifecycle_listener(on_started=_on_started, on_stopped=_on_stopped)
+
+    async def seed_market_data_subscriptions(self) -> None:
+        coordinator = self.subscription_coordinator
+        if coordinator is None:
+            return
+        desired: dict[str, tuple[str | None, str | None]] = {}
+        for strategy in self.manager.iter_strategies():
+            if not strategy.enabled:
+                continue
+            desired[strategy.name] = self.derive_subscription_target(strategy)
+        await coordinator.sync(
+            desired,
+            metadata_provider=self._strategy_metadata_payload,
+        )
 
     def refresh_templates(self) -> None:
         """Discover and register strategy templates from the configured package."""

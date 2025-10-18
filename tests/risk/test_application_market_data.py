@@ -24,7 +24,14 @@ async def test_risk_application_bootstraps_market_data(
     created_clients: list["_DummyClient"] = []
 
     class _DummyClient:
-        def __init__(self, base_url: str, *, timeout: float = 5.0, transport=None) -> None:
+        def __init__(
+            self,
+            base_url: str,
+            *,
+            timeout: float = 5.0,
+            transport=None,
+            base_url_resolver=None,
+        ) -> None:
             self.base_url = base_url
             self.timeout = timeout
             self.transport = transport
@@ -85,6 +92,8 @@ async def test_risk_application_bootstraps_market_data(
     )
     assert payload["metadata"]["owner_id"] == "risk-service"
     assert payload["metadata"]["timeframe"] == "1s"
+    assert payload["metadata"]["origin"] == "risk-settings"
+    assert payload["metadata"]["symbol"] == "ES"
 
     assert stop_payloads == subscription_ids
     assert created_clients and created_clients[0].closed is True

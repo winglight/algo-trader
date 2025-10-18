@@ -238,6 +238,7 @@ def create_app(
         registrar: ServiceRegistrar | None = None
         registration_config: ServiceRegistrationConfig | None = None
         service_discovery: RedisServiceDiscovery | None = None
+        strategy_throttles = dict(resources.market_data_throttles)
 
         if resources.logging_config is not None:
             logger_handle = setup_logging(resources.logging_config)
@@ -388,11 +389,14 @@ def create_app(
         if market_data_helper is not None:
             resources.set_market_data_dependencies(bootstrapper=market_data_helper)
             app.state.market_data_bootstrapper = market_data_helper
+        resources.attach_market_data_handlers(runner)
         resources.shared_dependencies["orders_service_endpoint"] = orders_endpoint
         resources.shared_dependencies["market_data_service_endpoint"] = market_data_endpoint
         resources.manager.set_shared_dependencies(**resources.shared_dependencies)
         app.state.orders_service_endpoint = orders_endpoint
         app.state.market_data_endpoint = market_data_endpoint
+
+        await resources.seed_market_data_subscriptions()
 
         if (
             performance_service is not None
@@ -415,13 +419,15 @@ def create_app(
             app.state.orders_event_bridge = orders_event_bridge
 
         if market_data_helper is not None and settings.market_data_rest_instruments:
-            throttles: dict[str, float | None] = {}
-            if settings.market_data_dom_throttle_seconds is not None:
-                throttles["dom"] = settings.market_data_dom_throttle_seconds
-            if settings.market_data_ticker_throttle_seconds is not None:
-                throttles["ticker"] = settings.market_data_ticker_throttle_seconds
-            if settings.market_data_bar_throttle_seconds is not None:
-                throttles["bar"] = settings.market_data_bar_throttle_seconds
+            throttles = strategy_throttles or {}
+            if not throttles:
+                throttles = {}
+                if settings.market_data_dom_throttle_seconds is not None:
+                    throttles["dom"] = settings.market_data_dom_throttle_seconds
+                if settings.market_data_ticker_throttle_seconds is not None:
+                    throttles["ticker"] = settings.market_data_ticker_throttle_seconds
+                if settings.market_data_bar_throttle_seconds is not None:
+                    throttles["bar"] = settings.market_data_bar_throttle_seconds
 
             if throttles:
                 for symbol, timeframe in settings.market_data_rest_instruments:
@@ -431,6 +437,11 @@ def create_app(
                             symbol,
                             timeframe,
                             throttles,
+                            metadata={
+                                "origin": "strategy-settings",
+                                "symbol": symbol.strip().upper(),
+                                "timeframe": timeframe or "",
+                            },
                         )
                         ensured_subscriptions.append((symbol, timeframe))
                     except Exception:  # pragma: no cover - defensive logging
@@ -460,6 +471,8 @@ def create_app(
                 await metrics_scheduler.shutdown()
             if orders_event_bridge is not None:
                 await orders_event_bridge.stop()
+            if resources.subscription_coordinator is not None:
+                await resources.subscription_coordinator.release_all()
             if market_data_helper is not None:
                 for symbol, timeframe in ensured_subscriptions:
                     try:
