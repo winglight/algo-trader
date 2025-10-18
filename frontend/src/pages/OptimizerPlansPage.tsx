@@ -13,6 +13,7 @@ import {
   runOptimizerPlanThunk,
   startOptimizerPlanThunk,
   stopOptimizerPlanThunk,
+  stopOptimizerTaskThunk,
   deleteOptimizerPlanThunk
 } from '@store/thunks/optimizerPlans';
 import { selectOptimizerPlan } from '@store/slices/optimizerPlansSlice';
@@ -31,6 +32,7 @@ function OptimizerPlansPage() {
   const reportsMap = useAppSelector((state) => state.optimizerPlans.reports);
   const reportsStatus = useAppSelector((state) => state.optimizerPlans.reportsStatus);
   const runStatus = useAppSelector((state) => state.optimizerPlans.runStatus);
+  const stopTaskStatus = useAppSelector((state) => state.optimizerPlans.stopTaskStatus);
 
   useEffect(() => {
     if (status === 'idle' && token) {
@@ -81,8 +83,16 @@ function OptimizerPlansPage() {
           reports={reports}
           reportsStatus={reportsStatus}
           runStatus={runStatus}
+          stopTaskStatus={stopTaskStatus}
           onRefreshReports={selectedId ? () => dispatch(loadOptimizerPlanReports({ planId: selectedId })) : undefined}
           onRun={selectedId ? () => dispatch(runOptimizerPlanThunk({ planId: selectedId })) : undefined}
+          onStopTask={
+            selectedId
+              ? (taskId) => {
+                  void dispatch(stopOptimizerTaskThunk({ planId: selectedId, taskId }));
+                }
+              : undefined
+          }
           onStart={selectedId ? () => dispatch(startOptimizerPlanThunk({ planId: selectedId })) : undefined}
           onStop={selectedId ? () => dispatch(stopOptimizerPlanThunk({ planId: selectedId })) : undefined}
           onDelete={

@@ -9,6 +9,7 @@ import {
   runOptimizerPlan,
   startOptimizerPlan,
   stopOptimizerPlan,
+  stopOptimizerTask,
   updateOptimizerPlan,
   type OptimizerPlanMutationParams
 } from '@services/optimizerApi';
@@ -21,7 +22,8 @@ export const optimizerPlanServiceAdapters = {
   startPlan: startOptimizerPlan,
   stopPlan: stopOptimizerPlan,
   runPlan: runOptimizerPlan,
-  listReports: listOptimizerPlanReports
+  listReports: listOptimizerPlanReports,
+  stopTask: stopOptimizerTask
 };
 
 export const loadOptimizerPlans = createAsyncThunk<OptimizerPlan[], void, { state: RootState }>(
@@ -102,6 +104,22 @@ export const stopOptimizerPlanThunk = createAsyncThunk<
     throw new Error('缺少访问令牌，无法停止优化计划');
   }
   return optimizerPlanServiceAdapters.stopPlan(token, planId);
+});
+
+export const stopOptimizerTaskThunk = createAsyncThunk<
+  { planId: string; taskId: string },
+  { planId: string; taskId: string },
+  { state: RootState }
+>('optimizerPlans/stopTask', async ({ planId, taskId }, thunkAPI) => {
+  const token = thunkAPI.getState().auth.token;
+  if (!token) {
+    throw new Error('缺少访问令牌，无法停止优化任务');
+  }
+  const accepted = await optimizerPlanServiceAdapters.stopTask(token, taskId);
+  if (!accepted) {
+    throw new Error('优化任务停止请求被拒绝');
+  }
+  return { planId, taskId };
 });
 
 export const runOptimizerPlanThunk = createAsyncThunk<
