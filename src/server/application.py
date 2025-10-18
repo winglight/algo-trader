@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from datetime import datetime, timezone, timedelta
 from importlib.util import find_spec
@@ -595,6 +595,83 @@ def create_app(
         timeout=settings.service_health_timeout,
     )
     app.state.service_health_checker = service_health_checker
+
+    service_status_refresh_interval = max(1.0, settings.service_status_refresh_interval)
+    app.state.service_status_refresh_interval = service_status_refresh_interval
+
+    service_status_cache: dict[str, object] = {
+        "services": [],
+        "updated_at": None,
+        "next_refresh_at": None,
+        "status": "cold",
+        "error": None,
+        "refresh_interval": service_status_refresh_interval,
+    }
+    service_status_cache_lock = asyncio.Lock()
+    service_status_cache_stop = asyncio.Event()
+    service_status_cache_task: asyncio.Task | None = None
+
+    app.state.service_status_cache = service_status_cache
+    app.state.service_status_cache_lock = service_status_cache_lock
+
+    async def _refresh_service_status_cache() -> None:
+        async with service_status_cache_lock:
+            service_status_cache["status"] = "refreshing"
+            service_status_cache["error"] = None
+
+        try:
+            results = await service_health_checker.check_all()
+        except Exception as exc:  # pragma: no cover - network errors best-effort
+            LOGGER.exception("Failed to refresh managed service cache: %s", exc)
+            now = datetime.now(timezone.utc)
+            next_refresh_at = now + timedelta(seconds=service_status_refresh_interval)
+            async with service_status_cache_lock:
+                service_status_cache["services"] = []
+                service_status_cache["updated_at"] = now
+                service_status_cache["next_refresh_at"] = next_refresh_at
+                service_status_cache["status"] = "error"
+                service_status_cache["error"] = str(exc)
+                service_status_cache["refresh_interval"] = service_status_refresh_interval
+            return
+
+        payload = [status.to_dict() for status in results]
+        now = datetime.now(timezone.utc)
+        next_refresh_at = now + timedelta(seconds=service_status_refresh_interval)
+        async with service_status_cache_lock:
+            service_status_cache["services"] = payload
+            service_status_cache["updated_at"] = now
+            service_status_cache["next_refresh_at"] = next_refresh_at
+            service_status_cache["status"] = "ready"
+            service_status_cache["error"] = None
+            service_status_cache["refresh_interval"] = service_status_refresh_interval
+
+    async def _service_status_cache_worker() -> None:
+        try:
+            while not service_status_cache_stop.is_set():
+                await _refresh_service_status_cache()
+                try:
+                    await asyncio.wait_for(
+                        service_status_cache_stop.wait(),
+                        timeout=service_status_refresh_interval,
+                    )
+                except asyncio.TimeoutError:
+                    continue
+        except asyncio.CancelledError:  # pragma: no cover - cooperative cancellation
+            raise
+
+    @app.on_event("startup")
+    async def _start_service_status_cache() -> None:
+        nonlocal service_status_cache_task
+        await _refresh_service_status_cache()
+        service_status_cache_task = asyncio.create_task(_service_status_cache_worker())
+
+    @app.on_event("shutdown")
+    async def _stop_service_status_cache() -> None:
+        service_status_cache_stop.set()
+        if service_status_cache_task is not None:
+            service_status_cache_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await service_status_cache_task
 
     service_controller = resources.service_controller or ServiceController(
         service_registry,
