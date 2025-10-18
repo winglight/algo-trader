@@ -125,7 +125,7 @@ const createStatusEntry = (overrides: Partial<ManagedServiceStatusEntry> = {}): 
   latencyMs: 120,
   error: null,
   statusCode: 204,
-  healthUrl: 'https://risk.example/health',
+  healthUrl: 'https://risk.example/healthz',
   logPath: '/var/log/risk-service.log',
   metadata: {
     restart_mode: 'docker',

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Request
 
 __all__ = ["router"]
@@ -9,16 +11,9 @@ __all__ = ["router"]
 router = APIRouter(tags=["system"])
 
 
-@router.get("/health", summary="Liveness probe")
-async def healthcheck() -> dict[str, str]:
-    """Return a simple liveness indicator."""
-
-    return {"status": "ok"}
-
-
-@router.get("/ready", summary="Readiness probe")
-async def readiness(request: Request) -> dict[str, object]:
-    """Report the readiness state of upstream dependencies."""
+@router.get("/healthz", summary="Health check")
+async def health(request: Request) -> dict[str, object]:
+    """Report the service liveness and dependency readiness."""
 
     resources = getattr(request.app.state, "resources", None)
 
@@ -38,13 +33,19 @@ async def readiness(request: Request) -> dict[str, object]:
             "inflight": queue.inflight(),
         }
 
-    status = "ready" if redis_ready and database_ready else "degraded"
+    dependencies: dict[str, object] = {
+        "redis": redis_ready,
+        "database": database_ready,
+        "queues": queue_metrics,
+    }
+
+    boolean_dependencies = [
+        value for value in dependencies.values() if isinstance(value, bool)
+    ]
+    status = "ok" if all(boolean_dependencies) else "degraded"
 
     return {
         "status": status,
-        "dependencies": {
-            "redis": redis_ready,
-            "database": database_ready,
-            "queues": queue_metrics,
-        },
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "dependencies": dependencies,
     }

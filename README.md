@@ -97,7 +97,7 @@ python scripts/generate_market_data_env.py
 ```bash
 uvicorn src.server.application:create_app --factory --reload --host 0.0.0.0 --port 8000
 ```
-应用启动后可访问：http://localhost:8000/docs 查看交互式接口文档，或使用 `/health/live`、`/health/ready` 检查运行状态。
+应用启动后可访问：http://localhost:8000/docs 查看交互式接口文档，或使用 `/healthz` 检查运行状态。
 
 #### OpenAPI 聚合与服务自检
 
