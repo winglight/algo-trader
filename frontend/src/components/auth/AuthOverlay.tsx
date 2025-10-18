@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { useLocation } from 'react-router-dom';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import { initializeDashboard } from '@store/thunks/initializeDashboard';
 import { loadStoredSession, loginWithCredentials, persistAccessToken } from '@store/thunks/auth';
@@ -14,6 +15,8 @@ function AuthOverlay() {
   const dispatch = useAppDispatch();
   const { showLoginDialog, status, error, token } = useAppSelector((state) => state.auth);
   const skipAuthOverlay = shouldSkipAuthOverlay();
+  const location = useLocation();
+  const isOptimizerRoute = location.pathname.startsWith('/optimizer');
 
   useEffect(() => {
     if (skipAuthOverlay) {
@@ -25,11 +28,11 @@ function AuthOverlay() {
     }
     void (async () => {
       const result = await dispatch(loadStoredSession());
-      if (loadStoredSession.fulfilled.match(result)) {
+      if (loadStoredSession.fulfilled.match(result) && !isOptimizerRoute) {
         await dispatch(initializeDashboard());
       }
     })();
-  }, [dispatch, skipAuthOverlay]);
+  }, [dispatch, skipAuthOverlay, isOptimizerRoute]);
 
   const previousTokenRef = useRef<string | null>(null);
 
@@ -46,7 +49,9 @@ function AuthOverlay() {
       const result = await dispatch(loginWithCredentials(credentials));
       if (loginWithCredentials.fulfilled.match(result)) {
         dispatch(closeLoginDialog());
-        await dispatch(initializeDashboard());
+        if (!isOptimizerRoute) {
+          await dispatch(initializeDashboard());
+        }
       }
     })();
   };
