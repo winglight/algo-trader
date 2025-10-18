@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Iterable, Literal, Mapping, Sequence
 
-from pydantic import BaseModel, Field, RootModel, field_validator
+from pydantic import BaseModel, ConfigDict, Field, RootModel, field_validator
 
 from .generation import StrategyGenerationRequest, StrategyGenerationResult
 from .models import (
@@ -36,6 +36,8 @@ __all__ = [
     "OptimizerPlanReportListResponse",
     "OptimizerPlanRunResponse",
     "OptimizerParameterSpaceModel",
+    "OptimizerParameterGroupCombination",
+    "OptimizerParameterGroupEntry",
     "OptimizerParameterGroupsResponse",
     "OptimizerStrategyCreation",
     "OptimizerTaskStopResponse",
@@ -415,8 +417,43 @@ class OptimizerPlanRunResponse(BaseModel):
     report: OptimizerPlanReportModel
 
 
+class OptimizerParameterGroupCombination(BaseModel):
+    """Summary of a single parameter combination for comparison tables."""
+
+    combination_index: int | None = Field(default=None, alias="combinationIndex")
+    feature: str | None = None
+    parameters: Mapping[str, Any] = Field(default_factory=dict)
+    sharpe: float | None = Field(default=None, alias="sharpe")
+    total_return: float | None = Field(default=None, alias="totalReturn")
+    max_drawdown: float | None = Field(default=None, alias="maxDrawdown")
+    horizon_average_return: float | None = Field(default=None, alias="horizonAverageReturn")
+    horizon_total_return: float | None = Field(default=None, alias="horizonTotalReturn")
+    horizon_hit_rate: float | None = Field(default=None, alias="horizonHitRate")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class OptimizerParameterGroupEntry(BaseModel):
+    """Aggregated optimiser results for a plan at a specific horizon."""
+
+    plan_id: str = Field(alias="planId")
+    plan_name: str = Field(alias="planName")
+    horizon: str
+    top_by_sharpe: OptimizerParameterGroupCombination | None = Field(
+        default=None, alias="topBySharpe"
+    )
+    top_by_return: OptimizerParameterGroupCombination | None = Field(
+        default=None, alias="topByReturn"
+    )
+    top_by_drawdown: OptimizerParameterGroupCombination | None = Field(
+        default=None, alias="topByDrawdown"
+    )
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
 class OptimizerParameterGroupsResponse(BaseModel):
-    groups: list[Mapping[str, Any]] = Field(default_factory=list)
+    groups: dict[str, list[OptimizerParameterGroupEntry]] = Field(default_factory=dict)
 
 
 class OptimizerTaskStopResponse(BaseModel):

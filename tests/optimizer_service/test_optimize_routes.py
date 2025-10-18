@@ -114,7 +114,7 @@ def test_optimizer_optimize_routes(tmp_path, monkeypatch):
 
         empty_groups = client.get("/optimize/parameter-groups")
         assert empty_groups.status_code == 200
-        assert empty_groups.json()["groups"] == []
+        assert empty_groups.json()["groups"] == {}
 
         data_range = client.get("/optimize/plans/data-range", params={"symbol": "ES"})
         assert data_range.status_code == 200
