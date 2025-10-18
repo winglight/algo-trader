@@ -1,6 +1,8 @@
 import type { OptimizerPlan, OptimizerPlanReport } from './types';
 import type { RequestStatus } from '@store/slices/optimizerSlice';
 import { downloadCombinationsAsCsv, downloadCombinationsAsJson } from '@features/optimizer/utils/export';
+import { useAppSelector } from '@store/hooks';
+import { usePlanRangeStats } from './usePlanRangeStats';
 import { getStrategyLabel } from './utils';
 import styles from './OptimizerPlanDetail.module.css';
 
@@ -67,6 +69,18 @@ const resolveReportState = (value: string | null | undefined): string => {
   return value.trim().toLowerCase();
 };
 
+const formatStatNumber = (value: number | null): string => {
+  return value != null && Number.isFinite(value) ? value.toLocaleString() : '--';
+};
+
+const formatStatBigInt = (value: bigint | null): string => {
+  if (value == null) {
+    return '--';
+  }
+  const text = value.toString();
+  return text.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+};
+
 function OptimizerPlanDetail({
   plan,
   reports,
@@ -82,11 +96,35 @@ function OptimizerPlanDetail({
   onDelete,
   onEdit
 }: OptimizerPlanDetailProps) {
+  let token: string | null;
+  try {
+    token = useAppSelector((state) => state.auth.token);
+  } catch (selectorError) {
+    token = null;
+  }
   const latestReport = reports[0] ?? null;
   const combinations = latestReport?.combinations ?? [];
   const baseParameters = plan ? formatBaseParameters(plan.parameters.base) : [];
   const featureParameters = plan ? formatFeatureParameters(plan.parameters.features) : [];
   const isActive = plan?.isActive === true;
+
+  const {
+    stats: rangeStats,
+    domCoverageStatus: rangeCoverageStatus,
+    domCoverageError: rangeCoverageError,
+    refreshCoverage: refreshRangeCoverage
+  } = usePlanRangeStats({
+    token,
+    symbol: plan?.symbol ?? '',
+    startDate: plan?.startDate ?? null,
+    endDate: plan?.endDate ?? null,
+    baseMetrics: plan?.baseMetrics ?? [],
+    featureMetrics: plan?.featureMetrics ?? [],
+    baseParameters: plan?.parameters.base ?? null,
+    featureParameters: plan?.parameters.features ?? null,
+    context: 'detail',
+    autoConfirm: Boolean(plan?.id)
+  });
 
   const activeReport = reports.find((report) => {
     const normalized = resolveReportState(report.state);
@@ -236,6 +274,90 @@ function OptimizerPlanDetail({
                 <dd>{formatTimestamp(plan.lastRunAt)}</dd>
               </div>
             </dl>
+          </section>
+
+          <section className={styles.section}>
+            <div className={styles.sectionHeader}>
+              <h3 className={styles.sectionTitle}>区间统计</h3>
+              <div className={styles.sectionActions}>
+                <button
+                  type="button"
+                  className={styles.actionButton}
+                  onClick={() => refreshRangeCoverage()}
+                  disabled={rangeCoverageStatus === 'loading' || !plan}
+                >
+                  刷新覆盖
+                </button>
+                <span className={styles.statusLabel}>
+                  {rangeCoverageStatus === 'loading'
+                    ? '加载中...'
+                    : rangeCoverageStatus === 'failed' && rangeCoverageError
+                      ? '加载失败'
+                      : ''}
+                </span>
+              </div>
+            </div>
+            <div className={styles.statsGrid}>
+              <div className={styles.statsItem}>
+                <span className={styles.statsLabel}>区间长度</span>
+                <span className={styles.statsValue}>
+                  {rangeStats.rangeDays !== null ? `${formatStatNumber(rangeStats.rangeDays)} 天` : '—'}
+                </span>
+                <span className={styles.statsHint}>
+                  {plan.startDate && plan.endDate
+                    ? `${plan.startDate} ~ ${plan.endDate}`
+                    : '等待有效日期'}
+                </span>
+              </div>
+              <div className={styles.statsItem}>
+                <span className={styles.statsLabel}>样本量预估</span>
+                <span className={styles.statsValue}>
+                  {rangeStats.samples !== null ? formatStatNumber(rangeStats.samples) : '—'}
+                </span>
+                <span className={styles.statsHint}>
+                  {rangeStats.overlapRatio !== null
+                    ? `覆盖率 ${(rangeStats.overlapRatio * 100).toFixed(1)}%`
+                    : '等待 DOM 覆盖结果'}
+                </span>
+              </div>
+              <div className={styles.statsItem}>
+                <span className={styles.statsLabel}>指标数量</span>
+                <span className={styles.statsValue}>{formatStatNumber(rangeStats.totalMetricCount)}</span>
+                <span className={styles.statsHint}>
+                  基础 {formatStatNumber(rangeStats.baseMetricCount)} / 特征 {formatStatNumber(rangeStats.featureMetricCount)}
+                </span>
+              </div>
+              <div className={styles.statsItem}>
+                <span className={styles.statsLabel}>参数组合</span>
+                <span className={styles.statsValue}>
+                  {rangeStats.combinationCount !== null ? formatStatBigInt(rangeStats.combinationCount) : '—'}
+                </span>
+                <span className={styles.statsHint}>
+                  {rangeStats.parameterDimension > 0
+                    ? `参数维度 ${formatStatNumber(rangeStats.parameterDimension)}`
+                    : '等待有效参数 JSON'}
+                </span>
+              </div>
+            </div>
+            {rangeStats.statusMessages.length ? (
+              <div className={styles.statusList}>
+                {rangeStats.statusMessages.map((message, index) => (
+                  <p
+                    // eslint-disable-next-line react/no-array-index-key
+                    key={`${message.type}-${index}`}
+                    className={
+                      message.type === 'error'
+                        ? styles.statusError
+                        : message.type === 'warning'
+                        ? styles.statusWarning
+                        : styles.statusInfo
+                    }
+                  >
+                    {message.text}
+                  </p>
+                ))}
+              </div>
+            ) : null}
           </section>
 
           <section className={styles.section}>

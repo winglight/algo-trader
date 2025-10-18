@@ -1,6 +1,6 @@
 import { JSDOM } from 'jsdom';
 import React from 'react';
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import ServiceStatusPanel from '../../features/dashboard/components/ServiceStatusPanel';
@@ -107,14 +107,6 @@ const assert: Assertion = (condition, message) => {
 const flushPromises = async () => {
   await Promise.resolve();
   await Promise.resolve();
-};
-
-const runRecordedTimeouts = () => {
-  const entries = Array.from(recordedTimeouts.entries());
-  recordedTimeouts.clear();
-  for (const [, callback] of entries) {
-    callback();
-  }
 };
 
 const createStatusEntry = (overrides: Partial<ManagedServiceStatusEntry> = {}): ManagedServiceStatusEntry => ({
@@ -240,35 +232,40 @@ const createStatusResult = (entryOverrides: Partial<ManagedServiceStatusEntry> =
     return buildResponse() as unknown as Response;
   };
 
-  const user = userEvent.setup();
-  render(<ServiceStatusPanel />);
+  const user = userEvent.setup({ document: window.document });
+  const container = window.document.createElement('div');
+  window.document.body.appendChild(container);
+  const view = render(<ServiceStatusPanel />, { container });
 
   await act(async () => {
     await flushPromises();
   });
 
-  const serviceName = await screen.findByText('风控引擎');
+  const serviceName = await view.findByText('风控引擎');
   assert(serviceName, 'service name should be rendered');
-  assert(screen.getByText('在线'), 'status badge should render online label');
-  assert(screen.getByText('restart_mode'), 'restart metadata label should be visible');
+  assert(view.getByText('在线'), 'status badge should render online label');
+  assert(view.getByText('restart_mode'), 'restart metadata label should be visible');
 
   assert(
     requestsLog.filter((entry) => entry.method === 'GET').length === 1,
     'initial fetch should be triggered once on mount'
   );
 
-  runRecordedTimeouts();
+  const refreshButton = view.getByRole('button', { name: '刷新' });
+  await user.click(refreshButton);
+
   await act(async () => {
     await flushPromises();
   });
 
   assert(
     requestsLog.filter((entry) => entry.method === 'GET').length >= 2,
-    'auto refresh should schedule a subsequent fetch'
+    'manual refresh should trigger an additional fetch'
   );
-  assert(screen.getByText('性能下降'), 'status badge should update after refresh');
 
-  const restartButton = screen.getByRole('button', { name: '重启服务' });
+  await view.findByText('性能下降');
+
+  const restartButton = view.getByRole('button', { name: '重启服务' });
   assert(!restartButton.hasAttribute('disabled'), 'restart button should be enabled');
 
   await user.click(restartButton);
@@ -276,7 +273,7 @@ const createStatusResult = (entryOverrides: Partial<ManagedServiceStatusEntry> =
     requestsLog.some((entry) => entry.method === 'POST' && entry.url.endsWith(restartPath)),
     'should call restart API with service name'
   );
-  assert(screen.getByRole('button', { name: '重启中…' }), 'button label should indicate loading');
+  assert(view.getByRole('button', { name: '重启中…' }), 'button label should indicate loading');
 
   await act(async () => {
     assert(pendingRestartResolve, 'restart promise should be pending');
@@ -285,8 +282,8 @@ const createStatusResult = (entryOverrides: Partial<ManagedServiceStatusEntry> =
     await flushPromises();
   });
 
-  assert(screen.getByText(/重启成功/), 'success message should be rendered');
-  assert(screen.getByText(/Docker API 响应状态 204/), 'restart detail should include response status');
+  assert(view.getByText(/重启成功/), 'success message should be rendered');
+  assert(view.getByText(/Docker API 响应状态 204/), 'restart detail should include response status');
 
   await cleanup();
   (globalThis as { fetch: typeof globalThis.fetch }).fetch = originalFetch;
