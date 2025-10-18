@@ -1,6 +1,9 @@
 # syntax=docker/dockerfile:1
 FROM algo-trader-base:latest
 
+# Copy the root _env_shared.py file to resolve dependency
+COPY ../_env_shared.py /app/_env_shared.py
+
 EXPOSE 8103
 
 CMD ["./scripts/backend.sh", "risk"]
