@@ -6,6 +6,7 @@ import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from typing import Any, Mapping
 from urllib.parse import parse_qs, urlparse
 
@@ -39,6 +40,8 @@ from ..redis_client.service_registry import (
     ServiceRegistrationConfig,
     ServiceRegistrationError,
 )
+from ..server.discovery import RedisServiceDiscovery
+from ..shared import ServiceConfigResolver
 from ..server.discovery import RedisServiceDiscovery, ServiceEndpointResolver
 from ..server.market_data import MarketDataServiceUnavailable
 from ..strategy.resources import StrategyServiceResources
@@ -72,27 +75,41 @@ def _build_registration_metadata(settings: StrategyServiceSettings) -> dict[str,
     )
     dependencies: dict[str, dict[str, Any]] = {}
     orders_channels = {
-        "status": settings.orders_status_channel,
-        "fills": settings.orders_fill_channel,
+        key: value
+        for key, value in {
+            "status": settings.orders_status_channel,
+            "fills": settings.orders_fill_channel,
+        }.items()
+        if value
     }
-    dependencies["orders"] = {
-        "channel_prefix": settings.orders_channel_prefix,
-        "channels": orders_channels,
-    }
+    orders_dependency: dict[str, Any] = {}
+    if settings.orders_channel_prefix is not None:
+        orders_dependency["channel_prefix"] = settings.orders_channel_prefix
+    if orders_channels:
+        orders_dependency["channels"] = orders_channels
     if settings.orders_service_base_url:
-        dependencies["orders"]["rest_base_url"] = settings.orders_service_base_url
+        orders_dependency["rest_base_url"] = settings.orders_service_base_url
+    if orders_dependency:
+        dependencies["orders"] = orders_dependency
 
     market_data_channels = {
-        "dom": settings.market_data_dom_channel,
-        "ticker": settings.market_data_ticker_channel,
-        "bar": settings.market_data_bar_channel,
+        key: value
+        for key, value in {
+            "dom": settings.market_data_dom_channel,
+            "ticker": settings.market_data_ticker_channel,
+            "bar": settings.market_data_bar_channel,
+        }.items()
+        if value
     }
-    dependencies["market_data"] = {
-        "channel_prefix": settings.market_data_channel_prefix,
-        "channels": market_data_channels,
-    }
+    market_dependency: dict[str, Any] = {}
+    if settings.market_data_channel_prefix is not None:
+        market_dependency["channel_prefix"] = settings.market_data_channel_prefix
+    if market_data_channels:
+        market_dependency["channels"] = market_data_channels
     if settings.market_data_rest_base_url:
-        dependencies["market_data"]["rest_base_url"] = settings.market_data_rest_base_url
+        market_dependency["rest_base_url"] = settings.market_data_rest_base_url
+    if market_dependency:
+        dependencies["market_data"] = market_dependency
 
     config_metadata = ServiceConfigMetadata(
         rest=rest_config,
@@ -278,7 +295,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        nonlocal market_data_helper, helper_created
+        nonlocal market_data_helper, helper_created, settings
         runner = resources.create_runner()
         metrics_scheduler = resources.metrics_scheduler
         performance_service = resources.performance_service
@@ -293,6 +310,8 @@ def create_app(
         registration_config: ServiceRegistrationConfig | None = None
         service_discovery: RedisServiceDiscovery | None = None
         strategy_throttles = dict(resources.market_data_throttles)
+        orders_config_resolver: ServiceConfigResolver | None = None
+        market_data_config_resolver: ServiceConfigResolver | None = None
 
         if resources.logging_config is not None:
             logger_handle = setup_logging(resources.logging_config)
@@ -358,6 +377,106 @@ def create_app(
                 )
                 app.state.service_registration = registration_config
 
+        discovery_for_resolvers = (
+            service_discovery if settings.service_discovery_enabled else None
+        )
+        orders_channels = {
+            key: value
+            for key, value in {
+                "status": settings.orders_status_channel,
+                "fills": settings.orders_fill_channel,
+            }.items()
+            if value
+        }
+        market_data_channels = {
+            key: value
+            for key, value in {
+                "dom": settings.market_data_dom_channel,
+                "ticker": settings.market_data_ticker_channel,
+                "bar": settings.market_data_bar_channel,
+            }.items()
+            if value
+        }
+
+        orders_config_resolver = ServiceConfigResolver(
+            settings.orders_service_name,
+            discovery=discovery_for_resolvers,
+            metadata_keys=("orders_base_url", "rest_base_url", "api_url", "url"),
+            explicit_base_url=settings.orders_service_base_url,
+            explicit_channel_prefix=settings.orders_channel_prefix,
+            explicit_channels=orders_channels,
+        )
+        market_data_config_resolver = ServiceConfigResolver(
+            settings.market_data_service_name,
+            discovery=discovery_for_resolvers,
+            metadata_keys=(
+                "market_data_base_url",
+                "rest_base_url",
+                "api_url",
+                "url",
+            ),
+            explicit_base_url=settings.market_data_rest_base_url,
+            explicit_channel_prefix=settings.market_data_channel_prefix,
+            explicit_channels=market_data_channels,
+        )
+
+        app.state.orders_config_resolver = orders_config_resolver
+        app.state.market_data_config_resolver = market_data_config_resolver
+
+        orders_config = await orders_config_resolver.resolve(force=True)
+        market_data_config = await market_data_config_resolver.resolve(force=True)
+
+        effective_settings = replace(
+            settings,
+            orders_service_base_url=orders_config.base_url
+            or settings.orders_service_base_url,
+            orders_channel_prefix=(
+                orders_config.redis.channel_prefix
+                if orders_config.redis.channel_prefix is not None
+                else settings.orders_channel_prefix
+            ),
+            orders_status_channel=(
+                orders_config.redis.channels.get("status")
+                if orders_config.redis.channels.get("status") is not None
+                else settings.orders_status_channel
+            ),
+            orders_fill_channel=(
+                orders_config.redis.channels.get("fills")
+                if orders_config.redis.channels.get("fills") is not None
+                else settings.orders_fill_channel
+            ),
+            market_data_rest_base_url=(
+                market_data_config.base_url or settings.market_data_rest_base_url
+            ),
+            market_data_channel_prefix=(
+                market_data_config.redis.channel_prefix
+                if market_data_config.redis.channel_prefix is not None
+                else settings.market_data_channel_prefix
+            ),
+            market_data_dom_channel=(
+                market_data_config.redis.channels.get("dom")
+                if market_data_config.redis.channels.get("dom") is not None
+                else settings.market_data_dom_channel
+            ),
+            market_data_ticker_channel=(
+                market_data_config.redis.channels.get("ticker")
+                if market_data_config.redis.channels.get("ticker") is not None
+                else settings.market_data_ticker_channel
+            ),
+            market_data_bar_channel=(
+                market_data_config.redis.channels.get("bar")
+                if market_data_config.redis.channels.get("bar") is not None
+                else settings.market_data_bar_channel
+            ),
+        )
+
+        settings = effective_settings
+        resources.initialise(settings)
+        strategy_throttles = dict(resources.market_data_throttles)
+        if registration_config is not None:
+            registration_config.metadata = _build_registration_metadata(settings)
+        app.state.settings = settings
+
         if repository is not None:
             try:
                 loaded = await resources.load_persisted_strategies()
@@ -393,59 +512,67 @@ def create_app(
         if risk_repository is not None:
             await resources.refresh_risk_settings()
 
-        resolver_backend = service_discovery if settings.service_discovery_enabled else None
-        orders_endpoint = ServiceEndpointResolver(
-            resolver_backend,
-            settings.orders_service_name,
-            default_url=settings.orders_service_base_url,
-            metadata_keys=("orders_base_url", "rest_base_url", "api_url", "url"),
+        orders_endpoint = (
+            orders_config_resolver.endpoint if orders_config_resolver is not None else None
         )
-        market_data_endpoint = ServiceEndpointResolver(
-            resolver_backend,
-            settings.market_data_service_name,
-            default_url=settings.market_data_rest_base_url,
-            metadata_keys=(
-                "market_data_base_url",
-                "rest_base_url",
-                "api_url",
-                "url",
-            ),
+        market_data_endpoint = (
+            market_data_config_resolver.endpoint
+            if market_data_config_resolver is not None
+            else None
         )
 
-        orders_url = await orders_endpoint.refresh(force=True)
+        if orders_endpoint is not None:
+            await orders_endpoint.refresh(force=True)
+        orders_url = settings.orders_service_base_url
         orders_client = resources.orders_client
         if orders_client is None and orders_url:
             orders_client = AsyncOrdersClient(
                 orders_url,
                 timeout=settings.orders_service_timeout,
-                base_url_resolver=orders_endpoint.resolve,
+                base_url_resolver=orders_endpoint.resolve if orders_endpoint else None,
             )
             resources.orders_client = orders_client
         elif orders_client is not None:
-            orders_client.set_base_url_resolver(orders_endpoint.resolve)
+            orders_client.set_base_url_resolver(
+                orders_endpoint.resolve if orders_endpoint else None
+            )
         if orders_client is not None:
             app.state.orders_client = orders_client
             if resources.order_executor is not None:
                 resources.order_executor._client = orders_client
 
-        market_data_url = await market_data_endpoint.refresh(force=True)
+        if market_data_endpoint is not None:
+            await market_data_endpoint.refresh(force=True)
+        market_data_url = settings.market_data_rest_base_url
         if market_data_helper is None and market_data_url:
             market_data_helper = MarketDataSubscriptionBootstrapper(
                 market_data_url,
                 timeout=settings.market_data_rest_timeout,
-                base_url_resolver=market_data_endpoint.resolve,
+                base_url_resolver=(
+                    market_data_endpoint.resolve if market_data_endpoint else None
+                ),
             )
             resources.market_data_bootstrapper = market_data_helper
             helper_created = True
         elif market_data_helper is not None:
-            market_data_helper.set_base_url_resolver(market_data_endpoint.resolve)
+            market_data_helper.set_base_url_resolver(
+                market_data_endpoint.resolve if market_data_endpoint else None
+            )
 
         if market_data_helper is not None:
             resources.set_market_data_dependencies(bootstrapper=market_data_helper)
             app.state.market_data_bootstrapper = market_data_helper
         resources.attach_market_data_handlers(runner)
-        resources.shared_dependencies["orders_service_endpoint"] = orders_endpoint
-        resources.shared_dependencies["market_data_service_endpoint"] = market_data_endpoint
+        if orders_endpoint is not None:
+            resources.shared_dependencies["orders_service_endpoint"] = orders_endpoint
+        else:
+            resources.shared_dependencies.pop("orders_service_endpoint", None)
+        if market_data_endpoint is not None:
+            resources.shared_dependencies["market_data_service_endpoint"] = (
+                market_data_endpoint
+            )
+        else:
+            resources.shared_dependencies.pop("market_data_service_endpoint", None)
         resources.manager.set_shared_dependencies(**resources.shared_dependencies)
         app.state.orders_service_endpoint = orders_endpoint
         app.state.market_data_endpoint = market_data_endpoint
@@ -494,6 +621,7 @@ def create_app(
             performance_service is not None
             and resources.redis_manager is not None
             and settings.orders_fill_channel
+            and settings.orders_status_channel
         ):
             pubsub = resources.pubsub_channel
             if pubsub is None:
@@ -504,7 +632,7 @@ def create_app(
                 performance_service,
                 status_channel=settings.orders_status_channel,
                 fill_channel=settings.orders_fill_channel,
-                channel_prefix=settings.orders_channel_prefix,
+                channel_prefix=settings.orders_channel_prefix or "",
                 risk_manager=resources.risk_manager,
             )
             await orders_event_bridge.start()
