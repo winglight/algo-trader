@@ -77,7 +77,6 @@ assert(eventResult?.changes.filled === 3, 'mapOrderEventToChanges should parse f
 assert(eventResult?.changes.status === 'filled', 'mapOrderEventToChanges should map status');
 assert(eventResult?.changes.source === 'desk', 'mapOrderEventToChanges should propagate source metadata');
 assert(eventResult?.changes.updatedAt === '2024-04-02T08:00:00Z', 'mapOrderEventToChanges should propagate timestamps');
-assert(eventResult?.changes.orderId === 'A1', 'mapOrderEventToChanges should expose orderId');
 
 const missingIdentifier = mapOrderEventToChanges({ status: 'pending' });
 assert(missingIdentifier === null, 'mapOrderEventToChanges should return null when identifier missing');

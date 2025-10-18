@@ -708,7 +708,7 @@ async def test_market_data_client_handles_no_data_snapshots() -> None:
 @pytest.fixture()
 def risk_app() -> Iterator[TestClient]:
     rule_payload = {
-        "rule_id": "max-position",
+        "rule_id": "1",
         "symbol": "MNQ",
         "enabled": True,
         "position_limit": {"max_net": 10},
@@ -721,7 +721,7 @@ def risk_app() -> Iterator[TestClient]:
     }
 
     event_payload = {
-        "rule_id": "max-position",
+        "rule_id": "1",
         "symbol": "MNQ",
         "message": "position limit exceeded",
         "level": "critical",
@@ -743,15 +743,16 @@ def risk_app() -> Iterator[TestClient]:
             return httpx.Response(200, json={"items": [rule_payload]})
         if request.url.path == "/risk/rules" and request.method == "POST":
             body = json.loads(request.content.decode())
-            body.setdefault("rule_id", rule_payload["rule_id"])
+            if "rule_id" not in body:
+                body["rule_id"] = rule_payload["rule_id"]
             return httpx.Response(201, json={"rule": {**rule_payload, **body}})
-        if request.url.path == "/risk/rules/max-position" and request.method == "GET":
+        if request.url.path == "/risk/rules/1" and request.method == "GET":
             return httpx.Response(200, json={"rule": rule_payload})
-        if request.url.path == "/risk/rules/max-position" and request.method == "PUT":
+        if request.url.path == "/risk/rules/1" and request.method == "PUT":
             payload = json.loads(request.content.decode())
-            assert payload["rule_id"] == "max-position"
+            assert payload["rule_id"] == "1"
             return httpx.Response(200, json={"rule": payload})
-        if request.url.path == "/risk/rules/max-position" and request.method == "DELETE":
+        if request.url.path == "/risk/rules/1" and request.method == "DELETE":
             return httpx.Response(status_code=204)
         if request.url.path == "/risk/evaluate/order":
             body = json.loads(request.content.decode())
@@ -772,7 +773,7 @@ def risk_app() -> Iterator[TestClient]:
             params = dict(request.url.params)
             assert params.get("limit") == "100"
             return httpx.Response(200, json={"items": [event_payload]})
-        if request.url.path == "/risk/rules/max-position/events":
+        if request.url.path == "/risk/rules/1/events":
             params = dict(request.url.params)
             assert params.get("action") == "close_position"
             return httpx.Response(200, json={"items": [event_payload]})
@@ -786,7 +787,7 @@ def risk_app() -> Iterator[TestClient]:
                     "last_event_at": "2024-05-01T00:00:00+00:00",
                     "tracked_metrics": {"unrealized_pnl": -250.0},
                     "rules": {
-                        "max-position": {
+                        "1": {
                             "events": 1,
                             "last_event_at": "2024-05-01T00:00:00+00:00",
                             "levels": {"critical": 1},
@@ -1432,7 +1433,7 @@ def test_risk_proxy_routes(risk_app: TestClient) -> None:
     list_response = risk_app.get("/risk/rules", headers=headers)
     assert list_response.status_code == 200
     list_payload = list_response.json()["items"][0]
-    assert list_payload["rule_id"] == "max-position"
+    assert list_payload["rule_id"] == "1"
     assert list_payload["symbol"] == "MNQ"
     assert list_payload["stop_loss_price"] == pytest.approx(12250.0)
     assert list_payload["take_profit_price"] == pytest.approx(12750.0)
@@ -1443,7 +1444,7 @@ def test_risk_proxy_routes(risk_app: TestClient) -> None:
     assert list_payload["price_scale"] == pytest.approx(0.5)
     assert list_payload["price_scale_source"] == "rule.MNQ"
 
-    get_response = risk_app.get("/risk/rules/max-position", headers=headers)
+    get_response = risk_app.get("/risk/rules/1", headers=headers)
     assert get_response.status_code == 200
     rule_payload = get_response.json()["rule"]
     assert rule_payload["symbol"] == "MNQ"
@@ -1451,11 +1452,7 @@ def test_risk_proxy_routes(risk_app: TestClient) -> None:
 
     create_response = risk_app.post(
         "/risk/rules",
-        json={
-            "rule_id": "max-position",
-            "symbol": "MNQ",
-            "position_limit": {"max_net": 10},
-        },
+        json={"symbol": "MNQ", "position_limit": {"max_net": 10}},
         headers=headers,
     )
     assert create_response.status_code == 201
@@ -1472,14 +1469,14 @@ def test_risk_proxy_routes(risk_app: TestClient) -> None:
     assert create_without_id.status_code == 201
 
     update_payload = {
-        "rule_id": "max-position",
+        "rule_id": "1",
         "symbol": "MNQ",
         "enabled": False,
         "position_limit": {"max_net": 5},
         "stop_loss_price": 25000.0,
     }
     update_response = risk_app.put(
-        "/risk/rules/max-position",
+        "/risk/rules/1",
         json=update_payload,
         headers=headers,
     )
@@ -1487,7 +1484,7 @@ def test_risk_proxy_routes(risk_app: TestClient) -> None:
     assert update_response.json()["rule"]["enabled"] is False
     assert update_response.json()["rule"]["stop_loss_price"] == pytest.approx(12500.0)
 
-    delete_response = risk_app.delete("/risk/rules/max-position", headers=headers)
+    delete_response = risk_app.delete("/risk/rules/1", headers=headers)
     assert delete_response.status_code == 204
 
     order_eval = risk_app.post(
@@ -1525,7 +1522,7 @@ def test_risk_proxy_routes(risk_app: TestClient) -> None:
     assert events_response.json()["items"]
 
     rule_events_response = risk_app.get(
-        "/risk/rules/max-position/events",
+        "/risk/rules/1/events",
         params={"limit": 50, "action": "close_position"},
         headers=headers,
     )
@@ -1536,7 +1533,7 @@ def test_risk_proxy_routes(risk_app: TestClient) -> None:
     assert metrics_response.status_code == 200
     payload = metrics_response.json()
     assert payload["total_events"] == 1
-    assert payload["rules"]["max-position"]["events"] == 1
+    assert payload["rules"]["1"]["events"] == 1
 
     compat_metrics = risk_app.get("/api/risk/metrics", headers=headers)
     assert compat_metrics.status_code == 200

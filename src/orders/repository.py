@@ -71,15 +71,6 @@ class OrderRepository(BaseRepository):
             return None
         return OrderRecord.from_row(row)
 
-    async def get_by_order_id(self, order_id: str) -> OrderRecord | None:
-        columns = await self._get_available_columns()
-        if "order_id" not in columns:
-            return None
-        row = await self.fetch_one("SELECT * FROM orders WHERE order_id = ?", (order_id,))
-        if row is None:
-            return None
-        return OrderRecord.from_row(row)
-
     async def get_by_ib_order_id(self, ib_order_id: str) -> OrderRecord | None:
         columns = await self._get_available_columns()
         if "ib_order_id" not in columns:

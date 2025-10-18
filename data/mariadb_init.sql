@@ -22,7 +22,6 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 
 CREATE TABLE IF NOT EXISTS orders (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    order_id VARCHAR(191) NULL,
     ib_order_id VARCHAR(191) NULL,
     symbol VARCHAR(64) NOT NULL,
     action VARCHAR(64) NULL,
@@ -50,7 +49,6 @@ CREATE TABLE IF NOT EXISTS orders (
     commission DOUBLE NULL,
     pnl DOUBLE NULL,
     is_deleted TINYINT(1) NOT NULL DEFAULT 0,
-    CONSTRAINT uq_orders_order_id UNIQUE KEY (order_id),
     CONSTRAINT uq_orders_ib_order_id UNIQUE KEY (ib_order_id)
 );
 
@@ -60,7 +58,6 @@ CREATE INDEX idx_orders_created_at ON orders (created_at);
 
 CREATE TABLE IF NOT EXISTS risk_rules (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    rule_id VARCHAR(191) NOT NULL,
     symbol VARCHAR(191) NULL,
     enabled TINYINT(1) NOT NULL DEFAULT 1,
     position_limit JSON NULL,
@@ -78,7 +75,6 @@ CREATE TABLE IF NOT EXISTS risk_rules (
     notes TEXT NULL DEFAULT NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    CONSTRAINT uq_risk_rules_rule_id UNIQUE KEY (rule_id)
 );
 
 CREATE UNIQUE INDEX ux_risk_rules_symbol ON risk_rules (symbol);

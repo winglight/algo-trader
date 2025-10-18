@@ -35,6 +35,7 @@ async def test_upsert_and_get_rule() -> None:
 
         stored = await repository.upsert_rule(rule)
         assert stored.symbol == "AAPL"
+        assert stored.rule_id == str(stored.db_id)
         assert stored.position_limit is not None
         assert stored.position_limit.max_net == 5
         assert stored.loss_limit is not None
@@ -50,7 +51,7 @@ async def test_upsert_and_get_rule() -> None:
         assert stored.rule_type == "trailing"
         assert stored.db_id is not None
 
-        fetched = await repository.get_rule("rule-1")
+        fetched = await repository.get_rule(str(stored.db_id))
         assert fetched is not None
         assert fetched.notes == "initial"
         assert fetched.stop_loss_price == pytest.approx(98.5)
@@ -74,6 +75,7 @@ async def test_upsert_and_get_rule() -> None:
             atr_params=AtrTrailingConfig(lookback=21),
             rule_type="fixed",
             notes="updated",
+            db_id=stored.db_id,
         )
         updated = await repository.upsert_rule(updated_rule)
         assert updated.notes == "updated"
@@ -106,8 +108,9 @@ def test_risk_rule_payload_roundtrip_preserves_db_id() -> None:
 async def test_list_and_delete_rules() -> None:
     repository, engine = await _create_risk_repository()
     try:
+        ids: list[int] = []
         for idx in range(3):
-            await repository.upsert_rule(
+            stored = await repository.upsert_rule(
                 RiskRule(
                     rule_id=f"rule-{idx}",
                     symbol=None,
@@ -115,15 +118,16 @@ async def test_list_and_delete_rules() -> None:
                     enabled=bool(idx % 2),
                 )
             )
+            assert stored.db_id is not None
+            ids.append(stored.db_id)
 
         rules = await repository.list_rules()
         assert len(rules) == 3
-        assert {rule.rule_id for rule in rules} == {"rule-0", "rule-1", "rule-2"}
-        assert all(rule.db_id is not None for rule in rules)
+        assert {rule.db_id for rule in rules} == set(ids)
 
-        await repository.delete_rule("rule-1")
+        await repository.delete_rule(str(ids[1]))
         remaining = await repository.list_rules()
-        assert {rule.rule_id for rule in remaining} == {"rule-0", "rule-2"}
+        assert {rule.db_id for rule in remaining} == {ids[0], ids[2]}
 
     finally:
         await engine.dispose()

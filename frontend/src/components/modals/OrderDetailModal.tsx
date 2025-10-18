@@ -153,7 +153,6 @@ function OrderDetailModal({ open, order, onClose }: OrderDetailModalProps) {
           muted: !(order.exchange || order.secType)
         },
         { label: '账户', value: order.account ?? '—', muted: !order.account },
-        { label: '委托号', value: order.orderId ?? '—', muted: !order.orderId },
         { label: 'IB 订单号', value: order.ibOrderId ?? '—', muted: !order.ibOrderId },
         { label: '客户端订单号', value: order.clientOrderId ?? '—', muted: !order.clientOrderId },
         { label: '父订单号', value: order.parentOrderId ?? '—', muted: !order.parentOrderId },
