@@ -32,13 +32,33 @@ class BacktestDataset:
     symbol: str
     prices: Sequence[float]
     frequency: str = "daily"
-    timestamps: Sequence[object] | None = None
+    timestamps: Sequence[datetime] | None = None
+    granularity_minutes: float | None = None
 
     def validate(self) -> None:
         if len(self.prices) < 3:
             raise ValueError("backtest dataset requires at least three price points")
         if any(price <= 0 for price in self.prices):
             raise ValueError("prices must be positive for backtest calculations")
+
+        timestamps = self.timestamps
+        if timestamps is not None:
+            timestamp_list = list(timestamps)
+            if len(timestamp_list) != len(self.prices):
+                raise ValueError(
+                    "timestamps must be provided for each price point in the dataset",
+                )
+            previous: datetime | None = None
+            for ts in timestamp_list:
+                if not isinstance(ts, datetime):
+                    raise TypeError("timestamps must be datetime instances")
+                if previous is not None and ts < previous:
+                    raise ValueError("timestamps must be sorted in ascending order")
+                previous = ts
+
+        granularity = self.granularity_minutes
+        if granularity is not None and granularity <= 0:
+            raise ValueError("granularity_minutes must be positive when provided")
 
 
 @dataclass(slots=True)
@@ -264,8 +284,7 @@ def _vectorized_simulation(
         where=trade_counts > 0,
     )
 
-    base_frequency = _frequency_to_minutes(dataset.frequency)
-    base_frequency = base_frequency if base_frequency and base_frequency > 0 else 1.0
+    base_frequency = _dataset_granularity_minutes(dataset)
 
     horizon_statistics: list[dict[str, Mapping[str, np.ndarray]]] = []
     index_length = indices.shape[0]
@@ -377,6 +396,26 @@ def _frequency_to_minutes(frequency: str | None) -> float | None:
     if value in {"weekly", "1w", "w"}:
         return 10080.0
     return None
+
+
+def _dataset_granularity_minutes(dataset: BacktestDataset) -> float:
+    timestamps = dataset.timestamps
+    if timestamps:
+        timestamp_list = list(timestamps)
+        deltas: list[float] = []
+        for previous, current in zip(timestamp_list, timestamp_list[1:]):
+            delta = (current - previous).total_seconds()
+            if delta > 0:
+                deltas.append(delta / 60.0)
+        if deltas:
+            return statistics.fmean(deltas)
+    granularity = dataset.granularity_minutes
+    if granularity is not None and granularity > 0:
+        return float(granularity)
+    base = _frequency_to_minutes(dataset.frequency)
+    if base and base > 0:
+        return base
+    return 1.0
 
 
 def _compute_metrics(
