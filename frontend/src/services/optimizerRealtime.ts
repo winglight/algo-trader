@@ -37,6 +37,7 @@ interface WebSocketEnvelope {
 
 interface OptimizerEventPayload {
   job_id?: string;
+  plan_id?: string | null;
   status?: string;
   progress?: number | string;
   strategy_id?: string;
@@ -89,6 +90,25 @@ const toRecordOrUndefined = (value: unknown): Record<string, unknown> | undefine
     record[key] = entry;
   }
   return record;
+};
+
+const resolvePlanId = (
+  planId: unknown,
+  metadata: Record<string, unknown> | undefined,
+  fallback: string
+): string => {
+  const direct = toStringOrUndefined(planId);
+  if (direct) {
+    return direct;
+  }
+  if (metadata) {
+    const metaPlan =
+      toStringOrUndefined(metadata['plan_id']) ?? toStringOrUndefined(metadata['planId']);
+    if (metaPlan) {
+      return metaPlan;
+    }
+  }
+  return fallback;
 };
 
 const normalizeArray = (value: unknown): unknown[] => {
@@ -264,13 +284,16 @@ export class OptimizerRealtimeClient {
     if (!jobId) {
       return;
     }
+    const metadata = toRecordOrUndefined(payload.metadata);
+    const planId = resolvePlanId(payload.plan_id, metadata, jobId);
     const changes: Partial<OptimizerJobItem> = {
+      planId,
       status: toStatus(payload.status),
       progress: toProgress(payload.progress),
       updatedAt: toStringOrUndefined(payload.updated_at) ?? new Date().toISOString(),
       strategyId: toStringOrUndefined(payload.strategy_id) ?? undefined,
       objective: toStringOrUndefined(payload.objective) ?? undefined,
-      metadata: toRecordOrUndefined(payload.metadata),
+      metadata,
       parameterSpace: toParameterSpaceOrUndefined(payload.parameter_space)
     };
     this.dispatch(updateOptimizerJob({ id: jobId, changes }));
@@ -281,14 +304,17 @@ export class OptimizerRealtimeClient {
     if (!jobId) {
       return;
     }
+    const metadata = toRecordOrUndefined(payload.metadata);
+    const planId = resolvePlanId(payload.plan_id, metadata, jobId);
     const result = mapOptimizerJobResultPayload(payload.result ?? null);
     const changes: Partial<OptimizerJobItem> = {
+      planId,
       status: toStatus(payload.status),
       progress: toProgress(payload.progress ?? 1),
       updatedAt: toStringOrUndefined(payload.updated_at) ?? new Date().toISOString(),
       strategyId: toStringOrUndefined(payload.strategy_id) ?? undefined,
       objective: toStringOrUndefined(payload.objective) ?? undefined,
-      metadata: toRecordOrUndefined(payload.metadata),
+      metadata,
       parameterSpace: toParameterSpaceOrUndefined(payload.parameter_space),
       result,
       error: payload.error ?? null
