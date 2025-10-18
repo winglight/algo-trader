@@ -26,7 +26,7 @@ if TYPE_CHECKING:  # pragma: no cover - used for type hints only
     from .notifications import NotificationManager
     from .notification_settings import NotificationDispatcher, NotificationSettingsManager
     from .services import ServiceController, ServiceHealthChecker, ServiceRegistry
-    from .discovery import ServiceDiscovery
+    from .discovery import ServiceDiscovery, ServiceInstance
     from .market_data import (
         BackfillManager,
         MarketDataCatalog,
@@ -69,6 +69,10 @@ class AppResources:
     service_health_checker: "ServiceHealthChecker | None" = None
     service_controller: "ServiceController | None" = None
     service_discovery: "ServiceDiscovery | None" = None
+    discovered_services: "Mapping[str, ServiceInstance | None]" = field(
+        default_factory=dict
+    )
+    service_discovery_snapshot: Mapping[str, object] = field(default_factory=dict)
     market_data_catalog: "MarketDataCatalog | None" = None
     backfill_manager: "BackfillManager | None" = None
     backfill_worker: "MarketDataBackfillWorker | None" = None

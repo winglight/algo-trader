@@ -6,7 +6,8 @@ import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from dataclasses import replace
+from datetime import datetime, timezone, timedelta
 from importlib.util import find_spec
 from typing import Mapping
 from urllib.parse import parse_qs, urlparse
@@ -71,7 +72,12 @@ from .backfill_worker import MarketDataBackfillWorker
 from .resources import AppResources
 from .docs_ui import configure_docs_ui
 from .services import ServiceController, ServiceHealthChecker, ServiceRegistry
-from .discovery import RedisServiceDiscovery, ServiceDiscovery, ServiceDiscoveryError
+from .discovery import (
+    RedisServiceDiscovery,
+    ServiceDiscovery,
+    ServiceDiscoveryError,
+    ServiceInstance,
+)
 from .websocket import WebSocketHub, forward_redis_events
 from .routes import include_routes
 
@@ -289,11 +295,132 @@ def create_app(
     """Create and configure the FastAPI application."""
 
     ensure_server_env_loaded()
-    settings = settings or load_app_settings()
     provided_resources = resources
     resources = resources or AppResources()
     queue_map: dict[str, TaskQueue] = dict(resources.queues)
     _auto_configure_redis_manager(resources, os.environ)
+
+    base_settings = settings if settings is not None else load_app_settings()
+    discovery_enabled = base_settings.service_discovery_enabled
+    registry_key = base_settings.service_discovery_registry_key
+
+    service_discovery: ServiceDiscovery | None = resources.service_discovery
+    if (
+        service_discovery is None
+        and resources.redis_manager is not None
+        and discovery_enabled
+    ):
+        service_discovery = RedisServiceDiscovery(
+            resources.redis_manager,
+            registry_key=registry_key,
+        )
+        resources.service_discovery = service_discovery
+
+    discovery_snapshot: dict[str, object] = {
+        "enabled": bool(discovery_enabled and service_discovery is not None),
+        "registry_key": registry_key,
+        "resolved": {},
+        "missing": [],
+        "errors": {},
+        "queried": (
+            "account",
+            "orders",
+            "market-data",
+            "risk",
+            "strategy",
+            "optimizer",
+        ),
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+    def _snapshot_instance(instance: ServiceInstance) -> dict[str, object]:
+        metadata: dict[str, object] = {}
+        for key, value in instance.metadata.items():
+            if not isinstance(key, str):
+                continue
+            if isinstance(value, (str, int, float, bool)):
+                metadata[key] = value
+            else:
+                metadata[key] = str(value)
+        payload: dict[str, object] = {"url": instance.url}
+        if instance.status:
+            payload["status"] = instance.status
+        if instance.updated_at:
+            payload["updated_at"] = instance.updated_at
+        if metadata:
+            payload["metadata"] = metadata
+        return payload
+
+    discovered_services: dict[str, ServiceInstance | None] = {}
+    if service_discovery is not None and discovery_enabled:
+        async def _resolve_required() -> dict[str, ServiceInstance | None]:
+            names = discovery_snapshot["queried"]
+            results: dict[str, ServiceInstance | None] = {}
+            resolved: dict[str, object] = {}
+            missing: list[str] = []
+            errors: dict[str, str] = {}
+            for name in names:
+                try:
+                    instance = await service_discovery.get_service(name)
+                except ServiceDiscoveryError as exc:
+                    LOGGER.error("Service discovery error for '%s': %s", name, exc)
+                    errors[name] = str(exc)
+                    results[name] = None
+                    continue
+                if instance is None:
+                    LOGGER.warning(
+                        "Required service '%s' not found in discovery registry", name
+                    )
+                    missing.append(name)
+                    results[name] = None
+                    continue
+                resolved[name] = _snapshot_instance(instance)
+                results[name] = instance
+            discovery_snapshot["resolved"] = resolved
+            discovery_snapshot["missing"] = missing
+            discovery_snapshot["errors"] = errors
+            return results
+
+        try:
+            discovered_services = asyncio.run(_resolve_required())
+        except RuntimeError as exc:  # pragma: no cover - depends on runtime loop state
+            LOGGER.warning(
+                "Skipping synchronous discovery bootstrap due to runtime error: %s", exc
+            )
+            discovery_snapshot["errors"] = {
+                "__bootstrap__": "event loop unavailable",
+            }
+    else:
+        if not discovery_enabled:
+            discovery_snapshot["reason"] = "service discovery disabled"
+        elif service_discovery is None:
+            discovery_snapshot["reason"] = "service discovery backend unavailable"
+
+    resources.discovered_services = dict(discovered_services)
+
+    if settings is None:
+        settings = load_app_settings(discovered_services=discovered_services)
+    else:
+        discovered_settings = load_app_settings(discovered_services=discovered_services)
+        settings = replace(
+            settings,
+            account_service_url=discovered_settings.account_service_url,
+            orders_service_url=discovered_settings.orders_service_url,
+            market_data_service_url=discovered_settings.market_data_service_url,
+            risk_service_url=discovered_settings.risk_service_url,
+            strategy_service_url=discovered_settings.strategy_service_url,
+            optimizer_service_url=discovered_settings.optimizer_service_url,
+            service_docs=discovered_settings.service_docs,
+            websocket_channels=discovered_settings.websocket_channels,
+            websocket_channel_mappings=discovered_settings.websocket_channel_mappings,
+            managed_services=discovered_settings.managed_services,
+        )
+
+    discovery_snapshot["enabled"] = bool(
+        settings.service_discovery_enabled and resources.service_discovery is not None
+    )
+    resources.service_discovery_snapshot = discovery_snapshot
+
     if provided_resources is None and resources.logging_config is None:
         resources.logging_config = build_logging_config(
             app_name=settings.app_name,
@@ -425,6 +552,7 @@ def create_app(
     )
     app.state.settings = settings
     app.state.resources = resources
+    app.state.service_discovery_snapshot = discovery_snapshot
 
     hub = resources.websocket_hub or WebSocketHub()
     allowed_topics: set[str] = set()
@@ -484,7 +612,12 @@ def create_app(
             resources.redis_manager,
             registry_key=settings.service_discovery_registry_key,
         )
+        resources.service_discovery = service_discovery
     app.state.service_discovery = service_discovery
+    if service_discovery is not None and settings.service_discovery_enabled:
+        discovery_snapshot["enabled"] = True
+        resources.service_discovery_snapshot = discovery_snapshot
+        app.state.service_discovery_snapshot = discovery_snapshot
 
     catalog = resources.market_data_catalog or MarketDataCatalog(
         settings.market_data_path
