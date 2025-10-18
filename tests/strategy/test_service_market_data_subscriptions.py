@@ -56,7 +56,7 @@ class RecordingBootstrapper:
         )
 
 
-@pytest.mark.anyio("asyncio")
+@pytest.mark.anyio(backend="asyncio")
 async def test_strategy_resources_coordinate_market_data(strategy_settings_factory) -> None:
     helper = RecordingBootstrapper()
     settings = strategy_settings_factory({})
@@ -89,7 +89,7 @@ async def test_strategy_resources_coordinate_market_data(strategy_settings_facto
         strategy_origin="internal",
     )
 
-    await resources.seed_market_data_subscriptions()
+    assert await resources.seed_market_data_subscriptions() is True
     assert len(helper.ensured) == 1
     owner_id, symbol, timeframe, throttles, metadata = helper.ensured[0]
     assert owner_id == "strategy-service"
