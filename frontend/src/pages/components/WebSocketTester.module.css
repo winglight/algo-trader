@@ -84,10 +84,11 @@
 .textarea {
   border: 1px solid var(--color-border-subtle);
   border-radius: var(--radius-md);
-  background: rgba(15, 23, 42, 0.6);
+  background: var(--color-surface);
   color: var(--color-text-primary);
   padding: 12px;
   font-size: 0.95rem;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
 .textarea {
@@ -99,7 +100,7 @@
 .textarea:focus {
   outline: none;
   border-color: var(--color-primary);
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.2);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.18);
 }
 
 .connectionActions,
