@@ -4,7 +4,11 @@ import itertools
 
 import pytest
 
-from src.optimizer_service.backtest import BacktestDataset, GridSearchBacktestEngine
+from src.optimizer_service.backtest import (
+    BacktestDataset,
+    GridSearchBacktestEngine,
+    _dataset_granularity_minutes,
+)
 from src.optimizer_service.models import OptimizerParameterSpace, OptimizerTaskDefinition
 
 
@@ -167,3 +171,14 @@ async def test_grid_search_engine_expands_feature_combinations(dataset: Backtest
     horizon_rankings = result.metrics["rankings"]["horizon"]
     assert set(horizon_rankings) == {"5m", "10m", "30m", "1h", "2h"}
     assert all("return" in stats and "hit_rate" in stats for stats in horizon_rankings.values())
+
+
+def test_backtest_dataset_granularity_falls_back_to_explicit_value() -> None:
+    dataset = BacktestDataset(
+        symbol="TEST-G",
+        prices=[100.0, 101.0, 102.0],
+        frequency="custom",
+        granularity_minutes=2.5,
+    )
+    dataset.validate()
+    assert _dataset_granularity_minutes(dataset) == pytest.approx(2.5)
