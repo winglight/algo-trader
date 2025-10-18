@@ -217,3 +217,41 @@
   font-size: 12px;
   color: var(--color-text-tertiary);
 }
+
+.coverageNotice {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px;
+  border-radius: 12px;
+  border: 1px dashed var(--color-border-subtle);
+  background-color: var(--color-surface);
+  color: var(--color-text-secondary);
+}
+
+.coverageNoticeTitle {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--color-text-primary);
+}
+
+.coverageNoticeMessage {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.coverageNoticeLink {
+  color: var(--color-primary);
+  text-decoration: none;
+}
+
+.coverageNoticeLink:hover {
+  text-decoration: underline;
+}
+
+.coverageNoticeError {
+  margin: 0;
+  font-size: 12px;
+  color: #b91c1c;
+}

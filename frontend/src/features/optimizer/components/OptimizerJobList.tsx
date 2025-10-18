@@ -16,6 +16,7 @@ interface OptimizerJobListProps {
   domCoverageError?: string;
   onReloadDomCoverage?: () => void;
   onSelect: (jobId: string) => void;
+  showDomCoverage?: boolean;
 }
 
 const statusClassName: Record<OptimizerJobItem['status'], string> = {
@@ -116,6 +117,8 @@ const coverageStatusSummary = (
   return '等待加载 DOM 覆盖信息';
 };
 
+const MANUAL_DOCS_URL = '/docs/optimizer/dom-coverage';
+
 function OptimizerJobList({
   jobs,
   selectedId,
@@ -124,49 +127,77 @@ function OptimizerJobList({
   domCoverageStatus,
   domCoverageError,
   onReloadDomCoverage,
-  onSelect
+  onSelect,
+  showDomCoverage = true
 }: OptimizerJobListProps) {
   const latestCoverage = domCoverage[0] ?? null;
   const coverageSummary = coverageStatusSummary(domCoverageStatus, latestCoverage, domCoverageError);
+  const realtimeDomEnabled = fallbackMode === 'websocket';
+  const hasCoverageData = domCoverage.length > 0;
+  const shouldShowCoverageCard = showDomCoverage && realtimeDomEnabled && hasCoverageData;
+  const shouldShowCoverageNotice =
+    showDomCoverage && (!realtimeDomEnabled || !hasCoverageData || domCoverageStatus === 'failed');
+  const isLoadingCoverage = showDomCoverage && domCoverageStatus === 'loading';
   return (
     <PanelCard title="优化任务列表">
       <div className={styles.list}>
-        <div className={styles.coverageCard}>
-          <div className={styles.coverageHeader}>
-            <div>
-              <div className={styles.coverageTitle}>DOM 覆盖</div>
-              <div className={styles.coverageSubtitle}>{fallbackBadge(fallbackMode)}</div>
+        {shouldShowCoverageCard ? (
+          <div className={styles.coverageCard}>
+            <div className={styles.coverageHeader}>
+              <div>
+                <div className={styles.coverageTitle}>DOM 覆盖</div>
+                <div className={styles.coverageSubtitle}>{fallbackBadge(fallbackMode)}</div>
+              </div>
+              {onReloadDomCoverage ? (
+                <button type="button" className={styles.coverageAction} onClick={onReloadDomCoverage}>
+                  刷新
+                </button>
+              ) : null}
             </div>
-            {onReloadDomCoverage ? (
-              <button type="button" className={styles.coverageAction} onClick={onReloadDomCoverage}>
-                刷新
-              </button>
+            <div className={styles.coverageBody}>
+              <div>
+                <span className={styles.coverageLabel}>状态</span>
+                <span className={styles.coverageValue}>
+                  {domCoverageStatus === 'failed'
+                    ? '失败'
+                    : domCoverageStatus === 'loading'
+                    ? '加载中'
+                    : latestCoverage?.status ?? '暂无数据'}
+                </span>
+              </div>
+              <div>
+                <span className={styles.coverageLabel}>时间范围</span>
+                <span className={styles.coverageValue}>{formatCoverageRange(latestCoverage)}</span>
+              </div>
+              <div>
+                <span className={styles.coverageLabel}>样本数量</span>
+                <span className={styles.coverageValue}>
+                  {latestCoverage ? latestCoverage.samples.toLocaleString() : '--'}
+                </span>
+              </div>
+            </div>
+            <div className={styles.coverageFooter}>{coverageSummary}</div>
+          </div>
+        ) : null}
+        {shouldShowCoverageNotice ? (
+          <div className={styles.coverageNotice}>
+            <div className={styles.coverageNoticeTitle}>DOM 覆盖</div>
+            {isLoadingCoverage ? (
+              <p className={styles.coverageNoticeMessage}>正在刷新 DOM 覆盖信息...</p>
+            ) : (
+              <p className={styles.coverageNoticeMessage}>
+                数据需手动加载，查看{' '}
+                <a className={styles.coverageNoticeLink} href={MANUAL_DOCS_URL} target="_blank" rel="noreferrer">
+                  操作说明
+                </a>
+                。
+              </p>
+            )}
+            {domCoverageStatus === 'failed' && domCoverageError ? (
+              <p className={styles.coverageNoticeError}>{domCoverageError}</p>
             ) : null}
           </div>
-          <div className={styles.coverageBody}>
-            <div>
-              <span className={styles.coverageLabel}>状态</span>
-              <span className={styles.coverageValue}>
-                {domCoverageStatus === 'failed'
-                  ? '失败'
-                  : domCoverageStatus === 'loading'
-                  ? '加载中'
-                  : latestCoverage?.status ?? '暂无数据'}
-              </span>
-            </div>
-            <div>
-              <span className={styles.coverageLabel}>时间范围</span>
-              <span className={styles.coverageValue}>{formatCoverageRange(latestCoverage)}</span>
-            </div>
-            <div>
-              <span className={styles.coverageLabel}>样本数量</span>
-              <span className={styles.coverageValue}>
-                {latestCoverage ? latestCoverage.samples.toLocaleString() : '--'}
-              </span>
-            </div>
-          </div>
-          <div className={styles.coverageFooter}>{coverageSummary}</div>
-        </div>
+        ) : null}
         <div className={styles.summaryRow}>任务总数：{jobs.length}</div>
         {jobs.length === 0 ? (
           <div className={styles.empty}>暂无优化任务，计划运行后会自动创建并展示最新进度。</div>
