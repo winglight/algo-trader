@@ -1400,10 +1400,17 @@ class MarketDataService:
             ) from exc
 
         if not bars:
-            raise RealTimeDataUnavailableError(
-                f"IB returned no bar data for {snapshot_config.symbol}",
+            placeholder = self._build_placeholder_snapshot(
+                snapshot_config,
+                kind="bar",
                 reason="ib_no_data",
             )
+            async with self._state_lock:
+                self._historical_bars[snapshot_config.subscription_id] = []
+                self._latest_bar[snapshot_config.subscription_id] = dict(placeholder)
+            if not is_active:
+                await self._store_passive_config(snapshot_config)
+            return placeholder
 
         normalization_context = self._normalization_context(snapshot_config)
         bar_dicts: list[dict[str, Any]] = []
@@ -1542,11 +1549,8 @@ class MarketDataService:
         ) as stream:
             try:
                 snapshot = await stream.__anext__()
-            except StopAsyncIteration as exc:
-                raise RealTimeDataUnavailableError(
-                    f"IB returned no DOM data for {snapshot_config.symbol}",
-                    reason="ib_no_data",
-                ) from exc
+            except StopAsyncIteration:
+                snapshot = None
             except Exception as exc:
                 LOGGER.exception(
                     "Failed to fetch DOM snapshot for symbol lookup: %s",
@@ -1558,10 +1562,16 @@ class MarketDataService:
                 ) from exc
 
         if snapshot is None:
-            raise RealTimeDataUnavailableError(
-                f"IB returned no DOM data for {snapshot_config.symbol}",
+            placeholder = self._build_placeholder_snapshot(
+                snapshot_config,
+                kind="dom",
                 reason="ib_no_data",
             )
+            async with self._state_lock:
+                self._latest_dom[snapshot_config.subscription_id] = dict(placeholder)
+            if not is_active:
+                await self._store_passive_config(snapshot_config)
+            return placeholder
 
         payload = self._serialize_dom_snapshot(
             _SubscriptionHandle(self, snapshot_config, contract),
@@ -1624,15 +1634,12 @@ class MarketDataService:
         ) as stream:
             try:
                 tick = await stream.__anext__()
-            except StopAsyncIteration as exc:
+            except StopAsyncIteration:
                 LOGGER.warning(
                     "IB returned no ticker data for snapshot request",
                     extra=log_extra,
                 )
-                raise RealTimeDataUnavailableError(
-                    f"IB returned no ticker data for {snapshot_config.symbol}",
-                    reason="ib_no_data",
-                ) from exc
+                tick = None
             except Exception as exc:
                 LOGGER.exception(
                     "Failed to fetch ticker snapshot for symbol",
@@ -1648,10 +1655,16 @@ class MarketDataService:
                 "IB returned empty ticker payload for snapshot request",
                 extra=log_extra,
             )
-            raise RealTimeDataUnavailableError(
-                f"IB returned no ticker data for {snapshot_config.symbol}",
+            placeholder = self._build_placeholder_snapshot(
+                snapshot_config,
+                kind="ticker",
                 reason="ib_no_data",
             )
+            async with self._state_lock:
+                self._latest_price[snapshot_config.subscription_id] = dict(placeholder)
+            if not is_active:
+                await self._store_passive_config(snapshot_config)
+            return placeholder
 
         payload = self._serialize_price_tick(
             _SubscriptionHandle(self, snapshot_config, contract),
@@ -1662,6 +1675,65 @@ class MarketDataService:
         if not is_active:
             await self._store_passive_config(snapshot_config)
         return payload
+
+    def _build_placeholder_snapshot(
+        self,
+        config: MarketDataSubscription,
+        *,
+        kind: str,
+        reason: str,
+    ) -> dict[str, Any]:
+        base: dict[str, Any] = {
+            "subscription_id": config.subscription_id,
+            "symbol": config.symbol,
+            "sec_type": config.sec_type,
+            "exchange": config.exchange,
+            "currency": config.currency,
+            "local_symbol": config.local_symbol,
+            "status": "no_data",
+            "reason": reason,
+        }
+        if kind == "bar":
+            base.update(
+                {
+                    "timestamp": None,
+                    "open": None,
+                    "high": None,
+                    "low": None,
+                    "close": None,
+                    "volume": None,
+                }
+            )
+        elif kind == "dom":
+            depth = config.depth_rows or self.settings.default_depth_rows
+            base.update(
+                {
+                    "timestamp": None,
+                    "depth": depth,
+                    "bids": [],
+                    "asks": [],
+                }
+            )
+        elif kind == "ticker":
+            base.update(
+                {
+                    "timestamp": None,
+                    "bid": None,
+                    "ask": None,
+                    "last": None,
+                    "close": None,
+                    "bid_size": None,
+                    "ask_size": None,
+                    "last_size": None,
+                    "mid_price": None,
+                    "spread": None,
+                    "open": None,
+                    "high": None,
+                    "low": None,
+                    "volume": None,
+                }
+            )
+        return base
 
     async def _store_passive_config(self, config: MarketDataSubscription) -> None:
         async with self._subscriptions_lock:
