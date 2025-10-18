@@ -901,6 +901,10 @@ class MarketDataServiceResponseError(MarketDataServiceError):
 class MarketDataServiceUnavailable(MarketDataServiceError):
     """Raised when the downstream market data service cannot be reached."""
 
+    def __init__(self, message: str, *, retryable: bool = True) -> None:
+        super().__init__(message)
+        self.retryable = retryable
+
 
 class MarketDataServiceClient:
     """HTTP client wrapper for the downstream Market Data service."""
@@ -1250,9 +1254,15 @@ class MarketDataServiceClient:
         client = await self._ensure_client()
         try:
             response = await client.request(method, path, params=params, json=json)
+        except httpx.TimeoutException as exc:
+            raise MarketDataServiceUnavailable(
+                "Market data service request failed",
+                retryable=True,
+            ) from exc
         except httpx.RequestError as exc:
             raise MarketDataServiceUnavailable(
-                "Market data service request failed"
+                "Market data service request failed",
+                retryable=False,
             ) from exc
 
         if response.status_code >= 400:
