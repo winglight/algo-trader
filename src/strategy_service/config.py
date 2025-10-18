@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Mapping, Tuple
 
 from scripts._env_shared import _parse_env_file
-from scripts.pubsub_channels import resolve_market_data_channels, resolve_orders_channels
 
 __all__ = [
     "StrategyServiceSettings",
@@ -40,10 +39,10 @@ class StrategyServiceSettings:
     performance_periods: Tuple[str, ...] = ("day", "week", "month", "all")
     strategy_source_dir: str = "src/strategies"
     strategy_package: str = "src.strategies"
-    market_data_channel_prefix: str = ""
-    market_data_dom_channel: str = "market.dom"
-    market_data_ticker_channel: str = "market.ticker"
-    market_data_bar_channel: str = "market.bar"
+    market_data_channel_prefix: str | None = None
+    market_data_dom_channel: str | None = None
+    market_data_ticker_channel: str | None = None
+    market_data_bar_channel: str | None = None
     market_data_rest_base_url: str | None = None
     market_data_rest_timeout: float = 20.0
     market_data_rest_instruments: Tuple[Tuple[str, str | None], ...] = tuple()
@@ -52,9 +51,9 @@ class StrategyServiceSettings:
     market_data_bar_throttle_seconds: float | None = 1.0
     orders_service_base_url: str | None = None
     orders_service_timeout: float = 10.0
-    orders_channel_prefix: str = ""
-    orders_status_channel: str = "orders.status"
-    orders_fill_channel: str = "orders.fill"
+    orders_channel_prefix: str | None = None
+    orders_status_channel: str | None = None
+    orders_fill_channel: str | None = None
     service_registry_enabled: bool = True
     service_registry_name: str = "strategy"
     service_registry_scheme: str = "http"
@@ -107,6 +106,19 @@ def _coerce_optional_float(value: str | None, *, default: float | None) -> float
         return float(value)
     except ValueError:
         return default
+
+
+def _coerce_optional_str(value: str | None) -> str | None:
+    if value is None:
+        return None
+    return value.strip()
+
+
+def _select_env_value(env: Mapping[str, str], *keys: str) -> str | None:
+    for key in keys:
+        if key in env:
+            return env[key]
+    return None
 
 
 def _stringify_env_value(value: object) -> str:
@@ -221,25 +233,7 @@ def _build_strategy_env(env: Mapping[str, object] | None) -> dict[str, str]:
     baseline = load_strategy_example_defaults()
     explicit_env = _normalise_env(env)
 
-    helper_env = dict(baseline)
-    helper_env.update(explicit_env)
-
     merged: dict[str, str] = dict(baseline)
-    market_channels = resolve_market_data_channels(helper_env)
-    merged.update(market_channels)
-
-    orders_channels = resolve_orders_channels(helper_env)
-    merged.update(orders_channels)
-    merged["STRATEGY_ORDERS_CHANNEL_PREFIX"] = orders_channels[
-        "ORDERS_REDIS_CHANNEL_PREFIX"
-    ]
-    merged["STRATEGY_ORDERS_STATUS_CHANNEL"] = orders_channels[
-        "ORDERS_REDIS_STATUS_CHANNEL"
-    ]
-    merged["STRATEGY_ORDERS_FILL_CHANNEL"] = orders_channels[
-        "ORDERS_REDIS_FILL_CHANNEL"
-    ]
-
     merged.update(explicit_env)
     return merged
 
@@ -306,18 +300,42 @@ def load_strategy_service_settings(
         "STRATEGY_PACKAGE",
         defaults.strategy_package,
     )
-    market_data_channel_prefix = env_map.get(
-        "MARKET_DATA_REDIS_CHANNEL_PREFIX", defaults.market_data_channel_prefix
+    market_data_channel_prefix = _coerce_optional_str(
+        _select_env_value(
+            env_map,
+            "STRATEGY_MARKET_DATA_CHANNEL_PREFIX",
+            "MARKET_DATA_REDIS_CHANNEL_PREFIX",
+        )
     )
-    market_data_dom_channel = env_map.get(
-        "MARKET_DATA_REDIS_DOM_CHANNEL", defaults.market_data_dom_channel
+    if market_data_channel_prefix is None:
+        market_data_channel_prefix = defaults.market_data_channel_prefix
+    market_data_dom_channel = _coerce_optional_str(
+        _select_env_value(
+            env_map,
+            "STRATEGY_MARKET_DATA_DOM_CHANNEL",
+            "MARKET_DATA_REDIS_DOM_CHANNEL",
+        )
     )
-    market_data_ticker_channel = env_map.get(
-        "MARKET_DATA_REDIS_TICKER_CHANNEL", defaults.market_data_ticker_channel
+    if market_data_dom_channel is None:
+        market_data_dom_channel = defaults.market_data_dom_channel
+    market_data_ticker_channel = _coerce_optional_str(
+        _select_env_value(
+            env_map,
+            "STRATEGY_MARKET_DATA_TICKER_CHANNEL",
+            "MARKET_DATA_REDIS_TICKER_CHANNEL",
+        )
     )
-    market_data_bar_channel = env_map.get(
-        "MARKET_DATA_REDIS_BAR_CHANNEL", defaults.market_data_bar_channel
+    if market_data_ticker_channel is None:
+        market_data_ticker_channel = defaults.market_data_ticker_channel
+    market_data_bar_channel = _coerce_optional_str(
+        _select_env_value(
+            env_map,
+            "STRATEGY_MARKET_DATA_BAR_CHANNEL",
+            "MARKET_DATA_REDIS_BAR_CHANNEL",
+        )
     )
+    if market_data_bar_channel is None:
+        market_data_bar_channel = defaults.market_data_bar_channel
     market_data_rest_base_url = env_map.get(
         "STRATEGY_MARKET_DATA_BASE_URL",
         defaults.market_data_rest_base_url or "",
@@ -354,15 +372,33 @@ def load_strategy_service_settings(
     )
     if orders_service_timeout is None or orders_service_timeout <= 0:
         orders_service_timeout = defaults.orders_service_timeout
-    orders_channel_prefix = env_map.get(
-        "STRATEGY_ORDERS_CHANNEL_PREFIX", defaults.orders_channel_prefix
+    orders_channel_prefix = _coerce_optional_str(
+        _select_env_value(
+            env_map,
+            "STRATEGY_ORDERS_CHANNEL_PREFIX",
+            "ORDERS_REDIS_CHANNEL_PREFIX",
+        )
     )
-    orders_status_channel = env_map.get(
-        "STRATEGY_ORDERS_STATUS_CHANNEL", defaults.orders_status_channel
+    if orders_channel_prefix is None:
+        orders_channel_prefix = defaults.orders_channel_prefix
+    orders_status_channel = _coerce_optional_str(
+        _select_env_value(
+            env_map,
+            "STRATEGY_ORDERS_STATUS_CHANNEL",
+            "ORDERS_REDIS_STATUS_CHANNEL",
+        )
     )
-    orders_fill_channel = env_map.get(
-        "STRATEGY_ORDERS_FILL_CHANNEL", defaults.orders_fill_channel
+    if orders_status_channel is None:
+        orders_status_channel = defaults.orders_status_channel
+    orders_fill_channel = _coerce_optional_str(
+        _select_env_value(
+            env_map,
+            "STRATEGY_ORDERS_FILL_CHANNEL",
+            "ORDERS_REDIS_FILL_CHANNEL",
+        )
     )
+    if orders_fill_channel is None:
+        orders_fill_channel = defaults.orders_fill_channel
     service_registry_enabled = _coerce_bool(
         env_map.get("STRATEGY_SERVICE_REGISTRY_ENABLED"),
         default=defaults.service_registry_enabled,
