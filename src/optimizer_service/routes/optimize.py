@@ -6,12 +6,13 @@ from datetime import datetime
 import os
 from pathlib import Path
 import re
-from typing import Iterable
+from typing import Iterable, Mapping
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 
 from ..metadata import describe_dom_storage, list_dom_symbols
-from ..plan_store import OptimizerPlanStore
+from ..models import OptimizerJobRequest, OptimizerParameterSpace
+from ..plan_store import OptimizerPlan, OptimizerPlanStore
 from ..schemas import (
     OptimizerMetadataResponse,
     OptimizerParameterGroupsResponse,
@@ -317,14 +318,70 @@ async def stop_plan(plan_id: str, request: Request) -> OptimizerPlanResponse:
 @router.post("/plans/{plan_id}/run", response_model=OptimizerPlanRunResponse)
 async def run_plan(plan_id: str, request: Request) -> OptimizerPlanRunResponse:
     store = _get_plan_store(request)
+    service = _get_service(request)
     try:
-        report = await store.run_plan(plan_id)
         plan = await store.get_plan(plan_id)
+        job_request = _build_job_request_from_plan(plan)
+        snapshot = await service.submit_job(job_request)
+        report = await store.run_plan(
+            plan_id,
+            job_id=snapshot.job_id,
+            parameter_space=job_request.parameter_space,
+        )
     except KeyError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return OptimizerPlanRunResponse(
         plan=OptimizerPlanModel.from_domain(plan),
         report=OptimizerPlanReportModel.from_domain(report),
+    )
+
+
+def _build_job_request_from_plan(plan: OptimizerPlan) -> OptimizerJobRequest:
+    """Construct an :class:`OptimizerJobRequest` from ``plan`` settings."""
+
+    if not plan.strategy:
+        raise ValueError("计划缺少策略标识，无法执行优化任务")
+
+    parameters = dict(plan.parameters or {})
+    parameter_space_raw = parameters.get("parameter_space")
+    if parameter_space_raw is None:
+        if "base" in parameters or "features" in parameters:
+            parameter_space_raw = parameters
+        else:
+            parameter_space_raw = {"base": parameters, "features": {}}
+    parameter_space = OptimizerParameterSpace.from_raw(parameter_space_raw)
+
+    objective_value = parameters.get("objective")
+    objective = str(objective_value).strip() if objective_value else "sharpe"
+
+    metadata: dict[str, object] = {}
+    raw_metadata = parameters.get("metadata")
+    if isinstance(raw_metadata, Mapping):
+        metadata.update(raw_metadata)
+    metadata.setdefault("plan_id", plan.id)
+    metadata.setdefault("plan", {"id": plan.id, "name": plan.name})
+    metadata.setdefault("strategy", plan.strategy)
+    metadata.setdefault("symbol", plan.symbol)
+    if plan.start_date and "start" not in metadata:
+        metadata["start"] = plan.start_date
+    if plan.end_date and "end" not in metadata:
+        metadata["end"] = plan.end_date
+    if plan.frequency_minutes is not None and "frequency" not in metadata:
+        metadata["frequency"] = plan.frequency_minutes
+    if plan.iterations is not None and "limit" not in metadata:
+        metadata["limit"] = plan.iterations
+    if plan.base_metrics and "base_metrics" not in metadata:
+        metadata["base_metrics"] = list(plan.base_metrics)
+    if plan.feature_metrics and "feature_metrics" not in metadata:
+        metadata["feature_metrics"] = list(plan.feature_metrics)
+
+    return OptimizerJobRequest(
+        strategy_id=plan.strategy,
+        parameter_space=parameter_space,
+        objective=objective,
+        metadata=metadata,
     )
 
 
