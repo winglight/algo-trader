@@ -1,7 +1,9 @@
 import React from 'react';
 import { JSDOM } from 'jsdom';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { Provider } from 'react-redux';
+import { configureStore } from '@reduxjs/toolkit';
 import { renderToString } from 'react-dom/server';
 import OptimizerPlanDetail from './OptimizerPlanDetail';
 import type { OptimizerPlan, OptimizerPlanReport } from './types';
@@ -22,6 +24,10 @@ const { window } = dom;
 (globalThis as unknown as Record<string, unknown>).cancelAnimationFrame =
   window.cancelAnimationFrame?.bind(window) ?? ((id: number) => clearTimeout(id));
 
+const ensureDocument = () => {
+  (globalThis as unknown as Record<string, unknown>).document = window.document;
+};
+
 type Assertion = (condition: unknown, message: string) => asserts condition;
 
 const assert: Assertion = (condition, message) => {
@@ -29,6 +35,13 @@ const assert: Assertion = (condition, message) => {
     throw new Error(message);
   }
 };
+
+const createStore = (token: string | null = null) =>
+  configureStore({
+    reducer: {
+      auth: () => ({ token })
+    }
+  });
 
 const plan: OptimizerPlan = {
   id: 'plan-1',
@@ -73,37 +86,42 @@ const report: OptimizerPlanReport = {
 };
 
 const html = renderToString(
-  <OptimizerPlanDetail
-    plan={plan}
-    reports={[report]}
-    reportsStatus="succeeded"
-    runStatus="idle"
-    stopTaskStatus="idle"
-    onRun={() => undefined}
-    onEdit={() => undefined}
-    onStart={() => undefined}
-    onStop={() => undefined}
-    onDelete={() => undefined}
-  />
+  <Provider store={createStore()}>
+    <OptimizerPlanDetail
+      plan={plan}
+      reports={[report]}
+      reportsStatus="succeeded"
+      runStatus="idle"
+      stopTaskStatus="idle"
+      onRun={() => undefined}
+      onEdit={() => undefined}
+      onStart={() => undefined}
+      onStop={() => undefined}
+      onDelete={() => undefined}
+    />
+  </Provider>
 );
 
 assert(html.includes('导出 CSV'), '计划详情应提供 CSV 导出按钮');
 assert(html.includes('最近执行记录'), '计划详情应展示历史记录区域');
 assert(html.includes('查看报告/执行记录'), '计划详情应提供报告模态入口按钮');
+assert(html.includes('区间统计'), '计划详情应展示区间统计信息');
 
 const fallbackHtml = renderToString(
-  <OptimizerPlanDetail
-    plan={{ ...plan, strategy: '  ' }}
-    reports={[report]}
-    reportsStatus="succeeded"
-    runStatus="idle"
-    stopTaskStatus="idle"
-    onRun={() => undefined}
-    onEdit={() => undefined}
-    onStart={() => undefined}
-    onStop={() => undefined}
-    onDelete={() => undefined}
-  />
+  <Provider store={createStore()}>
+    <OptimizerPlanDetail
+      plan={{ ...plan, strategy: '  ' }}
+      reports={[report]}
+      reportsStatus="succeeded"
+      runStatus="idle"
+      stopTaskStatus="idle"
+      onRun={() => undefined}
+      onEdit={() => undefined}
+      onStart={() => undefined}
+      onStop={() => undefined}
+      onDelete={() => undefined}
+    />
+  </Provider>
 );
 
 assert(fallbackHtml.includes('未指定'), '计划详情应在策略缺失时展示默认标签');
@@ -123,135 +141,157 @@ await (async () => {
   const stopCalls: number[] = [];
   const stopTaskCalls: string[] = [];
 
-  const user = userEvent.setup();
+    const user = userEvent.setup({ document: window.document });
 
-  const { rerender, unmount } = render(
-    <OptimizerPlanDetail
-      {...baseProps}
-      plan={{ ...plan, isActive: false }}
-      onStart={() => {
-        startCalls.push(Date.now());
-      }}
-      onStop={() => {
-        stopCalls.push(Date.now());
-      }}
-      onStopTask={(taskId) => {
-        stopTaskCalls.push(taskId);
-      }}
-    />
+    const store = createStore();
+
+    ensureDocument();
+
+  const view = render(
+    <Provider store={store}>
+      <OptimizerPlanDetail
+        {...baseProps}
+        plan={{ ...plan, isActive: false }}
+        onStart={() => {
+          startCalls.push(Date.now());
+        }}
+        onStop={() => {
+          stopCalls.push(Date.now());
+        }}
+        onStopTask={(taskId) => {
+          stopTaskCalls.push(taskId);
+        }}
+      />
+    </Provider>
   );
 
-  const startButton = screen.getByRole('button', { name: '启动' });
+  const startButton = view.getByRole('button', { name: '启动' });
   await user.click(startButton);
   assert(startCalls.length === 1, '启动按钮应触发 onStart 回调');
 
-  rerender(
-    <OptimizerPlanDetail
-      {...baseProps}
-      plan={{ ...plan, isActive: true }}
-      onStart={() => {
-        startCalls.push(Date.now());
-      }}
-      onStop={() => {
-        stopCalls.push(Date.now());
-      }}
-      onStopTask={(taskId) => {
-        stopTaskCalls.push(taskId);
-      }}
-    />
+  view.rerender(
+    <Provider store={store}>
+      <OptimizerPlanDetail
+        {...baseProps}
+        plan={{ ...plan, isActive: true }}
+        onStart={() => {
+          startCalls.push(Date.now());
+        }}
+        onStop={() => {
+          stopCalls.push(Date.now());
+        }}
+        onStopTask={(taskId) => {
+          stopTaskCalls.push(taskId);
+        }}
+      />
+    </Provider>
   );
 
-  assert(screen.queryByRole('button', { name: '启动' }) == null, '激活状态下不应展示启动按钮');
+  assert(view.queryByRole('button', { name: '启动' }) == null, '激活状态下不应展示启动按钮');
 
-  const stopButton = screen.getByRole('button', { name: '停止' });
+  const stopButton = view.getByRole('button', { name: '停止' });
   await user.click(stopButton);
   assert(stopCalls.length === 1, '停止按钮应触发 onStop 回调');
 
-  rerender(
-    <OptimizerPlanDetail
-      {...baseProps}
-      plan={{ ...plan, isActive: false }}
-      onStop={() => {
-        stopCalls.push(Date.now());
-      }}
-    />
+  view.rerender(
+    <Provider store={store}>
+      <OptimizerPlanDetail
+        {...baseProps}
+        plan={{ ...plan, isActive: false }}
+        onStop={() => {
+          stopCalls.push(Date.now());
+        }}
+      />
+    </Provider>
   );
 
-  assert(screen.queryByRole('button', { name: '启动' }) == null, '缺少 onStart 时不应渲染启动按钮');
+  assert(view.queryByRole('button', { name: '启动' }) == null, '缺少 onStart 时不应渲染启动按钮');
 
-  rerender(
-    <OptimizerPlanDetail
-      {...baseProps}
-      plan={{ ...plan, isActive: true }}
-      onStart={() => {
-        startCalls.push(Date.now());
-      }}
-    />
+  view.rerender(
+    <Provider store={store}>
+      <OptimizerPlanDetail
+        {...baseProps}
+        plan={{ ...plan, isActive: true }}
+        onStart={() => {
+          startCalls.push(Date.now());
+        }}
+      />
+    </Provider>
   );
 
-  assert(screen.queryByRole('button', { name: '停止' }) == null, '缺少 onStop 时不应渲染停止按钮');
+  assert(view.queryByRole('button', { name: '停止' }) == null, '缺少 onStop 时不应渲染停止按钮');
 
-  unmount();
+  view.unmount();
   await cleanup();
 })();
 
-await (async () => {
-  const runningReport: OptimizerPlanReport = {
-    ...report,
-    state: 'running',
-    completedAt: null
-  };
+  await (async () => {
+    const runningReport: OptimizerPlanReport = {
+      ...report,
+      state: 'running',
+      completedAt: null
+    };
 
-  const user = userEvent.setup();
+    const user = userEvent.setup({ document: window.document });
 
-  const onRunCalls: number[] = [];
-  const onStopTaskCalls: string[] = [];
+    const onRunCalls: number[] = [];
+    const onStopTaskCalls: string[] = [];
 
-  render(
-    <OptimizerPlanDetail
-      plan={plan}
-      reports={[runningReport]}
-      reportsStatus="succeeded"
-      runStatus="idle"
-      stopTaskStatus="idle"
-      onRun={() => {
-        onRunCalls.push(Date.now());
-      }}
-      onStopTask={(taskId) => {
-        onStopTaskCalls.push(taskId);
-      }}
-    />
-  );
+    ensureDocument();
 
-  const stopTaskButton = screen.getByRole('button', { name: '停止任务' });
-  await user.click(stopTaskButton);
+    const store = createStore();
 
-  assert(onRunCalls.length === 0, '运行中任务时不应触发 onRun');
-  assert(onStopTaskCalls.length === 1 && onStopTaskCalls[0] === runningReport.taskId, '停止任务按钮应传递任务 ID');
+    const view = render(
+      <Provider store={store}>
+        <OptimizerPlanDetail
+          plan={plan}
+          reports={[runningReport]}
+          reportsStatus="succeeded"
+          runStatus="idle"
+          stopTaskStatus="idle"
+          onRun={() => {
+            onRunCalls.push(Date.now());
+          }}
+          onStopTask={(taskId) => {
+            onStopTaskCalls.push(taskId);
+          }}
+        />
+      </Provider>
+    );
 
-  await cleanup();
-})();
+    const stopTaskButton = view.getByRole('button', { name: '停止任务' });
+    await user.click(stopTaskButton);
 
-await (async () => {
-  const runningReport: OptimizerPlanReport = {
-    ...report,
-    state: 'running',
-    completedAt: null
-  };
+    assert(onRunCalls.length === 0, '运行中任务时不应触发 onRun');
+    assert(onStopTaskCalls.length === 1 && onStopTaskCalls[0] === runningReport.taskId, '停止任务按钮应传递任务 ID');
 
-  render(
-    <OptimizerPlanDetail
-      plan={plan}
-      reports={[runningReport]}
-      reportsStatus="succeeded"
-      runStatus="idle"
-      stopTaskStatus="loading"
-    />
-  );
+    await cleanup();
+  })();
 
-  const stopTaskButton = screen.getByRole('button', { name: '停止中...' });
-  assert(stopTaskButton.hasAttribute('disabled'), '停止中时按钮应禁用');
+  await (async () => {
+    const runningReport: OptimizerPlanReport = {
+      ...report,
+      state: 'running',
+      completedAt: null
+    };
 
-  await cleanup();
-})();
+    ensureDocument();
+
+    const view = render(
+      <Provider store={createStore()}>
+        <OptimizerPlanDetail
+          plan={plan}
+          reports={[runningReport]}
+          reportsStatus="succeeded"
+          runStatus="idle"
+          stopTaskStatus="loading"
+        />
+      </Provider>
+    );
+
+    const stopTaskButton = view.getByRole('button', { name: '停止中...' });
+    assert(stopTaskButton.hasAttribute('disabled'), '停止中时按钮应禁用');
+
+    await cleanup();
+  })();
 

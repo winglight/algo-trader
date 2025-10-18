@@ -61,7 +61,7 @@ class ManagedWebSocket {
 
   private nextSubscriberId = 1;
 
-  private reconnectTimer: number | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly baseReconnectDelay = 5000;
 
   private reconnectDelayMs = this.baseReconnectDelay;
