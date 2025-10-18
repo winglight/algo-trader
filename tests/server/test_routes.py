@@ -1036,13 +1036,14 @@ def strategy_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
 def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
     job_payload = {
         "job_id": "demo-job",
+        "plan_id": "plan-1",
         "strategy_id": "mean-reversion",
         "objective": "sharpe",
         "status": "completed",
         "progress": 1.0,
         "created_at": "2024-06-14T00:00:00+00:00",
         "updated_at": "2024-06-14T00:05:00+00:00",
-        "metadata": {"requested_by": "qa", "symbol": "ESM4"},
+        "metadata": {"requested_by": "qa", "symbol": "ESM4", "plan_id": "plan-1"},
         "parameter_space": {"base": {"lookback": [5, 10]}, "features": {}},
         "result": {
             "best_parameters": {"lookback": 5},
@@ -1756,6 +1757,7 @@ def test_optimizer_proxy_routes(
     assert submission.status_code == 202
     job_payload = submission.json()["job"]
     assert job_payload["job_id"] == "demo-job"
+    assert job_payload["plan_id"] == "plan-1"
     assert job_payload["status"] == "completed"
 
     metadata = client.get("/optimizer/metadata", headers=headers)

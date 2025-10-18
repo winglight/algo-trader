@@ -239,6 +239,7 @@ class OptimizerJobPayload(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     job_id: str = Field(..., description="Unique identifier for the optimizer job")
+    plan_id: str = Field(..., description="Identifier of the plan associated with the job")
     strategy_id: str = Field(..., description="Strategy identifier referenced by the job")
     objective: str = Field(..., description="Objective key used for optimisation")
     status: str = Field(..., description="Current job status as reported downstream")

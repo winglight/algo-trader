@@ -4,6 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from src.database.engine import create_async_engine
+from src.database.settings import DatabaseSettings
 from src.optimizer_service import (
     OptimizerJobRequest,
     OptimizerJobStatus,
@@ -16,6 +18,8 @@ from src.optimizer_service.routes.optimize import (
     _SIMULATOR_STRATEGY_ID,
     run_plan,
 )
+from src.optimizer_service.repository import OPTIMIZER_JOBS_SCHEMA, OptimizerJobRepository
+from src.optimizer_service.routes.optimize import run_plan
 from src.optimizer_service.service import OptimizerEngine
 from starlette.requests import Request
 
@@ -294,3 +298,35 @@ async def test_run_plan_without_strategy_uses_default_identifier() -> None:
     assert reports[0].runtime["actual_total_combinations"] == 2
     assert reports[0].runtime["tests_per_second"] > 0
     assert len(reports[0].report["combinations"]) == 2
+
+
+@pytest.mark.anyio("asyncio")
+async def test_service_startup_restores_plan_identifier() -> None:
+    db_settings = DatabaseSettings(dsn="sqlite+memory://")
+    engine = create_async_engine(db_settings)
+
+    async with engine.begin() as session:
+        await session.execute(OPTIMIZER_JOBS_SCHEMA)
+
+    repository = OptimizerJobRepository(engine.session_factory())
+    settings = OptimizerServiceSettings()
+    service = OptimizerService(settings=settings, repository=repository)
+
+    request = OptimizerJobRequest(
+        strategy_id="mean-reversion",
+        parameter_space=OptimizerParameterSpace(base={"alpha": [0.1]}, features={}),
+        metadata={"plan_id": "plan-xyz"},
+        plan_id="plan-xyz",
+    )
+
+    snapshot = await service.submit_job(request)
+    await service.shutdown()
+
+    restored = OptimizerService(settings=settings, repository=repository)
+    await restored.startup()
+
+    reloaded = await restored.get_job(snapshot.job_id)
+    assert reloaded is not None
+    assert reloaded.plan_id == "plan-xyz"
+
+    await engine.dispose()

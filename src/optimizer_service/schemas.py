@@ -138,6 +138,7 @@ class OptimizerJobSubmission(BaseModel):
     )
     objective: str = Field(default="sharpe", description="Optimisation objective key")
     metadata: Mapping[str, Any] = Field(default_factory=dict)
+    plan_id: str | None = Field(None, description="Optional optimizer plan identifier")
     job_id: str | None = Field(None, description="Optional client-supplied job identifier")
 
     def to_request(self) -> OptimizerJobRequest:
@@ -146,6 +147,7 @@ class OptimizerJobSubmission(BaseModel):
             parameter_space=self.parameter_space.to_domain(),
             objective=self.objective,
             metadata=dict(self.metadata),
+            plan_id=self.plan_id,
             job_id=self.job_id,
         )
 
@@ -172,6 +174,7 @@ class OptimizerJobModel(BaseModel):
     """Serializer for optimizer job snapshots."""
 
     job_id: str
+    plan_id: str
     strategy_id: str
     objective: str
     status: OptimizerJobStatus
@@ -192,6 +195,7 @@ class OptimizerJobModel(BaseModel):
         )
         return cls(
             job_id=snapshot.job_id,
+            plan_id=snapshot.plan_id,
             strategy_id=snapshot.strategy_id,
             objective=snapshot.objective,
             status=snapshot.status,
