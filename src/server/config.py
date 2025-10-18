@@ -498,9 +498,16 @@ def _service_url_from_discovery(
     discovered: Mapping[str, ServiceInstance | None],
     fallback: str | None,
 ) -> str | None:
-    instance = discovered.get(name)
-    url = build_service_url(instance, default=fallback) if instance else fallback
-    return url or None
+    """Resolve a service URL preferring discovery entries when available."""
+
+    if name in discovered:
+        instance = discovered.get(name)
+        if instance is None:
+            return None
+        url = build_service_url(instance)
+        return url or None
+
+    return fallback or None
 
 
 def load_app_settings(

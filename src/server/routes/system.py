@@ -106,7 +106,11 @@ async def list_services(request: Request) -> dict:
         headers=headers,
     )
     results = await aggregator.collect(include_spec=False)
-    return {"services": [result.to_summary() for result in results]}
+    discovery_snapshot = getattr(request.app.state, "service_discovery_snapshot", None)
+    return {
+        "services": [result.to_summary() for result in results],
+        "discovery": discovery_snapshot,
+    }
 
 
 @router.get("/logs", summary="Query application log entries")
