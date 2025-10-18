@@ -24,10 +24,17 @@ const job: OptimizerJobItem = {
         index: 1,
         feature: 'base',
         parameters: {},
-        metrics: { sharpeRatio: 1.5, maxDrawdown: 0.1, totalReturn: 0.2, score: 95 }
+        metrics: { sharpeRatio: 1.5, maxDrawdown: 0.1, totalReturn: 0.2, score: 95, horizons: {} }
       }
     ],
-    rankings: { sharpeRatio: [], totalReturn: [], maxDrawdown: [] },
+    rankings: {
+      sharpeRatio: { overall: [], horizons: {} },
+      totalReturn: { overall: [], horizons: {} },
+      maxDrawdown: { overall: [], horizons: {} }
+    },
+    horizonMetrics: {
+      '1d': { sharpeRatio: 1.2, maxDrawdown: 0.08, totalReturn: 0.18, score: 90 }
+    },
     combinationCount: 1
   },
   error: null

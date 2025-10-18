@@ -20,30 +20,58 @@ const formatParameters = (parameters: Record<string, unknown>): string => {
   }
 };
 
+const sanitizeCsvValue = (value: unknown): string => {
+  if (value === null || value === undefined) {
+    return '';
+  }
+  const text = String(value);
+  if (text.includes(',') || text.includes('"') || text.includes('\n')) {
+    return `"${text.replace(/"/g, '""')}"`;
+  }
+  return text;
+};
+
 export const combinationsToCsv = (combinations: OptimizerCombinationResult[]): string => {
-  const header = ['index', 'feature', 'sharpe_ratio', 'max_drawdown', 'total_return', 'score', 'parameters'];
+  const horizonKeys = Array.from(
+    combinations.reduce<Set<string>>((acc, combo) => {
+      Object.keys(combo.metrics.horizons ?? {}).forEach((key) => acc.add(key));
+      return acc;
+    }, new Set<string>())
+  );
+  const horizonHeaders = horizonKeys.flatMap((horizon) => [
+    `horizon:${horizon}:sharpe_ratio`,
+    `horizon:${horizon}:max_drawdown`,
+    `horizon:${horizon}:total_return`,
+    `horizon:${horizon}:score`
+  ]);
+  const header = [
+    'index',
+    'feature',
+    'sharpe_ratio',
+    'max_drawdown',
+    'total_return',
+    'score',
+    ...horizonHeaders,
+    'parameters'
+  ];
   const rows = combinations.map((combo) => {
-    const values = [
+    const horizonValues = horizonKeys.flatMap((horizon) => {
+      const metrics = combo.metrics.horizons[horizon];
+      return metrics
+        ? [metrics.sharpeRatio, metrics.maxDrawdown, metrics.totalReturn, metrics.score]
+        : ['', '', '', ''];
+    });
+    const values: unknown[] = [
       combo.index,
       combo.feature ?? 'base',
       combo.metrics.sharpeRatio,
       combo.metrics.maxDrawdown,
       combo.metrics.totalReturn,
       combo.metrics.score,
+      ...horizonValues,
       formatParameters(combo.parameters)
     ];
-    return values
-      .map((value) => {
-        if (value === null || value === undefined) {
-          return '';
-        }
-        const text = String(value);
-        if (text.includes(',') || text.includes('"') || text.includes('\n')) {
-          return `"${text.replace(/"/g, '""')}"`;
-        }
-        return text;
-      })
-      .join(',');
+    return values.map(sanitizeCsvValue).join(',');
   });
   return [header.join(','), ...rows].join('\n');
 };

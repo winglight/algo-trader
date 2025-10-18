@@ -7,11 +7,15 @@ export interface OptimizerParameterSpace {
   features: Record<string, Record<string, unknown[]>>;
 }
 
-export interface OptimizerCombinationMetrics {
+export interface OptimizerMetricSet {
   sharpeRatio: number;
   maxDrawdown: number;
   totalReturn: number;
   score: number;
+}
+
+export interface OptimizerCombinationMetrics extends OptimizerMetricSet {
+  horizons: Record<string, OptimizerMetricSet>;
 }
 
 export interface OptimizerCombinationResult {
@@ -21,10 +25,15 @@ export interface OptimizerCombinationResult {
   metrics: OptimizerCombinationMetrics;
 }
 
+export interface OptimizerMetricRankings {
+  overall: number[];
+  horizons: Record<string, number[]>;
+}
+
 export interface OptimizerResultRankings {
-  sharpeRatio: number[];
-  totalReturn: number[];
-  maxDrawdown: number[];
+  sharpeRatio: OptimizerMetricRankings;
+  totalReturn: OptimizerMetricRankings;
+  maxDrawdown: OptimizerMetricRankings;
 }
 
 export interface OptimizerJobResultSnapshot {
@@ -34,6 +43,7 @@ export interface OptimizerJobResultSnapshot {
   completedAt: string;
   combinations: OptimizerCombinationResult[];
   rankings: OptimizerResultRankings;
+  horizonMetrics: Record<string, OptimizerMetricSet>;
   combinationCount: number;
 }
 
