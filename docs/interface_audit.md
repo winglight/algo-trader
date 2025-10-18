@@ -78,5 +78,5 @@
 
 1. **查看主程序日志：** 已在 Account 转发逻辑中增加详细日志，一旦下游返回 4xx/5xx 或网络失败，`src/server/account.py` 会打印请求方法、路径、完整 URL 以及 Account 服务的错误明细，便于确认是否因为 Base URL 配置错误而访问到了 `/summary`、`/positions` 等不存在的路径。【F:src/server/account.py†L118-L165】
 2. **关注路由层告警：** 当主程序回退到本地兜底数据时，会输出清晰的 warning/error 日志，标记是“客户端未配置”、“服务发现缺失”还是下游报错，可在日志中直接定位具体原因。【F:src/server/routes/account.py†L41-L305】
-3. **验证环境变量：** 若日志提示 `account_service.warning` 或 `account_service.url` 异常，请检查 `ACCOUNT_SERVICE_URL` 是否指向 Account 微服务的根地址（例如 `http://localhost:9001/account`），必要时调整为服务的基础域名（如 `http://localhost:9001`）。
+3. **确认服务发现注册：** 若日志提示 `account_service.warning` 或 `account_service.url` 异常，请在 `/system/services` 或 Redis 注册表中核对 `account` 实例是否在线，并确保其上报的地址正确（例如基础域名 `http://localhost:9001` 而非具体资源路径）。
 4. **重试并比对：** 修正配置后再次访问 `/account/summary` 等接口，若仍返回 404，可结合日志中的 `account_service.url` 与下游服务路由列表逐项核对，确认路径前缀是否匹配。
