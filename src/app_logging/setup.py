@@ -10,7 +10,7 @@ from typing import Any
 
 from .config import LoggingConfig
 from .context import ContextRequestIdManager, RequestIdFilter
-from .ib_filters import IBError300Filter
+from .ib_filters import IBError300Filter, IBCancelMktDepthFilter
 
 __all__ = ["setup_logging"]
 
@@ -76,8 +76,10 @@ def setup_logging(config: LoggingConfig) -> logging.Logger:
     manager = ContextRequestIdManager()
     request_id_filter = RequestIdFilter(manager)
     ib_filter = IBError300Filter()
+    ib_cancel_filter = IBCancelMktDepthFilter()
     handler.addFilter(request_id_filter)
     handler.addFilter(ib_filter)
+    handler.addFilter(ib_cancel_filter)
 
     formatter: logging.Formatter
     if config.json_format:
