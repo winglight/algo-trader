@@ -194,6 +194,21 @@ def _default_content() -> str:
         "STRATEGY_ORDERS_CHANNEL_PREFIX": strategy_orders_channel_prefix,
         "STRATEGY_ORDERS_STATUS_CHANNEL": strategy_orders_status_channel,
         "STRATEGY_ORDERS_FILL_CHANNEL": strategy_orders_fill_channel,
+        "STRATEGY_SERVICE_REGISTRY_ENABLED": service_settings.service_registry_enabled,
+        "STRATEGY_SERVICE_REGISTRY_NAME": service_settings.service_registry_name,
+        "STRATEGY_SERVICE_REGISTRY_SCHEME": service_settings.service_registry_scheme,
+        "STRATEGY_SERVICE_REGISTRY_HOST": service_settings.service_registry_host,
+        "STRATEGY_SERVICE_REGISTRY_PORT": service_settings.service_registry_port,
+        "STRATEGY_SERVICE_REGISTRY_URL": service_settings.service_registry_url or "",
+        "STRATEGY_SERVICE_REGISTRY_KEY": service_settings.service_registry_key,
+        "STRATEGY_SERVICE_REGISTRY_HEARTBEAT": service_settings.service_registry_heartbeat,
+        "STRATEGY_SERVICE_DISCOVERY_ENABLED": service_settings.service_discovery_enabled,
+        "STRATEGY_SERVICE_DISCOVERY_REGISTRY_KEY": (
+            service_settings.service_discovery_registry_key
+        ),
+        "STRATEGY_ORDERS_SERVICE_NAME": service_settings.orders_service_name,
+        "STRATEGY_RISK_SERVICE_NAME": service_settings.risk_service_name,
+        "STRATEGY_MARKET_DATA_SERVICE_NAME": service_settings.market_data_service_name,
         "MARIADB_ECHO": mariadb_echo_normalised,
     }
 
