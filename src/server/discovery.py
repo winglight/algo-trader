@@ -176,15 +176,24 @@ class RedisServiceDiscovery(ServiceDiscovery):
         }
 
 
-def normalize_service_url(url: str | None) -> str | None:
-    """Return a trimmed service URL or ``None`` when empty."""
+def normalize_service_url(url: str | None, *, default_scheme: str = "http") -> str | None:
+    """Return a normalized service URL or ``None`` when the input is empty."""
 
     if url is None:
         return None
+
     text = url.strip()
     if not text:
         return None
-    return text.rstrip("/")
+
+    normalized = text
+    if "://" not in normalized:
+        stripped = normalized.lstrip("/")
+        if not stripped:
+            return None
+        normalized = f"{default_scheme}://{stripped}"
+
+    return normalized.rstrip("/")
 
 
 def build_service_url(
