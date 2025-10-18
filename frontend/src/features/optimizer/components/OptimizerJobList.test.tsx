@@ -37,6 +37,17 @@ const renderList = (override: Partial<React.ComponentProps<typeof OptimizerJobLi
   );
 };
 
+const emptyHtml = renderList({});
+
+assert(
+  emptyHtml.includes('数据需手动加载'),
+  'should show manual load message when no DOM coverage data is available'
+);
+assert(
+  emptyHtml.includes('操作说明'),
+  'manual load message should provide documentation link'
+);
+
 const successHtml = renderList({
   domCoverage: [
     {
@@ -70,4 +81,18 @@ const failureHtml = renderList({
 assert(
   failureHtml.includes('服务异常'),
   'failure message should be rendered in coverage footer when request fails'
+);
+
+const fallbackHtml = renderList({ fallbackMode: 'http-polling' });
+
+assert(
+  fallbackHtml.includes('数据需手动加载'),
+  'fallback mode should still show manual load message for DOM coverage'
+);
+
+const hiddenHtml = renderList({ fallbackMode: 'http-polling', showDomCoverage: false });
+
+assert(
+  !hiddenHtml.includes('数据需手动加载'),
+  'when DOM coverage display is disabled the notice should be hidden'
 );
