@@ -53,3 +53,30 @@ def test_describe_dom_storage_missing_symbol(tmp_path: Path, monkeypatch: pytest
     monkeypatch.setenv("OPTIMIZER_DOM_STORAGE_PATH", str(tmp_path))
     with pytest.raises(RuntimeError):
         metadata.describe_dom_storage("ES")
+
+
+def test_describe_dom_storage_directory_dates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dom_root = tmp_path / "market" / "dom"
+    nested = dom_root / "MNQ" / "2025" / "10" / "17" / "data.parquet"
+    _write_file(nested, "{}")
+    monkeypatch.setenv("OPTIMIZER_DOM_STORAGE_PATH", str(tmp_path / "market"))
+
+    summary = metadata.describe_dom_storage("MNQ")
+
+    assert summary["earliest_iso"] == "2025-10-17T00:00:00+00:00"
+    assert summary["latest_iso"] == "2025-10-17T00:00:00+00:00"
+
+
+@pytest.mark.parametrize(
+    "parts, expected",
+    [
+        (("2025", "10", "17"), ["20251017"]),
+        (("bucket", "date=20251017", "foo"), ["20251017"]),
+        (("2025", "13", "01"), []),
+        (("level", "no-date"), []),
+    ],
+)
+def test_extract_directory_time_tokens(parts: tuple[str, ...], expected: list[str]) -> None:
+    assert metadata._extract_directory_time_tokens(parts) == expected
