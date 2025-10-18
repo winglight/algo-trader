@@ -175,6 +175,7 @@ async def _run_emits_signal() -> None:
         fake_breakout_max=None,
         momentum_tick_threshold=0.0,
     )
+    strategy.runtime_config.name = "DOM Structure Runtime"
     strategy.set_dependencies(dom_service=service, event_dispatcher=dispatcher)
 
     assert strategy.start() is True
@@ -204,11 +205,14 @@ async def _run_emits_signal() -> None:
     assert order["metadata"]["sec_type"] == "FUT"
     assert order["metadata"]["subscription_id"] == "ES-DOM"
     assert _get_metadata_value(order, "sec_type") == "FUT"
+    order["metadata"]["rule_id"] = "dom-risk-rule"
 
     executor = StrategyOrderExecutor(DummyOrdersClient())
     submission = executor._build_submission(strategy, order)
     assert submission is not None
     assert submission.sec_type == "FUT"
+    assert submission.strategy_name == "DOM Structure Runtime"
+    assert submission.rule_id == "dom-risk-rule"
 
     assert captured_events, "expected dispatched signal event"
     _, event_payload = captured_events[0]
