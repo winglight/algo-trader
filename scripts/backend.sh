@@ -405,7 +405,7 @@ stop_services_by_port() {
     while IFS= read -r pid; do
       [ -z "$pid" ] && continue
       port_pids+=("$pid")
-    done < <(lsof -ti :"$port" 2>/dev/null || true)
+    done < <(lsof -nP -ti :"$port" 2>/dev/null || true)
 
     if [ "${#port_pids[@]}" -eq 0 ]; then
       continue
@@ -458,7 +458,7 @@ service_status() {
       port_checked=1
       while IFS= read -r pid; do
         append_unique_pid running_pids seen_pids "$pid"
-      done < <(lsof -ti :"$port" 2>/dev/null | sort -u || true)
+      done < <(lsof -nP -ti :"$port" 2>/dev/null | sort -u || true)
     elif command -v ss >/dev/null 2>&1; then
       port_checked=1
       while IFS= read -r line; do
