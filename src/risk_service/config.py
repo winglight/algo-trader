@@ -56,6 +56,10 @@ class RiskServiceSettings:
     service_registry_url: str | None = None
     service_registry_key: str = "services:registry"
     service_registry_heartbeat: float = 30.0
+    service_discovery_enabled: bool = True
+    service_discovery_registry_key: str = "services:registry"
+    orders_service_name: str = "orders"
+    market_data_service_name: str = "market-data"
     market_data_channel_prefix: str = ""
     market_data_dom_channel: str = "market.dom"
     market_data_ticker_channel: str = "market.ticker"
@@ -160,6 +164,12 @@ def _load_risk_env_defaults() -> Mapping[str, str]:
         "RISK_SERVICE_REGISTRY_URL": defaults.service_registry_url,
         "RISK_SERVICE_REGISTRY_KEY": defaults.service_registry_key,
         "RISK_SERVICE_REGISTRY_HEARTBEAT": defaults.service_registry_heartbeat,
+        "RISK_SERVICE_DISCOVERY_ENABLED": defaults.service_discovery_enabled,
+        "RISK_SERVICE_DISCOVERY_REGISTRY_KEY": (
+            defaults.service_discovery_registry_key
+        ),
+        "RISK_ORDERS_SERVICE_NAME": defaults.orders_service_name,
+        "RISK_MARKET_DATA_SERVICE_NAME": defaults.market_data_service_name,
     }
 
     if defaults.market_data_rest_instruments:
@@ -365,6 +375,20 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
         env_map.get("RISK_PRICE_NORMALIZATION_RULES"),
         default=defaults.price_normalization_rules,
     )
+    service_discovery_enabled = _coerce_bool(
+        env_map.get("RISK_SERVICE_DISCOVERY_ENABLED"),
+        default=defaults.service_discovery_enabled,
+    )
+    service_discovery_registry_key = env_map.get(
+        "RISK_SERVICE_DISCOVERY_REGISTRY_KEY",
+        defaults.service_discovery_registry_key,
+    )
+    orders_service_name = env_map.get(
+        "RISK_ORDERS_SERVICE_NAME", defaults.orders_service_name
+    )
+    market_data_service_name = env_map.get(
+        "RISK_MARKET_DATA_SERVICE_NAME", defaults.market_data_service_name
+    )
 
     return RiskServiceSettings(
         app_name=app_name,
@@ -433,6 +457,10 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
                 str(defaults.service_registry_heartbeat),
             )
         ),
+        service_discovery_enabled=service_discovery_enabled,
+        service_discovery_registry_key=service_discovery_registry_key,
+        orders_service_name=orders_service_name,
+        market_data_service_name=market_data_service_name,
     )
 
 
