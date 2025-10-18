@@ -176,7 +176,7 @@ class OptimizerJobModel(BaseModel):
     """Serializer for optimizer job snapshots."""
 
     job_id: str
-    plan_id: str
+    plan_id: str = Field(..., description="Identifier of the plan associated with the job")
     strategy_id: str
     objective: str
     status: OptimizerJobStatus

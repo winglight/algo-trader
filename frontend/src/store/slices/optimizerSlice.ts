@@ -161,10 +161,11 @@ const optimizerSlice = createSlice({
         mergeJob(state, action.payload, { replace: true });
       })
       .addCase(loadOptimizerJobResult.fulfilled, (state, action) => {
-        const { jobId, status, result, error } = action.payload;
+        const { jobId, planId, status, result, error } = action.payload;
         updateJob(state, {
           id: jobId,
           changes: {
+            planId,
             status,
             result,
             error: error ?? null,

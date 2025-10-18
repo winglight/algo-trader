@@ -24,7 +24,7 @@ export interface OptimizerParameterSpacePayload {
 export interface OptimizerJobPayload {
   job_id?: string;
   plan_id?: string | null;
-  strategy_id?: string;
+  strategy_id?: string | null;
   objective?: string;
   status?: string;
   progress?: number;
@@ -53,6 +53,7 @@ export interface OptimizerJobResponse {
 
 export interface OptimizerJobResultResponsePayload {
   job_id?: string;
+  plan_id?: string | null;
   status?: string;
   result?: OptimizerJobResultPayload | null;
   error?: string | null;
@@ -222,6 +223,7 @@ export interface OptimizerPlanMutationParams {
 
 export interface OptimizerJobResultResponseData {
   jobId: string;
+  planId: string;
   status: OptimizerJobStatus;
   result: OptimizerJobResultSnapshot | null;
   error?: string | null;
@@ -538,6 +540,23 @@ const mapResult = (payload: OptimizerJobResultPayload | null | undefined): Optim
   };
 };
 
+const resolvePlanId = (
+  planId: unknown,
+  metadata: Record<string, unknown>,
+  fallback: string
+): string => {
+  const direct = normalizeString(planId);
+  if (direct) {
+    return direct;
+  }
+  const metadataPlan =
+    normalizeString(metadata['plan_id']) ?? normalizeString(metadata['planId']);
+  if (metadataPlan) {
+    return metadataPlan;
+  }
+  return fallback;
+};
+
 const mapJobPayload = (payload: OptimizerJobPayload): OptimizerJobItem => {
   const jobId = typeof payload.job_id === 'string' && payload.job_id ? payload.job_id : 'unknown-job';
   const strategyId = typeof payload.strategy_id === 'string' && payload.strategy_id ? payload.strategy_id : 'unknown-strategy';
@@ -550,9 +569,7 @@ const mapJobPayload = (payload: OptimizerJobPayload): OptimizerJobItem => {
     ? payload.updated_at
     : createdAt;
   const metadata = normalizeRecord(payload.metadata ?? {});
-  const planId = typeof payload.plan_id === 'string' && payload.plan_id
-    ? payload.plan_id
-    : normalizeString(metadata.planId ?? metadata.plan_id) ?? jobId;
+  const planId = resolvePlanId(payload.plan_id, metadata, jobId);
   const parameterSpace = normalizeParameterSpacePayload(payload.parameter_space ?? {});
   const result = mapResult(payload.result);
   return {
@@ -832,8 +849,10 @@ export const getOptimizerJobResult = async (
   );
   const status = toStatus(response.status);
   const result = mapResult(response.result ?? null);
+  const planId = resolvePlanId(response.plan_id, {}, jobId);
   return {
     jobId: typeof response.job_id === 'string' && response.job_id ? response.job_id : jobId,
+    planId,
     status,
     result,
     error: response.error ?? null
