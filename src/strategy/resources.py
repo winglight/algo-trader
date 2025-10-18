@@ -31,7 +31,11 @@ from .orders_client import AsyncOrdersClient, StrategyOrderExecutor
 from ..app_logging.config import LoggingConfig
 from ..redis_client.manager import RedisClientManager
 from ..redis_client.pubsub import PubSubChannel
-from ..common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
+from ..common.market_data.bootstrap import (
+    MarketDataSubscriptionBootstrapper,
+    SubscriptionEnsureResult,
+    SubscriptionReleaseResult,
+)
 from ..risk.strategy_manager import StrategyRiskConfig, StrategyRiskManager
 
 __all__ = ["StrategyServiceResources"]
@@ -162,13 +166,21 @@ class StrategyMarketDataCoordinator:
                     if mv is None:
                         continue
                     metadata_payload[str(mk)] = str(mv)
-            await self._bootstrapper.ensure_subscription(
+            result: SubscriptionEnsureResult = await self._bootstrapper.ensure_subscription(
                 self._owner_id,
                 symbol,
                 timeframe,
                 self._throttles,
                 metadata=metadata_payload,
             )
+            if not result.success:
+                LOGGER.warning(
+                    "Failed to ensure strategy market data for %s (%s): %s",
+                    symbol,
+                    timeframe,
+                    result.error,
+                )
+                return
             self._subscription_counts[key] = 1
         else:
             self._subscription_counts[key] = count + 1
@@ -180,11 +192,21 @@ class StrategyMarketDataCoordinator:
         symbol, timeframe = key
         count = self._subscription_counts.get(key, 0)
         if count <= 1:
-            self._subscription_counts.pop(key, None)
-            self._strategy_targets.pop(strategy_id, None)
-            await self._bootstrapper.release_subscription(
+            result: SubscriptionReleaseResult = await self._bootstrapper.release_subscription(
                 self._owner_id, symbol, timeframe
             )
+            if result.success:
+                self._subscription_counts.pop(key, None)
+                self._strategy_targets.pop(strategy_id, None)
+            else:
+                LOGGER.warning(
+                    "Failed to release strategy market data for %s (%s): %s",
+                    symbol,
+                    timeframe,
+                    result.error,
+                )
+                self._subscription_counts[key] = 1
+                self._strategy_targets[strategy_id] = key
         else:
             self._subscription_counts[key] = count - 1
             self._strategy_targets.pop(strategy_id, None)
