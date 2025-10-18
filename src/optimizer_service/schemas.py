@@ -381,6 +381,7 @@ class OptimizerPlanDataRangeResponse(BaseModel):
 class OptimizerPlanReportModel(BaseModel):
     task_id: str
     state: str
+    job_id: str | None = None
     created_at: datetime
     completed_at: datetime | None
     report: Mapping[str, Any] | None = None
@@ -392,6 +393,7 @@ class OptimizerPlanReportModel(BaseModel):
         return cls(
             task_id=report.task_id,
             state=report.state,
+            job_id=report.job_id,
             created_at=report.created_at,
             completed_at=report.completed_at,
             report=dict(report.report) if report.report else None,

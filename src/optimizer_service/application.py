@@ -208,6 +208,8 @@ def create_app(
 
         await service.startup()
 
+        service.add_job_result_handler(plan_store.handle_job_result)
+
         worker = service.create_worker()
 
         resources.generator = generator_obj

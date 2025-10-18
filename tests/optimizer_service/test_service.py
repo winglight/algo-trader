@@ -1,5 +1,6 @@
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -9,8 +10,11 @@ from src.optimizer_service import (
     OptimizerService,
     OptimizerServiceSettings,
 )
-from src.optimizer_service.models import OptimizerParameterSpace
+from src.optimizer_service.models import OptimizerJobResult, OptimizerParameterSpace
+from src.optimizer_service.plan_store import OptimizerPlanStore
+from src.optimizer_service.routes.optimize import run_plan
 from src.optimizer_service.service import OptimizerEngine
+from starlette.requests import Request
 
 
 @pytest.fixture
@@ -33,8 +37,6 @@ class StubEngine(OptimizerEngine):
         self.reported: list[float] = []
 
     async def evaluate(self, task, reporter=None):
-        from src.optimizer_service.models import OptimizerJobResult
-
         self.invocations.append(task.job_id)
         if reporter is not None:
             await reporter.report(0.55, {"stage": "backtest", "evaluations": 1})
@@ -45,7 +47,26 @@ class StubEngine(OptimizerEngine):
             metrics={"score": 42, "objective": task.objective},
             samples=7,
             completed_at=datetime.now(timezone.utc),
-        )
+    )
+
+
+class InMemoryPlanRepository:
+    def __init__(self) -> None:
+        self.plans: dict[str, object] = {}
+
+    async def list_plans(self):
+        return list(self.plans.values())
+
+    async def create(self, plan):
+        self.plans[plan.id] = plan
+        return plan
+
+    async def update(self, plan):
+        self.plans[plan.id] = plan
+        return plan
+
+    async def delete(self, plan_id: str) -> bool:
+        return self.plans.pop(plan_id, None) is not None
 
 
 @pytest.mark.anyio("asyncio")
@@ -119,3 +140,107 @@ async def test_worker_processes_job_and_publishes_progress() -> None:
         for message in publisher.messages
         if message[0] == settings.progress_channel
     )
+
+
+class CompletingEngine(OptimizerEngine):
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    async def evaluate(self, task, reporter=None):
+        if reporter is not None:
+            await reporter.report(0.6, {"index": 2, "total": 2})
+        self.calls.append(task.job_id)
+        combinations = [
+            {
+                "index": 1,
+                "feature": None,
+                "parameters": {"alpha": 0.1},
+                "metrics": {
+                    "sharpe_ratio": 1.2,
+                    "max_drawdown": -0.05,
+                    "total_return": 0.3,
+                },
+                "score": 1.2,
+            },
+            {
+                "index": 2,
+                "feature": None,
+                "parameters": {"alpha": 0.2},
+                "metrics": {
+                    "sharpe_ratio": 1.1,
+                    "max_drawdown": -0.08,
+                    "total_return": 0.25,
+                },
+                "score": 1.1,
+            },
+        ]
+        metrics = {
+            "sharpe_ratio": 1.2,
+            "max_drawdown": -0.05,
+            "best_score": 1.2,
+            "combination_count": 2,
+            "combinations": combinations,
+        }
+        return OptimizerJobResult(
+            job_id=task.job_id,
+            best_parameters={"alpha": 0.1},
+            metrics=metrics,
+            samples=2,
+            completed_at=datetime.now(timezone.utc) + timedelta(seconds=1),
+        )
+
+
+@pytest.mark.anyio("asyncio")
+async def test_run_plan_enqueues_job_and_updates_report() -> None:
+    repository = InMemoryPlanRepository()
+    store = OptimizerPlanStore(repository)
+    await store.startup()
+    plan = await store.create_plan(
+        {
+            "name": "Test Plan",
+            "strategy": "mean-reversion",
+            "symbol": "ES",
+            "parameters": {
+                "base": {"alpha": [0.1, 0.2]},
+                "features": {},
+                "objective": "sharpe",
+            },
+        }
+    )
+
+    settings = OptimizerServiceSettings(publish_progress=False, publish_results=False)
+    engine = CompletingEngine()
+    service = OptimizerService(settings=settings, engine=engine)
+    service.add_job_result_handler(store.handle_job_result)
+
+    scope = {
+        "type": "http",
+        "app": SimpleNamespace(
+            state=SimpleNamespace(
+                optimizer_plan_store=store,
+                optimizer_service=service,
+            )
+        ),
+        "headers": [],
+    }
+    request = Request(scope)
+
+    response = await run_plan(plan.id, request)
+    assert response.report.job_id is not None
+
+    message = await service.queue.dequeue()
+    assert message.payload["job_id"] == response.report.job_id
+    assert message.payload["metadata"]["plan_id"] == plan.id
+
+    await service.handle_queue_message(message)
+    await service.queue.ack(message.id)
+
+    reports = await store.list_reports(plan.id)
+    assert reports[0].state == "completed"
+    assert reports[0].report is not None
+    summary = reports[0].report["summary"]
+    assert summary["best_sharpe"] == pytest.approx(1.2)
+    assert summary["successful_combinations"] == 2
+    assert reports[0].runtime["actual_total_combinations"] == 2
+    assert reports[0].runtime["tests_per_second"] > 0
+    assert len(reports[0].report["combinations"]) == 2
