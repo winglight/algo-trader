@@ -21,6 +21,7 @@ from typing import (
 from sqlalchemy.exc import IntegrityError
 
 from ..common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
+from ..server.market_data import MarketDataServiceUnavailable
 from ..orders.models import OrderSource
 from ..risk.engine import (
     OrderEvaluationContext,
@@ -340,11 +341,12 @@ class RiskService:
                     metadata[str(key)] = str(value)
         return metadata
 
-    async def _sync_market_data_subscriptions_locked(self) -> None:
+    async def _sync_market_data_subscriptions_locked(self) -> bool:
         helper = self._market_data_helper
         owner_id = self._market_data_owner_id
         if helper is None or not owner_id:
-            return
+            self._active_rule_subscriptions.clear()
+            return True
 
         desired = self._collect_rule_subscription_targets()
         throttles_cache: dict[tuple[str, str | None], Mapping[str, float | None]] = {}
@@ -375,6 +377,8 @@ class RiskService:
                     result.error,
                 )
 
+        pending: set[tuple[str, str | None]] = set()
+
         for symbol, timeframe in to_ensure:
             throttles = throttles_cache.get((symbol, timeframe))
             if throttles is None:
@@ -384,13 +388,32 @@ class RiskService:
                 continue
             rule_ids = desired[(symbol, timeframe)]
             metadata = self._build_subscription_metadata(symbol, timeframe, rule_ids)
-            result = await helper.ensure_subscription(
-                owner_id,
-                symbol,
-                timeframe,
-                throttles,
-                metadata=metadata,
-            )
+            try:
+                result = await helper.ensure_subscription(
+                    owner_id,
+                    symbol,
+                    timeframe,
+                    throttles,
+                    metadata=metadata,
+                )
+            except MarketDataServiceUnavailable as exc:
+                LOGGER.warning(
+                    "Market data service unavailable when ensuring subscription for %s (%s): %s",
+                    symbol,
+                    timeframe,
+                    exc,
+                )
+                pending.add((symbol, timeframe))
+                continue
+            except Exception:
+                LOGGER.exception(
+                    "Failed to ensure market data subscription for %s (%s)",
+                    symbol,
+                    timeframe,
+                )
+                pending.add((symbol, timeframe))
+                continue
+
             if result.success:
                 self._active_rule_subscriptions[(symbol, timeframe)] = set(rule_ids)
             else:
@@ -400,14 +423,19 @@ class RiskService:
                     timeframe,
                     result.error,
                 )
+                pending.add((symbol, timeframe))
 
         for key in desired_keys & current_keys:
             # Keep metadata aligned for diagnostic purposes.
             self._active_rule_subscriptions[key] = set(desired[key])
 
-    async def refresh_market_data_subscriptions(self) -> None:
+        missing = desired_keys - set(self._active_rule_subscriptions.keys())
+        missing.update(pending)
+        return not missing
+
+    async def refresh_market_data_subscriptions(self) -> bool:
         async with self._lock:
-            await self._sync_market_data_subscriptions_locked()
+            return await self._sync_market_data_subscriptions_locked()
 
     async def _release_all_market_data_subscriptions_locked(self) -> None:
         helper = self._market_data_helper
