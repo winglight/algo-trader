@@ -657,16 +657,49 @@ class RiskService:
             )
             return None
 
-        notes = action.description or event.message
+        rule = self.engine.get_rule(event.rule_id)
+        strategy_name: str | None = None
+        note_parts: list[str] = []
+        if rule is not None:
+            strategy_name = self._derive_rule_strategy_name(rule)
+            descriptor = strategy_name
+            if descriptor:
+                note_parts.append(descriptor)
+            rule_note = (rule.notes or "").strip()
+            if rule_note and rule_note != descriptor:
+                note_parts.append(rule_note)
+
+        fallback_note = action.description or event.message
+        if fallback_note:
+            text = str(fallback_note).strip()
+            if text and text not in note_parts:
+                note_parts.append(text)
+
+        notes = " | ".join(note_parts) if note_parts else None
+
         submission = OrderSubmissionRequest(
             symbol=action.symbol,
             side=side,
             quantity=abs(quantity),
             order_source=OrderSource.RISK,
+            strategy_name=strategy_name,
             rule_id=event.rule_id,
             notes=notes,
         )
         return submission
+
+    @staticmethod
+    def _derive_rule_strategy_name(rule: RiskRule) -> str:
+        note = (rule.notes or "").strip()
+        if note:
+            return note
+        rule_type = (rule.rule_type or "").strip()
+        if rule_type:
+            cleaned = " ".join(rule_type.split("_"))
+            cleaned = cleaned.strip()
+            if cleaned:
+                return f"{cleaned.title()} Risk Rule"
+        return f"Risk Rule {rule.rule_id}"
 
     async def _process_order_queue(self, client: OrdersClient) -> None:
         for _ in range(len(self._order_queue)):

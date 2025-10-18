@@ -400,6 +400,13 @@ class StrategyOrderExecutor:
         )
         notes = order.get("reason")
         metadata = _ensure_mapping(order.get("metadata"))
+        rule_id = order.get("rule_id")
+        if rule_id is None and metadata is not None:
+            raw_rule_id = metadata.get("rule_id")
+            if raw_rule_id is not None:
+                rule_id = raw_rule_id
+        if rule_id is None:
+            rule_id = _get_metadata_value(order, "rule_id")
         raw_payload = dict(order)
         if metadata is not None:
             raw_payload["metadata"] = dict(metadata)
@@ -415,15 +422,25 @@ class StrategyOrderExecutor:
             raw_payload=raw_payload,
         )
 
+        if rule_id is not None:
+            submission.rule_id = str(rule_id)
+
         metadata_overrides = self._metadata_provider(strategy)
         strategy_identifier = metadata_overrides.get("strategy_id") or strategy.name
         if strategy_identifier is not None:
             submission.strategy = str(strategy_identifier)
-        strategy_name = (
+        runtime_config = getattr(strategy, "runtime_config", None)
+        runtime_name = getattr(runtime_config, "name", None) if runtime_config else None
+        if isinstance(runtime_name, str):
+            runtime_name = runtime_name.strip() or None
+        else:
+            runtime_name = str(runtime_name).strip() or None if runtime_name is not None else None
+        fallback_name = (
             metadata_overrides.get("strategy_name")
             or getattr(strategy, "description", None)
             or strategy_identifier
         )
+        strategy_name = runtime_name or fallback_name
         submission.strategy_name = str(strategy_name) if strategy_name else None
         submission.client_order_id = order.get("client_order_id") or _get_metadata_value(order, "client_order_id")
         submission.command_id = order.get("command_id") or _get_metadata_value(order, "command_id")
