@@ -1,7 +1,34 @@
 import React from 'react';
+import { JSDOM } from 'jsdom';
+import { cleanup, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { renderToString } from 'react-dom/server';
 import OptimizerPlanDetail from './OptimizerPlanDetail';
 import type { OptimizerPlan, OptimizerPlanReport } from './types';
+
+const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
+
+const { window } = dom;
+
+(globalThis as unknown as Record<string, unknown>).window = window;
+(globalThis as unknown as Record<string, unknown>).document = window.document;
+(globalThis as unknown as Record<string, unknown>).navigator = window.navigator;
+(globalThis as unknown as Record<string, unknown>).HTMLElement = window.HTMLElement;
+(globalThis as unknown as Record<string, unknown>).Node = window.Node;
+(globalThis as unknown as Record<string, unknown>).MutationObserver = window.MutationObserver;
+(globalThis as unknown as Record<string, unknown>).getComputedStyle = window.getComputedStyle.bind(window);
+(globalThis as unknown as Record<string, unknown>).requestAnimationFrame =
+  window.requestAnimationFrame?.bind(window) ?? ((cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 16));
+(globalThis as unknown as Record<string, unknown>).cancelAnimationFrame =
+  window.cancelAnimationFrame?.bind(window) ?? ((id: number) => clearTimeout(id));
+
+type Assertion = (condition: unknown, message: string) => asserts condition;
+
+const assert: Assertion = (condition, message) => {
+  if (!condition) {
+    throw new Error(message);
+  }
+};
 
 const plan: OptimizerPlan = {
   id: 'plan-1',
@@ -59,17 +86,9 @@ const html = renderToString(
   />
 );
 
-if (!html.includes('导出 CSV')) {
-  throw new Error('计划详情应提供 CSV 导出按钮');
-}
-
-if (!html.includes('最近执行记录')) {
-  throw new Error('计划详情应展示历史记录区域');
-}
-
-if (!html.includes('查看报告/执行记录')) {
-  throw new Error('计划详情应提供报告模态入口按钮');
-}
+assert(html.includes('导出 CSV'), '计划详情应提供 CSV 导出按钮');
+assert(html.includes('最近执行记录'), '计划详情应展示历史记录区域');
+assert(html.includes('查看报告/执行记录'), '计划详情应提供报告模态入口按钮');
 
 const fallbackHtml = renderToString(
   <OptimizerPlanDetail
@@ -85,7 +104,84 @@ const fallbackHtml = renderToString(
   />
 );
 
-if (!fallbackHtml.includes('未指定')) {
-  throw new Error('计划详情应在策略缺失时展示默认标签');
-}
+assert(fallbackHtml.includes('未指定'), '计划详情应在策略缺失时展示默认标签');
+
+await (async () => {
+  const baseProps = {
+    reports: [report],
+    reportsStatus: 'succeeded' as const,
+    runStatus: 'idle' as const,
+    onRun: () => undefined,
+    onEdit: () => undefined,
+    onDelete: () => undefined
+  } satisfies Partial<React.ComponentProps<typeof OptimizerPlanDetail>>;
+
+  const startCalls: number[] = [];
+  const stopCalls: number[] = [];
+
+  const user = userEvent.setup();
+
+  const { rerender, unmount } = render(
+    <OptimizerPlanDetail
+      {...baseProps}
+      plan={{ ...plan, isActive: false }}
+      onStart={() => {
+        startCalls.push(Date.now());
+      }}
+      onStop={() => {
+        stopCalls.push(Date.now());
+      }}
+    />
+  );
+
+  const startButton = screen.getByRole('button', { name: '启动' });
+  await user.click(startButton);
+  assert(startCalls.length === 1, '启动按钮应触发 onStart 回调');
+
+  rerender(
+    <OptimizerPlanDetail
+      {...baseProps}
+      plan={{ ...plan, isActive: true }}
+      onStart={() => {
+        startCalls.push(Date.now());
+      }}
+      onStop={() => {
+        stopCalls.push(Date.now());
+      }}
+    />
+  );
+
+  assert(screen.queryByRole('button', { name: '启动' }) == null, '激活状态下不应展示启动按钮');
+
+  const stopButton = screen.getByRole('button', { name: '停止' });
+  await user.click(stopButton);
+  assert(stopCalls.length === 1, '停止按钮应触发 onStop 回调');
+
+  rerender(
+    <OptimizerPlanDetail
+      {...baseProps}
+      plan={{ ...plan, isActive: false }}
+      onStop={() => {
+        stopCalls.push(Date.now());
+      }}
+    />
+  );
+
+  assert(screen.queryByRole('button', { name: '启动' }) == null, '缺少 onStart 时不应渲染启动按钮');
+
+  rerender(
+    <OptimizerPlanDetail
+      {...baseProps}
+      plan={{ ...plan, isActive: true }}
+      onStart={() => {
+        startCalls.push(Date.now());
+      }}
+    />
+  );
+
+  assert(screen.queryByRole('button', { name: '停止' }) == null, '缺少 onStop 时不应渲染停止按钮');
+
+  unmount();
+  await cleanup();
+})();
 
