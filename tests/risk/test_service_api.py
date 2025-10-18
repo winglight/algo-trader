@@ -15,6 +15,17 @@ from src.risk_service import create_app
 from src.risk_service.resources import RiskServiceResources
 from src.risk_service.service import RiskService
 from tests.risk.conftest import DummyPublisher
+from src.server.discovery import ServiceInstance
+
+
+class DummyDiscovery:
+    """In-memory service discovery stub returning predefined instances."""
+
+    def __init__(self, instances: dict[str, ServiceInstance]) -> None:
+        self._instances = instances
+
+    async def get_service(self, name: str) -> ServiceInstance | None:
+        return self._instances.get(name)
 
 
 def test_risk_service_app_configures_logging(
@@ -221,3 +232,82 @@ def test_risk_service_endpoints_flow(
     counts = Counter(channel for channel, _ in publisher.messages)
     assert counts[settings.alerts_channel] == 2
     assert counts[settings.metrics_channel] == 2
+
+
+def test_risk_service_prefers_registry_metadata(
+    dummy_publisher: DummyPublisher,
+    risk_repository_sync: RiskRuleRepository,
+    risk_settings_factory,
+) -> None:
+    discovery = DummyDiscovery(
+        {
+            "orders": ServiceInstance(
+                name="orders",
+                url="http://orders.internal:9001",
+                metadata={
+                    "config": {
+                        "rest": {"base_url": "http://orders.internal:9001/api"},
+                        "redis": {
+                            "channel_prefix": "orders.registry.",
+                            "channels": {
+                                "status": "orders.registry.status",
+                                "fills": "orders.registry.fills",
+                            },
+                        },
+                    }
+                },
+            ),
+            "market-data": ServiceInstance(
+                name="market-data",
+                url="http://market.internal:9100",
+                metadata={
+                    "config": {
+                        "rest": {"base_url": "http://market.internal:9100/api"},
+                        "redis": {
+                            "channel_prefix": "market.registry.",
+                            "channels": {
+                                "ticker": "market.registry.ticker",
+                                "dom": "market.registry.dom",
+                                "bar": "market.registry.bar",
+                            },
+                        },
+                    }
+                },
+            ),
+        }
+    )
+
+    settings = risk_settings_factory(
+        orders_rest_base_url=None,
+        orders_channel_prefix=None,
+        orders_status_channel=None,
+        orders_fill_channel=None,
+        market_data_rest_base_url=None,
+        market_data_channel_prefix=None,
+        market_data_dom_channel=None,
+        market_data_ticker_channel=None,
+        market_data_bar_channel=None,
+    )
+
+    resources = RiskServiceResources(
+        publisher=dummy_publisher,
+        repository=risk_repository_sync,
+        service_discovery=discovery,
+    )
+
+    app = create_app(settings, resources)
+    with TestClient(app) as client:
+        resolved_settings = client.app.state.risk_service.settings
+        assert resolved_settings.orders_rest_base_url == "http://orders.internal:9001/api"
+        assert resolved_settings.orders_status_channel == "orders.registry.status"
+        assert resolved_settings.orders_fill_channel == "orders.registry.fills"
+        assert resolved_settings.market_data_rest_base_url == "http://market.internal:9100/api"
+        assert resolved_settings.market_data_ticker_channel == "market.registry.ticker"
+        assert resolved_settings.market_data_dom_channel == "market.registry.dom"
+
+        orders_resolver = client.app.state.orders_service_config_resolver
+        market_resolver = client.app.state.market_data_config_resolver
+        assert orders_resolver.current.base_url == "http://orders.internal:9001/api"
+        assert orders_resolver.current.redis.channel_prefix == "orders.registry."
+        assert market_resolver.current.redis.channel_prefix == "market.registry."
+        assert market_resolver.current.channel("bar") == "market.registry.bar"
