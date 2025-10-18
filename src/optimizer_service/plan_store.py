@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Mapping, Sequence
 from uuid import uuid4
 
 __all__ = [
@@ -64,16 +64,19 @@ class OptimizerPlanReport:
     plan_id: str
     task_id: str
     state: str
+    job_id: str | None = None
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     completed_at: datetime | None = None
     report: dict[str, Any] | None = None
     runtime: dict[str, Any] | None = None
     message: str | None = None
+    last_progress: dict[str, Any] | None = None
 
     def to_payload(self) -> dict[str, Any]:
         return {
             "task_id": self.task_id,
             "state": self.state,
+            "job_id": self.job_id,
             "created_at": self.created_at.isoformat(),
             "completed_at": self.completed_at.isoformat() if self.completed_at else None,
             "report": dict(self.report) if self.report else None,
@@ -83,6 +86,7 @@ class OptimizerPlanReport:
 
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    from .models import OptimizerJobSnapshot, OptimizerParameterSpace
     from .plan_repository import OptimizerPlanRepository
 
 
@@ -98,6 +102,7 @@ class OptimizerPlanStore:
         self._repository: OptimizerPlanRepository = repository
         self._plans: dict[str, OptimizerPlan] = {}
         self._reports: dict[str, list[OptimizerPlanReport]] = {}
+        self._job_index: dict[str, OptimizerPlanReport] = {}
         self._lock = lock or asyncio.Lock()
 
     async def startup(self) -> None:
@@ -107,6 +112,11 @@ class OptimizerPlanStore:
             self._reports = {
                 plan.id: list(self._reports.get(plan.id, [])) for plan in plans
             }
+            self._job_index = {}
+            for reports in self._reports.values():
+                for report in reports:
+                    if report.job_id:
+                        self._job_index[report.job_id] = report
 
     async def list_plans(self) -> list[OptimizerPlan]:
         async with self._lock:
@@ -181,7 +191,10 @@ class OptimizerPlanStore:
             deleted = await self._repository.delete(plan_id)
             if deleted:
                 self._plans.pop(plan_id, None)
-                self._reports.pop(plan_id, None)
+                removed_reports = self._reports.pop(plan_id, [])
+                for entry in list(self._job_index.items()):
+                    if entry[1] in removed_reports:
+                        self._job_index.pop(entry[0], None)
             return deleted
 
     async def set_active(self, plan_id: str, *, active: bool) -> OptimizerPlan:
@@ -193,7 +206,13 @@ class OptimizerPlanStore:
             self._plans[plan_id] = updated
             return updated
 
-    async def run_plan(self, plan_id: str) -> OptimizerPlanReport:
+    async def run_plan(
+        self,
+        plan_id: str,
+        *,
+        job_id: str | None = None,
+        parameter_space: "OptimizerParameterSpace" | None = None,
+    ) -> OptimizerPlanReport:
         async with self._lock:
             plan = self._require_plan(plan_id)
             task_id = str(uuid4())
@@ -202,6 +221,7 @@ class OptimizerPlanStore:
                 plan_id=plan_id,
                 task_id=task_id,
                 state="running",
+                job_id=job_id,
                 created_at=now,
                 report={
                     "summary": {
@@ -220,7 +240,17 @@ class OptimizerPlanStore:
                     "actual_total_combinations": 0,
                 },
             )
+            if parameter_space is not None:
+                try:
+                    report.runtime = {
+                        **(report.runtime or {}),
+                        "estimated_total_combinations": parameter_space.combinations_count(),
+                    }
+                except Exception:
+                    pass
             self._reports.setdefault(plan_id, []).insert(0, report)
+            if job_id:
+                self._job_index[job_id] = report
             plan.updated_at = now
             plan.last_run_at = now
             updated = await self._repository.update(plan)
@@ -232,27 +262,143 @@ class OptimizerPlanStore:
             reports = list(self._reports.get(plan_id, []))
         return reports
 
-    async def complete_task(self, task_id: str, *, state: str) -> bool:
+    async def complete_task(
+        self,
+        task_id: str,
+        *,
+        state: str,
+        job_id: str | None = None,
+        result: Mapping[str, Any] | None = None,
+        message: str | None = None,
+        last_progress: Mapping[str, Any] | None = None,
+    ) -> bool:
         async with self._lock:
-            for reports in self._reports.values():
-                for report in reports:
-                    if report.task_id == task_id:
-                        report.state = state
-                        report.completed_at = datetime.now(UTC)
-                        if report.runtime is not None:
-                            report.runtime = {
-                                **report.runtime,
-                                "status": state,
-                                "actual_duration_seconds": report.runtime.get("actual_duration_seconds", 0),
-                            }
-                        return True
+            report = None
+            if job_id and job_id in self._job_index:
+                report = self._job_index.pop(job_id)
+            if report is None:
+                for reports in self._reports.values():
+                    for candidate in reports:
+                        if candidate.task_id == task_id:
+                            report = candidate
+                            break
+                    if report is not None:
+                        break
+            if report is None:
+                return False
+            report.state = state
+            report.job_id = job_id or report.job_id
+            report.completed_at = datetime.now(UTC)
+            if last_progress is not None:
+                report.last_progress = dict(last_progress)
+            runtime = dict(report.runtime or {})
+            runtime["status"] = state
+            if last_progress is not None:
+                total = _safe_int(last_progress.get("total")) or _safe_int(
+                    last_progress.get("index")
+                )
+                if total is not None:
+                    runtime["actual_total_combinations"] = total
+            if result is not None:
+                summary, combinations = self._build_report_summary(result, report.last_progress)
+                report.report = {
+                    "summary": summary,
+                    "combinations": combinations,
+                    "best_parameters": dict(result.get("best_parameters", {})),
+                    "metrics": dict(result.get("metrics", {})),
+                }
+                metrics = report.report.get("metrics", {})
+                completed_at = result.get("completed_at")
+                if isinstance(completed_at, datetime):
+                    duration = (completed_at - report.created_at).total_seconds()
+                else:
+                    duration = runtime.get("actual_duration_seconds", 0)
+                duration = max(0.0, float(duration))
+                runtime["actual_duration_seconds"] = duration
+                actual_total = runtime.get("actual_total_combinations")
+                if actual_total is None:
+                    actual_total = summary.get("tested_combinations")
+                    runtime["actual_total_combinations"] = actual_total
+                try:
+                    total_combos = int(actual_total) if actual_total is not None else 0
+                except (TypeError, ValueError):
+                    total_combos = 0
+                runtime["tests_per_second"] = (
+                    total_combos / duration if duration > 0 else runtime.get("tests_per_second", 0.0)
+                )
+                if "objective" in metrics:
+                    runtime.setdefault("objective", metrics.get("objective"))
+            if message is not None:
+                report.message = message
+            report.runtime = runtime
+            return True
         return False
+
+    async def handle_job_result(
+        self,
+        snapshot: "OptimizerJobSnapshot",
+        last_progress: Mapping[str, Any] | None = None,
+    ) -> None:
+        payload: Mapping[str, Any] | None
+        if snapshot.result is not None:
+            payload = {
+                "best_parameters": dict(snapshot.result.best_parameters),
+                "metrics": dict(snapshot.result.metrics),
+                "samples": snapshot.result.samples,
+                "completed_at": snapshot.result.completed_at,
+            }
+        else:
+            payload = None
+        await self.complete_task(
+            snapshot.job_id,
+            state=snapshot.status.value,
+            job_id=snapshot.job_id,
+            result=payload,
+            message=snapshot.error,
+            last_progress=last_progress,
+        )
 
     def _require_plan(self, plan_id: str) -> OptimizerPlan:
         try:
             return self._plans[plan_id]
         except KeyError as exc:  # pragma: no cover - defensive guard
             raise KeyError(f"plan {plan_id} not found") from exc
+
+    @staticmethod
+    def _build_report_summary(
+        result: Mapping[str, Any],
+        last_progress: Mapping[str, Any] | None,
+    ) -> tuple[dict[str, Any], list[Mapping[str, Any]]]:
+        metrics = result.get("metrics")
+        metrics_map = dict(metrics) if isinstance(metrics, Mapping) else {}
+        combinations = metrics_map.get("combinations")
+        if isinstance(combinations, Sequence):
+            combo_list = [dict(combo) if isinstance(combo, Mapping) else combo for combo in combinations]
+        else:
+            combo_list = []
+        sharpe = _safe_float(
+            metrics_map.get("sharpe_ratio") or metrics_map.get("best_sharpe")
+        )
+        drawdown = _safe_float(
+            metrics_map.get("max_drawdown") or metrics_map.get("best_max_drawdown")
+        )
+        combo_count = _safe_int(metrics_map.get("combination_count"))
+        if combo_count is None:
+            combo_count = len(combo_list) if combo_list else _safe_int(result.get("samples"))
+        tested = combo_count
+        if last_progress is not None:
+            tested = _safe_int(last_progress.get("index")) or tested
+        summary = {
+            "best_sharpe": sharpe,
+            "best_max_drawdown": drawdown,
+            "successful_combinations": combo_count,
+            "tested_combinations": tested,
+        }
+        if "best_score" in metrics_map:
+            summary["best_score"] = metrics_map["best_score"]
+        if "rankings" in metrics_map:
+            summary["rankings"] = metrics_map["rankings"]
+        return summary, combo_list
 
     @staticmethod
     def _normalise_date(value: Any) -> str | None:
@@ -277,3 +423,21 @@ class OptimizerPlanStore:
             return int(value)
         except (TypeError, ValueError):
             return None
+
+
+def _safe_int(value: Any) -> int | None:
+    if value in (None, ""):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _safe_float(value: Any) -> float | None:
+    if value in (None, ""):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
