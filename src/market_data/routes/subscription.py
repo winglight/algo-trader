@@ -115,6 +115,7 @@ class SubscriptionResponse(BaseModel):
     latest_bar: dict[str, Any] | None
     latest_dom: dict[str, Any] | None
     latest_ticker: dict[str, Any] | None
+    status: str
 
 
 class SubscriptionStopRequest(BaseModel):
@@ -165,11 +166,12 @@ async def start_subscription(
         metadata=payload.metadata,
     )
 
-    subscription_id = await service.upsert_subscription(
+    upsert_result = await service.upsert_subscription(
         config,
         replace_subscription_id=payload.subscription_id,
         owner_id=payload.owner_id,
     )
+    subscription_id = upsert_result.subscription_id
     historical = await service.get_historical_bars(subscription_id) or []
     latest_bar = await service.get_latest_bar(subscription_id)
     latest_dom = await service.get_latest_dom(subscription_id)
@@ -181,6 +183,7 @@ async def start_subscription(
         latest_bar=latest_bar,
         latest_dom=latest_dom,
         latest_ticker=latest_ticker,
+        status=upsert_result.status,
     )
 
 

@@ -234,6 +234,7 @@ def logs_app(tmp_path) -> Iterator[Tuple[TestClient, Path]]:
 def _build_market_transport() -> httpx.MockTransport:
     subscription_start_payload = {
         "subscription_id": "ES",
+        "status": "created",
         "historical_bars": [
             {
                 "timestamp": HISTORICAL_START.isoformat(),
@@ -248,10 +249,10 @@ def _build_market_transport() -> httpx.MockTransport:
             "subscription_id": "ES",
             "symbol": "ES",
             "timestamp": HISTORICAL_END.isoformat(),
-            "open": 202.0,
-            "high": 203.0,
-            "low": 201.0,
-            "close": 202.5,
+            "open": 101.0,
+            "high": 101.6,
+            "low": 100.8,
+            "close": 101.25,
             "volume": 15.0,
             "metadata": {"price_multiplier": 0.5},
         },
@@ -261,10 +262,10 @@ def _build_market_transport() -> httpx.MockTransport:
             "timestamp": HISTORICAL_END.isoformat(),
             "depth": 1,
             "bids": [
-                {"price": 202.0, "size": 5.0, "market_maker": "MM1", "position": 0}
+                {"price": 101.0, "size": 5.0, "market_maker": "MM1", "position": 0}
             ],
             "asks": [
-                {"price": 203.0, "size": 4.0, "market_maker": "MM2", "position": 0}
+                {"price": 101.6, "size": 4.0, "market_maker": "MM2", "position": 0}
             ],
             "metadata": {"price_multiplier": 0.5},
         },
@@ -272,11 +273,11 @@ def _build_market_transport() -> httpx.MockTransport:
             "subscription_id": "ES",
             "symbol": "ES",
             "timestamp": HISTORICAL_END.isoformat(),
-            "last": 202.6,
-            "bid": 202.0,
-            "ask": 203.0,
-            "mid_price": 202.5,
-            "spread": 1.0,
+            "last": 101.3,
+            "bid": 101.0,
+            "ask": 101.6,
+            "mid_price": 101.3,
+            "spread": 0.6,
             "volume": 25.0,
             "metadata": {"price_multiplier": 0.5},
         },
@@ -433,6 +434,7 @@ async def test_market_data_client_subscription_methods() -> None:
                 200,
                 json={
                     "subscription_id": "ES",
+                    "status": "created",
                     "historical_bars": [],
                     "latest_bar": None,
                     "latest_dom": None,
@@ -566,7 +568,7 @@ async def test_market_data_client_ignores_price_scale_metadata() -> None:
         if path == "/market/subscription/start":
             return httpx.Response(
                 200,
-                json={"subscription_id": "MNQ", "latest_ticker": None},
+                json={"subscription_id": "MNQ", "status": "created", "latest_ticker": None},
             )
         if path == "/market/subscription":
             return httpx.Response(

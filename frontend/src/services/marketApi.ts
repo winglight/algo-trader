@@ -59,6 +59,7 @@ export interface MarketSubscriptionStartPayload {
 
 export interface MarketSubscriptionResponsePayload {
   subscription_id: string;
+  status: string;
   latest_bar?: Record<string, unknown> | null;
   latest_dom?: Record<string, unknown> | null;
   latest_ticker?: Record<string, unknown> | null;
