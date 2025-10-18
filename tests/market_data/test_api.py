@@ -702,6 +702,58 @@ def test_latest_routes_report_realtime_failures(
     assert detail["reason"] == "ib_request_failed"
 
 
+@pytest.mark.parametrize(
+    "endpoint,method_name",
+    [
+        ("/market/bar/latest", "get_latest_bar_by_symbol"),
+        ("/market/ticker/latest", "get_latest_ticker_by_symbol"),
+        ("/market/dom/latest", "get_latest_dom_by_symbol"),
+    ],
+)
+def test_latest_routes_return_placeholder_on_no_data(
+    tmp_path, market_data_api_settings_factory, endpoint, method_name
+) -> None:
+    stub_service = StubMarketDataService()
+
+    async def _placeholder(*args, **kwargs):
+        payload = {
+            "subscription_id": "ES",
+            "symbol": "ES",
+            "status": "no_data",
+            "reason": "ib_no_data",
+        }
+        if method_name == "get_latest_dom_by_symbol":
+            payload.update({"bids": [], "asks": [], "depth": 0})
+        if method_name == "get_latest_bar_by_symbol":
+            payload.update({"timestamp": None, "open": None, "high": None, "low": None, "close": None})
+        if method_name == "get_latest_ticker_by_symbol":
+            payload.update({"timestamp": None, "last": None})
+        return payload
+
+    setattr(stub_service, method_name, _placeholder)
+
+    settings = market_data_api_settings_factory({"MARKET_DATA_APP_DEBUG": True})
+    client, _ = _create_application(
+        tmp_path, service=stub_service, settings=settings
+    )
+
+    with client:
+        response = client.get(
+            endpoint,
+            params={
+                "symbol": "ES",
+                "sec_type": "FUT",
+                "exchange": "CME",
+            },
+        )
+
+    assert response.status_code == status.HTTP_200_OK
+    payload = response.json()
+    assert payload["status"] == "no_data"
+    assert payload["reason"] == "ib_no_data"
+    assert payload["symbol"] == "ES"
+
+
 @pytest.mark.anyio()
 async def test_upsert_subscription_adds_new_owner_without_restart(
     monkeypatch, market_data_service_settings_factory

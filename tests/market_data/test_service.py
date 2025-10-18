@@ -1036,7 +1036,7 @@ async def test_fetch_direct_bars_can_disable_regular_trading_hours(
 
 
 @pytest.mark.anyio
-async def test_get_latest_bar_snapshot_reports_reason_on_failure(
+async def test_get_latest_bar_snapshot_returns_placeholder_on_no_data(
     market_data_service_settings_factory,
 ) -> None:
     settings = market_data_service_settings_factory(
@@ -1049,16 +1049,19 @@ async def test_get_latest_bar_snapshot_reports_reason_on_failure(
         contract_resolver=lambda config: f"{config.symbol.upper()}-CONTRACT",
     )
 
-    with pytest.raises(RealTimeDataUnavailableError) as excinfo:
-        await service.get_latest_bar_by_symbol(
-            "CL",
-            sec_type="FUT",
-            exchange="NYMEX",
-            currency="USD",
-            ensure_snapshot=True,
-        )
+    result = await service.get_latest_bar_by_symbol(
+        "CL",
+        sec_type="FUT",
+        exchange="NYMEX",
+        currency="USD",
+        ensure_snapshot=True,
+    )
 
-    assert excinfo.value.reason == "ib_no_data"
+    assert result["status"] == "no_data"
+    assert result["reason"] == "ib_no_data"
+    assert result["subscription_id"] == "CL"
+    assert result["symbol"] == "CL"
+    assert result["timestamp"] is None
 
     await service.shutdown()
 
@@ -1122,7 +1125,7 @@ async def test_bootstrap_subscription_prefers_cached_bars(
 
 
 @pytest.mark.anyio
-async def test_get_latest_dom_snapshot_reports_reason_on_failure(
+async def test_get_latest_dom_snapshot_returns_placeholder_on_no_data(
     market_data_service_settings_factory,
 ) -> None:
     settings = market_data_service_settings_factory(
@@ -1151,16 +1154,20 @@ async def test_get_latest_dom_snapshot_reports_reason_on_failure(
     await fake_ib.wait_for_depth("ES-CONTRACT")
     await fake_ib.stop_depth("ES-CONTRACT")
 
-    with pytest.raises(RealTimeDataUnavailableError) as excinfo:
-        await fetch_task
+    result = await fetch_task
 
-    assert excinfo.value.reason == "ib_no_data"
+    assert result["status"] == "no_data"
+    assert result["reason"] == "ib_no_data"
+    assert result["subscription_id"] == "ES"
+    assert result["symbol"] == "ES"
+    assert result["bids"] == []
+    assert result["asks"] == []
 
     await service.shutdown()
 
 
 @pytest.mark.anyio
-async def test_get_latest_ticker_snapshot_reports_reason_on_failure(
+async def test_get_latest_ticker_snapshot_returns_placeholder_on_no_data(
     market_data_service_settings_factory,
 ) -> None:
     settings = market_data_service_settings_factory(
@@ -1186,10 +1193,13 @@ async def test_get_latest_ticker_snapshot_reports_reason_on_failure(
     await fake_ib.wait_for_price("AAPL-CONTRACT")
     await fake_ib.stop_price("AAPL-CONTRACT")
 
-    with pytest.raises(RealTimeDataUnavailableError) as excinfo:
-        await fetch_task
+    result = await fetch_task
 
-    assert excinfo.value.reason == "ib_no_data"
+    assert result["status"] == "no_data"
+    assert result["reason"] == "ib_no_data"
+    assert result["subscription_id"] == "AAPL"
+    assert result["symbol"] == "AAPL"
+    assert result["last"] is None
 
     await service.shutdown()
 
