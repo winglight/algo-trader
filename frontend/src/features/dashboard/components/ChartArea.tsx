@@ -15,14 +15,14 @@ interface ChartAreaProps {
   availability: MarketAvailability | null;
 }
 
-const formatNumber = (value: number | null | undefined, fractionDigits = 2): string => {
+export const formatNumber = (value: number | null | undefined, fractionDigits = 2): string => {
   if (value === null || value === undefined || Number.isNaN(value)) {
     return '—';
   }
   return value.toFixed(fractionDigits);
 };
 
-const formatPercent = (value: number | null | undefined): string => {
+export const formatPercent = (value: number | null | undefined): string => {
   if (value === null || value === undefined || Number.isNaN(value)) {
     return '—';
   }
@@ -30,7 +30,7 @@ const formatPercent = (value: number | null | undefined): string => {
   return `${sign}${value.toFixed(2)}%`;
 };
 
-const formatVolume = (value: number | null | undefined): string => {
+export const formatVolume = (value: number | null | undefined): string => {
   if (value === null || value === undefined || Number.isNaN(value)) {
     return '—';
   }
@@ -45,7 +45,7 @@ const formatVolume = (value: number | null | undefined): string => {
 
 const DISPLAY_LOCALE = 'zh-CN';
 
-const formatTime = (value: string | undefined | null): string => {
+export const formatTime = (value: string | undefined | null): string => {
   if (!value) {
     return '—';
   }
@@ -64,7 +64,7 @@ const formatTime = (value: string | undefined | null): string => {
   return formatted ?? value;
 };
 
-const formatTimeShort = (value: string | undefined | null): string => {
+export const formatTimeShort = (value: string | undefined | null): string => {
   if (!value) {
     return '—';
   }
