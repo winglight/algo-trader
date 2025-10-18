@@ -315,10 +315,10 @@ await (async () => {
   timerHost.setTimeout = ((callback: TimerHandler, delay?: number | string) => {
     scheduledReconnects += 1;
     return scheduledReconnects as unknown as ReturnType<typeof setTimeout>;
-  }) as typeof setTimeout;
+  }) as unknown as typeof setTimeout;
   timerHost.clearTimeout = ((id: ReturnType<typeof setTimeout>) => {
     /* noop */
-  }) as typeof clearTimeout;
+  }) as unknown as typeof clearTimeout;
 
   const events: MarketRealtimeMetricEvent[] = [];
   const unsubscribe = subscribeMarketRealtimeMetrics((event) => {

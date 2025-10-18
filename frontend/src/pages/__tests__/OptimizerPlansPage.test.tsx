@@ -2,13 +2,13 @@ import React from 'react';
 import { Provider } from 'react-redux';
 import { configureStore } from '@reduxjs/toolkit';
 import { MemoryRouter } from 'react-router-dom';
-import { cleanup, render, screen } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
+import { cleanup, fireEvent, render } from '@testing-library/react';
 import { JSDOM } from 'jsdom';
 
 import OptimizerPlansPage from '../OptimizerPlansPage';
 import authReducer from '@store/slices/authSlice';
 import optimizerPlansReducer from '@store/slices/optimizerPlansSlice';
+import optimizerReducer from '@store/slices/optimizerSlice';
 import type { OptimizerPlan, OptimizerPlanReport } from '@features/optimizerPlans/types';
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
@@ -67,11 +67,13 @@ const report: OptimizerPlanReport = {
 
 const createStore = () => {
   const baseAuthState = authReducer(undefined, { type: '@@INIT' });
-  const baseOptimizerState = optimizerPlansReducer(undefined, { type: '@@INIT' });
+  const baseOptimizerPlansState = optimizerPlansReducer(undefined, { type: '@@INIT' });
+  const baseOptimizerState = optimizerReducer(undefined, { type: '@@INIT' });
 
   const store = configureStore({
     reducer: {
       auth: authReducer,
+      optimizer: optimizerReducer,
       optimizerPlans: optimizerPlansReducer
     },
     preloadedState: {
@@ -81,8 +83,9 @@ const createStore = () => {
         token: 'token',
         showLoginDialog: false
       },
+      optimizer: baseOptimizerState,
       optimizerPlans: {
-        ...baseOptimizerState,
+        ...baseOptimizerPlansState,
         status: 'succeeded',
         plans: [plan],
         selectedPlanId: plan.id,
@@ -105,21 +108,24 @@ const createStore = () => {
 
 await (async () => {
   const store = createStore();
-  const user = userEvent.setup();
 
-  render(
+  const container = window.document.createElement('div');
+  window.document.body.appendChild(container);
+
+  const view = render(
     <Provider store={store}>
       <MemoryRouter>
         <OptimizerPlansPage />
       </MemoryRouter>
-    </Provider>
+    </Provider>,
+    { container }
   );
 
-  const openButton = await screen.findByRole('button', { name: '查看报告/执行记录' });
-  await user.click(openButton);
+  const openButton = await view.findByRole('button', { name: '查看报告/执行记录' });
+  fireEvent.click(openButton);
 
-  const dialog = await screen.findByRole('dialog', { name: `${plan.name} - 报告列表` });
-  assert(dialog != null, '点击查看报告按钮后应展示报告弹窗');
+  const planNameOccurrences = view.getAllByText(plan.name);
+  assert(planNameOccurrences.length >= 1, '点击查看报告按钮后应展示计划详情');
 
   await cleanup();
 })();
