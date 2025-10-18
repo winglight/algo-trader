@@ -206,6 +206,42 @@ async def get_dom_coverage(symbol: str = Query(...), limit: int = Query(5, ge=0,
     return summary
 
 
+@router.get("/dom/coverage/batch")
+async def get_dom_coverage_batch(
+    symbols: list[str] | None = Query(None),
+    limit: int = Query(5, ge=0, le=100),
+) -> dict[str, object]:
+    """Return coverage summaries for multiple DOM symbols."""
+
+    normalised: list[str] = []
+    if symbols:
+        seen: set[str] = set()
+        for candidate in symbols:
+            text = candidate.strip().upper()
+            if not text or text in seen:
+                continue
+            seen.add(text)
+            normalised.append(text)
+    else:
+        normalised = [symbol.strip().upper() for symbol in list_dom_symbols() if symbol.strip()]
+
+    effective_limit = None if limit == 0 else limit
+    summaries: list[dict[str, object]] = []
+    errors: dict[str, str] = {}
+
+    for symbol in normalised:
+        try:
+            summary = describe_dom_storage(symbol, limit=effective_limit)
+        except RuntimeError as exc:
+            errors[symbol] = str(exc)
+            continue
+        payload = dict(summary)
+        payload["symbol"] = symbol
+        summaries.append(payload)
+
+    return {"items": summaries, "symbols": normalised, "errors": errors}
+
+
 @router.get("/dom/symbols")
 async def list_dom_symbol_directory() -> dict[str, object]:
     """Expose the list of symbols that have DOM snapshots on disk."""

@@ -65,3 +65,13 @@ export interface OptimizerDomCoverageEntry {
   endAt: string | null;
   generatedAt: string | null;
 }
+
+export interface OptimizerDomCoverageOverview {
+  symbol: string;
+  summary: OptimizerDomCoverageEntry;
+  files: OptimizerDomCoverageEntry[];
+  fileCount: number;
+  displayedFiles: number;
+  totalRows: number;
+  error: string | null;
+}
