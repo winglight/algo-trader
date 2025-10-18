@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Mapping
+from time import monotonic
+from typing import Any, Awaitable, Callable, Mapping, Sequence
+from urllib.parse import urljoin
 
 from importlib.util import find_spec
 
@@ -19,7 +23,13 @@ __all__ = [
     "ServiceDiscoveryError",
     "ServiceInstance",
     "RedisServiceDiscovery",
+    "ServiceEndpointResolver",
+    "build_service_url",
+    "normalize_service_url",
 ]
+
+
+LOGGER = logging.getLogger(__name__)
 
 
 class ServiceDiscoveryError(RuntimeError):
@@ -164,3 +174,147 @@ class RedisServiceDiscovery(ServiceDiscovery):
                 "metadata",
             }
         }
+
+
+def normalize_service_url(url: str | None) -> str | None:
+    """Return a trimmed service URL or ``None`` when empty."""
+
+    if url is None:
+        return None
+    text = url.strip()
+    if not text:
+        return None
+    return text.rstrip("/")
+
+
+def build_service_url(
+    instance: ServiceInstance | None,
+    *,
+    metadata_keys: Sequence[str] | None = None,
+    default: str | None = None,
+) -> str | None:
+    """Derive a usable URL from discovery metadata with fallbacks."""
+
+    keys = metadata_keys or (
+        "rest_base_url",
+        "api_base_url",
+        "api_url",
+        "base_url",
+        "endpoint",
+        "url",
+    )
+    absolute_metadata: list[str] = []
+    relative_metadata: list[str] = []
+    metadata = instance.metadata if instance is not None else {}
+    if isinstance(metadata, Mapping):
+        for key in keys:
+            value = metadata.get(key)
+            if not isinstance(value, str):
+                continue
+            text = value.strip()
+            if not text:
+                continue
+            if "://" in text:
+                absolute_metadata.append(text)
+            else:
+                base = instance.url if instance is not None else default
+                if base:
+                    base_url = base if base.endswith("/") else f"{base}/"
+                    relative_metadata.append(urljoin(base_url, text.lstrip("/")))
+    fallback_candidates: list[str] = []
+    if instance is not None:
+        fallback_candidates.append(instance.url)
+    if default:
+        fallback_candidates.append(default)
+
+    for bucket in (absolute_metadata, relative_metadata, fallback_candidates):
+        for candidate in bucket:
+            normalized = normalize_service_url(candidate)
+            if normalized:
+                return normalized
+    return None
+
+
+class ServiceEndpointResolver:
+    """Cache-aware helper resolving service URLs via discovery."""
+
+    def __init__(
+        self,
+        discovery: ServiceDiscovery | None,
+        name: str,
+        *,
+        default_url: str | None = None,
+        metadata_keys: Sequence[str] | None = None,
+        refresh_interval: float = 5.0,
+        resolver: Callable[[str], Awaitable[ServiceInstance | None]] | None = None,
+    ) -> None:
+        self._discovery = discovery
+        self._name = name
+        self._default_url = normalize_service_url(default_url)
+        self._metadata_keys = metadata_keys
+        self._refresh_interval = max(0.0, refresh_interval)
+        self._current_url = self._default_url
+        self._last_refresh = 0.0
+        self._lock = asyncio.Lock()
+        self._resolver = resolver
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    def current(self) -> str | None:
+        """Return the cached URL without performing discovery."""
+
+        return self._current_url or self._default_url
+
+    def set_default(self, url: str | None) -> None:
+        """Update the fallback URL used when discovery has no entry."""
+
+        self._default_url = normalize_service_url(url)
+        if self._current_url is None:
+            self._current_url = self._default_url
+
+    async def resolve(self) -> str | None:
+        """Return the latest known URL, refreshing if required."""
+
+        return await self.refresh(force=False)
+
+    async def refresh(self, *, force: bool = False) -> str | None:
+        """Refresh the cached URL when the refresh interval expires."""
+
+        if self._discovery is None and self._resolver is None:
+            return self.current()
+
+        async with self._lock:
+            if not force and self._refresh_interval:
+                elapsed = monotonic() - self._last_refresh
+                if elapsed < self._refresh_interval:
+                    return self.current()
+            self._last_refresh = monotonic()
+
+            try:
+                if self._resolver is not None:
+                    instance = await self._resolver(self._name)
+                elif self._discovery is not None:
+                    instance = await self._discovery.get_service(self._name)
+                else:
+                    instance = None
+            except ServiceDiscoveryError:
+                LOGGER.warning("Service discovery failed for %s", self._name)
+                return self.current()
+            except Exception:  # pragma: no cover - defensive logging
+                LOGGER.exception("Unexpected error resolving service %s", self._name)
+                return self.current()
+
+            url = build_service_url(
+                instance,
+                metadata_keys=self._metadata_keys,
+                default=self._default_url,
+            )
+            normalized = normalize_service_url(url)
+            if normalized:
+                if normalized != self._current_url:
+                    self._current_url = normalized
+            else:
+                self._current_url = self._default_url
+            return self.current()

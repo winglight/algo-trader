@@ -31,7 +31,7 @@ from ..redis_client.service_registry import (
     ServiceRegistrationConfig,
     ServiceRegistrationError,
 )
-from ..server.discovery import RedisServiceDiscovery
+from ..server.discovery import RedisServiceDiscovery, ServiceEndpointResolver
 from ..strategy.resources import StrategyServiceResources
 from ..strategy.orders_client import OrdersEventBridge
 from ..strategy.routes import include_routes
@@ -189,16 +189,6 @@ def create_app(
 
     market_data_helper = resources.market_data_bootstrapper
     helper_created = False
-    if (
-        market_data_helper is None
-        and settings.market_data_rest_base_url
-    ):
-        market_data_helper = MarketDataSubscriptionBootstrapper(
-            settings.market_data_rest_base_url,
-            timeout=settings.market_data_rest_timeout,
-        )
-        resources.market_data_bootstrapper = market_data_helper
-        helper_created = True
 
     if provided_resources is None and resources.logging_config is None:
         resources.logging_config = build_logging_config(
@@ -235,6 +225,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        nonlocal market_data_helper, helper_created
         runner = resources.create_runner()
         metrics_scheduler = resources.metrics_scheduler
         performance_service = resources.performance_service
@@ -346,6 +337,62 @@ def create_app(
 
         if risk_repository is not None:
             await resources.refresh_risk_settings()
+
+        resolver_backend = service_discovery if settings.service_discovery_enabled else None
+        orders_endpoint = ServiceEndpointResolver(
+            resolver_backend,
+            settings.orders_service_name,
+            default_url=settings.orders_service_base_url,
+            metadata_keys=("orders_base_url", "rest_base_url", "api_url", "url"),
+        )
+        market_data_endpoint = ServiceEndpointResolver(
+            resolver_backend,
+            settings.market_data_service_name,
+            default_url=settings.market_data_rest_base_url,
+            metadata_keys=(
+                "market_data_base_url",
+                "rest_base_url",
+                "api_url",
+                "url",
+            ),
+        )
+
+        orders_url = await orders_endpoint.refresh(force=True)
+        orders_client = resources.orders_client
+        if orders_client is None and orders_url:
+            orders_client = AsyncOrdersClient(
+                orders_url,
+                timeout=settings.orders_service_timeout,
+                base_url_resolver=orders_endpoint.resolve,
+            )
+            resources.orders_client = orders_client
+        elif orders_client is not None:
+            orders_client.set_base_url_resolver(orders_endpoint.resolve)
+        if orders_client is not None:
+            app.state.orders_client = orders_client
+            if resources.order_executor is not None:
+                resources.order_executor._client = orders_client
+
+        market_data_url = await market_data_endpoint.refresh(force=True)
+        if market_data_helper is None and market_data_url:
+            market_data_helper = MarketDataSubscriptionBootstrapper(
+                market_data_url,
+                timeout=settings.market_data_rest_timeout,
+                base_url_resolver=market_data_endpoint.resolve,
+            )
+            resources.market_data_bootstrapper = market_data_helper
+            helper_created = True
+        elif market_data_helper is not None:
+            market_data_helper.set_base_url_resolver(market_data_endpoint.resolve)
+
+        if market_data_helper is not None:
+            resources.set_market_data_dependencies(bootstrapper=market_data_helper)
+            app.state.market_data_bootstrapper = market_data_helper
+        resources.shared_dependencies["orders_service_endpoint"] = orders_endpoint
+        resources.shared_dependencies["market_data_service_endpoint"] = market_data_endpoint
+        resources.manager.set_shared_dependencies(**resources.shared_dependencies)
+        app.state.orders_service_endpoint = orders_endpoint
+        app.state.market_data_endpoint = market_data_endpoint
 
         if (
             performance_service is not None

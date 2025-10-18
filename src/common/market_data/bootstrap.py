@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from dataclasses import dataclass
-from typing import Mapping
+from typing import Awaitable, Callable, Mapping
 
 import httpx
 
@@ -34,18 +35,35 @@ class MarketDataSubscriptionBootstrapper:
         *,
         timeout: float | httpx.Timeout | None = None,
         client: MarketDataServiceClient | None = None,
+        base_url_resolver: Callable[[], Awaitable[str | None]] | None = None,
     ) -> None:
         effective_timeout: float | httpx.Timeout
         if timeout is None:
             effective_timeout = 20.0
         else:
             effective_timeout = timeout
-        self._client = client or MarketDataServiceClient(
-            base_url, timeout=effective_timeout
-        )
+        if client is None:
+            self._client = MarketDataServiceClient(
+                base_url,
+                timeout=effective_timeout,
+                base_url_resolver=base_url_resolver,
+            )
+        else:
+            self._client = client
+            if base_url_resolver is not None:
+                with contextlib.suppress(AttributeError):
+                    client.set_base_url_resolver(base_url_resolver)
         self._owns_client = client is None
         self._lock = asyncio.Lock()
         self._subscriptions: dict[_SubscriptionKey, str] = {}
+
+    def set_base_url_resolver(
+        self, resolver: Callable[[], Awaitable[str | None]] | None
+    ) -> None:
+        """Update the resolver used to refresh the market data base URL."""
+
+        with contextlib.suppress(AttributeError):
+            self._client.set_base_url_resolver(resolver)
 
     async def ensure_subscription(
         self,
