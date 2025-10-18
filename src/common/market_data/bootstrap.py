@@ -71,14 +71,17 @@ class MarketDataSubscriptionBootstrapper:
         symbol: str,
         timeframe: str | None,
         throttles: Mapping[str, float | None],
+        metadata: Mapping[str, str] | None = None,
     ) -> str:
         """Create a market data subscription if it does not already exist."""
 
         normalized_symbol = symbol.strip().upper()
-        key = _SubscriptionKey(owner_id=owner_id, symbol=normalized_symbol, timeframe=timeframe)
+        subscription_key = _SubscriptionKey(
+            owner_id=owner_id, symbol=normalized_symbol, timeframe=timeframe
+        )
 
         async with self._lock:
-            existing = self._subscriptions.get(key)
+            existing = self._subscriptions.get(subscription_key)
             if existing:
                 return existing
 
@@ -89,9 +92,14 @@ class MarketDataSubscriptionBootstrapper:
             if not (enable_dom or enable_ticker or enable_bars):
                 raise ValueError("At least one market data stream must be enabled")
 
-            metadata: dict[str, str] = {"owner_id": owner_id}
+            metadata_payload: dict[str, str] = {"owner_id": owner_id}
             if timeframe:
-                metadata["timeframe"] = timeframe
+                metadata_payload["timeframe"] = timeframe
+            if metadata:
+                for meta_key, value in metadata.items():
+                    if value is None:
+                        continue
+                    metadata_payload[str(meta_key)] = str(value)
 
             request = MarketDataSubscriptionStartRequest(
                 symbol=normalized_symbol,
@@ -101,12 +109,12 @@ class MarketDataSubscriptionBootstrapper:
                 dom_throttle_seconds=throttles.get("dom"),
                 ticker_throttle_seconds=throttles.get("ticker"),
                 bar_throttle_seconds=throttles.get("bar", throttles.get("bars")),
-                metadata=metadata,
+                metadata=metadata_payload,
             )
 
             response = await self._client.start_subscription(request)
             subscription_id = response.subscription_id
-            self._subscriptions[key] = subscription_id
+            self._subscriptions[subscription_key] = subscription_id
             return subscription_id
 
     async def release_subscription(

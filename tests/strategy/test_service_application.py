@@ -129,7 +129,12 @@ async def test_strategy_application_bootstraps_market_data(
 
     class _DummyClient:
         def __init__(
-            self, base_url: str, *, timeout: float | httpx.Timeout = 20.0, transport=None
+            self,
+            base_url: str,
+            *,
+            timeout: float | httpx.Timeout = 20.0,
+            transport=None,
+            base_url_resolver=None,
         ) -> None:
             self.base_url = base_url
             self.timeout = timeout
@@ -202,6 +207,8 @@ async def test_strategy_application_bootstraps_market_data(
     )
     assert payload["metadata"]["owner_id"] == "strategy-service"
     assert payload["metadata"]["timeframe"] == "1s"
+    assert payload["metadata"]["origin"] == "strategy-settings"
+    assert payload["metadata"]["symbol"] == "ES"
 
     assert stop_payloads == subscription_ids
     assert created_clients and created_clients[0].closed is True

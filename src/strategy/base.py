@@ -294,6 +294,9 @@ class StrategyManager:
     def list_descriptions(self) -> List[Dict[str, Any]]:
         return [strategy.describe() for strategy in self._strategies.values()]
 
+    def iter_strategies(self) -> Iterable[BaseStrategy]:
+        return tuple(self._strategies.values())
+
     # ------------------------------------------------------------------
     def start(self, name: str, *, ignore_schedule: bool = False) -> bool:
         strategy = self.get(name)
