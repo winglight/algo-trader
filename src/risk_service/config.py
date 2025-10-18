@@ -60,19 +60,19 @@ class RiskServiceSettings:
     service_discovery_registry_key: str = "services:registry"
     orders_service_name: str = "orders"
     market_data_service_name: str = "market-data"
-    market_data_channel_prefix: str = ""
-    market_data_dom_channel: str = "market.dom"
-    market_data_ticker_channel: str = "market.ticker"
-    market_data_bar_channel: str = "market.bar"
+    market_data_channel_prefix: str | None = ""
+    market_data_dom_channel: str | None = "market.dom"
+    market_data_ticker_channel: str | None = "market.ticker"
+    market_data_bar_channel: str | None = "market.bar"
     market_data_rest_base_url: str | None = None
     market_data_rest_timeout: float = 5.0
     market_data_rest_instruments: Tuple[Tuple[str, str | None], ...] = tuple()
     market_data_dom_throttle_seconds: float | None = None
     market_data_ticker_throttle_seconds: float | None = 0.25
     market_data_bar_throttle_seconds: float | None = None
-    orders_channel_prefix: str = ""
-    orders_status_channel: str = "orders.status"
-    orders_fill_channel: str = "orders.fill"
+    orders_channel_prefix: str | None = ""
+    orders_status_channel: str | None = "orders.status"
+    orders_fill_channel: str | None = "orders.fill"
     orders_rest_base_url: str | None = None
     orders_rest_timeout: float = 10.0
     account_channel_prefix: str = ""
@@ -101,6 +101,24 @@ def _coerce_optional_float(value: str | None, *, default: float | None) -> float
         return float(value)
     except ValueError:
         return default
+
+
+def _resolve_optional_str(
+    *candidates: str | None, default: str | None
+) -> str | None:
+    """Return the first non-empty string from candidates or the default."""
+
+    saw_blank = False
+    for candidate in candidates:
+        if candidate is None:
+            continue
+        text = candidate.strip()
+        if text:
+            return text
+        saw_blank = True
+    if saw_blank:
+        return None
+    return default
 
 
 def _stringify_env_value(value: object) -> str:
@@ -290,22 +308,29 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
         for key in _split_env_list(env_map.get("RISK_PERFORMANCE_METRICS"))
         or defaults.performance_metric_keys
     )
-    market_data_channel_prefix = env_map.get(
-        "MARKET_DATA_REDIS_CHANNEL_PREFIX", defaults.market_data_channel_prefix
+    market_data_channel_prefix = _resolve_optional_str(
+        env_map.get("MARKET_DATA_REDIS_CHANNEL_PREFIX"),
+        default=defaults.market_data_channel_prefix,
     )
-    market_data_dom_channel = env_map.get(
-        "MARKET_DATA_REDIS_DOM_CHANNEL", defaults.market_data_dom_channel
+    market_data_dom_channel = _resolve_optional_str(
+        env_map.get("MARKET_DATA_REDIS_DOM_CHANNEL"),
+        default=defaults.market_data_dom_channel,
     )
-    market_data_ticker_channel = env_map.get(
-        "MARKET_DATA_REDIS_TICKER_CHANNEL", defaults.market_data_ticker_channel
+    market_data_ticker_channel = _resolve_optional_str(
+        env_map.get("MARKET_DATA_REDIS_TICKER_CHANNEL"),
+        default=defaults.market_data_ticker_channel,
     )
-    market_data_bar_channel = env_map.get(
-        "MARKET_DATA_REDIS_BAR_CHANNEL", defaults.market_data_bar_channel
+    market_data_bar_channel = _resolve_optional_str(
+        env_map.get("MARKET_DATA_REDIS_BAR_CHANNEL"),
+        default=defaults.market_data_bar_channel,
     )
-    market_data_rest_base_url = env_map.get(
-        "RISK_MARKET_DATA_BASE_URL",
-        defaults.market_data_rest_base_url or "",
-    ) or None
+    market_data_rest_base_url_raw = _resolve_optional_str(
+        env_map.get("RISK_MARKET_DATA_BASE_URL"),
+        default=defaults.market_data_rest_base_url,
+    )
+    market_data_rest_base_url = (
+        market_data_rest_base_url_raw.rstrip("/") if market_data_rest_base_url_raw else None
+    )
     market_data_rest_timeout_raw = env_map.get("RISK_MARKET_DATA_TIMEOUT")
     market_data_rest_timeout = _coerce_optional_float(
         market_data_rest_timeout_raw,
@@ -329,22 +354,28 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
         env_map.get("RISK_MARKET_DATA_BAR_THROTTLE_SECONDS"),
         default=defaults.market_data_bar_throttle_seconds,
     )
-    orders_channel_prefix = env_map.get(
-        "RISK_ORDERS_CHANNEL_PREFIX",
-        env_map.get("ORDERS_REDIS_CHANNEL_PREFIX", defaults.orders_channel_prefix),
+    orders_channel_prefix = _resolve_optional_str(
+        env_map.get("RISK_ORDERS_CHANNEL_PREFIX"),
+        env_map.get("ORDERS_REDIS_CHANNEL_PREFIX"),
+        default=defaults.orders_channel_prefix,
     )
-    orders_status_channel = env_map.get(
-        "RISK_ORDERS_STATUS_CHANNEL",
-        env_map.get("ORDERS_REDIS_STATUS_CHANNEL", defaults.orders_status_channel),
+    orders_status_channel = _resolve_optional_str(
+        env_map.get("RISK_ORDERS_STATUS_CHANNEL"),
+        env_map.get("ORDERS_REDIS_STATUS_CHANNEL"),
+        default=defaults.orders_status_channel,
     )
-    orders_fill_channel = env_map.get(
-        "RISK_ORDERS_FILL_CHANNEL",
-        env_map.get("ORDERS_REDIS_FILL_CHANNEL", defaults.orders_fill_channel),
+    orders_fill_channel = _resolve_optional_str(
+        env_map.get("RISK_ORDERS_FILL_CHANNEL"),
+        env_map.get("ORDERS_REDIS_FILL_CHANNEL"),
+        default=defaults.orders_fill_channel,
     )
-    orders_rest_base_url = env_map.get(
-        "RISK_ORDERS_BASE_URL",
-        defaults.orders_rest_base_url or "",
-    ) or None
+    orders_rest_base_url_raw = _resolve_optional_str(
+        env_map.get("RISK_ORDERS_BASE_URL"),
+        default=defaults.orders_rest_base_url,
+    )
+    orders_rest_base_url = (
+        orders_rest_base_url_raw.rstrip("/") if orders_rest_base_url_raw else None
+    )
     orders_rest_timeout_raw = env_map.get("RISK_ORDERS_TIMEOUT")
     orders_rest_timeout = _coerce_optional_float(
         orders_rest_timeout_raw,
