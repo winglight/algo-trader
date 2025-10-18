@@ -22,7 +22,6 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 
 CREATE TABLE IF NOT EXISTS orders (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    order_id VARCHAR(191) NULL,
     ib_order_id VARCHAR(191) NULL,
     symbol VARCHAR(64) NOT NULL,
     action VARCHAR(64) NULL,
@@ -42,7 +41,6 @@ CREATE TABLE IF NOT EXISTS orders (
     order_source VARCHAR(32) NULL,
     strategy VARCHAR(191) NULL,
     strategy_name VARCHAR(191) NULL,
-    rule_id VARCHAR(191) NULL,
     parent_order_id VARCHAR(191) NULL,
     exchange VARCHAR(64) NULL,
     sec_type VARCHAR(64) NULL,
@@ -50,7 +48,6 @@ CREATE TABLE IF NOT EXISTS orders (
     commission DOUBLE NULL,
     pnl DOUBLE NULL,
     is_deleted TINYINT(1) NOT NULL DEFAULT 0,
-    CONSTRAINT uq_orders_order_id UNIQUE KEY (order_id),
     CONSTRAINT uq_orders_ib_order_id UNIQUE KEY (ib_order_id)
 );
 
@@ -60,7 +57,6 @@ CREATE INDEX idx_orders_created_at ON orders (created_at);
 
 CREATE TABLE IF NOT EXISTS risk_rules (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    rule_id VARCHAR(191) NOT NULL,
     symbol VARCHAR(191) NULL,
     enabled TINYINT(1) NOT NULL DEFAULT 1,
     position_limit JSON NULL,
@@ -77,36 +73,14 @@ CREATE TABLE IF NOT EXISTS risk_rules (
     rule_type VARCHAR(64) NOT NULL DEFAULT 'fixed',
     notes TEXT NULL DEFAULT NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    CONSTRAINT uq_risk_rules_rule_id UNIQUE KEY (rule_id)
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 );
 
 CREATE UNIQUE INDEX ux_risk_rules_symbol ON risk_rules (symbol);
 CREATE INDEX idx_risk_rules_enabled ON risk_rules (enabled);
 
-CREATE TABLE IF NOT EXISTS optimizer_jobs (
-    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    job_id VARCHAR(191) NOT NULL,
-    plan_id VARCHAR(191) NOT NULL,
-    objective VARCHAR(128) NOT NULL,
-    status VARCHAR(32) NOT NULL DEFAULT 'pending',
-    progress DOUBLE NOT NULL DEFAULT 0,
-    metadata JSON NULL,
-    parameter_space JSON NULL,
-    result_payload JSON NULL,
-    error TEXT NULL,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    CONSTRAINT uq_optimizer_jobs_job_id UNIQUE KEY (job_id)
-);
-
-CREATE INDEX idx_optimizer_jobs_status ON optimizer_jobs (status);
-CREATE INDEX idx_optimizer_jobs_plan_id ON optimizer_jobs (plan_id);
-CREATE INDEX idx_optimizer_jobs_created_at ON optimizer_jobs (created_at);
-
 CREATE TABLE IF NOT EXISTS optimizer_plans (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    plan_id VARCHAR(191) NOT NULL,
     name VARCHAR(255) NOT NULL,
     strategy VARCHAR(128) NOT NULL,
     symbol VARCHAR(32) NOT NULL,
@@ -121,13 +95,30 @@ CREATE TABLE IF NOT EXISTS optimizer_plans (
     created_at VARCHAR(64) NOT NULL,
     updated_at VARCHAR(64) NOT NULL,
     is_active TINYINT(1) NOT NULL DEFAULT 0,
-    last_run_at VARCHAR(64) NULL,
-    CONSTRAINT uq_optimizer_plans_plan_id UNIQUE KEY (plan_id)
+    last_run_at VARCHAR(64) NULL
 );
+
+CREATE TABLE IF NOT EXISTS optimizer_jobs (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    optimizer_plan_id BIGINT UNSIGNED NOT NULL,
+    objective VARCHAR(128) NOT NULL,
+    status VARCHAR(32) NOT NULL DEFAULT 'pending',
+    progress DOUBLE NOT NULL DEFAULT 0,
+    metadata JSON NULL,
+    parameter_space JSON NULL,
+    result_payload JSON NULL,
+    error TEXT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_optimizer_jobs_plan FOREIGN KEY (optimizer_plan_id) REFERENCES optimizer_plans (id)
+);
+
+CREATE INDEX idx_optimizer_jobs_status ON optimizer_jobs (status);
+CREATE INDEX idx_optimizer_jobs_optimizer_plan_id ON optimizer_jobs (optimizer_plan_id);
+CREATE INDEX idx_optimizer_jobs_created_at ON optimizer_jobs (created_at);
 
 CREATE TABLE IF NOT EXISTS notifications (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    notification_id VARCHAR(64) NOT NULL,
     message TEXT NOT NULL,
     level VARCHAR(32) NOT NULL DEFAULT 'info',
     category VARCHAR(64) NOT NULL DEFAULT 'general',
@@ -136,8 +127,7 @@ CREATE TABLE IF NOT EXISTS notifications (
     is_read TINYINT(1) NOT NULL DEFAULT 0,
     read_at DATETIME NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    CONSTRAINT uq_notifications_notification_id UNIQUE KEY (notification_id)
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 );
 
 CREATE INDEX idx_notifications_created_at ON notifications (created_at);
@@ -145,7 +135,6 @@ CREATE INDEX idx_notifications_is_read ON notifications (is_read);
 
 CREATE TABLE IF NOT EXISTS strategies (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    strategy_id VARCHAR(191) NOT NULL,
     strategy_type VARCHAR(191) NOT NULL,
     strategy_origin VARCHAR(32) NOT NULL DEFAULT 'internal',
     title VARCHAR(191) NOT NULL,
@@ -159,8 +148,7 @@ CREATE TABLE IF NOT EXISTS strategies (
     trigger_count INT NOT NULL DEFAULT 0,
     last_triggered_at DATETIME NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    CONSTRAINT uq_strategies_strategy_id UNIQUE KEY (strategy_id)
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 );
 
 CREATE INDEX idx_strategies_enabled ON strategies (enabled);
@@ -168,7 +156,7 @@ CREATE INDEX idx_strategies_updated_at ON strategies (updated_at);
 
 CREATE TABLE IF NOT EXISTS strategy_risk_settings (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    strategy_id VARCHAR(191) NOT NULL,
+    strategy_ref_id BIGINT UNSIGNED NOT NULL,
     max_position INT NULL,
     forbid_pyramiding TINYINT(1) NOT NULL DEFAULT 0,
     loss_threshold DOUBLE NULL,
@@ -176,5 +164,6 @@ CREATE TABLE IF NOT EXISTS strategy_risk_settings (
     notify_on_breach TINYINT(1) NOT NULL DEFAULT 1,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    CONSTRAINT uq_strategy_risk_settings_strategy_id UNIQUE KEY (strategy_id)
+    CONSTRAINT uq_strategy_risk_settings_strategy_ref_id UNIQUE KEY (strategy_ref_id),
+    CONSTRAINT fk_strategy_risk_settings_strategy FOREIGN KEY (strategy_ref_id) REFERENCES strategies (id)
 );
