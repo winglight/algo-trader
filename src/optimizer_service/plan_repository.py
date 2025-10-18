@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime
 from typing import Any, Mapping, Sequence
@@ -20,7 +21,6 @@ CREATE TABLE IF NOT EXISTS optimizer_plans (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     plan_id VARCHAR(191) NOT NULL UNIQUE,
     name VARCHAR(255) NOT NULL,
-    strategy VARCHAR(128) NOT NULL,
     symbol VARCHAR(32) NOT NULL,
     algorithm VARCHAR(64) NOT NULL,
     base_metrics JSON NULL,
@@ -106,7 +106,6 @@ def _deserialize_plan(row: Mapping[str, Any]) -> OptimizerPlan:
     return OptimizerPlan(
         id=str(row["plan_id"]),
         name=str(row["name"]),
-        strategy=str(row["strategy"]),
         symbol=str(row["symbol"]),
         algorithm=str(row["algorithm"]),
         base_metrics=_deserialize_list(row.get("base_metrics")),
@@ -137,19 +136,40 @@ def _safe_int(value: Any) -> int | None:
 class OptimizerPlanRepository(BaseRepository):
     """Data access helper for optimizer plan persistence."""
 
+    def __init__(self, session_factory, retry_policy=None) -> None:  # type: ignore[override]
+        super().__init__(session_factory, retry_policy)
+        self._schema_lock = asyncio.Lock()
+        self._schema_checked = False
+
+    async def ensure_schema(self) -> None:
+        async with self._schema_lock:
+            if self._schema_checked:
+                return
+            await self.execute(OPTIMIZER_PLANS_SCHEMA)
+            try:
+                columns = await self.fetch_all("PRAGMA table_info(optimizer_plans)")
+            except Exception:  # noqa: BLE001
+                columns = []
+            if any(column.get("name") == "strategy" for column in columns):
+                try:
+                    await self.execute("ALTER TABLE optimizer_plans DROP COLUMN strategy")
+                except Exception:  # noqa: BLE001
+                    pass
+            self._schema_checked = True
+
     async def create(self, plan: OptimizerPlan) -> OptimizerPlan:
+        await self.ensure_schema()
         sql = (
-            "INSERT INTO optimizer_plans (plan_id, name, strategy, symbol, algorithm, "
+            "INSERT INTO optimizer_plans (plan_id, name, symbol, algorithm, "
             "base_metrics, feature_metrics, parameters, start_date, end_date, "
             "frequency_minutes, iterations, created_at, updated_at, is_active, last_run_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         )
         await self.execute(
             sql,
             [
                 plan.id,
                 plan.name,
-                plan.strategy,
                 plan.symbol,
                 plan.algorithm,
                 _serialize_list(plan.base_metrics),
@@ -171,10 +191,10 @@ class OptimizerPlanRepository(BaseRepository):
         return refreshed
 
     async def update(self, plan: OptimizerPlan) -> OptimizerPlan:
+        await self.ensure_schema()
         sql = (
             "UPDATE optimizer_plans SET "
             "name = ?, "
-            "strategy = ?, "
             "symbol = ?, "
             "algorithm = ?, "
             "base_metrics = ?, "
@@ -194,7 +214,6 @@ class OptimizerPlanRepository(BaseRepository):
             sql,
             [
                 plan.name,
-                plan.strategy,
                 plan.symbol,
                 plan.algorithm,
                 _serialize_list(plan.base_metrics),
@@ -217,6 +236,7 @@ class OptimizerPlanRepository(BaseRepository):
         return refreshed
 
     async def delete(self, plan_id: str) -> bool:
+        await self.ensure_schema()
         existing = await self.get(plan_id)
         if existing is None:
             return False
@@ -224,6 +244,7 @@ class OptimizerPlanRepository(BaseRepository):
         return True
 
     async def get(self, plan_id: str) -> OptimizerPlan | None:
+        await self.ensure_schema()
         row = await self.fetch_one(
             "SELECT * FROM optimizer_plans WHERE plan_id = ?", [plan_id]
         )
@@ -232,6 +253,7 @@ class OptimizerPlanRepository(BaseRepository):
         return _deserialize_plan(row)
 
     async def list_plans(self) -> list[OptimizerPlan]:
+        await self.ensure_schema()
         rows = await self.fetch_all(
             "SELECT * FROM optimizer_plans ORDER BY updated_at DESC, created_at DESC"
         )
