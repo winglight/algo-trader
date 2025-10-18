@@ -16,16 +16,77 @@ from .config import MarketDataPersistenceSettings, MarketDataSubscription
 
 LOGGER = logging.getLogger(__name__)
 
-try:  # pragma: no cover - optional dependency import guard
-    from parquet_io import ParquetWriter  # type: ignore[import-not-found]
-    from parquet_io.schema import ensure_schema  # type: ignore[import-not-found]
-except ImportError:  # pragma: no cover - optional dependency
-    try:  # pragma: no cover - development fallback when PYTHONPATH lacks ``src``
-        from src.parquet_io import ParquetWriter  # type: ignore[import-not-found]
-        from src.parquet_io.schema import ensure_schema  # type: ignore[import-not-found]
+
+def _writer_supports_date_partition_name(writer_cls: Any) -> bool:
+    """Return ``True`` if ``writer_cls`` accepts a ``date_partition_name`` argument."""
+
+    if writer_cls is None:
+        return False
+
+    if hasattr(writer_cls, "date_partition_name"):
+        return True
+
+    candidates: list[Any] = []
+    candidates.append(writer_cls)
+    init = getattr(writer_cls, "__init__", None)
+    if init is not None:
+        candidates.append(init)
+
+    for candidate in candidates:
+        try:
+            signature = inspect.signature(candidate)
+        except (TypeError, ValueError):  # pragma: no cover - C extensions without signature
+            continue
+
+        if "date_partition_name" in signature.parameters:
+            return True
+
+    return False
+
+
+def _load_parquet_io() -> tuple[Any | None, Any | None, str | None]:
+    """Attempt to import a compatible ``ParquetWriter`` implementation."""
+
+    writer: Any | None = None
+    schema: Any | None = None
+    source: str | None = None
+
+    try:  # pragma: no cover - optional dependency import guard
+        from parquet_io import ParquetWriter as ExternalParquetWriter  # type: ignore[import-not-found]
+        from parquet_io.schema import ensure_schema as external_ensure_schema  # type: ignore[import-not-found]
     except ImportError:
-        ParquetWriter = None  # type: ignore[assignment]
-        ensure_schema = None  # type: ignore[assignment]
+        pass
+    else:
+        if _writer_supports_date_partition_name(ExternalParquetWriter):
+            writer = ExternalParquetWriter
+            schema = external_ensure_schema
+            source = "parquet_io"
+        else:
+            LOGGER.warning(
+                "parquet_io.ParquetWriter lacks configurable date partition support; "
+                "falling back to bundled src.parquet_io implementation.",
+            )
+
+    if writer is None or schema is None:
+        try:  # pragma: no cover - development fallback when PYTHONPATH lacks ``src``
+            from src.parquet_io import ParquetWriter as BundledParquetWriter  # type: ignore[import-not-found]
+            from src.parquet_io.schema import ensure_schema as bundled_ensure_schema  # type: ignore[import-not-found]
+        except ImportError:
+            pass
+        else:
+            writer = BundledParquetWriter
+            schema = bundled_ensure_schema
+            source = "src.parquet_io"
+
+    if writer is not None:
+        LOGGER.info(
+            "Market data persistence using %s.ParquetWriter", source or "unknown"
+        )
+
+    return writer, schema, source
+
+
+ParquetWriter, ensure_schema, PARQUET_WRITER_IMPLEMENTATION = _load_parquet_io()
 
 __all__ = ["ParquetPersistenceWorker"]
 
