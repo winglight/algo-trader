@@ -82,7 +82,6 @@ class DummyIBClient:
 ORDERS_SCHEMA_SQL = """
 CREATE TABLE orders (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    order_id TEXT,
     ib_order_id TEXT,
     symbol TEXT NOT NULL,
     action TEXT,
