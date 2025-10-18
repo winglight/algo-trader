@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Iterable, Mapping
 
 import pytest
 
@@ -14,6 +15,10 @@ def tmp_env_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Point the shared helpers to a temporary directory for the test."""
 
     monkeypatch.delenv("MARIADB_URL", raising=False)
+    monkeypatch.delenv("SERVICE_REGISTRY_URL", raising=False)
+    monkeypatch.delenv("SERVICE_REGISTRY_SHARED_SETTINGS_NAME", raising=False)
+    monkeypatch.delenv("SERVICE_REGISTRY_SHARED_SETTINGS_KEY", raising=False)
+    monkeypatch.delenv("SERVICE_REGISTRY_SHARED_SETTINGS_TIMEOUT", raising=False)
     monkeypatch.setattr(_env_shared, "ROOT_DIR", tmp_path)
     example_file = tmp_path / ".env.example"
     example_file.write_text(
@@ -138,3 +143,55 @@ def test_load_shared_env_values_still_falls_back_to_environ(
     )
 
     assert values["MARIADB_URL"] == "mariadb://env_user:secret@db.example.com:3306/prod"
+
+
+def test_load_shared_env_values_prefers_registry_over_env_file(
+    tmp_env_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Registry metadata should override `.env` values when available."""
+
+    env_file = tmp_env_root / ".env"
+    env_file.write_text("LOG_DIR=env_logs\n", encoding="utf-8")
+
+    class DummyResolver:
+        def resolve(
+            self, keys: Iterable[str], *, keep_quotes: bool = False
+        ) -> dict[str, str]:
+            return {key: "registry_logs" for key in keys}
+
+    def factory(
+        env_values: Mapping[str, str], example_values: Mapping[str, str]
+    ) -> DummyResolver:
+        return DummyResolver()
+
+    monkeypatch.setattr(_env_shared, "_SHARED_REGISTRY_RESOLVER_FACTORY", factory)
+
+    values = _env_shared.load_shared_env_values(("LOG_DIR",))
+
+    assert values["LOG_DIR"] == "registry_logs"
+
+
+def test_load_shared_env_values_falls_back_when_registry_unavailable(
+    tmp_env_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When registry resolution fails the helper should use local defaults."""
+
+    env_file = tmp_env_root / ".env"
+    env_file.write_text("LOG_DIR=env_logs\n", encoding="utf-8")
+
+    class FailingResolver:
+        def resolve(
+            self, keys: Iterable[str], *, keep_quotes: bool = False
+        ) -> dict[str, str]:
+            raise _env_shared.RegistryResolutionError("boom")
+
+    def factory(
+        env_values: Mapping[str, str], example_values: Mapping[str, str]
+    ) -> FailingResolver:
+        return FailingResolver()
+
+    monkeypatch.setattr(_env_shared, "_SHARED_REGISTRY_RESOLVER_FACTORY", factory)
+
+    values = _env_shared.load_shared_env_values(("LOG_DIR",))
+
+    assert values["LOG_DIR"] == "env_logs"
