@@ -18,19 +18,36 @@ class StubMarketDataClient:
         self.start_calls = 0
         self.stop_calls = 0
         self._resolver = None
+        self.last_start_payloads: list[dict] = []
+        self.last_stop_payloads: list[dict] = []
 
     async def start_subscription(self, request):  # pragma: no cover - behaviour driven
         index = min(self.start_calls, len(self._start_behaviour) - 1)
         behaviour = self._start_behaviour[index]
         self.start_calls += 1
+        payload_factory = getattr(request, "to_payload", None)
+        if callable(payload_factory):
+            self.last_start_payloads.append(payload_factory())
+        else:
+            model_dump = getattr(request, "model_dump", None)
+            if callable(model_dump):
+                self.last_start_payloads.append(model_dump(exclude_none=True))
+            else:
+                self.last_start_payloads.append(
+                    {"owner_id": getattr(request, "owner_id", None)}
+                )
         if isinstance(behaviour, Exception):
             raise behaviour
         return behaviour
 
-    async def stop_subscription(self, subscription_id):  # pragma: no cover - behaviour driven
+    async def stop_subscription(self, subscription_id, *, owner_id=None):  # pragma: no cover - behaviour driven
         index = min(self.stop_calls, len(self._stop_behaviour) - 1)
         behaviour = self._stop_behaviour[index]
         self.stop_calls += 1
+        payload = {"subscription_id": subscription_id}
+        if owner_id is not None:
+            payload["owner_id"] = owner_id
+        self.last_stop_payloads.append(payload)
         if isinstance(behaviour, Exception):
             raise behaviour
         return behaviour
@@ -65,6 +82,7 @@ async def test_bootstrapper_retries_start_subscription_on_timeout() -> None:
     assert result.subscription_id == "ES-sub"
     assert result.attempts == 2
     assert client.start_calls == 2
+    assert client.last_start_payloads[-1]["owner_id"] == "owner"
 
     key = next(iter(bootstrapper._subscriptions))  # type: ignore[attr-defined]
     assert bootstrapper._subscriptions[key].count == 1  # type: ignore[attr-defined]
@@ -97,6 +115,7 @@ async def test_bootstrapper_returns_failure_after_retries_exhausted() -> None:
     assert isinstance(result.error, MarketDataServiceUnavailable)
     assert result.attempts == 2
     assert bootstrapper._subscriptions == {}  # type: ignore[attr-defined]
+    assert client.last_start_payloads[-1]["owner_id"] == "owner"
 
 
 @pytest.mark.anyio
@@ -116,6 +135,7 @@ async def test_release_subscription_retries_and_clears_cache() -> None:
 
     ensure_result = await bootstrapper.ensure_subscription("owner", "ES", None, {"dom": 0.1})
     assert ensure_result.success
+    assert client.last_start_payloads[-1]["owner_id"] == "owner"
 
     release_result = await bootstrapper.release_subscription("owner", "ES", None)
 
@@ -123,6 +143,7 @@ async def test_release_subscription_retries_and_clears_cache() -> None:
     assert release_result.attempts == 2
     assert client.stop_calls == 2
     assert bootstrapper._subscriptions == {}  # type: ignore[attr-defined]
+    assert client.last_stop_payloads[-1]["owner_id"] == "owner"
 
 
 @pytest.mark.anyio
@@ -142,6 +163,7 @@ async def test_release_subscription_restores_cache_on_failure() -> None:
 
     ensure_result = await bootstrapper.ensure_subscription("owner", "ES", None, {"ticker": 0.2})
     assert ensure_result.success
+    assert client.last_start_payloads[-1]["owner_id"] == "owner"
 
     release_result = await bootstrapper.release_subscription("owner", "ES", None)
 
@@ -151,3 +173,4 @@ async def test_release_subscription_restores_cache_on_failure() -> None:
     assert bootstrapper._subscriptions  # type: ignore[attr-defined]
     key = next(iter(bootstrapper._subscriptions))  # type: ignore[attr-defined]
     assert bootstrapper._subscriptions[key].count == 1  # type: ignore[attr-defined]
+    assert client.last_stop_payloads[-1]["owner_id"] == "owner"

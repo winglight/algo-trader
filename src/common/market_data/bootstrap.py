@@ -209,6 +209,7 @@ class MarketDataSubscriptionBootstrapper:
                     metadata_payload[str(meta_key)] = str(value)
 
             request = MarketDataSubscriptionStartRequest(
+                owner_id=owner_id,
                 symbol=normalized_symbol,
                 enable_dom=enable_dom,
                 enable_ticker=enable_ticker,
@@ -298,7 +299,9 @@ class MarketDataSubscriptionBootstrapper:
             subscription_id = record.subscription_id
 
         async def _stop() -> _T:
-            return await self._client.stop_subscription(subscription_id)
+            return await self._client.stop_subscription(
+                subscription_id, owner_id=owner_id
+            )
 
         try:
             success, _, attempts, error = await self._execute_with_retry(_stop)
