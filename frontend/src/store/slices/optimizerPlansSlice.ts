@@ -119,7 +119,8 @@ const optimizerPlansSlice = createSlice({
       })
       .addCase(deleteOptimizerPlanThunk.rejected, (state, action) => {
         state.mutationStatus = 'failed';
-        state.mutationError = action.error.message;
+        state.mutationError =
+          (typeof action.payload === 'string' && action.payload) || action.error.message;
       })
       .addCase(startOptimizerPlanThunk.fulfilled, (state, action) => {
         const index = state.plans.findIndex((plan) => plan.id === action.payload.id);
@@ -156,7 +157,7 @@ const optimizerPlansSlice = createSlice({
       })
       .addCase(runOptimizerPlanThunk.rejected, (state, action) => {
         state.runStatus = 'failed';
-        state.runError = action.error.message;
+        state.runError = (typeof action.payload === 'string' && action.payload) || action.error.message;
       })
       .addCase(stopOptimizerTaskThunk.pending, (state) => {
         state.stopTaskStatus = 'loading';

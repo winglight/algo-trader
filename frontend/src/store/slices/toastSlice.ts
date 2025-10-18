@@ -9,6 +9,10 @@ export interface ToastItem {
   duration?: number;
 }
 
+interface ToastPayload extends ToastItem {
+  preventDuplicates?: boolean;
+}
+
 interface ToastState {
   items: ToastItem[];
 }
@@ -24,17 +28,25 @@ const toastSlice = createSlice({
   initialState,
   reducers: {
     addToast: {
-      reducer(state, action: PayloadAction<ToastItem>) {
-        state.items.push(action.payload);
+      reducer(state, action: PayloadAction<ToastPayload>) {
+        const { preventDuplicates, ...toast } = action.payload;
+        if (
+          preventDuplicates &&
+          state.items.some((item) => item.message === toast.message && item.variant === toast.variant)
+        ) {
+          return;
+        }
+        state.items.push(toast);
       },
-      prepare(payload: { message: string; variant?: ToastVariant; duration?: number }) {
+      prepare(payload: { message: string; variant?: ToastVariant; duration?: number; preventDuplicates?: boolean }) {
         const id = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
         return {
           payload: {
             id,
             message: payload.message,
             variant: payload.variant ?? 'info',
-            duration: payload.duration ?? DEFAULT_DURATION
+            duration: payload.duration ?? DEFAULT_DURATION,
+            preventDuplicates: payload.preventDuplicates ?? false
           }
         };
       }
