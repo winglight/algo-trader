@@ -70,6 +70,19 @@ def test_load_app_settings_from_env() -> None:
     assert settings.cors_allow_credentials is False
 
 
+def test_load_app_settings_missing_discovery_does_not_use_env() -> None:
+    env = {
+        "ACCOUNT_SERVICE_URL": "http://account-env",
+        "ORDERS_SERVICE_URL": "http://orders-env",
+    }
+    discovered_services = {"account": None, "orders": None}
+
+    settings = load_app_settings(env, discovered_services=discovered_services)
+
+    assert settings.account_service_url is None
+    assert settings.orders_service_url is None
+
+
 def test_create_app_initializes_resources() -> None:
     redis_manager = DummyRedisManager()
     engine = DummyEngine()
