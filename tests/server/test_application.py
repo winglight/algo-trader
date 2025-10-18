@@ -114,9 +114,10 @@ def test_create_app_initializes_resources() -> None:
 
     payload = health_response.json()
     assert payload["status"] == "ok"
-    assert payload["redis"] is True
-    assert payload["database"] is True
-    assert payload["queues"] is True
+    dependencies = payload["dependencies"]
+    assert dependencies["redis"] is True
+    assert dependencies["database"] is True
+    assert dependencies["queues"] is True
     assert isinstance(payload["timestamp"], str)
 
 

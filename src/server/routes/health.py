@@ -17,10 +17,18 @@ async def health(request: Request) -> dict[str, object]:
     database_ready = hasattr(request.app.state, "database_engine")
     queues_ready = bool(getattr(request.app.state, "queues", {}))
 
-    return {
-        "status": "ok",
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+    dependencies: dict[str, object] = {
         "redis": redis_ready,
         "database": database_ready,
         "queues": queues_ready,
+    }
+
+    status = "ok" if all(
+        value for value in dependencies.values() if isinstance(value, bool)
+    ) else "degraded"
+
+    return {
+        "status": status,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "dependencies": dependencies,
     }

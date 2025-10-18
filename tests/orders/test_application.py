@@ -288,7 +288,7 @@ def test_readiness_reports_degraded_when_redis_missing(orders_settings_factory) 
     )
 
     with client:
-        response = client.get("/ready")
+        response = client.get("/health")
 
     assert response.status_code == 200
     payload = response.json()
