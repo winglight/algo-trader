@@ -36,6 +36,7 @@ from ..common.market_data.bootstrap import (
     SubscriptionEnsureResult,
     SubscriptionReleaseResult,
 )
+from ..common.market_data.metrics import SubscriptionHealthMetrics
 from ..server.market_data import MarketDataServiceUnavailable
 from ..risk.strategy_manager import StrategyRiskConfig, StrategyRiskManager
 
@@ -79,6 +80,7 @@ class StrategyMarketDataCoordinator:
         *,
         owner_id: str,
         throttles: Mapping[str, float | None],
+        metrics: SubscriptionHealthMetrics | None = None,
     ) -> None:
         self._bootstrapper = bootstrapper
         self._owner_id = owner_id
@@ -86,6 +88,7 @@ class StrategyMarketDataCoordinator:
         self._strategy_targets: dict[str, tuple[str, str | None]] = {}
         self._subscription_counts: dict[tuple[str, str | None], int] = {}
         self._lock = asyncio.Lock()
+        self._metrics = metrics or SubscriptionHealthMetrics()
 
     async def ensure(
         self,
@@ -202,26 +205,50 @@ class StrategyMarketDataCoordinator:
                     )
                 )
             except MarketDataServiceUnavailable as exc:
+                self._metrics.record_failure()
                 LOGGER.warning(
                     "Market data service unavailable when ensuring strategy market data for %s (%s): %s",
                     symbol,
                     timeframe,
                     exc,
+                    extra={
+                        "event": "strategy.market_data.subscription_failure",
+                        "strategy_id": strategy_id,
+                        "symbol": symbol,
+                        "timeframe": timeframe or "",
+                        "reason": "unavailable",
+                    },
                 )
                 return False
             except Exception:
+                self._metrics.record_failure()
                 LOGGER.exception(
                     "Failed to ensure strategy market data for %s (%s)",
                     symbol,
                     timeframe,
+                    extra={
+                        "event": "strategy.market_data.subscription_failure",
+                        "strategy_id": strategy_id,
+                        "symbol": symbol,
+                        "timeframe": timeframe or "",
+                        "reason": "unexpected_error",
+                    },
                 )
                 return False
             if not result.success:
+                self._metrics.record_failure()
                 LOGGER.warning(
                     "Failed to ensure strategy market data for %s (%s): %s",
                     symbol,
                     timeframe,
                     result.error,
+                    extra={
+                        "event": "strategy.market_data.subscription_failure",
+                        "strategy_id": strategy_id,
+                        "symbol": symbol,
+                        "timeframe": timeframe or "",
+                        "reason": "rejected",
+                    },
                 )
                 return False
             self._subscription_counts[key] = 1
@@ -254,6 +281,12 @@ class StrategyMarketDataCoordinator:
         else:
             self._subscription_counts[key] = count - 1
             self._strategy_targets.pop(strategy_id, None)
+
+    def record_retry_attempt(self) -> None:
+        self._metrics.record_retry()
+
+    def metrics_snapshot(self) -> Mapping[str, int]:
+        return dict(self._metrics.snapshot())
 @dataclass(slots=True)
 class StrategyServiceResources:
     """Collection of components required by the strategy service."""
@@ -272,6 +305,9 @@ class StrategyServiceResources:
     runtime_telemetry: DomRuntimeTelemetryService | None = None
     market_data_bootstrapper: MarketDataSubscriptionBootstrapper | None = None
     subscription_coordinator: StrategyMarketDataCoordinator | None = None
+    subscription_metrics: SubscriptionHealthMetrics = field(
+        default_factory=SubscriptionHealthMetrics
+    )
     market_data_throttles: dict[str, float | None] = field(default_factory=dict)
     dom_service: RedisDomService | None = None
     risk_manager: StrategyRiskManager | None = None
@@ -437,6 +473,7 @@ class StrategyServiceResources:
                     bootstrapper,
                     owner_id=_MARKET_DATA_OWNER_ID,
                     throttles=self.market_data_throttles,
+                    metrics=self.subscription_metrics,
                 )
         if self.subscription_coordinator is not None:
             self.subscription_coordinator.set_throttles(self.market_data_throttles)
@@ -568,6 +605,12 @@ class StrategyServiceResources:
             desired,
             metadata_provider=self._strategy_metadata_payload,
         )
+
+    def subscription_health_metrics(self) -> Mapping[str, int]:
+        coordinator = self.subscription_coordinator
+        if coordinator is not None:
+            return coordinator.metrics_snapshot()
+        return dict(self.subscription_metrics.snapshot())
 
     def refresh_templates(self) -> None:
         """Discover and register strategy templates from the configured package."""
