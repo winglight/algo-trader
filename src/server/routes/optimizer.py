@@ -48,6 +48,10 @@ class OptimizerJobSubmissionRequest(BaseModel):
         default_factory=dict,
         description="Arbitrary metadata attached to the job",
     )
+    plan_id: str | None = Field(
+        None,
+        description="Optional optimizer plan identifier to persist with the job",
+    )
     job_id: str | None = Field(
         None,
         description="Optional client-specified identifier to use downstream",
@@ -59,6 +63,7 @@ class OptimizerJobSubmissionRequest(BaseModel):
             "parameter_space": self.parameter_space.to_serializable(),
             "objective": self.objective,
             "metadata": dict(self.metadata),
+            "plan_id": self.plan_id,
             "job_id": self.job_id,
         }
 
