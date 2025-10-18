@@ -36,6 +36,8 @@ const store = configureStore({
       mutationError: null,
       runStatus: 'idle',
       runError: null,
+      stopTaskStatus: 'idle',
+      stopTaskError: null,
       reports: {},
       reportsStatus: 'idle',
       reportsError: null
@@ -69,6 +71,8 @@ const emptyStore = configureStore({
       mutationError: null,
       runStatus: 'idle',
       runError: null,
+      stopTaskStatus: 'idle',
+      stopTaskError: null,
       reports: {},
       reportsStatus: 'idle',
       reportsError: null

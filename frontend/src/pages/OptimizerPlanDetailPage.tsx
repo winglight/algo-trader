@@ -16,6 +16,7 @@ import {
   runOptimizerPlanThunk,
   startOptimizerPlanThunk,
   stopOptimizerPlanThunk,
+  stopOptimizerTaskThunk,
   deleteOptimizerPlanThunk
 } from '@store/thunks/optimizerPlans';
 import {
@@ -66,6 +67,7 @@ function OptimizerPlanDetailPage() {
   const reports = useAppSelector((state) => (planId ? state.optimizerPlans.reports[planId] ?? [] : []));
   const reportsStatus = useAppSelector((state) => state.optimizerPlans.reportsStatus);
   const runStatus = useAppSelector((state) => state.optimizerPlans.runStatus);
+  const stopTaskStatus = useAppSelector((state) => state.optimizerPlans.stopTaskStatus);
   const jobs = useAppSelector((state) => state.optimizer.jobs);
   const fallbackMode = useAppSelector((state) => state.optimizer.fallbackMode);
   const domCoverage = useAppSelector((state) => state.optimizer.domCoverage);
@@ -172,9 +174,13 @@ function OptimizerPlanDetailPage() {
         reports={reports}
         reportsStatus={reportsStatus}
         runStatus={runStatus}
+        stopTaskStatus={stopTaskStatus}
         onRefreshReports={() => dispatch(loadOptimizerPlanReports({ planId }))}
         onViewReports={() => setReportsModalOpen(true)}
         onRun={() => dispatch(runOptimizerPlanThunk({ planId }))}
+        onStopTask={(taskId) => {
+          void dispatch(stopOptimizerTaskThunk({ planId, taskId }));
+        }}
         onStart={() => dispatch(startOptimizerPlanThunk({ planId }))}
         onStop={() => dispatch(stopOptimizerPlanThunk({ planId }))}
         onDelete={() => {

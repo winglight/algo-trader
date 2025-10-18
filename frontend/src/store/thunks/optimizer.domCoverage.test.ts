@@ -50,6 +50,8 @@ const createState = (jobs: Array<{ id: string; symbol?: string }>, token = 'toke
       mutationError: undefined,
       runStatus: 'idle',
       runError: undefined,
+      stopTaskStatus: 'idle',
+      stopTaskError: undefined,
       reports: {},
       reportsStatus: 'idle',
       reportsError: undefined

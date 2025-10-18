@@ -78,6 +78,7 @@ const html = renderToString(
     reports={[report]}
     reportsStatus="succeeded"
     runStatus="idle"
+    stopTaskStatus="idle"
     onRun={() => undefined}
     onEdit={() => undefined}
     onStart={() => undefined}
@@ -96,6 +97,7 @@ const fallbackHtml = renderToString(
     reports={[report]}
     reportsStatus="succeeded"
     runStatus="idle"
+    stopTaskStatus="idle"
     onRun={() => undefined}
     onEdit={() => undefined}
     onStart={() => undefined}
@@ -111,6 +113,7 @@ await (async () => {
     reports: [report],
     reportsStatus: 'succeeded' as const,
     runStatus: 'idle' as const,
+    stopTaskStatus: 'idle' as const,
     onRun: () => undefined,
     onEdit: () => undefined,
     onDelete: () => undefined
@@ -118,6 +121,7 @@ await (async () => {
 
   const startCalls: number[] = [];
   const stopCalls: number[] = [];
+  const stopTaskCalls: string[] = [];
 
   const user = userEvent.setup();
 
@@ -130,6 +134,9 @@ await (async () => {
       }}
       onStop={() => {
         stopCalls.push(Date.now());
+      }}
+      onStopTask={(taskId) => {
+        stopTaskCalls.push(taskId);
       }}
     />
   );
@@ -147,6 +154,9 @@ await (async () => {
       }}
       onStop={() => {
         stopCalls.push(Date.now());
+      }}
+      onStopTask={(taskId) => {
+        stopTaskCalls.push(taskId);
       }}
     />
   );
@@ -182,6 +192,66 @@ await (async () => {
   assert(screen.queryByRole('button', { name: '停止' }) == null, '缺少 onStop 时不应渲染停止按钮');
 
   unmount();
+  await cleanup();
+})();
+
+await (async () => {
+  const runningReport: OptimizerPlanReport = {
+    ...report,
+    state: 'running',
+    completedAt: null
+  };
+
+  const user = userEvent.setup();
+
+  const onRunCalls: number[] = [];
+  const onStopTaskCalls: string[] = [];
+
+  render(
+    <OptimizerPlanDetail
+      plan={plan}
+      reports={[runningReport]}
+      reportsStatus="succeeded"
+      runStatus="idle"
+      stopTaskStatus="idle"
+      onRun={() => {
+        onRunCalls.push(Date.now());
+      }}
+      onStopTask={(taskId) => {
+        onStopTaskCalls.push(taskId);
+      }}
+    />
+  );
+
+  const stopTaskButton = screen.getByRole('button', { name: '停止任务' });
+  await user.click(stopTaskButton);
+
+  assert(onRunCalls.length === 0, '运行中任务时不应触发 onRun');
+  assert(onStopTaskCalls.length === 1 && onStopTaskCalls[0] === runningReport.taskId, '停止任务按钮应传递任务 ID');
+
+  await cleanup();
+})();
+
+await (async () => {
+  const runningReport: OptimizerPlanReport = {
+    ...report,
+    state: 'running',
+    completedAt: null
+  };
+
+  render(
+    <OptimizerPlanDetail
+      plan={plan}
+      reports={[runningReport]}
+      reportsStatus="succeeded"
+      runStatus="idle"
+      stopTaskStatus="loading"
+    />
+  );
+
+  const stopTaskButton = screen.getByRole('button', { name: '停止中...' });
+  assert(stopTaskButton.hasAttribute('disabled'), '停止中时按钮应禁用');
+
   await cleanup();
 })();
 

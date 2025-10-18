@@ -40,6 +40,13 @@
   gap: 10px;
 }
 
+.statusMessage {
+  margin: 8px 0 0 0;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  text-align: right;
+}
+
 .actionButton {
   padding: 6px 14px;
   border-radius: 6px;

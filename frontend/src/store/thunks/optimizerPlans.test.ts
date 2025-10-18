@@ -2,7 +2,8 @@ import {
   loadOptimizerPlans,
   loadOptimizerPlanReports,
   optimizerPlanServiceAdapters,
-  runOptimizerPlanThunk
+  runOptimizerPlanThunk,
+  stopOptimizerTaskThunk
 } from './optimizerPlans';
 import type { RootState } from '@store/index';
 import type { OptimizerPlan, OptimizerPlanReport } from '@features/optimizerPlans/types';
@@ -55,6 +56,8 @@ const createState = (overrides?: Partial<RootState['optimizerPlans']>): RootStat
       mutationError: undefined,
       runStatus: 'idle',
       runError: undefined,
+      stopTaskStatus: 'idle',
+      stopTaskError: undefined,
       reports: {},
       reportsStatus: 'idle',
       reportsError: undefined,
@@ -96,6 +99,14 @@ try {
   assert(runAction.type === 'optimizerPlans/run/fulfilled', '执行计划应返回 fulfilled 状态');
   assert('payload' in runAction && (runAction as { payload: { plan: OptimizerPlan } }).payload.plan.id === 'plan-1', '执行结果应包含计划 ID');
 
+  optimizerPlanServiceAdapters.stopTask = async () => true;
+  const stopTaskAction = await stopOptimizerTaskThunk({ planId: 'plan-1', taskId: 'task-1' })(
+    dispatch,
+    () => createState({ reports: { 'plan-1': [sampleReport] } }),
+    undefined
+  );
+  assert(stopTaskAction.type === 'optimizerPlans/stopTask/fulfilled', '停止任务应返回 fulfilled 状态');
+
   optimizerPlanServiceAdapters.listReports = async () => {
     throw new Error('service unavailable');
   };
@@ -110,5 +121,6 @@ try {
   optimizerPlanServiceAdapters.stopPlan = originalAdapters.stopPlan;
   optimizerPlanServiceAdapters.runPlan = originalAdapters.runPlan;
   optimizerPlanServiceAdapters.listReports = originalAdapters.listReports;
+  optimizerPlanServiceAdapters.stopTask = originalAdapters.stopTask;
 }
 
