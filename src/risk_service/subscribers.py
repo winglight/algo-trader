@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Mapping, Sequence
+from typing import Iterable, Mapping, Sequence
 
 from ..redis_client.pubsub import PubSubChannel
 from ..risk.engine import PositionRiskContext
@@ -101,6 +101,15 @@ class RiskDataMonitor:
                 if not isinstance(payload, Mapping):
                     LOGGER.debug("Ignoring non-mapping position payload: %s", payload)
                     continue
+                flat_symbols = _extract_flat_position_symbols(payload)
+                if flat_symbols:
+                    try:
+                        await self._service.deactivate_rules_for_symbols(flat_symbols)
+                    except Exception:  # pragma: no cover - defensive logging
+                        LOGGER.exception(
+                            "Failed to deactivate risk rules for flat symbols: %s",
+                            sorted(flat_symbols),
+                        )
                 try:
                     positions = await self._state.update_positions(payload)
                 except Exception:  # pragma: no cover - defensive logging
@@ -171,3 +180,24 @@ class RiskDataMonitor:
 
 def _full_channel(prefix: str, name: str) -> str:
     return f"{prefix or ''}{name}" if name else ""
+
+
+def _extract_flat_position_symbols(payload: Mapping[str, object]) -> set[str]:
+    positions = payload.get("positions")
+    if not isinstance(positions, Iterable):
+        return set()
+    flat: set[str] = set()
+    for item in positions:
+        if not isinstance(item, Mapping):
+            continue
+        symbol = item.get("symbol")
+        if not symbol:
+            continue
+        quantity = item.get("position")
+        try:
+            quantity_value = float(quantity)
+        except (TypeError, ValueError):
+            continue
+        if abs(quantity_value) < 1e-9:
+            flat.add(str(symbol))
+    return flat
