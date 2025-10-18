@@ -132,7 +132,7 @@ export class MarketRealtimeClient {
   private lastRequestedSymbol: string | null = null;
   private lastRequestedTimeframe: string | null = null;
   private lastActivityAt = Date.now();
-  private heartbeatTimer: number | null = null;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectTimer: number | null = null;
   private reconnectAttempt = 0;
   private lastSubscribedTopics: string[] = [];

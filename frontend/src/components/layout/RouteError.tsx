@@ -12,8 +12,13 @@ function useOptionalRouteError(): RouterError {
   try {
     return useRouteError() as RouterError;
   } catch (routeHookError) {
+    const isDevEnvironment = Boolean(
+      typeof import.meta !== 'undefined' &&
+        (import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV
+    );
+
     if (
-      import.meta.env.DEV &&
+      isDevEnvironment &&
       routeHookError instanceof Error &&
       routeHookError.message.includes('useRouteError must be used within a data router')
     ) {
