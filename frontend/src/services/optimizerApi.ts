@@ -554,12 +554,42 @@ const resolvePlanId = (
   if (metadataPlan) {
     return metadataPlan;
   }
+  const nestedPlan = metadata['plan'];
+  if (nestedPlan && typeof nestedPlan === 'object') {
+    const nestedId = normalizeString((nestedPlan as { id?: unknown }).id);
+    if (nestedId) {
+      return nestedId;
+    }
+  }
+  return fallback;
+};
+
+const resolveStrategyId = (
+  strategyId: unknown,
+  metadata: Record<string, unknown>,
+  fallback: string
+): string => {
+  const direct = normalizeString(strategyId);
+  if (direct) {
+    return direct;
+  }
+  const metadataStrategy =
+    normalizeString(metadata['strategy_id']) ?? normalizeString(metadata['strategyId']);
+  if (metadataStrategy) {
+    return metadataStrategy;
+  }
+  const nestedStrategy = metadata['strategy'];
+  if (nestedStrategy && typeof nestedStrategy === 'object') {
+    const nestedId = normalizeString((nestedStrategy as { id?: unknown }).id);
+    if (nestedId) {
+      return nestedId;
+    }
+  }
   return fallback;
 };
 
 const mapJobPayload = (payload: OptimizerJobPayload): OptimizerJobItem => {
   const jobId = typeof payload.job_id === 'string' && payload.job_id ? payload.job_id : 'unknown-job';
-  const strategyId = typeof payload.strategy_id === 'string' && payload.strategy_id ? payload.strategy_id : 'unknown-strategy';
   const objective = typeof payload.objective === 'string' && payload.objective ? payload.objective : 'sharpe';
   const progress = Math.max(0, Math.min(1, toNumber(payload.progress, 0)));
   const createdAt = typeof payload.created_at === 'string' && payload.created_at
@@ -570,6 +600,7 @@ const mapJobPayload = (payload: OptimizerJobPayload): OptimizerJobItem => {
     : createdAt;
   const metadata = normalizeRecord(payload.metadata ?? {});
   const planId = resolvePlanId(payload.plan_id, metadata, jobId);
+  const strategyId = resolveStrategyId(payload.strategy_id, metadata, 'unknown-strategy');
   const parameterSpace = normalizeParameterSpacePayload(payload.parameter_space ?? {});
   const result = mapResult(payload.result);
   return {
