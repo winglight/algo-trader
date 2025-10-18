@@ -39,6 +39,7 @@ export interface OptimizerJobResultSnapshot {
 
 export interface OptimizerJobItem {
   id: string;
+  planId: string;
   strategyId: string;
   objective: string;
   status: OptimizerJobStatus;
