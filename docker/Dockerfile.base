@@ -22,20 +22,14 @@ RUN pip install --no-cache-dir --timeout 300 -r requirements.txt
 COPY src ./src
 COPY config ./config
 COPY scripts ./scripts
-COPY .env.example ./
+COPY .env ./
 
 # Create necessary directories
 RUN mkdir -p /app/config
 
-# Copy Docker-specific configuration files to default locations
-# This replaces the need for environment variable overrides
-COPY docker/.env ./.env
-COPY config/account.docker.env ./config/account.env
-COPY config/orders_service.docker.env ./config/orders_service.env
-COPY config/market_data_service.docker.env ./config/market_data_service.env
-COPY config/risk_service.docker.env ./config/risk_service.env
-COPY config/strategy_service.docker.env ./config/strategy_service.env
-COPY config/optimizer_service.docker.env ./config/optimizer_service.env
+# Copy localhost replacement script and execute it
+COPY docker/replace_localhost.sh ./
+RUN chmod +x ./replace_localhost.sh && ./replace_localhost.sh
 
 # Copy and setup entrypoint script
 COPY docker/entrypoint.sh /entrypoint.sh

@@ -1,60 +1,162 @@
 # 基础镜像设置指南
 
-本指南说明如何将基础镜像推送到 GitHub Container Registry (GHCR) 并让所有项目容器继承这个基础镜像。
+本指南将帮助您将基础镜像推送到 GitHub Container Registry (GHCR)，并配置项目中的所有容器使用该基础镜像。
 
 ## 概述
 
-这个设置将：
-1. 将基础镜像推送到您的个人 GitHub Container Registry
-2. 更新所有服务的 Dockerfile 来使用 GHCR 基础镜像
-3. 通过 GitHub Actions 自动构建和推送基础镜像
+通过使用统一的基础镜像，您可以：
+- 减少构建时间（共享层缓存）
+- 确保所有服务使用相同的基础环境
+- 简化依赖管理
+- 提高镜像分发效率
+
+## 快速开始
+
+如果您想快速开始，按照以下步骤：
+
+1. **设置 GitHub CLI**：
+   ```bash
+   # 运行自动设置脚本
+   ./scripts/setup_github_cli.sh
+   ```
+
+2. **构建并推送基础镜像**：
+   ```bash
+   # 自动获取用户名并推送
+   ./scripts/build_and_push_base.sh
+   ```
+
+3. **更新 Dockerfiles**：
+   ```bash
+   # 更新所有服务的 Dockerfile
+   python scripts/update_dockerfiles.py
+   ```
+
+4. **构建服务镜像**：
+   ```bash
+   docker-compose build
+   ```
+
+就这么简单！GitHub CLI 会自动处理认证和权限管理。
 
 ## 前置条件
 
-1. GitHub 账户和仓库
-2. Docker 已安装
-3. GitHub Personal Access Token (PAT) 具有 `write:packages` 权限
+1. **GitHub 账户**：确保您有 GitHub 账户
+2. **Docker**：本地安装 Docker
+3. **GitHub CLI**：用于简化认证和权限管理
 
 ## 设置步骤
 
-### 1. 创建 GitHub Personal Access Token
+### 1. 安装和设置 GitHub CLI
 
-1. 访问 GitHub Settings > Developer settings > Personal access tokens
-2. 创建新的 token，确保选择 `write:packages` 权限
-3. 保存 token
-
-### 2. 登录到 GitHub Container Registry
+#### 安装 GitHub CLI
 
 ```bash
-echo $GITHUB_TOKEN | docker login ghcr.io -u YOUR_GITHUB_USERNAME --password-stdin
+# macOS (使用 Homebrew)
+brew install gh
+
+# Ubuntu/Debian
+sudo apt install gh
+
+# 其他系统请访问: https://cli.github.com/
 ```
 
-或者交互式登录：
+#### 使用自动设置脚本（推荐）
+
+我们提供了一个自动设置脚本来简化整个过程：
+
 ```bash
-docker login ghcr.io -u YOUR_GITHUB_USERNAME
+# 运行 GitHub CLI 设置向导
+./scripts/setup_github_cli.sh
 ```
 
-### 3. 更新 Dockerfile 中的用户名
+这个脚本会：
+- 检查并安装 GitHub CLI（如果需要）
+- 引导您完成认证流程
+- 验证权限和 GHCR 访问
+- 显示下一步操作指南
 
-运行脚本来更新所有 Dockerfile：
+#### 手动设置 GitHub CLI
+
+如果您喜欢手动设置：
 
 ```bash
-python3 scripts/update_dockerfiles.py
+# 认证 GitHub CLI
+gh auth login
+
+# 选择以下选项：
+# 1. GitHub.com
+# 2. HTTPS 协议
+# 3. Yes (认证 Git 操作)
+# 4. Login with a web browser
+# 5. 在浏览器中完成认证
 ```
 
-或者手动替换所有 Dockerfile 中的 `YOUR_GITHUB_USERNAME` 为您的实际 GitHub 用户名。
-
-### 4. 构建和推送基础镜像
-
-使用提供的脚本：
+### 2. 验证认证状态
 
 ```bash
-./scripts/build_and_push_base.sh YOUR_GITHUB_USERNAME [tag]
+# 检查认证状态
+gh auth status
+
+# 获取当前用户名
+gh api user --jq '.login'
 ```
 
-示例：
+### 3. 构建和推送基础镜像
+
+#### 使用本地脚本（推荐）
+
 ```bash
-./scripts/build_and_push_base.sh myusername latest
+# 构建并推送基础镜像（自动获取用户名）
+./scripts/build_and_push_base.sh [tag]
+
+# 示例：推送 latest 标签
+./scripts/build_and_push_base.sh latest
+
+# 示例：推送特定版本标签
+./scripts/build_and_push_base.sh v1.0.0
+```
+
+这个脚本会：
+- 自动从 GitHub CLI 获取您的用户名
+- 使用 GitHub CLI token 登录 GHCR
+- 构建多平台镜像（linux/amd64, linux/arm64）
+- 推送到 GitHub Container Registry
+
+### 4. 更新 Dockerfile 中的用户名
+
+#### 使用自动化脚本（推荐）
+
+```bash
+# 运行脚本更新所有 Dockerfile
+python scripts/update_dockerfiles.py
+```
+
+这个脚本会：
+- 提示您输入 GitHub 用户名
+- 自动更新所有服务的 Dockerfile
+- 将 `FROM algo-trader-base:latest` 替换为 `FROM ghcr.io/YOUR_GITHUB_USERNAME/algo-trader/algo-trader-base:latest`
+
+#### 手动更新
+
+如果您喜欢手动更新，需要修改以下文件中的 `FROM` 语句：
+
+- `docker/Dockerfile`
+- `docker/Dockerfile.account`
+- `docker/Dockerfile.market_data`
+- `docker/Dockerfile.orders`
+- `docker/Dockerfile.risk`
+- `docker/Dockerfile.strategy`
+- `docker/Dockerfile.optimizer`
+
+将：
+```dockerfile
+FROM algo-trader-base:latest
+```
+
+替换为：
+```dockerfile
+FROM ghcr.io/YOUR_GITHUB_USERNAME/algo-trader/algo-trader-base:latest
 ```
 
 ### 5. GitHub Actions 自动化
@@ -98,14 +200,52 @@ FROM algo-trader-base:latest
 
 ## 故障排除
 
-### 权限问题
-确保您的 GitHub token 具有 `write:packages` 权限。
+### 常见问题
 
-### 镜像拉取失败
-确保镜像名称正确，并且您有访问权限。公共仓库的镜像可以被任何人拉取。
+1. **GitHub CLI 认证失败**：
+   ```bash
+   # 重新认证
+   gh auth logout
+   gh auth login --scopes "write:packages,repo"
+   
+   # 检查认证状态
+   gh auth status
+   ```
 
-### 构建失败
-检查 Dockerfile.base 中的依赖项和路径是否正确。
+2. **GHCR 登录失败**：
+   ```bash
+   # 手动测试登录
+   gh auth token | docker login ghcr.io -u $(gh api user --jq '.login') --password-stdin
+   
+   # 检查 token 权限
+   gh auth status --show-token
+   ```
+
+3. **权限不足错误**：
+   - 确保 GitHub CLI 认证时选择了正确的权限范围
+   - 重新运行 `gh auth login` 并确保包含 `write:packages` 权限
+   - 对于组织仓库，确保您有足够的权限
+
+4. **构建失败**：
+   - 检查 Dockerfile.base 是否存在
+   - 确保 requirements.txt 文件正确
+   - 检查 Docker 守护进程是否运行
+
+5. **GitHub Actions 失败**：
+   - 确保仓库设置中启用了 Actions
+   - 检查 GITHUB_TOKEN 权限
+   - 查看 Actions 日志获取详细错误信息
+
+6. **GitHub CLI 未安装**：
+   ```bash
+   # macOS
+   brew install gh
+   
+   # Ubuntu/Debian
+   sudo apt install gh
+   
+   # 其他系统访问: https://cli.github.com/
+   ```
 
 ## 文件结构
 

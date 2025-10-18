@@ -8,7 +8,6 @@ services:
     ports:
       - "8000:8000"
     volumes:
-      - ../config:/app/config
       - ../data:/app/data
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
@@ -23,8 +22,9 @@ services:
     container_name: algo-trader-account
     ports:
       - "8100:8100"
+    environment:
+      ACCOUNT_SERVICE_REGISTRY_HOST: redis
     volumes:
-      - ../config:/app/config
       - ../data:/app/data
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
@@ -38,8 +38,9 @@ services:
     container_name: algo-trader-orders
     ports:
       - "8101:8101"
+    environment:
+      ORDERS_SERVICE_REGISTRY_HOST: redis
     volumes:
-      - ../config:/app/config
       - ../data:/app/data
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
@@ -53,8 +54,9 @@ services:
     container_name: algo-trader-market-data
     ports:
       - "8102:8102"
+    environment:
+      MARKET_DATA_SERVICE_REGISTRY_HOST: redis
     volumes:
-      - ../config:/app/config
       - ../data:/app/data
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
@@ -68,8 +70,9 @@ services:
     container_name: algo-trader-risk
     ports:
       - "8103:8103"
+    environment:
+      RISK_SERVICE_REGISTRY_HOST: redis
     volumes:
-      - ../config:/app/config
       - ../data:/app/data
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
@@ -84,7 +87,6 @@ services:
     ports:
       - "8104:8104"
     volumes:
-      - ../config:/app/config
       - ../data:/app/data
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
@@ -101,8 +103,9 @@ services:
     container_name: algo-trader-optimizer
     ports:
       - "8105:8105"
+    environment:
+      OPTIMIZER_SERVICE_REGISTRY_HOST: redis
     volumes:
-      - ../config:/app/config
       - ../data:/app/data
       - ../logs:/app/logs
       - ../src/strategies:/app/src/strategies
