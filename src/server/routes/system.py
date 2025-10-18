@@ -76,6 +76,7 @@ async def system_info(request: Request) -> dict:
     settings = request.app.state.settings
     risk_defaults = asdict(settings.risk_defaults)
     risk_defaults["leverage_overrides"] = settings.risk_defaults.leverage_overrides()
+    discovery_snapshot = getattr(request.app.state, "service_discovery_snapshot", None)
 
     return {
         "name": settings.app_name,
@@ -87,6 +88,7 @@ async def system_info(request: Request) -> dict:
         "request_id": getattr(request.state, "request_id", None),
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "risk_defaults": risk_defaults,
+        "service_discovery": discovery_snapshot,
     }
 
 
