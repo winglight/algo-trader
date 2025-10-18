@@ -101,7 +101,6 @@ class {class_name}(DomStrategy):
         if event.get("type") not in {{None, "dom"}}:
             return
         # TODO: implement DOM-driven signal evaluation.
-"""
 ''',
 )
 
