@@ -6,10 +6,10 @@ from src.strategy_service.config import load_strategy_service_settings
 def test_strategy_settings_include_market_channels() -> None:
     settings = load_strategy_service_settings({"PLACEHOLDER": "1"})
 
-    assert settings.market_data_channel_prefix == ""
-    assert settings.market_data_dom_channel == "market.dom"
-    assert settings.market_data_ticker_channel == "market.ticker"
-    assert settings.market_data_bar_channel == "market.bar"
+    assert settings.market_data_channel_prefix is None
+    assert settings.market_data_dom_channel is None
+    assert settings.market_data_ticker_channel is None
+    assert settings.market_data_bar_channel is None
 
 
 def test_strategy_settings_respect_market_channel_overrides() -> None:
