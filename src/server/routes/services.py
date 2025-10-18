@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 from fastapi import APIRouter, HTTPException, Request, status
 
 from ..services import (
@@ -38,8 +40,90 @@ def _get_controller(request: Request) -> ServiceController:
 @router.get("", summary="List managed services and their health status")
 async def list_service_statuses(request: Request) -> dict[str, object]:
     checker = _get_health_checker(request)
-    statuses = await checker.check_all()
-    return {"services": [status.to_dict() for status in statuses]}
+
+    cache = getattr(request.app.state, "service_status_cache", None)
+    cache_lock = getattr(request.app.state, "service_status_cache_lock", None)
+    refresh_interval = getattr(
+        request.app.state,
+        "service_status_refresh_interval",
+        None,
+    )
+
+    services_payload: list[dict[str, object]]
+    cache_status = "unknown"
+    cache_error: str | None = None
+    updated_at: datetime | None = None
+    next_refresh_at: datetime | None = None
+    interval_value: float | None = None
+
+    if cache is None or cache_lock is None:
+        statuses = await checker.check_all()
+        services_payload = [status.to_dict() for status in statuses]
+        now = datetime.now(timezone.utc)
+        updated_at = now
+        interval_value = float(refresh_interval) if refresh_interval is not None else None
+        if interval_value:
+            next_refresh_at = now + timedelta(seconds=interval_value)
+        cache_status = "disabled"
+    else:
+        async with cache_lock:
+            cached_services = list(cache.get("services", []))
+            services_payload = cached_services
+            cache_status = str(cache.get("status", "unknown"))
+            cache_error = cache.get("error")
+            updated_raw = cache.get("updated_at")
+            if isinstance(updated_raw, datetime):
+                updated_at = updated_raw
+            next_raw = cache.get("next_refresh_at")
+            if isinstance(next_raw, datetime):
+                next_refresh_at = next_raw
+            interval_raw = cache.get("refresh_interval")
+            if isinstance(interval_raw, (int, float)):
+                interval_value = float(interval_raw)
+
+        if not services_payload and cache_status in {"cold", "error"}:
+            statuses = await checker.check_all()
+            services_payload = [status.to_dict() for status in statuses]
+            now = datetime.now(timezone.utc)
+            updated_at = now
+            interval_value = interval_value or (
+                float(refresh_interval) if refresh_interval is not None else None
+            )
+            next_refresh_at = (
+                now + timedelta(seconds=interval_value)
+                if interval_value and interval_value > 0
+                else None
+            )
+            if cache_lock is not None and cache is not None:
+                async with cache_lock:
+                    cache["services"] = services_payload
+                    cache["updated_at"] = updated_at
+                    cache["next_refresh_at"] = next_refresh_at
+                    cache["status"] = "ready"
+                    cache["error"] = None
+                    if interval_value is not None:
+                        cache["refresh_interval"] = interval_value
+            cache_status = "ready"
+            cache_error = None
+
+    now = datetime.now(timezone.utc)
+    next_refresh_in: float | None = None
+    if isinstance(next_refresh_at, datetime):
+        next_refresh_in = max(0.0, (next_refresh_at - now).total_seconds())
+    elif interval_value is not None and interval_value > 0:
+        next_refresh_in = interval_value
+
+    payload: dict[str, object] = {
+        "services": services_payload,
+        "cache": {
+            "status": cache_status,
+            "last_updated": updated_at.isoformat() if updated_at else None,
+            "next_refresh_in": next_refresh_in,
+            "refresh_interval": interval_value,
+            "error": cache_error,
+        },
+    }
+    return payload
 
 
 def _restart_result_to_dict(result: RestartResult) -> dict[str, object]:
