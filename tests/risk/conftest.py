@@ -26,7 +26,6 @@ async def _create_risk_repository() -> Tuple[RiskRuleRepository, AsyncEngine]:
             """
             CREATE TABLE risk_rules (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                rule_id TEXT NOT NULL UNIQUE,
                 symbol TEXT NULL,
                 enabled INTEGER NOT NULL DEFAULT 1,
                 position_limit TEXT NULL,

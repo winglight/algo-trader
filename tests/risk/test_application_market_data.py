@@ -58,7 +58,7 @@ async def test_risk_application_bootstraps_market_data(
                 latest_bar=None,
             )
 
-        async def stop_subscription(self, subscription):
+        async def stop_subscription(self, subscription, *, owner_id=None):
             if isinstance(subscription, str):
                 subscription_id = subscription
             else:

@@ -154,11 +154,11 @@ class RiskRuleRepository(BaseRepository):
     """Persist and retrieve :class:`RiskRule` entities."""
 
     async def list_rules(self) -> list[RiskRule]:
-        rows = await self.fetch_all("SELECT * FROM risk_rules ORDER BY rule_id ASC")
+        rows = await self.fetch_all("SELECT * FROM risk_rules ORDER BY id ASC")
         return [self._from_row(row) for row in rows]
 
     async def get_rule(self, rule_id: str) -> RiskRule | None:
-        row = await self.fetch_one("SELECT * FROM risk_rules WHERE rule_id = ?", (rule_id,))
+        row = await self._fetch_by_identifier(rule_id)
         if row is None:
             return None
         return self._from_row(row)
@@ -184,7 +184,7 @@ class RiskRuleRepository(BaseRepository):
             "rule_type = ?, "
             "notes = ?, "
             "updated_at = CURRENT_TIMESTAMP "
-            "WHERE rule_id = ?"
+            "WHERE id = ?"
         )
         update_params = [
             payload["symbol"],
@@ -202,52 +202,72 @@ class RiskRuleRepository(BaseRepository):
             payload["atr_params"],
             payload["rule_type"],
             payload["notes"],
-            payload["rule_id"],
         ]
-        result = await self.execute(update_sql, update_params)
-        if result.rowcount == 0:
-            existing = await self.get_rule(rule.rule_id)
-            if existing is not None:
-                return existing
-            insert_sql = (
-                "INSERT INTO risk_rules ("
-                "rule_id, symbol, enabled, position_limit, loss_limit, "
-                "stop_loss_offset, take_profit_offset, stop_loss_price, take_profit_price, "
-                "max_loss_percent, max_time_span, trailing_stop, auto_trailing, atr_params, "
-                "rule_type, notes"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-            )
-            insert_params = [
-                payload["rule_id"],
-                payload["symbol"],
-                payload["enabled"],
-                payload["position_limit"],
-                payload["loss_limit"],
-                payload["stop_loss_offset"],
-                payload["take_profit_offset"],
-                payload["stop_loss_price"],
-                payload["take_profit_price"],
-                payload["max_loss_percent"],
-                payload["max_time_span"],
-                payload["trailing_stop"],
-                payload["auto_trailing"],
-                payload["atr_params"],
-                payload["rule_type"],
-                payload["notes"],
-            ]
-            await self.execute(insert_sql, insert_params)
 
-        refreshed = await self.get_rule(rule.rule_id)
+        target_id = rule.db_id
+        if target_id is None and rule.symbol:
+            existing = await self.get_rule(rule.symbol)
+            if existing is not None:
+                target_id = existing.db_id
+
+        if target_id is not None:
+            result = await self.execute(update_sql, [*update_params, target_id])
+            if result.rowcount:
+                refreshed = await self.get_rule(str(target_id))
+                if refreshed is None:  # pragma: no cover - defensive
+                    raise RuntimeError(
+                        f"Risk rule {target_id} failed to refresh after update"
+                    )
+                return refreshed
+
+        insert_sql = (
+            "INSERT INTO risk_rules ("
+            "symbol, enabled, position_limit, loss_limit, "
+            "stop_loss_offset, take_profit_offset, stop_loss_price, take_profit_price, "
+            "max_loss_percent, max_time_span, trailing_stop, auto_trailing, atr_params, "
+            "rule_type, notes"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        )
+        insert_params = [
+            payload["symbol"],
+            payload["enabled"],
+            payload["position_limit"],
+            payload["loss_limit"],
+            payload["stop_loss_offset"],
+            payload["take_profit_offset"],
+            payload["stop_loss_price"],
+            payload["take_profit_price"],
+            payload["max_loss_percent"],
+            payload["max_time_span"],
+            payload["trailing_stop"],
+            payload["auto_trailing"],
+            payload["atr_params"],
+            payload["rule_type"],
+            payload["notes"],
+        ]
+        await self.execute(insert_sql, insert_params)
+
+        refreshed = await self.get_rule(rule.symbol or "")
         if refreshed is None:  # pragma: no cover - defensive
-            raise RuntimeError(f"Risk rule {rule.rule_id} was not persisted")
+            fallback = await self.fetch_one(
+                "SELECT * FROM risk_rules ORDER BY id DESC LIMIT 1"
+            )
+            if fallback is None:
+                raise RuntimeError("Risk rule was not persisted")
+            return self._from_row(fallback)
         return refreshed
 
     async def delete_rule(self, rule_id: str) -> None:
-        await self.execute("DELETE FROM risk_rules WHERE rule_id = ?", (rule_id,))
+        row = await self._fetch_by_identifier(rule_id)
+        if row is None:
+            return
+        identifier = row.get("id")
+        if identifier is None:
+            return
+        await self.execute("DELETE FROM risk_rules WHERE id = ?", (identifier,))
 
     def _serialize(self, rule: RiskRule) -> dict[str, Any]:
         return {
-            "rule_id": rule.rule_id,
             "symbol": rule.symbol,
             "enabled": 1 if rule.enabled else 0,
             "position_limit": _serialize_dataclass(rule.position_limit),
@@ -277,8 +297,10 @@ class RiskRuleRepository(BaseRepository):
             max_time_span = int(max_time_span_raw) if max_time_span_raw is not None else None
         except (TypeError, ValueError):
             max_time_span = None
+        identifier = data.get("id")
+        rule_identifier = str(identifier) if identifier is not None else str(data.get("symbol"))
         return RiskRule(
-            rule_id=str(data.get("rule_id")),
+            rule_id=rule_identifier,
             symbol=symbol,
             enabled=enabled,
             position_limit=_deserialize_position_limit(data.get("position_limit")),
@@ -296,3 +318,17 @@ class RiskRuleRepository(BaseRepository):
             notes=data.get("notes") or None,
             db_id=_coerce_optional_int(data.get("id")),
         )
+
+    async def _fetch_by_identifier(self, identifier: str) -> Mapping[str, Any] | None:
+        if not identifier:
+            return None
+        row = None
+        try:
+            numeric_id = int(identifier)
+        except (TypeError, ValueError):
+            numeric_id = None
+        if numeric_id is not None:
+            row = await self.fetch_one("SELECT * FROM risk_rules WHERE id = ?", (numeric_id,))
+        if row is None:
+            row = await self.fetch_one("SELECT * FROM risk_rules WHERE symbol = ?", (identifier,))
+        return row

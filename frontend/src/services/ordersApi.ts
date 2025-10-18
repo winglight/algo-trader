@@ -364,7 +364,6 @@ export const mapOrderRecord = (payload: OrderRecordPayload): OrderItem => {
 
   return {
     id: payload.id !== undefined && payload.id !== null ? String(payload.id) : '—',
-    orderId: toNullableString(payload.order_id),
     ibOrderId: toNullableString(payload.ib_order_id),
     clientOrderId: toNullableString(payload.client_order_id),
     symbol: payload.symbol ?? '—',
@@ -436,7 +435,6 @@ export const mapOrderEventToChanges = (
     changes.type = normalizeType(typeSource);
   }
   if (payload.order_id !== undefined) {
-    changes.orderId = toNullableString(payload.order_id);
   }
   if (payload.ib_order_id !== undefined) {
     changes.ibOrderId = toNullableString(payload.ib_order_id);

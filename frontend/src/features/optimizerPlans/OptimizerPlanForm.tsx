@@ -367,7 +367,6 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
   const [metadataError, setMetadataError] = useState<string | null>(null);
 
   const [name, setName] = useState(plan?.name ?? '');
-  const [strategy, setStrategy] = useState(plan?.strategy ?? '');
   const [symbol, setSymbol] = useState(plan?.symbol ?? historicalDefaults?.symbol ?? '');
   const [algorithm, setAlgorithm] = useState(plan?.algorithm ?? '');
   const planStartDate = formatDateInput(plan?.startDate);
@@ -493,7 +492,6 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
       return;
     }
     setName(plan.name ?? '');
-    setStrategy(plan.strategy ?? '');
     setSymbol(plan.symbol ?? '');
     setAlgorithm(plan.algorithm ?? '');
     setStartDateState({ value: formatDateInput(plan.startDate), source: plan.startDate ? 'plan' : 'unknown' });
@@ -526,7 +524,6 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
     plan?.name,
     plan?.parameters,
     plan?.startDate,
-    plan?.strategy,
     plan?.symbol
   ]);
 
@@ -658,7 +655,6 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
       }
       const baseParameters = parseBaseParameters(baseParametersText);
       const featureParameters = parseFeatureParameters(featureParametersText);
-      const trimmedStrategy = strategy.trim();
       const payload: OptimizerPlanMutationParams = {
         name: name.trim(),
         symbol: symbol.trim().toUpperCase(),
@@ -674,9 +670,6 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
           features: featureParameters
         }
       };
-      if (trimmedStrategy) {
-        payload.strategy = trimmedStrategy;
-      }
       await onSubmit(payload);
     } catch (submitError) {
       setLocalError(submitError instanceof Error ? submitError.message : '提交优化计划失败，请稍后重试。');
@@ -694,10 +687,6 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
           <label className={styles.field}>
             <span>计划名称</span>
             <input value={name} onChange={(event) => setName(event.target.value)} placeholder="例如：每周再训练" required />
-          </label>
-          <label className={styles.field}>
-            <span>策略 ID</span>
-            <input value={strategy} onChange={(event) => setStrategy(event.target.value)} placeholder="strategy-id" />
           </label>
           <label className={styles.field}>
             <span>标的</span>

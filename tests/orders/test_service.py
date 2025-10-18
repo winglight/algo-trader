@@ -117,7 +117,6 @@ async def _create_repository() -> tuple[object, OrderRepository]:
             """
             CREATE TABLE orders (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                order_id TEXT,
                 ib_order_id TEXT,
                 symbol TEXT NOT NULL,
                 action TEXT,
@@ -497,7 +496,7 @@ async def test_handle_trade_update_updates_status_and_costs_only(
     original_quantity = record.quantity
     original_remaining = record.remaining_quantity
     original_notes = record.notes
-    external_identifier = record.ib_order_id or record.order_id
+    external_identifier = record.ib_order_id or record.client_order_id
     assert external_identifier is not None
     assert ib_client.trade_update_handler is not None
 
@@ -579,7 +578,7 @@ async def test_cancel_order_updates_status_and_notifies_publisher(
     )
     record = await service.submit_order(submission)
     assert record.id is not None
-    external_identifier = record.ib_order_id or record.order_id
+    external_identifier = record.ib_order_id or record.client_order_id
     assert external_identifier is not None
 
     cancelled = await service.cancel_order(record.id, reason="user")
@@ -711,7 +710,7 @@ async def test_sync_with_broker_polls_and_updates(orders_settings_factory):
 
     record = await service.submit_order(submission)
     assert record.id is not None
-    identifier = record.ib_order_id or record.order_id
+    identifier = record.ib_order_id or record.client_order_id
     assert identifier is not None
 
     ib_client.poll_update = TradeUpdate(
