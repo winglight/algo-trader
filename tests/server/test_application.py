@@ -104,18 +104,20 @@ def test_create_app_initializes_resources() -> None:
     assert app.version == "1.2.3"
 
     with TestClient(app) as client:
-        live_response = client.get("/health/live")
-        ready_response = client.get("/health/ready")
+        health_response = client.get("/health")
 
-    assert live_response.status_code == 200
-    assert ready_response.status_code == 200
+    assert health_response.status_code == 200
     assert redis_manager.initialized is True
     assert redis_manager.closed is True
     assert engine.disposed is True
     assert queue.requeue_called is True
 
-    payload = ready_response.json()
-    assert payload == {"redis": True, "database": True, "queues": True}
+    payload = health_response.json()
+    assert payload["status"] == "ok"
+    assert payload["redis"] is True
+    assert payload["database"] is True
+    assert payload["queues"] is True
+    assert isinstance(payload["timestamp"], str)
 
 
 def test_create_app_auto_configures_redis_from_env(
@@ -278,7 +280,7 @@ def test_cors_headers_present_on_successful_get_with_wildcard_origin() -> None:
 
     with TestClient(app) as client:
         response = client.get(
-            "/health/live",
+            "/health",
             headers={"Origin": "http://localhost:5173"},
         )
 
