@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import type { OptimizerPlan, OptimizerPlanReport } from './types';
 import type { RequestStatus } from '@store/slices/optimizerSlice';
 import { downloadCombinationsAsCsv, downloadCombinationsAsJson } from '@features/optimizer/utils/export';
@@ -107,6 +108,7 @@ function OptimizerPlanDetail({
   const baseParameters = plan ? formatBaseParameters(plan.parameters.base) : [];
   const featureParameters = plan ? formatFeatureParameters(plan.parameters.features) : [];
   const isActive = plan?.isActive === true;
+  const [isMetricsExpanded, setIsMetricsExpanded] = useState(false);
 
   const {
     stats: rangeStats,
@@ -136,6 +138,14 @@ function OptimizerPlanDetail({
     }
     return report.completedAt == null;
   });
+
+  useEffect(() => {
+    setIsMetricsExpanded(false);
+  }, [plan?.id]);
+
+  const handleToggleMetrics = () => {
+    setIsMetricsExpanded((previous) => !previous);
+  };
 
   const activeTaskId = activeReport?.taskId ?? null;
   const hasActiveTask = Boolean(activeTaskId);
@@ -361,19 +371,40 @@ function OptimizerPlanDetail({
           </section>
 
           <section className={styles.section}>
-            <h3 className={styles.sectionTitle}>指标配置</h3>
-            <div className={styles.metrics}>
-              <div>
-                <h4>基础指标</h4>
-                <ul>
-                  {plan.baseMetrics.length === 0 ? <li>未设置</li> : plan.baseMetrics.map((metric) => <li key={metric}>{metric}</li>)}
-                </ul>
-              </div>
-              <div>
-                <h4>特征指标</h4>
-                <ul>
-                  {plan.featureMetrics.length === 0 ? <li>未设置</li> : plan.featureMetrics.map((metric) => <li key={metric}>{metric}</li>)}
-                </ul>
+            <button
+              type="button"
+              className={styles.sectionToggle}
+              onClick={handleToggleMetrics}
+              aria-expanded={isMetricsExpanded}
+              aria-controls={plan ? `metrics-config-${plan.id}` : 'metrics-config'}
+            >
+              <span className={`${styles.sectionTitle} ${styles.sectionToggleTitle}`}>指标配置</span>
+              <span
+                className={`${styles.sectionToggleIcon} ${isMetricsExpanded ? styles.sectionToggleIconOpen : ''}`}
+                aria-hidden
+              />
+            </button>
+            <div
+              id={plan ? `metrics-config-${plan.id}` : 'metrics-config'}
+              className={`${styles.metricsContent} ${isMetricsExpanded ? styles.metricsExpanded : styles.metricsCollapsed}`}
+            >
+              <div className={styles.metrics}>
+                <div>
+                  <h4>基础指标</h4>
+                  <ul>
+                    {plan.baseMetrics.length === 0
+                      ? <li>未设置</li>
+                      : plan.baseMetrics.map((metric) => <li key={metric}>{metric}</li>)}
+                  </ul>
+                </div>
+                <div>
+                  <h4>特征指标</h4>
+                  <ul>
+                    {plan.featureMetrics.length === 0
+                      ? <li>未设置</li>
+                      : plan.featureMetrics.map((metric) => <li key={metric}>{metric}</li>)}
+                  </ul>
+                </div>
               </div>
             </div>
           </section>
