@@ -1,11 +1,21 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
+from src.market_data import (
+    MarketDataPersistenceSettings,
+    MarketDataSubscription,
+    ParquetPersistenceWorker,
+)
 from src.optimizer_service.backtest import BacktestDataset
 from src.optimizer_service.data_loader import DOMDatasetLoader
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
 
 
 def _write_parquet_snapshot(path, rows: list[dict[str, object]]) -> None:
@@ -138,3 +148,67 @@ def test_dom_dataset_loader_errors_when_insufficient_data(tmp_path) -> None:
 
     with pytest.raises(RuntimeError):
         loader.load("ES")
+
+
+@pytest.mark.anyio
+async def test_dom_loader_reads_persisted_snapshots(tmp_path) -> None:
+    pytest.importorskip("pyarrow")
+    pytest.importorskip("pyarrow.dataset")
+
+    settings = MarketDataPersistenceSettings(
+        enabled=True,
+        base_path=str(tmp_path),
+        dom_subdirectory="dom",
+        flush_interval_seconds=0.01,
+        max_batch_size=5,
+        max_queue_size=10,
+    )
+
+    worker = ParquetPersistenceWorker(settings)
+    await worker.start()
+
+    subscription = MarketDataSubscription(
+        symbol="ES",
+        sec_type="FUT",
+        exchange="CME",
+        currency="USD",
+        enable_dom=True,
+        enable_bars=False,
+    )
+
+    start = datetime(2024, 5, 20, 9, 0, 0)
+    for index in range(4):
+        snapshot_time = (start + timedelta(seconds=index)).isoformat()
+        await worker.enqueue_dom(
+            subscription,
+            {
+                "subscription_id": subscription.subscription_id,
+                "symbol": subscription.symbol,
+                "exchange": subscription.exchange,
+                "currency": subscription.currency,
+                "timestamp": snapshot_time,
+                "depth": 1,
+                "mid_price": 4200.0 + index,
+                "spread": 0.25,
+                "total_bid_size": 5.0,
+                "total_ask_size": 4.0,
+                "best_bid": {"price": 4199.75, "size": 2.5},
+                "best_ask": {"price": 4200.25, "size": 2.0},
+                "bids": [{"price": 4199.75, "size": 2.5}],
+                "asks": [{"price": 4200.25, "size": 2.0}],
+                "metadata": {"source": "test"},
+                "exchanges": [{"exchange": "CME"}],
+            },
+        )
+
+    await worker.shutdown()
+
+    loader = DOMDatasetLoader(
+        base_path=tmp_path, dom_subdirectory="dom", minimum_points=3
+    )
+    dataset = loader.load(subscription.symbol, frequency="dom")
+
+    assert dataset.symbol == subscription.symbol
+    assert dataset.frequency == "dom"
+    assert len(dataset.prices) >= 3
+    assert dataset.prices[0] == pytest.approx(4200.0)
