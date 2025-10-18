@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import statistics
 from dataclasses import dataclass
 from datetime import date, datetime, time, timezone
 from pathlib import Path
+from typing import Sequence
 
 from .backtest import BacktestDataset
 
@@ -139,13 +141,19 @@ class DOMDatasetLoader:
             table = table.slice(length=limit)
 
         data = table.to_pydict()
-        timestamps = data.get("timestamp") or []
+        raw_timestamps = data.get("timestamp") or []
         mid_prices = data.get("mid_price") or []
         best_bid_prices = data.get("best_bid_price") or []
         best_ask_prices = data.get("best_ask_price") or []
 
+        row_count = max(
+            len(raw_timestamps), len(mid_prices), len(best_bid_prices), len(best_ask_prices)
+        )
         prices: list[float] = []
-        for idx, _ in enumerate(timestamps):
+        aligned_timestamps: list[datetime] = []
+        use_timestamps = bool(raw_timestamps)
+
+        for idx in range(row_count):
             price = _coerce_float(mid_prices[idx] if idx < len(mid_prices) else None)
             if price is None or price <= 0:
                 bid = _coerce_float(best_bid_prices[idx] if idx < len(best_bid_prices) else None)
@@ -158,7 +166,39 @@ class DOMDatasetLoader:
                     price = ask
             if price is None or price <= 0:
                 continue
+            if use_timestamps:
+                raw_ts = raw_timestamps[idx] if idx < len(raw_timestamps) else None
+                parsed_ts: datetime | None
+                if isinstance(raw_ts, datetime):
+                    parsed_ts = raw_ts
+                elif raw_ts is not None:
+                    try:
+                        parsed_ts = _coerce_datetime(raw_ts, is_start=True)
+                    except (TypeError, ValueError):
+                        parsed_ts = None
+                else:
+                    parsed_ts = None
+                if parsed_ts is not None:
+                    aligned_timestamps.append(parsed_ts)
+                else:
+                    use_timestamps = False
+                    aligned_timestamps.clear()
             prices.append(float(price))
+
+        timestamps: Sequence[datetime] | None
+        granularity_minutes: float | None = None
+        if use_timestamps and aligned_timestamps:
+            timestamps = tuple(aligned_timestamps)
+            if len(aligned_timestamps) > 1:
+                deltas = [
+                    (current - previous).total_seconds() / 60.0
+                    for previous, current in zip(aligned_timestamps, aligned_timestamps[1:])
+                    if current > previous
+                ]
+                if deltas:
+                    granularity_minutes = statistics.fmean(deltas)
+        else:
+            timestamps = None
 
         if len(prices) < self.minimum_points:
             raise RuntimeError(
@@ -167,7 +207,13 @@ class DOMDatasetLoader:
             )
 
         dataset_frequency = frequency or "dom"
-        backtest_dataset = BacktestDataset(symbol=symbol, prices=prices, frequency=dataset_frequency)
+        backtest_dataset = BacktestDataset(
+            symbol=symbol,
+            prices=prices,
+            frequency=dataset_frequency,
+            timestamps=timestamps,
+            granularity_minutes=granularity_minutes,
+        )
         backtest_dataset.validate()
         return backtest_dataset
 
