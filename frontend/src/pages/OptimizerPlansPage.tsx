@@ -1,9 +1,10 @@
-import { useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import LoadingIndicator from '@components/layout/LoadingIndicator';
 import RouteError from '@components/layout/RouteError';
 import OptimizerPlanList from '@features/optimizerPlans/OptimizerPlanList';
 import OptimizerPlanDetail from '@features/optimizerPlans/OptimizerPlanDetail';
+import OptimizerPlanReportsModal from '@features/optimizerPlans/OptimizerPlanReportsModal';
 import useOptimizerJobsSync from '@features/optimizer/hooks/useOptimizerJobsSync';
 import PageHeader from './components/PageHeader';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
@@ -33,6 +34,7 @@ function OptimizerPlansPage() {
   const reportsStatus = useAppSelector((state) => state.optimizerPlans.reportsStatus);
   const runStatus = useAppSelector((state) => state.optimizerPlans.runStatus);
   const stopTaskStatus = useAppSelector((state) => state.optimizerPlans.stopTaskStatus);
+  const [reportsModalOpen, setReportsModalOpen] = useState(false);
 
   useEffect(() => {
     if (status === 'idle' && token) {
@@ -42,6 +44,17 @@ function OptimizerPlansPage() {
 
   const selectedPlan = plans.find((plan) => plan.id === selectedId) ?? null;
   const reports = selectedId ? reportsMap[selectedId] ?? [] : [];
+
+  useEffect(() => {
+    setReportsModalOpen(false);
+  }, [selectedId]);
+
+  const handleRefreshReports = useCallback(async () => {
+    if (!selectedId) {
+      return;
+    }
+    await dispatch(loadOptimizerPlanReports({ planId: selectedId }));
+  }, [dispatch, selectedId]);
 
   useEffect(() => {
     if (selectedId) {
@@ -84,7 +97,8 @@ function OptimizerPlansPage() {
           reportsStatus={reportsStatus}
           runStatus={runStatus}
           stopTaskStatus={stopTaskStatus}
-          onRefreshReports={selectedId ? () => dispatch(loadOptimizerPlanReports({ planId: selectedId })) : undefined}
+          onRefreshReports={selectedId ? () => { void handleRefreshReports(); } : undefined}
+          onViewReports={selectedId ? () => setReportsModalOpen(true) : undefined}
           onRun={selectedId ? () => dispatch(runOptimizerPlanThunk({ planId: selectedId })) : undefined}
           onStopTask={
             selectedId
@@ -104,6 +118,16 @@ function OptimizerPlansPage() {
           }
           onEdit={selectedId ? () => navigate(`/optimizer/plans/${selectedId}/edit`) : undefined}
         />
+        {selectedPlan ? (
+          <OptimizerPlanReportsModal
+            open={reportsModalOpen}
+            onClose={() => setReportsModalOpen(false)}
+            plan={selectedPlan}
+            reports={reports}
+            reportsStatus={reportsStatus}
+            onRefresh={handleRefreshReports}
+          />
+        ) : null}
       </div>
     </div>
   );

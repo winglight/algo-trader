@@ -36,6 +36,7 @@
     "src/features/strategies/components/runtimeMetrics.test.ts",
     "src/features/strategies/components/visualUtils.test.ts",
     "src/pages/__tests__/DashboardPage.test.tsx",
+    "src/pages/__tests__/OptimizerPlansPage.test.tsx",
     "types/**/*.d.ts"
   ],
   "exclude": []
