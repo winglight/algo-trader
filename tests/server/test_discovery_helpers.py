@@ -5,6 +5,7 @@ from src.server.discovery import (
     ServiceEndpointResolver,
     ServiceInstance,
     build_service_url,
+    normalize_service_url,
 )
 from src.strategy.orders_client import AsyncOrdersClient, OrderSubmissionRequest
 from src.orders.models import OrderSide
@@ -26,6 +27,17 @@ def test_build_service_url_prefers_metadata_path() -> None:
 
     url = build_service_url(instance)
     assert url == "http://registry:9000/api/orders"
+
+
+def test_normalize_service_url_adds_default_scheme() -> None:
+    assert normalize_service_url("market-data:8102") == "http://market-data:8102"
+
+
+def test_normalize_service_url_strips_slash_and_whitespace() -> None:
+    assert (
+        normalize_service_url("  https://example.com/service/  ")
+        == "https://example.com/service"
+    )
 
 
 @pytest.mark.anyio
