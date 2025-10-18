@@ -1,4 +1,4 @@
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import type { OptimizerPlan } from './types';
 import type {
   OptimizerMetadata,
@@ -208,56 +208,6 @@ const formatBigInt = (value: bigint): string => {
 
 const formatNumber = (value: number): string => {
   return Number.isFinite(value) ? value.toLocaleString() : '--';
-};
-
-type ClipboardEventLike = {
-  isTrusted?: boolean;
-  nativeEvent?: { isTrusted?: boolean } | null;
-  clipboardData?: Pick<DataTransfer, 'types' | 'getData'>;
-};
-
-const hasPlainTextType = (types?: DataTransfer['types'] | readonly string[]): boolean => {
-  if (!types) {
-    return false;
-  }
-  if (Array.isArray(types)) {
-    return types.includes('text/plain');
-  }
-  const domStringList = types as unknown as DOMStringList;
-  if (typeof domStringList?.contains === 'function') {
-    return domStringList.contains('text/plain');
-  }
-  const typeSet = types as unknown as { has?: (value: string) => boolean };
-  if (typeof typeSet?.has === 'function') {
-    return typeSet.has('text/plain');
-  }
-  return false;
-};
-
-const isUserInitiatedPaste = ({ isTrusted, nativeEvent }: ClipboardEventLike): boolean => {
-  if (typeof isTrusted === 'boolean') {
-    return isTrusted;
-  }
-  if (nativeEvent && typeof nativeEvent.isTrusted === 'boolean') {
-    return nativeEvent.isTrusted;
-  }
-  return false;
-};
-
-export const getTrustedClipboardText = (event: ClipboardEventLike): string | null => {
-  if (!isUserInitiatedPaste(event)) {
-    return null;
-  }
-  const clipboardData = event.clipboardData;
-  if (!clipboardData || !hasPlainTextType(clipboardData.types)) {
-    return null;
-  }
-  const text = clipboardData.getData('text/plain');
-  if (!text) {
-    return null;
-  }
-  const trimmed = text.trim();
-  return trimmed.length > 0 ? trimmed : null;
 };
 
 const safeParseObject = (text: string, fallback: Record<string, unknown>): Record<string, unknown> => {
@@ -693,74 +643,6 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
     invalidateRange();
   };
 
-  const handleParameterPaste = useCallback(
-    (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
-      const text = getTrustedClipboardText(event);
-      if (!text) {
-        return;
-      }
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(text);
-      } catch (parseError) {
-        return;
-      }
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return;
-      }
-      const record = parsed as Record<string, unknown>;
-      const parametersSource =
-        record.parameters && typeof record.parameters === 'object' && !Array.isArray(record.parameters)
-          ? (record.parameters as Record<string, unknown>)
-          : record;
-      let prevented = false;
-
-      const baseCandidate = parametersSource.base;
-      if (baseCandidate && typeof baseCandidate === 'object' && !Array.isArray(baseCandidate)) {
-        if (!prevented) {
-          event.preventDefault();
-          prevented = true;
-        }
-        setBaseParametersText(stringify(baseCandidate as Record<string, unknown>));
-        setBaseEdited(true);
-      }
-
-      const featureCandidate = parametersSource.features;
-      if (featureCandidate && typeof featureCandidate === 'object' && !Array.isArray(featureCandidate)) {
-        if (!prevented) {
-          event.preventDefault();
-          prevented = true;
-        }
-        const normalizedFeatures = safeParseFeatureObject(JSON.stringify(featureCandidate));
-        setFeatureParametersText(stringify(normalizedFeatures));
-        setFeatureEdited(true);
-        const metricsFromPaste = Object.keys(normalizedFeatures);
-        if (metricsFromPaste.length) {
-          setSelectedFeatureMetrics((previous) => mergeMetricOptions(previous, metricsFromPaste));
-        }
-      }
-
-      const baseMetricsCandidate = record['base_metrics'] ?? record['baseMetrics'];
-      const featureMetricsCandidate = record['feature_metrics'] ?? record['featureMetrics'];
-      if (Array.isArray(baseMetricsCandidate)) {
-        setSelectedBaseMetrics(normalizeSelection(baseMetricsCandidate));
-      }
-      if (Array.isArray(featureMetricsCandidate)) {
-        setSelectedFeatureMetrics(normalizeSelection(featureMetricsCandidate));
-      }
-      if (typeof record['algorithm'] === 'string') {
-        setAlgorithm(record['algorithm']);
-      }
-      if (typeof record['strategy'] === 'string') {
-        setStrategy(record['strategy']);
-      }
-      if (typeof record['symbol'] === 'string') {
-        setSymbol(record['symbol'].toUpperCase());
-      }
-    },
-    []
-  );
-
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setLocalError(null);
@@ -1027,7 +909,6 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
                 setBaseParametersText(event.target.value);
                 setBaseEdited(true);
               }}
-              onPaste={handleParameterPaste}
               spellCheck={false}
             />
           </label>
@@ -1041,14 +922,10 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
                 setFeatureParametersText(event.target.value);
                 setFeatureEdited(true);
               }}
-              onPaste={handleParameterPaste}
               spellCheck={false}
             />
           </label>
         </div>
-        <p className={styles.helperText}>
-          支持手动粘贴完整计划 JSON，系统会自动拆分至对应字段（仅限用户触发的粘贴）。
-        </p>
       </section>
 
       {localError ? <div className={styles.error}>{localError}</div> : null}
