@@ -7,7 +7,10 @@ import math
 import statistics
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Mapping, MutableMapping, Sequence, TYPE_CHECKING
+from typing import Iterable, Mapping, MutableMapping, Sequence, TYPE_CHECKING
+
+import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
 
 from .models import OptimizerJobResult, OptimizerTaskDefinition, ParameterCombination
 
@@ -29,6 +32,7 @@ class BacktestDataset:
     symbol: str
     prices: Sequence[float]
     frequency: str = "daily"
+    timestamps: Sequence[object] | None = None
 
     def validate(self) -> None:
         if len(self.prices) < 3:
@@ -51,6 +55,11 @@ class _StrategySimulator:
     def run(self, dataset: BacktestDataset, parameters: Mapping[str, object]) -> BacktestRun:
         raise NotImplementedError
 
+    def run_many(
+        self, dataset: BacktestDataset, parameters: Iterable[Mapping[str, object]]
+    ) -> Sequence[BacktestRun]:
+        return [self.run(dataset, params) for params in parameters]
+
 
 class _MeanReversionSimulator(_StrategySimulator):
     def run(self, dataset: BacktestDataset, parameters: Mapping[str, object]) -> BacktestRun:
@@ -60,6 +69,11 @@ class _MeanReversionSimulator(_StrategySimulator):
             dataset, parameters, window, threshold, mean_reversion=True
         )
 
+    def run_many(
+        self, dataset: BacktestDataset, parameters: Iterable[Mapping[str, object]]
+    ) -> Sequence[BacktestRun]:
+        return _vectorized_simulation(dataset, parameters, mean_reversion=True)
+
 
 class _MomentumSimulator(_StrategySimulator):
     def run(self, dataset: BacktestDataset, parameters: Mapping[str, object]) -> BacktestRun:
@@ -68,6 +82,11 @@ class _MomentumSimulator(_StrategySimulator):
         return _simulate_signals(
             dataset, parameters, window, threshold, mean_reversion=False
         )
+
+    def run_many(
+        self, dataset: BacktestDataset, parameters: Iterable[Mapping[str, object]]
+    ) -> Sequence[BacktestRun]:
+        return _vectorized_simulation(dataset, parameters, mean_reversion=False)
 
 
 def _simulate_signals(
@@ -114,6 +133,250 @@ def _simulate_signals(
     metrics["window"] = float(window)
     metrics["threshold"] = float(threshold)
     return BacktestRun(parameters=dict(parameters), metrics=metrics)
+
+
+def _vectorized_simulation(
+    dataset: BacktestDataset,
+    parameters: Iterable[Mapping[str, object]],
+    *,
+    mean_reversion: bool,
+) -> Sequence[BacktestRun]:
+    parameter_list = list(parameters)
+    if not parameter_list:
+        return []
+
+    dataset.validate()
+    prices = np.asarray(dataset.prices, dtype=float)
+    if prices.ndim != 1:
+        raise ValueError("price series must be one-dimensional for backtests")
+
+    combos: list[dict[str, object]] = [dict(params) for params in parameter_list]
+    windows = np.array(
+        [max(2, int(combo.get("window", 5 if mean_reversion else 10))) for combo in combos],
+        dtype=int,
+    )
+    thresholds = np.array(
+        [float(combo.get("threshold", 0.01 if mean_reversion else 0.0)) for combo in combos],
+        dtype=float,
+    )
+
+    horizon_definitions: Mapping[str, int] = {
+        "5m": 5,
+        "10m": 10,
+        "30m": 30,
+        "1h": 60,
+        "2h": 120,
+    }
+
+    price_pairs = sliding_window_view(prices, window_shape=2)
+    next_returns = (price_pairs[:, 1] - price_pairs[:, 0]) / price_pairs[:, 0]
+    indices = np.arange(price_pairs.shape[0], dtype=int)
+
+    cumulative = np.concatenate(([0.0], np.cumsum(prices)))
+    index_matrix = indices[None, :]
+    window_matrix = windows[:, None]
+    valid_mask = index_matrix >= window_matrix
+    start_indices = np.clip(index_matrix - window_matrix, 0, None)
+    window_sums = cumulative[index_matrix] - cumulative[start_indices]
+    averages = np.divide(
+        window_sums,
+        window_matrix,
+        out=np.zeros_like(window_sums, dtype=float),
+        where=valid_mask,
+    )
+
+    price_vector = price_pairs[:, 0][None, :]
+    deviations = np.divide(
+        price_vector - averages,
+        averages,
+        out=np.zeros_like(averages, dtype=float),
+        where=valid_mask & (averages != 0),
+    )
+
+    threshold_matrix = thresholds[:, None]
+    if mean_reversion:
+        signals = np.where(
+            deviations <= -threshold_matrix,
+            1,
+            np.where(deviations >= threshold_matrix, -1, 0),
+        )
+    else:
+        signals = np.where(
+            deviations >= threshold_matrix,
+            1,
+            np.where(deviations <= -threshold_matrix, -1, 0),
+        )
+
+    position_returns = np.where(valid_mask, signals * next_returns[None, :], 0.0)
+    trade_mask = valid_mask & (signals != 0)
+    trade_counts = trade_mask.sum(axis=1)
+    win_counts = np.logical_and(trade_mask, position_returns > 0).sum(axis=1)
+    period_counts = valid_mask.sum(axis=1)
+
+    period_returns = np.where(valid_mask, position_returns, 0.0)
+    total_return = np.prod(1.0 + period_returns, axis=1) - 1.0
+    periods = np.maximum(period_counts, 1)
+    mean_returns = np.divide(
+        period_returns.sum(axis=1),
+        periods,
+        out=np.zeros_like(period_counts, dtype=float),
+    )
+    variance = np.divide(
+        np.sum(
+            np.where(
+                valid_mask,
+                (period_returns - mean_returns[:, None]) ** 2,
+                0.0,
+            ),
+            axis=1,
+        ),
+        periods,
+        out=np.zeros_like(period_counts, dtype=float),
+    )
+    std_dev = np.sqrt(variance)
+    volatility = std_dev * math.sqrt(252.0)
+    sharpe_ratio = np.divide(
+        mean_returns,
+        std_dev,
+        out=np.zeros_like(std_dev),
+        where=std_dev > 0,
+    ) * math.sqrt(252.0)
+
+    annualized = np.zeros_like(total_return)
+    positive_mask = total_return + 1.0 > 0
+    annualized[positive_mask] = (
+        (total_return[positive_mask] + 1.0) ** (252.0 / periods[positive_mask]) - 1.0
+    )
+    annualized[~positive_mask & (total_return + 1.0 < 0)] = -1.0
+
+    equity_returns = np.where(valid_mask, period_returns, 0.0)
+    equity_curve = np.cumprod(1.0 + equity_returns, axis=1)
+    equity_curve = np.concatenate(
+        [np.ones((equity_curve.shape[0], 1)), equity_curve], axis=1
+    )
+    peaks = np.maximum.accumulate(equity_curve, axis=1)
+    drawdowns = np.where(peaks > 0, (peaks - equity_curve) / peaks, 0.0)
+    max_drawdown = drawdowns.max(axis=1)
+    win_rate = np.divide(
+        win_counts,
+        trade_counts,
+        out=np.zeros_like(win_counts, dtype=float),
+        where=trade_counts > 0,
+    )
+
+    base_frequency = _frequency_to_minutes(dataset.frequency)
+    base_frequency = base_frequency if base_frequency and base_frequency > 0 else 1.0
+
+    horizon_statistics: list[dict[str, Mapping[str, np.ndarray]]] = []
+    index_length = indices.shape[0]
+    combo_count = len(combos)
+    for horizon, duration in horizon_definitions.items():
+        steps = max(int(round(duration / base_frequency)), 1)
+        if steps >= prices.size:
+            zeros = np.zeros(combo_count, dtype=float)
+            horizon_statistics.append(
+                {
+                    horizon: {
+                        "average_return": zeros,
+                        "hit_rate": zeros,
+                        "total_return": zeros,
+                    }
+                }
+            )
+            continue
+        window = sliding_window_view(prices, steps + 1)
+        horizon_raw = (window[:, -1] - window[:, 0]) / window[:, 0]
+        valid_horizon = indices < horizon_raw.shape[0]
+        horizon_vector = np.zeros(index_length, dtype=float)
+        horizon_vector[valid_horizon] = horizon_raw[indices[valid_horizon]]
+        horizon_vector = horizon_vector[None, :]
+        horizon_mask = valid_mask & valid_horizon[None, :]
+        signed_returns = np.where(horizon_mask, signals * horizon_vector, 0.0)
+        horizon_trade_mask = trade_mask & horizon_mask
+        horizon_trade_counts = horizon_trade_mask.sum(axis=1)
+        horizon_total_return = np.prod(1.0 + signed_returns, axis=1) - 1.0
+        horizon_average = np.divide(
+            np.sum(signed_returns, axis=1),
+            np.maximum(horizon_trade_counts, 1),
+            out=np.zeros_like(horizon_trade_counts, dtype=float),
+        )
+        horizon_hits = np.logical_and(horizon_trade_mask, signed_returns > 0).sum(axis=1)
+        horizon_hit_rate = np.divide(
+            horizon_hits,
+            horizon_trade_counts,
+            out=np.zeros_like(horizon_trade_counts, dtype=float),
+            where=horizon_trade_counts > 0,
+        )
+        horizon_statistics.append(
+            {
+                horizon: {
+                    "average_return": horizon_average,
+                    "hit_rate": horizon_hit_rate,
+                    "total_return": horizon_total_return,
+                }
+            }
+        )
+
+    metrics_collection: list[MutableMapping[str, float]] = []
+    for idx, combo in enumerate(combos):
+        metrics: MutableMapping[str, float] = {
+            "total_return": float(total_return[idx]),
+            "annualized_return": float(annualized[idx]),
+            "average_return": float(mean_returns[idx]),
+            "volatility": float(volatility[idx]),
+            "sharpe_ratio": float(sharpe_ratio[idx]),
+            "max_drawdown": float(max_drawdown[idx]),
+            "win_rate": float(win_rate[idx]),
+            "trades": float(trade_counts[idx]),
+            "window": float(windows[idx]),
+            "threshold": float(thresholds[idx]),
+            "evaluation_mode": "vectorized",
+        }
+        horizon_payload: MutableMapping[str, MutableMapping[str, float]] = {}
+        for horizon_entry in horizon_statistics:
+            horizon_name, stats = next(iter(horizon_entry.items()))
+            horizon_payload[horizon_name] = {
+                "average_return": float(stats["average_return"][idx]),
+                "hit_rate": float(stats["hit_rate"][idx]),
+                "total_return": float(stats["total_return"][idx]),
+            }
+        metrics["horizon_statistics"] = horizon_payload
+        metrics_collection.append(metrics)
+
+    runs = [BacktestRun(parameters=combo, metrics=metrics) for combo, metrics in zip(combos, metrics_collection)]
+    return runs
+
+
+def _frequency_to_minutes(frequency: str | None) -> float | None:
+    if frequency is None:
+        return None
+    value = str(frequency).strip().lower()
+    if not value:
+        return None
+    if value.endswith("m") and value[:-1]:
+        try:
+            return float(value[:-1])
+        except ValueError:
+            return None
+    if value.endswith("h") and value[:-1]:
+        try:
+            return float(value[:-1]) * 60.0
+        except ValueError:
+            return None
+    if value.endswith("d") and value[:-1]:
+        try:
+            return float(value[:-1]) * 1440.0
+        except ValueError:
+            return None
+    if value in {"daily", "1d", "d"}:
+        return 1440.0
+    if value in {"hourly", "1h"}:
+        return 60.0
+    if value in {"min", "1m"}:
+        return 1.0
+    if value in {"weekly", "1w", "w"}:
+        return 10080.0
+    return None
 
 
 def _compute_metrics(
@@ -213,11 +476,13 @@ class GridSearchBacktestEngine:
         objective = (task.objective or "sharpe").lower()
         evaluations: list[MutableMapping[str, object]] = []
         combination_summaries: list[MutableMapping[str, object]] = []
+        runs = simulator.run_many(dataset, [combo.parameters for combo in combinations])
+        if len(runs) != len(combinations):
+            raise RuntimeError("vectorized simulator returned unexpected result count")
         best_run: BacktestRun | None = None
         best_score: float | None = None
 
-        for index, combo in enumerate(combinations, start=1):
-            run = self.run_backtest(task.strategy_id, combo.parameters)
+        for index, (combo, run) in enumerate(zip(combinations, runs), start=1):
             score = self._score(run.metrics, objective)
             evaluations.append(
                 {
@@ -234,6 +499,9 @@ class GridSearchBacktestEngine:
                     "sharpe_ratio": float(run.metrics.get("sharpe_ratio", 0.0)),
                     "max_drawdown": float(run.metrics.get("max_drawdown", 0.0)),
                     "total_return": float(run.metrics.get("total_return", 0.0)),
+                    "horizon_statistics": dict(
+                        run.metrics.get("horizon_statistics", {})
+                    ),
                 },
                 "score": score,
             }
@@ -265,6 +533,7 @@ class GridSearchBacktestEngine:
         metrics["combination_count"] = len(combination_summaries)
         metrics["rankings"] = self._build_rankings(combination_summaries)
         metrics["samples"] = float(len(combinations))
+        metrics.setdefault("horizon_statistics", best_run.metrics.get("horizon_statistics", {}))
 
         return OptimizerJobResult(
             job_id=task.job_id,
@@ -281,7 +550,10 @@ class GridSearchBacktestEngine:
         simulator = self._simulators.get(strategy_id)
         if simulator is None:
             raise ValueError(f"no simulator registered for {strategy_id}")
-        return simulator.run(dataset, parameters)
+        runs = simulator.run_many(dataset, [parameters])
+        if not runs:
+            raise RuntimeError("simulator failed to produce a run")
+        return runs[0]
 
     async def _ensure_dataset(self, task: OptimizerTaskDefinition) -> None:
         dataset_key = self._strategy_bindings.get(task.strategy_id)
@@ -356,26 +628,47 @@ class GridSearchBacktestEngine:
     @staticmethod
     def _build_rankings(
         combinations: Sequence[Mapping[str, object]]
-    ) -> Mapping[str, list[int]]:
-        rankings: dict[str, list[int]] = {}
+    ) -> Mapping[str, object]:
+        rankings: dict[str, object] = {}
         if not combinations:
             return rankings
 
         def sort_by(
-            key: str, *, reverse: bool
+            path: Sequence[str], *, reverse: bool
         ) -> list[int]:
+            def fetch(entry: Mapping[str, object]) -> float:
+                metrics: Mapping[str, object] = entry.get("metrics", {})  # type: ignore[arg-type]
+                current: object = metrics
+                for step in path:
+                    if not isinstance(current, Mapping):
+                        return 0.0
+                    current = current.get(step, 0.0)
+                try:
+                    return float(current)
+                except (TypeError, ValueError):
+                    return 0.0
+
             ordered = sorted(
                 combinations,
-                key=lambda entry: float(
-                    (entry.get("metrics") or {}).get(key, 0.0)  # type: ignore[arg-type]
-                ),
+                key=lambda entry: fetch(entry),
                 reverse=reverse,
             )
             return [int(entry.get("index", idx + 1)) for idx, entry in enumerate(ordered)]
 
-        rankings["sharpe_ratio"] = sort_by("sharpe_ratio", reverse=True)
-        rankings["total_return"] = sort_by("total_return", reverse=True)
-        rankings["max_drawdown"] = sort_by("max_drawdown", reverse=False)
+        rankings["sharpe_ratio"] = sort_by(["sharpe_ratio"], reverse=True)
+        rankings["total_return"] = sort_by(["total_return"], reverse=True)
+        rankings["max_drawdown"] = sort_by(["max_drawdown"], reverse=False)
+
+        horizon_rankings: dict[str, dict[str, list[int]]] = {}
+        sample_metrics = combinations[0].get("metrics") or {}
+        horizon_metrics = sample_metrics.get("horizon_statistics") if isinstance(sample_metrics, Mapping) else {}
+        if isinstance(horizon_metrics, Mapping):
+            for horizon in horizon_metrics:
+                horizon_rankings[horizon] = {
+                    "return": sort_by(["horizon_statistics", horizon, "average_return"], reverse=True),
+                    "hit_rate": sort_by(["horizon_statistics", horizon, "hit_rate"], reverse=True),
+                }
+        rankings["horizon"] = horizon_rankings
         return rankings
 
     @staticmethod
