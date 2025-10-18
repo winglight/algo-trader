@@ -24,7 +24,7 @@
 
 ## 6. 配置与计划联动
 - 《项目开发计划》已将“Optimizer | 主程序聚合与推送对接”标记为完成，记录代理、推送注册与测试补充情况。【F:docs/开发计划.md†L72-L75】
-- 《项目开发规范与基线说明》同步登记 `OPTIMIZER_SERVICE_URL`、`OPTIMIZER_SERVICE_TIMEOUT` 变量及推送频道说明，便于部署环境统一配置。【F:docs/specification.md†L1-L78】
+- 《项目开发规范与基线说明》同步登记 Optimizer 服务在注册中心中的服务名、默认超时与推送频道说明，便于部署环境统一配置。【F:docs/specification.md†L1-L78】
 
 ## 7. 前端改造要点
 - 主程序前端在 `OptimizerPlanDetailPage` 中挂载优化任务列表与详情面板，并配合 `useOptimizerJobsSync` 建立 WebSocket 推送及 HTTP 轮询回退，确保计划自动生成的任务实时同步。【F:frontend/src/pages/OptimizerPlanDetailPage.tsx†L1-L228】【F:frontend/src/services/optimizerRealtime.ts†L1-L288】

@@ -22,4 +22,4 @@
 
 ## 6. 配置与计划联动
 - 《项目开发计划》已将“Risk 服务 | 主程序聚合与推送对接”标记为完成，记录聚合代理、WebSocket 注册与测试补充情况，作为进度基线。【F:docs/开发计划.md†L49-L53】
-- 《项目开发规范与基线说明》同步登记 `RISK_SERVICE_URL`、`RISK_SERVICE_TIMEOUT` 环境变量，并说明主程序会自动聚合 Risk OpenAPI 及推送频道，便于部署配置统一管理。【F:docs/specification.md†L20-L27】
+- 《项目开发规范与基线说明》同步登记 Risk 服务在注册中心中的服务名、默认超时与推送频道说明，便于部署配置统一管理。【F:docs/specification.md†L20-L27】

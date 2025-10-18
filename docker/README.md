@@ -77,13 +77,9 @@ vim .env
 **重要配置项说明：**
 
 ```bash
-# 服务间通信 URL (使用 Docker 服务名)
-ACCOUNT_SERVICE_URL=http://account-service:8100
-ORDERS_SERVICE_URL=http://orders-service:8101
-MARKET_DATA_SERVICE_URL=http://market-data-service:8102
-RISK_SERVICE_URL=http://risk-service:8103
-STRATEGY_SERVICE_URL=http://strategy-service:8104
-OPTIMIZER_SERVICE_URL=http://optimizer-service:8105
+# 服务发现（使用 Redis 注册中心）
+SERVICE_DISCOVERY_ENABLED=true
+SERVICE_DISCOVERY_REGISTRY_KEY=services:registry
 
 # 数据库连接 (使用外部服务)
 MARIADB_URL=mysql://algo_trader:your_password@mariadb:3306/algo_trader

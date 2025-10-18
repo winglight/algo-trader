@@ -64,7 +64,7 @@ class RiskServiceSettings:
     market_data_dom_channel: str = "market.dom"
     market_data_ticker_channel: str = "market.ticker"
     market_data_bar_channel: str = "market.bar"
-    market_data_rest_base_url: str | None = "http://127.0.0.1:8102"
+    market_data_rest_base_url: str | None = None
     market_data_rest_timeout: float = 5.0
     market_data_rest_instruments: Tuple[Tuple[str, str | None], ...] = tuple()
     market_data_dom_throttle_seconds: float | None = None
@@ -73,7 +73,7 @@ class RiskServiceSettings:
     orders_channel_prefix: str = ""
     orders_status_channel: str = "orders.status"
     orders_fill_channel: str = "orders.fill"
-    orders_rest_base_url: str | None = "http://127.0.0.1:8101"
+    orders_rest_base_url: str | None = None
     orders_rest_timeout: float = 10.0
     account_channel_prefix: str = ""
     account_positions_channel: str = "account.positions"
@@ -138,24 +138,11 @@ def _load_risk_env_defaults() -> Mapping[str, str]:
         "RISK_PUBLISH_METRICS": defaults.publish_metrics,
         "RISK_EVENT_HISTORY_LIMIT": defaults.event_history_limit,
         "RISK_PERFORMANCE_METRICS": defaults.performance_metric_keys,
-        "MARKET_DATA_REDIS_CHANNEL_PREFIX": defaults.market_data_channel_prefix,
-        "MARKET_DATA_REDIS_DOM_CHANNEL": defaults.market_data_dom_channel,
-        "MARKET_DATA_REDIS_TICKER_CHANNEL": defaults.market_data_ticker_channel,
-        "MARKET_DATA_REDIS_BAR_CHANNEL": defaults.market_data_bar_channel,
-        "RISK_MARKET_DATA_BASE_URL": defaults.market_data_rest_base_url,
-        "RISK_MARKET_DATA_TIMEOUT": defaults.market_data_rest_timeout,
         "RISK_MARKET_DATA_DOM_THROTTLE_SECONDS": defaults.market_data_dom_throttle_seconds,
         "RISK_MARKET_DATA_TICKER_THROTTLE_SECONDS": (
             defaults.market_data_ticker_throttle_seconds
         ),
         "RISK_MARKET_DATA_BAR_THROTTLE_SECONDS": defaults.market_data_bar_throttle_seconds,
-        "RISK_ORDERS_CHANNEL_PREFIX": defaults.orders_channel_prefix,
-        "RISK_ORDERS_STATUS_CHANNEL": defaults.orders_status_channel,
-        "RISK_ORDERS_FILL_CHANNEL": defaults.orders_fill_channel,
-        "RISK_ORDERS_BASE_URL": defaults.orders_rest_base_url,
-        "RISK_ORDERS_TIMEOUT": defaults.orders_rest_timeout,
-        "ACCOUNT_REDIS_CHANNEL_PREFIX": defaults.account_channel_prefix,
-        "ACCOUNT_REDIS_POSITIONS_CHANNEL": defaults.account_positions_channel,
         "RISK_SERVICE_REGISTRY_ENABLED": defaults.service_registry_enabled,
         "RISK_SERVICE_REGISTRY_NAME": defaults.service_registry_name,
         "RISK_SERVICE_REGISTRY_SCHEME": defaults.service_registry_scheme,
