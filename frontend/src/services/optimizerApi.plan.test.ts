@@ -1,3 +1,4 @@
+import type { OptimizerPlanPayload } from './optimizerApi';
 import { mapOptimizerPlanPayload, serializePlanMutation } from './optimizerApi';
 
 type Payload = ReturnType<typeof serializePlanMutation>;
@@ -14,35 +15,29 @@ if (payloadWithStrategy.strategy !== 'breakout') {
   throw new Error('应序列化去除空白后的策略 ID');
 }
 
-const planWithoutStrategy = mapOptimizerPlanPayload({
-  id: 'plan-empty-strategy',
-  name: '未命名计划',
+const createPlanPayload = (overrides: OptimizerPlanPayload = {}): OptimizerPlanPayload => ({
+  id: 'plan-1',
+  name: '计划B',
   symbol: 'btcusdt',
   algorithm: 'grid',
-  base_metrics: [],
-  feature_metrics: [],
   parameters: { base: {}, features: {} },
-  created_at: '2024-01-01T00:00:00Z',
-  updated_at: '2024-01-02T00:00:00Z'
+  ...overrides
 });
+
+const planWithoutStrategy = mapOptimizerPlanPayload(createPlanPayload({ strategy: '   ' }));
 
 if (planWithoutStrategy.strategy !== '') {
-  throw new Error('缺省策略字段应映射为空字符串');
+  throw new Error('空白策略字段应映射为空字符串以触发默认标签');
 }
 
-const planWithBlankStrategy = mapOptimizerPlanPayload({
-  id: 'plan-blank-strategy',
-  name: '未命名计划',
-  strategy: '   ',
-  symbol: 'btcusdt',
-  algorithm: 'grid',
-  base_metrics: [],
-  feature_metrics: [],
-  parameters: { base: {}, features: {} },
-  created_at: '2024-01-01T00:00:00Z',
-  updated_at: '2024-01-02T00:00:00Z'
-});
+const planWithMissingStrategy = mapOptimizerPlanPayload(createPlanPayload());
 
-if (planWithBlankStrategy.strategy !== '') {
-  throw new Error('无效策略字段应映射为空字符串');
+if (planWithMissingStrategy.strategy !== '') {
+  throw new Error('缺失的策略字段应映射为空字符串以触发默认标签');
+}
+
+const planWithValidStrategy = mapOptimizerPlanPayload(createPlanPayload({ strategy: ' swing ' }));
+
+if (planWithValidStrategy.strategy !== 'swing') {
+  throw new Error('有效策略字段应保留去除空白后的值');
 }
