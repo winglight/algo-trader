@@ -1,6 +1,7 @@
 import type {
   OptimizerCombinationResult,
   OptimizerDomCoverageEntry,
+  OptimizerDomCoverageOverview,
   OptimizerJobItem,
   OptimizerJobResultSnapshot,
   OptimizerJobStatus,
@@ -67,6 +68,36 @@ export interface OptimizerDomCoveragePayload {
 
 export interface OptimizerDomCoverageResponse {
   items?: OptimizerDomCoveragePayload[] | null;
+}
+
+export interface OptimizerDomSymbolsResponse {
+  symbols?: string[] | null;
+}
+
+export interface OptimizerDomCoverageFilePayload {
+  file?: string | null;
+  path?: string | null;
+  size?: number | string | null;
+  rows?: number | string | null;
+  modified_iso?: string | null;
+  start_iso?: string | null;
+  end_iso?: string | null;
+}
+
+export interface OptimizerDomCoverageSummaryPayload {
+  symbol?: string | null;
+  file_count?: number | string | null;
+  displayed_files?: number | string | null;
+  total_rows?: number | string | null;
+  earliest_iso?: string | null;
+  latest_iso?: string | null;
+  files?: OptimizerDomCoverageFilePayload[] | null;
+}
+
+export interface OptimizerDomCoverageBatchResponse {
+  items?: OptimizerDomCoverageSummaryPayload[] | null;
+  errors?: Record<string, unknown> | null;
+  symbols?: string[] | null;
 }
 
 export interface OptimizerPlanPayload {
@@ -561,6 +592,121 @@ const mapDomCoverage = (
   };
 };
 
+const normalizeSymbolList = (value: unknown): string[] => {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const entry of value) {
+    const normalized = normalizeString(entry)?.toUpperCase();
+    if (!normalized || seen.has(normalized)) {
+      continue;
+    }
+    seen.add(normalized);
+    result.push(normalized);
+  }
+  return result;
+};
+
+const normalizeErrorRecord = (value: unknown): Record<string, string> => {
+  if (!value || typeof value !== 'object') {
+    return {};
+  }
+  const record: Record<string, string> = {};
+  for (const [rawKey, rawValue] of Object.entries(value as Record<string, unknown>)) {
+    const key = normalizeString(rawKey)?.toUpperCase();
+    if (!key) {
+      continue;
+    }
+    if (typeof rawValue === 'string') {
+      const trimmed = rawValue.trim();
+      if (trimmed) {
+        record[key] = trimmed;
+      }
+      continue;
+    }
+    if (rawValue instanceof Error) {
+      record[key] = rawValue.message;
+      continue;
+    }
+    if (rawValue !== null && rawValue !== undefined) {
+      record[key] = String(rawValue);
+    }
+  }
+  return record;
+};
+
+const mapDomCoverageFile = (
+  symbol: string,
+  status: string,
+  payload: OptimizerDomCoverageFilePayload | null | undefined
+): OptimizerDomCoverageEntry => {
+  return mapDomCoverage({
+    symbol,
+    status,
+    samples: payload?.rows ?? null,
+    start_at: payload?.start_iso ?? null,
+    end_at: payload?.end_iso ?? null,
+    generated_at: payload?.modified_iso ?? null
+  });
+};
+
+const mapDomCoverageOverviewPayload = (
+  payload: OptimizerDomCoverageSummaryPayload | null | undefined,
+  error: string | null
+): OptimizerDomCoverageOverview => {
+  const symbol = normalizeString(payload?.symbol)?.toUpperCase() ?? 'UNKNOWN';
+  const fileCount = Math.max(0, Math.trunc(toNumber(payload?.file_count, 0)));
+  const rawFiles = Array.isArray(payload?.files) ? payload.files ?? [] : [];
+  const filesLength = rawFiles.length || fileCount;
+  const displayedFiles = Math.max(0, Math.trunc(toNumber(payload?.displayed_files, filesLength)));
+  const totalRows = Math.max(0, Math.trunc(toNumber(payload?.total_rows, 0)));
+  const status = error ? 'error' : fileCount > 0 ? 'ready' : 'missing';
+  const summary = mapDomCoverage({
+    symbol,
+    status,
+    samples: totalRows,
+    start_at: payload?.earliest_iso ?? null,
+    end_at: payload?.latest_iso ?? null,
+    generated_at: null
+  });
+  const files = rawFiles.map((file) => mapDomCoverageFile(symbol, status, file));
+  return {
+    symbol,
+    summary,
+    files,
+    fileCount,
+    displayedFiles,
+    totalRows,
+    error
+  };
+};
+
+const createDomCoveragePlaceholder = (
+  symbol: string,
+  status: string,
+  error: string | null
+): OptimizerDomCoverageOverview => {
+  const normalized = symbol.trim().toUpperCase() || 'UNKNOWN';
+  return {
+    symbol: normalized,
+    summary: mapDomCoverage({
+      symbol: normalized,
+      status,
+      samples: 0,
+      start_at: null,
+      end_at: null,
+      generated_at: null
+    }),
+    files: [],
+    fileCount: 0,
+    displayedFiles: 0,
+    totalRows: 0,
+    error
+  };
+};
+
 const mapJobList = (items: OptimizerJobPayload[] | null | undefined): OptimizerJobItem[] => {
   if (!Array.isArray(items)) {
     return [];
@@ -711,6 +857,78 @@ export const fetchOptimizerDomCoverage = async (
   );
   const items = Array.isArray(response.items) ? response.items : [];
   return items.map((item) => mapDomCoverage(item ?? {}));
+};
+
+export const fetchOptimizerDomSymbols = async (token: string): Promise<string[]> => {
+  const response = await requestJson<OptimizerDomSymbolsResponse>('/optimizer/dom/symbols', token);
+  return normalizeSymbolList(response.symbols ?? []);
+};
+
+export interface FetchOptimizerDomCoverageBatchParams {
+  symbols?: string[];
+  limit?: number;
+}
+
+export const fetchOptimizerDomCoverageBatch = async (
+  token: string,
+  params: FetchOptimizerDomCoverageBatchParams = {}
+): Promise<OptimizerDomCoverageOverview[]> => {
+  const searchParams = new URLSearchParams();
+  if (typeof params.limit === 'number' && Number.isFinite(params.limit)) {
+    const normalizedLimit = Math.max(0, Math.trunc(params.limit));
+    if (normalizedLimit > 0) {
+      searchParams.set('limit', String(normalizedLimit));
+    }
+  }
+  if (Array.isArray(params.symbols)) {
+    for (const entry of params.symbols) {
+      const normalized = normalizeString(entry)?.toUpperCase();
+      if (!normalized) {
+        continue;
+      }
+      searchParams.append('symbols', normalized);
+    }
+  }
+  const query = searchParams.toString();
+  const endpoint = query
+    ? `/optimizer/dom/coverage/batch?${query}`
+    : '/optimizer/dom/coverage/batch';
+  const response = await requestJson<OptimizerDomCoverageBatchResponse>(endpoint, token);
+  const errors = normalizeErrorRecord(response.errors ?? null);
+  const rawItems = Array.isArray(response.items) ? response.items : [];
+  const mapped: OptimizerDomCoverageOverview[] = [];
+  for (const item of rawItems) {
+    const symbol = normalizeString(item?.symbol)?.toUpperCase() ?? 'UNKNOWN';
+    const error = errors[symbol] ?? null;
+    if (error) {
+      delete errors[symbol];
+    }
+    mapped.push(mapDomCoverageOverviewPayload(item ?? null, error));
+  }
+
+  const requestedSymbols = normalizeSymbolList(response.symbols ?? []);
+  const seenSymbols = new Set(mapped.map((entry) => entry.symbol));
+  for (const symbol of requestedSymbols) {
+    if (seenSymbols.has(symbol)) {
+      continue;
+    }
+    const error = errors[symbol] ?? null;
+    if (error) {
+      delete errors[symbol];
+    }
+    mapped.push(createDomCoveragePlaceholder(symbol, error ? 'error' : 'missing', error));
+    seenSymbols.add(symbol);
+  }
+
+  for (const [symbol, message] of Object.entries(errors)) {
+    if (seenSymbols.has(symbol)) {
+      continue;
+    }
+    mapped.push(createDomCoveragePlaceholder(symbol, 'error', message));
+    seenSymbols.add(symbol);
+  }
+
+  return mapped.sort((left, right) => left.symbol.localeCompare(right.symbol));
 };
 
 export const fetchOptimizerMetadata = async (token: string): Promise<OptimizerMetadata> => {
