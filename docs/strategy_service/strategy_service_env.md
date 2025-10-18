@@ -10,12 +10,12 @@
 - 常用参数：
   - `--output PATH`：指定输出路径（例如 `--output ./deploy/.env.strategy`）。
   - `--overwrite`：目标文件已存在时需显式添加该参数才会覆盖，避免误删人工调优后的配置。
-- 脚本会读取当前环境中的 `REDIS_URL`、`IB_*` 变量以及已有的 `STRATEGY_*` 配置作为默认值；若未设置则写入示例中的默认项。
+- 生成脚本会优先读取根目录 `.env.example` 与 `config/strategy_service.env.example` 的模板值，再叠加本地 `.env` 与进程环境变量，通过 `load_shared_env_values()`、`load_strategy_example_defaults()` 等助手函数统一解析，确保生成的 `.env.strategy` 与服务运行时加载的基线完全一致。【F:scripts/generate_strategy_env.py†L16-L164】
 
 ## 3. 模板字段说明
-- **FastAPI 元数据**：`STRATEGY_APP_NAME`、`STRATEGY_APP_VERSION`、`STRATEGY_DOCS_URL` 等控制服务标题、版本与 OpenAPI 地址。
+- **FastAPI 元数据**：`STRATEGY_APP_NAME`、`STRATEGY_APP_VERSION`、`STRATEGY_DOCS_URL` 等控制服务标题、版本与 OpenAPI 地址；对应默认值来自 `config/strategy_service.env.example` 与 `.env.example`，`load_strategy_example_defaults()` 会在服务启动与 pytest fixture 中重用这套模板。【F:src/strategy_service/config.py†L16-L207】【F:tests/strategy/conftest.py†L10-L104】
 - **跨域设置**：`STRATEGY_CORS_ENABLED` 及 `STRATEGY_CORS_ALLOW_*` 控制 Web 管理端访问策略，默认关闭，可根据部署域名开放。
-- **Redis 推送**：`STRATEGY_STATUS_CHANNEL`、`STRATEGY_METRICS_CHANNEL`、`STRATEGY_PUBLISH_STATUS_EVENTS`、`STRATEGY_PUBLISH_METRIC_EVENTS` 指定状态/指标推送频道与是否启用推送，需与主程序和前端约定保持一致。
+- **Redis 推送**：`STRATEGY_STATUS_CHANNEL`、`STRATEGY_METRICS_CHANNEL`、`STRATEGY_PUBLISH_STATUS_EVENTS`、`STRATEGY_PUBLISH_METRIC_EVENTS` 指定状态/指标推送频道与是否启用推送，需与主程序和前端约定保持一致。默认频道名称取自 `config/strategy_service.env.example`，执行生成脚本后可直接对照产出的 `.env.strategy` 确认是否与部署约定一致。
 - **Market Data 订阅**：脚本会额外写入 `MARKET_DATA_REDIS_CHANNEL_PREFIX`、`MARKET_DATA_REDIS_DOM_CHANNEL`、`MARKET_DATA_REDIS_TICKER_CHANNEL`、`MARKET_DATA_REDIS_BAR_CHANNEL`，这些变量与 Market Data / Risk 服务共享，确保三方监听同一行情推送频道，可直接传入策略执行器或 WebSocket 客户端。
 - **Market Data REST 超时**：`STRATEGY_MARKET_DATA_TIMEOUT` 用于配置与行情 REST 服务交互时的请求超时，默认值已从 5 秒提升至 20 秒。该字段既可以填写浮点值，也可以使用 `httpx.Timeout(...)` 的细粒度设置以满足延迟较高或需要分离连接/读取超时的部署场景。
 - **指标调度**：`STRATEGY_METRICS_REFRESH_INTERVAL` 与 `STRATEGY_PERFORMANCE_PERIODS` 决定实时指标刷新频率与聚合周期列表，可按部署需求调低或扩展。
