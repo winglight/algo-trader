@@ -105,8 +105,12 @@ class DOMDatasetLoader:
         start_dt = _coerce_datetime(start, is_start=True)
         end_dt = _coerce_datetime(end, is_start=False)
 
+        dataset_paths = _collect_parquet_files(root)
+        if not dataset_paths:
+            raise RuntimeError(f"no DOM snapshots found for symbol {symbol}")
+
         dataset = ds.dataset(
-            str(root),
+            dataset_paths,
             format="parquet",
             exclude_invalid_files=True,
         )
@@ -166,4 +170,12 @@ class DOMDatasetLoader:
         backtest_dataset = BacktestDataset(symbol=symbol, prices=prices, frequency=dataset_frequency)
         backtest_dataset.validate()
         return backtest_dataset
+
+
+def _collect_parquet_files(root: Path) -> list[str]:
+    return sorted(
+        str(path)
+        for path in root.rglob("*.parquet")
+        if path.is_file() and path.suffix.lower() == ".parquet"
+    )
 
