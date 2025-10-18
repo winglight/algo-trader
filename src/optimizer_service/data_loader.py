@@ -105,7 +105,11 @@ class DOMDatasetLoader:
         start_dt = _coerce_datetime(start, is_start=True)
         end_dt = _coerce_datetime(end, is_start=False)
 
-        dataset = ds.dataset(str(root), format="parquet")
+        dataset = ds.dataset(
+            str(root),
+            format="parquet",
+            exclude_invalid_files=True,
+        )
 
         expr = ds.field("symbol") == symbol
         schema_names = set(dataset.schema.names)
