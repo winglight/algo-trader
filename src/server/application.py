@@ -8,6 +8,7 @@ import os
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from datetime import datetime, timezone, timedelta
+from collections.abc import Iterable
 from importlib.util import find_spec
 from typing import Mapping
 from urllib.parse import parse_qs, urlparse
@@ -43,7 +44,7 @@ from .orders import OrderServiceClient
 from .optimizer import OptimizerServiceClient
 from .risk import RiskServiceClient
 from .strategy import StrategyServiceClient
-from .config import AppSettings, load_app_settings
+from .config import AppSettings, load_app_settings, _merge_managed_services_with_discovery
 from .environment import ensure_server_env_loaded
 from .anyio_compat import register_asyncio_loop
 from .middleware import (
@@ -71,7 +72,12 @@ from .market_subscriptions import MarketSubscriptionCoordinator
 from .backfill_worker import MarketDataBackfillWorker
 from .resources import AppResources
 from .docs_ui import configure_docs_ui
-from .services import ServiceController, ServiceHealthChecker, ServiceRegistry
+from .services import (
+    ManagedServiceConfig,
+    ServiceController,
+    ServiceHealthChecker,
+    ServiceRegistry,
+)
 from .discovery import (
     RedisServiceDiscovery,
     ServiceDiscovery,
@@ -288,6 +294,89 @@ def _auto_configure_redis_manager(resources: AppResources, env: Mapping[str, str
     )
 
 
+def _collect_discovery_names(
+    snapshot: Mapping[str, object], registry: ServiceRegistry | None
+) -> set[str]:
+    names: set[str] = set()
+    queried = snapshot.get("queried")
+    if isinstance(queried, str):
+        if queried:
+            names.add(queried)
+    elif isinstance(queried, Iterable):
+        for entry in queried:
+            if isinstance(entry, str) and entry:
+                names.add(entry)
+    if registry is not None:
+        for service in registry.list():
+            names.add(service.name)
+    return names
+
+
+async def _resolve_discovered_managed_services(
+    *,
+    settings: AppSettings,
+    service_discovery: ServiceDiscovery | None,
+    discovery_snapshot: Mapping[str, object],
+    registry: ServiceRegistry | None = None,
+) -> tuple[tuple[ManagedServiceConfig, ...], dict[str, ServiceInstance | None]]:
+    if service_discovery is None or not settings.service_discovery_enabled:
+        return settings.managed_services, {}
+
+    names = _collect_discovery_names(discovery_snapshot, registry)
+    if not names:
+        return settings.managed_services, {}
+
+    discovered: dict[str, ServiceInstance | None] = {}
+    for name in sorted(names):
+        try:
+            instance = await service_discovery.get_service(name)
+        except ServiceDiscoveryError as exc:
+            LOGGER.warning("Service discovery error while refreshing '%s': %s", name, exc)
+            discovered[name] = None
+            continue
+        except Exception as exc:  # pragma: no cover - defensive logging
+            LOGGER.exception("Unexpected discovery error for '%s': %s", name, exc)
+            discovered[name] = None
+            continue
+        discovered[name] = instance
+
+    merged = _merge_managed_services_with_discovery(
+        settings.managed_services,
+        discovered,
+    )
+    return merged, discovered
+
+
+def _sync_discovered_managed_services(
+    *,
+    settings: AppSettings,
+    service_discovery: ServiceDiscovery | None,
+    discovery_snapshot: Mapping[str, object],
+    registry: ServiceRegistry | None = None,
+) -> tuple[tuple[ManagedServiceConfig, ...], dict[str, ServiceInstance | None]]:
+    if service_discovery is None or not settings.service_discovery_enabled:
+        return settings.managed_services, {}
+
+    async def _runner() -> tuple[
+        tuple[ManagedServiceConfig, ...],
+        dict[str, ServiceInstance | None],
+    ]:
+        return await _resolve_discovered_managed_services(
+            settings=settings,
+            service_discovery=service_discovery,
+            discovery_snapshot=discovery_snapshot,
+            registry=registry,
+        )
+
+    try:
+        return asyncio.run(_runner())
+    except RuntimeError as exc:  # pragma: no cover - depends on runtime loop state
+        LOGGER.warning(
+            "Skipping synchronous discovery refresh due to runtime error: %s", exc
+        )
+    return settings.managed_services, {}
+
+
 def create_app(
     settings: AppSettings | None = None,
     resources: AppResources | None = None,
@@ -415,6 +504,18 @@ def create_app(
             websocket_channel_mappings=discovered_settings.websocket_channel_mappings,
             managed_services=discovered_settings.managed_services,
         )
+
+    merged_bootstrap, bootstrap_discovered = _sync_discovered_managed_services(
+        settings=settings,
+        service_discovery=service_discovery,
+        discovery_snapshot=discovery_snapshot,
+        registry=resources.service_registry,
+    )
+    if bootstrap_discovered:
+        discovered_services.update(bootstrap_discovered)
+        resources.discovered_services = dict(discovered_services)
+    if merged_bootstrap != settings.managed_services:
+        settings = replace(settings, managed_services=merged_bootstrap)
 
     discovery_snapshot["enabled"] = bool(
         settings.service_discovery_enabled and resources.service_discovery is not None
@@ -589,6 +690,7 @@ def create_app(
     if settings.managed_services:
         service_registry.register_from_config(settings.managed_services)
     app.state.service_registry = service_registry
+    resources.service_registry = service_registry
 
     service_health_checker = resources.service_health_checker or ServiceHealthChecker(
         service_registry,
@@ -615,6 +717,34 @@ def create_app(
     app.state.service_status_cache_lock = service_status_cache_lock
 
     async def _refresh_service_status_cache() -> None:
+        nonlocal settings, discovered_services
+
+        merged_dynamic, dynamic_discovered = await _resolve_discovered_managed_services(
+            settings=settings,
+            service_discovery=service_discovery,
+            discovery_snapshot=discovery_snapshot,
+            registry=service_registry,
+        )
+        if dynamic_discovered:
+            discovered_services.update(dynamic_discovered)
+            resources.discovered_services = dict(discovered_services)
+            resolved_snapshot: dict[str, object] = {}
+            missing_snapshot: list[str] = []
+            for name, instance in dynamic_discovered.items():
+                if instance is None:
+                    missing_snapshot.append(name)
+                else:
+                    resolved_snapshot[name] = _snapshot_instance(instance)
+            discovery_snapshot["resolved"] = resolved_snapshot
+            discovery_snapshot["missing"] = missing_snapshot
+            discovery_snapshot["errors"] = {}
+            discovery_snapshot["timestamp"] = datetime.now(timezone.utc).isoformat()
+        if merged_dynamic != settings.managed_services:
+            settings = replace(settings, managed_services=merged_dynamic)
+            app.state.settings = settings
+        if merged_dynamic:
+            service_registry.register_from_config(merged_dynamic)
+
         async with service_status_cache_lock:
             service_status_cache["status"] = "refreshing"
             service_status_cache["error"] = None
@@ -644,6 +774,8 @@ def create_app(
             service_status_cache["status"] = "ready"
             service_status_cache["error"] = None
             service_status_cache["refresh_interval"] = service_status_refresh_interval
+
+    app.state.refresh_service_status_cache = _refresh_service_status_cache
 
     async def _service_status_cache_worker() -> None:
         try:
