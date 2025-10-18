@@ -22,6 +22,7 @@ from ..redis_client.service_registry import (
     ServiceRegistrationConfig,
     ServiceRegistrationError,
 )
+from ..server.discovery import RedisServiceDiscovery, ServiceEndpointResolver
 from ..server.docs_ui import configure_redoc_docs
 from ..server.middleware import RequestIdMiddleware
 from ..risk.repository import RiskRuleRepository
@@ -108,13 +109,8 @@ def create_app(
 
     orders_client = resources.orders_client
     orders_client_created = False
-    if orders_client is None and settings.orders_rest_base_url:
-        orders_client = AsyncOrdersClient(
-            settings.orders_rest_base_url,
-            timeout=settings.orders_rest_timeout,
-        )
-        resources.orders_client = orders_client
-        orders_client_created = True
+    market_data_helper = resources.market_data_helper
+    helper_created = False
 
     risk_service = RiskService(
         settings,
@@ -137,21 +133,13 @@ def create_app(
         registrar: ServiceRegistrar | None = None
         monitor: RiskDataMonitor | None = resources.monitor
         pubsub_channel: PubSubChannel | None = resources.publisher
+        nonlocal orders_client, orders_client_created, market_data_helper, helper_created
         market_data_helper = resources.market_data_helper
         helper_created = False
         ensured_subscriptions: list[tuple[str, str | None]] = []
-        if (
-            market_data_helper is None
-            and settings.market_data_rest_base_url
-        ):
-            market_data_helper = MarketDataSubscriptionBootstrapper(
-                settings.market_data_rest_base_url,
-                timeout=settings.market_data_rest_timeout,
-            )
-            resources.market_data_helper = market_data_helper
-            helper_created = True
-        if market_data_helper is not None:
-            app.state.market_data_bootstrapper = market_data_helper
+        discovery_helper = resources.service_discovery
+        orders_endpoint = resources.orders_endpoint
+        market_data_endpoint = resources.market_data_endpoint
         if resources.redis_manager is not None:
             try:
                 redis_client = await resources.redis_manager.init_pool()
@@ -160,6 +148,16 @@ def create_app(
                     "Redis support is required but the dependency is not available."
                 ) from exc
             app.state.redis_client = redis_client
+            if discovery_helper is None and settings.service_discovery_enabled:
+                discovery_helper = RedisServiceDiscovery(
+                    resources.redis_manager,
+                    registry_key=settings.service_discovery_registry_key,
+                )
+                resources.service_discovery = discovery_helper
+            elif discovery_helper is not None:
+                resources.service_discovery = discovery_helper
+            if discovery_helper is not None:
+                app.state.service_discovery = discovery_helper
             if pubsub_channel is None:
                 pubsub_channel = PubSubChannel(resources.redis_manager)
                 resources.publisher = pubsub_channel
@@ -180,9 +178,14 @@ def create_app(
                 else:  # pragma: no cover - defensive branch for stubs
                     LOGGER.warning(
                         "Redis manager does not expose get_client(); skipping service discovery registration",
-                    )
+                )
         else:
             risk_service.set_publisher(resources.publisher)
+
+        if discovery_helper is None and resources.service_discovery is not None:
+            discovery_helper = resources.service_discovery
+        if discovery_helper is not None:
+            app.state.service_discovery = discovery_helper
 
         repository = resources.repository
         if repository is None:
@@ -208,6 +211,68 @@ def create_app(
             monitor = RiskDataMonitor(settings, risk_service, pubsub_channel, state_store)
             resources.monitor = monitor
 
+        if orders_endpoint is None:
+            orders_endpoint = ServiceEndpointResolver(
+                discovery_helper,
+                settings.orders_service_name,
+                default_url=settings.orders_rest_base_url,
+                metadata_keys=("orders_base_url", "rest_base_url", "api_url", "url"),
+            )
+            resources.orders_endpoint = orders_endpoint
+        else:
+            orders_endpoint.set_default(settings.orders_rest_base_url)
+
+        if market_data_endpoint is None:
+            market_data_endpoint = ServiceEndpointResolver(
+                discovery_helper,
+                settings.market_data_service_name,
+                default_url=settings.market_data_rest_base_url,
+                metadata_keys=(
+                    "market_data_base_url",
+                    "rest_base_url",
+                    "api_url",
+                    "url",
+                ),
+            )
+            resources.market_data_endpoint = market_data_endpoint
+        else:
+            market_data_endpoint.set_default(settings.market_data_rest_base_url)
+
+        orders_url = (
+            await orders_endpoint.refresh(force=True)
+            if orders_endpoint is not None
+            else settings.orders_rest_base_url
+        )
+        if orders_client is None and orders_url:
+            orders_client = AsyncOrdersClient(
+                orders_url,
+                timeout=settings.orders_rest_timeout,
+                base_url_resolver=orders_endpoint.resolve if orders_endpoint else None,
+            )
+            resources.orders_client = orders_client
+            orders_client_created = True
+        elif orders_client is not None and orders_endpoint is not None:
+            orders_client.set_base_url_resolver(orders_endpoint.resolve)
+
+        market_data_url = (
+            await market_data_endpoint.refresh(force=True)
+            if market_data_endpoint is not None
+            else settings.market_data_rest_base_url
+        )
+        if market_data_helper is None and market_data_url:
+            market_data_helper = MarketDataSubscriptionBootstrapper(
+                market_data_url,
+                timeout=settings.market_data_rest_timeout,
+                base_url_resolver=(
+                    market_data_endpoint.resolve if market_data_endpoint else None
+                ),
+            )
+            resources.market_data_helper = market_data_helper
+            helper_created = True
+        elif market_data_helper is not None and market_data_endpoint is not None:
+            market_data_helper.set_base_url_resolver(market_data_endpoint.resolve)
+
+        risk_service.set_orders_client(orders_client)
         app.state.risk_service = risk_service
         app.state.risk_repository = repository
         app.state.risk_state_store = state_store
@@ -215,6 +280,12 @@ def create_app(
             app.state.risk_monitor = monitor
         if orders_client is not None:
             app.state.orders_client = orders_client
+        if orders_endpoint is not None:
+            app.state.orders_service_endpoint = orders_endpoint
+        if market_data_helper is not None:
+            app.state.market_data_bootstrapper = market_data_helper
+        if market_data_endpoint is not None:
+            app.state.market_data_endpoint = market_data_endpoint
 
         if market_data_helper is not None and settings.market_data_rest_instruments:
             throttles: dict[str, float | None] = {}
