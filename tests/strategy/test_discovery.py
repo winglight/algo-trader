@@ -1,3 +1,16 @@
+from __future__ import annotations
+
+import contextlib
+import sys
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+
+from src.optimizer_service.generation import (
+    StrategyGenerationRequest,
+    StrategyGenerator,
+)
 from src.strategy.resources import StrategyServiceResources
 
 
@@ -9,3 +22,51 @@ def test_refresh_templates_discovers_generated_strategy(strategy_settings_factor
     identifiers = {info.identifier for info in resources.registry.list_templates()}
 
     assert "test_dom_1" in identifiers
+
+
+def _cleanup_generated_strategy(file_path: Path, module_name: str) -> None:
+    try:
+        file_path.unlink()
+    except FileNotFoundError:
+        pass
+
+    pycache = file_path.parent / "__pycache__"
+    if pycache.exists():
+        for compiled in pycache.glob(f"{file_path.stem}*.pyc"):
+            try:
+                compiled.unlink()
+            except OSError:
+                continue
+        with contextlib.suppress(OSError):
+            pycache.rmdir()
+
+    for key in list(sys.modules):
+        if key == module_name or key.startswith(f"{module_name}."):
+            sys.modules.pop(key, None)
+
+
+def test_refresh_templates_registers_generated_strategy(strategy_settings_factory):
+    pytest.importorskip("pyarrow")
+
+    settings = strategy_settings_factory({"publish_status_events": False})
+    resources = StrategyServiceResources()
+    resources.initialise(settings)
+
+    output_dir = Path("src/strategies").resolve()
+    generator = StrategyGenerator(output_dir)
+    unique_suffix = uuid4().hex[:8]
+    class_name = f"IntegrationStrategy{unique_suffix}"
+    request = StrategyGenerationRequest(
+        template="dom",
+        class_name=class_name,
+        symbol="ES",
+        overwrite=True,
+    )
+    result = generator.generate(request)
+
+    try:
+        resources.refresh_templates()
+        identifiers = {info.identifier for info in resources.registry.list_templates()}
+        assert result.strategy_type in identifiers
+    finally:
+        _cleanup_generated_strategy(result.file_path, result.module)
