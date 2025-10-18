@@ -128,7 +128,13 @@ async def list_service_statuses(request: Request) -> dict[str, object]:
 
 def _restart_result_to_dict(result: RestartResult) -> dict[str, object]:
     payload = result.to_dict()
-    payload.setdefault("status", "completed")
+    succeeded = result.return_code == 0
+    payload["succeeded"] = succeeded
+    payload["status"] = "completed" if succeeded else "failed"
+    if not payload.get("detail"):
+        payload["detail"] = (
+            "重启执行成功" if succeeded else f"重启失败（代码 {result.return_code}）"
+        )
     return payload
 
 
@@ -151,9 +157,7 @@ async def restart_service(request: Request, service_name: str) -> dict[str, obje
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),
         ) from exc
-    payload = _restart_result_to_dict(result)
-    payload["status"] = "completed" if result.return_code == 0 else "failed"
-    return payload
+    return _restart_result_to_dict(result)
 
 
 @router.post("/restart-all", summary="Restart all managed services with commands defined")
@@ -161,6 +165,4 @@ async def restart_all_services(request: Request) -> dict[str, object]:
     controller = _get_controller(request)
     results = await controller.restart_all()
     payloads = [_restart_result_to_dict(result) for result in results]
-    for entry, result in zip(payloads, results):
-        entry["status"] = "completed" if result.return_code == 0 else "failed"
     return {"results": payloads}

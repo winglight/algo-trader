@@ -5,6 +5,8 @@ import styles from './ServiceStatusPanel.module.css';
 import {
   SystemApiError,
   fetchManagedServiceStatuses,
+  restartManagedService,
+  type ManagedServiceRestartResult,
   type ManagedServiceStatusEntry
 } from '@services/systemApi';
 
@@ -97,6 +99,29 @@ const formatLatency = (value: number | null): string => {
   return `${(value / 1000).toFixed(2)}s`;
 };
 
+type RestartStateStatus = 'idle' | 'loading' | 'success' | 'error';
+
+interface ServiceRestartState {
+  status: RestartStateStatus;
+  message: string | null;
+  detail: string | null;
+  finishedAt: number | null;
+  result: ManagedServiceRestartResult | null;
+}
+
+const describeRestartResult = (result: ManagedServiceRestartResult | null): string | null => {
+  if (!result) {
+    return null;
+  }
+  if (result.detail) {
+    return result.detail;
+  }
+  if (result.statusCode != null) {
+    return `Docker API 状态 ${result.statusCode}`;
+  }
+  return `返回码 ${result.returnCode}`;
+};
+
 function ServiceStatusPanel() {
   const [services, setServices] = useState<ManagedServiceStatusEntry[]>([]);
   const [cacheStatus, setCacheStatus] = useState<string>('unknown');
@@ -107,6 +132,7 @@ function ServiceStatusPanel() {
   const [manualCooldown, setManualCooldown] = useState<number>(0);
   const [nextRefreshTarget, setNextRefreshTarget] = useState<number | null>(null);
   const [countdown, setCountdown] = useState<number | null>(null);
+  const [restartStates, setRestartStates] = useState<Record<string, ServiceRestartState>>({});
 
   const autoRefreshTimeoutRef = useRef<number | null>(null);
 
@@ -204,6 +230,73 @@ function ServiceStatusPanel() {
     };
   }, [manualCooldown]);
 
+  useEffect(() => {
+    setRestartStates((previous) => {
+      const serviceNames = new Set(services.map((service) => service.name));
+      const next: Record<string, ServiceRestartState> = {};
+      let changed = false;
+      for (const [name, state] of Object.entries(previous)) {
+        if (serviceNames.has(name)) {
+          next[name] = state;
+        } else {
+          changed = true;
+        }
+      }
+      if (changed || Object.keys(next).length !== Object.keys(previous).length) {
+        return next;
+      }
+      return previous;
+    });
+  }, [services]);
+
+  const handleRestartService = useCallback(
+    async (service: ManagedServiceStatusEntry) => {
+      const serviceName = service.name;
+      setRestartStates((prev) => ({
+        ...prev,
+        [serviceName]: {
+          status: 'loading',
+          message: '正在执行重启…',
+          detail: null,
+          finishedAt: null,
+          result: null
+        }
+      }));
+      try {
+        const result = await restartManagedService(serviceName);
+        const succeeded = result.succeeded;
+        const message = succeeded ? '重启成功' : '重启失败';
+        const detailMessage = describeRestartResult(result);
+        setRestartStates((prev) => ({
+          ...prev,
+          [serviceName]: {
+            status: succeeded ? 'success' : 'error',
+            message,
+            detail: detailMessage,
+            finishedAt: Date.now(),
+            result
+          }
+        }));
+        if (succeeded) {
+          void loadStatuses();
+        }
+      } catch (error) {
+        const message = error instanceof SystemApiError ? error.message : '重启失败';
+        setRestartStates((prev) => ({
+          ...prev,
+          [serviceName]: {
+            status: 'error',
+            message,
+            detail: null,
+            finishedAt: Date.now(),
+            result: null
+          }
+        }));
+      }
+    },
+    [loadStatuses]
+  );
+
   const handleManualRefresh = useCallback(() => {
     if (loading || manualCooldown > 0) {
       return;
@@ -268,55 +361,97 @@ function ServiceStatusPanel() {
           {services.length === 0 && !loading && !fetchError ? (
             <div className={styles.empty}>暂无托管服务</div>
           ) : null}
-          {services.map((service) => (
-            <div key={service.name} className={styles.serviceItem}>
-              <div className={styles.serviceHeader}>
-                <div className={styles.serviceName}>{service.name}</div>
-                <span className={clsx(styles.statusBadge, serviceStatusClassMap[service.status])}>
-                  {serviceStatusLabelMap[service.status]}
-                </span>
-              </div>
-              <div className={styles.serviceMeta}>
-                <span>
-                  <strong>响应</strong>
-                  {formatLatency(service.latencyMs)}
-                </span>
-                <span>
-                  <strong>HTTP</strong>
-                  {service.statusCode ?? '—'}
-                </span>
-                <span>
-                  <strong>检测</strong>
-                  {formatRelativeTime(service.lastChecked)}
-                </span>
-                {service.healthUrl ? (
-                  <span>
-                    <strong>接口</strong>
-                    <a href={service.healthUrl} target="_blank" rel="noreferrer">
-                      打开
-                    </a>
+          {services.map((service) => {
+            const restartInfo = service.restart;
+            const restartState = restartStates[service.name];
+            const restartDisabled = !restartInfo?.available || restartState?.status === 'loading';
+            const restartButtonLabel = restartState?.status === 'loading' ? '重启中…' : '重启服务';
+            const restartButtonClass = clsx(
+              styles.restartButton,
+              restartState?.status === 'loading' && styles.restartButtonLoading
+            );
+            const restartDetail = restartState?.detail ?? describeRestartResult(restartState?.result ?? null);
+            const restartTitle = !restartInfo?.available && restartInfo?.reason ? restartInfo.reason : undefined;
+            const onRestartClick = () => {
+              if (!restartDisabled) {
+                void handleRestartService(service);
+              }
+            };
+            return (
+              <div key={service.name} className={styles.serviceItem}>
+                <div className={styles.serviceHeader}>
+                  <div className={styles.serviceName}>{service.name}</div>
+                  <span className={clsx(styles.statusBadge, serviceStatusClassMap[service.status])}>
+                    {serviceStatusLabelMap[service.status]}
                   </span>
-                ) : null}
-                {service.logPath ? (
-                  <span>
-                    <strong>日志</strong>
-                    {service.logPath}
-                  </span>
-                ) : null}
-              </div>
-              {service.error ? <div className={styles.serviceError}>{service.error}</div> : null}
-              {service.metadata ? (
-                <div className={styles.metadataList}>
-                  {Object.entries(service.metadata).map(([key, value]) => (
-                    <span key={key} className={styles.metadataItem}>
-                      <strong>{key}</strong>
-                      {String(value)}
-                    </span>
-                  ))}
                 </div>
-              ) : null}
-            </div>
-          ))}
+                <div className={styles.serviceMeta}>
+                  <span>
+                    <strong>响应</strong>
+                    {formatLatency(service.latencyMs)}
+                  </span>
+                  <span>
+                    <strong>HTTP</strong>
+                    {service.statusCode ?? '—'}
+                  </span>
+                  <span>
+                    <strong>检测</strong>
+                    {formatRelativeTime(service.lastChecked)}
+                  </span>
+                  {service.healthUrl ? (
+                    <span>
+                      <strong>接口</strong>
+                      <a href={service.healthUrl} target="_blank" rel="noreferrer">
+                        打开
+                      </a>
+                    </span>
+                  ) : null}
+                  {service.logPath ? (
+                    <span>
+                      <strong>日志</strong>
+                      {service.logPath}
+                    </span>
+                  ) : null}
+                </div>
+                {service.error ? <div className={styles.serviceError}>{service.error}</div> : null}
+                {service.metadata ? (
+                  <div className={styles.metadataList}>
+                    {Object.entries(service.metadata).map(([key, value]) => (
+                      <span key={key} className={styles.metadataItem}>
+                        <strong>{key}</strong>
+                        {String(value)}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+                <div className={styles.serviceActions}>
+                  <button
+                    type="button"
+                    className={restartButtonClass}
+                    onClick={onRestartClick}
+                    disabled={restartDisabled}
+                    title={restartTitle ?? undefined}
+                  >
+                    {restartButtonLabel}
+                  </button>
+                  {restartState && restartState.status !== 'loading' ? (
+                    <span
+                      className={clsx(
+                        styles.restartMessage,
+                        restartState.status === 'success' ? styles.restartSuccess : styles.restartError
+                      )}
+                    >
+                      {restartState.message}
+                      {restartDetail ? ` · ${restartDetail}` : null}
+                    </span>
+                  ) : null}
+                </div>
+                {!restartInfo?.available && restartInfo?.reason ? (
+                  <div className={styles.restartHint}>{restartInfo.reason}</div>
+                ) : null}
+              </div>
+            );
+          })}
         </div>
       </div>
     </PanelCard>
