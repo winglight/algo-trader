@@ -21,7 +21,7 @@ OPTIMIZER_JOBS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS optimizer_jobs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     job_id VARCHAR(191) NOT NULL UNIQUE,
-    strategy_id VARCHAR(191) NOT NULL,
+    plan_id VARCHAR(191) NOT NULL,
     objective VARCHAR(128) NOT NULL,
     status VARCHAR(32) NOT NULL DEFAULT 'pending',
     progress DOUBLE NOT NULL DEFAULT 0,
@@ -147,7 +147,7 @@ class OptimizerJobRepository(BaseRepository):
 
     async def create(self, record: OptimizerJobEntity) -> OptimizerJobEntity:
         sql = (
-            "INSERT INTO optimizer_jobs (job_id, strategy_id, objective, status, progress, "
+            "INSERT INTO optimizer_jobs (job_id, plan_id, objective, status, progress, "
             "metadata, parameter_space, result_payload, error, created_at, updated_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         )
@@ -155,7 +155,7 @@ class OptimizerJobRepository(BaseRepository):
             sql,
             [
                 record.job_id,
-                record.strategy_id,
+                record.plan_id,
                 record.objective,
                 record.status.value,
                 float(record.progress),
@@ -175,7 +175,7 @@ class OptimizerJobRepository(BaseRepository):
     async def update(self, record: OptimizerJobEntity) -> OptimizerJobEntity:
         sql = (
             "UPDATE optimizer_jobs SET "
-            "strategy_id = ?, "
+            "plan_id = ?, "
             "objective = ?, "
             "status = ?, "
             "progress = ?, "
@@ -189,7 +189,7 @@ class OptimizerJobRepository(BaseRepository):
         await self.execute(
             sql,
             [
-                record.strategy_id,
+                record.plan_id,
                 record.objective,
                 record.status.value,
                 float(record.progress),
@@ -238,12 +238,20 @@ class OptimizerJobRepository(BaseRepository):
             db_id = int(db_id_raw)
         except (TypeError, ValueError):
             db_id = None
+        metadata = _deserialize_metadata(row_map.get("metadata"))
+        strategy_raw = row_map.get("strategy_id")
+        if not strategy_raw:
+            strategy_candidate = metadata.get("strategy_id") or metadata.get("strategy")
+        else:
+            strategy_candidate = strategy_raw
+        strategy_id = str(strategy_candidate or "unknown-strategy")
         entity = OptimizerJobEntity(
             job_id=str(row_map.get("job_id")),
-            strategy_id=str(row_map.get("strategy_id")),
+            plan_id=str(row_map.get("plan_id")),
+            strategy_id=strategy_id,
             objective=str(row_map.get("objective")),
             parameter_space=_deserialize_parameter_space(row_map.get("parameter_space")),
-            metadata=_deserialize_metadata(row_map.get("metadata")),
+            metadata=metadata,
             status=status,
             progress=progress,
             created_at=_deserialize_datetime(row_map.get("created_at")),
