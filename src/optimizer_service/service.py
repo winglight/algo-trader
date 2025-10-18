@@ -172,14 +172,17 @@ class OptimizerService:
             plan_metadata = metadata.get("plan_id")
             if isinstance(plan_metadata, str) and plan_metadata.strip():
                 plan_identifier = plan_metadata.strip()
-            else:
-                plan_payload = metadata.get("plan")
-                if isinstance(plan_payload, Mapping):
-                    plan_value = plan_payload.get("id")
-                    if isinstance(plan_value, str) and plan_value.strip():
-                        plan_identifier = plan_value.strip()
-        if plan_identifier is None or not str(plan_identifier).strip():
-            plan_identifier = job_id
+        if plan_identifier is None:
+            plan_payload = metadata.get("plan")
+            if isinstance(plan_payload, Mapping):
+                plan_value = plan_payload.get("id")
+                if isinstance(plan_value, str) and plan_value.strip():
+                    plan_identifier = plan_value.strip()
+        if plan_identifier is None:
+            raise ValueError("plan_id is required to submit optimizer jobs")
+        plan_identifier = str(plan_identifier).strip()
+        if not plan_identifier:
+            raise ValueError("plan_id is required to submit optimizer jobs")
         metadata.setdefault("plan_id", plan_identifier)
         async with self._lock:
             if job_id in self._jobs:
@@ -362,9 +365,9 @@ class OptimizerService:
             "strategy_id": record.strategy_id,
             "objective": record.objective,
             "updated_at": record.updated_at.isoformat(),
+            "plan_id": record.plan_id,
         }
         payload = dict(payload)
-        payload.setdefault("plan_id", record.plan_id)
         try:
             await self._publisher.publish(self.settings.progress_channel, payload)
         except Exception:  # pragma: no cover - logging only
@@ -380,8 +383,8 @@ class OptimizerService:
             "strategy_id": snapshot.strategy_id,
             "objective": snapshot.objective,
             "updated_at": snapshot.updated_at.isoformat(),
+            "plan_id": snapshot.plan_id,
         }
-        payload.setdefault("plan_id", snapshot.plan_id)
         if snapshot.result is not None:
             payload["result"] = {
                 "best_parameters": dict(snapshot.result.best_parameters),
