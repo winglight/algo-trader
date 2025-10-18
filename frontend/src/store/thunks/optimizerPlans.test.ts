@@ -20,7 +20,6 @@ const assert = (condition: unknown, message: string): void => {
 const samplePlan: OptimizerPlan = {
   id: 'plan-1',
   name: '计划A',
-  strategy: 'mean-reversion',
   symbol: 'ESM4',
   algorithm: 'grid',
   baseMetrics: ['obi5'],

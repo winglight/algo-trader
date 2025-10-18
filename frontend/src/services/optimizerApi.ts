@@ -1,5 +1,7 @@
 import type {
   OptimizerCombinationResult,
+  OptimizerMetricRankings,
+  OptimizerMetricSet,
   OptimizerDomCoverageEntry,
   OptimizerDomCoverageOverview,
   OptimizerJobItem,
@@ -105,7 +107,6 @@ export interface OptimizerDomCoverageBatchResponse {
 export interface OptimizerPlanPayload {
   id?: string;
   name?: string;
-  strategy?: string;
   symbol?: string;
   algorithm?: string;
   base_metrics?: string[] | null;
@@ -119,6 +120,34 @@ export interface OptimizerPlanPayload {
   updated_at?: string | null;
   is_active?: boolean | string | null;
   last_run_at?: string | null;
+}
+
+export interface OptimizerParameterGroupPayload {
+  plan_id?: string | null;
+  plan_name?: string | null;
+  symbol?: string | null;
+  horizon?: string | null;
+  metrics?: Record<string, unknown> | null;
+  rankings?: Record<string, unknown> | null;
+}
+
+export interface OptimizerParameterGroupRankings {
+  sharpeRatio: number | null;
+  totalReturn: number | null;
+  maxDrawdown: number | null;
+}
+
+export interface OptimizerParameterGroup {
+  planId: string;
+  planName: string;
+  symbol: string;
+  horizon: string;
+  metrics: OptimizerMetricSet;
+  rankings: OptimizerParameterGroupRankings;
+}
+
+export interface OptimizerParameterGroupListResponse {
+  groups?: OptimizerParameterGroupPayload[] | null;
 }
 
 export interface OptimizerMetadataPayload {
@@ -209,7 +238,6 @@ export interface OptimizerPlanParameterMutation {
 
 export interface OptimizerPlanMutationParams {
   name?: string;
-  strategy?: string;
   symbol?: string;
   algorithm?: string;
   baseMetrics?: string[];
@@ -381,6 +409,28 @@ const normalizeParameterSpacePayload = (value: unknown): OptimizerParameterSpace
   return { base: normalizeSpaceObject(value), features: {} };
 };
 
+const mapMetricSet = (value: unknown, fallbackScore: number): OptimizerMetricSet => {
+  const record = normalizeRecord(value ?? {});
+  const sharpeRatio = toNumber(record.sharpe_ratio ?? record.sharpeRatio, 0);
+  const maxDrawdown = toNumber(record.max_drawdown ?? record.maxDrawdown, 0);
+  const totalReturn = toNumber(record.total_return ?? record.totalReturn, 0);
+  const score = toNumber(record.score, fallbackScore);
+  return { sharpeRatio, maxDrawdown, totalReturn, score };
+};
+
+const mapHorizonMetrics = (value: unknown): Record<string, OptimizerMetricSet> => {
+  if (!value || typeof value !== 'object') {
+    return {};
+  }
+  const result: Record<string, OptimizerMetricSet> = {};
+  for (const [horizon, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof horizon === 'string' && horizon.trim()) {
+      result[horizon] = mapMetricSet(entry, 0);
+    }
+  }
+  return result;
+};
+
 const mapCombinationEntry = (entry: unknown, fallbackIndex: number): OptimizerCombinationResult | null => {
   if (!entry || typeof entry !== 'object') {
     return null;
@@ -391,20 +441,14 @@ const mapCombinationEntry = (entry: unknown, fallbackIndex: number): OptimizerCo
   const feature = typeof featureRaw === 'string' && featureRaw.trim() ? featureRaw : null;
   const parameters = normalizeRecord(record.parameters ?? {});
   const metricRecord = normalizeRecord(record.metrics ?? {});
-  const sharpeRatio = toNumber(metricRecord.sharpe_ratio ?? metricRecord.sharpeRatio, 0);
-  const maxDrawdown = toNumber(metricRecord.max_drawdown ?? metricRecord.maxDrawdown, 0);
-  const totalReturn = toNumber(metricRecord.total_return ?? metricRecord.totalReturn, 0);
-  const score = toNumber(record.score, 0);
+  const score = toNumber(metricRecord.score ?? record.score, 0);
+  const metrics = mapMetricSet({ ...metricRecord, score }, score);
+  const horizons = mapHorizonMetrics(metricRecord.horizons ?? metricRecord.horizon_metrics);
   return {
     index,
     feature,
     parameters,
-    metrics: {
-      sharpeRatio,
-      maxDrawdown,
-      totalReturn,
-      score
-    }
+    metrics: { ...metrics, horizons }
   };
 };
 
@@ -417,15 +461,43 @@ const normalizeRankingEntry = (value: unknown): number[] => {
     .filter((item) => item > 0);
 };
 
+const mapMetricRankings = (value: unknown): OptimizerMetricRankings => {
+  if (Array.isArray(value)) {
+    return { overall: normalizeRankingEntry(value), horizons: {} };
+  }
+  if (!value || typeof value !== 'object') {
+    return { overall: [], horizons: {} };
+  }
+  const record = value as Record<string, unknown>;
+  const overallSource = record.overall ?? record.global ?? record.rankings ?? record;
+  const overall = Array.isArray(overallSource)
+    ? normalizeRankingEntry(overallSource)
+    : normalizeRankingEntry(record.list ?? []);
+  const horizonsRaw = record.horizons ?? record.per_horizon ?? record.by_horizon;
+  const horizons: Record<string, number[]> = {};
+  if (horizonsRaw && typeof horizonsRaw === 'object') {
+    for (const [horizon, rankings] of Object.entries(horizonsRaw as Record<string, unknown>)) {
+      if (typeof horizon === 'string' && horizon.trim()) {
+        horizons[horizon] = normalizeRankingEntry(rankings);
+      }
+    }
+  }
+  return { overall, horizons };
+};
+
 const normalizeRankings = (value: unknown): OptimizerResultRankings => {
   if (!value || typeof value !== 'object') {
-    return { sharpeRatio: [], totalReturn: [], maxDrawdown: [] };
+    return {
+      sharpeRatio: { overall: [], horizons: {} },
+      totalReturn: { overall: [], horizons: {} },
+      maxDrawdown: { overall: [], horizons: {} }
+    };
   }
   const record = value as Record<string, unknown>;
   return {
-    sharpeRatio: normalizeRankingEntry(record.sharpe_ratio ?? record.sharpeRatio),
-    totalReturn: normalizeRankingEntry(record.total_return ?? record.totalReturn),
-    maxDrawdown: normalizeRankingEntry(record.max_drawdown ?? record.maxDrawdown)
+    sharpeRatio: mapMetricRankings(record.sharpe_ratio ?? record.sharpeRatio),
+    totalReturn: mapMetricRankings(record.total_return ?? record.totalReturn),
+    maxDrawdown: mapMetricRankings(record.max_drawdown ?? record.maxDrawdown)
   };
 };
 
@@ -473,6 +545,11 @@ const normalizeStringArray = (value: unknown): string[] => {
     .filter((entry) => entry.length > 0);
 };
 
+const toOptionalNumber = (value: unknown): number | null => {
+  const numeric = toNumber(value, Number.NaN);
+  return Number.isNaN(numeric) ? null : numeric;
+};
+
 const extractPlanCombinations = (
   report: Record<string, unknown> | null | undefined
 ): OptimizerCombinationResult[] => {
@@ -513,6 +590,10 @@ const mapResult = (payload: OptimizerJobResultPayload | null | undefined): Optim
   }
   const bestParameters = normalizeRecord(payload.best_parameters ?? {});
   const metrics = normalizeRecord(payload.metrics ?? {});
+  const horizonMetrics = mapHorizonMetrics(metrics.horizons ?? metrics.horizon_metrics);
+  if (Object.keys(horizonMetrics).length > 0) {
+    metrics.horizons = horizonMetrics;
+  }
   const combinationsRaw = Array.isArray(metrics.combinations)
     ? (metrics.combinations as unknown[])
     : [];
@@ -536,6 +617,7 @@ const mapResult = (payload: OptimizerJobResultPayload | null | undefined): Optim
     completedAt,
     combinations,
     rankings,
+    horizonMetrics,
     combinationCount
   };
 };
@@ -554,12 +636,42 @@ const resolvePlanId = (
   if (metadataPlan) {
     return metadataPlan;
   }
+  const nestedPlan = metadata['plan'];
+  if (nestedPlan && typeof nestedPlan === 'object') {
+    const nestedId = normalizeString((nestedPlan as { id?: unknown }).id);
+    if (nestedId) {
+      return nestedId;
+    }
+  }
+  return fallback;
+};
+
+const resolveStrategyId = (
+  strategyId: unknown,
+  metadata: Record<string, unknown>,
+  fallback: string
+): string => {
+  const direct = normalizeString(strategyId);
+  if (direct) {
+    return direct;
+  }
+  const metadataStrategy =
+    normalizeString(metadata['strategy_id']) ?? normalizeString(metadata['strategyId']);
+  if (metadataStrategy) {
+    return metadataStrategy;
+  }
+  const nestedStrategy = metadata['strategy'];
+  if (nestedStrategy && typeof nestedStrategy === 'object') {
+    const nestedId = normalizeString((nestedStrategy as { id?: unknown }).id);
+    if (nestedId) {
+      return nestedId;
+    }
+  }
   return fallback;
 };
 
 const mapJobPayload = (payload: OptimizerJobPayload): OptimizerJobItem => {
   const jobId = typeof payload.job_id === 'string' && payload.job_id ? payload.job_id : 'unknown-job';
-  const strategyId = typeof payload.strategy_id === 'string' && payload.strategy_id ? payload.strategy_id : 'unknown-strategy';
   const objective = typeof payload.objective === 'string' && payload.objective ? payload.objective : 'sharpe';
   const progress = Math.max(0, Math.min(1, toNumber(payload.progress, 0)));
   const createdAt = typeof payload.created_at === 'string' && payload.created_at
@@ -570,6 +682,7 @@ const mapJobPayload = (payload: OptimizerJobPayload): OptimizerJobItem => {
     : createdAt;
   const metadata = normalizeRecord(payload.metadata ?? {});
   const planId = resolvePlanId(payload.plan_id, metadata, jobId);
+  const strategyId = resolveStrategyId(payload.strategy_id, metadata, 'unknown-strategy');
   const parameterSpace = normalizeParameterSpacePayload(payload.parameter_space ?? {});
   const result = mapResult(payload.result);
   return {
@@ -743,7 +856,6 @@ const mapPlanPayload = (payload: OptimizerPlanPayload): OptimizerPlan => {
   return {
     id: planId,
     name: normalizeString(payload.name) ?? '未命名计划',
-    strategy: normalizeString(payload.strategy) ?? '',
     symbol: normalizeString(payload.symbol)?.toUpperCase() ?? 'UNKNOWN',
     algorithm: normalizeString(payload.algorithm) ?? 'grid',
     baseMetrics: normalizeStringArray(payload.base_metrics ?? []),
@@ -773,16 +885,39 @@ const mapPlanReportPayload = (payload: OptimizerPlanReportPayload): OptimizerPla
   };
 };
 
+const mapGroupRankings = (value: unknown): OptimizerParameterGroupRankings => {
+  if (!value || typeof value !== 'object') {
+    return { sharpeRatio: null, totalReturn: null, maxDrawdown: null };
+  }
+  const record = value as Record<string, unknown>;
+  return {
+    sharpeRatio: toOptionalNumber(record.sharpe_ratio ?? record.sharpeRatio),
+    totalReturn: toOptionalNumber(record.total_return ?? record.totalReturn),
+    maxDrawdown: toOptionalNumber(record.max_drawdown ?? record.maxDrawdown)
+  };
+};
+
+const mapParameterGroupPayload = (payload: OptimizerParameterGroupPayload): OptimizerParameterGroup => {
+  const planId = normalizeString(payload.plan_id) ?? 'unknown-plan';
+  const symbol = normalizeString(payload.symbol)?.toUpperCase() ?? 'UNKNOWN';
+  const horizon = normalizeString(payload.horizon) ?? 'overall';
+  const planName = normalizeString(payload.plan_name) ?? '未命名计划';
+  const metrics = mapMetricSet(payload.metrics ?? {}, 0);
+  const rankings = mapGroupRankings(payload.rankings);
+  return {
+    planId,
+    planName,
+    symbol,
+    horizon,
+    metrics,
+    rankings
+  };
+};
+
 export const serializePlanMutation = (params: OptimizerPlanMutationParams): Record<string, unknown> => {
   const payload: Record<string, unknown> = {};
   if (params.name !== undefined) {
     payload.name = params.name;
-  }
-  if (params.strategy !== undefined) {
-    const trimmedStrategy = typeof params.strategy === 'string' ? params.strategy.trim() : '';
-    if (trimmedStrategy) {
-      payload.strategy = trimmedStrategy;
-    }
   }
   if (params.symbol !== undefined) {
     payload.symbol = params.symbol;
@@ -1005,6 +1140,14 @@ export const listOptimizerPlans = async (token: string): Promise<OptimizerPlan[]
   const response = await requestJson<OptimizerPlanListResponsePayload>('/optimizer/plans', token);
   const plans = Array.isArray(response.plans) ? response.plans : [];
   return plans.map((item) => mapPlanPayload(item ?? {}));
+};
+
+export const listOptimizerParameterGroups = async (
+  token: string
+): Promise<OptimizerParameterGroup[]> => {
+  const response = await requestJson<OptimizerParameterGroupListResponse>('/optimize/parameter-groups', token);
+  const groups = Array.isArray(response.groups) ? response.groups : [];
+  return groups.map((item) => mapParameterGroupPayload(item ?? {}));
 };
 
 export const createOptimizerPlan = async (

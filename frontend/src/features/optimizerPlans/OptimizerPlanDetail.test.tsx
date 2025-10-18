@@ -46,7 +46,6 @@ const createStore = (token: string | null = null) =>
 const plan: OptimizerPlan = {
   id: 'plan-1',
   name: '计划A',
-  strategy: 'mean-reversion',
   symbol: 'ESM4',
   algorithm: 'grid',
   baseMetrics: ['sharpe'],
@@ -79,7 +78,15 @@ const report: OptimizerPlanReport = {
         sharpeRatio: 1.5,
         maxDrawdown: 0.1,
         totalReturn: 0.2,
-        score: 95
+        score: 95,
+        horizons: {
+          '1d': {
+            sharpeRatio: 1.2,
+            maxDrawdown: 0.08,
+            totalReturn: 0.18,
+            score: 90
+          }
+        }
       }
     }
   ]
@@ -106,25 +113,8 @@ assert(html.includes('导出 CSV'), '计划详情应提供 CSV 导出按钮');
 assert(html.includes('最近执行记录'), '计划详情应展示历史记录区域');
 assert(html.includes('查看报告/执行记录'), '计划详情应提供报告模态入口按钮');
 assert(html.includes('区间统计'), '计划详情应展示区间统计信息');
-
-const fallbackHtml = renderToString(
-  <Provider store={createStore()}>
-    <OptimizerPlanDetail
-      plan={{ ...plan, strategy: '  ' }}
-      reports={[report]}
-      reportsStatus="succeeded"
-      runStatus="idle"
-      stopTaskStatus="idle"
-      onRun={() => undefined}
-      onEdit={() => undefined}
-      onStart={() => undefined}
-      onStop={() => undefined}
-      onDelete={() => undefined}
-    />
-  </Provider>
-);
-
-assert(fallbackHtml.includes('未指定'), '计划详情应在策略缺失时展示默认标签');
+assert(html.includes('算法：grid'), '计划详情应展示算法信息');
+assert(html.includes('1d'), '计划详情应展示分时段指标');
 
 await (async () => {
   const baseProps = {

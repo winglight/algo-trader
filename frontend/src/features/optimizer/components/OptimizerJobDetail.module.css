@@ -233,6 +233,34 @@
   background-color: rgba(59, 130, 246, 0.08);
 }
 
+.horizonList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.horizonList li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.horizonLabel {
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.horizonValues {
+  color: var(--color-text-primary);
+}
+
+.muted {
+  color: var(--color-text-tertiary);
+}
+
 .parametersCell {
   min-width: 160px;
 }

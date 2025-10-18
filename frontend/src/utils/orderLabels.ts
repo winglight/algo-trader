@@ -29,13 +29,30 @@ export const resolveOrderSourceLabel = (order: OrderItem): string => {
 };
 
 export const resolveOrderStrategyLabel = (order: OrderItem): string => {
-  const candidates = [
-    order.strategyName,
-    order.strategy,
-    order.ruleId,
-    order.source,
-    order.orderSource
-  ];
+  const rawSource = order.orderSource ?? order.source ?? '';
+  const source = typeof rawSource === 'string' ? rawSource.trim().toLowerCase() : '';
+  if (source === 'risk') {
+    const ruleCode = (order.ruleId ?? '').toUpperCase();
+    switch (ruleCode) {
+      case 'TP':
+        return '风控-止盈';
+      case 'TIME':
+        return '风控-超时';
+      case 'SL':
+      default:
+        return '风控-止损';
+    }
+  }
+
+  const strategyName = normaliseOrderTag(order.strategyName) ?? normaliseOrderTag(order.strategy);
+  if (source === 'strategy') {
+    if (strategyName) {
+      return `策略-${strategyName}`;
+    }
+    return '策略';
+  }
+
+  const candidates = [strategyName, order.ruleId, order.source, order.orderSource];
   for (const candidate of candidates) {
     const label = normaliseOrderTag(candidate);
     if (label) {

@@ -68,7 +68,7 @@ async def test_risk_service_dispatches_orders_when_actions_present(
     assert submission.symbol == "ES"
     assert submission.quantity == pytest.approx(1.0)
     assert submission.order_source is OrderSource.RISK
-    assert submission.rule_id == "risk-rule"
+    assert submission.rule_id == "SL"
     assert submission.strategy_name == "ES Max Exposure Limit"
     assert submission.notes is not None
     assert "ES Max Exposure Limit" in submission.notes
