@@ -5,7 +5,15 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime, timezone
-from typing import Mapping, MutableMapping, Protocol, Sequence, TYPE_CHECKING
+from typing import (
+    Awaitable,
+    Callable,
+    Mapping,
+    MutableMapping,
+    Protocol,
+    Sequence,
+    TYPE_CHECKING,
+)
 from uuid import uuid4
 
 from ..queue_manager.queue import QueueMessage, TaskQueue
@@ -106,6 +114,9 @@ class OptimizerService:
         self._generator = generator or StrategyGenerator.from_settings(self.settings)
         self._jobs: dict[str, OptimizerJobEntity] = {}
         self._lock = asyncio.Lock()
+        self._job_result_handlers: list[
+            Callable[[OptimizerJobSnapshot, Mapping[str, object] | None], Awaitable[None]]
+        ] = []
 
     @property
     def queue(self) -> TaskQueue:
@@ -174,6 +185,14 @@ class OptimizerService:
         await self._queue.enqueue(task_payload)
         await self._publish_progress(record)
         return record.snapshot()
+
+    def add_job_result_handler(
+        self,
+        handler: Callable[[OptimizerJobSnapshot, Mapping[str, object] | None], Awaitable[None]],
+    ) -> None:
+        """Register a callback invoked when a job completes or fails."""
+
+        self._job_result_handlers.append(handler)
 
     async def get_job(self, job_id: str) -> OptimizerJobSnapshot | None:
         async with self._lock:
@@ -244,7 +263,7 @@ class OptimizerService:
             record.updated_at = datetime.now(timezone.utc)
             record.error = None
             metadata = dict(record.metadata)
-            metadata.pop("_last_progress", None)
+            last_progress_detail = metadata.pop("_last_progress", None)
             record.metadata = metadata
             if self._repository is not None:
                 record = await self._repository.update(record)
@@ -253,6 +272,12 @@ class OptimizerService:
 
         await self._publish_progress(record)
         await self._publish_result(snapshot)
+        await self._notify_job_result(
+            snapshot,
+            dict(last_progress_detail)
+            if isinstance(last_progress_detail, Mapping)
+            else None,
+        )
 
     async def _mark_failed(self, job_id: str, error: str) -> None:
         async with self._lock:
@@ -270,7 +295,13 @@ class OptimizerService:
             snapshot = record.snapshot()
 
         await self._publish_progress(record)
+        last_progress_detail = None
+        if isinstance(record.metadata, Mapping):
+            candidate = record.metadata.get("_last_progress")
+            if isinstance(candidate, Mapping):
+                last_progress_detail = dict(candidate)
         await self._publish_result(snapshot)
+        await self._notify_job_result(snapshot, last_progress_detail)
 
     async def _update_progress(
         self,
@@ -342,6 +373,19 @@ class OptimizerService:
             await self._publisher.publish(self.settings.result_channel, payload)
         except Exception:  # pragma: no cover - logging only
             LOGGER.exception("Failed to publish optimizer result for %s", snapshot.job_id)
+
+    async def _notify_job_result(
+        self,
+        snapshot: OptimizerJobSnapshot,
+        last_progress: Mapping[str, object] | None,
+    ) -> None:
+        if not self._job_result_handlers:
+            return
+        for handler in list(self._job_result_handlers):
+            try:
+                await handler(snapshot, last_progress)
+            except Exception:  # pragma: no cover - logging only
+                LOGGER.exception("Job result handler failed for %s", snapshot.job_id)
 
 
 class OptimizerWorkerHandle:
