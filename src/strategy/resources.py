@@ -117,6 +117,11 @@ class StrategyMarketDataCoordinator:
                 return
             await self._release_target_locked(strategy_id, current)
 
+    def set_throttles(self, throttles: Mapping[str, float | None]) -> None:
+        """Update subscription throttles used for future requests."""
+
+        self._throttles = dict(throttles)
+
     async def sync(
         self,
         desired: Mapping[str, tuple[str | None, str | None]],
@@ -289,7 +294,14 @@ class StrategyServiceResources:
 
         if settings is not None:
             channel_dependencies: dict[str, Any] = {}
-            if settings.market_data_channel_prefix:
+            removal_candidates = [
+                "redis_channel_prefix",
+                "dom_channel",
+                "ticker_channel",
+                "bar_channel",
+                "dom_throttle_seconds",
+            ]
+            if settings.market_data_channel_prefix is not None:
                 channel_dependencies["redis_channel_prefix"] = (
                     settings.market_data_channel_prefix
                 )
@@ -301,20 +313,26 @@ class StrategyServiceResources:
                 )
             if settings.market_data_bar_channel:
                 channel_dependencies["bar_channel"] = settings.market_data_bar_channel
-            channel_dependencies.setdefault(
-                "dom_throttle_seconds", settings.market_data_dom_throttle_seconds
-            )
-            for key, value in channel_dependencies.items():
-                self.shared_dependencies.setdefault(key, value)
-            if not self.market_data_throttles:
-                throttles: dict[str, float | None] = {}
-                if settings.market_data_dom_throttle_seconds is not None:
-                    throttles["dom"] = settings.market_data_dom_throttle_seconds
-                if settings.market_data_ticker_throttle_seconds is not None:
-                    throttles["ticker"] = settings.market_data_ticker_throttle_seconds
-                if settings.market_data_bar_throttle_seconds is not None:
-                    throttles["bar"] = settings.market_data_bar_throttle_seconds
+            if settings.market_data_dom_throttle_seconds is not None:
+                channel_dependencies["dom_throttle_seconds"] = (
+                    settings.market_data_dom_throttle_seconds
+                )
+            for key in removal_candidates:
+                if key not in channel_dependencies and key in self.shared_dependencies:
+                    self.shared_dependencies.pop(key)
+            if channel_dependencies:
+                self.shared_dependencies.update(channel_dependencies)
+            throttles: dict[str, float | None] = {}
+            if settings.market_data_dom_throttle_seconds is not None:
+                throttles["dom"] = settings.market_data_dom_throttle_seconds
+            if settings.market_data_ticker_throttle_seconds is not None:
+                throttles["ticker"] = settings.market_data_ticker_throttle_seconds
+            if settings.market_data_bar_throttle_seconds is not None:
+                throttles["bar"] = settings.market_data_bar_throttle_seconds
+            if throttles:
                 self.market_data_throttles = throttles
+            else:
+                self.market_data_throttles = {}
         if self.market_data_bootstrapper is not None:
             self.shared_dependencies.setdefault(
                 "market_data_bootstrapper", self.market_data_bootstrapper
@@ -420,6 +438,8 @@ class StrategyServiceResources:
                     owner_id=_MARKET_DATA_OWNER_ID,
                     throttles=self.market_data_throttles,
                 )
+        if self.subscription_coordinator is not None:
+            self.subscription_coordinator.set_throttles(self.market_data_throttles)
         if not updates:
             return
         self.shared_dependencies.update(updates)
