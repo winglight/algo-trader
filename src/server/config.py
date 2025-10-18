@@ -15,7 +15,7 @@ from src.server.services import (
     normalize_restart_mode,
     parse_managed_services,
 )
-from .discovery import ServiceInstance, build_service_url
+from .discovery import ServiceInstance, build_service_url, normalize_service_url
 
 __all__ = [
     "AppSettings",
@@ -403,12 +403,24 @@ def _merge_managed_service_config(
     base_url = build_service_url(instance) or build_service_url(instance, default=config.health_url)
     health_default = None
     if base_url:
-        health_default = urljoin(f"{base_url.rstrip('/')}/", "health")
+        health_default = urljoin(f"{base_url.rstrip('/')}/", "healthz")
+    has_explicit_health = False
+    if isinstance(instance.metadata, Mapping):
+        for key in ("health_url", "health_endpoint", "health_path", "health"):
+            value = instance.metadata.get(key)
+            if isinstance(value, str) and value.strip():
+                has_explicit_health = True
+                break
     discovered_health = build_service_url(
         instance,
         metadata_keys=("health_url", "health_endpoint", "health_path", "health"),
         default=health_default,
     )
+    if not has_explicit_health and health_default:
+        if not discovered_health or (
+            base_url and normalize_service_url(discovered_health) == normalize_service_url(base_url)
+        ):
+            discovered_health = health_default
     merged_metadata = dict(config.metadata)
     instance_metadata = _metadata_to_str(instance.metadata)
     if base_url:
@@ -447,12 +459,24 @@ def _config_from_discovery(
     base_url = build_service_url(instance)
     if not base_url:
         return None
-    health_default = urljoin(f"{base_url.rstrip('/')}/", "health")
+    health_default = urljoin(f"{base_url.rstrip('/')}/", "healthz")
+    has_explicit_health = False
+    if isinstance(instance.metadata, Mapping):
+        for key in ("health_url", "health_endpoint", "health_path", "health"):
+            value = instance.metadata.get(key)
+            if isinstance(value, str) and value.strip():
+                has_explicit_health = True
+                break
     health_url = build_service_url(
         instance,
         metadata_keys=("health_url", "health_endpoint", "health_path", "health"),
         default=health_default,
     )
+    if not has_explicit_health and health_default:
+        if not health_url or (
+            base_url and normalize_service_url(health_url) == normalize_service_url(base_url)
+        ):
+            health_url = health_default
     metadata = _metadata_to_str(instance.metadata)
     metadata.setdefault("url", base_url)
     if instance.status:
