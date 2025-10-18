@@ -687,7 +687,7 @@ await (async () => {
   const originalClearTimeout = timerHost.clearTimeout;
   timerHost.setTimeout = ((callback: TimerHandler, delay?: number | string) => {
     timeouts.push(Number(delay ?? 0));
-    return timeouts.length as unknown as ReturnType<typeof setTimeout>;
+    return timeouts.length as number;
   }) as typeof setTimeout;
   timerHost.clearTimeout = ((id: ReturnType<typeof setTimeout>) => {
     /* noop */
