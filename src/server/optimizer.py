@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -57,6 +57,103 @@ class OptimizerDomCoveragePayload(BaseModel):
         None,
         description="Timestamp when the downstream service produced the coverage snapshot",
     )
+
+    @classmethod
+    def from_summary(cls, payload: Mapping[str, Any]) -> "OptimizerDomCoveragePayload":
+        """Create a payload from a raw DOM storage summary."""
+
+        if isinstance(payload, cls):  # pragma: no cover - defensive
+            return payload
+
+        if any(key in payload for key in ("status", "samples", "start_at", "end_at")):
+            return cls.model_validate(payload)
+
+        status = cls._derive_status(payload)
+        samples = cls._coerce_non_negative_int(payload.get("total_rows"))
+        start_at = cls._parse_datetime(payload.get("earliest_iso"))
+        end_at = cls._parse_datetime(payload.get("latest_iso"))
+        generated_at = cls._extract_generated_at(payload.get("files"))
+        symbol_raw = payload.get("symbol")
+        if isinstance(symbol_raw, str):
+            symbol = symbol_raw.strip() or "UNKNOWN"
+        elif symbol_raw is None:
+            symbol = "UNKNOWN"
+        else:
+            symbol = str(symbol_raw)
+
+        normalised = {
+            "symbol": symbol,
+            "status": status,
+            "samples": samples,
+            "start_at": start_at,
+            "end_at": end_at,
+            "generated_at": generated_at,
+        }
+        return cls.model_validate(normalised)
+
+    @staticmethod
+    def _derive_status(payload: Mapping[str, Any]) -> str:
+        error = payload.get("error")
+        if isinstance(error, str) and error:
+            return "error"
+        file_count = OptimizerDomCoveragePayload._coerce_int(payload.get("file_count"))
+        if file_count is None:
+            return "unknown"
+        return "missing" if file_count <= 0 else "available"
+
+    @staticmethod
+    def _coerce_int(value: Any) -> int | None:
+        if isinstance(value, bool):  # pragma: no cover - defensive
+            return int(value)
+        if isinstance(value, int):
+            return value
+        if isinstance(value, float):
+            if value != value:  # NaN check
+                return None
+            return int(value)
+        if value is None:
+            return None
+        try:
+            return int(str(value).strip())
+        except (TypeError, ValueError):  # pragma: no cover - defensive
+            return None
+
+    @staticmethod
+    def _coerce_non_negative_int(value: Any) -> int:
+        coerced = OptimizerDomCoveragePayload._coerce_int(value)
+        if coerced is None:
+            return 0
+        return max(0, coerced)
+
+    @staticmethod
+    def _parse_datetime(value: Any) -> datetime | None:
+        if isinstance(value, datetime):
+            return value
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return None
+            if text.endswith("Z"):
+                text = f"{text[:-1]}+00:00"
+            try:
+                return datetime.fromisoformat(text)
+            except ValueError:
+                return None
+        return None
+
+    @staticmethod
+    def _extract_generated_at(files: Any) -> datetime | None:
+        if isinstance(files, Sequence):
+            for entry in files:
+                if isinstance(entry, Mapping):
+                    candidate = OptimizerDomCoveragePayload._parse_datetime(
+                        entry.get("modified_iso")
+                    )
+                    if candidate is not None:
+                        return candidate
+        if isinstance(files, Mapping):  # pragma: no cover - defensive
+            return OptimizerDomCoveragePayload._parse_datetime(files.get("modified_iso"))
+        return None
 
 
 class OptimizerParameterSpacePayload(BaseModel):
@@ -431,7 +528,7 @@ class OptimizerServiceClient:
         coverage: list[OptimizerDomCoveragePayload] = []
         for item in items:
             if isinstance(item, Mapping):
-                coverage.append(OptimizerDomCoveragePayload.model_validate(item))
+                coverage.append(OptimizerDomCoveragePayload.from_summary(item))
         return coverage
 
     async def get_metadata(self) -> OptimizerMetadataResponse:
