@@ -22,4 +22,4 @@
 
 ## 6. 配置与计划联动
 - 《项目开发计划》已将“Strategy 服务 | 主程序聚合与推送对接”标记为完成，记录聚合代理、WebSocket 注册与测试补充情况。【F:docs/开发计划.md†L61-L65】
-- 《项目开发规范与基线说明》同步登记 `STRATEGY_SERVICE_URL`、`STRATEGY_SERVICE_TIMEOUT` 环境变量及对应的 WebSocket 频道说明，方便部署环境统一配置。【F:docs/specification.md†L27-L73】
+- 《项目开发规范与基线说明》同步登记 Strategy 服务在注册中心中的服务名、默认超时与 WebSocket 频道说明，方便部署环境统一配置。【F:docs/specification.md†L27-L73】

@@ -26,8 +26,6 @@ from src.strategy_service.config import (
     load_strategy_service_settings,
 )
 
-from scripts.pubsub_channels import resolve_market_data_channels
-
 
 TEMPLATE_PATH = ROOT_DIR / "config/strategy_service.env.example"
 
@@ -73,8 +71,6 @@ def _default_content() -> str:
             env[key] = value
 
     service_settings = load_strategy_service_settings(env)
-    market_channels = resolve_market_data_channels(env)
-
     shared_env = load_shared_env_values(
         (
             "LOG_DIR",
@@ -97,17 +93,6 @@ def _default_content() -> str:
         keep_quotes=True,
         prefer_env=False,
     )
-    shared_orders_env = load_shared_env_values(
-        (
-            "ORDERS_SERVICE_URL",
-            "ORDERS_SERVICE_TIMEOUT",
-            "ORDERS_REDIS_CHANNEL_PREFIX",
-            "ORDERS_REDIS_STATUS_CHANNEL",
-            "ORDERS_REDIS_FILL_CHANNEL",
-        ),
-        prefer_env=False,
-    )
-
     mariadb_echo = env.get("MARIADB_ECHO")
     if mariadb_echo is None:
         mariadb_echo = template_defaults.get("MARIADB_ECHO", "false")
@@ -119,32 +104,6 @@ def _default_content() -> str:
     market_data_symbols = _serialise_instruments(
         service_settings.market_data_rest_instruments
     )
-    strategy_orders_base_url = (
-        (shared_orders_env.get("ORDERS_SERVICE_URL") or "").strip()
-        or (service_settings.orders_service_base_url or "")
-    )
-    strategy_orders_timeout = (shared_orders_env.get("ORDERS_SERVICE_TIMEOUT") or "").strip()
-    if not strategy_orders_timeout:
-        strategy_orders_timeout = str(service_settings.orders_service_timeout)
-
-    strategy_orders_channel_prefix = (
-        shared_orders_env.get("ORDERS_REDIS_CHANNEL_PREFIX") or ""
-    ).strip()
-    if not strategy_orders_channel_prefix:
-        strategy_orders_channel_prefix = service_settings.orders_channel_prefix
-
-    strategy_orders_status_channel = (
-        shared_orders_env.get("ORDERS_REDIS_STATUS_CHANNEL") or ""
-    ).strip()
-    if not strategy_orders_status_channel:
-        strategy_orders_status_channel = service_settings.orders_status_channel
-
-    strategy_orders_fill_channel = (
-        shared_orders_env.get("ORDERS_REDIS_FILL_CHANNEL") or ""
-    ).strip()
-    if not strategy_orders_fill_channel:
-        strategy_orders_fill_channel = service_settings.orders_fill_channel
-
     computed_values = {
         "STRATEGY_APP_NAME": service_settings.app_name,
         "STRATEGY_APP_VERSION": service_settings.version,
@@ -167,33 +126,14 @@ def _default_content() -> str:
         "STRATEGY_METRICS_CHANNEL": service_settings.metrics_channel,
         "STRATEGY_PUBLISH_STATUS_EVENTS": service_settings.publish_status_events,
         "STRATEGY_PUBLISH_METRIC_EVENTS": service_settings.publish_metric_events,
-        "MARKET_DATA_REDIS_CHANNEL_PREFIX": market_channels[
-            "MARKET_DATA_REDIS_CHANNEL_PREFIX"
-        ],
-        "MARKET_DATA_REDIS_DOM_CHANNEL": market_channels[
-            "MARKET_DATA_REDIS_DOM_CHANNEL"
-        ],
-        "MARKET_DATA_REDIS_TICKER_CHANNEL": market_channels[
-            "MARKET_DATA_REDIS_TICKER_CHANNEL"
-        ],
-        "MARKET_DATA_REDIS_BAR_CHANNEL": market_channels[
-            "MARKET_DATA_REDIS_BAR_CHANNEL"
-        ],
         "STRATEGY_METRICS_REFRESH_INTERVAL": service_settings.metrics_refresh_interval,
         "STRATEGY_PERFORMANCE_PERIODS": performance_periods,
         "STRATEGY_SOURCE_DIR": service_settings.strategy_source_dir,
         "STRATEGY_PACKAGE": service_settings.strategy_package,
-        "STRATEGY_MARKET_DATA_BASE_URL": service_settings.market_data_rest_base_url or "",
-        "STRATEGY_MARKET_DATA_TIMEOUT": service_settings.market_data_rest_timeout,
         "STRATEGY_MARKET_DATA_SYMBOLS": market_data_symbols,
         "STRATEGY_MARKET_DATA_DOM_THROTTLE_SECONDS": service_settings.market_data_dom_throttle_seconds,
         "STRATEGY_MARKET_DATA_TICKER_THROTTLE_SECONDS": service_settings.market_data_ticker_throttle_seconds,
         "STRATEGY_MARKET_DATA_BAR_THROTTLE_SECONDS": service_settings.market_data_bar_throttle_seconds,
-        "STRATEGY_ORDERS_BASE_URL": strategy_orders_base_url,
-        "STRATEGY_ORDERS_TIMEOUT": strategy_orders_timeout,
-        "STRATEGY_ORDERS_CHANNEL_PREFIX": strategy_orders_channel_prefix,
-        "STRATEGY_ORDERS_STATUS_CHANNEL": strategy_orders_status_channel,
-        "STRATEGY_ORDERS_FILL_CHANNEL": strategy_orders_fill_channel,
         "STRATEGY_SERVICE_REGISTRY_ENABLED": service_settings.service_registry_enabled,
         "STRATEGY_SERVICE_REGISTRY_NAME": service_settings.service_registry_name,
         "STRATEGY_SERVICE_REGISTRY_SCHEME": service_settings.service_registry_scheme,

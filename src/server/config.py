@@ -607,31 +607,29 @@ def load_app_settings(
     )
     discovered_services = discovered_services or {}
 
-    account_fallback = env.get("ACCOUNT_SERVICE_URL", defaults.account_service_url or "") or None
+    account_fallback = env.get("ACCOUNT_SERVICE_URL") or None
     account_service_url = _service_url_from_discovery(
         "account", discovered_services, account_fallback
     )
-    account_request_timeout = float(
-        env.get("ACCOUNT_SERVICE_TIMEOUT", str(defaults.account_request_timeout))
+    account_request_timeout = _coerce_float(
+        env.get("ACCOUNT_SERVICE_TIMEOUT"),
+        defaults.account_request_timeout,
     )
-    orders_fallback = env.get("ORDERS_SERVICE_URL", defaults.orders_service_url or "") or None
+    orders_fallback = env.get("ORDERS_SERVICE_URL") or None
     orders_service_url = _service_url_from_discovery(
         "orders", discovered_services, orders_fallback
     )
-    orders_request_timeout = float(
-        env.get("ORDERS_SERVICE_TIMEOUT", str(defaults.orders_request_timeout))
+    orders_request_timeout = _coerce_float(
+        env.get("ORDERS_SERVICE_TIMEOUT"),
+        defaults.orders_request_timeout,
     )
-    market_data_fallback = (
-        env.get("MARKET_DATA_SERVICE_URL", defaults.market_data_service_url or "") or None
-    )
+    market_data_fallback = env.get("MARKET_DATA_SERVICE_URL") or None
     market_data_service_url = _service_url_from_discovery(
         "market-data", discovered_services, market_data_fallback
     )
-    market_data_request_timeout = float(
-        env.get(
-            "MARKET_DATA_SERVICE_TIMEOUT",
-            str(defaults.market_data_request_timeout),
-        )
+    market_data_request_timeout = _coerce_float(
+        env.get("MARKET_DATA_SERVICE_TIMEOUT"),
+        defaults.market_data_request_timeout,
     )
     market_data_poll_interval = _coerce_float(
         env.get("MARKET_DATA_POLL_INTERVAL"),
@@ -653,30 +651,29 @@ def load_app_settings(
         env.get("MARKET_DATA_POLL_RECOVERY"),
         defaults.market_data_poll_recovery,
     )
-    risk_fallback = env.get("RISK_SERVICE_URL", defaults.risk_service_url or "") or None
+    risk_fallback = env.get("RISK_SERVICE_URL") or None
     risk_service_url = _service_url_from_discovery(
         "risk", discovered_services, risk_fallback
     )
-    risk_request_timeout = float(
-        env.get("RISK_SERVICE_TIMEOUT", str(defaults.risk_request_timeout))
+    risk_request_timeout = _coerce_float(
+        env.get("RISK_SERVICE_TIMEOUT"),
+        defaults.risk_request_timeout,
     )
-    strategy_fallback = (
-        env.get("STRATEGY_SERVICE_URL", defaults.strategy_service_url or "") or None
-    )
+    strategy_fallback = env.get("STRATEGY_SERVICE_URL") or None
     strategy_service_url = _service_url_from_discovery(
         "strategy", discovered_services, strategy_fallback
     )
-    strategy_request_timeout = float(
-        env.get("STRATEGY_SERVICE_TIMEOUT", str(defaults.strategy_request_timeout))
+    strategy_request_timeout = _coerce_float(
+        env.get("STRATEGY_SERVICE_TIMEOUT"),
+        defaults.strategy_request_timeout,
     )
-    optimizer_fallback = (
-        env.get("OPTIMIZER_SERVICE_URL", defaults.optimizer_service_url or "") or None
-    )
+    optimizer_fallback = env.get("OPTIMIZER_SERVICE_URL") or None
     optimizer_service_url = _service_url_from_discovery(
         "optimizer", discovered_services, optimizer_fallback
     )
-    optimizer_request_timeout = float(
-        env.get("OPTIMIZER_SERVICE_TIMEOUT", str(defaults.optimizer_request_timeout))
+    optimizer_request_timeout = _coerce_float(
+        env.get("OPTIMIZER_SERVICE_TIMEOUT"),
+        defaults.optimizer_request_timeout,
     )
 
     price_normalization_rules = _parse_price_normalization_rules(
