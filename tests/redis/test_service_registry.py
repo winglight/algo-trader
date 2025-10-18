@@ -45,7 +45,19 @@ def test_start_and_stop_without_heartbeat() -> None:
         registry_key="services:registry",
         host="0.0.0.0",
         port=8001,
-        metadata={"version": "1.2.3"},
+        metadata={
+            "version": "1.2.3",
+            "config": {
+                "rest": {"base_url": "http://0.0.0.0:8001"},
+                "redis": {
+                    "channel_prefix": "accounts.",
+                    "channels": {
+                        "account": "account.snapshots",
+                        "positions": "account.positions",
+                    },
+                },
+            },
+        },
         heartbeat_interval=0,
     )
 
@@ -59,7 +71,11 @@ def test_start_and_stop_without_heartbeat() -> None:
         payload = _parse_payload(raw_payload)
         assert payload["url"] == "http://0.0.0.0:8001"
         assert payload["status"] == "online"
-        assert payload["metadata"] == {"version": "1.2.3"}
+        assert payload["metadata"]["version"] == "1.2.3"
+        assert payload["metadata"]["config"]["rest"]["base_url"] == "http://0.0.0.0:8001"
+        assert payload["metadata"]["config"]["redis"]["channel_prefix"] == "accounts."
+        assert payload["metadata"]["config"]["redis"]["channels"]["account"] == "account.snapshots"
+        assert payload["metadata"]["config"]["redis"]["channels"]["positions"] == "account.positions"
         assert "updated_at" in payload
         assert registrar._task is None
 
@@ -77,6 +93,14 @@ def test_heartbeat_refreshes_registration() -> None:
         registry_key="services:registry",
         host="127.0.0.1",
         port=8002,
+        metadata={
+            "config": {
+                "redis": {
+                    "channel_prefix": "orders.",
+                    "channels": {"status": "orders.status"},
+                }
+            }
+        },
         heartbeat_interval=0.01,
     )
 
@@ -96,3 +120,7 @@ def test_heartbeat_refreshes_registration() -> None:
     assert all(entry["url"] == "http://127.0.0.1:8002" for entry in payloads)
     assert all(entry["status"] == "online" for entry in payloads)
     assert all("updated_at" in entry for entry in payloads)
+    assert all(
+        entry["metadata"]["config"]["redis"]["channels"]["status"] == "orders.status"
+        for entry in payloads
+    )
