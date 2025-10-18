@@ -18,7 +18,6 @@ def test_risk_rule_price_columns_migration() -> None:
                     """
                     CREATE TABLE risk_rules (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        rule_id TEXT NOT NULL UNIQUE,
                         symbol TEXT NULL,
                         enabled INTEGER NOT NULL DEFAULT 1
                     )

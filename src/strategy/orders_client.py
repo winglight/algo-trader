@@ -82,7 +82,6 @@ class OrderSubmissionRequest:
     trading_class: str | None = None
     command_id: str | None = None
     client_order_id: str | None = None
-    order_id: str | None = None
     order_source: OrderSource = OrderSource.STRATEGY
     strategy: str | None = None
     strategy_name: str | None = None
@@ -427,8 +426,6 @@ class StrategyOrderExecutor:
 
         metadata_overrides = self._metadata_provider(strategy)
         strategy_identifier = metadata_overrides.get("strategy_id") or strategy.name
-        if strategy_identifier is not None:
-            submission.strategy = str(strategy_identifier)
         runtime_config = getattr(strategy, "runtime_config", None)
         runtime_name = getattr(runtime_config, "name", None) if runtime_config else None
         if isinstance(runtime_name, str):
@@ -441,6 +438,10 @@ class StrategyOrderExecutor:
             or strategy_identifier
         )
         strategy_name = runtime_name or fallback_name
+        if strategy_name:
+            submission.strategy = str(strategy_name)
+        elif strategy_identifier is not None:
+            submission.strategy = str(strategy_identifier)
         submission.strategy_name = str(strategy_name) if strategy_name else None
         submission.client_order_id = order.get("client_order_id") or _get_metadata_value(order, "client_order_id")
         submission.command_id = order.get("command_id") or _get_metadata_value(order, "command_id")

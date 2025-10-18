@@ -211,7 +211,7 @@ async def test_monitor_disables_rules_for_flat_positions(
     service.set_state_store(state_store)
     await service.startup()
 
-    await service.upsert_rule(
+    persisted_rule = await service.upsert_rule(
         RiskRule(
             rule_id="loss",
             symbol="ES",
@@ -227,7 +227,7 @@ async def test_monitor_disables_rules_for_flat_positions(
         f"{settings.account_channel_prefix}{settings.account_positions_channel}"
     )
 
-    rule_before = await service.get_rule("loss")
+    rule_before = await service.get_rule(persisted_rule.rule_id)
     assert rule_before is not None and rule_before.enabled
 
     await pubsub.publish(
@@ -246,11 +246,11 @@ async def test_monitor_disables_rules_for_flat_positions(
 
     await asyncio.sleep(0.05)
 
-    rule_after = await service.get_rule("loss")
+    rule_after = await service.get_rule(persisted_rule.rule_id)
     assert rule_after is not None
     assert not rule_after.enabled
 
-    stored_rule = await risk_repository.get_rule("loss")
+    stored_rule = await risk_repository.get_rule(persisted_rule.rule_id)
     assert stored_rule is not None
     assert not stored_rule.enabled
 
