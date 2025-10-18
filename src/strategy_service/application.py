@@ -26,6 +26,12 @@ from ..strategy.repository import (
 from ..redis_client.manager import RedisClientManager, RedisDependencyError
 from ..redis_client.pubsub import PubSubChannel
 from ..redis_client.settings import RedisSettings
+from ..redis_client.service_registry import (
+    ServiceRegistrar,
+    ServiceRegistrationConfig,
+    ServiceRegistrationError,
+)
+from ..server.discovery import RedisServiceDiscovery
 from ..strategy.resources import StrategyServiceResources
 from ..strategy.orders_client import OrdersEventBridge
 from ..strategy.routes import include_routes
@@ -37,6 +43,15 @@ LOGGER = logging.getLogger(__name__)
 
 _TRUTHY = {"1", "true", "yes", "on"}
 _MARKET_DATA_OWNER_ID = "strategy-service"
+
+
+def _build_registration_metadata(settings: StrategyServiceSettings) -> dict[str, str]:
+    metadata: dict[str, str] = {"version": settings.version}
+    if settings.docs_url:
+        metadata["docs_url"] = settings.docs_url
+    if settings.openapi_url:
+        metadata["openapi_url"] = settings.openapi_url
+    return metadata
 
 
 def _should_auto_configure_database(env: Mapping[str, str]) -> bool:
@@ -197,6 +212,14 @@ def create_app(
         resources.set_market_data_dependencies(bootstrapper=market_data_helper)
     _auto_configure_redis_manager(resources, os.environ)
 
+    for key, value in (
+        ("orders_service_name", settings.orders_service_name),
+        ("risk_service_name", settings.risk_service_name),
+        ("market_data_service_name", settings.market_data_service_name),
+    ):
+        if value and key not in resources.shared_dependencies:
+            resources.shared_dependencies[key] = value
+
     # Ensure the metrics scheduler honours the configured refresh interval when we
     # manage the resources internally. Provided resources may already customise
     # the scheduler and should not be overridden.
@@ -221,6 +244,9 @@ def create_app(
         logger_handle = None
         ensured_subscriptions: list[tuple[str, str | None]] = []
         orders_event_bridge: OrdersEventBridge | None = None
+        registrar: ServiceRegistrar | None = None
+        registration_config: ServiceRegistrationConfig | None = None
+        service_discovery: RedisServiceDiscovery | None = None
 
         if resources.logging_config is not None:
             logger_handle = setup_logging(resources.logging_config)
@@ -261,6 +287,30 @@ def create_app(
                     pubsub=resources.pubsub_channel,
                     bootstrapper=market_data_helper,
                 )
+            if settings.service_discovery_enabled:
+                service_discovery = RedisServiceDiscovery(
+                    resources.redis_manager,
+                    registry_key=settings.service_discovery_registry_key,
+                )
+                app.state.service_discovery = service_discovery
+                resources.shared_dependencies.setdefault(
+                    "service_discovery", service_discovery
+                )
+            if settings.service_registry_enabled:
+                registration_config = ServiceRegistrationConfig(
+                    name=settings.service_registry_name,
+                    registry_key=settings.service_registry_key,
+                    url=settings.service_registry_url,
+                    scheme=settings.service_registry_scheme,
+                    host=settings.service_registry_host,
+                    port=settings.service_registry_port,
+                    metadata=_build_registration_metadata(settings),
+                    heartbeat_interval=settings.service_registry_heartbeat,
+                )
+                registrar = ServiceRegistrar(
+                    resources.redis_manager, registration_config
+                )
+                app.state.service_registration = registration_config
 
         if repository is not None:
             try:
@@ -347,6 +397,14 @@ def create_app(
                     "Strategy market data helper configured without enabled streams",
                 )
 
+        if registrar is not None:
+            try:
+                await registrar.start()
+                app.state.service_registrar = registrar
+            except ServiceRegistrationError:
+                LOGGER.exception("Failed to register strategy service in Redis")
+                registrar = None
+
         try:
             yield
         finally:
@@ -373,6 +431,16 @@ def create_app(
                     await market_data_helper.aclose()
             if database_engine is not None:
                 await database_engine.dispose()
+            if registrar is not None:
+                try:
+                    await registrar.stop()
+                except ServiceRegistrationError:
+                    LOGGER.exception("Failed to unregister strategy service from Redis")
+                app.state.service_registrar = None
+            if service_discovery is not None:
+                app.state.service_discovery = None
+            if registration_config is not None:
+                app.state.service_registration = None
             if resources.redis_manager is not None:
                 await resources.redis_manager.close()
             if resources.orders_client is not None:

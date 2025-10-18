@@ -47,6 +47,19 @@ _FIELD_TO_ENV_KEY = {
     "orders_channel_prefix": "STRATEGY_ORDERS_CHANNEL_PREFIX",
     "orders_status_channel": "STRATEGY_ORDERS_STATUS_CHANNEL",
     "orders_fill_channel": "STRATEGY_ORDERS_FILL_CHANNEL",
+    "service_registry_enabled": "STRATEGY_SERVICE_REGISTRY_ENABLED",
+    "service_registry_name": "STRATEGY_SERVICE_REGISTRY_NAME",
+    "service_registry_scheme": "STRATEGY_SERVICE_REGISTRY_SCHEME",
+    "service_registry_host": "STRATEGY_SERVICE_REGISTRY_HOST",
+    "service_registry_port": "STRATEGY_SERVICE_REGISTRY_PORT",
+    "service_registry_url": "STRATEGY_SERVICE_REGISTRY_URL",
+    "service_registry_key": "STRATEGY_SERVICE_REGISTRY_KEY",
+    "service_registry_heartbeat": "STRATEGY_SERVICE_REGISTRY_HEARTBEAT",
+    "service_discovery_enabled": "STRATEGY_SERVICE_DISCOVERY_ENABLED",
+    "service_discovery_registry_key": "STRATEGY_SERVICE_DISCOVERY_REGISTRY_KEY",
+    "orders_service_name": "STRATEGY_ORDERS_SERVICE_NAME",
+    "risk_service_name": "STRATEGY_RISK_SERVICE_NAME",
+    "market_data_service_name": "STRATEGY_MARKET_DATA_SERVICE_NAME",
 }
 
 
