@@ -8,7 +8,6 @@ export interface OptimizerPlanParameters {
 export interface OptimizerPlan {
   id: string;
   name: string;
-  strategy: string;
   symbol: string;
   algorithm: string;
   baseMetrics: string[];

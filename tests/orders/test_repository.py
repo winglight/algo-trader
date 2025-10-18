@@ -28,7 +28,6 @@ async def _setup_repository():
             """
             CREATE TABLE orders (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                order_id TEXT,
                 ib_order_id TEXT,
                 symbol TEXT NOT NULL,
                 action TEXT,

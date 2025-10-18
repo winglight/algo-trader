@@ -72,7 +72,6 @@ class OrderSubmission:
     trading_class: str | None = None
     command_id: str | None = None
     client_order_id: str | None = None
-    order_id: str | None = None
     order_source: OrderSource | None = None
     strategy: str | None = None
     strategy_name: str | None = None
@@ -415,7 +414,6 @@ class OrderExecutionService:
     ) -> OrderRecord:
         record = OrderRecord(
             command_id=command_id,
-            order_id=submission.order_id,
             client_order_id=submission.client_order_id,
             symbol=submission.symbol,
             action=submission.side.value,
@@ -497,13 +495,9 @@ class OrderExecutionService:
 
         if ib_order_id:
             updates["ib_order_id"] = ib_order_id
-            if not submission.order_id and (order.order_id is None or order.order_id != ib_order_id):
-                updates.setdefault("order_id", ib_order_id)
 
         if submission.client_order_id and submission.client_order_id != order.client_order_id:
             updates["client_order_id"] = submission.client_order_id
-        if submission.order_id and submission.order_id != order.order_id:
-            updates["order_id"] = submission.order_id
         if filled is not None:
             updates["filled_quantity"] = filled
         if remaining is not None:
@@ -529,7 +523,6 @@ class OrderExecutionService:
 
         identifiers = [
             self._normalise_identifier(updated.ib_order_id),
-            self._normalise_identifier(updated.order_id),
             self._normalise_identifier(updated.client_order_id),
         ]
         updated = await self._replay_cached_updates(updated, identifiers)
@@ -572,10 +565,6 @@ class OrderExecutionService:
         if update.ib_order_id is not None:
             identifier = str(update.ib_order_id)
             record = await self._repository.get_by_ib_order_id(identifier)
-            if record is None:
-                record = await self._repository.get_by_order_id(identifier)
-        if record is None and update.order_id:
-            record = await self._repository.get_by_order_id(str(update.order_id))
         if record is None and update.client_order_id:
             record = await self._repository.get_by_client_order_id(update.client_order_id)
         return record
@@ -584,7 +573,6 @@ class OrderExecutionService:
         identifiers: list[str] = []
         for identifier in (
             update.ib_order_id,
-            update.order_id,
             update.client_order_id,
         ):
             normalised = self._normalise_identifier(identifier)
@@ -792,7 +780,7 @@ class OrderExecutionService:
             )
         event_time = datetime.now(timezone.utc)
 
-        identifier = order.ib_order_id or order.order_id or order.client_order_id
+        identifier = order.ib_order_id or order.client_order_id
         if identifier is not None:
             client = await self._ensure_ib_client()
             try:

@@ -411,7 +411,6 @@ class OptimizerApp {
         }
         const payload = {
             name: this.generateCopyName(plan.name),
-            strategy: plan.strategy,
             symbol: plan.symbol,
             base_metrics: Array.isArray(plan.base_metrics) ? [...plan.base_metrics] : [],
             feature_metrics: Array.isArray(plan.feature_metrics) ? [...plan.feature_metrics] : [],

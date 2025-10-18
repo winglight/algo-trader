@@ -516,7 +516,8 @@ class RiskService:
                 for existing in self.engine.list_rules():
                     if (
                         existing.symbol == rule.symbol
-                        and existing.rule_id != rule.rule_id
+                        and existing.db_id is not None
+                        and existing.db_id != rule.db_id
                     ):
                         raise RiskRuleConflictError(rule.symbol, existing.rule_id)
             stored = rule
@@ -779,16 +780,37 @@ class RiskService:
 
         notes = " | ".join(note_parts) if note_parts else None
 
+        rule_code = self._derive_risk_order_code(event, action)
+
         submission = OrderSubmissionRequest(
             symbol=action.symbol,
             side=side,
             quantity=abs(quantity),
             order_source=OrderSource.RISK,
             strategy_name=strategy_name,
-            rule_id=event.rule_id,
+            rule_id=rule_code,
             notes=notes,
         )
         return submission
+
+    @staticmethod
+    def _derive_risk_order_code(event: RiskEvent, action: RiskAction) -> str:
+        """Map a risk event to a coarse-grained order classification."""
+
+        message = (event.message or "").lower()
+        description = (action.description or "").lower()
+        combined = f"{message} {description}".strip()
+        if any(keyword in combined for keyword in ("take-profit", "take profit")):
+            return "TP"
+        if any(keyword in combined for keyword in ("time limit", "held for", "timeout")):
+            return "TIME"
+        metrics = event.metrics or {}
+        metric_keys = " ".join(metrics.keys()).lower()
+        if "take_profit" in metric_keys:
+            return "TP"
+        if "time" in metric_keys and "span" in metric_keys:
+            return "TIME"
+        return "SL"
 
     @staticmethod
     def _derive_rule_strategy_name(rule: RiskRule) -> str:

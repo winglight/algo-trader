@@ -99,7 +99,6 @@ class OrderRecord(BaseModel):
     """Representation of a persisted order row."""
 
     command_id: str | None = None
-    order_id: str | None = None
     client_order_id: str | None = None
     ib_order_id: str | None = None
     symbol: str = ""
@@ -141,7 +140,6 @@ class OrderRecord(BaseModel):
 
     _COLUMN_MAP: ClassVar[dict[str, str]] = {
         "command_id": "command_id",
-        "order_id": "order_id",
         "client_order_id": "client_order_id",
         "ib_order_id": "ib_order_id",
         "symbol": "symbol",
