@@ -1,12 +1,11 @@
 import { useCallback, useMemo, useState } from 'react';
 import Modal from '@components/modals/Modal';
 import { downloadCombinationsAsCsv, downloadCombinationsAsJson } from '@features/optimizer/utils/export';
-import type { OptimizerCombinationResult } from '@features/optimizer/types';
+import type { OptimizerCombinationResult, OptimizerMetricSet } from '@features/optimizer/types';
 import type { OptimizerPlan, OptimizerPlanReport } from './types';
 import type { RequestStatus } from '@store/slices/optimizerSlice';
 import { useAppSelector } from '@store/hooks';
 import { generateOptimizerStrategy, stopOptimizerTask } from '@services/optimizerApi';
-import { getStrategyLabel } from './utils';
 import styles from './OptimizerPlanReportsModal.module.css';
 
 interface OptimizerPlanReportsModalProps {
@@ -138,6 +137,25 @@ const formatCount = (value: unknown): string => {
     return '—';
   }
   return Math.round(numeric).toLocaleString();
+};
+
+const renderHorizonSummary = (horizons: Record<string, OptimizerMetricSet>) => {
+  const entries = Object.entries(horizons);
+  if (entries.length === 0) {
+    return <span className={styles.muted}>—</span>;
+  }
+  return (
+    <ul className={styles.horizonList}>
+      {entries.map(([horizon, metrics]) => (
+        <li key={horizon}>
+          <span className={styles.horizonLabel}>{horizon}</span>
+          <span className={styles.horizonValues}>
+            夏普 {metrics.sharpeRatio.toFixed(4)} · 回撤 {metrics.maxDrawdown.toFixed(4)} · 收益 {metrics.totalReturn.toFixed(4)}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
 };
 
 const splitCombinationParameters = (
@@ -336,7 +354,8 @@ const SuccessfulCombinationCard = ({
       : null,
     Number.isFinite(combination.metrics.totalReturn)
       ? `收益 ${formatPercent(combination.metrics.totalReturn, 2)}`
-      : null
+      : null,
+    Number.isFinite(combination.metrics.score) ? `评分 ${formatNumber(combination.metrics.score, 3)}` : null
   ].filter(Boolean) as string[];
   const [baseCopied, setBaseCopied] = useState(false);
   const [featureCopied, setFeatureCopied] = useState(false);
@@ -371,6 +390,7 @@ const SuccessfulCombinationCard = ({
           </div>
         ) : null}
       </div>
+      <div className={styles.horizonBlock}>{renderHorizonSummary(combination.metrics.horizons ?? {})}</div>
       <div className={styles.comboParams}>
         <div className={styles.comboParamBlock}>
           <h6>基础参数</h6>
@@ -802,7 +822,7 @@ const OptimizerPlanReportsModal = ({ open, onClose, plan, reports, reportsStatus
       open={open}
       onClose={onClose}
       title={`${plan.name} - 报告列表`}
-      subtitle={`策略：${getStrategyLabel(plan.strategy)} · 标的：${plan.symbol}`}
+      subtitle={`标的：${plan.symbol} · 算法：${plan.algorithm}`}
       headerActions={headerActions}
       size="lg"
     >
