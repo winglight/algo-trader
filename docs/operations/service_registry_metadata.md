@@ -64,3 +64,13 @@ well-known channels. The prefix may be an empty string when the service does not
 
 Consumers can use the Redis channel map to subscribe to the correct streams and the REST
 base URL to construct HTTP clients without hard-coding service addresses.
+
+## Shared Environment Defaults
+
+Environment generation scripts can optionally resolve shared settings from the service
+registry before falling back to local configuration files. When
+`SERVICE_REGISTRY_SHARED_SETTINGS_NAME` is set (and the service advertises a
+`config.environment.shared` payload) the scripts attempt to load values such as `LOG_DIR`
+and `MARIADB_URL` directly from Redis. If Redis is unreachable or the registration is
+missing, the helpers gracefully fall back to the root `.env` file and, as a final
+fallback, to `.env.example` defaults.
