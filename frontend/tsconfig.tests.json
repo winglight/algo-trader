@@ -35,6 +35,7 @@
     "src/features/dashboard/components/MarketMonitorPanel.test.tsx",
     "src/features/strategies/components/runtimeMetrics.test.ts",
     "src/features/strategies/components/visualUtils.test.ts",
+    "src/pages/__tests__/DashboardPage.test.tsx",
     "types/**/*.d.ts"
   ],
   "exclude": []

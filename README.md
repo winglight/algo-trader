@@ -140,10 +140,20 @@ pip install pyarrow
 pytest tests/market_data
 ```
 
+后端新增的服务发现与容器重启测试使用 `pytest-asyncio` 配合 `AsyncMock` 模拟 Redis 与 Docker API，因此在本地或 CI 环境中无需启动真实的 Redis/Docker 服务。确保按照根目录 `requirements.txt` 安装依赖后即可运行：
+```bash
+pytest tests/server/test_discovery_async.py tests/server/test_service_controller.py
+```
+
 前端可使用以下命令进行质量检查：
 ```bash
 cd frontend
 npm run lint
+```
+运行前端单测需先通过 `npm install` 安装 `@testing-library/react`、`@testing-library/user-event`、`jsdom` 等开发依赖；测试会在 Node + JSDOM 环境中模拟服务状态面板的渲染、自动刷新与重启交互：
+```bash
+cd frontend
+npm run test
 ```
 测试覆盖日志、数据库、Redis、队列、策略以及 FastAPI 路由等关键模块，前端则通过 Redux store 与真实接口交互，建议在提交前全部运行。
 
