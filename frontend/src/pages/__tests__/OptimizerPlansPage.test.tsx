@@ -38,7 +38,6 @@ const assert: Assertion = (condition, message) => {
 const plan: OptimizerPlan = {
   id: 'plan-1',
   name: '测试计划',
-  strategy: 'mean-reversion',
   symbol: 'ESM4',
   algorithm: 'grid',
   baseMetrics: ['sharpe'],
