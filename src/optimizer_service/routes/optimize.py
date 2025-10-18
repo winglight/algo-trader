@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import math
 from datetime import datetime
 import os
 from pathlib import Path
 import re
-from typing import Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 
@@ -19,6 +20,8 @@ from ..plan_store import (
 )
 from ..schemas import (
     OptimizerMetadataResponse,
+    OptimizerParameterGroupEntry,
+    OptimizerParameterGroupCombination,
     OptimizerParameterGroupsResponse,
     OptimizerPlanListResponse,
     OptimizerPlanModel,
@@ -254,10 +257,182 @@ async def list_dom_symbol_directory() -> dict[str, object]:
 
 
 @router.get("/parameter-groups", response_model=OptimizerParameterGroupsResponse)
-async def list_parameter_groups() -> OptimizerParameterGroupsResponse:
-    """Return optimisation comparison groups."""
+async def list_parameter_groups(request: Request) -> OptimizerParameterGroupsResponse:
+    """Return optimisation comparison groups grouped by evaluation horizon."""
 
-    return OptimizerParameterGroupsResponse(groups=[])
+    store = _get_plan_store(request)
+    plans = await store.list_plans()
+    horizon_groups: dict[str, list[OptimizerParameterGroupEntry]] = {}
+
+    for plan in plans:
+        reports = await store.list_reports(plan.id)
+        latest_report = next(
+            (
+                report
+                for report in reports
+                if isinstance(report.report, Mapping) and report.report.get("combinations")
+            ),
+            None,
+        )
+        if latest_report is None or not isinstance(latest_report.report, Mapping):
+            continue
+        combinations = _extract_combinations(latest_report.report)
+        if not combinations:
+            continue
+
+        horizons = _collect_horizons(combinations)
+        if not horizons:
+            continue
+
+        for horizon in sorted(horizons):
+            top_by_sharpe = _select_combination(combinations, "sharpe_ratio", horizon, reverse=True)
+            top_by_return = _select_combination(combinations, "total_return", horizon, reverse=True)
+            top_by_drawdown = _select_combination(
+                combinations, "max_drawdown", horizon, reverse=False, use_absolute=True
+            )
+
+            entry = OptimizerParameterGroupEntry(
+                plan_id=plan.id,
+                plan_name=plan.name,
+                horizon=horizon,
+                top_by_sharpe=top_by_sharpe,
+                top_by_return=top_by_return,
+                top_by_drawdown=top_by_drawdown,
+            )
+            horizon_groups.setdefault(horizon, []).append(entry)
+
+    for entries in horizon_groups.values():
+        entries.sort(key=lambda item: (item.plan_name or "", item.plan_id))
+
+    return OptimizerParameterGroupsResponse(groups=horizon_groups)
+
+
+def _extract_combinations(report: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    combinations: list[Mapping[str, Any]] = []
+    direct = report.get("combinations")
+    if isinstance(direct, Sequence):
+        combinations = [combo for combo in direct if isinstance(combo, Mapping)]
+    if combinations:
+        return combinations
+    metrics = report.get("metrics")
+    if isinstance(metrics, Mapping):
+        metrics_combos = metrics.get("combinations")
+        if isinstance(metrics_combos, Sequence):
+            combinations = [combo for combo in metrics_combos if isinstance(combo, Mapping)]
+    return combinations
+
+
+def _collect_horizons(combinations: Sequence[Mapping[str, Any]]) -> set[str]:
+    horizons: set[str] = set()
+    for combo in combinations:
+        metrics = combo.get("metrics")
+        if not isinstance(metrics, Mapping):
+            continue
+        horizon_metrics = metrics.get("horizon_statistics")
+        if not isinstance(horizon_metrics, Mapping):
+            continue
+        for horizon, _ in horizon_metrics.items():
+            if isinstance(horizon, str) and horizon:
+                horizons.add(horizon)
+    return horizons
+
+
+def _select_combination(
+    combinations: Sequence[Mapping[str, Any]],
+    metric_key: str,
+    horizon: str,
+    *,
+    reverse: bool,
+    use_absolute: bool = False,
+) -> OptimizerParameterGroupCombination | None:
+    best_combo: Mapping[str, Any] | None = None
+    best_score: float | None = None
+
+    for combo in combinations:
+        metrics = combo.get("metrics")
+        if not isinstance(metrics, Mapping):
+            continue
+        value = metrics.get(metric_key)
+        score = _as_float(value)
+        if score is None:
+            continue
+        comparable = abs(score) if use_absolute else score
+        if best_score is None:
+            best_combo = combo
+            best_score = comparable
+            continue
+        if reverse and comparable > best_score:
+            best_combo = combo
+            best_score = comparable
+            continue
+        if not reverse and comparable < best_score:
+            best_combo = combo
+            best_score = comparable
+
+    if best_combo is None:
+        return None
+    return _build_group_combination(best_combo, horizon)
+
+
+def _build_group_combination(
+    combo: Mapping[str, Any], horizon: str
+) -> OptimizerParameterGroupCombination:
+    metrics = combo.get("metrics")
+    metrics_map = dict(metrics) if isinstance(metrics, Mapping) else {}
+    horizon_metrics = metrics_map.get("horizon_statistics")
+    horizon_map = horizon_metrics.get(horizon) if isinstance(horizon_metrics, Mapping) else {}
+
+    return OptimizerParameterGroupCombination(
+        combination_index=_as_int(combo.get("index")),
+        feature=_as_str(combo.get("feature")),
+        parameters=_as_mapping(combo.get("parameters")),
+        sharpe=_as_float(metrics_map.get("sharpe_ratio")),
+        total_return=_as_float(metrics_map.get("total_return")),
+        max_drawdown=_as_float(metrics_map.get("max_drawdown")),
+        horizon_average_return=_as_float(_get_mapping_value(horizon_map, "average_return")),
+        horizon_total_return=_as_float(_get_mapping_value(horizon_map, "total_return")),
+        horizon_hit_rate=_as_float(_get_mapping_value(horizon_map, "hit_rate")),
+    )
+
+
+def _get_mapping_value(mapping: Any, key: str) -> Any:
+    if isinstance(mapping, Mapping):
+        return mapping.get(key)
+    return None
+
+
+def _as_float(value: Any) -> float | None:
+    try:
+        if value is None:
+            return None
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return None
+    if math.isnan(numeric) or math.isinf(numeric):
+        return None
+    return numeric
+
+
+def _as_int(value: Any) -> int | None:
+    try:
+        if value is None:
+            return None
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _as_mapping(value: Any) -> Mapping[str, Any]:
+    if isinstance(value, Mapping):
+        return {str(k): v for k, v in value.items()}
+    return {}
+
+
+def _as_str(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
 
 
 @router.get("/plans/data-range", response_model=OptimizerPlanDataRangeResponse)
