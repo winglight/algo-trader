@@ -1874,6 +1874,8 @@ def test_optimizer_proxy_routes(
 
     compat_listing = client.get("/api/optimizer/tasks", headers=headers)
     assert compat_listing.status_code == 200
+    compat_items = compat_listing.json().get("items", [])
+    assert compat_items and compat_items[0]["plan_id"] == "plan-1"
 
     compat_metadata = client.get("/api/optimizer/metadata", headers=headers)
     assert compat_metadata.status_code == 200
