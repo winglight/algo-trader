@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import builtins
 import importlib
+import logging
 import sys
 import types
 from datetime import datetime, timezone
@@ -194,3 +195,113 @@ async def test_parquet_worker_uses_src_package_when_top_level_missing(
     assert metrics_partition["symbol"] == "ES"
     assert metrics_records[0]["obi"] == pytest.approx(0.7)
     assert metrics_records[0]["ofi"] == pytest.approx(1.2)
+
+
+@pytest.mark.anyio
+async def test_parquet_worker_falls_back_when_writer_lacks_date_partition_support(
+    tmp_path, monkeypatch, caplog
+) -> None:
+    """Ensure fallback activates when external writer cannot disable date partitions."""
+
+    pytest.importorskip("pyarrow")
+
+    class LegacyWriter:  # pragma: no cover - simple stub used to trigger fallback
+        def __init__(self, *args, **kwargs) -> None:
+            self.args = args
+            self.kwargs = kwargs
+
+        def write_batch(self, *_args, **_kwargs):  # pragma: no cover - should never be called
+            raise AssertionError("Fallback did not use bundled ParquetWriter")
+
+        def flush(self) -> None:  # pragma: no cover - interface completeness
+            return None
+
+        def close(self) -> None:  # pragma: no cover - interface completeness
+            return None
+
+    def ensure_schema(schema_definition):  # pragma: no cover - simple passthrough
+        return schema_definition
+
+    schema_module = types.ModuleType("parquet_io.schema")
+    schema_module.ensure_schema = ensure_schema
+
+    stub_module = types.ModuleType("parquet_io")
+    stub_module.ParquetWriter = LegacyWriter
+    stub_module.ensure_schema = ensure_schema
+    stub_module.schema = schema_module
+
+    caplog.set_level(logging.INFO)
+
+    monkeypatch.setitem(sys.modules, "parquet_io", stub_module)
+    monkeypatch.setitem(sys.modules, "parquet_io.schema", schema_module)
+    monkeypatch.delitem(sys.modules, "src.market_data.persistence", raising=False)
+
+    persistence = importlib.import_module("src.market_data.persistence")
+
+    from src.parquet_io.writer import ParquetWriter as BundledWriter
+
+    assert persistence.ParquetWriter is BundledWriter
+
+    warning_messages = [record.getMessage() for record in caplog.records]
+    assert any("lacks configurable date partition support" in message for message in warning_messages)
+    assert any(
+        "Market data persistence using src.parquet_io.ParquetWriter" in message
+        for message in warning_messages
+    )
+
+    settings = MarketDataPersistenceSettings(
+        enabled=True,
+        base_path=str(tmp_path),
+        dom_subdirectory="dom",
+        dom_metrics_subdirectory="dom_metrics",
+        flush_interval_seconds=0.01,
+        max_batch_size=1,
+        max_queue_size=10,
+    )
+
+    worker = persistence.ParquetPersistenceWorker(settings)
+    await worker.start()
+
+    subscription = MarketDataSubscription(
+        symbol="ES",
+        sec_type="FUT",
+        exchange="CME",
+        currency="USD",
+        enable_dom=True,
+        enable_bars=False,
+    )
+
+    dom_timestamp = datetime(2024, 5, 21, 12, 0, tzinfo=timezone.utc)
+    await worker.enqueue_dom(
+        subscription,
+        {
+            "timestamp": dom_timestamp.isoformat(),
+            "depth": 1,
+            "bids": [],
+            "asks": [],
+        },
+    )
+
+    metrics_timestamp = datetime(2024, 5, 21, 12, 1, tzinfo=timezone.utc)
+    await worker.enqueue_dom_metrics(
+        subscription,
+        {
+            "timestamp": metrics_timestamp.isoformat(),
+            "mid_price": 4200.0,
+            "obi": 0.1,
+            "ofi": 0.2,
+            "total_bid_size": 1.0,
+            "total_ask_size": 2.0,
+        },
+    )
+
+    await asyncio.sleep(0)
+    await worker.shutdown()
+
+    dom_dir = tmp_path / "dom" / "symbol=ES" / "date=2024-05-21"
+    metrics_dir = tmp_path / "dom_metrics" / "symbol=ES" / "date=2024-05-21"
+
+    assert dom_dir.is_dir()
+    assert metrics_dir.is_dir()
+    assert any(path.suffix == ".parquet" for path in dom_dir.iterdir())
+    assert any(path.suffix == ".parquet" for path in metrics_dir.iterdir())
