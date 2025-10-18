@@ -12,6 +12,13 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from ..app_logging.environment import build_logging_config
 from ..app_logging.setup import setup_logging
+from ..common.service_config import (
+    ServiceConfigMetadata,
+    ServiceRedisConfig,
+    ServiceRestConfig,
+    build_service_metadata,
+    resolve_service_base_url,
+)
 from ..ib.client import IBAsyncClient
 from ..ib.config import IBGatewaySettings
 from ..redis_client.manager import RedisDependencyError
@@ -80,12 +87,28 @@ def _build_ib_client_factory_from_env(env: Mapping[str, str]) -> Callable[[], IB
 
 
 def _build_registration_metadata(settings: AccountServiceSettings) -> dict[str, str]:
-    metadata: dict[str, str] = {"version": settings.version}
-    if settings.docs_url:
-        metadata["docs_url"] = settings.docs_url
-    if settings.openapi_url:
-        metadata["openapi_url"] = settings.openapi_url
-    return metadata
+    rest_config = ServiceRestConfig(
+        base_url=resolve_service_base_url(
+            settings.service_registry_url,
+            settings.service_registry_scheme,
+            settings.service_registry_host,
+            settings.service_registry_port,
+        )
+    )
+    redis_config = ServiceRedisConfig(
+        channel_prefix=settings.redis_channel_prefix,
+        channels={
+            "account": settings.redis_account_channel,
+            "positions": settings.redis_positions_channel,
+        },
+    )
+    config_metadata = ServiceConfigMetadata(rest=rest_config, redis=redis_config)
+    return build_service_metadata(
+        version=settings.version,
+        docs_url=settings.docs_url,
+        openapi_url=settings.openapi_url,
+        config=config_metadata,
+    )
 
 
 def create_app(
