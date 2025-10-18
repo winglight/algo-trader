@@ -130,6 +130,7 @@ _FIELD_TO_ENV_KEY = {
     "market_data_dom_throttle_seconds": "RISK_MARKET_DATA_DOM_THROTTLE_SECONDS",
     "market_data_ticker_throttle_seconds": "RISK_MARKET_DATA_TICKER_THROTTLE_SECONDS",
     "market_data_bar_throttle_seconds": "RISK_MARKET_DATA_BAR_THROTTLE_SECONDS",
+    "market_data_retry_interval_seconds": "RISK_MARKET_DATA_RETRY_INTERVAL",
     "market_data_rest_instruments": "RISK_MARKET_DATA_SYMBOLS",
     "orders_channel_prefix": "RISK_ORDERS_CHANNEL_PREFIX",
     "orders_status_channel": "RISK_ORDERS_STATUS_CHANNEL",

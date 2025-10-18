@@ -56,7 +56,7 @@ LOGGER = logging.getLogger(__name__)
 
 _TRUTHY = {"1", "true", "yes", "on"}
 _MARKET_DATA_OWNER_ID = "risk-service"
-_MARKET_DATA_RETRY_INTERVAL = 5.0
+_DEFAULT_MARKET_DATA_RETRY_INTERVAL = 5.0
 
 
 def _should_auto_configure_database(env: Mapping[str, str]) -> bool:
@@ -131,12 +131,19 @@ async def _seed_rule_subscriptions(service: RiskService) -> bool:
     try:
         return await service.refresh_market_data_subscriptions()
     except MarketDataServiceUnavailable as exc:
+        service.record_subscription_failure()
         LOGGER.warning(
             "Market data service unavailable when refreshing risk rule subscriptions: %s",
             exc,
+            extra={
+                "event": "risk.market_data.subscription_failure",
+                "stage": "seed",
+                "reason": "unavailable",
+            },
         )
         return False
     except Exception:  # pragma: no cover - defensive logging
+        service.record_subscription_failure()
         LOGGER.exception("Failed to refresh risk rule market data subscriptions on startup")
         return False
 
@@ -460,28 +467,52 @@ def create_app(
                             },
                         )
                     except MarketDataServiceUnavailable as exc:
+                        risk_service.record_subscription_failure()
                         LOGGER.warning(
                             "Market data service unavailable when ensuring subscription for %s (%s): %s",
                             symbol,
                             timeframe,
                             exc,
+                            extra={
+                                "event": "risk.market_data.subscription_failure",
+                                "stage": "bootstrap",
+                                "symbol": symbol,
+                                "timeframe": timeframe or "",
+                                "reason": "unavailable",
+                            },
                         )
                         continue
                     except Exception:  # pragma: no cover - defensive logging
+                        risk_service.record_subscription_failure()
                         LOGGER.exception(
                             "Failed to ensure market data subscription for %s (%s)",
                             symbol,
                             timeframe,
+                            extra={
+                                "event": "risk.market_data.subscription_failure",
+                                "stage": "bootstrap",
+                                "symbol": symbol,
+                                "timeframe": timeframe or "",
+                                "reason": "unexpected_error",
+                            },
                         )
                         continue
                     if result.success:
                         ensured_subscriptions.append((symbol, timeframe))
                     else:
+                        risk_service.record_subscription_failure()
                         LOGGER.warning(
                             "Failed to ensure market data subscription for %s (%s): %s",
                             symbol,
                             timeframe,
                             result.error,
+                            extra={
+                                "event": "risk.market_data.subscription_failure",
+                                "stage": "bootstrap",
+                                "symbol": symbol,
+                                "timeframe": timeframe or "",
+                                "reason": "rejected",
+                            },
                         )
             else:  # pragma: no cover - configuration without enabled streams
                 LOGGER.warning(
@@ -491,24 +522,46 @@ def create_app(
         await risk_service.startup()
 
         async def _retry_rule_subscriptions() -> None:
+            retry_interval = (
+                settings.market_data_retry_interval_seconds
+                if settings.market_data_retry_interval_seconds is not None
+                else _DEFAULT_MARKET_DATA_RETRY_INTERVAL
+            )
+            attempt = 0
             try:
                 while True:
                     try:
                         synced = await risk_service.refresh_market_data_subscriptions()
                     except MarketDataServiceUnavailable as exc:
+                        risk_service.record_subscription_failure()
                         LOGGER.warning(
                             "Market data service unavailable when refreshing risk rule subscriptions: %s",
                             exc,
+                            extra={
+                                "event": "risk.market_data.subscription_failure",
+                                "stage": "retry",
+                                "reason": "unavailable",
+                                "retry_attempt": attempt + 1,
+                            },
                         )
                         synced = False
                     except Exception:  # pragma: no cover - defensive logging
+                        risk_service.record_subscription_failure()
                         LOGGER.exception(
                             "Failed to refresh risk rule market data subscriptions in background",
+                            extra={
+                                "event": "risk.market_data.subscription_failure",
+                                "stage": "retry",
+                                "reason": "unexpected_error",
+                                "retry_attempt": attempt + 1,
+                            },
                         )
                         synced = False
                     if synced:
                         break
-                    await asyncio.sleep(_MARKET_DATA_RETRY_INTERVAL)
+                    attempt += 1
+                    risk_service.record_subscription_retry()
+                    await asyncio.sleep(retry_interval)
             except asyncio.CancelledError:  # pragma: no cover - cooperative cancellation
                 raise
 
