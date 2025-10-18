@@ -117,12 +117,22 @@ class AsyncOrdersClient:
         timeout: float = 10.0,
         headers: Mapping[str, str] | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
+        base_url_resolver: Callable[[], Awaitable[str | None]] | None = None,
     ) -> None:
-        self._base_url = base_url.rstrip("/")
+        self._base_url = self._normalize_base_url(base_url) or ""
         self._timeout = timeout
         self._headers = dict(headers or {})
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
+        self._base_url_resolver = base_url_resolver
+        self._base_url_lock = asyncio.Lock()
+
+    def set_base_url_resolver(
+        self, resolver: Callable[[], Awaitable[str | None]] | None
+    ) -> None:
+        """Assign a coroutine used to refresh the downstream base URL."""
+
+        self._base_url_resolver = resolver
 
     async def aclose(self) -> None:
         """Close the underlying HTTP client if it has been created."""
@@ -144,16 +154,6 @@ class AsyncOrdersClient:
             )
         return record
 
-    async def _ensure_client(self) -> httpx.AsyncClient:
-        if self._client is None:
-            self._client = httpx.AsyncClient(
-                base_url=self._base_url,
-                timeout=self._timeout,
-                headers=dict(self._headers),
-                transport=self._transport,
-            )
-        return self._client
-
     async def _request(
         self,
         method: str,
@@ -162,6 +162,7 @@ class AsyncOrdersClient:
         params: Mapping[str, Any] | None = None,
         json: Mapping[str, Any] | None = None,
     ) -> Mapping[str, Any]:
+        await self._maybe_refresh_base_url()
         client = await self._ensure_client()
         try:
             response = await client.request(method, path, params=params, json=json)
@@ -193,6 +194,44 @@ class AsyncOrdersClient:
             return response.text or None
         detail = payload.get("detail") if isinstance(payload, Mapping) else None
         return detail or payload
+
+    @staticmethod
+    def _normalize_base_url(base_url: str | None) -> str | None:
+        if base_url is None:
+            return None
+        text = base_url.strip()
+        if not text:
+            return None
+        return text.rstrip("/")
+
+    async def _maybe_refresh_base_url(self) -> None:
+        resolver = self._base_url_resolver
+        if resolver is None:
+            return
+        async with self._base_url_lock:
+            resolver = self._base_url_resolver
+            if resolver is None:
+                return
+            try:
+                resolved = await resolver()
+            except Exception:  # pragma: no cover - resolver failures should not bubble
+                LOGGER.exception("Orders base URL resolver failed")
+                return
+            normalized = self._normalize_base_url(resolved)
+            if normalized and normalized != self._base_url:
+                await self.aclose()
+                self._base_url = normalized
+                LOGGER.info("Orders client base URL updated to %s", normalized)
+
+    async def _ensure_client(self) -> httpx.AsyncClient:
+        if self._client is None:
+            self._client = httpx.AsyncClient(
+                base_url=self._base_url,
+                timeout=self._timeout,
+                headers=dict(self._headers),
+                transport=self._transport,
+            )
+        return self._client
 
 
 RiskEvaluator = Callable[[str, OrderSubmissionRequest], Awaitable[RiskDecision]]

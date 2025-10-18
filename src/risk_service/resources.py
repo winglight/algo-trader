@@ -10,6 +10,7 @@ from ..redis_client.manager import RedisClientManager
 from ..risk.engine import RiskEngine
 from ..risk.repository import RiskRuleRepository
 from ..common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
+from ..server.discovery import ServiceEndpointResolver, ServiceDiscovery
 
 if TYPE_CHECKING:  # pragma: no cover - for typing only
     from ..database.engine import AsyncEngine
@@ -35,3 +36,6 @@ class RiskServiceResources:
     monitor: "RiskDataMonitor" | None = None
     market_data_helper: MarketDataSubscriptionBootstrapper | None = None
     orders_client: "AsyncOrdersClient" | None = None
+    service_discovery: ServiceDiscovery | None = None
+    orders_endpoint: ServiceEndpointResolver | None = None
+    market_data_endpoint: ServiceEndpointResolver | None = None

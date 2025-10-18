@@ -6,6 +6,7 @@ import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from importlib.util import find_spec
+import logging
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence, TYPE_CHECKING
 from uuid import uuid4
@@ -32,6 +33,8 @@ except Exception:  # pragma: no cover - fallback or missing dependency
         _RuntimeHistoricalDataProvider = None  # type: ignore[assignment]
 
 _SENTINEL = object()
+
+LOGGER = logging.getLogger(__name__)
 
 __all__ = [
     "BackfillJob",
@@ -905,12 +908,22 @@ class MarketDataServiceClient:
         *,
         timeout: float | httpx.Timeout = 20.0,
         transport: httpx.AsyncBaseTransport | None = None,
+        base_url_resolver: Callable[[], Awaitable[str | None]] | None = None,
     ) -> None:
-        self._base_url = base_url.rstrip("/")
+        self._base_url = self._normalize_base_url(base_url) or ""
         self._timeout = timeout
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
         self._subscription_cache: dict[str, dict[str, Any]] = {}
+        self._base_url_resolver = base_url_resolver
+        self._base_url_lock = asyncio.Lock()
+
+    def set_base_url_resolver(
+        self, resolver: Callable[[], Awaitable[str | None]] | None
+    ) -> None:
+        """Assign a coroutine used to refresh the upstream base URL."""
+
+        self._base_url_resolver = resolver
 
     async def aclose(self) -> None:
         """Close the underlying HTTP client if it was created."""
@@ -1133,6 +1146,34 @@ class MarketDataServiceClient:
             )
         return self._client
 
+    @staticmethod
+    def _normalize_base_url(base_url: str | None) -> str | None:
+        if base_url is None:
+            return None
+        text = base_url.strip()
+        if not text:
+            return None
+        return text.rstrip("/")
+
+    async def _maybe_refresh_base_url(self) -> None:
+        resolver = self._base_url_resolver
+        if resolver is None:
+            return
+        async with self._base_url_lock:
+            resolver = self._base_url_resolver
+            if resolver is None:
+                return
+            try:
+                resolved = await resolver()
+            except Exception:  # pragma: no cover - resolver failures are logged
+                LOGGER.exception("Market data base URL resolver failed")
+                return
+            normalized = self._normalize_base_url(resolved)
+            if normalized and normalized != self._base_url:
+                await self.aclose()
+                self._base_url = normalized
+                LOGGER.info("Market data client base URL updated to %s", normalized)
+
     def _normalize_snapshot_payload(
         self,
         payload: Any,
@@ -1202,6 +1243,7 @@ class MarketDataServiceClient:
         json: Mapping[str, Any] | None = None,
         expect_mapping: bool = True,
     ) -> Any:
+        await self._maybe_refresh_base_url()
         client = await self._ensure_client()
         try:
             response = await client.request(method, path, params=params, json=json)
