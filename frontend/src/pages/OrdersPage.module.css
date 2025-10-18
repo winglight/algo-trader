@@ -41,15 +41,23 @@
   padding: 0 var(--spacing-md);
   border-radius: var(--radius-sm);
   border: 1px solid var(--color-border-subtle);
-  background: rgba(15, 23, 42, 0.7);
+  background: var(--color-surface);
   color: var(--color-text-primary);
   font-size: 0.95rem;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
 .select:focus,
 .input:focus {
-  outline: 2px solid var(--color-primary);
-  outline-offset: 2px;
+  outline: none;
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.18);
+}
+
+.select:disabled,
+.input:disabled {
+  background: var(--color-surface-hover);
+  color: var(--color-text-tertiary);
 }
 
 .checkboxRow {
@@ -92,13 +100,14 @@
 }
 
 .dangerButton {
-  background: rgba(248, 113, 113, 0.14);
-  border: 1px solid rgba(248, 113, 113, 0.35);
-  color: #fca5a5;
+  background: #fee2e2;
+  border: 1px solid #fca5a5;
+  color: #b91c1c;
 }
 
 .dangerButton:hover:not(:disabled) {
-  background: rgba(248, 113, 113, 0.22);
+  background: #fecaca;
+  border-color: #f87171;
 }
 
 .metaGroup {
