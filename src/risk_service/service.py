@@ -21,6 +21,7 @@ from typing import (
 from sqlalchemy.exc import IntegrityError
 
 from ..common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
+from ..common.market_data.metrics import SubscriptionHealthMetrics
 from ..server.market_data import MarketDataServiceUnavailable
 from ..orders.models import OrderSource
 from ..risk.engine import (
@@ -226,6 +227,7 @@ class RiskService:
             Callable[[str, str | None, frozenset[str]], Mapping[str, Any]] | None
         ) = None
         self._active_rule_subscriptions: dict[tuple[str, str | None], set[str]] = {}
+        self._subscription_metrics = SubscriptionHealthMetrics()
 
     def set_publisher(self, publisher: Publisher | None) -> None:
         self._publisher = publisher
@@ -261,6 +263,21 @@ class RiskService:
                 rules = await self._repository.list_rules()
                 self.engine.replace_rules(rules)
             await self._sync_market_data_subscriptions_locked()
+
+    def record_subscription_failure(self) -> None:
+        """Record a failed attempt to establish a market data subscription."""
+
+        self._subscription_metrics.record_failure()
+
+    def record_subscription_retry(self) -> None:
+        """Record a retry attempt for market data subscriptions."""
+
+        self._subscription_metrics.record_retry()
+
+    def service_health_metrics(self) -> Mapping[str, int]:
+        """Expose aggregated counters used for monitoring the service health."""
+
+        return dict(self._subscription_metrics.snapshot())
 
     async def shutdown(self) -> None:  # pragma: no cover - placeholder for parity
         async with self._lock:
@@ -397,19 +414,35 @@ class RiskService:
                     metadata=metadata,
                 )
             except MarketDataServiceUnavailable as exc:
+                self.record_subscription_failure()
                 LOGGER.warning(
                     "Market data service unavailable when ensuring subscription for %s (%s): %s",
                     symbol,
                     timeframe,
                     exc,
+                    extra={
+                        "event": "risk.market_data.subscription_failure",
+                        "symbol": symbol,
+                        "timeframe": timeframe or "",
+                        "owner": owner_id,
+                        "reason": "unavailable",
+                    },
                 )
                 pending.add((symbol, timeframe))
                 continue
             except Exception:
+                self.record_subscription_failure()
                 LOGGER.exception(
                     "Failed to ensure market data subscription for %s (%s)",
                     symbol,
                     timeframe,
+                    extra={
+                        "event": "risk.market_data.subscription_failure",
+                        "symbol": symbol,
+                        "timeframe": timeframe or "",
+                        "owner": owner_id,
+                        "reason": "unexpected_error",
+                    },
                 )
                 pending.add((symbol, timeframe))
                 continue
@@ -417,11 +450,19 @@ class RiskService:
             if result.success:
                 self._active_rule_subscriptions[(symbol, timeframe)] = set(rule_ids)
             else:
+                self.record_subscription_failure()
                 LOGGER.warning(
                     "Failed to ensure market data subscription for %s (%s): %s",
                     symbol,
                     timeframe,
                     result.error,
+                    extra={
+                        "event": "risk.market_data.subscription_failure",
+                        "symbol": symbol,
+                        "timeframe": timeframe or "",
+                        "owner": owner_id,
+                        "reason": "rejected",
+                    },
                 )
                 pending.add((symbol, timeframe))
 
@@ -645,7 +686,7 @@ class RiskService:
         }
 
     def _serialize_snapshot(self, snapshot: RiskPerformanceSnapshot) -> Mapping[str, object]:
-        return {
+        payload = {
             "total_events": snapshot.total_events,
             "events_by_level": dict(snapshot.events_by_level),
             "actions": dict(snapshot.actions),
@@ -666,6 +707,10 @@ class RiskService:
                 for rule_id, metrics in snapshot.rule_metrics.items()
             },
         }
+        health_metrics = self.service_health_metrics()
+        if health_metrics:
+            payload["service_health"] = health_metrics
+        return payload
 
     async def _dispatch_order_actions(self, events: Sequence[RiskEvent]) -> None:
         client = self._orders_client
