@@ -32,6 +32,8 @@ class StrategyRunner:
         self._event_queues: Dict[str, asyncio.Queue[StrategyEvent]] = {}
         self._configs: Dict[str, Mapping[str, Any]] = {}
         self._stop_signals: Dict[str, asyncio.Event] = {}
+        self._on_started: List[Callable[[BaseStrategy], Awaitable[None] | None]] = []
+        self._on_stopped: List[Callable[[BaseStrategy], Awaitable[None] | None]] = []
 
     # ------------------------------------------------------------------
     def add_order_handler(self, handler: OrderHandler) -> None:
@@ -48,6 +50,18 @@ class StrategyRunner:
             self._order_handlers.remove(handler)
         except ValueError:  # pragma: no cover - defensive
             pass
+
+    # ------------------------------------------------------------------
+    def add_lifecycle_listener(
+        self,
+        *,
+        on_started: Callable[[BaseStrategy], Awaitable[None] | None] | None = None,
+        on_stopped: Callable[[BaseStrategy], Awaitable[None] | None] | None = None,
+    ) -> None:
+        if on_started is not None:
+            self._on_started.append(on_started)
+        if on_stopped is not None:
+            self._on_stopped.append(on_stopped)
 
     # ------------------------------------------------------------------
     def register_config(self, strategy_id: str, config: Mapping[str, Any]) -> None:
@@ -69,6 +83,8 @@ class StrategyRunner:
         self._event_queues[strategy_id] = queue
         stop_event = asyncio.Event()
         self._stop_signals[strategy_id] = stop_event
+        if started:
+            await self._dispatch_started(strategy)
         task = asyncio.create_task(self._strategy_loop(strategy, queue, stop_event))
         self._tasks[strategy_id] = task
 
@@ -132,3 +148,16 @@ class StrategyRunner:
             self._tasks.pop(strategy.name, None)
             self._event_queues.pop(strategy.name, None)
             self._stop_signals.pop(strategy.name, None)
+            await self._dispatch_stopped(strategy)
+
+    async def _dispatch_started(self, strategy: BaseStrategy) -> None:
+        for callback in list(self._on_started):
+            result = callback(strategy)
+            if asyncio.iscoroutine(result):
+                await result
+
+    async def _dispatch_stopped(self, strategy: BaseStrategy) -> None:
+        for callback in list(self._on_stopped):
+            result = callback(strategy)
+            if asyncio.iscoroutine(result):
+                await result

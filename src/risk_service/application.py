@@ -76,6 +76,37 @@ def _build_registration_metadata(settings: RiskServiceSettings) -> dict[str, str
     return metadata
 
 
+def _build_market_data_throttles(
+    settings: RiskServiceSettings,
+) -> dict[str, float | None]:
+    throttles: dict[str, float | None] = {}
+    if settings.market_data_dom_throttle_seconds is not None:
+        throttles["dom"] = settings.market_data_dom_throttle_seconds
+    if settings.market_data_ticker_throttle_seconds is not None:
+        throttles["ticker"] = settings.market_data_ticker_throttle_seconds
+    if settings.market_data_bar_throttle_seconds is not None:
+        throttles["bar"] = settings.market_data_bar_throttle_seconds
+    return throttles
+
+
+def _rule_metadata_factory(
+    symbol: str, timeframe: str | None, rule_ids: frozenset[str]
+) -> Mapping[str, str]:
+    return {
+        "origin": "risk-rules",
+        "rule_count": str(len(rule_ids)),
+        "symbol": symbol,
+        "timeframe": timeframe or "",
+    }
+
+
+async def _seed_rule_subscriptions(service: RiskService) -> None:
+    try:
+        await service.refresh_market_data_subscriptions()
+    except Exception:  # pragma: no cover - defensive logging
+        LOGGER.exception("Failed to refresh risk rule market data subscriptions on startup")
+
+
 def create_app(
     settings: RiskServiceSettings | None = None,
     resources: RiskServiceResources | None = None,
@@ -111,6 +142,7 @@ def create_app(
     orders_client_created = False
     market_data_helper = resources.market_data_helper
     helper_created = False
+    rule_throttles = _build_market_data_throttles(settings)
 
     risk_service = RiskService(
         settings,
@@ -272,6 +304,13 @@ def create_app(
         elif market_data_helper is not None and market_data_endpoint is not None:
             market_data_helper.set_base_url_resolver(market_data_endpoint.resolve)
 
+        risk_service.configure_market_data_helper(
+            market_data_helper,
+            owner_id=_MARKET_DATA_OWNER_ID,
+            throttles=rule_throttles,
+            metadata_factory=_rule_metadata_factory,
+        )
+
         risk_service.set_orders_client(orders_client)
         app.state.risk_service = risk_service
         app.state.risk_repository = repository
@@ -288,13 +327,7 @@ def create_app(
             app.state.market_data_endpoint = market_data_endpoint
 
         if market_data_helper is not None and settings.market_data_rest_instruments:
-            throttles: dict[str, float | None] = {}
-            if settings.market_data_dom_throttle_seconds is not None:
-                throttles["dom"] = settings.market_data_dom_throttle_seconds
-            if settings.market_data_ticker_throttle_seconds is not None:
-                throttles["ticker"] = settings.market_data_ticker_throttle_seconds
-            if settings.market_data_bar_throttle_seconds is not None:
-                throttles["bar"] = settings.market_data_bar_throttle_seconds
+            throttles = dict(rule_throttles)
 
             if throttles:
                 for symbol, timeframe in settings.market_data_rest_instruments:
@@ -304,6 +337,11 @@ def create_app(
                             symbol,
                             timeframe,
                             throttles,
+                            metadata={
+                                "origin": "risk-settings",
+                                "symbol": symbol.strip().upper(),
+                                "timeframe": timeframe or "",
+                            },
                         )
                         ensured_subscriptions.append((symbol, timeframe))
                     except Exception:  # pragma: no cover - defensive logging
@@ -318,6 +356,7 @@ def create_app(
                 )
 
         await risk_service.startup()
+        await _seed_rule_subscriptions(risk_service)
         if monitor is not None:
             await monitor.start()
 
