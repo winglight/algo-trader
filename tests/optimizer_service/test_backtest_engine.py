@@ -16,7 +16,7 @@ def anyio_backend() -> str:
 @pytest.fixture
 def dataset() -> BacktestDataset:
     prices = [100.0, 101.5, 102.2, 101.0, 102.8, 104.1, 103.2, 105.7, 107.4, 108.6, 110.2, 111.5]
-    return BacktestDataset(symbol="TEST", prices=prices)
+    return BacktestDataset(symbol="TEST", prices=prices, frequency="1m")
 
 
 @pytest.mark.anyio
@@ -49,6 +49,11 @@ async def test_grid_search_engine_selects_best_combo(dataset: BacktestDataset) -
     assert len(result.metrics["evaluations"]) == len(combos)
     assert result.metrics["combination_count"] == len(combos)
     assert len(result.metrics["combinations"]) == len(combos)
+    assert result.metrics["evaluations"][0]["metrics"]["evaluation_mode"] == "vectorized"
+    horizon_stats = result.metrics["horizon_statistics"]
+    assert set(horizon_stats) == {"5m", "10m", "30m", "1h", "2h"}
+    assert "hit_rate" in result.metrics["combinations"][0]["metrics"]["horizon_statistics"]["5m"]
+    assert "return" in result.metrics["rankings"]["horizon"]["5m"]
 
 
 @pytest.mark.anyio
@@ -79,6 +84,7 @@ async def test_grid_search_engine_supports_minimization_objective(dataset: Backt
     assert result.best_parameters == best_run.parameters
     assert pytest.approx(result.metrics["best_score"], rel=1e-6) == best_score
     assert result.metrics["objective"] == "max_drawdown"
+    assert result.metrics["evaluations"][0]["metrics"]["evaluation_mode"] == "vectorized"
 
 
 class _StubLoader:
@@ -158,3 +164,6 @@ async def test_grid_search_engine_expands_feature_combinations(dataset: Backtest
     assert len(result.metrics["rankings"]["sharpe_ratio"]) == len(combinations)
     features_in_results = {entry.get("feature") for entry in result.metrics["combinations"]}
     assert features_in_results == {"alpha", "beta"}
+    horizon_rankings = result.metrics["rankings"]["horizon"]
+    assert set(horizon_rankings) == {"5m", "10m", "30m", "1h", "2h"}
+    assert all("return" in stats and "hit_rate" in stats for stats in horizon_rankings.values())
