@@ -254,12 +254,12 @@ docker compose logs -f
 ### 5. 验证部署
 ```bash
 # 检查服务健康状态
-curl http://localhost:8100/health  # Account Service
-curl http://localhost:8101/health  # Orders Service
-curl http://localhost:8102/health  # Market Data Service
-curl http://localhost:8103/health  # Risk Service
-curl http://localhost:8104/health  # Strategy Service
-curl http://localhost:8105/health  # Optimizer Service
+curl http://localhost:8100/healthz  # Account Service
+curl http://localhost:8101/healthz  # Orders Service
+curl http://localhost:8102/healthz  # Market Data Service
+curl http://localhost:8103/healthz  # Risk Service
+curl http://localhost:8104/healthz  # Strategy Service
+curl http://localhost:8105/healthz  # Optimizer Service
 
 # 访问前端应用
 open http://localhost:3000

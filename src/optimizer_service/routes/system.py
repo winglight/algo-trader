@@ -11,7 +11,7 @@ __all__ = ["router"]
 router = APIRouter(tags=["optimizer-system"])
 
 
-@router.get("/health", summary="Health check")
+@router.get("/healthz", summary="Health check")
 async def health(request: Request) -> dict[str, object]:
     redis_ready = True
     if getattr(request.app.state, "redis_manager", None) is not None:

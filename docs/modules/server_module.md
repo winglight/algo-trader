@@ -10,7 +10,7 @@
 - `resources.py`：定义 `AppResources`，集中描述应用启动时需要注入的共享依赖（日志配置、Redis 管理器、数据库工厂、内部队列等）。
 - `backfill_worker.py`：实现 `MarketDataBackfillWorker`，从回补队列消费任务并写入 `data/market-data`，自动刷新目录索引。
 - `application.py`：实现 `create_app()` 工厂函数，绑定 FastAPI 生命周期事件，负责初始化日志、Redis、数据库与队列，并在停机时回收资源。
-- `routes/health.py`：提供统一的 `/health` 探针接口，覆盖容器存活与依赖就绪检查。
+- `routes/health.py`：提供统一的 `/healthz` 探针接口，覆盖容器存活与依赖就绪检查。
 
 ## 2. 生命周期管理
 
@@ -28,7 +28,7 @@
 
 ## 3. 健康检查路由
 
-- `GET /health`：返回 `{ "status": "ok", "timestamp": ISO8601, "redis": bool, "database": bool, "queues": bool }`，同时用于容器存活与就绪探针，方便在编排环境中统一配置。
+- `GET /healthz`：返回 `{ "status": "ok", "timestamp": ISO8601, "redis": bool, "database": bool, "queues": bool }`，同时用于容器存活与就绪探针，方便在编排环境中统一配置。
 
 ## 4. CORS 与应用元信息
 
@@ -52,7 +52,7 @@
 1. 在项目根目录执行 `docker compose up -d --build`，Docker 会使用根目录的 `Dockerfile` 构建后端镜像，并启动 `backend`、`redis`、`mariadb` 三个服务。
 2. 默认使用 `.env.example` 中的配置，可根据部署需求复制为 `.env` 并更新账号、密钥等敏感信息，再在 `docker-compose.yml` 中引用。
 3. 日志与数据目录通过绑定挂载映射至宿主机的 `logs/` 与 `data/`，方便调试与持久化。MariaDB 会自动执行 `demo/db.sql` 初始化脚本以填充示例数据。
-4. 启动成功后可通过 `http://localhost:8000/docs` 访问 FastAPI 文档，或使用 `/health` 进行容器探测。
+4. 启动成功后可通过 `http://localhost:8000/docs` 访问 FastAPI 文档，或使用 `/healthz` 进行容器探测。
 
 通过 Compose 集成，可以在开发阶段快速联调 Redis、数据库与后端核心路由，也为后续扩展其他服务提供一致的部署模板。
 

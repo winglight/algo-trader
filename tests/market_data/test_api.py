@@ -413,7 +413,7 @@ def test_startup_survives_redis_connection_failure(
     app = create_app(settings=settings, resources=resources)
 
     with TestClient(app) as client:
-        health = client.get("/health")
+        health = client.get("/healthz")
         assert health.status_code == 200
         payload = health.json()
         assert payload["status"] == "ok"

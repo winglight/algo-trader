@@ -17,7 +17,7 @@
 - `GET /market/historical`：按 `symbol`、`timeframe`、`start`、`end` 查询秒级行情，返回字段包含 `items`、`count`、`start`、`end`。
 - `GET /market/kline`：基于 `interval_seconds` 与 `duration_seconds` 聚合 K 线，支持指定 `end`（默认当前时间），返回聚合结果列表及参数回显。
 - `GET /market/availability`：查询本地目录可用性（文件数量、起止时间、磁盘占用），若未找到返回 404。
-- `GET /health`：基础健康检查与依赖状态。
+- `GET /healthz`：基础健康检查与依赖状态。
 
 所有时间字段以 ISO8601（UTC）字符串返回，便于前端和其他服务直接消费。
 

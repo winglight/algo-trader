@@ -9,7 +9,7 @@ from fastapi import APIRouter, Request
 router = APIRouter(tags=["health"])
 
 
-@router.get("/health", summary="Health check")
+@router.get("/healthz", summary="Health check")
 async def health(request: Request) -> dict[str, object]:
     """Return overall health information for the application."""
 

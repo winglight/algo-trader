@@ -104,7 +104,7 @@ def test_create_app_initializes_resources() -> None:
     assert app.version == "1.2.3"
 
     with TestClient(app) as client:
-        health_response = client.get("/health")
+        health_response = client.get("/healthz")
 
     assert health_response.status_code == 200
     assert redis_manager.initialized is True
@@ -281,7 +281,7 @@ def test_cors_headers_present_on_successful_get_with_wildcard_origin() -> None:
 
     with TestClient(app) as client:
         response = client.get(
-            "/health",
+            "/healthz",
             headers={"Origin": "http://localhost:5173"},
         )
 
