@@ -1,0 +1,150 @@
+import asyncio
+from dataclasses import dataclass
+
+import pytest
+
+from src.common.market_data.bootstrap import (
+    SubscriptionEnsureResult,
+    SubscriptionReleaseResult,
+)
+from src.risk.engine import RiskEngine
+from src.risk.models import RiskRule
+from src.risk_service.application import create_app as create_risk_app
+from src.risk_service.config import RiskServiceSettings
+from src.risk_service.resources import RiskServiceResources
+from src.risk_service.state import RiskStateStore
+from src.server.market_data import MarketDataServiceUnavailable
+from src.strategy.base import BaseStrategy
+from src.strategy.registry import StrategyConfigModel
+from src.strategy.resources import StrategyServiceResources
+from src.strategy_service.application import create_app as create_strategy_app
+from src.strategy_service.config import StrategyServiceSettings
+
+
+class FlakyBootstrapper:
+    """Test bootstrapper that simulates transient market data failures."""
+
+    def __init__(self, *, failure_mode: str = "exception") -> None:
+        self.available = False
+        self.failure_mode = failure_mode
+        self.ensure_calls: int = 0
+        self._subscriptions: dict[tuple[str, str | None], str] = {}
+
+    def set_base_url_resolver(self, resolver):  # pragma: no cover - test helper hook
+        self._resolver = resolver  # type: ignore[attr-defined]
+
+    async def ensure_subscription(
+        self,
+        owner_id: str,
+        symbol: str,
+        timeframe: str | None,
+        throttles,
+        metadata=None,
+    ) -> SubscriptionEnsureResult:
+        self.ensure_calls += 1
+        if not self.available:
+            if self.failure_mode == "result":
+                return SubscriptionEnsureResult(
+                    success=False,
+                    subscription_id=None,
+                    attempts=self.ensure_calls,
+                    error=RuntimeError("market data offline"),
+                )
+            raise MarketDataServiceUnavailable("market data service is unavailable")
+        subscription_id = f"{symbol}:{timeframe or 'none'}"
+        self._subscriptions[(symbol, timeframe)] = subscription_id
+        return SubscriptionEnsureResult(True, subscription_id, self.ensure_calls)
+
+    async def release_subscription(
+        self, owner_id: str, symbol: str, timeframe: str | None
+    ) -> SubscriptionReleaseResult:
+        subscription_id = self._subscriptions.get((symbol, timeframe))
+        return SubscriptionReleaseResult(True, subscription_id, 1)
+
+
+class StubRiskRepository:
+    def __init__(self, rules):
+        self._rules = list(rules)
+
+    async def list_rules(self):
+        return list(self._rules)
+
+
+@dataclass
+class DummyStrategy(BaseStrategy):
+    symbol: str = "ES"
+    interval: str = "1m"
+
+
+async def wait_for(predicate, *, timeout: float = 2.0) -> None:
+    async def _poll():
+        while True:
+            if predicate():
+                return
+            await asyncio.sleep(0.05)
+
+    await asyncio.wait_for(_poll(), timeout)
+
+
+@pytest.mark.anyio(backend="asyncio")
+async def test_risk_service_recovers_after_market_data_outage(anyio_backend) -> None:
+    if anyio_backend != "asyncio":
+        pytest.skip("Risk service recovery test requires asyncio backend")
+    bootstrapper = FlakyBootstrapper()
+    resources = RiskServiceResources(
+        engine=RiskEngine(),
+        state_store=RiskStateStore(),
+        market_data_helper=bootstrapper,
+        repository=StubRiskRepository(
+            [RiskRule(rule_id="risk-1", symbol="ES", atr_params={"timeframe": "1m"})]
+        ),
+    )
+    settings = RiskServiceSettings(
+        service_discovery_enabled=False,
+        service_registry_enabled=False,
+        market_data_rest_instruments=(("ES", "1m"),),
+    )
+    app = create_risk_app(settings=settings, resources=resources)
+
+    async with app.router.lifespan_context(app):
+        risk_service = app.state.risk_service
+        assert risk_service._active_rule_subscriptions == {}
+        bootstrapper.available = True
+        await wait_for(lambda: risk_service._active_rule_subscriptions != {})
+        assert ("ES", "bar_1m") in risk_service._active_rule_subscriptions
+        assert bootstrapper.ensure_calls >= 2
+
+
+@pytest.mark.anyio(backend="asyncio")
+async def test_strategy_service_recovers_after_market_data_outage(anyio_backend) -> None:
+    if anyio_backend != "asyncio":
+        pytest.skip("Strategy service recovery test requires asyncio backend")
+    bootstrapper = FlakyBootstrapper(failure_mode="result")
+    resources = StrategyServiceResources(market_data_bootstrapper=bootstrapper)
+    resources.market_data_throttles = {"dom": 0.1}
+
+    strategy = DummyStrategy(name="alpha")
+    resources.manager.register(strategy, auto_start=False)
+    resources._strategy_configs["alpha"] = StrategyConfigModel(
+        strategy_id="alpha",
+        strategy_type="dom_structure",
+        title="Alpha",
+        primary_symbol="ES",
+        strategy_origin="external",
+    )
+
+    settings = StrategyServiceSettings(
+        service_discovery_enabled=False,
+        service_registry_enabled=False,
+    )
+    app = create_strategy_app(settings=settings, resources=resources)
+
+    async with app.router.lifespan_context(app):
+        coordinator = resources.subscription_coordinator
+        assert coordinator is not None
+        assert coordinator._subscription_counts == {}
+        bootstrapper.available = True
+        await wait_for(lambda: coordinator._subscription_counts != {})
+        key = ("ES", "bar_1m")
+        assert coordinator._subscription_counts.get(key) == 1
+        assert bootstrapper.ensure_calls >= 2

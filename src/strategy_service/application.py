@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -41,6 +42,8 @@ from ..redis_client.service_registry import (
 )
 from ..server.discovery import RedisServiceDiscovery
 from ..shared import ServiceConfigResolver
+from ..server.discovery import RedisServiceDiscovery, ServiceEndpointResolver
+from ..server.market_data import MarketDataServiceUnavailable
 from ..strategy.resources import StrategyServiceResources
 from ..strategy.orders_client import OrdersEventBridge
 from ..strategy.routes import include_routes
@@ -52,6 +55,7 @@ LOGGER = logging.getLogger(__name__)
 
 _TRUTHY = {"1", "true", "yes", "on"}
 _MARKET_DATA_OWNER_ID = "strategy-service"
+_MARKET_DATA_RETRY_INTERVAL = 5.0
 
 
 def _build_registration_metadata(settings: StrategyServiceSettings) -> dict[str, str]:
@@ -300,6 +304,7 @@ def create_app(
         redis_client = None
         logger_handle = None
         ensured_subscriptions: list[tuple[str, str | None]] = []
+        background_tasks: list[asyncio.Task[None]] = []
         orders_event_bridge: OrdersEventBridge | None = None
         registrar: ServiceRegistrar | None = None
         registration_config: ServiceRegistrationConfig | None = None
@@ -572,7 +577,45 @@ def create_app(
         app.state.orders_service_endpoint = orders_endpoint
         app.state.market_data_endpoint = market_data_endpoint
 
-        await resources.seed_market_data_subscriptions()
+        async def _retry_strategy_subscriptions() -> None:
+            try:
+                while True:
+                    try:
+                        synced = await resources.seed_market_data_subscriptions()
+                    except MarketDataServiceUnavailable as exc:
+                        LOGGER.warning(
+                            "Market data service unavailable when synchronising strategy subscriptions: %s",
+                            exc,
+                        )
+                        synced = False
+                    except Exception:  # pragma: no cover - defensive logging
+                        LOGGER.exception(
+                            "Failed to synchronize strategy market data subscriptions in background",
+                        )
+                        synced = False
+                    if synced:
+                        break
+                    await asyncio.sleep(_MARKET_DATA_RETRY_INTERVAL)
+            except asyncio.CancelledError:  # pragma: no cover - cooperative cancellation
+                raise
+
+        try:
+            seeded = await resources.seed_market_data_subscriptions()
+        except MarketDataServiceUnavailable as exc:
+            LOGGER.warning(
+                "Market data service unavailable when synchronising strategy subscriptions: %s",
+                exc,
+            )
+            seeded = False
+        except Exception:  # pragma: no cover - defensive logging
+            LOGGER.exception("Failed to synchronize strategy market data subscriptions on startup")
+            seeded = False
+        if not seeded and resources.subscription_coordinator is not None:
+            task = asyncio.create_task(
+                _retry_strategy_subscriptions(),
+                name="strategy-market-data-refresh",
+            )
+            background_tasks.append(task)
 
         if (
             performance_service is not None
@@ -620,20 +663,29 @@ def create_app(
                                 "timeframe": timeframe or "",
                             },
                         )
-                        if result.success:
-                            ensured_subscriptions.append((symbol, timeframe))
-                        else:
-                            LOGGER.warning(
-                                "Failed to ensure strategy market data for %s (%s): %s",
-                                symbol,
-                                timeframe,
-                                result.error,
-                            )
+                    except MarketDataServiceUnavailable as exc:
+                        LOGGER.warning(
+                            "Market data service unavailable when ensuring strategy market data for %s (%s): %s",
+                            symbol,
+                            timeframe,
+                            exc,
+                        )
+                        continue
                     except Exception:  # pragma: no cover - defensive logging
                         LOGGER.exception(
                             "Failed to ensure strategy market data for %s (%s)",
                             symbol,
                             timeframe,
+                        )
+                        continue
+                    if result.success:
+                        ensured_subscriptions.append((symbol, timeframe))
+                    else:
+                        LOGGER.warning(
+                            "Failed to ensure strategy market data for %s (%s): %s",
+                            symbol,
+                            timeframe,
+                            result.error,
                         )
             else:  # pragma: no cover - configuration without enabled streams
                 LOGGER.warning(
@@ -651,6 +703,10 @@ def create_app(
         try:
             yield
         finally:
+            for task in background_tasks:
+                task.cancel()
+            if background_tasks:
+                await asyncio.gather(*background_tasks, return_exceptions=True)
             await runner.shutdown()
             if metrics_scheduler is not None:
                 await metrics_scheduler.shutdown()

@@ -36,6 +36,7 @@ from ..common.market_data.bootstrap import (
     SubscriptionEnsureResult,
     SubscriptionReleaseResult,
 )
+from ..server.market_data import MarketDataServiceUnavailable
 from ..risk.strategy_manager import StrategyRiskConfig, StrategyRiskManager
 
 __all__ = ["StrategyServiceResources"]
@@ -93,7 +94,7 @@ class StrategyMarketDataCoordinator:
         timeframe: str | None,
         *,
         metadata: Mapping[str, str] | None = None,
-    ) -> None:
+    ) -> bool:
         normalised_symbol = _normalise_symbol(symbol)
         normalised_timeframe = _normalise_timeframe(timeframe)
         key = None if normalised_symbol is None else (normalised_symbol, normalised_timeframe)
@@ -101,13 +102,13 @@ class StrategyMarketDataCoordinator:
         async with self._lock:
             current = self._strategy_targets.get(strategy_id)
             if current == key:
-                return
+                return True
             if current is not None and current != key:
                 await self._release_target_locked(strategy_id, current)
             if key is None:
                 self._strategy_targets.pop(strategy_id, None)
-                return
-            await self._ensure_target_locked(strategy_id, key, metadata)
+                return True
+            return await self._ensure_target_locked(strategy_id, key, metadata)
 
     async def release(self, strategy_id: str) -> None:
         async with self._lock:
@@ -126,22 +127,41 @@ class StrategyMarketDataCoordinator:
         desired: Mapping[str, tuple[str | None, str | None]],
         *,
         metadata_provider: Callable[[str], Mapping[str, str]] | None = None,
-    ) -> None:
+    ) -> bool:
         current_ids = set(self._strategy_targets.keys())
-        desired_ids = set(desired.keys())
+        desired_order = list(desired.keys())
+        desired_ids = set(desired_order)
 
         for strategy_id in current_ids - desired_ids:
             await self.release(strategy_id)
 
-        for strategy_id in desired_ids:
+        success = True
+        for strategy_id in desired_order:
             symbol, timeframe = desired[strategy_id]
             metadata = metadata_provider(strategy_id) if metadata_provider else None
-            await self.ensure(
+            ensured = await self.ensure(
                 strategy_id,
                 symbol,
                 timeframe,
                 metadata=metadata,
             )
+            if not ensured:
+                success = False
+
+        async with self._lock:
+            for strategy_id in desired_order:
+                key = desired[strategy_id]
+                normalised_symbol = _normalise_symbol(key[0])
+                normalised_timeframe = _normalise_timeframe(key[1])
+                expected = None
+                if normalised_symbol is not None:
+                    expected = (normalised_symbol, normalised_timeframe)
+                if expected is None:
+                    continue
+                if self._strategy_targets.get(strategy_id) != expected:
+                    success = False
+                    break
+        return success
 
     async def release_all(self) -> None:
         async with self._lock:
@@ -156,9 +176,9 @@ class StrategyMarketDataCoordinator:
         strategy_id: str,
         key: tuple[str, str | None],
         metadata: Mapping[str, str] | None,
-    ) -> None:
+    ) -> bool:
         if not self._throttles:
-            return
+            return True
         symbol, timeframe = key
         count = self._subscription_counts.get(key, 0)
         if count == 0:
@@ -171,13 +191,31 @@ class StrategyMarketDataCoordinator:
                     if mv is None:
                         continue
                     metadata_payload[str(mk)] = str(mv)
-            result: SubscriptionEnsureResult = await self._bootstrapper.ensure_subscription(
-                self._owner_id,
-                symbol,
-                timeframe,
-                self._throttles,
-                metadata=metadata_payload,
-            )
+            try:
+                result: SubscriptionEnsureResult = (
+                    await self._bootstrapper.ensure_subscription(
+                        self._owner_id,
+                        symbol,
+                        timeframe,
+                        self._throttles,
+                        metadata=metadata_payload,
+                    )
+                )
+            except MarketDataServiceUnavailable as exc:
+                LOGGER.warning(
+                    "Market data service unavailable when ensuring strategy market data for %s (%s): %s",
+                    symbol,
+                    timeframe,
+                    exc,
+                )
+                return False
+            except Exception:
+                LOGGER.exception(
+                    "Failed to ensure strategy market data for %s (%s)",
+                    symbol,
+                    timeframe,
+                )
+                return False
             if not result.success:
                 LOGGER.warning(
                     "Failed to ensure strategy market data for %s (%s): %s",
@@ -185,11 +223,12 @@ class StrategyMarketDataCoordinator:
                     timeframe,
                     result.error,
                 )
-                return
+                return False
             self._subscription_counts[key] = 1
         else:
             self._subscription_counts[key] = count + 1
         self._strategy_targets[strategy_id] = key
+        return True
 
     async def _release_target_locked(
         self, strategy_id: str, key: tuple[str, str | None]
@@ -516,16 +555,16 @@ class StrategyServiceResources:
 
         runner.add_lifecycle_listener(on_started=_on_started, on_stopped=_on_stopped)
 
-    async def seed_market_data_subscriptions(self) -> None:
+    async def seed_market_data_subscriptions(self) -> bool:
         coordinator = self.subscription_coordinator
         if coordinator is None:
-            return
+            return True
         desired: dict[str, tuple[str | None, str | None]] = {}
         for strategy in self.manager.iter_strategies():
             if not strategy.enabled:
                 continue
             desired[strategy.name] = self.derive_subscription_target(strategy)
-        await coordinator.sync(
+        return await coordinator.sync(
             desired,
             metadata_provider=self._strategy_metadata_payload,
         )
