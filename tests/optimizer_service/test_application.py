@@ -100,7 +100,8 @@ def test_optimizer_application_endpoints() -> None:
         "strategy_id": "sma-crossover",
         "parameter_space": {"base": {"fast": [5, 10], "slow": [20, 30, 40]}},
         "objective": "sharpe",
-        "metadata": {"note": "integration"},
+        "metadata": {"note": "integration", "plan_id": "app-plan"},
+        "plan_id": "app-plan",
     }
 
     with client:
@@ -108,6 +109,7 @@ def test_optimizer_application_endpoints() -> None:
         assert response.status_code == 202
         job = response.json()["job"]
         job_id = job["job_id"]
+        assert job["plan_id"] == "app-plan"
 
         deadline = time.time() + 2.0
         completed_payload = None
@@ -123,6 +125,7 @@ def test_optimizer_application_endpoints() -> None:
             raise AssertionError("job did not complete in time")
 
         assert completed_payload is not None
+        assert completed_payload["plan_id"] == "app-plan"
         assert completed_payload["result"]["samples"] == 6
 
         listing = client.get("/optimizer/tasks")
@@ -134,6 +137,7 @@ def test_optimizer_application_endpoints() -> None:
         assert result_response.status_code == 200
         result_data = result_response.json()
         assert result_data["result"]["metrics"]["score"] == 6
+        assert result_data["plan_id"] == "app-plan"
 
     assert any(channel == "optimizer.progress" for channel, _ in publisher.messages)
     assert any(channel == "optimizer.result" for channel, _ in publisher.messages)

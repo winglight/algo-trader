@@ -1054,6 +1054,7 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
     }
     result_payload = {
         "job_id": "demo-job",
+        "plan_id": "plan-1",
         "status": "completed",
         "result": job_payload["result"],
         "error": None,
@@ -1123,6 +1124,8 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
             assert payload["strategy_id"] == "mean-reversion"
             assert payload["parameter_space"] == {"base": {"lookback": [5, 10]}, "features": {}}
             assert payload["objective"] == "sharpe"
+            assert payload["plan_id"] == "plan-1"
+            assert payload["metadata"]["plan_id"] == "plan-1"
             return httpx.Response(202, json={"job": job_payload})
         if request.url.path == "/optimizer/tasks" and request.method == "GET":
             return httpx.Response(200, json={"items": [job_payload]})
@@ -1750,7 +1753,8 @@ def test_optimizer_proxy_routes(
             "strategy_id": "mean-reversion",
             "parameter_space": {"base": {"lookback": [5, 10]}},
             "objective": "sharpe",
-            "metadata": {"requested_by": "qa"},
+            "metadata": {"requested_by": "qa", "plan_id": "plan-1"},
+            "plan_id": "plan-1",
         },
         headers=headers,
     )
@@ -1777,6 +1781,7 @@ def test_optimizer_proxy_routes(
     result = client.get("/optimizer/tasks/demo-job/result", headers=headers)
     assert result.status_code == 200
     assert result.json()["result"]["best_parameters"]["lookback"] == 5
+    assert result.json()["plan_id"] == "plan-1"
 
     stop_response = client.post(
         "/optimizer/tasks/demo-job/stop",
@@ -1885,6 +1890,8 @@ def test_optimizer_proxy_routes(
         entry for entry in captured if entry["path"] == "/optimizer/tasks" and entry["method"] == "POST"
     )
     assert submit_entry["json"]["parameter_space"] == {"base": {"lookback": [5, 10]}, "features": {}}
+    assert submit_entry["json"]["plan_id"] == "plan-1"
+    assert submit_entry["json"]["metadata"]["plan_id"] == "plan-1"
 
     coverage_entry = next(
         entry
