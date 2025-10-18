@@ -7,7 +7,6 @@ import type { OptimizerPlan } from './types';
 const samplePlan: OptimizerPlan = {
   id: 'plan-1',
   name: '计划A',
-  strategy: 'mean-reversion',
   symbol: 'ESM4',
   algorithm: 'grid',
   baseMetrics: ['sharpe'],
@@ -38,17 +37,21 @@ if (!html.includes('计划A')) {
   throw new Error('计划名称应当在列表中渲染');
 }
 
+if (!html.includes('grid')) {
+  throw new Error('算法字段应在列表中渲染');
+}
+
 if (!html.includes('查看详情')) {
   throw new Error('列表操作列应包含查看详情链接');
 }
 
 const fallbackHtml = renderToString(
   <MemoryRouter>
-    <OptimizerPlanList plans={[{ ...samplePlan, id: 'plan-2', strategy: '' }]} selectedId={null} />
+    <OptimizerPlanList plans={[{ ...samplePlan, id: 'plan-2', algorithm: 'random_search' }]} selectedId={null} />
   </MemoryRouter>
 );
 
-if (!fallbackHtml.includes('未指定')) {
-  throw new Error('策略为空时应在列表中显示默认标签');
+if (!fallbackHtml.includes('random_search')) {
+  throw new Error('算法名称应在列表中渲染');
 }
 
