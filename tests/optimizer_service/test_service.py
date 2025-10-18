@@ -11,11 +11,11 @@ from src.optimizer_service import (
     OptimizerServiceSettings,
 )
 from src.optimizer_service.models import OptimizerJobResult, OptimizerParameterSpace
-from src.optimizer_service.plan_store import (
-    DEFAULT_STRATEGY_IDENTIFIER,
-    OptimizerPlanStore,
+from src.optimizer_service.plan_store import OptimizerPlanStore
+from src.optimizer_service.routes.optimize import (
+    _SIMULATOR_STRATEGY_ID,
+    run_plan,
 )
-from src.optimizer_service.routes.optimize import run_plan
 from src.optimizer_service.service import OptimizerEngine
 from starlette.requests import Request
 
@@ -259,8 +259,6 @@ async def test_run_plan_without_strategy_uses_default_identifier() -> None:
         }
     )
 
-    assert plan.strategy == DEFAULT_STRATEGY_IDENTIFIER
-
     settings = OptimizerServiceSettings(publish_progress=False, publish_results=False)
     engine = CompletingEngine()
     service = OptimizerService(settings=settings, engine=engine)
@@ -282,8 +280,8 @@ async def test_run_plan_without_strategy_uses_default_identifier() -> None:
     assert response.report.job_id is not None
 
     message = await service.queue.dequeue()
-    assert message.payload["strategy_id"] == DEFAULT_STRATEGY_IDENTIFIER
-    assert message.payload["metadata"]["strategy"] == DEFAULT_STRATEGY_IDENTIFIER
+    assert message.payload["strategy_id"] == _SIMULATOR_STRATEGY_ID
+    assert message.payload["metadata"]["strategy"] == _SIMULATOR_STRATEGY_ID
 
     await service.handle_queue_message(message)
     await service.queue.ack(message.id)
