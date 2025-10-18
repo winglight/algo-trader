@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import type { OptimizerPlan, OptimizerPlanReport } from './types';
+import type { OptimizerMetricSet } from '@features/optimizer/types';
 import type { RequestStatus } from '@store/slices/optimizerSlice';
 import { downloadCombinationsAsCsv, downloadCombinationsAsJson } from '@features/optimizer/utils/export';
 import { useAppSelector } from '@store/hooks';
 import { usePlanRangeStats } from './usePlanRangeStats';
-import { getStrategyLabel } from './utils';
 import styles from './OptimizerPlanDetail.module.css';
 
 interface OptimizerPlanDetailProps {
@@ -80,6 +80,25 @@ const formatStatBigInt = (value: bigint | null): string => {
   }
   const text = value.toString();
   return text.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+};
+
+const renderHorizonSummary = (horizons: Record<string, OptimizerMetricSet>) => {
+  const entries = Object.entries(horizons);
+  if (entries.length === 0) {
+    return <span className={styles.muted}>—</span>;
+  }
+  return (
+    <ul className={styles.horizonList}>
+      {entries.map(([horizon, metrics]) => (
+        <li key={horizon}>
+          <span className={styles.horizonLabel}>{horizon}</span>
+          <span className={styles.horizonValues}>
+            夏普 {metrics.sharpeRatio.toFixed(4)} · 回撤 {metrics.maxDrawdown.toFixed(4)} · 收益 {metrics.totalReturn.toFixed(4)}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
 };
 
 function OptimizerPlanDetail({
@@ -228,7 +247,7 @@ function OptimizerPlanDetail({
           <div className={styles.header}>
             <div>
               <h2 className={styles.title}>{plan.name}</h2>
-              <p className={styles.subtitle}>策略：{getStrategyLabel(plan.strategy)} · 标的：{plan.symbol}</p>
+              <p className={styles.subtitle}>标的：{plan.symbol} · 算法：{plan.algorithm}</p>
             </div>
             <div className={styles.actions}>
               <button type="button" onClick={onEdit} className={styles.actionButton}>
@@ -524,6 +543,7 @@ function OptimizerPlanDetail({
                       <th>最大回撤</th>
                       <th>总收益率</th>
                       <th>评分</th>
+                      <th>分时段指标</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -531,10 +551,11 @@ function OptimizerPlanDetail({
                       <tr key={combo.index}>
                         <td>{combo.index}</td>
                         <td>{combo.feature ?? 'base'}</td>
-                        <td>{combo.metrics.sharpeRatio}</td>
-                        <td>{combo.metrics.maxDrawdown}</td>
-                        <td>{combo.metrics.totalReturn}</td>
-                        <td>{combo.metrics.score}</td>
+                        <td>{combo.metrics.sharpeRatio.toFixed(4)}</td>
+                        <td>{combo.metrics.maxDrawdown.toFixed(4)}</td>
+                        <td>{combo.metrics.totalReturn.toFixed(4)}</td>
+                        <td>{combo.metrics.score.toFixed(4)}</td>
+                        <td>{renderHorizonSummary(combo.metrics.horizons)}</td>
                       </tr>
                     ))}
                   </tbody>
