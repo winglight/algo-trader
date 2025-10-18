@@ -11,7 +11,10 @@ from src.optimizer_service import (
     OptimizerServiceSettings,
 )
 from src.optimizer_service.models import OptimizerJobResult, OptimizerParameterSpace
-from src.optimizer_service.plan_store import OptimizerPlanStore
+from src.optimizer_service.plan_store import (
+    DEFAULT_STRATEGY_IDENTIFIER,
+    OptimizerPlanStore,
+)
 from src.optimizer_service.routes.optimize import run_plan
 from src.optimizer_service.service import OptimizerEngine
 from starlette.requests import Request
@@ -238,6 +241,55 @@ async def test_run_plan_enqueues_job_and_updates_report() -> None:
     reports = await store.list_reports(plan.id)
     assert reports[0].state == "completed"
     assert reports[0].report is not None
+
+
+@pytest.mark.anyio("asyncio")
+async def test_run_plan_without_strategy_uses_default_identifier() -> None:
+    repository = InMemoryPlanRepository()
+    store = OptimizerPlanStore(repository)
+    await store.startup()
+    plan = await store.create_plan(
+        {
+            "name": "Fallback Plan",
+            "symbol": "CL",
+            "parameters": {
+                "base": {"window": [10, 20]},
+                "features": {},
+            },
+        }
+    )
+
+    assert plan.strategy == DEFAULT_STRATEGY_IDENTIFIER
+
+    settings = OptimizerServiceSettings(publish_progress=False, publish_results=False)
+    engine = CompletingEngine()
+    service = OptimizerService(settings=settings, engine=engine)
+    service.add_job_result_handler(store.handle_job_result)
+
+    scope = {
+        "type": "http",
+        "app": SimpleNamespace(
+            state=SimpleNamespace(
+                optimizer_plan_store=store,
+                optimizer_service=service,
+            )
+        ),
+        "headers": [],
+    }
+    request = Request(scope)
+
+    response = await run_plan(plan.id, request)
+    assert response.report.job_id is not None
+
+    message = await service.queue.dequeue()
+    assert message.payload["strategy_id"] == DEFAULT_STRATEGY_IDENTIFIER
+    assert message.payload["metadata"]["strategy"] == DEFAULT_STRATEGY_IDENTIFIER
+
+    await service.handle_queue_message(message)
+    await service.queue.ack(message.id)
+
+    reports = await store.list_reports(plan.id)
+    assert reports[0].state == "completed"
     summary = reports[0].report["summary"]
     assert summary["best_sharpe"] == pytest.approx(1.2)
     assert summary["successful_combinations"] == 2
