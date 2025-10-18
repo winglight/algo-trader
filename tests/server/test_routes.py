@@ -976,11 +976,23 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
     }
     coverage_payload = {
         "symbol": "ESM4",
-        "status": "ready",
-        "samples": 86400,
-        "start_at": "2024-06-13T00:00:00+00:00",
-        "end_at": "2024-06-14T00:00:00+00:00",
-        "generated_at": "2024-06-14T00:05:30+00:00",
+        "storage_root": "/data/dom/symbol=ESM4",
+        "file_count": 4,
+        "displayed_files": 1,
+        "total_rows": 86400,
+        "earliest_iso": "2024-06-13T00:00:00+00:00",
+        "latest_iso": "2024-06-14T00:00:00+00:00",
+        "files": [
+            {
+                "file": "ESM4_20240614.ndjson",
+                "path": "/data/dom/symbol=ESM4/ESM4_20240614.ndjson",
+                "rows": 43200,
+                "size": 1024,
+                "modified_iso": "2024-06-14T00:05:30+00:00",
+                "start_iso": "2024-06-14T00:00:00+00:00",
+                "end_iso": "2024-06-14T00:00:01+00:00",
+            }
+        ],
     }
     metadata_payload = {
         "base_metrics": ["sharpe", "sortino"],
@@ -1698,6 +1710,7 @@ def test_optimizer_proxy_routes(
     assert coverage.status_code == 200
     payload = coverage.json()
     assert payload["items"][0]["symbol"] == "ESM4"
+    assert payload["items"][0]["status"] == "available"
     assert payload["items"][0]["samples"] == 86400
 
     coverage_fail = client.get(
@@ -1834,6 +1847,85 @@ def test_optimizer_proxy_routes(
     settings = client.app.state.settings  # type: ignore[attr-defined]
     assert any(doc.name == "optimizer" for doc in settings.service_docs)
     assert "optimizer.progress" in settings.websocket_channels
+
+
+def test_optimizer_dom_coverage_route_normalizes_summary() -> None:
+    available_summary = {
+        "symbol": "ESM4",
+        "storage_root": "/data/dom/symbol=ESM4",
+        "file_count": 2,
+        "displayed_files": 1,
+        "total_rows": 120,
+        "earliest_iso": "2024-06-13T00:00:00Z",
+        "latest_iso": "2024-06-14T00:00:00+00:00",
+        "files": [
+            {
+                "file": "ESM4_20240614.ndjson",
+                "path": "/data/dom/symbol=ESM4/ESM4_20240614.ndjson",
+                "rows": 60,
+                "size": 2048,
+                "modified_iso": "2024-06-14T00:05:00Z",
+                "start_iso": "2024-06-14T00:00:00Z",
+                "end_iso": "2024-06-14T00:00:01Z",
+            }
+        ],
+    }
+    missing_summary = {
+        "symbol": "NQM4",
+        "storage_root": "/data/dom/symbol=NQM4",
+        "file_count": 0,
+        "displayed_files": 0,
+        "total_rows": 0,
+        "earliest_iso": None,
+        "latest_iso": None,
+        "files": [],
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/optimize/dom/coverage"
+        return httpx.Response(200, json={"items": [available_summary, missing_summary]})
+
+    client = OptimizerServiceClient(
+        "http://optimizer-service",
+        transport=httpx.MockTransport(handler),
+    )
+    settings = AppSettings(optimizer_service_url="http://optimizer-service")
+    resources = AppResources(optimizer_client=client)
+    application = create_app(settings=settings, resources=resources)
+
+    with TestClient(application) as http_client:
+        token = _login_token(http_client)
+        response = http_client.get(
+            "/optimizer/dom/coverage",
+            params={"symbol": "ESM4", "limit": 5},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+    assert response.status_code == 200
+    items = response.json()["items"]
+    assert len(items) == 2
+
+    available = items[0]
+    assert available["symbol"] == "ESM4"
+    assert available["status"] == "available"
+    assert available["samples"] == 120
+    assert datetime.fromisoformat(available["start_at"]) == datetime(
+        2024, 6, 13, tzinfo=timezone.utc
+    )
+    assert datetime.fromisoformat(available["end_at"]) == datetime(
+        2024, 6, 14, tzinfo=timezone.utc
+    )
+    assert datetime.fromisoformat(available["generated_at"]) == datetime(
+        2024, 6, 14, 0, 5, tzinfo=timezone.utc
+    )
+
+    missing = items[1]
+    assert missing["symbol"] == "NQM4"
+    assert missing["status"] == "missing"
+    assert missing["samples"] == 0
+    assert missing["start_at"] is None
+    assert missing["end_at"] is None
+    assert missing["generated_at"] is None
 
 
 def test_optimizer_plan_data_range_not_found(
