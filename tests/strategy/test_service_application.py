@@ -10,6 +10,7 @@ from src.server.market_data import (
     MarketDataSubscriptionResponse,
     MarketDataSubscriptionStopResponse,
 )
+from src.shared.service_config import ResolvedRedisConfig, ResolvedServiceConfig
 from src.strategy.repository import StrategyRiskSettingsRepository as BaseRiskRepository
 from src.strategy_service.application import create_app
 from src.strategy.resources import StrategyServiceResources
@@ -228,6 +229,7 @@ async def test_strategy_application_bootstraps_market_data(
         {
             "publish_status_events": False,
             "market_data_rest_instruments": (("ES", "1s"),),
+            "market_data_rest_base_url": "http://market.local",
         }
     )
     resources = StrategyServiceResources()
@@ -259,3 +261,186 @@ async def test_strategy_application_bootstraps_market_data(
 
     assert stop_payloads == subscription_ids
     assert created_clients and created_clients[0].closed is True
+
+
+def _install_resolver_stub(monkeypatch, config_map):
+    class _FakeEndpoint:
+        def __init__(self, url: str | None) -> None:
+            self._url = url
+
+        async def refresh(self, *, force: bool = False) -> str | None:  # noqa: ARG002
+            return self._url
+
+        async def resolve(self) -> str | None:
+            return self._url
+
+    class _FakeResolver:
+        config = config_map
+
+        def __init__(
+            self,
+            name,
+            *,
+            explicit_base_url=None,
+            explicit_channel_prefix=None,
+            explicit_channels=None,
+            **_,
+        ) -> None:
+            base_url: str | None
+            channel_prefix: str | None
+            channels: dict[str, str]
+            if name in self.config:
+                base_url, channel_prefix, channels = self.config[name]
+            else:
+                base_url = explicit_base_url
+                channel_prefix = explicit_channel_prefix
+                channels = dict(explicit_channels or {})
+            self._config = ResolvedServiceConfig(
+                base_url=base_url,
+                redis=ResolvedRedisConfig(
+                    channel_prefix=channel_prefix,
+                    channels=dict(channels),
+                ),
+                instance=None,
+            )
+            self._endpoint = _FakeEndpoint(base_url)
+
+        @property
+        def endpoint(self):
+            return self._endpoint
+
+        async def resolve(self, *, force: bool = False):  # noqa: ARG002
+            return self._config
+
+    monkeypatch.setattr(
+        "src.strategy_service.application.ServiceConfigResolver",
+        _FakeResolver,
+    )
+
+
+def _configure_stub_redis(monkeypatch):
+    stub_redis = _StubRedis()
+
+    async def fake_init_pool(self: RedisClientManager) -> _StubRedis:
+        self._client = stub_redis
+        return stub_redis
+
+    async def fake_shutdown_pool(self: RedisClientManager) -> None:
+        await stub_redis.close()
+        self._client = None
+
+    monkeypatch.setattr(
+        RedisClientManager, "init_pool", fake_init_pool, raising=False
+    )
+    monkeypatch.setattr(
+        RedisClientManager, "shutdown_pool", fake_shutdown_pool, raising=False
+    )
+    return stub_redis
+
+
+def test_strategy_application_uses_discovery_config(
+    monkeypatch, strategy_settings_factory
+) -> None:
+    stub_redis = _configure_stub_redis(monkeypatch)
+    discovery_map = {
+        "orders": (
+            "http://orders.discovery",
+            "disc.orders.",
+            {"status": "disc.orders.status", "fills": "disc.orders.fill"},
+        ),
+        "market-data": (
+            "http://market.discovery",
+            "disc.market.",
+            {
+                "dom": "disc.market.dom",
+                "ticker": "disc.market.ticker",
+                "bar": "disc.market.bar",
+            },
+        ),
+    }
+    _install_resolver_stub(monkeypatch, discovery_map)
+
+    settings = strategy_settings_factory(
+        {
+            "publish_status_events": False,
+            "orders_service_base_url": "http://fallback-orders",
+            "orders_channel_prefix": "fallback.orders.",
+            "orders_status_channel": "fallback.orders.status",
+            "orders_fill_channel": "fallback.orders.fill",
+            "market_data_rest_base_url": "http://fallback-market",
+            "market_data_channel_prefix": "fallback.market.",
+            "market_data_dom_channel": "fallback.market.dom",
+            "market_data_ticker_channel": "fallback.market.ticker",
+            "market_data_bar_channel": "fallback.market.bar",
+        }
+    )
+
+    manager = RedisClientManager(
+        RedisSettings(), client_factory=lambda _: stub_redis
+    )
+    resources = StrategyServiceResources(redis_manager=manager)
+    app = create_app(settings=settings, resources=resources)
+
+    with TestClient(app) as client:
+        resolved = client.app.state.strategy_settings
+        assert resolved.orders_service_base_url == "http://orders.discovery"
+        assert resolved.orders_channel_prefix == "disc.orders."
+        assert resolved.orders_status_channel == "disc.orders.status"
+        assert resolved.orders_fill_channel == "disc.orders.fill"
+        assert resolved.market_data_rest_base_url == "http://market.discovery"
+        assert resolved.market_data_channel_prefix == "disc.market."
+        assert resolved.market_data_dom_channel == "disc.market.dom"
+        assert resolved.market_data_ticker_channel == "disc.market.ticker"
+        assert resolved.market_data_bar_channel == "disc.market.bar"
+
+        bridge = client.app.state.orders_event_bridge
+        assert bridge is not None
+        assert bridge._channel_prefix == "disc.orders."  # type: ignore[attr-defined]
+        assert bridge._status_channel == "disc.orders.status"  # type: ignore[attr-defined]
+        assert bridge._fill_channel == "disc.orders.fill"  # type: ignore[attr-defined]
+
+
+def test_strategy_application_uses_fallback_config_when_discovery_missing(
+    monkeypatch, strategy_settings_factory
+) -> None:
+    stub_redis = _configure_stub_redis(monkeypatch)
+    _install_resolver_stub(monkeypatch, {})
+
+    settings = strategy_settings_factory(
+        {
+            "publish_status_events": False,
+            "orders_service_base_url": "http://explicit-orders",
+            "orders_channel_prefix": "explicit.orders.",
+            "orders_status_channel": "explicit.orders.status",
+            "orders_fill_channel": "explicit.orders.fill",
+            "market_data_rest_base_url": "http://explicit-market",
+            "market_data_channel_prefix": "explicit.market.",
+            "market_data_dom_channel": "explicit.market.dom",
+            "market_data_ticker_channel": "explicit.market.ticker",
+            "market_data_bar_channel": "explicit.market.bar",
+        }
+    )
+
+    manager = RedisClientManager(
+        RedisSettings(), client_factory=lambda _: stub_redis
+    )
+    resources = StrategyServiceResources(redis_manager=manager)
+    app = create_app(settings=settings, resources=resources)
+
+    with TestClient(app) as client:
+        resolved = client.app.state.strategy_settings
+        assert resolved.orders_service_base_url == "http://explicit-orders"
+        assert resolved.orders_channel_prefix == "explicit.orders."
+        assert resolved.orders_status_channel == "explicit.orders.status"
+        assert resolved.orders_fill_channel == "explicit.orders.fill"
+        assert resolved.market_data_rest_base_url == "http://explicit-market"
+        assert resolved.market_data_channel_prefix == "explicit.market."
+        assert resolved.market_data_dom_channel == "explicit.market.dom"
+        assert resolved.market_data_ticker_channel == "explicit.market.ticker"
+        assert resolved.market_data_bar_channel == "explicit.market.bar"
+
+        bridge = client.app.state.orders_event_bridge
+        assert bridge is not None
+        assert bridge._channel_prefix == "explicit.orders."  # type: ignore[attr-defined]
+        assert bridge._status_channel == "explicit.orders.status"  # type: ignore[attr-defined]
+        assert bridge._fill_channel == "explicit.orders.fill"  # type: ignore[attr-defined]
