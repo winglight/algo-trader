@@ -34,7 +34,10 @@ def _get_service(request: Request):
 )
 async def submit_job(payload: OptimizerJobSubmission, request: Request) -> OptimizerJobResponse:
     service = _get_service(request)
-    snapshot = await service.submit_job(payload.to_request())
+    try:
+        snapshot = await service.submit_job(payload.to_request())
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return OptimizerJobResponse(job=OptimizerJobModel.from_snapshot(snapshot))
 
 
