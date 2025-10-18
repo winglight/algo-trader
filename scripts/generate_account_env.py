@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -20,20 +21,34 @@ from _env_shared import (
     render_env_template,
     set_value_from_template,
 )
-from src.account.config import AccountServiceSettings
-from src.account.environment import (
-    ACCOUNT_ENV_PRIMARY_PATHS,
-    ensure_account_env_loaded,
-)
+from src.account.config import AccountServiceSettings, load_account_settings
+from src.account.environment import ACCOUNT_ENV_PRIMARY_PATHS
 
 
 TEMPLATE_PATH = ROOT_DIR / "config/account.env.example"
 
 
-def _default_content() -> str:
-    ensure_account_env_loaded()
+def _account_settings_env() -> dict[str, str]:
+    """Return environment values for ``AccountServiceSettings`` resolution."""
 
-    account_settings = AccountServiceSettings()
+    root_env_values = load_env_file(ROOT_DIR / ".env")
+    resolved: dict[str, str] = dict(root_env_values)
+
+    for key, value in os.environ.items():
+        if value is None or value == "":
+            continue
+        resolved[key] = value
+
+    return resolved
+
+
+def _default_content() -> str:
+    account_settings_env = _account_settings_env()
+    account_settings = (
+        load_account_settings(account_settings_env)
+        if account_settings_env
+        else AccountServiceSettings()
+    )
     template_values = load_env_file(TEMPLATE_PATH, keep_quotes=True)
     config: dict[str, str] = dict(template_values)
 
