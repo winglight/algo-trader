@@ -14,6 +14,13 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from ..app_logging.environment import build_logging_config
 from ..app_logging.setup import setup_logging
+from ..common.service_config import (
+    ServiceConfigMetadata,
+    ServiceRedisConfig,
+    ServiceRestConfig,
+    build_service_metadata,
+    resolve_service_base_url,
+)
 from ..ib import IBAsyncClient, IBGatewaySettings
 from ..redis_client.manager import RedisClientManager, RedisDependencyError
 from ..redis_client.service_registry import (
@@ -178,12 +185,29 @@ def _ensure_provider(
 
 
 def _build_registration_metadata(settings: MarketDataApiSettings) -> dict[str, str]:
-    metadata: dict[str, str] = {"version": settings.version}
-    if settings.docs_url:
-        metadata["docs_url"] = settings.docs_url
-    if settings.openapi_url:
-        metadata["openapi_url"] = settings.openapi_url
-    return metadata
+    rest_config = ServiceRestConfig(
+        base_url=resolve_service_base_url(
+            settings.service_registry_url,
+            settings.service_registry_scheme,
+            settings.service_registry_host,
+            settings.service_registry_port,
+        )
+    )
+    redis_config = ServiceRedisConfig(
+        channel_prefix=settings.redis_channel_prefix,
+        channels={
+            "dom": settings.redis_dom_channel,
+            "ticker": settings.redis_ticker_channel,
+            "bar": settings.redis_bar_channel,
+        },
+    )
+    config_metadata = ServiceConfigMetadata(rest=rest_config, redis=redis_config)
+    return build_service_metadata(
+        version=settings.version,
+        docs_url=settings.docs_url,
+        openapi_url=settings.openapi_url,
+        config=config_metadata,
+    )
 
 
 def create_app(

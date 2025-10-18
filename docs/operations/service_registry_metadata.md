@@ -1,0 +1,66 @@
+# Service Registry Metadata Contract
+
+Services register themselves in Redis using the `ServiceRegistrationConfig` payload. The
+`metadata` field now exposes a consistent schema that downstream consumers can rely on.
+
+## Common Envelope
+
+Each service publishes the following top-level keys:
+
+- `version`: Semantic version of the running service release.
+- `docs_url`: Optional path to the interactive documentation.
+- `openapi_url`: Path to the OpenAPI document served by the service.
+- `config`: Structured configuration describing how to communicate with the service and
+  the default pub/sub channels it exposes.
+
+### `config.rest`
+
+The REST configuration contains the public base URL for the service. The value is derived
+from the service registry settings and is trimmed so that clients can append route
+segments safely.
+
+```json
+{
+  "config": {
+    "rest": {
+      "base_url": "http://127.0.0.1:8100"
+    }
+  }
+}
+```
+
+### `config.redis`
+
+Redis metadata exposes the channel prefix used by the service and a dictionary of
+well-known channels. The prefix may be an empty string when the service does not use one.
+
+```json
+{
+  "config": {
+    "redis": {
+      "channel_prefix": "orders.",
+      "channels": {
+        "status": "orders.status",
+        "fills": "orders.fill"
+      }
+    }
+  }
+}
+```
+
+## Service Specific Details
+
+- **Account service** – Publishes account snapshots and position updates under the
+  `account` and `positions` channels.
+- **Orders service** – Publishes order status and fill events under the `status` and
+  `fills` channels.
+- **Market Data API** – Publishes depth of market, ticker, and bar updates under the
+  `dom`, `ticker`, and `bar` channels respectively.
+- **Risk service** – Publishes risk alerts and metrics under the `alerts` and `metrics`
+  channels.
+- **Strategy service** – Publishes strategy status and metric streams and also describes
+  dependencies for the Orders and Market Data services. Dependency entries include their
+  own Redis channel mappings and optional REST base URLs.
+
+Consumers can use the Redis channel map to subscribe to the correct streams and the REST
+base URL to construct HTTP clients without hard-coding service addresses.

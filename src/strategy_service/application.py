@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import os
 from contextlib import asynccontextmanager
-from typing import Mapping
+from typing import Any, Mapping
 from urllib.parse import parse_qs, urlparse
 
 from fastapi import FastAPI
@@ -14,6 +14,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from ..app_logging.environment import build_logging_config
 from ..app_logging.setup import setup_logging
 from ..common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
+from ..common.service_config import (
+    ServiceConfigMetadata,
+    ServiceRedisConfig,
+    ServiceRestConfig,
+    build_service_metadata,
+    resolve_service_base_url,
+)
 from ..database.engine import AsyncEngine, create_async_engine
 from ..database.settings import DatabaseSettings
 from ..server.docs_ui import configure_redoc_docs
@@ -46,12 +53,55 @@ _MARKET_DATA_OWNER_ID = "strategy-service"
 
 
 def _build_registration_metadata(settings: StrategyServiceSettings) -> dict[str, str]:
-    metadata: dict[str, str] = {"version": settings.version}
-    if settings.docs_url:
-        metadata["docs_url"] = settings.docs_url
-    if settings.openapi_url:
-        metadata["openapi_url"] = settings.openapi_url
-    return metadata
+    rest_config = ServiceRestConfig(
+        base_url=resolve_service_base_url(
+            settings.service_registry_url,
+            settings.service_registry_scheme,
+            settings.service_registry_host,
+            settings.service_registry_port,
+        )
+    )
+    redis_config = ServiceRedisConfig(
+        channels={
+            "status": settings.status_channel,
+            "metrics": settings.metrics_channel,
+        },
+    )
+    dependencies: dict[str, dict[str, Any]] = {}
+    orders_channels = {
+        "status": settings.orders_status_channel,
+        "fills": settings.orders_fill_channel,
+    }
+    dependencies["orders"] = {
+        "channel_prefix": settings.orders_channel_prefix,
+        "channels": orders_channels,
+    }
+    if settings.orders_service_base_url:
+        dependencies["orders"]["rest_base_url"] = settings.orders_service_base_url
+
+    market_data_channels = {
+        "dom": settings.market_data_dom_channel,
+        "ticker": settings.market_data_ticker_channel,
+        "bar": settings.market_data_bar_channel,
+    }
+    dependencies["market_data"] = {
+        "channel_prefix": settings.market_data_channel_prefix,
+        "channels": market_data_channels,
+    }
+    if settings.market_data_rest_base_url:
+        dependencies["market_data"]["rest_base_url"] = settings.market_data_rest_base_url
+
+    config_metadata = ServiceConfigMetadata(
+        rest=rest_config,
+        redis=redis_config,
+        extras={"dependencies": dependencies},
+    )
+    return build_service_metadata(
+        version=settings.version,
+        docs_url=settings.docs_url,
+        openapi_url=settings.openapi_url,
+        config=config_metadata,
+    )
 
 
 def _should_auto_configure_database(env: Mapping[str, str]) -> bool:
