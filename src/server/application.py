@@ -834,7 +834,7 @@ def create_app(
             "/auth/login",
             "/login",
             "/logout",
-            "/health",
+            "/healthz",
         ),
     )
 
