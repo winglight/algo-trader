@@ -627,6 +627,84 @@ async def test_market_data_client_ignores_price_scale_metadata() -> None:
     await client.aclose()
 
 
+@pytest.mark.anyio()
+async def test_market_data_client_handles_no_data_snapshots() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/market/subscription/start":
+            return httpx.Response(
+                200,
+                json={"subscription_id": "ES", "status": "created", "latest_ticker": None},
+            )
+        if path == "/market/ticker/latest":
+            return httpx.Response(
+                200,
+                json={
+                    "subscription_id": "ES",
+                    "symbol": "ES",
+                    "status": "no_data",
+                    "reason": "ib_no_data",
+                },
+            )
+        if path == "/market/bar/latest":
+            return httpx.Response(
+                200,
+                json={
+                    "subscription_id": "ES",
+                    "symbol": "ES",
+                    "status": "no_data",
+                    "reason": "ib_no_data",
+                    "timestamp": None,
+                    "open": None,
+                    "high": None,
+                    "low": None,
+                    "close": None,
+                },
+            )
+        if path == "/market/dom/latest":
+            return httpx.Response(
+                200,
+                json={
+                    "subscription_id": "ES",
+                    "symbol": "ES",
+                    "status": "no_data",
+                    "reason": "ib_no_data",
+                    "depth": 5,
+                    "bids": [],
+                    "asks": [],
+                },
+            )
+        if path == "/market/subscription":
+            return httpx.Response(200, json=[])
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    client = MarketDataServiceClient("http://market", transport=transport)
+
+    start_request = MarketDataSubscriptionStartRequest(symbol="ES", enable_bars=False)
+    await client.start_subscription(start_request)
+
+    ticker = await client.fetch_latest_ticker("ES")
+    assert ticker.status == "no_data"
+    assert ticker.reason == "ib_no_data"
+    assert ticker.last is None
+
+    price = await client.fetch_latest_price("ES")
+    assert price.price is None
+    assert price.price_source is None
+
+    bar = await client.fetch_latest_bar("ES")
+    assert bar.status == "no_data"
+    assert bar.reason == "ib_no_data"
+    assert bar.timestamp is None
+
+    dom = await client.fetch_latest_dom("ES")
+    assert dom.status == "no_data"
+    assert dom.depth == 5
+
+    await client.aclose()
+
+
 @pytest.fixture()
 def risk_app() -> Iterator[TestClient]:
     rule_payload = {

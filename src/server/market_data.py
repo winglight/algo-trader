@@ -650,11 +650,15 @@ class MarketLatestBarResponse(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
-    timestamp: datetime = Field(..., description="Timestamp of the bar in UTC")
-    open: float = Field(..., description="Open price")
-    high: float = Field(..., description="High price")
-    low: float = Field(..., description="Low price")
-    close: float = Field(..., description="Close price")
+    status: str = Field("ok", description="Snapshot status (ok, no_data, ...)" )
+    reason: str | None = Field(None, description="Optional reason when status != ok")
+    timestamp: datetime | None = Field(
+        None, description="Timestamp of the bar in UTC"
+    )
+    open: float | None = Field(None, description="Open price")
+    high: float | None = Field(None, description="High price")
+    low: float | None = Field(None, description="Low price")
+    close: float | None = Field(None, description="Close price")
     volume: float | None = Field(None, description="Volume for the interval")
     subscription_id: str = Field(..., description="Subscription identifier")
     symbol: str = Field(..., description="Instrument symbol")
@@ -668,6 +672,8 @@ class MarketLatestDOMResponse(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
+    status: str = Field("ok", description="Snapshot status (ok, no_data, ...)")
+    reason: str | None = Field(None, description="Optional reason when status != ok")
     subscription_id: str = Field(..., description="Subscription identifier")
     symbol: str = Field(..., description="Instrument symbol")
     timestamp: datetime | None = Field(
@@ -686,6 +692,8 @@ class MarketLatestTickerResponse(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
+    status: str = Field("ok", description="Snapshot status (ok, no_data, ...)")
+    reason: str | None = Field(None, description="Optional reason when status != ok")
     subscription_id: str = Field(..., description="Subscription identifier")
     symbol: str = Field(..., description="Instrument symbol")
     timestamp: datetime | None = Field(
