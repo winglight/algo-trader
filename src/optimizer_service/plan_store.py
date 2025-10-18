@@ -9,10 +9,14 @@ from typing import TYPE_CHECKING, Any, Mapping, Sequence
 from uuid import uuid4
 
 __all__ = [
+    "DEFAULT_STRATEGY_IDENTIFIER",
     "OptimizerPlan",
     "OptimizerPlanReport",
     "OptimizerPlanStore",
 ]
+
+
+DEFAULT_STRATEGY_IDENTIFIER = "optimizer-default-strategy"
 
 
 @dataclass(slots=True)
@@ -136,10 +140,14 @@ class OptimizerPlanStore:
         else:
             frequency_minutes = 1440
 
+        strategy = str(payload.get("strategy") or "").strip()
+        if not strategy:
+            strategy = DEFAULT_STRATEGY_IDENTIFIER
+
         candidate = OptimizerPlan(
             id=plan_id,
             name=str(payload.get("name") or "未命名计划"),
-            strategy=str(payload.get("strategy") or ""),
+            strategy=strategy,
             symbol=str(payload.get("symbol") or "").upper(),
             algorithm=str(payload.get("algorithm") or "grid"),
             base_metrics=list(payload.get("base_metrics") or []),
