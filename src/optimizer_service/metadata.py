@@ -113,28 +113,84 @@ def _parse_timestamp(token: str) -> datetime | None:
     return None
 
 
-def _extract_time_bounds(file_path: Path) -> tuple[datetime | None, datetime | None]:
-    start: datetime | None = None
-    end: datetime | None = None
-    candidates = _TIMESTAMP_PATTERN.findall(file_path.name)
+def _is_year_token(text: str) -> bool:
+    return len(text) == 4 and text.isdigit() and text.startswith("20")
+
+
+def _is_month_token(text: str) -> bool:
+    if len(text) != 2 or not text.isdigit():
+        return False
+    value = int(text)
+    return 1 <= value <= 12
+
+
+def _is_day_token(text: str) -> bool:
+    if len(text) != 2 or not text.isdigit():
+        return False
+    value = int(text)
+    return 1 <= value <= 31
+
+
+def _extract_directory_time_tokens(parts: Iterable[str]) -> list[str]:
+    tokens: list[str] = []
+    seen: set[str] = set()
+
+    def _add(token: str) -> None:
+        if token and token not in seen:
+            tokens.append(token)
+            seen.add(token)
+
+    normalised = []
+    for part in parts:
+        candidate = part.split("=", 1)[-1] if "=" in part else part
+        normalised.append(candidate)
+        digits = re.sub(r"[^0-9]", "", candidate)
+        if len(digits) >= 8:
+            _add(digits)
+
+    for idx in range(len(normalised) - 2):
+        year = re.sub(r"[^0-9]", "", normalised[idx])
+        month = re.sub(r"[^0-9]", "", normalised[idx + 1])
+        day = re.sub(r"[^0-9]", "", normalised[idx + 2])
+        if _is_year_token(year) and _is_month_token(month) and _is_day_token(day):
+            _add(year + month + day)
+
+    return tokens
+
+
+def _extract_time_bounds(
+    file_path: Path, *, base_dir: Path | None = None
+) -> tuple[datetime | None, datetime | None]:
+    candidates: list[str] = []
+
+    directory_parts: list[str] = []
+    if base_dir is not None:
+        try:
+            relative = file_path.relative_to(base_dir)
+            directory_parts = list(relative.parts[:-1])
+        except ValueError:
+            directory_parts = list(file_path.parts[:-1])
+    else:
+        directory_parts = list(file_path.parts[:-1])
+
+    candidates.extend(_extract_directory_time_tokens(directory_parts))
+
+    candidates.extend(_TIMESTAMP_PATTERN.findall(file_path.name))
+    candidates.extend(_EPOCH_PATTERN.findall(file_path.name))
+
+    moments = []
     for token in candidates:
         parsed = _parse_timestamp(token)
-        if parsed is None:
-            continue
-        if start is None:
-            start = parsed
-        elif end is None:
-            end = parsed
-    if start is None or end is None:
-        epoch_matches = _EPOCH_PATTERN.findall(file_path.name)
-        for token in epoch_matches:
-            parsed = _parse_timestamp(token)
-            if parsed is None:
-                continue
-            if start is None:
-                start = parsed
-            elif end is None:
-                end = parsed
+        if parsed is not None:
+            moments.append(parsed)
+
+    if not moments:
+        return None, None
+
+    start = min(moments)
+    end = max(moments)
+    if len(moments) == 1:
+        end = start
     return start, end
 
 
@@ -156,9 +212,9 @@ def _count_rows(path: Path) -> int | None:
     return None
 
 
-def _summarise_file(path: Path) -> _DomFileSummary:
+def _summarise_file(path: Path, *, base_dir: Path | None = None) -> _DomFileSummary:
     stats = path.stat()
-    start, end = _extract_time_bounds(path)
+    start, end = _extract_time_bounds(path, base_dir=base_dir)
     rows = _count_rows(path)
     return _DomFileSummary(
         path=path,
@@ -212,7 +268,10 @@ def describe_dom_storage(symbol: str, *, limit: int | None = None) -> dict[str, 
                 f"DOM storage for {normalised_symbol} not found under {dom_root}",
             )
 
-    files = [_summarise_file(path) for path in _iter_snapshot_files(target_dir)]
+    files = [
+        _summarise_file(path, base_dir=target_dir)
+        for path in _iter_snapshot_files(target_dir)
+    ]
     if not files:
         return {
             "symbol": normalised_symbol,
