@@ -122,7 +122,7 @@ class AtrTrailingConfigModel(BaseModel):
 
 
 class RiskRulePayload(BaseModel):
-    rule_id: str
+    rule_id: str | None = None
     symbol: str | None = Field(None, description="Symbol this rule applies to; null for global rules")
     enabled: bool = True
     position_limit: PositionLimitModel | None = None
@@ -156,8 +156,13 @@ class RiskRulePayload(BaseModel):
     )
 
     def to_domain(self) -> RiskRule:
+        identifier = (
+            self.rule_id
+            or (str(self.db_id) if self.db_id is not None else None)
+            or (self.symbol or str(uuid4()))
+        )
         return RiskRule(
-            rule_id=self.rule_id,
+            rule_id=str(identifier),
             symbol=self.symbol,
             enabled=self.enabled,
             position_limit=self.position_limit.to_domain() if self.position_limit else None,
