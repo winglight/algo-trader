@@ -9,6 +9,7 @@ import {
   runOptimizerPlanThunk,
   startOptimizerPlanThunk,
   stopOptimizerPlanThunk,
+  stopOptimizerTaskThunk,
   updateOptimizerPlanThunk
 } from '@store/thunks/optimizerPlans';
 
@@ -21,6 +22,8 @@ interface OptimizerPlansState {
   mutationError?: string;
   runStatus: RequestStatus;
   runError?: string;
+  stopTaskStatus: RequestStatus;
+  stopTaskError?: string;
   reports: Record<string, OptimizerPlanReport[]>;
   reportsStatus: RequestStatus;
   reportsError?: string;
@@ -36,6 +39,7 @@ const initialState: OptimizerPlansState = {
   selectedPlanId: null,
   mutationStatus: 'idle',
   runStatus: 'idle',
+  stopTaskStatus: 'idle',
   reports: {},
   reportsStatus: 'idle'
 };
@@ -134,6 +138,8 @@ const optimizerPlansSlice = createSlice({
       .addCase(runOptimizerPlanThunk.pending, (state) => {
         state.runStatus = 'loading';
         state.runError = undefined;
+        state.stopTaskStatus = 'idle';
+        state.stopTaskError = undefined;
       })
       .addCase(runOptimizerPlanThunk.fulfilled, (state, action) => {
         state.runStatus = 'succeeded';
@@ -151,6 +157,26 @@ const optimizerPlansSlice = createSlice({
       .addCase(runOptimizerPlanThunk.rejected, (state, action) => {
         state.runStatus = 'failed';
         state.runError = action.error.message;
+      })
+      .addCase(stopOptimizerTaskThunk.pending, (state) => {
+        state.stopTaskStatus = 'loading';
+        state.stopTaskError = undefined;
+      })
+      .addCase(stopOptimizerTaskThunk.fulfilled, (state, action) => {
+        state.stopTaskStatus = 'succeeded';
+        const { planId, taskId } = action.payload;
+        const planReports = state.reports[planId];
+        if (planReports) {
+          state.reports[planId] = planReports.map((report) =>
+            report.taskId === taskId
+              ? { ...report, state: report.state ?? 'stopping', completedAt: report.completedAt }
+              : report
+          );
+        }
+      })
+      .addCase(stopOptimizerTaskThunk.rejected, (state, action) => {
+        state.stopTaskStatus = 'failed';
+        state.stopTaskError = action.error.message;
       })
       .addCase(loadOptimizerPlanReports.pending, (state) => {
         state.reportsStatus = 'loading';
