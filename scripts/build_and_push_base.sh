@@ -1,7 +1,7 @@
 #!/bin/bash
 
-# Build and Push Base Image Script
-# This script builds the base image locally and pushes it to GitHub Container Registry
+# Build and Push Base Image to GitHub Container Registry (GHCR)
+# This script builds the base Docker image and pushes it to GHCR using GitHub CLI
 
 set -e
 
@@ -12,7 +12,6 @@ YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
-# Function to print colored output
 print_status() {
     echo -e "${BLUE}[INFO]${NC} $1"
 }
@@ -21,26 +20,40 @@ print_success() {
     echo -e "${GREEN}[SUCCESS]${NC} $1"
 }
 
-print_warning() {
-    echo -e "${YELLOW}[WARNING]${NC} $1"
-}
-
 print_error() {
     echo -e "${RED}[ERROR]${NC} $1"
 }
 
-# Check if GitHub username is provided
-if [ -z "$1" ]; then
-    print_error "请提供 GitHub 用户名作为参数"
-    echo "用法: $0 <github_username> [tag]"
-    echo "示例: $0 myusername latest"
+print_warning() {
+    echo -e "${YELLOW}[WARNING]${NC} $1"
+}
+
+# Check if GitHub CLI is installed
+if ! command -v gh &> /dev/null; then
+    print_error "GitHub CLI (gh) 未安装!"
+    print_status "请安装 GitHub CLI:"
+    echo "  macOS: brew install gh"
+    echo "  其他系统: https://cli.github.com/"
     exit 1
 fi
 
-GITHUB_USERNAME="$1"
-TAG="${2:-latest}"
-REGISTRY="ghcr.io"
-IMAGE_NAME="$REGISTRY/$GITHUB_USERNAME/algo-trader/algo-trader-base"
+# Check if user is authenticated with GitHub CLI
+if ! gh auth status &> /dev/null; then
+    print_error "GitHub CLI 未认证!"
+    print_status "请先运行: gh auth login"
+    print_status "选择 HTTPS 协议并授权 'write:packages' 权限"
+    exit 1
+fi
+
+# Get GitHub username from gh CLI
+GITHUB_USERNAME=$(gh api user --jq '.login' 2>/dev/null)
+if [ -z "$GITHUB_USERNAME" ]; then
+    print_error "无法获取 GitHub 用户名"
+    exit 1
+fi
+
+TAG="${1:-latest}"
+IMAGE_NAME="ghcr.io/$GITHUB_USERNAME/algo-trader/algo-trader-base"
 
 print_status "开始构建基础镜像..."
 print_status "GitHub 用户名: $GITHUB_USERNAME"
@@ -52,23 +65,14 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 cd "$PROJECT_ROOT"
 
-print_status "项目根目录: $PROJECT_ROOT"
-
-# Check if user is logged in to GitHub Container Registry
-print_status "检查 GitHub Container Registry 登录状态..."
-if ! docker info | grep -q "ghcr.io"; then
-    print_warning "请先登录到 GitHub Container Registry:"
-    echo "echo \$GITHUB_TOKEN | docker login ghcr.io -u $GITHUB_USERNAME --password-stdin"
-    echo ""
-    echo "或者使用个人访问令牌:"
-    echo "docker login ghcr.io -u $GITHUB_USERNAME"
-    echo ""
-    read -p "是否继续构建? (y/N): " -n 1 -r
-    echo
-    if [[ ! $REPLY =~ ^[Yy]$ ]]; then
-        print_error "构建已取消"
-        exit 1
-    fi
+# Login to GHCR using GitHub CLI token
+print_status "使用 GitHub CLI 登录到 GHCR..."
+if gh auth token | docker login ghcr.io -u "$GITHUB_USERNAME" --password-stdin; then
+    print_success "GHCR 登录成功!"
+else
+    print_error "GHCR 登录失败!"
+    print_status "请确保 GitHub CLI 已正确认证并具有 'write:packages' 权限"
+    exit 1
 fi
 
 # Build the base image
