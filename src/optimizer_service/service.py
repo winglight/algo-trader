@@ -163,15 +163,34 @@ class OptimizerService:
 
         job_id = request.job_id or str(uuid4())
         parameter_space = request.parameter_space.copy()
+        metadata = dict(request.metadata)
+        strategy_id = request.strategy_id
+        metadata.setdefault("strategy", strategy_id)
+        metadata.setdefault("strategy_id", strategy_id)
+        plan_identifier: str | None = request.plan_id
+        if plan_identifier is None:
+            plan_metadata = metadata.get("plan_id")
+            if isinstance(plan_metadata, str) and plan_metadata.strip():
+                plan_identifier = plan_metadata.strip()
+            else:
+                plan_payload = metadata.get("plan")
+                if isinstance(plan_payload, Mapping):
+                    plan_value = plan_payload.get("id")
+                    if isinstance(plan_value, str) and plan_value.strip():
+                        plan_identifier = plan_value.strip()
+        if plan_identifier is None or not str(plan_identifier).strip():
+            plan_identifier = job_id
+        metadata.setdefault("plan_id", plan_identifier)
         async with self._lock:
             if job_id in self._jobs:
                 raise ValueError(f"job {job_id} already exists")
             record = OptimizerJobEntity(
                 job_id=job_id,
+                plan_id=str(plan_identifier),
                 strategy_id=request.strategy_id,
                 objective=request.objective,
                 parameter_space=parameter_space,
-                metadata=dict(request.metadata),
+                metadata=metadata,
                 status=OptimizerJobStatus.PENDING,
                 progress=0.0,
                 created_at=datetime.now(timezone.utc),
@@ -344,6 +363,8 @@ class OptimizerService:
             "objective": record.objective,
             "updated_at": record.updated_at.isoformat(),
         }
+        payload = dict(payload)
+        payload.setdefault("plan_id", record.plan_id)
         try:
             await self._publisher.publish(self.settings.progress_channel, payload)
         except Exception:  # pragma: no cover - logging only
@@ -360,6 +381,7 @@ class OptimizerService:
             "objective": snapshot.objective,
             "updated_at": snapshot.updated_at.isoformat(),
         }
+        payload.setdefault("plan_id", snapshot.plan_id)
         if snapshot.result is not None:
             payload["result"] = {
                 "best_parameters": dict(snapshot.result.best_parameters),

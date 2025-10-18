@@ -421,6 +421,7 @@ def _build_job_request_from_plan(plan: OptimizerPlan) -> OptimizerJobRequest:
         parameter_space=parameter_space,
         objective=objective,
         metadata=metadata,
+        plan_id=plan.id,
     )
 
 
