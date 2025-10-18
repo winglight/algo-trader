@@ -150,6 +150,39 @@ def test_dom_dataset_loader_errors_when_insufficient_data(tmp_path) -> None:
         loader.load("ES")
 
 
+def test_dom_dataset_loader_ignores_corrupted_files(tmp_path) -> None:
+    timestamps = [
+        datetime(2024, 5, 20, 9, 0, 0),
+        datetime(2024, 5, 20, 9, 0, 1),
+        datetime(2024, 5, 20, 9, 0, 2),
+    ]
+    rows = [
+        {
+            "subscription_id": "ES-TEST",
+            "symbol": "ES",
+            "exchange": "CME",
+            "currency": "USD",
+            "timestamp": ts,
+            "mid_price": 4200.0 + idx,
+            "best_bid_price": 4199.5 + idx,
+            "best_ask_price": 4200.5 + idx,
+            "date": ts.date().isoformat(),
+        }
+        for idx, ts in enumerate(timestamps)
+    ]
+
+    partition = tmp_path / "dom" / "symbol=ES" / "date=2024-05-20"
+    partition.mkdir(parents=True)
+    _write_parquet_snapshot(partition / "dom-003.parquet", rows)
+    (partition / "dom-003.parquet.corrupted").write_bytes(b"not-a-parquet-file")
+
+    loader = DOMDatasetLoader(base_path=tmp_path, dom_subdirectory="dom", minimum_points=3)
+    dataset = loader.load("ES")
+
+    assert isinstance(dataset, BacktestDataset)
+    assert len(dataset.prices) == len(timestamps)
+
+
 @pytest.mark.anyio
 async def test_dom_loader_reads_persisted_snapshots(tmp_path) -> None:
     pytest.importorskip("pyarrow")
