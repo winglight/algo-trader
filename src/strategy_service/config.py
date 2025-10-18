@@ -55,6 +55,19 @@ class StrategyServiceSettings:
     orders_channel_prefix: str = ""
     orders_status_channel: str = "orders.status"
     orders_fill_channel: str = "orders.fill"
+    service_registry_enabled: bool = True
+    service_registry_name: str = "strategy"
+    service_registry_scheme: str = "http"
+    service_registry_host: str = "127.0.0.1"
+    service_registry_port: int = 8104
+    service_registry_url: str | None = None
+    service_registry_key: str = "services:registry"
+    service_registry_heartbeat: float = 30.0
+    service_discovery_enabled: bool = True
+    service_discovery_registry_key: str = "services:registry"
+    orders_service_name: str = "orders"
+    risk_service_name: str = "risk"
+    market_data_service_name: str = "market-data"
 
 
 def _split_env_list(value: str | None) -> tuple[str, ...]:
@@ -75,6 +88,15 @@ def _coerce_float(value: str | None, *, default: float) -> float:
     try:
         return float(value)
     except ValueError:
+        return default
+
+
+def _coerce_int(value: str | None, *, default: int) -> int:
+    if value is None or value.strip() == "":
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
         return default
 
 
@@ -146,6 +168,21 @@ def load_strategy_example_defaults() -> dict[str, str]:
         "STRATEGY_ORDERS_CHANNEL_PREFIX": defaults.orders_channel_prefix,
         "STRATEGY_ORDERS_STATUS_CHANNEL": defaults.orders_status_channel,
         "STRATEGY_ORDERS_FILL_CHANNEL": defaults.orders_fill_channel,
+        "STRATEGY_SERVICE_REGISTRY_ENABLED": defaults.service_registry_enabled,
+        "STRATEGY_SERVICE_REGISTRY_NAME": defaults.service_registry_name,
+        "STRATEGY_SERVICE_REGISTRY_SCHEME": defaults.service_registry_scheme,
+        "STRATEGY_SERVICE_REGISTRY_HOST": defaults.service_registry_host,
+        "STRATEGY_SERVICE_REGISTRY_PORT": defaults.service_registry_port,
+        "STRATEGY_SERVICE_REGISTRY_URL": defaults.service_registry_url,
+        "STRATEGY_SERVICE_REGISTRY_KEY": defaults.service_registry_key,
+        "STRATEGY_SERVICE_REGISTRY_HEARTBEAT": defaults.service_registry_heartbeat,
+        "STRATEGY_SERVICE_DISCOVERY_ENABLED": defaults.service_discovery_enabled,
+        "STRATEGY_SERVICE_DISCOVERY_REGISTRY_KEY": (
+            defaults.service_discovery_registry_key
+        ),
+        "STRATEGY_ORDERS_SERVICE_NAME": defaults.orders_service_name,
+        "STRATEGY_RISK_SERVICE_NAME": defaults.risk_service_name,
+        "STRATEGY_MARKET_DATA_SERVICE_NAME": defaults.market_data_service_name,
     }
 
     if defaults.market_data_rest_instruments:
@@ -337,6 +374,53 @@ def load_strategy_service_settings(
     orders_fill_channel = env_map.get(
         "STRATEGY_ORDERS_FILL_CHANNEL", defaults.orders_fill_channel
     )
+    service_registry_enabled = _coerce_bool(
+        env_map.get("STRATEGY_SERVICE_REGISTRY_ENABLED"),
+        default=defaults.service_registry_enabled,
+    )
+    service_registry_name = env_map.get(
+        "STRATEGY_SERVICE_REGISTRY_NAME", defaults.service_registry_name
+    )
+    service_registry_scheme = env_map.get(
+        "STRATEGY_SERVICE_REGISTRY_SCHEME", defaults.service_registry_scheme
+    )
+    service_registry_host = env_map.get(
+        "STRATEGY_SERVICE_REGISTRY_HOST", defaults.service_registry_host
+    )
+    service_registry_port = _coerce_int(
+        env_map.get("STRATEGY_SERVICE_REGISTRY_PORT"),
+        default=defaults.service_registry_port,
+    )
+    service_registry_url = (
+        env_map.get(
+            "STRATEGY_SERVICE_REGISTRY_URL", defaults.service_registry_url or ""
+        )
+        or None
+    )
+    service_registry_key = env_map.get(
+        "STRATEGY_SERVICE_REGISTRY_KEY", defaults.service_registry_key
+    )
+    service_registry_heartbeat = _coerce_float(
+        env_map.get("STRATEGY_SERVICE_REGISTRY_HEARTBEAT"),
+        default=defaults.service_registry_heartbeat,
+    )
+    service_discovery_enabled = _coerce_bool(
+        env_map.get("STRATEGY_SERVICE_DISCOVERY_ENABLED"),
+        default=defaults.service_discovery_enabled,
+    )
+    service_discovery_registry_key = env_map.get(
+        "STRATEGY_SERVICE_DISCOVERY_REGISTRY_KEY",
+        defaults.service_discovery_registry_key,
+    )
+    orders_service_name = env_map.get(
+        "STRATEGY_ORDERS_SERVICE_NAME", defaults.orders_service_name
+    )
+    risk_service_name = env_map.get(
+        "STRATEGY_RISK_SERVICE_NAME", defaults.risk_service_name
+    )
+    market_data_service_name = env_map.get(
+        "STRATEGY_MARKET_DATA_SERVICE_NAME", defaults.market_data_service_name
+    )
 
     return StrategyServiceSettings(
         app_name=app_name,
@@ -375,4 +459,17 @@ def load_strategy_service_settings(
         orders_channel_prefix=orders_channel_prefix,
         orders_status_channel=orders_status_channel,
         orders_fill_channel=orders_fill_channel,
+        service_registry_enabled=service_registry_enabled,
+        service_registry_name=service_registry_name,
+        service_registry_scheme=service_registry_scheme,
+        service_registry_host=service_registry_host,
+        service_registry_port=service_registry_port,
+        service_registry_url=service_registry_url,
+        service_registry_key=service_registry_key,
+        service_registry_heartbeat=service_registry_heartbeat,
+        service_discovery_enabled=service_discovery_enabled,
+        service_discovery_registry_key=service_discovery_registry_key,
+        orders_service_name=orders_service_name,
+        risk_service_name=risk_service_name,
+        market_data_service_name=market_data_service_name,
     )
