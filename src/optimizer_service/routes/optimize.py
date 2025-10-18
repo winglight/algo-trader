@@ -13,7 +13,6 @@ from fastapi import APIRouter, HTTPException, Query, Request, status
 from ..metadata import describe_dom_storage, list_dom_symbols
 from ..models import OptimizerJobRequest, OptimizerParameterSpace
 from ..plan_store import (
-    DEFAULT_STRATEGY_IDENTIFIER,
     OptimizerPlan,
     OptimizerPlanStore,
 )
@@ -34,6 +33,8 @@ from ..schemas import (
 )
 from ..generation import StrategyGenerationError
 from .tasks import _get_service
+
+_SIMULATOR_STRATEGY_ID = "VECTOR_SIGNAL_ENGINE"
 
 __all__ = ["router", "compat_router"]
 
@@ -381,7 +382,7 @@ async def run_plan(plan_id: str, request: Request) -> OptimizerPlanRunResponse:
 def _build_job_request_from_plan(plan: OptimizerPlan) -> OptimizerJobRequest:
     """Construct an :class:`OptimizerJobRequest` from ``plan`` settings."""
 
-    strategy_id = str(plan.strategy or "").strip() or DEFAULT_STRATEGY_IDENTIFIER
+    strategy_id = _SIMULATOR_STRATEGY_ID
 
     parameters = dict(plan.parameters or {})
     parameter_space_raw = parameters.get("parameter_space")
