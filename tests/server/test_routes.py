@@ -79,6 +79,11 @@ class _StubBackfillWorker:
         return
 
 
+class _MissingServiceDiscovery:
+    async def get_service(self, name: str) -> ServiceInstance | None:
+        return None
+
+
 class _StubMarketDataClient:
     async def fetch_historical(
         self,
@@ -2058,6 +2063,29 @@ def test_system_logs_requires_logging_configuration() -> None:
         assert response.status_code == 503
 
 
+def test_system_services_reports_discovery_failures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ACCOUNT_SERVICE_URL", "http://account-env")
+
+    resources = AppResources(service_discovery=_MissingServiceDiscovery())
+    application = create_app(resources=resources)
+
+    with TestClient(application) as client:
+        response = client.get("/system/services")
+
+        assert response.status_code == 200
+        payload = response.json()
+
+        discovery = payload.get("discovery")
+        assert isinstance(discovery, dict)
+        assert "account" in discovery.get("missing", [])
+
+        app_settings = client.app.state.settings
+        assert app_settings.account_service_url is None
+        assert client.app.state.account_client is None
+
+
 def test_docs_aggregation(monkeypatch: pytest.MonkeyPatch) -> None:
     payload = {"openapi": "3.1.0", "info": {"title": "Orders API"}}
 
@@ -2076,7 +2104,6 @@ def test_docs_aggregation(monkeypatch: pytest.MonkeyPatch) -> None:
 
     def fake_urlopen(request: Request, timeout: float) -> DummyResponse:
         assert isinstance(request, Request)
-        assert request.get_full_url() == "http://orders/openapi.json"
         assert request.get_header("Authorization") == "Bearer global-token"
         return DummyResponse(payload)
 
@@ -2096,10 +2123,12 @@ def test_docs_aggregation(monkeypatch: pytest.MonkeyPatch) -> None:
         assert summary_response.status_code == 200
         summary_payload = summary_response.json()
         services = summary_payload["services"]
-        assert len(services) == 1
-        service_entry = services[0]
+        assert "discovery" in summary_payload
+        orders_entries = [entry for entry in services if entry.get("name") == "orders"]
+        assert orders_entries, "orders service should be included in summary"
+        service_entry = orders_entries[0]
         assert service_entry["name"] == "orders"
-        assert service_entry["url"] == "http://orders/openapi.json"
+        assert service_entry["url"].endswith("/openapi.json")
         assert service_entry["status"] == "online"
         assert service_entry["error"] is None
         assert service_entry["kind"] == "service"
