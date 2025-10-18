@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import Counter, deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Iterable, Mapping, MutableMapping, Protocol, Sequence, TYPE_CHECKING
 
@@ -293,6 +293,38 @@ class RiskService:
         if price is None:
             return None
         return price.best_price()
+
+    async def deactivate_rules_for_symbols(
+        self, symbols: Iterable[str]
+    ) -> Sequence[RiskRule]:
+        """Disable any active rules that target the provided symbols."""
+
+        symbol_set = {str(symbol) for symbol in symbols if symbol}
+        if not symbol_set:
+            return ()
+
+        disabled: list[RiskRule] = []
+        async with self._lock:
+            for rule in self.engine.list_rules():
+                if not rule.enabled:
+                    continue
+                if rule.symbol is None or rule.symbol not in symbol_set:
+                    continue
+                pending = replace(rule, enabled=False)
+                stored = pending
+                if self._repository is not None:
+                    stored = await self._repository.upsert_rule(pending)
+                self.engine.upsert_rule(stored)
+                disabled.append(stored)
+
+        if disabled:
+            LOGGER.info(
+                "Deactivated risk rules after flat positions | symbols=%s rule_ids=%s",
+                sorted(symbol_set),
+                [rule.rule_id for rule in disabled],
+            )
+
+        return tuple(disabled)
 
     async def evaluate_position(self, context: PositionRiskContext) -> Sequence[RiskEvent]:
         async with self._lock:
