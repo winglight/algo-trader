@@ -7,10 +7,20 @@ import logging
 from collections import Counter, deque
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Iterable, Mapping, MutableMapping, Protocol, Sequence, TYPE_CHECKING
+from typing import (
+    Any,
+    Callable,
+    Iterable,
+    Mapping,
+    MutableMapping,
+    Protocol,
+    Sequence,
+    TYPE_CHECKING,
+)
 
 from sqlalchemy.exc import IntegrityError
 
+from ..common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
 from ..orders.models import OrderSource
 from ..risk.engine import (
     OrderEvaluationContext,
@@ -208,6 +218,13 @@ class RiskService:
         )
         self._lock = asyncio.Lock()
         self._order_queue: deque[_PendingOrder] = deque()
+        self._market_data_helper: MarketDataSubscriptionBootstrapper | None = None
+        self._market_data_owner_id: str | None = None
+        self._market_data_throttles: dict[str, float | None] = {}
+        self._market_data_metadata_factory: (
+            Callable[[str, str | None, frozenset[str]], Mapping[str, Any]] | None
+        ) = None
+        self._active_rule_subscriptions: dict[tuple[str, str | None], set[str]] = {}
 
     def set_publisher(self, publisher: Publisher | None) -> None:
         self._publisher = publisher
@@ -221,14 +238,171 @@ class RiskService:
     def set_state_store(self, store: "RiskStateStore" | None) -> None:
         self._state_store = store
 
+    def configure_market_data_helper(
+        self,
+        helper: MarketDataSubscriptionBootstrapper | None,
+        *,
+        owner_id: str | None = None,
+        throttles: Mapping[str, float | None] | None = None,
+        metadata_factory: Callable[[str, str | None, frozenset[str]], Mapping[str, Any]]
+        | None = None,
+    ) -> None:
+        """Configure the bootstrapper used to manage market data subscriptions."""
+
+        self._market_data_helper = helper
+        self._market_data_owner_id = owner_id
+        self._market_data_throttles = dict(throttles or {})
+        self._market_data_metadata_factory = metadata_factory
+
     async def startup(self) -> None:
         async with self._lock:
             if self._repository is not None:
                 rules = await self._repository.list_rules()
                 self.engine.replace_rules(rules)
+            await self._sync_market_data_subscriptions_locked()
 
     async def shutdown(self) -> None:  # pragma: no cover - placeholder for parity
+        async with self._lock:
+            await self._release_all_market_data_subscriptions_locked()
         return None
+
+    def _normalize_symbol(self, symbol: str | None) -> str | None:
+        if symbol is None:
+            return None
+        cleaned = symbol.strip().upper()
+        return cleaned or None
+
+    def _normalize_timeframe(self, timeframe: str | None) -> str | None:
+        if timeframe is None:
+            return None
+        cleaned = timeframe.strip().lower()
+        if not cleaned:
+            return None
+        if cleaned.startswith("bar_"):
+            return cleaned
+        if cleaned[0].isdigit():
+            return f"bar_{cleaned}"
+        return cleaned
+
+    def _collect_rule_subscription_targets(self) -> dict[tuple[str, str | None], set[str]]:
+        targets: dict[tuple[str, str | None], set[str]] = {}
+        for rule in self.engine.list_rules():
+            if not rule.enabled:
+                continue
+            symbol = self._normalize_symbol(rule.symbol)
+            if not symbol:
+                continue
+            timeframe = None
+            atr_params = rule.atr_params
+            if isinstance(atr_params, Mapping):
+                timeframe = atr_params.get("timeframe") or atr_params.get("bar_timeframe")
+            timeframe = self._normalize_timeframe(timeframe)
+            key = (symbol, timeframe)
+            bucket = targets.setdefault(key, set())
+            bucket.add(rule.rule_id)
+        return targets
+
+    def _resolve_throttles(self, symbol: str, timeframe: str | None) -> Mapping[str, float | None]:
+        if self._market_data_throttles:
+            return self._market_data_throttles
+        if self.settings.market_data_dom_throttle_seconds is None and (
+            self.settings.market_data_ticker_throttle_seconds is None
+            and self.settings.market_data_bar_throttle_seconds is None
+        ):
+            return {}
+        throttles: dict[str, float | None] = {}
+        if self.settings.market_data_dom_throttle_seconds is not None:
+            throttles["dom"] = self.settings.market_data_dom_throttle_seconds
+        if self.settings.market_data_ticker_throttle_seconds is not None:
+            throttles["ticker"] = self.settings.market_data_ticker_throttle_seconds
+        if self.settings.market_data_bar_throttle_seconds is not None:
+            throttles["bar"] = self.settings.market_data_bar_throttle_seconds
+        self._market_data_throttles = throttles
+        return throttles
+
+    def _build_subscription_metadata(
+        self, symbol: str, timeframe: str | None, rule_ids: set[str]
+    ) -> Mapping[str, str]:
+        metadata: dict[str, str] = {"source": "risk-service", "symbol": symbol}
+        if rule_ids:
+            metadata["rules"] = ",".join(sorted(rule_ids))
+        if self._market_data_metadata_factory is not None:
+            try:
+                custom = self._market_data_metadata_factory(
+                    symbol, timeframe, frozenset(rule_ids)
+                )
+            except Exception:  # pragma: no cover - defensive hook
+                LOGGER.exception("Risk market data metadata factory raised an exception")
+            else:
+                for key, value in custom.items():
+                    if value is None:
+                        continue
+                    metadata[str(key)] = str(value)
+        return metadata
+
+    async def _sync_market_data_subscriptions_locked(self) -> None:
+        helper = self._market_data_helper
+        owner_id = self._market_data_owner_id
+        if helper is None or not owner_id:
+            return
+
+        desired = self._collect_rule_subscription_targets()
+        throttles_cache: dict[tuple[str, str | None], Mapping[str, float | None]] = {}
+
+        current_keys = set(self._active_rule_subscriptions.keys())
+        desired_keys = set(desired.keys())
+
+        to_release = current_keys - desired_keys
+        to_ensure = desired_keys - current_keys
+
+        for symbol, timeframe in to_release:
+            try:
+                await helper.release_subscription(owner_id, symbol, timeframe)
+            finally:
+                self._active_rule_subscriptions.pop((symbol, timeframe), None)
+
+        for symbol, timeframe in to_ensure:
+            throttles = throttles_cache.get((symbol, timeframe))
+            if throttles is None:
+                throttles = self._resolve_throttles(symbol, timeframe)
+                throttles_cache[(symbol, timeframe)] = throttles
+            if not throttles:
+                continue
+            rule_ids = desired[(symbol, timeframe)]
+            metadata = self._build_subscription_metadata(symbol, timeframe, rule_ids)
+            await helper.ensure_subscription(
+                owner_id,
+                symbol,
+                timeframe,
+                throttles,
+                metadata=metadata,
+            )
+            self._active_rule_subscriptions[(symbol, timeframe)] = set(rule_ids)
+
+        for key in desired_keys & current_keys:
+            # Keep metadata aligned for diagnostic purposes.
+            self._active_rule_subscriptions[key] = set(desired[key])
+
+    async def refresh_market_data_subscriptions(self) -> None:
+        async with self._lock:
+            await self._sync_market_data_subscriptions_locked()
+
+    async def _release_all_market_data_subscriptions_locked(self) -> None:
+        helper = self._market_data_helper
+        owner_id = self._market_data_owner_id
+        if helper is None or not owner_id:
+            self._active_rule_subscriptions.clear()
+            return
+        for symbol, timeframe in list(self._active_rule_subscriptions.keys()):
+            try:
+                await helper.release_subscription(owner_id, symbol, timeframe)
+            except Exception:  # pragma: no cover - defensive cleanup
+                LOGGER.exception(
+                    "Failed to release market data subscription for %s (%s)",
+                    symbol,
+                    timeframe,
+                )
+        self._active_rule_subscriptions.clear()
 
     async def list_rules(self) -> Sequence[RiskRule]:
         async with self._lock:
@@ -261,6 +435,7 @@ class RiskService:
                             ) from exc
                     raise RiskRuleConflictError(rule.symbol, rule.rule_id) from exc
             self.engine.upsert_rule(stored)
+            await self._sync_market_data_subscriptions_locked()
             return stored
 
     async def remove_rule(self, rule_id: str) -> None:
@@ -268,6 +443,7 @@ class RiskService:
             if self._repository is not None:
                 await self._repository.delete_rule(rule_id)
             self.engine.remove_rule(rule_id)
+            await self._sync_market_data_subscriptions_locked()
 
     async def evaluate_order(self, context: OrderEvaluationContext) -> RiskDecision:
         async with self._lock:
@@ -316,6 +492,8 @@ class RiskService:
                     stored = await self._repository.upsert_rule(pending)
                 self.engine.upsert_rule(stored)
                 disabled.append(stored)
+            if disabled:
+                await self._sync_market_data_subscriptions_locked()
 
         if disabled:
             LOGGER.info(
