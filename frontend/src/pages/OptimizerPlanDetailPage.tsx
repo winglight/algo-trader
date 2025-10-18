@@ -6,7 +6,6 @@ import OptimizerPlanDetail from '@features/optimizerPlans/OptimizerPlanDetail';
 import OptimizerPlanReportsModal from '@features/optimizerPlans/OptimizerPlanReportsModal';
 import OptimizerJobList from '@features/optimizer/components/OptimizerJobList';
 import OptimizerJobDetail from '@features/optimizer/components/OptimizerJobDetail';
-import type { OptimizerJobItem } from '@features/optimizer/types';
 import useOptimizerJobsSync from '@features/optimizer/hooks/useOptimizerJobsSync';
 import PageHeader from './components/PageHeader';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
@@ -27,35 +26,6 @@ import {
 } from '@store/thunks/optimizer';
 import { selectOptimizerJob } from '@store/slices/optimizerSlice';
 import styles from './PageLayout.module.css';
-
-const extractPlanId = (metadata: Record<string, unknown> | null | undefined): string | null => {
-  if (!metadata) {
-    return null;
-  }
-  const direct = metadata.planId ?? metadata.plan_id;
-  if (typeof direct === 'string' && direct.trim()) {
-    return direct.trim();
-  }
-  const nestedPlan = metadata.plan;
-  if (nestedPlan && typeof nestedPlan === 'object') {
-    const nestedId = (nestedPlan as { id?: unknown }).id;
-    if (typeof nestedId === 'string' && nestedId.trim()) {
-      return nestedId.trim();
-    }
-  }
-  return null;
-};
-
-const isJobFromPlan = (job: OptimizerJobItem, planId: string | undefined): boolean => {
-  if (!planId) {
-    return false;
-  }
-  if (job.planId === planId) {
-    return true;
-  }
-  const resolved = extractPlanId(job.metadata);
-  return resolved === planId;
-};
 
 function OptimizerPlanDetailPage() {
   useOptimizerJobsSync();
@@ -80,7 +50,7 @@ function OptimizerPlanDetailPage() {
   const [reportsModalOpen, setReportsModalOpen] = useState(false);
 
   const planJobs = useMemo(
-    () => jobs.filter((job) => isJobFromPlan(job, planId)),
+    () => jobs.filter((job) => job.planId === planId),
     [jobs, planId]
   );
   const selectedJob = useMemo(

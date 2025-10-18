@@ -35,3 +35,25 @@ const mappedFallback = mapOptimizerJobPayload(fallbackPayload);
 if (mappedFallback.planId !== 'fallback-job') {
   throw new Error('在缺少 plan 标识时应回退到 job_id 以保持可追踪性');
 }
+
+const metadataStrategyPayload: Payload = {
+  job_id: 'job-with-strategy-metadata',
+  metadata: { strategy_id: 'strategy-from-metadata' }
+};
+
+const mappedStrategyMetadata = mapOptimizerJobPayload(metadataStrategyPayload);
+
+if (mappedStrategyMetadata.strategyId !== 'strategy-from-metadata') {
+  throw new Error('当缺少显式字段时应从 metadata.strategy_id 读取 strategyId');
+}
+
+const nestedStrategyPayload: Payload = {
+  job_id: 'job-with-nested-strategy',
+  metadata: { strategy: { id: 'nested-strategy' } }
+};
+
+const mappedNestedStrategy = mapOptimizerJobPayload(nestedStrategyPayload);
+
+if (mappedNestedStrategy.strategyId !== 'nested-strategy') {
+  throw new Error('当 strategy 嵌套在 metadata.strategy.id 时应正确提取');
+}

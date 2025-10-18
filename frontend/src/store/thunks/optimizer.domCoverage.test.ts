@@ -15,6 +15,7 @@ const assert = (condition: unknown, message: string): void => {
 const createState = (jobs: Array<{ id: string; symbol?: string }>, token = 'token'): RootState => {
   const optimizerJobs = jobs.map(({ id, symbol }) => ({
     id,
+    planId: id,
     strategyId: 'demo-strategy',
     objective: 'sharpe',
     status: 'completed' as const,
