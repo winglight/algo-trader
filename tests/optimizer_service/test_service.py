@@ -77,6 +77,23 @@ class InMemoryPlanRepository:
 
 
 @pytest.mark.anyio("asyncio")
+async def test_submit_job_without_plan_id_is_rejected() -> None:
+    settings = OptimizerServiceSettings()
+    service = OptimizerService(settings=settings)
+    request = OptimizerJobRequest(
+        strategy_id="mean-reversion",
+        parameter_space=OptimizerParameterSpace(
+            base={"alpha": [0.1]},
+            features={},
+        ),
+        metadata={"window": 10},
+    )
+
+    with pytest.raises(ValueError, match="plan_id is required"):
+        await service.submit_job(request)
+
+
+@pytest.mark.anyio("asyncio")
 async def test_submit_job_enqueues_task() -> None:
     settings = OptimizerServiceSettings()
     service = OptimizerService(settings=settings)
@@ -87,15 +104,19 @@ async def test_submit_job_enqueues_task() -> None:
             features={},
         ),
         metadata={"window": 20},
+        plan_id="plan-basic",
     )
 
     snapshot = await service.submit_job(request)
 
     assert snapshot.status is OptimizerJobStatus.PENDING
+    assert snapshot.plan_id == "plan-basic"
     assert service.queue.size() == 1
 
     message = await service.queue.dequeue()
     assert message.payload["job_id"] == snapshot.job_id
+    assert message.payload["plan_id"] == "plan-basic"
+    assert message.payload["metadata"]["plan_id"] == "plan-basic"
     await service.queue.ack(message.id)
 
 
@@ -114,6 +135,7 @@ async def test_worker_processes_job_and_publishes_progress() -> None:
             features={},
         ),
         metadata={"lookback": 50},
+        plan_id="plan-progress",
     )
 
     snapshot = await service.submit_job(request)
@@ -142,6 +164,9 @@ async def test_worker_processes_job_and_publishes_progress() -> None:
     channels = {channel for channel, _ in publisher.messages}
     assert settings.progress_channel in channels
     assert settings.result_channel in channels
+    assert any(
+        message[1]["plan_id"] == "plan-progress" for message in publisher.messages
+    )
     assert any(
         message[1]["progress"] > 0.5
         for message in publisher.messages
@@ -237,6 +262,7 @@ async def test_run_plan_enqueues_job_and_updates_report() -> None:
 
     message = await service.queue.dequeue()
     assert message.payload["job_id"] == response.report.job_id
+    assert message.payload["plan_id"] == plan.id
     assert message.payload["metadata"]["plan_id"] == plan.id
 
     await service.handle_queue_message(message)
@@ -286,6 +312,7 @@ async def test_run_plan_without_strategy_uses_default_identifier() -> None:
     message = await service.queue.dequeue()
     assert message.payload["strategy_id"] == _SIMULATOR_STRATEGY_ID
     assert message.payload["metadata"]["strategy"] == _SIMULATOR_STRATEGY_ID
+    assert message.payload["plan_id"] == plan.id
 
     await service.handle_queue_message(message)
     await service.queue.ack(message.id)
