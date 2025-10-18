@@ -80,6 +80,7 @@ const updateJob = (
   if (index === -1) {
     const created: OptimizerJobItem = {
       id: payload.id,
+      planId: payload.changes.planId ?? payload.id,
       strategyId: 'unknown-strategy',
       objective: 'sharpe',
       status: (payload.changes.status ?? 'pending') as OptimizerJobStatus,
@@ -102,6 +103,7 @@ const updateJob = (
   state.jobs[index] = {
     ...existing,
     ...payload.changes,
+    planId: payload.changes.planId ?? existing.planId,
     metadata: payload.changes.metadata ?? existing.metadata,
     parameterSpace: payload.changes.parameterSpace ?? existing.parameterSpace,
     result: payload.changes.result ?? existing.result,

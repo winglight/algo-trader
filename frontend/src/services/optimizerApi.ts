@@ -23,6 +23,7 @@ export interface OptimizerParameterSpacePayload {
 
 export interface OptimizerJobPayload {
   job_id?: string;
+  plan_id?: string | null;
   strategy_id?: string;
   objective?: string;
   status?: string;
@@ -549,10 +550,14 @@ const mapJobPayload = (payload: OptimizerJobPayload): OptimizerJobItem => {
     ? payload.updated_at
     : createdAt;
   const metadata = normalizeRecord(payload.metadata ?? {});
+  const planId = typeof payload.plan_id === 'string' && payload.plan_id
+    ? payload.plan_id
+    : normalizeString(metadata.planId ?? metadata.plan_id) ?? jobId;
   const parameterSpace = normalizeParameterSpacePayload(payload.parameter_space ?? {});
   const result = mapResult(payload.result);
   return {
     id: jobId,
+    planId,
     strategyId,
     objective,
     status: toStatus(payload.status),

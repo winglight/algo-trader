@@ -87,7 +87,7 @@ CREATE INDEX idx_risk_rules_enabled ON risk_rules (enabled);
 CREATE TABLE IF NOT EXISTS optimizer_jobs (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     job_id VARCHAR(191) NOT NULL,
-    strategy_id VARCHAR(191) NOT NULL,
+    plan_id VARCHAR(191) NOT NULL,
     objective VARCHAR(128) NOT NULL,
     status VARCHAR(32) NOT NULL DEFAULT 'pending',
     progress DOUBLE NOT NULL DEFAULT 0,
@@ -101,6 +101,7 @@ CREATE TABLE IF NOT EXISTS optimizer_jobs (
 );
 
 CREATE INDEX idx_optimizer_jobs_status ON optimizer_jobs (status);
+CREATE INDEX idx_optimizer_jobs_plan_id ON optimizer_jobs (plan_id);
 CREATE INDEX idx_optimizer_jobs_created_at ON optimizer_jobs (created_at);
 
 CREATE TABLE IF NOT EXISTS optimizer_plans (

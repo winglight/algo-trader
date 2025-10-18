@@ -8,7 +8,7 @@ This document summarises which modules currently implement CRUD access against t
 | --- | --- | --- |
 | Orders | `src/orders/repository.py` | Implements create/read/update/delete operations against the `orders` table using the shared `BaseRepository`. |
 | Risk rules | `src/risk/repository.py` | Persists risk rule definitions with upsert and delete support on the `risk_rules` table. |
-| Optimizer jobs | `src/optimizer_service/repository.py` | Manages optimizer job lifecycle records in the `optimizer_jobs` table. |
+| Optimizer jobs | `src/optimizer_service/repository.py` | Manages optimizer job lifecycle records in the `optimizer_jobs` table, including the associated `plan_id` for each job. |
 | Strategy | `src/strategy/repository.py` | Stores strategy configurations, including schedules and parameter snapshots, so they survive restarts and can be reloaded. |
 | Notification | `src/server/notifications.py` | Provides a MariaDB-backed repository with CRUD helpers for the notification center, trimming history to the configured retention. |
 

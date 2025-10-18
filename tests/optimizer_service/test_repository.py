@@ -30,6 +30,7 @@ async def test_repository_persists_and_recovers_jobs() -> None:
 
     job = OptimizerJobEntity(
         job_id="job-1",
+        plan_id="plan-123",
         strategy_id="momentum",
         objective="sharpe",
         parameter_space=OptimizerParameterSpace(base={"alpha": [0.1, 0.2]}, features={}),
@@ -38,6 +39,7 @@ async def test_repository_persists_and_recovers_jobs() -> None:
 
     stored = await repository.create(job)
     assert stored.job_id == "job-1"
+    assert stored.plan_id == "plan-123"
     assert stored.status is OptimizerJobStatus.PENDING
     assert stored.metadata == {"window": 20}
     assert stored.db_id is not None
@@ -50,6 +52,7 @@ async def test_repository_persists_and_recovers_jobs() -> None:
     assert stored.status is OptimizerJobStatus.RUNNING
     assert pytest.approx(stored.progress, rel=1e-6) == 0.5
     assert stored.db_id == primary_id
+    assert stored.plan_id == "plan-123"
 
     result = OptimizerJobResult(
         job_id=stored.job_id,
@@ -68,6 +71,7 @@ async def test_repository_persists_and_recovers_jobs() -> None:
     assert stored.result is not None
     assert stored.result.best_parameters["alpha"] == 0.1
     assert stored.db_id == primary_id
+    assert stored.plan_id == "plan-123"
 
     all_jobs = await repository.list_jobs()
     assert len(all_jobs) == 1
