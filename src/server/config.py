@@ -125,6 +125,7 @@ class AppSettings:
     )
     managed_services: Tuple[ManagedServiceConfig, ...] = field(default_factory=tuple)
     service_health_timeout: float = 2.0
+    service_status_refresh_interval: float = 30.0
     service_restart_timeout: float = 30.0
     market_data_path: str = "data/market-data"
     backfill_queue_name: str | None = None
@@ -554,6 +555,12 @@ def load_app_settings(
     service_health_timeout = float(
         env.get("SERVICE_HEALTH_TIMEOUT", str(defaults.service_health_timeout))
     )
+    service_status_refresh_interval = float(
+        env.get(
+            "SERVICE_STATUS_REFRESH_INTERVAL",
+            str(defaults.service_status_refresh_interval),
+        )
+    )
     service_restart_timeout = float(
         env.get("SERVICE_RESTART_TIMEOUT", str(defaults.service_restart_timeout))
     )
@@ -749,6 +756,7 @@ def load_app_settings(
             managed_services, discovered_services
         ),
         service_health_timeout=service_health_timeout,
+        service_status_refresh_interval=service_status_refresh_interval,
         service_restart_timeout=service_restart_timeout,
         service_discovery_enabled=service_discovery_enabled,
         service_discovery_registry_key=service_discovery_registry_key,
