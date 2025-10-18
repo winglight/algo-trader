@@ -373,7 +373,21 @@ class RealTimeDataUnavailableError(MarketDataServiceError):
 @dataclass(slots=True)
 class _PassiveSubscriptionRecord:
     config: MarketDataSubscription
-    owners: set[str] = field(default_factory=set)
+    owners: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class SubscriptionUpsertResult:
+    """Result returned when provisioning or updating a subscription."""
+
+    subscription_id: str
+    created_new_stream: bool
+
+    @property
+    def status(self) -> str:
+        """Return a human-readable description of the provisioning outcome."""
+
+        return "created" if self.created_new_stream else "attached"
 
 
 @dataclass(slots=True)
@@ -549,7 +563,7 @@ class MarketDataService:
         self._persistence_started = False
         self._persistence_lock = asyncio.Lock()
         self._subscriptions: dict[str, _SubscriptionHandle] = {}
-        self._subscription_owners: dict[str, set[str]] = {}
+        self._subscription_owners: dict[str, dict[str, int]] = {}
         self._subscriptions_lock = asyncio.Lock()
         self._state_lock = asyncio.Lock()
         self._latest_dom: dict[str, Mapping[str, Any]] = {}
@@ -601,7 +615,7 @@ class MarketDataService:
         *,
         replace_subscription_id: str | None = None,
         owner_id: str | None = None,
-    ) -> str:
+    ) -> SubscriptionUpsertResult:
         """Create or update a subscription and start corresponding streams."""
 
         owner_key = _normalise_owner_id(owner_id)
@@ -611,7 +625,7 @@ class MarketDataService:
         replaced_subscription_id: str | None = None
         upgrade_handle: _SubscriptionHandle | None = None
         upgrade_features: list[str] = []
-        owners_to_assign: set[str] | None = None
+        owners_to_assign: dict[str, int] | None = None
         existing_handle_to_stop: _SubscriptionHandle | None = None
         plan_action: str | None = None
 
@@ -627,10 +641,10 @@ class MarketDataService:
             existing_handle = self._subscriptions.get(subscription_id)
             if existing_handle is not None:
                 existing_config = existing_handle.config
-                owners = self._subscription_owners.setdefault(subscription_id, set())
-                owner_added = owner_key not in owners
-                if owner_added:
-                    owners.add(owner_key)
+                owners = self._subscription_owners.setdefault(subscription_id, {})
+                previous_count = owners.get(owner_key, 0)
+                owners[owner_key] = previous_count + 1
+                owner_added = previous_count == 0
                 config.contract = existing_handle.contract or existing_config.contract
                 if _config_signature(existing_config) == _config_signature(config):
                     disable_requested = (
@@ -642,7 +656,7 @@ class MarketDataService:
                     )
                     self._passive_configs.pop(subscription_id, None)
                     if disable_requested:
-                        owners_to_assign = set(owners)
+                        owners_to_assign = dict(owners)
                         plan_action = "replace"
                         existing_handle_to_stop = existing_handle
                     else:
@@ -663,22 +677,24 @@ class MarketDataService:
                             and not owner_added
                             and not metadata_changed
                         ):
-                            return subscription_id
+                            return SubscriptionUpsertResult(
+                                subscription_id=subscription_id,
+                                created_new_stream=False,
+                            )
                 else:
                     owners_existing = self._subscription_owners.pop(
-                        subscription_id, set()
+                        subscription_id, {}
                     )
-                    owners_existing.add(owner_key)
-                    owners_to_assign = owners_existing
+                    owners_to_assign = dict(owners_existing)
                     plan_action = "replace"
                     existing_handle_to_stop = existing_handle
             else:
                 plan_action = "start"
                 passive_record = self._passive_configs.pop(subscription_id, None)
-                owners_to_assign = set(
-                    passive_record.owners if passive_record is not None else ()
+                owners_to_assign = (
+                    dict(passive_record.owners) if passive_record is not None else {}
                 )
-                owners_to_assign.add(owner_key)
+                owners_to_assign[owner_key] = owners_to_assign.get(owner_key, 0) + 1
                 self._subscription_owners.pop(subscription_id, None)
 
         if plan_action == "upgrade" and upgrade_handle is not None:
@@ -689,24 +705,29 @@ class MarketDataService:
                 upgrade_handle.ensure_dom_stream_started()
             if "ticker" in upgrade_features:
                 upgrade_handle.ensure_ticker_stream_started()
-            return subscription_id
+            return SubscriptionUpsertResult(
+                subscription_id=subscription_id,
+                created_new_stream=False,
+            )
 
-        owners_to_assign = owners_to_assign or {owner_key}
+        owners_to_assign = owners_to_assign or {owner_key: 1}
         contract = await self._resolve_contract(config)
         new_handle = _SubscriptionHandle(self, config, contract)
 
         handle_to_start: _SubscriptionHandle | None = None
+        created_new_stream = False
         async with self._subscriptions_lock:
             current_handle = self._subscriptions.get(subscription_id)
             if plan_action == "replace":
                 if current_handle is not existing_handle_to_stop:
                     active_owners = self._subscription_owners.setdefault(
-                        subscription_id, set()
+                        subscription_id, {}
                     )
-                    active_owners.update(owners_to_assign)
+                    for owner, count in owners_to_assign.items():
+                        active_owners[owner] = active_owners.get(owner, 0) + count
                 else:
                     self._subscriptions[subscription_id] = new_handle
-                    self._subscription_owners[subscription_id] = set(owners_to_assign)
+                    self._subscription_owners[subscription_id] = dict(owners_to_assign)
                     self._passive_configs.pop(subscription_id, None)
                     self._dom_processors.pop(subscription_id, None)
                     handle_to_start = new_handle
@@ -715,15 +736,16 @@ class MarketDataService:
             else:  # start
                 if current_handle is None:
                     self._subscriptions[subscription_id] = new_handle
-                    self._subscription_owners[subscription_id] = set(owners_to_assign)
+                    self._subscription_owners[subscription_id] = dict(owners_to_assign)
                     self._passive_configs.pop(subscription_id, None)
                     self._dom_processors.pop(subscription_id, None)
                     handle_to_start = new_handle
                 else:
                     active_owners = self._subscription_owners.setdefault(
-                        subscription_id, set()
+                        subscription_id, {}
                     )
-                    active_owners.update(owners_to_assign)
+                    for owner, count in owners_to_assign.items():
+                        active_owners[owner] = active_owners.get(owner, 0) + count
 
         if replaced_subscription_id and replaced_subscription_id != subscription_id:
             async with self._state_lock:
@@ -736,12 +758,16 @@ class MarketDataService:
         if handle_to_start is not None:
             await self._bootstrap_subscription(handle_to_start)
             await handle_to_start.start()
+            created_new_stream = True
 
         for previous_handle in handles_to_stop:
             if previous_handle is not handle_to_start:
                 await previous_handle.stop()
 
-        return subscription_id
+        return SubscriptionUpsertResult(
+            subscription_id=subscription_id,
+            created_new_stream=created_new_stream,
+        )
 
     async def remove_subscription(
         self, subscription_id: str, *, owner_id: str | None = None
@@ -754,15 +780,19 @@ class MarketDataService:
         async with self._subscriptions_lock:
             handle = self._subscriptions.get(subscription_id)
             if handle is not None:
-                owners = self._subscription_owners.setdefault(subscription_id, set())
-                owners.discard(owner_key)
+                owners = self._subscription_owners.setdefault(subscription_id, {})
+                current = owners.get(owner_key, 0)
+                if current > 1:
+                    owners[owner_key] = current - 1
+                    return
+                owners.pop(owner_key, None)
                 if owners:
                     return
                 self._subscriptions.pop(subscription_id, None)
                 self._subscription_owners.pop(subscription_id, None)
                 self._dom_processors.pop(subscription_id, None)
                 self._passive_configs[subscription_id] = _PassiveSubscriptionRecord(
-                    config=handle.config, owners=set()
+                    config=handle.config, owners={}
                 )
                 handle_to_stop = handle
             else:
@@ -771,7 +801,11 @@ class MarketDataService:
                     raise SubscriptionNotFoundError(
                         f"subscription {subscription_id} not found"
                     )
-                passive.owners.discard(owner_key)
+                passive_count = passive.owners.get(owner_key, 0)
+                if passive_count > 1:
+                    passive.owners[owner_key] = passive_count - 1
+                else:
+                    passive.owners.pop(owner_key, None)
                 return
 
         if handle_to_stop is None:
@@ -1633,7 +1667,7 @@ class MarketDataService:
         async with self._subscriptions_lock:
             if config.subscription_id in self._subscriptions:
                 return
-            owners = set(self._subscription_owners.get(config.subscription_id, set()))
+            owners = dict(self._subscription_owners.get(config.subscription_id, {}))
             self._passive_configs[config.subscription_id] = _PassiveSubscriptionRecord(
                 config=config, owners=owners
             )

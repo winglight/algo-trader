@@ -41,6 +41,7 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
             start_payloads.append(payload)
             response: dict[str, object] = {
                 "subscription_id": "ES",
+                "status": "created" if calls["start"] == 1 else "attached",
                 "historical_bars": [],
                 "latest_dom": None,
                 "latest_ticker": None,
@@ -98,11 +99,11 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
     assert second is not None
     assert second.record.enable_bars is True
     assert second.record.ref_count >= 2
-    assert second.record.owners == {"ws:client-a", "ws:client-b"}
+    assert second.record.owners == {"ws:client-a": 1, "ws:client-b": 1}
 
     await coordinator.unsubscribe("client-a", ["market.ticker"])
     assert calls["stop"] == 1
-    assert second.record.owners == {"ws:client-b"}
+    assert second.record.owners == {"ws:client-b": 1}
 
     await coordinator.release_client("client-b")
     assert calls["stop"] == 2
@@ -155,6 +156,7 @@ async def test_coordinator_fetches_snapshots_when_missing() -> None:
                 200,
                 json={
                     "subscription_id": "MNQ",
+                    "status": "created",
                     "historical_bars": [],
                     "latest_dom": None,
                     "latest_ticker": None,
@@ -293,6 +295,7 @@ async def test_coordinator_allows_subscription_when_templates_unavailable() -> N
                 200,
                 json={
                     "subscription_id": "ES",
+                    "status": "created",
                     "historical_bars": [],
                     "latest_dom": None,
                     "latest_ticker": None,
