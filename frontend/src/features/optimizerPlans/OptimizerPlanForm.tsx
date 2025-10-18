@@ -5,11 +5,7 @@ import type {
   OptimizerMetadata,
   OptimizerPlanMutationParams
 } from '@services/optimizerApi';
-import {
-  fetchOptimizerDomCoverage,
-  fetchOptimizerMetadata,
-  fetchOptimizerPlanDataRange
-} from '@services/optimizerApi';
+import { fetchOptimizerDomCoverage, fetchOptimizerMetadata } from '@services/optimizerApi';
 import { useAppSelector } from '@store/hooks';
 import styles from './OptimizerPlanForm.module.css';
 
@@ -618,8 +614,6 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
   const [baseEdited, setBaseEdited] = useState(Boolean(plan));
   const [featureEdited, setFeatureEdited] = useState(Boolean(plan));
   const [localError, setLocalError] = useState<string | null>(null);
-  const [dataRangeStatus, setDataRangeStatus] = useState<'idle' | 'loading'>('idle');
-  const [dataRangeError, setDataRangeError] = useState<string | null>(null);
 
   const [domCoverage, setDomCoverage] = useState<OptimizerDomCoverageEntry[] | null>(null);
   const [domCoverageStatus, setDomCoverageStatus] = useState<'idle' | 'loading' | 'succeeded' | 'failed'>(
@@ -630,7 +624,6 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
   const [rangeConfirmedAt, setRangeConfirmedAt] = useState<number | null>(() => (plan ? Date.now() : null));
   const lastConfirmedSymbolRef = useRef<string | null>(plan?.symbol ? plan.symbol.toUpperCase() : null);
 
-  const lastFetchedSymbolRef = useRef<string | null>(null);
   const autoSelectDefaultsRef = useRef(false);
 
   const loadDomCoverage = useCallback(
@@ -869,51 +862,6 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
       return stringify(merged);
     });
   }, [baseEdited, featureEdited, selectedBaseMetrics, selectedFeatureMetrics]);
-
-  const fetchDataRange = useCallback(
-    async (allowRepeat = false) => {
-      if (!token) {
-        return;
-      }
-      const trimmed = symbol.trim();
-      if (!trimmed || trimmed.length < 2) {
-        return;
-      }
-      if (!allowRepeat && lastFetchedSymbolRef.current === trimmed) {
-        return;
-      }
-      setDataRangeStatus('loading');
-      setDataRangeError(null);
-      try {
-        const response = await fetchOptimizerPlanDataRange(token, trimmed);
-        lastFetchedSymbolRef.current = trimmed;
-        if (response) {
-          const normalizedStart = formatDateInput(response.startDate);
-          const normalizedEnd = formatDateInput(response.endDate);
-          if (normalizedStart && (!startDate || startDateState.source === 'default')) {
-            setStartDateState({ value: normalizedStart, source: 'api' });
-          }
-          if (normalizedEnd && (!endDate || endDateState.source === 'default')) {
-            setEndDateState({ value: normalizedEnd, source: 'api' });
-          }
-        }
-      } catch (rangeError) {
-        lastFetchedSymbolRef.current = allowRepeat ? null : lastFetchedSymbolRef.current;
-        setDataRangeError(
-          rangeError instanceof Error ? rangeError.message : '无法获取数据范围，请稍后重试。'
-        );
-      } finally {
-        setDataRangeStatus('idle');
-      }
-    },
-    [endDate, endDateState.source, startDate, startDateState.source, symbol, token]
-  );
-
-  useEffect(() => {
-    if (!plan && symbol) {
-      void fetchDataRange(false);
-    }
-  }, [fetchDataRange, plan, symbol]);
 
   const handleBaseMetricToggle = (metric: string) => {
     setSelectedBaseMetrics((previous) =>
@@ -1176,7 +1124,6 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
             <input
               value={symbol}
               onChange={(event) => handleSymbolChange(event.target.value)}
-              onBlur={() => fetchDataRange(true)}
               placeholder="ESM4"
               required
             />
@@ -1236,10 +1183,6 @@ function OptimizerPlanForm({ plan, submitting, submitLabel = '保存', error, on
             />
           </label>
         </div>
-        {dataRangeStatus === 'loading' ? (
-          <p className={styles.helperText}>正在获取标的数据范围...</p>
-        ) : null}
-        {dataRangeError ? <p className={styles.helperTextError}>{dataRangeError}</p> : null}
       </section>
 
       <section className={styles.section}>
