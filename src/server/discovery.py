@@ -228,7 +228,13 @@ def build_service_url(
             else:
                 base = instance.url if instance is not None else default
                 if base:
-                    base_url = base if base.endswith("/") else f"{base}/"
+                    normalized_base = normalize_service_url(base)
+                    effective_base = normalized_base or base
+                    base_url = (
+                        effective_base
+                        if effective_base.endswith("/")
+                        else f"{effective_base}/"
+                    )
                     relative_metadata.append(urljoin(base_url, text.lstrip("/")))
     fallback_candidates: list[str] = []
     if instance is not None:
