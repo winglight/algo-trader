@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Callable
 
 import pytest
 
@@ -9,6 +12,9 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient
 
 from server import AppResources, AppSettings, create_app, load_app_settings
+from server.application import _sync_discovered_managed_services
+from server.discovery import ServiceDiscovery, ServiceInstance
+from server.services import ServiceRegistry, ServiceStatus
 
 
 class DummyRedisManager:
@@ -38,6 +44,42 @@ class DummyQueue:
 
     async def requeue_inflight(self) -> None:
         self.requeue_called = True
+
+
+class InMemoryServiceDiscovery(ServiceDiscovery):
+    def __init__(self) -> None:
+        self.instances: dict[str, ServiceInstance] = {}
+        self.requested: list[str] = []
+
+    async def get_service(self, name: str) -> ServiceInstance | None:
+        self.requested.append(name)
+        return self.instances.get(name)
+
+
+class RegistryDrivenHealthChecker:
+    def __init__(self) -> None:
+        self.registry_provider: Callable[[], ServiceRegistry] | None = None
+        self.calls: int = 0
+
+    async def check_all(self) -> list[ServiceStatus]:
+        if self.registry_provider is None:
+            raise RuntimeError("registry provider not configured")
+        registry = self.registry_provider()
+        now = datetime.now(timezone.utc)
+        statuses = [
+            ServiceStatus(
+                service=service,
+                status="online",
+                healthy=True,
+                last_checked=now,
+                latency_ms=0.0,
+                error=None,
+                status_code=200,
+            )
+            for service in registry.list()
+        ]
+        self.calls += 1
+        return statuses
 
 
 def test_load_app_settings_from_env() -> None:
@@ -171,6 +213,88 @@ def test_redis_url_without_password_does_not_set_username(
     assert settings is not None
     assert settings.password is None
     assert "username" not in settings.extra_options
+
+
+def test_discovered_service_registered_without_managed_services() -> None:
+    discovery = InMemoryServiceDiscovery()
+    discovery.instances["orders"] = ServiceInstance(
+        name="orders",
+        url="http://orders.local",
+    )
+    health_checker = RegistryDrivenHealthChecker()
+    resources = AppResources(
+        service_discovery=discovery,
+        service_health_checker=health_checker,
+    )
+    settings = AppSettings(
+        service_discovery_enabled=True,
+        managed_services=(),
+        service_status_refresh_interval=1.0,
+    )
+
+    app = create_app(settings=settings, resources=resources)
+    health_checker.registry_provider = lambda: app.state.service_registry
+
+    assert any(
+        service.name == "orders"
+        for service in app.state.service_registry.list()
+    ), "discovered service should be registered immediately"
+
+    with TestClient(app) as client:
+        response = client.get("/services")
+        assert response.status_code == 200
+        payload = response.json()
+        service_names = {item["name"] for item in payload["services"]}
+        assert "orders" in service_names
+
+
+def test_service_registry_refreshes_after_discovery_update() -> None:
+    discovery = InMemoryServiceDiscovery()
+    health_checker = RegistryDrivenHealthChecker()
+    resources = AppResources(
+        service_discovery=discovery,
+        service_health_checker=health_checker,
+    )
+    settings = AppSettings(
+        service_discovery_enabled=True,
+        managed_services=(),
+        service_status_refresh_interval=1.0,
+    )
+
+    app = create_app(settings=settings, resources=resources)
+    health_checker.registry_provider = lambda: app.state.service_registry
+
+    with TestClient(app) as client:
+        initial = client.get("/services")
+        assert initial.status_code == 200
+        assert initial.json()["services"] == []
+
+        discovery.instances["strategy"] = ServiceInstance(
+            name="strategy",
+            url="http://strategy.local",
+        )
+        merged, discovered_map = _sync_discovered_managed_services(
+            settings=app.state.settings,
+            service_discovery=discovery,
+            discovery_snapshot=app.state.service_discovery_snapshot,
+            registry=app.state.service_registry,
+        )
+        if discovered_map:
+            resources.discovered_services.update(discovered_map)
+        if merged != app.state.settings.managed_services:
+            app.state.settings = replace(app.state.settings, managed_services=merged)
+        if merged:
+            app.state.service_registry.register_from_config(merged)
+
+        cache = app.state.service_status_cache
+        cache["status"] = "cold"
+        cache["services"] = []
+
+        response = client.get("/services")
+        assert response.status_code == 200
+        payload = response.json()
+        names = {item["name"] for item in payload["services"]}
+        assert "strategy" in names
 
 
 def test_create_app_configures_logging_from_environment(
