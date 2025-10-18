@@ -55,7 +55,7 @@ LOGGER = logging.getLogger(__name__)
 
 _TRUTHY = {"1", "true", "yes", "on"}
 _MARKET_DATA_OWNER_ID = "strategy-service"
-_MARKET_DATA_RETRY_INTERVAL = 5.0
+_DEFAULT_MARKET_DATA_RETRY_INTERVAL = 5.0
 
 
 def _build_registration_metadata(settings: StrategyServiceSettings) -> dict[str, str]:
@@ -576,38 +576,72 @@ def create_app(
         resources.manager.set_shared_dependencies(**resources.shared_dependencies)
         app.state.orders_service_endpoint = orders_endpoint
         app.state.market_data_endpoint = market_data_endpoint
+        app.state.strategy_subscription_metrics = resources.subscription_metrics
 
         async def _retry_strategy_subscriptions() -> None:
+            retry_interval = (
+                settings.market_data_retry_interval_seconds
+                if settings.market_data_retry_interval_seconds is not None
+                else _DEFAULT_MARKET_DATA_RETRY_INTERVAL
+            )
+            attempt = 0
+            coordinator = resources.subscription_coordinator
             try:
                 while True:
                     try:
                         synced = await resources.seed_market_data_subscriptions()
                     except MarketDataServiceUnavailable as exc:
+                        resources.subscription_metrics.record_failure()
                         LOGGER.warning(
                             "Market data service unavailable when synchronising strategy subscriptions: %s",
                             exc,
+                            extra={
+                                "event": "strategy.market_data.subscription_failure",
+                                "stage": "retry",
+                                "reason": "unavailable",
+                                "retry_attempt": attempt + 1,
+                            },
                         )
                         synced = False
                     except Exception:  # pragma: no cover - defensive logging
+                        resources.subscription_metrics.record_failure()
                         LOGGER.exception(
                             "Failed to synchronize strategy market data subscriptions in background",
+                            extra={
+                                "event": "strategy.market_data.subscription_failure",
+                                "stage": "retry",
+                                "reason": "unexpected_error",
+                                "retry_attempt": attempt + 1,
+                            },
                         )
                         synced = False
                     if synced:
                         break
-                    await asyncio.sleep(_MARKET_DATA_RETRY_INTERVAL)
+                    attempt += 1
+                    if coordinator is not None:
+                        coordinator.record_retry_attempt()
+                    else:
+                        resources.subscription_metrics.record_retry()
+                    await asyncio.sleep(retry_interval)
             except asyncio.CancelledError:  # pragma: no cover - cooperative cancellation
                 raise
 
         try:
             seeded = await resources.seed_market_data_subscriptions()
         except MarketDataServiceUnavailable as exc:
+            resources.subscription_metrics.record_failure()
             LOGGER.warning(
                 "Market data service unavailable when synchronising strategy subscriptions: %s",
                 exc,
+                extra={
+                    "event": "strategy.market_data.subscription_failure",
+                    "stage": "seed",
+                    "reason": "unavailable",
+                },
             )
             seeded = False
         except Exception:  # pragma: no cover - defensive logging
+            resources.subscription_metrics.record_failure()
             LOGGER.exception("Failed to synchronize strategy market data subscriptions on startup")
             seeded = False
         if not seeded and resources.subscription_coordinator is not None:
@@ -664,28 +698,52 @@ def create_app(
                             },
                         )
                     except MarketDataServiceUnavailable as exc:
+                        resources.subscription_metrics.record_failure()
                         LOGGER.warning(
                             "Market data service unavailable when ensuring strategy market data for %s (%s): %s",
                             symbol,
                             timeframe,
                             exc,
+                            extra={
+                                "event": "strategy.market_data.subscription_failure",
+                                "stage": "bootstrap",
+                                "symbol": symbol,
+                                "timeframe": timeframe or "",
+                                "reason": "unavailable",
+                            },
                         )
                         continue
                     except Exception:  # pragma: no cover - defensive logging
+                        resources.subscription_metrics.record_failure()
                         LOGGER.exception(
                             "Failed to ensure strategy market data for %s (%s)",
                             symbol,
                             timeframe,
+                            extra={
+                                "event": "strategy.market_data.subscription_failure",
+                                "stage": "bootstrap",
+                                "symbol": symbol,
+                                "timeframe": timeframe or "",
+                                "reason": "unexpected_error",
+                            },
                         )
                         continue
                     if result.success:
                         ensured_subscriptions.append((symbol, timeframe))
                     else:
+                        resources.subscription_metrics.record_failure()
                         LOGGER.warning(
                             "Failed to ensure strategy market data for %s (%s): %s",
                             symbol,
                             timeframe,
                             result.error,
+                            extra={
+                                "event": "strategy.market_data.subscription_failure",
+                                "stage": "bootstrap",
+                                "symbol": symbol,
+                                "timeframe": timeframe or "",
+                                "reason": "rejected",
+                            },
                         )
             else:  # pragma: no cover - configuration without enabled streams
                 LOGGER.warning(

@@ -336,6 +336,7 @@ class RiskPerformanceSummary(BaseModel):
     last_event_at: datetime | None = None
     tracked_metrics: Mapping[str, float]
     rules: Mapping[str, Any]
+    service_health: Mapping[str, int] | None = None
 
     @classmethod
     def from_snapshot(cls, data: Mapping[str, Any]) -> "RiskPerformanceSummary":
