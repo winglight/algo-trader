@@ -10,16 +10,16 @@
 - 常用参数：
   - `--output PATH`：指定输出路径（如 `--output ./deploy/.env.risk`）。
   - `--overwrite`：若目标文件已存在需显式添加以覆盖，避免误删人工调整的内容。
-- 脚本会读取当前环境中的 `REDIS_URL`、`IB_*` 变量以及 `RISK_*` 调优项作为默认值；若未设置则写入示例中的默认配置。
+- 生成脚本会先读取根目录 `.env.example` 与 `config/risk_service.env.example` 的模板，再叠加本地 `.env` 与进程环境变量，通过 `load_shared_env_values()`、`load_risk_example_defaults()` 等助手函数统一解析默认值，确保 CLI 输出、测试与运行时加载到的基线一致。【F:scripts/generate_risk_env.py†L15-L156】
 
 ## 3. 模板字段说明
-- **FastAPI 元数据**：`RISK_APP_NAME`、`RISK_APP_VERSION`、`RISK_DOCS_URL` 等控制服务标题、版本与 OpenAPI 地址。
+- **FastAPI 元数据**：`RISK_APP_NAME`、`RISK_APP_VERSION`、`RISK_DOCS_URL` 等控制服务标题、版本与 OpenAPI 地址；这些缺省值来自 `config/risk_service.env.example` 和 `.env.example`，`load_risk_example_defaults()` 会在服务启动及 pytest fixture 中重用同样的模板，避免出现漂移。【F:src/risk_service/config.py†L18-L206】【F:tests/risk/conftest.py†L14-L182】
 - **跨域设置**：`RISK_CORS_ENABLED` 与 `RISK_CORS_ALLOW_*` 控制 Web 管理端访问策略，默认关闭，可根据部署域名开放。
-- **Redis 通道**：`RISK_ALERTS_CHANNEL`、`RISK_METRICS_CHANNEL`、`RISK_PUBLISH_METRICS`、`RISK_EVENT_HISTORY_LIMIT`、`RISK_PERFORMANCE_METRICS` 决定告警与指标推送的频道、频次及保留指标。
+- **Redis 通道**：`RISK_ALERTS_CHANNEL`、`RISK_METRICS_CHANNEL`、`RISK_PUBLISH_METRICS`、`RISK_EVENT_HISTORY_LIMIT`、`RISK_PERFORMANCE_METRICS` 决定告警与指标推送的频道、频次及保留指标，默认值与 `config/risk_service.env.example` 中的 `risk.alert`、`risk.metric` 等字段同步，可通过运行上文命令生成的配置文件核对。
 - **订单服务集成**：`RISK_ORDERS_CHANNEL_PREFIX`、`RISK_ORDERS_STATUS_CHANNEL`、`RISK_ORDERS_FILL_CHANNEL` 与 Orders 服务的 Redis 频道保持一致，`RISK_ORDERS_BASE_URL`、`RISK_ORDERS_TIMEOUT` 控制风险事件自动触发的订单请求目标地址与超时，便于直接下发平仓/减仓指令。
 - **行情与仓位订阅**：生成脚本会同步写入 `MARKET_DATA_REDIS_CHANNEL_PREFIX`、`MARKET_DATA_REDIS_DOM_CHANNEL`、`MARKET_DATA_REDIS_TICKER_CHANNEL`、`MARKET_DATA_REDIS_BAR_CHANNEL`，与 Market Data / Strategy 服务保持一致；同时输出 `ACCOUNT_REDIS_CHANNEL_PREFIX`、`ACCOUNT_REDIS_POSITIONS_CHANNEL`，便于风险服务直接监听账户仓位通道，与行情价格一起驱动实时风控。
 - **风险引擎调优**：`RISK_TRAILING_COOLDOWN`、`RISK_DEFAULT_REDUCE_FRACTION`、`RISK_VIOLATION_EVENT_LEVEL` 等控制追踪止损冷却、默认减仓比例与告警等级映射。
-- **共享配置**：`REDIS_URL` 指向消息总线；脚本同时写入 `IB_*` 字段，便于在需要时复用 IB 客户端（如后续扩展到实时账户拉取）。详细含义参见《IB Connection Manager 指引》与《IB 服务客户端模板说明》。
+- **共享配置**：`REDIS_URL` 指向消息总线；脚本同时写入 `IB_*` 字段，便于在需要时复用 IB 客户端（如后续扩展到实时账户拉取）。若 `.env` 没有显式值，将使用 `.env.example` 的 `REDIS_URL=redis://127.0.0.1:6379/0` 与默认 `IB_GATEWAY_HOST=127.0.0.1` 等字段填充，确保示例命令可直接运行。
 
 ## 4. 部署建议
 - 生成模板后，请根据实际风险指标需求调整 `RISK_PERFORMANCE_METRICS`，仅统计必要的指标可降低 Redis 流量。
