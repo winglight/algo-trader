@@ -9,7 +9,12 @@ from urllib.parse import urljoin
 
 from src.common.pricing_defaults import DEFAULT_PRICE_NORMALIZATION_RULES
 
-from src.server.services import ManagedServiceConfig, parse_managed_services
+from src.server.services import (
+    ManagedServiceConfig,
+    extract_restart_metadata,
+    normalize_restart_mode,
+    parse_managed_services,
+)
 from .discovery import ServiceInstance, build_service_url
 
 __all__ = [
@@ -415,12 +420,22 @@ def _merge_managed_service_config(
     for key, value in instance_metadata.items():
         merged_metadata.setdefault(key, value)
 
+    metadata_mode, metadata_container, metadata_host = extract_restart_metadata(
+        merged_metadata
+    )
+    restart_mode = normalize_restart_mode(config.restart_mode) or metadata_mode
+    docker_container = config.docker_container or metadata_container
+    docker_host = config.docker_host or metadata_host
+
     return ManagedServiceConfig(
         name=config.name,
         health_url=config.health_url or discovered_health,
         restart_command=config.restart_command,
         log_path=config.log_path,
         metadata=merged_metadata,
+        restart_mode=restart_mode,
+        docker_container=docker_container,
+        docker_host=docker_host,
     )
 
 
@@ -444,7 +459,15 @@ def _config_from_discovery(
         metadata.setdefault("status", instance.status)
     if instance.updated_at:
         metadata.setdefault("updated_at", instance.updated_at)
-    return ManagedServiceConfig(name=name, health_url=health_url, metadata=metadata)
+    metadata_mode, metadata_container, metadata_host = extract_restart_metadata(metadata)
+    return ManagedServiceConfig(
+        name=name,
+        health_url=health_url,
+        metadata=metadata,
+        restart_mode=metadata_mode,
+        docker_container=metadata_container,
+        docker_host=metadata_host,
+    )
 
 
 def _merge_managed_services_with_discovery(

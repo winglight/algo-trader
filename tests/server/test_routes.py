@@ -2545,21 +2545,30 @@ def test_service_monitoring_and_restart_flow() -> None:
         listing = client.get("/services", headers=headers)
         assert listing.status_code == 200
         payload = listing.json()
-        assert payload["services"][0]["name"] == "orders"
-        assert payload["services"][0]["status"] == "unknown"
-        assert payload["services"][0]["metadata"] == {"team": "trade"}
+        service_entry = payload["services"][0]
+        assert service_entry["name"] == "orders"
+        assert service_entry["status"] == "unknown"
+        assert service_entry["metadata"] == {"team": "trade"}
+        restart_info = service_entry["restart"]
+        assert restart_info["available"] is True
+        assert restart_info["mode"] == "command"
+        assert restart_info["reason"] is None
 
         restart = client.post("/services/orders/restart", headers=headers)
         assert restart.status_code == 202
         restart_payload = restart.json()
         assert restart_payload["service"] == "orders"
         assert restart_payload["status"] == "completed"
+        assert restart_payload["succeeded"] is True
+        assert restart_payload["mode"] == "command"
+        assert "detail" in restart_payload
         assert controller.calls == ["orders"]
 
         restart_all = client.post("/services/restart-all", headers=headers)
         assert restart_all.status_code == 200
         restart_all_payload = restart_all.json()
         assert restart_all_payload["results"][0]["service"] == "orders"
+        assert restart_all_payload["results"][0]["succeeded"] is True
 
 
 def test_market_data_catalog_listing(data_app: Tuple[TestClient, TaskQueue]) -> None:
