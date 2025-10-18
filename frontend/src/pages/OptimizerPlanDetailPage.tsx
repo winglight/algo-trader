@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import LoadingIndicator from '@components/layout/LoadingIndicator';
 import RouteError from '@components/layout/RouteError';
@@ -86,8 +86,12 @@ function OptimizerPlanDetailPage() {
   );
   const selectedJobIdForEffect = selectedJob?.id ?? null;
   const selectedJobUpdatedAt = selectedJob?.updatedAt ?? null;
-  const reloadDomCoverage = selectedJob
-    ? () => dispatch(loadOptimizerDomCoverage({ jobId: selectedJob.id }))
+  const reloadDomCoverage = useCallback(
+    (jobId: string) => dispatch(loadOptimizerDomCoverage({ jobId })),
+    [dispatch]
+  );
+  const reloadDomCoverageForSelectedJob = selectedJob
+    ? () => reloadDomCoverage(selectedJob.id)
     : undefined;
   const refreshSelectedJob = selectedJob
     ? () => dispatch(refreshOptimizerJob({ jobId: selectedJob.id }))
@@ -121,10 +125,10 @@ function OptimizerPlanDetailPage() {
   }, [dispatch, planJobs, selectedJob, selectedJobId]);
 
   useEffect(() => {
-    if (!selectedJobIdForEffect || !reloadDomCoverage) {
+    if (!selectedJobIdForEffect) {
       return;
     }
-    void reloadDomCoverage();
+    void reloadDomCoverage(selectedJobIdForEffect);
   }, [reloadDomCoverage, selectedJobIdForEffect, selectedJobUpdatedAt]);
 
   const plan = plans.find((item) => item.id === planId) ?? null;
@@ -208,7 +212,7 @@ function OptimizerPlanDetailPage() {
           domCoverage={domCoverage}
           domCoverageStatus={domCoverageStatus}
           domCoverageError={domCoverageError}
-          onReloadDomCoverage={reloadDomCoverage}
+          onReloadDomCoverage={reloadDomCoverageForSelectedJob}
           showDomCoverage={fallbackMode === 'websocket'}
           onSelect={(jobId) => dispatch(selectOptimizerJob(jobId))}
         />
@@ -217,7 +221,7 @@ function OptimizerPlanDetailPage() {
           domCoverage={domCoverage}
           domCoverageStatus={domCoverageStatus}
           domCoverageError={domCoverageError}
-          onReloadDomCoverage={reloadDomCoverage}
+          onReloadDomCoverage={reloadDomCoverageForSelectedJob}
           onRefresh={refreshSelectedJob}
           onLoadResult={loadSelectedJobResult}
         />
