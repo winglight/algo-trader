@@ -61,7 +61,7 @@
 - FastAPI 主程序位于 `src/server`，通过 `create_app()` 构建应用并在生命周期内统一初始化/回收资源：
   - `AppSettings` 通过环境变量加载基础信息（名称、版本、调试模式、OpenAPI 地址、CORS 白名单等）。
   - `AppResources` 注入跨模块复用的依赖，例如 `LoggingConfig`、`RedisClientManager`、数据库工厂、内部队列等；应用启动时完成 `init_pool()`、数据库工厂初始化，并在停止时自动回收。
-  - `routes.health` 提供 `/health/live` 与 `/health/ready` 两个探针端点，前者仅返回运行状态，后者聚合 Redis、数据库与队列初始化情况，便于容器编排的就绪检查。
+  - `routes.health` 提供统一的 `/healthz` 探针端点，同时返回运行状态以及 Redis、数据库与队列的初始化情况，便于容器编排进行存活/就绪检查。
   - 默认开启 CORS 中间件，允许通过环境变量定制允许的源、方法与请求头。
 - 队列管理模块位于 `src/queue_manager`，为后续 Orders/Risk/Strategy 等服务提供任务调度基础：
   - `QueueSettings`/`RetryPolicy` 统一配置队列容量、可见性超时与指数退避重试策略。
