@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -14,6 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from ..app_logging.environment import build_logging_config
 from ..app_logging.setup import setup_logging
 from ..common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
+from ..server.market_data import MarketDataServiceUnavailable
 from ..common.service_config import (
     ServiceConfigMetadata,
     ServiceRedisConfig,
@@ -54,6 +56,7 @@ LOGGER = logging.getLogger(__name__)
 
 _TRUTHY = {"1", "true", "yes", "on"}
 _MARKET_DATA_OWNER_ID = "risk-service"
+_MARKET_DATA_RETRY_INTERVAL = 5.0
 
 
 def _should_auto_configure_database(env: Mapping[str, str]) -> bool:
@@ -124,11 +127,18 @@ def _rule_metadata_factory(
     }
 
 
-async def _seed_rule_subscriptions(service: RiskService) -> None:
+async def _seed_rule_subscriptions(service: RiskService) -> bool:
     try:
-        await service.refresh_market_data_subscriptions()
+        return await service.refresh_market_data_subscriptions()
+    except MarketDataServiceUnavailable as exc:
+        LOGGER.warning(
+            "Market data service unavailable when refreshing risk rule subscriptions: %s",
+            exc,
+        )
+        return False
     except Exception:  # pragma: no cover - defensive logging
         LOGGER.exception("Failed to refresh risk rule market data subscriptions on startup")
+        return False
 
 
 def create_app(
@@ -193,6 +203,7 @@ def create_app(
         market_data_helper = resources.market_data_helper
         helper_created = False
         ensured_subscriptions: list[tuple[str, str | None]] = []
+        background_tasks: list[asyncio.Task[None]] = []
         discovery_helper = resources.service_discovery
         orders_config_resolver = resources.orders_config_resolver
         market_data_config_resolver = resources.market_data_config_resolver
@@ -448,20 +459,29 @@ def create_app(
                                 "timeframe": timeframe or "",
                             },
                         )
-                        if result.success:
-                            ensured_subscriptions.append((symbol, timeframe))
-                        else:
-                            LOGGER.warning(
-                                "Failed to ensure market data subscription for %s (%s): %s",
-                                symbol,
-                                timeframe,
-                                result.error,
-                            )
+                    except MarketDataServiceUnavailable as exc:
+                        LOGGER.warning(
+                            "Market data service unavailable when ensuring subscription for %s (%s): %s",
+                            symbol,
+                            timeframe,
+                            exc,
+                        )
+                        continue
                     except Exception:  # pragma: no cover - defensive logging
                         LOGGER.exception(
                             "Failed to ensure market data subscription for %s (%s)",
                             symbol,
                             timeframe,
+                        )
+                        continue
+                    if result.success:
+                        ensured_subscriptions.append((symbol, timeframe))
+                    else:
+                        LOGGER.warning(
+                            "Failed to ensure market data subscription for %s (%s): %s",
+                            symbol,
+                            timeframe,
+                            result.error,
                         )
             else:  # pragma: no cover - configuration without enabled streams
                 LOGGER.warning(
@@ -469,7 +489,36 @@ def create_app(
                 )
 
         await risk_service.startup()
-        await _seed_rule_subscriptions(risk_service)
+
+        async def _retry_rule_subscriptions() -> None:
+            try:
+                while True:
+                    try:
+                        synced = await risk_service.refresh_market_data_subscriptions()
+                    except MarketDataServiceUnavailable as exc:
+                        LOGGER.warning(
+                            "Market data service unavailable when refreshing risk rule subscriptions: %s",
+                            exc,
+                        )
+                        synced = False
+                    except Exception:  # pragma: no cover - defensive logging
+                        LOGGER.exception(
+                            "Failed to refresh risk rule market data subscriptions in background",
+                        )
+                        synced = False
+                    if synced:
+                        break
+                    await asyncio.sleep(_MARKET_DATA_RETRY_INTERVAL)
+            except asyncio.CancelledError:  # pragma: no cover - cooperative cancellation
+                raise
+
+        seed_completed = await _seed_rule_subscriptions(risk_service)
+        if not seed_completed and market_data_helper is not None:
+            task = asyncio.create_task(
+                _retry_rule_subscriptions(),
+                name="risk-market-data-refresh",
+            )
+            background_tasks.append(task)
         if monitor is not None:
             await monitor.start()
 
@@ -484,6 +533,10 @@ def create_app(
         try:
             yield
         finally:
+            for task in background_tasks:
+                task.cancel()
+            if background_tasks:
+                await asyncio.gather(*background_tasks, return_exceptions=True)
             if monitor is not None:
                 try:
                     await monitor.stop()
