@@ -357,9 +357,23 @@ class RiskService:
 
         for symbol, timeframe in to_release:
             try:
-                await helper.release_subscription(owner_id, symbol, timeframe)
-            finally:
+                result = await helper.release_subscription(owner_id, symbol, timeframe)
+            except Exception:
+                LOGGER.exception(
+                    "Failed to release market data subscription for %s (%s)",
+                    symbol,
+                    timeframe,
+                )
+                continue
+            if result.success:
                 self._active_rule_subscriptions.pop((symbol, timeframe), None)
+            else:
+                LOGGER.warning(
+                    "Failed to release market data subscription for %s (%s): %s",
+                    symbol,
+                    timeframe,
+                    result.error,
+                )
 
         for symbol, timeframe in to_ensure:
             throttles = throttles_cache.get((symbol, timeframe))
@@ -370,14 +384,22 @@ class RiskService:
                 continue
             rule_ids = desired[(symbol, timeframe)]
             metadata = self._build_subscription_metadata(symbol, timeframe, rule_ids)
-            await helper.ensure_subscription(
+            result = await helper.ensure_subscription(
                 owner_id,
                 symbol,
                 timeframe,
                 throttles,
                 metadata=metadata,
             )
-            self._active_rule_subscriptions[(symbol, timeframe)] = set(rule_ids)
+            if result.success:
+                self._active_rule_subscriptions[(symbol, timeframe)] = set(rule_ids)
+            else:
+                LOGGER.warning(
+                    "Failed to ensure market data subscription for %s (%s): %s",
+                    symbol,
+                    timeframe,
+                    result.error,
+                )
 
         for key in desired_keys & current_keys:
             # Keep metadata aligned for diagnostic purposes.
@@ -395,7 +417,14 @@ class RiskService:
             return
         for symbol, timeframe in list(self._active_rule_subscriptions.keys()):
             try:
-                await helper.release_subscription(owner_id, symbol, timeframe)
+                result = await helper.release_subscription(owner_id, symbol, timeframe)
+                if not result.success:
+                    LOGGER.warning(
+                        "Failed to release market data subscription for %s (%s): %s",
+                        symbol,
+                        timeframe,
+                        result.error,
+                    )
             except Exception:  # pragma: no cover - defensive cleanup
                 LOGGER.exception(
                     "Failed to release market data subscription for %s (%s)",

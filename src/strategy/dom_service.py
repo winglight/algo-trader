@@ -13,6 +13,7 @@ from typing import Any, Awaitable, Callable, Mapping, MutableMapping, Sequence
 from src.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
 from src.dom.service import DomLevel, DomSnapshot, DomSymbolConfig
 from src.redis_client.pubsub import PubSubChannel
+from src.server.market_data import MarketDataServiceUnavailable
 
 LOGGER = logging.getLogger(__name__)
 
@@ -155,12 +156,19 @@ class RedisDomService:
         if self._bootstrapper is not None and state.subscription_id is None:
             throttles: dict[str, float | None] = {}
             throttles["dom"] = self._dom_throttle
-            subscription_id = await self._bootstrapper.ensure_subscription(
+            result = await self._bootstrapper.ensure_subscription(
                 self._owner_id,
                 symbol,
                 None,
                 throttles,
             )
+            if not result.success or not result.subscription_id:
+                error = result.error or MarketDataServiceUnavailable(
+                    f"Failed to ensure DOM subscription for {symbol}",
+                    retryable=False,
+                )
+                raise error
+            subscription_id = result.subscription_id
             async with self._lock:
                 state.subscription_id = subscription_id
                 self._subscriptions[subscription_id] = symbol
@@ -178,16 +186,25 @@ class RedisDomService:
                 state = None
 
         if state is not None and self._bootstrapper is not None and state.subscription_id:
-            await self._bootstrapper.release_subscription(
+            result = await self._bootstrapper.release_subscription(
                 self._owner_id,
                 symbol_key,
                 None,
             )
-            LOGGER.info(
-                "Released market data subscription %s for %s",
-                state.subscription_id,
-                symbol_key,
-            )
+            if result.success:
+                LOGGER.info(
+                    "Released market data subscription %s for %s",
+                    state.subscription_id,
+                    symbol_key,
+                )
+            else:
+                LOGGER.warning(
+                    "Failed to release market data subscription %s for %s after %s attempt(s): %s",
+                    state.subscription_id,
+                    symbol_key,
+                    result.attempts,
+                    result.error,
+                )
 
     # ------------------------------------------------------------------
     async def _run_listener(self) -> None:
