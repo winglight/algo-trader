@@ -771,6 +771,9 @@ class MarketDataSubscriptionResponse(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     subscription_id: str = Field(..., description="Assigned subscription identifier")
+    status: str = Field(
+        ..., description="Indicates whether the stream was created or reused"
+    )
     historical_bars: list[dict[str, Any]] = Field(
         default_factory=list, description="Historical bars returned during bootstrap"
     )

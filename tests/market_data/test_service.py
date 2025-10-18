@@ -387,7 +387,8 @@ async def test_upsert_subscription_infers_future_identifier(
         enable_ticker=False,
     )
 
-    sub_id = await service.upsert_subscription(subscription)
+    result = await service.upsert_subscription(subscription)
+    sub_id = result.subscription_id
 
     assert sub_id == "MNQ"
     assert subscription.sec_type == "FUT"
@@ -443,8 +444,13 @@ async def test_market_data_service_publishes_depth_and_price(
         metadata={"venue": "NASDAQ"},
     )
 
-    dom_id = await service.upsert_subscription(dom_subscription)
-    price_id = await service.upsert_subscription(price_subscription)
+    dom_result = await service.upsert_subscription(dom_subscription)
+    price_result = await service.upsert_subscription(price_subscription)
+
+    assert dom_result.subscription_id == dom_subscription.subscription_id
+    assert price_result.subscription_id == price_subscription.subscription_id
+    dom_id = dom_result.subscription_id
+    price_id = price_result.subscription_id
 
     await fake_ib.wait_for_depth("ES-CONTRACT")
     await fake_ib.wait_for_price("AAPL-CONTRACT")
@@ -552,7 +558,8 @@ async def test_price_normalization_rules_scale_payloads(
         depth_rows=2,
     )
 
-    sub_id = await service.upsert_subscription(subscription)
+    sub_result = await service.upsert_subscription(subscription)
+    sub_id = sub_result.subscription_id
 
     await fake_ib.wait_for_depth("MNQ-CONTRACT")
     await fake_ib.wait_for_price("MNQ-CONTRACT")
@@ -649,7 +656,8 @@ async def test_throttle_controls_publish_frequency(
         enable_ticker=False,
         dom_throttle_seconds=0.05,
     )
-    sub_id = await service.upsert_subscription(subscription)
+    sub_result = await service.upsert_subscription(subscription)
+    sub_id = sub_result.subscription_id
     await fake_ib.wait_for_depth("ES-CONTRACT")
 
     base_time = datetime(2024, 5, 21, tzinfo=timezone.utc)
@@ -748,7 +756,8 @@ async def test_market_data_service_streams_bars(
         bar_duration="1 D",
     )
 
-    sub_id = await service.upsert_subscription(subscription)
+    sub_result = await service.upsert_subscription(subscription)
+    sub_id = sub_result.subscription_id
     history = await service.get_historical_bars(sub_id)
     assert history is not None
     assert len(history) == 2

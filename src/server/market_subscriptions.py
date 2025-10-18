@@ -68,7 +68,7 @@ class SubscriptionRecord:
     local_symbol: str | None
     metadata: dict[str, Any] = field(default_factory=dict)
     ref_count: int = 0
-    owners: set[str] = field(default_factory=set)
+    owners: dict[str, int] = field(default_factory=dict)
     latest_dom: Mapping[str, Any] | None = None
     latest_ticker: Mapping[str, Any] | None = None
     latest_bar: Mapping[str, Any] | None = None
@@ -238,7 +238,7 @@ class MarketSubscriptionCoordinator:
                     local_symbol=request.local_symbol,
                     metadata=dict(metadata),
                     ref_count=0,
-                    owners={owner_id},
+                    owners={owner_id: 1},
                 )
                 self._records[key] = record
                 self._subscription_index[record.subscription_id] = key
@@ -253,7 +253,8 @@ class MarketSubscriptionCoordinator:
                 new_ticker = record.enable_ticker or ("ticker" in requested_features)
                 new_bars = record.enable_bars or ("bars" in requested_features)
 
-                needs_registration = owner_id not in record.owners
+                owner_count = record.owners.get(owner_id, 0)
+                needs_registration = owner_count == 0
                 requires_update = (
                     new_dom != record.enable_dom
                     or new_ticker != record.enable_ticker
@@ -286,8 +287,7 @@ class MarketSubscriptionCoordinator:
                     if timeframe and record.timeframe != timeframe:
                         record.timeframe = timeframe
                     self._store_template(record.symbol, record)
-                if owner_id not in record.owners:
-                    record.owners.add(owner_id)
+                record.owners[owner_id] = owner_count + 1
 
             self._register_client_topics(client_id, key, normalized_topics)
             record.ref_count += self._register_client_key(client_id, key)
@@ -398,13 +398,16 @@ class MarketSubscriptionCoordinator:
                 if record is None:
                     continue
                 owner_removed = False
-                if owner_id in record.owners:
-                    record.owners.discard(owner_id)
+                owner_count = record.owners.get(owner_id, 0)
+                if owner_count > 1:
+                    record.owners[owner_id] = owner_count - 1
+                elif owner_count == 1:
+                    record.owners.pop(owner_id, None)
                     owner_removed = True
                 if record.ref_count > 0:
                     record.ref_count -= 1
                 release_subscription = owner_removed
-                if record.ref_count <= 0:
+                if record.ref_count <= 0 and not record.owners:
                     self._records.pop(key, None)
                     self._subscription_index.pop(record.subscription_id, None)
                     release_subscription = True
@@ -430,13 +433,16 @@ class MarketSubscriptionCoordinator:
                 if record is None:
                     continue
                 owner_removed = False
-                if owner_id in record.owners:
-                    record.owners.discard(owner_id)
+                owner_count = record.owners.get(owner_id, 0)
+                if owner_count > 1:
+                    record.owners[owner_id] = owner_count - 1
+                elif owner_count == 1:
+                    record.owners.pop(owner_id, None)
                     owner_removed = True
                 if record.ref_count > 0:
                     record.ref_count -= 1
                 release_subscription = owner_removed
-                if record.ref_count <= 0:
+                if record.ref_count <= 0 and not record.owners:
                     self._records.pop(key, None)
                     self._subscription_index.pop(record.subscription_id, None)
                     release_subscription = True

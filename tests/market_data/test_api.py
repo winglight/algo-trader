@@ -25,6 +25,7 @@ from src.market_data import (
 from src.market_data.service import (
     MarketDataService,
     SubscriptionNotFoundError,
+    SubscriptionUpsertResult,
     SymbolSubscriptionAmbiguousError,
     SymbolSubscriptionNotFoundError,
 )
@@ -59,7 +60,7 @@ class StubMarketDataService:
         self.latest_dom: dict[str, dict[str, Any]] = {}
         self.latest_ticker: dict[str, dict[str, Any]] = {}
         self.direct_bars_payload: list[dict[str, Any]] = []
-        self.owners: dict[str, set[str]] = {}
+        self.owners: dict[str, dict[str, int]] = {}
 
     async def startup(self) -> None:  # pragma: no cover - stub
         return None
@@ -73,7 +74,7 @@ class StubMarketDataService:
         *,
         replace_subscription_id: str | None = None,
         owner_id: str | None = None,
-    ) -> str:
+    ) -> SubscriptionUpsertResult:
         owner_key = owner_id or "__default__"
         if replace_subscription_id:
             self.configs.pop(replace_subscription_id, None)
@@ -84,8 +85,10 @@ class StubMarketDataService:
             self.owners.pop(replace_subscription_id, None)
 
         self.configs[config.subscription_id] = config
-        owners = self.owners.setdefault(config.subscription_id, set())
-        owners.add(owner_key)
+        owners = self.owners.setdefault(config.subscription_id, {})
+        total_before = sum(owners.values())
+        owners[owner_key] = owners.get(owner_key, 0) + 1
+        created_new_stream = total_before == 0
         snapshot = {
             "timestamp": datetime(2024, 1, 1, tzinfo=UTC).isoformat(),
             "open": 100.0,
@@ -100,14 +103,21 @@ class StubMarketDataService:
         self.latest_bar[config.subscription_id] = snapshot
         self.latest_dom[config.subscription_id] = {"depth": 0}
         self.latest_ticker[config.subscription_id] = {"last": 100.5}
-        return config.subscription_id
+        return SubscriptionUpsertResult(
+            subscription_id=config.subscription_id,
+            created_new_stream=created_new_stream,
+        )
 
     async def remove_subscription(
         self, subscription_id: str, *, owner_id: str | None = None
     ) -> None:
         owner_key = owner_id or "__default__"
-        owners = self.owners.setdefault(subscription_id, set())
-        owners.discard(owner_key)
+        owners = self.owners.setdefault(subscription_id, {})
+        count = owners.get(owner_key, 0)
+        if count > 1:
+            owners[owner_key] = count - 1
+            return
+        owners.pop(owner_key, None)
         if owners:
             return
         if subscription_id not in self.configs:
@@ -553,6 +563,7 @@ def test_subscription_routes_use_stub_service(
         subscription_id = payload["subscription_id"]
         assert subscription_id in stub_service.configs
         assert payload["historical_bars"][0]["open"] == 100.0
+        assert payload["status"] == "created"
 
         listing = client.get("/market/subscription")
         assert listing.status_code == 200
@@ -630,8 +641,10 @@ def test_subscription_start_allows_replacing_existing_subscription(
             },
         )
         assert updated.status_code == 200
-        updated_id = updated.json()["subscription_id"]
+        updated_payload = updated.json()
+        updated_id = updated_payload["subscription_id"]
         assert updated_id == "ES"
+        assert updated_payload["status"] == "created"
 
         listing = client.get("/market/subscription")
         assert listing.status_code == 200
@@ -725,21 +738,25 @@ async def test_upsert_subscription_adds_new_owner_without_restart(
     config_a = MarketDataSubscription(
         symbol="ES", enable_ticker=True, enable_dom=False, enable_bars=False
     )
-    await service.upsert_subscription(config_a, owner_id="owner-a")
+    result_a = await service.upsert_subscription(config_a, owner_id="owner-a")
 
     assert start_calls == ["ES"]
     assert bootstrap_calls == ["ES"]
     assert stop_calls == []
+    assert result_a.created_new_stream is True
+    assert result_a.status == "created"
 
     config_b = MarketDataSubscription(
         symbol="ES", enable_ticker=True, enable_dom=False, enable_bars=False
     )
-    await service.upsert_subscription(config_b, owner_id="owner-b")
+    result_b = await service.upsert_subscription(config_b, owner_id="owner-b")
 
     assert start_calls == ["ES"]
     assert bootstrap_calls == ["ES"]
     assert stop_calls == []
-    assert service._subscription_owners["ES"] == {"owner-a", "owner-b"}
+    assert result_b.created_new_stream is False
+    assert result_b.status == "attached"
+    assert service._subscription_owners["ES"] == {"owner-a": 1, "owner-b": 1}
 
 
 @pytest.mark.anyio()
@@ -798,7 +815,7 @@ async def test_upsert_subscription_upgrades_features_in_place(
     upgrade = MarketDataSubscription(
         symbol="ES", enable_ticker=True, enable_dom=False, enable_bars=True
     )
-    await service.upsert_subscription(upgrade, owner_id="alpha")
+    upgrade_result = await service.upsert_subscription(upgrade, owner_id="alpha")
 
     assert start_calls == ["ES"]
     assert bar_calls == ["ES"]
@@ -807,6 +824,7 @@ async def test_upsert_subscription_upgrades_features_in_place(
     handle = service._subscriptions["ES"]
     assert handle.config.enable_bars is True
     assert handle.config.enable_ticker is True
+    assert upgrade_result.created_new_stream is False
 
 
 @pytest.mark.anyio()
@@ -862,7 +880,7 @@ async def test_remove_subscription_only_stops_on_last_owner(
 
     assert stop_calls == []
     assert "ES" in service._subscriptions
-    assert service._subscription_owners["ES"] == {"owner-b"}
+    assert service._subscription_owners["ES"] == {"owner-b": 1}
 
     await service.remove_subscription("ES", owner_id="owner-b")
 
@@ -871,3 +889,68 @@ async def test_remove_subscription_only_stops_on_last_owner(
     passive_record = service._passive_configs.get("ES")
     assert passive_record is not None
     assert passive_record.config.subscription_id == "ES"
+
+
+@pytest.mark.anyio()
+async def test_repeated_start_stop_balances_reference_counts(
+    monkeypatch, market_data_service_settings_factory
+) -> None:
+    settings = market_data_service_settings_factory()
+    service = MarketDataService(settings)
+
+    start_calls: list[str] = []
+    stop_calls: list[str] = []
+
+    async def fake_bootstrap(self: MarketDataService, handle: service_module._SubscriptionHandle) -> None:
+        return None
+
+    async def fake_start(self: service_module._SubscriptionHandle) -> None:
+        start_calls.append(self.config.subscription_id)
+
+    async def fake_stop(self: service_module._SubscriptionHandle) -> None:
+        stop_calls.append(self.config.subscription_id)
+
+    async def fake_resolve_contract(self: MarketDataService, config: MarketDataSubscription) -> object:
+        return object()
+
+    monkeypatch.setattr(
+        service_module.MarketDataService,
+        "_bootstrap_subscription",
+        fake_bootstrap,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        service_module.MarketDataService,
+        "_resolve_contract",
+        fake_resolve_contract,
+        raising=False,
+    )
+    monkeypatch.setattr(service_module._SubscriptionHandle, "start", fake_start, raising=False)
+    monkeypatch.setattr(service_module._SubscriptionHandle, "stop", fake_stop, raising=False)
+
+    config = MarketDataSubscription(
+        symbol="ES", enable_ticker=True, enable_dom=False, enable_bars=False
+    )
+
+    first = await service.upsert_subscription(config, owner_id="alpha")
+    second = await service.upsert_subscription(config, owner_id="alpha")
+    third = await service.upsert_subscription(config, owner_id="beta")
+
+    assert first.created_new_stream is True
+    assert second.created_new_stream is False
+    assert third.created_new_stream is False
+    assert start_calls == ["ES"]
+    assert service._subscription_owners["ES"] == {"alpha": 2, "beta": 1}
+
+    await service.remove_subscription("ES", owner_id="alpha")
+    assert "ES" in service._subscriptions
+    assert service._subscription_owners["ES"] == {"alpha": 1, "beta": 1}
+    assert stop_calls == []
+
+    await service.remove_subscription("ES", owner_id="beta")
+    assert service._subscription_owners["ES"] == {"alpha": 1}
+    assert stop_calls == []
+
+    await service.remove_subscription("ES", owner_id="alpha")
+    assert stop_calls == ["ES"]
+    assert "ES" not in service._subscriptions

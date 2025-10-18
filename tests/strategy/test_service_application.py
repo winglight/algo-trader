@@ -15,34 +15,6 @@ from src.strategy_service.application import create_app
 from src.strategy.resources import StrategyServiceResources
 
 
-def test_create_app_auto_configures_risk_repository(
-    monkeypatch, strategy_settings_factory
-) -> None:
-    monkeypatch.setenv("MARIADB_URL", "sqlite:///:memory:")
-    monkeypatch.delenv("STRATEGY_AUTO_CONFIGURE_DATABASE", raising=False)
-
-    class _StubRiskRepository(BaseRiskRepository):
-        async def list(self):  # type: ignore[override]
-            return []
-
-    monkeypatch.setattr(
-        "src.strategy_service.application.StrategyRiskSettingsRepository",
-        lambda session_factory: _StubRiskRepository(session_factory, ensure_schema=True),
-    )
-
-    settings = strategy_settings_factory({"publish_status_events": False})
-    app = create_app(settings=settings)
-
-    with TestClient(app) as client:
-        assert client.app.state.strategy_risk_repository is not None
-        assert (
-            client.app.state.strategy_risk_repository
-            is client.app.state.strategy_resources.risk_repository
-        )
-        assert client.app.state.logger is not None
-        assert client.app.state.strategy_resources.logging_config is not None
-
-
 class _StubPubSub:
     def __init__(self) -> None:
         self.subscribed: list[str] = []
@@ -87,6 +59,51 @@ class _StubRedis:
         await asyncio.sleep(0)
 
 
+def test_create_app_auto_configures_risk_repository(
+    monkeypatch, strategy_settings_factory
+) -> None:
+    monkeypatch.setenv("MARIADB_URL", "sqlite:///:memory:")
+    monkeypatch.delenv("STRATEGY_AUTO_CONFIGURE_DATABASE", raising=False)
+
+    class _StubRiskRepository(BaseRiskRepository):
+        async def list(self):  # type: ignore[override]
+            return []
+
+    monkeypatch.setattr(
+        "src.strategy_service.application.StrategyRiskSettingsRepository",
+        lambda session_factory: _StubRiskRepository(session_factory, ensure_schema=True),
+    )
+
+    stub_redis = _StubRedis()
+
+    async def fake_init_pool(self: RedisClientManager) -> _StubRedis:
+        self._client = stub_redis
+        return stub_redis
+
+    async def fake_shutdown_pool(self: RedisClientManager) -> None:
+        await stub_redis.close()
+        self._client = None
+
+    monkeypatch.setattr(
+        RedisClientManager, "init_pool", fake_init_pool, raising=False
+    )
+    monkeypatch.setattr(
+        RedisClientManager, "shutdown_pool", fake_shutdown_pool, raising=False
+    )
+
+    settings = strategy_settings_factory({"publish_status_events": False})
+    app = create_app(settings=settings)
+
+    with TestClient(app) as client:
+        assert client.app.state.strategy_risk_repository is not None
+        assert (
+            client.app.state.strategy_risk_repository
+            is client.app.state.strategy_resources.risk_repository
+        )
+        assert client.app.state.logger is not None
+        assert client.app.state.strategy_resources.logging_config is not None
+
+
 def test_create_app_injects_pubsub_dependency(monkeypatch, strategy_settings_factory) -> None:
     monkeypatch.delenv("MARIADB_URL", raising=False)
     monkeypatch.setenv("STRATEGY_AUTO_CONFIGURE_DATABASE", "false")
@@ -127,6 +144,18 @@ async def test_strategy_application_bootstraps_market_data(
     subscription_ids: list[str] = []
     created_clients: list["_DummyClient"] = []
 
+    monkeypatch.setenv("MARIADB_URL", "sqlite:///:memory:")
+    monkeypatch.delenv("STRATEGY_AUTO_CONFIGURE_DATABASE", raising=False)
+
+    class _StubRiskRepository(BaseRiskRepository):
+        async def list(self):  # type: ignore[override]
+            return []
+
+    monkeypatch.setattr(
+        "src.strategy_service.application.StrategyRiskSettingsRepository",
+        lambda session_factory: _StubRiskRepository(session_factory, ensure_schema=True),
+    )
+
     class _DummyClient:
         def __init__(
             self,
@@ -155,6 +184,7 @@ async def test_strategy_application_bootstraps_market_data(
             subscription_ids.append(subscription_id)
             return MarketDataSubscriptionResponse(
                 subscription_id=subscription_id,
+                status="created",
                 historical_bars=[],
                 latest_dom=None,
                 latest_ticker=None,
@@ -175,6 +205,23 @@ async def test_strategy_application_bootstraps_market_data(
     monkeypatch.setattr(
         "src.common.market_data.bootstrap.MarketDataServiceClient",
         _DummyClient,
+    )
+
+    stub_redis = _StubRedis()
+
+    async def fake_init_pool(self: RedisClientManager) -> _StubRedis:
+        self._client = stub_redis
+        return stub_redis
+
+    async def fake_shutdown_pool(self: RedisClientManager) -> None:
+        await stub_redis.close()
+        self._client = None
+
+    monkeypatch.setattr(
+        RedisClientManager, "init_pool", fake_init_pool, raising=False
+    )
+    monkeypatch.setattr(
+        RedisClientManager, "shutdown_pool", fake_shutdown_pool, raising=False
     )
 
     settings = strategy_settings_factory(
