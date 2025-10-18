@@ -66,6 +66,9 @@ def test_dom_dataset_loader_reads_mid_prices(tmp_path) -> None:
     assert dataset.frequency == "dom-ticks"
     assert len(dataset.prices) == len(timestamps)
     assert dataset.prices[0] == pytest.approx(4200.0)
+    assert dataset.timestamps is not None
+    assert list(dataset.timestamps) == timestamps
+    assert dataset.granularity_minutes == pytest.approx(1.0 / 60.0)
 
 
 def test_dom_dataset_loader_uses_best_prices_when_mid_missing(tmp_path) -> None:
@@ -121,6 +124,8 @@ def test_dom_dataset_loader_uses_best_prices_when_mid_missing(tmp_path) -> None:
     assert dataset.prices[0] == pytest.approx((4199.0 + 4201.0) / 2.0)
     assert dataset.prices[1] == pytest.approx(4200.0)
     assert dataset.prices[2] == pytest.approx(4202.0)
+    assert dataset.timestamps is not None
+    assert dataset.granularity_minutes == pytest.approx(1.0 / 60.0)
 
 
 def test_dom_dataset_loader_errors_when_insufficient_data(tmp_path) -> None:
@@ -181,6 +186,8 @@ def test_dom_dataset_loader_ignores_corrupted_files(tmp_path) -> None:
 
     assert isinstance(dataset, BacktestDataset)
     assert len(dataset.prices) == len(timestamps)
+    assert dataset.timestamps is not None
+    assert dataset.granularity_minutes is not None
 
 
 @pytest.mark.anyio
@@ -245,3 +252,5 @@ async def test_dom_loader_reads_persisted_snapshots(tmp_path) -> None:
     assert dataset.frequency == "dom"
     assert len(dataset.prices) >= 3
     assert dataset.prices[0] == pytest.approx(4200.0)
+    assert dataset.timestamps is not None
+    assert dataset.granularity_minutes is not None
