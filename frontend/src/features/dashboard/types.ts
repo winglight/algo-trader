@@ -361,7 +361,7 @@ export interface StrategyDetailSummary {
 
 export interface StrategyRiskSettings {
   id?: number | null;
-  strategyRecordId?: number | null;
+  strategyRecordId?: string | null;
   strategyId: string;
   maxPosition?: number | null;
   forbidPyramiding: boolean;

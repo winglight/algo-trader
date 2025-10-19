@@ -46,6 +46,9 @@ import {
   type StrategyDeleteParams
 } from '@services/strategyApi';
 
+const normalizeStrategyId = (value: string | number): string =>
+  typeof value === 'string' ? value : String(value);
+
 export const loadStrategies = createAsyncThunk<StrategyItem[], void, { state: RootState }>(
   'strategies/loadList',
   async (_, thunkAPI) => {
@@ -67,7 +70,8 @@ export const loadStrategyPerformance = createAsyncThunk<
     throw new Error('缺少访问令牌，无法加载策略绩效');
   }
   const { performance, metrics } = await getStrategyPerformanceSnapshot(token, params);
-  return { id: params.strategyId, performance, metrics };
+  const id = normalizeStrategyId(params.strategyId);
+  return { id, performance, metrics };
 });
 
 export const loadStrategyDetail = createAsyncThunk<
@@ -93,7 +97,8 @@ export const loadStrategyRuntime = createAsyncThunk<
     throw new Error('缺少访问令牌，无法刷新运行时指标');
   }
   const runtime = await getStrategyRuntimeSnapshot(token, params);
-  return { id: params.strategyId, runtime };
+  const id = normalizeStrategyId(params.strategyId);
+  return { id, runtime };
 });
 
 export const loadStrategyMetrics = createAsyncThunk<
@@ -106,7 +111,8 @@ export const loadStrategyMetrics = createAsyncThunk<
     throw new Error('缺少访问令牌，无法加载策略指标');
   }
   const metrics = await getStrategyMetricsSnapshot(token, params);
-  return { id: params.strategyId, metrics };
+  const id = normalizeStrategyId(params.strategyId);
+  return { id, metrics };
 });
 
 export const loadStrategyTemplates = createAsyncThunk<
@@ -143,7 +149,8 @@ export const updateStrategySummarySettings = createAsyncThunk<
     throw new Error('缺少访问令牌，无法更新策略摘要');
   }
   const detail = await updateStrategySummary(token, params);
-  return { id: params.strategyId, detail };
+  const id = normalizeStrategyId(params.strategyId);
+  return { id, detail };
 });
 
 export const loadStrategyRiskSettings = createAsyncThunk<
@@ -182,7 +189,8 @@ export const loadStrategyCandles = createAsyncThunk<
     throw new Error('缺少访问令牌，无法获取策略蜡烛图数据');
   }
   const candles = await getStrategyCandlesSnapshot(token, params);
-  return { id: params.strategyId, candles };
+  const id = normalizeStrategyId(params.strategyId);
+  return { id, candles };
 });
 
 export const updateStrategyParameters = createAsyncThunk<
@@ -195,7 +203,8 @@ export const updateStrategyParameters = createAsyncThunk<
     throw new Error('缺少访问令牌，无法更新策略参数');
   }
   const parameters = await updateStrategyParametersRequest(token, params);
-  return { id: params.strategyId, parameters };
+  const id = normalizeStrategyId(params.strategyId);
+  return { id, parameters };
 });
 
 const mapRecordToItem = (record: StrategyRecordPayload): StrategyItem => {
@@ -269,7 +278,7 @@ export const deleteStrategy = createAsyncThunk<
     throw new Error('缺少访问令牌，无法删除策略');
   }
   await deleteStrategyRequest(token, params);
-  return params.strategyId;
+  return normalizeStrategyId(params.strategyId);
 });
 
 export const createStrategy = createAsyncThunk<

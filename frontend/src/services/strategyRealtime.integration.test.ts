@@ -74,7 +74,8 @@ const createBaseRootState = (): RootState =>
     strategies: {
       items: [
         createStrategyItem({
-          id: 'alpha',
+          id: 'alpha-id',
+          slug: 'alpha',
           name: 'Alpha',
           status: 'running',
           mode: 'live',
@@ -84,10 +85,10 @@ const createBaseRootState = (): RootState =>
       ],
       status: 'succeeded',
       error: undefined,
-      selectedId: 'alpha',
-      metrics: { alpha: null },
+      selectedId: 'alpha-id',
+      metrics: { 'alpha-id': null },
       performance: {
-        alpha: {
+        'alpha-id': {
           summary: { totalPnl: 420 },
           orders: [],
           totalOrders: 0,
@@ -126,10 +127,10 @@ const createBaseRootState = (): RootState =>
       summaryError: {},
       riskSaveStatus: {},
       riskSaveError: {},
-      candles: { alpha: null },
-      candlesStatus: { alpha: 'succeeded' },
+      candles: { 'alpha-id': null },
+      candlesStatus: { 'alpha-id': 'succeeded' },
       candlesError: {},
-      candlesRequest: { alpha: { interval: '5m', dom: true, trend: false } }
+      candlesRequest: { 'alpha-id': { interval: '5m', dom: true, trend: false } }
     }
   } as unknown as RootState);
 
@@ -309,6 +310,7 @@ const createCloseEvent = (code: number): CloseEventLike => ({ code, wasClean: fa
       type: 'event',
       event: 'strategy.status',
       payload: {
+        id: 'alpha-id',
         strategy_id: 'alpha',
         metrics_updated_at: '2024-05-01T00:01:00Z'
       }
@@ -343,7 +345,7 @@ const createCloseEvent = (code: number): CloseEventLike => ({ code, wasClean: fa
 
   await client.disconnect();
 
-  const finalPerformance = state.strategies.performance['alpha'];
+  const finalPerformance = state.strategies.performance['alpha-id'];
   assert(finalPerformance !== undefined, 'state should keep refreshed performance');
   assertDeepEqual(
     finalPerformance,
@@ -370,7 +372,7 @@ const createCloseEvent = (code: number): CloseEventLike => ({ code, wasClean: fa
     'state should persist refreshed performance snapshot'
   );
 
-  const finalCandles = state.strategies.candles['alpha'];
+  const finalCandles = state.strategies.candles['alpha-id'];
   assertDeepEqual(
     finalCandles,
     {

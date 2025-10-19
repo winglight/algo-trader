@@ -8,7 +8,12 @@ import {
   updateStrategyStatus
 } from '@store/slices/strategiesSlice';
 import { logout } from '@store/slices/authSlice';
-import type { StrategyItem } from '@features/dashboard/types';
+import type {
+  StrategyItem,
+  StrategyParameterConfig,
+  StrategyParameterOption,
+  StrategyScheduleWindow
+} from '@features/dashboard/types';
 import {
   getStrategyMetricsSnapshot,
   getStrategyPerformanceSnapshot,
@@ -77,11 +82,37 @@ interface StrategyStatusEventPayload {
 }
 
 interface StrategyMetricEventPayload {
+  id?: string | number;
   strategy_id?: string | number;
   metrics?: Record<string, unknown> | null;
   period?: string | null;
   updated_at?: string | null;
 }
+
+const normalizeIdentifier = (
+  ...candidates: Array<string | number | null | undefined>
+): string | null => {
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string') {
+      const trimmed = candidate.trim();
+      if (trimmed) {
+        return trimmed;
+      }
+    }
+    if (typeof candidate === 'number' && Number.isFinite(candidate)) {
+      return String(candidate);
+    }
+  }
+  return null;
+};
+
+const normalizeSlug = (value: unknown): string | null => {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed || null;
+  }
+  return null;
+};
 
 const DEFAULT_POLL_INTERVAL = 20000;
 
@@ -191,63 +222,66 @@ export class StrategyRealtimeClient {
     if (!payload) {
       return;
     }
-    const rawId =
-      payload.id ??
-      payload.strategy_id ??
-      (typeof payload.name === 'string' ? payload.name : null);
-    const numericId =
-      typeof rawId === 'number'
-        ? rawId
-        : typeof rawId === 'string'
-          ? Number.parseInt(rawId, 10)
-          : Number.NaN;
-    const id = Number.isFinite(numericId)
-      ? String(numericId)
-      : typeof payload.strategy_id === 'string' && payload.strategy_id
-        ? payload.strategy_id
-        : typeof payload.name === 'string'
-          ? payload.name
-          : null;
+    const incomingId = normalizeIdentifier(payload.id);
+    const legacyId = normalizeIdentifier(payload.strategy_id);
+    const slug = normalizeSlug(payload.name);
+    const state = this.stateProvider();
+    const existingByIncomingId = incomingId
+      ? state.strategies.items.find((item) => item.id === incomingId)
+      : undefined;
+    const existingBySlug = slug
+      ? state.strategies.items.find((item) => item.slug === slug)
+      : undefined;
+    const existingByLegacy = legacyId
+      ? state.strategies.items.find((item) => item.id === legacyId || item.slug === legacyId)
+      : undefined;
+    const existing = existingByIncomingId ?? existingBySlug ?? existingByLegacy;
+    const id = incomingId ?? existing?.id ?? legacyId ?? slug;
     if (!id) {
       return;
     }
 
-    const state = this.stateProvider();
-    const existing = state.strategies.items.find((item) => item.id === id);
+    const fallbackWindows =
+      existing?.schedule?.windows?.map((window: StrategyScheduleWindow) => ({
+        start: window.start,
+        end: window.end
+      })) ?? null;
+    const windows = Array.isArray(payload.windows) ? payload.windows : fallbackWindows;
 
-    const windows = Array.isArray(payload.windows)
-      ? payload.windows
-      : existing?.schedule?.windows.map((window) => ({ start: window.start, end: window.end })) ?? null;
+    const fallbackParameters =
+      existing?.parameters?.map((parameter: StrategyParameterConfig) => ({
+        name: parameter.name,
+        label: parameter.label,
+        value: parameter.value,
+        type: parameter.type,
+        description: parameter.description,
+        default: parameter.defaultValue,
+        options: (() => {
+          const optionEntries = parameter.options ?? null;
+          if (optionEntries && optionEntries.length > 0) {
+            return optionEntries.map((option: StrategyParameterOption) => ({
+              value: option.value,
+              label: option.label
+            }));
+          }
+          return null;
+        })(),
+        min: parameter.min,
+        max: parameter.max,
+        step: parameter.step
+      })) ?? null;
+    const parameters = Array.isArray(payload.parameters) ? payload.parameters : fallbackParameters;
 
-    const parameters = Array.isArray(payload.parameters)
-      ? payload.parameters
-      : existing?.parameters?.map((parameter) => ({
-          name: parameter.name,
-          label: parameter.label,
-          value: parameter.value,
-          type: parameter.type,
-          description: parameter.description,
-          default: parameter.defaultValue,
-          options: parameter.options?.map((option) => ({ value: option.value, label: option.label })) ?? null,
-          min: parameter.min,
-          max: parameter.max,
-          step: parameter.step
-        })) ?? null;
-
-    const slug =
-      typeof payload.name === 'string'
-        ? payload.name
-        : existing?.slug ?? id;
+    const derivedSlug = slug ?? existing?.slug ?? id;
 
     const record: StrategyRecordPayload = {
-      id: Number.isFinite(numericId) ? numericId : Number.NaN,
-      name: slug,
+      id: incomingId ?? existing?.id ?? id,
+      strategy_id: legacyId ?? existing?.slug ?? null,
+      name: derivedSlug,
       title:
-        typeof payload.title === 'string'
-          ? payload.title
-          : typeof payload.name === 'string'
-            ? payload.name
-            : existing?.name ?? slug,
+        typeof payload.title === 'string' && payload.title.trim()
+          ? payload.title.trim()
+          : existing?.name ?? slug ?? derivedSlug,
       description:
         typeof payload.description === 'string'
           ? payload.description
@@ -318,22 +352,26 @@ export class StrategyRealtimeClient {
     const targetId = mappedId || id;
     this.dispatch(updateStrategyStatus({ id: targetId, changes: rest as Partial<StrategyItem> }));
     if (mapped.metricsSnapshot) {
-      this.dispatch(setStrategyMetrics({ id, metrics: mapped.metricsSnapshot }));
+      this.dispatch(setStrategyMetrics({ id: targetId, metrics: mapped.metricsSnapshot }));
     }
-    this.queueDetailRefresh(id);
+    this.queueDetailRefresh(targetId);
   }
 
   private handleMetric(payload: StrategyMetricEventPayload | undefined) {
     if (!payload) {
       return;
     }
-    const rawId = payload.strategy_id;
-    const id =
-      typeof rawId === 'number'
-        ? String(rawId)
-        : typeof rawId === 'string'
-          ? rawId
-          : null;
+    const incomingId = normalizeIdentifier(payload.id);
+    const legacyId = normalizeIdentifier(payload.strategy_id);
+    const state = this.stateProvider();
+    const existingByIncomingId = incomingId
+      ? state.strategies.items.find((item) => item.id === incomingId)
+      : undefined;
+    const existingByLegacy = legacyId
+      ? state.strategies.items.find((item) => item.id === legacyId || item.slug === legacyId)
+      : undefined;
+    const existing = existingByIncomingId ?? existingByLegacy;
+    const id = incomingId ?? existing?.id ?? legacyId;
     if (!id) {
       return;
     }
