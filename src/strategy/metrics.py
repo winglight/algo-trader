@@ -31,14 +31,7 @@ class FillEvent:
     pnl: float
     order_id: str | None = None
     metadata: Mapping[str, Any] | None = None
-    strategy_slug: str | None = None
     strategy_name: str | None = None
-
-    def __post_init__(self) -> None:
-        name = self.strategy_name or self.strategy_slug
-        if name is not None:
-            object.__setattr__(self, "strategy_name", name)
-            object.__setattr__(self, "strategy_slug", name)
 
     def as_dict(self) -> Dict[str, Any]:
         payload = {
@@ -55,7 +48,6 @@ class FillEvent:
             payload["metadata"] = dict(self.metadata)
         if self.strategy_name:
             payload["strategy_name"] = self.strategy_name
-            payload.setdefault("strategy_slug", self.strategy_name)
         return payload
 
 

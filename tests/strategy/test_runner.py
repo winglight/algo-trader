@@ -27,7 +27,7 @@ def test_strategy_runner_start_stop_and_dispatch():
     registry.register(DomMomentumStrategy)
 
     config = StrategyConfigModel(
-        strategy_id="dom", strategy_type="dom_momentum", title="DOM", enabled=True
+        strategy_type="dom_momentum", title="DOM", enabled=True
     )
     strategy = registry.create_instance(config)
     manager.set_shared_dependencies(pubsub=_StubPubSub())
@@ -42,13 +42,13 @@ def test_strategy_runner_start_stop_and_dispatch():
     manager.set_shared_dependencies(event_dispatcher=runner.dispatch_market_event)
 
     async def scenario():
-        await runner.start_strategy("dom", ignore_schedule=True)
-        await runner.dispatch_market_event("dom", {"bid_volume": 400, "ask_volume": 10})
+        await runner.start_strategy("DOM", ignore_schedule=True)
+        await runner.dispatch_market_event("DOM", {"bid_volume": 400, "ask_volume": 10})
         await asyncio.sleep(0.1)
-        await runner.stop_strategy("dom")
+        await runner.stop_strategy("DOM")
         await runner.shutdown()
 
     asyncio.run(scenario())
     assert received, "expected generated orders"
-    assert received[0][0] == "dom"
+    assert received[0][0] == "DOM"
     assert received[0][1][0]["side"] == "BUY"

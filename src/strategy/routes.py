@@ -914,14 +914,30 @@ async def update_schedule(
     except StrategyRegistrationError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
-    if payload.skip_weekends is not None:
-        strategy.schedule.skip_weekends = payload.skip_weekends
+    runtime_config = getattr(strategy, "runtime_config", None)
+    if runtime_config is None:
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Strategy runtime configuration is unavailable",
+        )
+
+    windows_update = None
     if payload.windows is not None:
-        strategy.schedule.windows = payload.windows
+        windows_update = [window.as_tuple() for window in payload.windows]
+    runtime_config.update_schedule(
+        windows=windows_update,
+        skip_weekends=payload.skip_weekends,
+    )
+
+    updated_schedule = _snapshot_schedule(strategy)
+    if repository is not None:
+        config = record.to_config()
+        config.schedule = updated_schedule
+        await repository.save(config)
 
     return {
         "message": f"Schedule updated for strategy '{runtime_name}'",
-        "schedule": _serialize_schedule_model(strategy.schedule),
+        "schedule": _serialize_schedule_model(updated_schedule),
     }
 
 
@@ -948,15 +964,25 @@ async def update_strategy_summary(
     if payload.strategy_origin is not None:
         config.strategy_origin = payload.strategy_origin
 
+    summary_payload = {
+        "primary_symbol": config.primary_symbol,
+        "data_source": config.data_source,
+        "trigger_count": config.trigger_count,
+        "last_triggered_at": _isoformat(config.last_triggered_at),
+        "strategy_origin": config.strategy_origin,
+    }
+
     if repository:
         updated_record = await repository.save(config)
         return {
             "message": f"Summary updated for strategy '{runtime_name}'",
             "config": _serialize_strategy_config(updated_record.to_config()),
+            "summary": summary_payload,
         }
     else:
         return {
             "message": f"Summary metadata updated for strategy '{runtime_name}' (in-memory only)",
+            "summary": summary_payload,
         }
 
 
@@ -995,15 +1021,28 @@ async def get_strategy_runtime(
             # Telemetry fetch failed, but we can still return the runtime data
             pass
 
+    summary_data = {
+        "primary_symbol": record.primary_symbol,
+        "data_source": record.data_source,
+        "trigger_count": record.trigger_count,
+        "last_triggered_at": _isoformat(record.last_triggered_at),
+        "strategy_origin": record.strategy_origin,
+    }
+
     result: dict[str, Any] = {
         "strategy_id": strategy_id,
         "id": runtime_data.get("id", strategy_id),
         "name": runtime_data.get("name", runtime_name),
         "runtime": runtime_data,
+        "trigger_count": record.trigger_count,
+        "summary": summary_data,
     }
 
-    if runtime_data and "telemetry" in runtime_data:
-        result["snapshot"] = runtime_data["telemetry"]
+    runtime_data.setdefault("summary", summary_data)
+    snapshot_payload: dict[str, Any] = dict(runtime_data.get("telemetry") or {})
+    snapshot_payload.setdefault("summary", summary_data)
+    if snapshot_payload:
+        result["snapshot"] = snapshot_payload
 
     return result
 
@@ -1025,6 +1064,8 @@ async def get_performance(
     # Use the available methods from StrategyPerformanceService
     summary = await performance.summarize(record.id, period)
     orders = await performance.list_orders(record.id, period, page=page, page_size=page_size)
+    charts = await performance.get_visual_metrics(record.id, period)
+    calendar = await performance.get_pnl_calendar(record.id, period)
 
     return {
         "strategy_id": strategy_id,
@@ -1032,6 +1073,8 @@ async def get_performance(
         "name": runtime_name,
         "summary": summary,
         "orders": orders,
+        "charts": charts,
+        "calendar": calendar,
         "period": period,
         "page": page,
         "page_size": page_size,
@@ -1057,11 +1100,13 @@ async def get_strategy_risk_settings(
 
     record = await _require_strategy_record(repository, strategy_id)
 
+    payload: dict[str, Any] = {"risk_settings": None}
     if risk_repository:
         settings = await risk_repository.get(strategy_id)
-        return _serialize_risk_settings(settings) or {}
-    else:
-        return {}
+        serialised = _serialize_risk_settings(settings)
+        if serialised is not None:
+            payload["risk_settings"] = serialised
+    return payload
 
 
 @router.post("/{strategy_id:int}/risk-settings", summary="Persist strategy risk controls")
@@ -1075,8 +1120,11 @@ async def save_strategy_risk_settings(
 
     settings = payload.to_model(strategy_id)
     saved_settings = await risk_repository.save(settings)
-
-    return _serialize_risk_settings(saved_settings) or {}
+    payload: dict[str, Any] = {"risk_settings": None}
+    serialised = _serialize_risk_settings(saved_settings)
+    if serialised is not None:
+        payload["risk_settings"] = serialised
+    return payload
 
 
 @router.get("/{strategy_id:int}/candles", summary="Retrieve aggregated candles for visualisation")
@@ -1088,19 +1136,16 @@ async def get_strategy_candles(
     trend: bool = Query(False, description="Include derived trend series"),
 ) -> dict[str, Any]:
     repository = _get_repository(request)
-    resources = _get_resources(request)
+    performance = _get_performance(request)
 
     record = await _require_strategy_record(repository, strategy_id)
     runtime_name = record.name
 
-    if not resources:
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Strategy resources service is not available",
-        )
-
-    candles = await resources.get_strategy_candles(
-        runtime_name, interval=interval, include_dom=dom, include_trend=trend
+    candles = await performance.get_candles(
+        record.id,
+        interval=interval,
+        include_dom=dom,
+        include_trend=trend,
     )
 
     return {
