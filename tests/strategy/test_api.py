@@ -85,7 +85,6 @@ def test_strategy_routes_crud_flow(strategy_settings_factory):
         assert isinstance(files_payload["files"], list)
 
         create_payload = {
-            "strategy_id": "strat1",
             "strategy_type": "test_dom_1",
             "title": "DOM Strategy",
             "enabled": True,
@@ -96,7 +95,7 @@ def test_strategy_routes_crud_flow(strategy_settings_factory):
         created = client.post("/strategies", json=create_payload)
         assert created.status_code == 201
         strategy = created.json()["strategy"]
-        assert strategy["name"] == "strat1"
+        assert strategy["name"] == "DOM Strategy"
         persisted_id = strategy["id"]
 
         detail_initial = client.get(f"/strategies/{persisted_id}")
@@ -172,7 +171,6 @@ def test_strategy_detail_includes_parameter_definitions_for_persisted_record(
     client = TestClient(app)
 
     persisted_config = StrategyConfigModel(
-        strategy_id="persisted-only",
         strategy_type="dom_momentum",
         title="Persisted Only",
         description="Persisted strategy",
@@ -213,7 +211,6 @@ def test_strategy_runtime_endpoint_prefers_dom_telemetry(strategy_settings_facto
 
     with client:
         create_payload = {
-            "strategy_id": "telemetry-test",
             "strategy_type": "test_dom_1",
             "title": "DOM Strategy",
             "enabled": True,
@@ -248,7 +245,7 @@ def test_strategy_runtime_endpoint_prefers_dom_telemetry(strategy_settings_facto
         response = client.get(f"/strategies/{persisted_id}/runtime")
         assert response.status_code == 200
         payload = response.json()
-        assert payload["strategy_id"] == persisted_id
+        assert payload["id"] == persisted_id
         assert payload["name"] == slug
         summary = payload["snapshot"]["summary"]
         assert summary["processed_count"] == 1

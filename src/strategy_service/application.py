@@ -486,7 +486,7 @@ def create_app(
             for strategy_id in loaded:
                 if repository is None:
                     continue
-                record = await repository.get_record_by_slug(strategy_id)
+                record = await repository.get_record(strategy_id)
                 if record is None:
                     continue
                 config = record.to_config()

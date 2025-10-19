@@ -36,7 +36,6 @@ class StrategyConfigModel(BaseModel):
         None,
         description="Database identifier for the persisted strategy configuration",
     )
-    strategy_id: str
     strategy_type: str
     title: str
     description: str | None = None
@@ -107,11 +106,11 @@ class StrategyRegistry:
             ) from exc
 
         runtime_config = StrategyRuntimeConfig(
-            name=config.strategy_id,
+            name=config.title,
             schedule=self._build_schedule(config.schedule),
         )
         strategy = strategy_cls(
-            name=config.strategy_id,
+            name=config.title,
             description=config.description or config.title,
             runtime_config=runtime_config,
             enabled=config.enabled,
