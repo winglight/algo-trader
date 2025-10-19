@@ -25,7 +25,7 @@ export interface RiskRuleTrailingPayload {
 }
 
 export interface RiskRulePayload {
-  rule_uid?: string;
+  rule_id?: string;
   symbol?: string | null;
   enabled: boolean;
   position_limit?: {
@@ -55,7 +55,7 @@ export interface RiskRuleListResponse {
 }
 
 export interface RiskEventPayload {
-  rule_uid: string;
+  rule_id: string;
   symbol: string;
   message: string;
   level: string;
@@ -231,9 +231,8 @@ export const mapRiskRule = (
 ): RiskRuleItem => {
   const trailing = payload.trailing_stop ?? null;
   const atrConfig = toAtrConfig(payload.atr_params ?? null);
-  const ruleUid =
-    payload.rule_uid ?? payload.symbol ?? `rule-${Math.random().toString(36).slice(2, 10)}`;
-  const metrics = toRuleMetrics(metricsMap?.[ruleUid]);
+  const ruleId = payload.rule_id ?? payload.symbol ?? `rule-${Math.random().toString(36).slice(2, 10)}`;
+  const metrics = toRuleMetrics(metricsMap?.[ruleId]);
   const maxTimeSpanRaw = payload.max_time_span ?? null;
   let maxTimeSpan: string | null = null;
   if (typeof maxTimeSpanRaw === 'number' && Number.isFinite(maxTimeSpanRaw)) {
@@ -252,7 +251,7 @@ export const mapRiskRule = (
   }
   const atrMultiplier = trailing?.atr_multiplier ?? atrConfig?.multiplierSl ?? null;
   return {
-    id: ruleUid,
+    id: ruleId,
     symbol: payload.symbol ?? null,
     type,
     enabled: payload.enabled,
@@ -290,8 +289,8 @@ export const mapRiskRules = (
 
 const normalizeEvent = (payload: RiskEventPayload): RiskEventItem => {
   return {
-    id: `${payload.rule_uid}:${payload.created_at}`,
-    ruleId: payload.rule_uid,
+    id: `${payload.rule_id}:${payload.created_at}`,
+    ruleId: payload.rule_id,
     symbol: payload.symbol,
     level: payload.level,
     message: payload.message,
@@ -347,7 +346,7 @@ export interface RiskRuleAtrConfigInput {
 }
 
 export interface UpsertRiskRuleInput {
-  ruleUid?: string;
+  ruleId?: string;
   symbol?: string | null;
   enabled: boolean;
   type: 'fixed' | 'trailing' | 'atr_trailing';
@@ -483,7 +482,7 @@ const serializeRiskRuleRequest = (input: UpsertRiskRuleInput): RiskRulePayload =
   }
 
   return {
-    rule_uid: input.ruleUid ?? undefined,
+    rule_id: input.ruleId ?? undefined,
     symbol: input.symbol ?? null,
     enabled: input.enabled,
     position_limit: positionLimit,
@@ -515,11 +514,11 @@ export const createRiskRule = async (
 
 export const updateRiskRule = async (
   token: string,
-  ruleUid: string,
+  ruleId: string,
   input: UpsertRiskRuleInput
 ): Promise<RiskRulePayload> => {
-  const body = JSON.stringify(serializeRiskRuleRequest({ ...input, ruleUid }));
-  const response = await fetchJson<RiskRuleResponsePayload>(`/risk/rules/${encodeURIComponent(ruleUid)}`, token, {
+  const body = JSON.stringify(serializeRiskRuleRequest({ ...input, ruleId }));
+  const response = await fetchJson<RiskRuleResponsePayload>(`/risk/rules/${encodeURIComponent(ruleId)}`, token, {
     method: 'PUT',
     body
   });
@@ -552,7 +551,7 @@ export const fetchRiskEvents = async (
 
 export const fetchRiskRuleEvents = async (
   token: string,
-  ruleUid: string,
+  ruleId: string,
   {
     limit = 20,
     action = 'close_position'
@@ -567,7 +566,7 @@ export const fetchRiskRuleEvents = async (
   }
   const query = searchParams.toString();
   const endpoint = query
-    ? `/risk/rules/${encodeURIComponent(ruleUid)}/events?${query}`
-    : `/risk/rules/${encodeURIComponent(ruleUid)}/events`;
+    ? `/risk/rules/${encodeURIComponent(ruleId)}/events?${query}`
+    : `/risk/rules/${encodeURIComponent(ruleId)}/events`;
   return fetchJson<RiskRuleEventsResponse>(endpoint, token, { method: 'GET' });
 };

@@ -56,11 +56,11 @@ __all__ = [
 class RiskRuleConflictError(RuntimeError):
     """Raised when attempting to register two rules for the same symbol."""
 
-    def __init__(self, symbol: str, conflicting_rule_uid: str) -> None:
+    def __init__(self, symbol: str, conflicting_rule_id: str) -> None:
         self.symbol = symbol
-        self.conflicting_rule_uid = conflicting_rule_uid
+        self.conflicting_rule_id = conflicting_rule_id
         message = (
-            f"Symbol {symbol!r} is already assigned to risk rule {conflicting_rule_uid!r}"
+            f"Symbol {symbol!r} is already assigned to risk rule {conflicting_rule_id!r}"
         )
         super().__init__(message)
 
@@ -81,7 +81,7 @@ class OrdersClient(Protocol):  # pragma: no cover - typing protocol
 class RulePerformance:
     """Aggregated metrics for a single rule."""
 
-    rule_uid: str
+    rule_id: str
     event_count: int = 0
     last_event_at: datetime | None = None
     level_counts: Counter[RiskEventLevel] = field(default_factory=Counter)
@@ -139,9 +139,9 @@ class RiskPerformanceTracker:
             if self._last_event_at is None or event.created_at > self._last_event_at:
                 self._last_event_at = event.created_at
             rule_stats = self._rule_metrics.setdefault(
-                event.rule_uid,
+                event.rule_id,
                 RulePerformance(
-                    rule_uid=event.rule_uid,
+                    rule_id=event.rule_id,
                     metric_totals={key: 0.0 for key in self._tracked_metrics},
                 ),
             )
@@ -159,7 +159,7 @@ class RiskPerformanceTracker:
 
     def recent_events_for_rule(
         self,
-        rule_uid: str,
+        rule_id: str,
         *,
         limit: int | None = None,
         action_filter: RiskActionType | None = None,
@@ -170,7 +170,7 @@ class RiskPerformanceTracker:
         matched: list[RiskEvent] = []
         remaining = limit
         for event in reversed(self._history):
-            if event.rule_uid != rule_uid:
+            if event.rule_id != rule_id:
                 continue
             if action_filter is not None and not any(
                 action.action == action_filter for action in event.actions
@@ -317,7 +317,7 @@ class RiskService:
             timeframe = self._normalize_timeframe(timeframe)
             key = (symbol, timeframe)
             bucket = targets.setdefault(key, set())
-            bucket.add(rule.uid)
+            bucket.add(rule.rule_id)
         return targets
 
     def _resolve_throttles(self, symbol: str, timeframe: str | None) -> Mapping[str, float | None]:
@@ -339,15 +339,15 @@ class RiskService:
         return throttles
 
     def _build_subscription_metadata(
-        self, symbol: str, timeframe: str | None, rule_uids: set[str]
+        self, symbol: str, timeframe: str | None, rule_ids: set[str]
     ) -> Mapping[str, str]:
         metadata: dict[str, str] = {"source": "risk-service", "symbol": symbol}
-        if rule_uids:
-            metadata["rules"] = ",".join(sorted(rule_uids))
+        if rule_ids:
+            metadata["rules"] = ",".join(sorted(rule_ids))
         if self._market_data_metadata_factory is not None:
             try:
                 custom = self._market_data_metadata_factory(
-                    symbol, timeframe, frozenset(rule_uids)
+                    symbol, timeframe, frozenset(rule_ids)
                 )
             except Exception:  # pragma: no cover - defensive hook
                 LOGGER.exception("Risk market data metadata factory raised an exception")
@@ -403,8 +403,8 @@ class RiskService:
                 throttles_cache[(symbol, timeframe)] = throttles
             if not throttles:
                 continue
-            rule_uids = desired[(symbol, timeframe)]
-            metadata = self._build_subscription_metadata(symbol, timeframe, rule_uids)
+            rule_ids = desired[(symbol, timeframe)]
+            metadata = self._build_subscription_metadata(symbol, timeframe, rule_ids)
             try:
                 result = await helper.ensure_subscription(
                     owner_id,
@@ -448,7 +448,7 @@ class RiskService:
                 continue
 
             if result.success:
-                self._active_rule_subscriptions[(symbol, timeframe)] = set(rule_uids)
+                self._active_rule_subscriptions[(symbol, timeframe)] = set(rule_ids)
             else:
                 self.record_subscription_failure()
                 LOGGER.warning(
@@ -506,9 +506,9 @@ class RiskService:
         async with self._lock:
             return self.engine.list_rules()
 
-    async def get_rule(self, rule_uid: str) -> RiskRule | None:
+    async def get_rule(self, rule_id: str) -> RiskRule | None:
         async with self._lock:
-            return self.engine.get_rule(rule_uid)
+            return self.engine.get_rule(rule_id)
 
     async def upsert_rule(self, rule: RiskRule) -> RiskRule:
         async with self._lock:
@@ -519,7 +519,7 @@ class RiskService:
                         and existing.db_id is not None
                         and existing.db_id != rule.db_id
                     ):
-                        raise RiskRuleConflictError(rule.symbol, existing.uid)
+                        raise RiskRuleConflictError(rule.symbol, existing.rule_id)
             stored = rule
             if self._repository is not None:
                 try:
@@ -530,18 +530,18 @@ class RiskService:
                     for existing in self.engine.list_rules():
                         if existing.symbol == rule.symbol:
                             raise RiskRuleConflictError(
-                                rule.symbol, existing.uid
+                                rule.symbol, existing.rule_id
                             ) from exc
-                    raise RiskRuleConflictError(rule.symbol, rule.uid) from exc
+                    raise RiskRuleConflictError(rule.symbol, rule.rule_id) from exc
             self.engine.upsert_rule(stored)
             await self._sync_market_data_subscriptions_locked()
             return stored
 
-    async def remove_rule(self, rule_uid: str) -> None:
+    async def remove_rule(self, rule_id: str) -> None:
         async with self._lock:
             if self._repository is not None:
-                await self._repository.delete_rule(rule_uid)
-            self.engine.remove_rule(rule_uid)
+                await self._repository.delete_rule(rule_id)
+            self.engine.remove_rule(rule_id)
             await self._sync_market_data_subscriptions_locked()
 
     async def evaluate_order(self, context: OrderEvaluationContext) -> RiskDecision:
@@ -596,9 +596,9 @@ class RiskService:
 
         if disabled:
             LOGGER.info(
-                "Deactivated risk rules after flat positions | symbols=%s rule_uids=%s",
+                "Deactivated risk rules after flat positions | symbols=%s rule_ids=%s",
                 sorted(symbol_set),
-                [rule.uid for rule in disabled],
+                [rule.rule_id for rule in disabled],
             )
 
         return tuple(disabled)
@@ -606,7 +606,7 @@ class RiskService:
     async def evaluate_position(self, context: PositionRiskContext) -> Sequence[RiskEvent]:
         async with self._lock:
             matched_rules = [
-                rule.uid
+                rule.rule_id
                 for rule in self.engine.list_rules()
                 if rule.enabled and rule.matches(context.symbol)
             ]
@@ -614,9 +614,9 @@ class RiskService:
             if events:
                 for event in events:
                     LOGGER.info(
-                        "Position rule triggered | symbol=%s rule_uid=%s message=%s metrics=%s checked_rules=%s",
+                        "Position rule triggered | symbol=%s rule_id=%s message=%s metrics=%s checked_rules=%s",
                         context.symbol,
-                        event.rule_uid,
+                        event.rule_id,
                         event.message,
                         event.metrics,
                         matched_rules,
@@ -636,14 +636,14 @@ class RiskService:
 
     async def list_recent_events_for_rule(
         self,
-        rule_uid: str,
+        rule_id: str,
         *,
         limit: int | None = None,
         action: RiskActionType | None = None,
     ) -> Sequence[RiskEvent]:
         async with self._lock:
             return self._tracker.recent_events_for_rule(
-                rule_uid, limit=limit, action_filter=action
+                rule_id, limit=limit, action_filter=action
             )
 
     async def performance_snapshot(self) -> RiskPerformanceSnapshot:
@@ -668,7 +668,7 @@ class RiskService:
 
     def _serialize_event(self, event: RiskEvent) -> Mapping[str, object]:
         return {
-            "rule_uid": event.rule_uid,
+            "rule_id": event.rule_id,
             "symbol": event.symbol,
             "message": event.message,
             "level": event.level.value,
@@ -696,7 +696,7 @@ class RiskService:
             else None,
             "tracked_metrics": dict(snapshot.tracked_metrics),
             "rules": {
-                rule_uid: {
+                rule_id: {
                     "events": metrics.event_count,
                     "last_event_at": metrics.last_event_at.isoformat()
                     if metrics.last_event_at
@@ -705,7 +705,7 @@ class RiskService:
                     "actions": {action.value: count for action, count in metrics.action_counts.items()},
                     "metrics": dict(metrics.metric_totals),
                 }
-                for rule_uid, metrics in snapshot.rule_metrics.items()
+                for rule_id, metrics in snapshot.rule_metrics.items()
             },
         }
         health_metrics = self.service_health_metrics()
@@ -744,23 +744,23 @@ class RiskService:
         quantity = action.quantity
         if side is None:
             LOGGER.warning(
-                "Risk order action missing side; skipping submission | rule_uid=%s action=%s symbol=%s",
-                event.rule_uid,
+                "Risk order action missing side; skipping submission | rule_id=%s action=%s symbol=%s",
+                event.rule_id,
                 action.action.value,
                 action.symbol,
             )
             return None
         if quantity is None or quantity <= 0:
             LOGGER.warning(
-                "Risk order action missing quantity; skipping submission | rule_uid=%s action=%s symbol=%s quantity=%s",
-                event.rule_uid,
+                "Risk order action missing quantity; skipping submission | rule_id=%s action=%s symbol=%s quantity=%s",
+                event.rule_id,
                 action.action.value,
                 action.symbol,
                 quantity,
             )
             return None
 
-        rule = self.engine.get_rule(event.rule_uid)
+        rule = self.engine.get_rule(event.rule_id)
         strategy_name: str | None = None
         note_parts: list[str] = []
         if rule is not None:
@@ -823,7 +823,7 @@ class RiskService:
             cleaned = cleaned.strip()
             if cleaned:
                 return f"{cleaned.title()} Risk Rule"
-        return f"Risk Rule {rule.uid}"
+        return f"Risk Rule {rule.rule_id}"
 
     async def _process_order_queue(self, client: OrdersClient) -> None:
         for _ in range(len(self._order_queue)):
@@ -832,8 +832,8 @@ class RiskService:
                 await client.submit_order(pending.submission)
             except OrdersClientUnavailable:
                 LOGGER.warning(
-                    "Orders service unavailable; will retry risk action | rule_uid=%s action=%s symbol=%s quantity=%s",
-                    pending.event.rule_uid,
+                    "Orders service unavailable; will retry risk action | rule_id=%s action=%s symbol=%s quantity=%s",
+                    pending.event.rule_id,
                     pending.action.action.value,
                     pending.submission.symbol,
                     pending.submission.quantity,
@@ -842,8 +842,8 @@ class RiskService:
                 break
             except OrdersClientResponseError as exc:
                 LOGGER.error(
-                    "Orders service rejected risk action | rule_uid=%s action=%s symbol=%s quantity=%s status=%s detail=%s",
-                    pending.event.rule_uid,
+                    "Orders service rejected risk action | rule_id=%s action=%s symbol=%s quantity=%s status=%s detail=%s",
+                    pending.event.rule_id,
                     pending.action.action.value,
                     pending.submission.symbol,
                     pending.submission.quantity,
@@ -852,24 +852,24 @@ class RiskService:
                 )
             except OrdersClientError:
                 LOGGER.exception(
-                    "Orders client failure while submitting risk action | rule_uid=%s action=%s",
-                    pending.event.rule_uid,
+                    "Orders client failure while submitting risk action | rule_id=%s action=%s",
+                    pending.event.rule_id,
                     pending.action.action.value,
                 )
                 self._order_queue.appendleft(pending)
                 break
             except Exception:
                 LOGGER.exception(
-                    "Unexpected error while submitting risk action | rule_uid=%s action=%s",
-                    pending.event.rule_uid,
+                    "Unexpected error while submitting risk action | rule_id=%s action=%s",
+                    pending.event.rule_id,
                     pending.action.action.value,
                 )
                 self._order_queue.appendleft(pending)
                 break
             else:
                 LOGGER.info(
-                    "Submitted risk order | rule_uid=%s action=%s symbol=%s quantity=%s",
-                    pending.event.rule_uid,
+                    "Submitted risk order | rule_id=%s action=%s symbol=%s quantity=%s",
+                    pending.event.rule_id,
                     pending.action.action.value,
                     pending.submission.symbol,
                     pending.submission.quantity,
