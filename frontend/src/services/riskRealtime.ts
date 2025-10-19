@@ -38,7 +38,9 @@ interface WebSocketEnvelope {
 }
 
 interface RiskEventPayload {
-  rule_id: string;
+  id?: string;
+  rule_id?: string;
+  rule?: { id?: string | null } | null;
   symbol: string;
   message: string;
   level: string;
@@ -56,10 +58,12 @@ interface RiskEventPayload {
 const DEFAULT_POLL_INTERVAL = 20000;
 const DEFAULT_EVENTS_LIMIT = 30;
 
-const toRiskEvent = (payload: RiskEventPayload): RiskEventItem => ({
-  id: `${payload.rule_id}:${payload.created_at}`,
-  ruleId: payload.rule_id,
-  symbol: payload.symbol,
+const toRiskEvent = (payload: RiskEventPayload): RiskEventItem => {
+  const ruleId = payload.rule_id ?? payload.rule?.id ?? payload.id ?? 'unknown';
+  return {
+    id: payload.id ?? `${ruleId}:${payload.created_at}`,
+    ruleId,
+    symbol: payload.symbol,
   level: payload.level,
   message: payload.message,
   createdAt: payload.created_at,
@@ -73,7 +77,8 @@ const toRiskEvent = (payload: RiskEventPayload): RiskEventItem => ({
         description: action.description ?? null
       }))
     : []
-});
+  };
+};
 
 const toNotificationSeverity = (level: string): 'info' | 'warning' | 'error' => {
   switch (level) {
