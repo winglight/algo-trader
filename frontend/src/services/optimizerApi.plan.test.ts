@@ -27,6 +27,8 @@ if (!Array.isArray(serialized.base_metrics) || serialized.base_metrics[0] !== 's
 
 const createPlanPayload = (overrides: OptimizerPlanPayload = {}): OptimizerPlanPayload => ({
   id: 'plan-1',
+  plan_id: 'legacy-plan-1',
+  legacy_plan_id: 'legacy-plan-1',
   name: '计划B',
   symbol: 'btcusdt',
   algorithm: ' grid ',
@@ -42,4 +44,8 @@ if (mappedPlan.algorithm !== 'grid') {
 
 if (mappedPlan.symbol !== 'BTCUSDT') {
   throw new Error('标的应在映射时统一为大写');
+}
+
+if (mappedPlan.legacyId !== 'legacy-plan-1') {
+  throw new Error('映射后的计划应保留 legacy 标识符');
 }

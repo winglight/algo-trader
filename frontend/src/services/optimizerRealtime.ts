@@ -36,8 +36,11 @@ interface WebSocketEnvelope {
 }
 
 interface OptimizerEventPayload {
+  id?: string;
   job_id?: string;
+  legacy_job_id?: string | null;
   plan_id?: string | null;
+  plan?: { id?: string | null; plan_id?: string | null; legacy_plan_id?: string | null } | null;
   status?: string;
   progress?: number | string;
   strategy_id?: string;
@@ -81,6 +84,13 @@ const toStringOrUndefined = (value: unknown): string | undefined => {
   return typeof value === 'string' && value ? value : undefined;
 };
 
+const toStringOrNull = (value: unknown): string | null | undefined => {
+  if (value === null) {
+    return null;
+  }
+  return toStringOrUndefined(value);
+};
+
 const toRecordOrUndefined = (value: unknown): Record<string, unknown> | undefined => {
   if (!value || typeof value !== 'object') {
     return undefined;
@@ -92,24 +102,46 @@ const toRecordOrUndefined = (value: unknown): Record<string, unknown> | undefine
   return record;
 };
 
+const extractPlanIdentifier = (value: unknown): string | undefined => {
+  if (!value || typeof value !== 'object') {
+    return undefined;
+  }
+  const record = value as Record<string, unknown>;
+  return (
+    toStringOrUndefined(record['id']) ??
+    toStringOrUndefined(record['plan_id']) ??
+    toStringOrUndefined(record['planId']) ??
+    toStringOrUndefined(record['legacy_plan_id']) ??
+    toStringOrUndefined(record['legacyPlanId'])
+  );
+};
+
 const resolvePlanId = (
   planId: unknown,
   metadata: Record<string, unknown> | undefined,
-  fallback: string
+  fallback: string,
+  planDetails?: unknown
 ): string => {
   const direct = toStringOrUndefined(planId);
   if (direct) {
     return direct;
   }
+  const nested = extractPlanIdentifier(planDetails);
+  if (nested) {
+    return nested;
+  }
   if (metadata) {
     const metaPlan =
-      toStringOrUndefined(metadata['plan_id']) ?? toStringOrUndefined(metadata['planId']);
+      toStringOrUndefined(metadata['plan_id']) ??
+      toStringOrUndefined(metadata['planId']) ??
+      toStringOrUndefined(metadata['legacy_plan_id']) ??
+      toStringOrUndefined(metadata['legacyPlanId']);
     if (metaPlan) {
       return metaPlan;
     }
     const nestedPlan = metadata['plan'];
     if (nestedPlan && typeof nestedPlan === 'object') {
-      const nestedId = toStringOrUndefined((nestedPlan as { id?: unknown }).id);
+      const nestedId = extractPlanIdentifier(nestedPlan);
       if (nestedId) {
         return nestedId;
       }
@@ -128,13 +160,19 @@ const resolveStrategyId = (
   }
   if (metadata) {
     const metadataStrategy =
-      toStringOrUndefined(metadata['strategy_id']) ?? toStringOrUndefined(metadata['strategyId']);
+      toStringOrUndefined(metadata['strategy_id']) ??
+      toStringOrUndefined(metadata['strategyId']) ??
+      toStringOrUndefined(metadata['legacy_strategy_id']) ??
+      toStringOrUndefined(metadata['legacyStrategyId']);
     if (metadataStrategy) {
       return metadataStrategy;
     }
     const nestedStrategy = metadata['strategy'];
     if (nestedStrategy && typeof nestedStrategy === 'object') {
-      const nestedId = toStringOrUndefined((nestedStrategy as { id?: unknown }).id);
+      const nestedId =
+        toStringOrUndefined((nestedStrategy as { id?: unknown }).id) ??
+        toStringOrUndefined((nestedStrategy as { legacy_strategy_id?: unknown }).legacy_strategy_id) ??
+        toStringOrUndefined((nestedStrategy as { legacyStrategyId?: unknown }).legacyStrategyId);
       if (nestedId) {
         return nestedId;
       }
@@ -312,12 +350,16 @@ export class OptimizerRealtimeClient {
   }
 
   private applyProgress(payload: OptimizerEventPayload) {
-    const jobId = toStringOrUndefined(payload.job_id);
+    const jobId =
+      toStringOrUndefined(payload.id) ??
+      toStringOrUndefined(payload.legacy_job_id) ??
+      toStringOrUndefined(payload.job_id);
     if (!jobId) {
       return;
     }
     const metadata = toRecordOrUndefined(payload.metadata);
-    const planId = resolvePlanId(payload.plan_id, metadata, jobId);
+    const legacyJobId = toStringOrNull(payload.legacy_job_id ?? payload.job_id);
+    const planId = resolvePlanId(payload.plan_id, metadata, jobId, payload.plan);
     const changes: Partial<OptimizerJobItem> = {
       planId,
       status: toStatus(payload.status),
@@ -328,16 +370,23 @@ export class OptimizerRealtimeClient {
       metadata,
       parameterSpace: toParameterSpaceOrUndefined(payload.parameter_space)
     };
+    if (legacyJobId !== undefined) {
+      changes.legacyJobId = legacyJobId;
+    }
     this.dispatch(updateOptimizerJob({ id: jobId, changes }));
   }
 
   private applyResult(payload: OptimizerEventPayload) {
-    const jobId = toStringOrUndefined(payload.job_id);
+    const jobId =
+      toStringOrUndefined(payload.id) ??
+      toStringOrUndefined(payload.legacy_job_id) ??
+      toStringOrUndefined(payload.job_id);
     if (!jobId) {
       return;
     }
     const metadata = toRecordOrUndefined(payload.metadata);
-    const planId = resolvePlanId(payload.plan_id, metadata, jobId);
+    const legacyJobId = toStringOrNull(payload.legacy_job_id ?? payload.job_id);
+    const planId = resolvePlanId(payload.plan_id, metadata, jobId, payload.plan);
     const result = mapOptimizerJobResultPayload(payload.result ?? null);
     const changes: Partial<OptimizerJobItem> = {
       planId,
@@ -351,6 +400,9 @@ export class OptimizerRealtimeClient {
       result,
       error: payload.error ?? null
     };
+    if (legacyJobId !== undefined) {
+      changes.legacyJobId = legacyJobId;
+    }
     this.dispatch(updateOptimizerJob({ id: jobId, changes }));
   }
 

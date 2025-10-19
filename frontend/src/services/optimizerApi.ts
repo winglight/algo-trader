@@ -24,8 +24,11 @@ export interface OptimizerParameterSpacePayload {
 }
 
 export interface OptimizerJobPayload {
+  id?: string;
   job_id?: string;
+  legacy_job_id?: string | null;
   plan_id?: string | null;
+  plan?: { id?: string | null; plan_id?: string | null; legacy_plan_id?: string | null } | null;
   strategy_id?: string | null;
   objective?: string;
   status?: string;
@@ -54,8 +57,11 @@ export interface OptimizerJobResponse {
 }
 
 export interface OptimizerJobResultResponsePayload {
+  id?: string;
   job_id?: string;
+  legacy_job_id?: string | null;
   plan_id?: string | null;
+  plan?: { id?: string | null; plan_id?: string | null; legacy_plan_id?: string | null } | null;
   status?: string;
   result?: OptimizerJobResultPayload | null;
   error?: string | null;
@@ -106,6 +112,8 @@ export interface OptimizerDomCoverageBatchResponse {
 
 export interface OptimizerPlanPayload {
   id?: string;
+  plan_id?: string;
+  legacy_plan_id?: string | null;
   name?: string;
   symbol?: string;
   algorithm?: string;
@@ -124,6 +132,7 @@ export interface OptimizerPlanPayload {
 
 export interface OptimizerParameterGroupPayload {
   plan_id?: string | null;
+  plan?: { id?: string | null; plan_id?: string | null; legacy_plan_id?: string | null; name?: string | null } | null;
   plan_name?: string | null;
   symbol?: string | null;
   horizon?: string | null;
@@ -254,6 +263,7 @@ export interface OptimizerPlanMutationParams {
 
 export interface OptimizerJobResultResponseData {
   jobId: string;
+  legacyJobId: string | null;
   planId: string;
   status: OptimizerJobStatus;
   result: OptimizerJobResultSnapshot | null;
@@ -625,23 +635,46 @@ const mapResult = (payload: OptimizerJobResultPayload | null | undefined): Optim
   };
 };
 
+const extractPlanIdentifier = (value: unknown): string | null => {
+  if (!value || typeof value !== 'object') {
+    return null;
+  }
+  const record = value as Record<string, unknown>;
+  return (
+    normalizeString(record['id']) ??
+    normalizeString(record['plan_id']) ??
+    normalizeString(record['planId']) ??
+    normalizeString(record['legacy_plan_id']) ??
+    normalizeString(record['legacyPlanId']) ??
+    null
+  );
+};
+
 const resolvePlanId = (
   planId: unknown,
   metadata: Record<string, unknown>,
-  fallback: string
+  fallback: string,
+  planDetails?: unknown
 ): string => {
   const direct = normalizeString(planId);
   if (direct) {
     return direct;
   }
+  const nestedPlan = extractPlanIdentifier(planDetails);
+  if (nestedPlan) {
+    return nestedPlan;
+  }
   const metadataPlan =
-    normalizeString(metadata['plan_id']) ?? normalizeString(metadata['planId']);
+    normalizeString(metadata['plan_id']) ??
+    normalizeString(metadata['planId']) ??
+    normalizeString(metadata['legacy_plan_id']) ??
+    normalizeString(metadata['legacyPlanId']);
   if (metadataPlan) {
     return metadataPlan;
   }
-  const nestedPlan = metadata['plan'];
-  if (nestedPlan && typeof nestedPlan === 'object') {
-    const nestedId = normalizeString((nestedPlan as { id?: unknown }).id);
+  const nestedMetadataPlan = metadata['plan'];
+  if (nestedMetadataPlan && typeof nestedMetadataPlan === 'object') {
+    const nestedId = extractPlanIdentifier(nestedMetadataPlan);
     if (nestedId) {
       return nestedId;
     }
@@ -659,13 +692,19 @@ const resolveStrategyId = (
     return direct;
   }
   const metadataStrategy =
-    normalizeString(metadata['strategy_id']) ?? normalizeString(metadata['strategyId']);
+    normalizeString(metadata['strategy_id']) ??
+    normalizeString(metadata['strategyId']) ??
+    normalizeString(metadata['legacy_strategy_id']) ??
+    normalizeString(metadata['legacyStrategyId']);
   if (metadataStrategy) {
     return metadataStrategy;
   }
   const nestedStrategy = metadata['strategy'];
   if (nestedStrategy && typeof nestedStrategy === 'object') {
-    const nestedId = normalizeString((nestedStrategy as { id?: unknown }).id);
+    const nestedId =
+      normalizeString((nestedStrategy as { id?: unknown }).id) ??
+      normalizeString((nestedStrategy as { legacy_strategy_id?: unknown }).legacy_strategy_id) ??
+      normalizeString((nestedStrategy as { legacyStrategyId?: unknown }).legacyStrategyId);
     if (nestedId) {
       return nestedId;
     }
@@ -674,7 +713,17 @@ const resolveStrategyId = (
 };
 
 const mapJobPayload = (payload: OptimizerJobPayload): OptimizerJobItem => {
-  const jobId = typeof payload.job_id === 'string' && payload.job_id ? payload.job_id : 'unknown-job';
+  const metadata = normalizeRecord(payload.metadata ?? {});
+  const jobId =
+    normalizeString(payload.id) ??
+    normalizeString(payload.legacy_job_id) ??
+    normalizeString(payload.job_id) ??
+    normalizeString(metadata['id']) ??
+    normalizeString(metadata['job_id']) ??
+    normalizeString(metadata['jobId']) ??
+    normalizeString(metadata['legacy_job_id']) ??
+    normalizeString(metadata['legacyJobId']) ??
+    'unknown-job';
   const objective = typeof payload.objective === 'string' && payload.objective ? payload.objective : 'sharpe';
   const progress = Math.max(0, Math.min(1, toNumber(payload.progress, 0)));
   const createdAt = typeof payload.created_at === 'string' && payload.created_at
@@ -683,13 +732,22 @@ const mapJobPayload = (payload: OptimizerJobPayload): OptimizerJobItem => {
   const updatedAt = typeof payload.updated_at === 'string' && payload.updated_at
     ? payload.updated_at
     : createdAt;
-  const metadata = normalizeRecord(payload.metadata ?? {});
-  const planId = resolvePlanId(payload.plan_id, metadata, jobId);
+  const legacyJobId =
+    normalizeString(payload.legacy_job_id) ??
+    normalizeString(payload.job_id) ??
+    normalizeString(metadata['legacy_job_id']) ??
+    normalizeString(metadata['legacyJobId']) ??
+    normalizeString(metadata['job_id']) ??
+    normalizeString(metadata['jobId']) ??
+    null;
+  const planIdCandidate = payload.plan_id ?? extractPlanIdentifier(payload.plan);
+  const planId = resolvePlanId(planIdCandidate, metadata, jobId, payload.plan);
   const strategyId = resolveStrategyId(payload.strategy_id, metadata, 'unknown-strategy');
   const parameterSpace = normalizeParameterSpacePayload(payload.parameter_space ?? {});
   const result = mapResult(payload.result);
   return {
     id: jobId,
+    legacyJobId,
     planId,
     strategyId,
     objective,
@@ -853,11 +911,18 @@ const mapJobList = (items: OptimizerJobPayload[] | null | undefined): OptimizerJ
 };
 
 const mapPlanPayload = (payload: OptimizerPlanPayload): OptimizerPlan => {
-  const planId = typeof payload.id === 'string' && payload.id ? payload.id : 'plan-unknown';
+  const planId =
+    normalizeString(payload.id) ??
+    normalizeString(payload.plan_id) ??
+    normalizeString(payload.legacy_plan_id) ??
+    'plan-unknown';
+  const legacyPlanId =
+    normalizeString(payload.legacy_plan_id) ?? normalizeString(payload.plan_id) ?? null;
   const createdAt = normalizeTimestamp(payload.created_at) ?? new Date().toISOString();
   const updatedAt = normalizeTimestamp(payload.updated_at) ?? createdAt;
   return {
     id: planId,
+    legacyId: legacyPlanId,
     name: normalizeString(payload.name) ?? '未命名计划',
     symbol: normalizeString(payload.symbol)?.toUpperCase() ?? 'UNKNOWN',
     algorithm: normalizeString(payload.algorithm) ?? 'grid',
@@ -901,10 +966,13 @@ const mapGroupRankings = (value: unknown): OptimizerParameterGroupRankings => {
 };
 
 const mapParameterGroupPayload = (payload: OptimizerParameterGroupPayload): OptimizerParameterGroup => {
-  const planId = normalizeString(payload.plan_id) ?? 'unknown-plan';
+  const planDetails = payload.plan ?? null;
+  const planId = extractPlanIdentifier(planDetails) ?? normalizeString(payload.plan_id) ?? 'unknown-plan';
   const symbol = normalizeString(payload.symbol)?.toUpperCase() ?? 'UNKNOWN';
   const horizon = normalizeString(payload.horizon) ?? 'overall';
-  const planName = normalizeString(payload.plan_name) ?? '未命名计划';
+  const planName =
+    normalizeString(payload.plan_name ?? (planDetails && (planDetails as { name?: unknown }).name)) ??
+    '未命名计划';
   const metrics = mapMetricSet(payload.metrics ?? {}, 0);
   const rankings = mapGroupRankings(payload.rankings);
   return {
@@ -987,9 +1055,18 @@ export const getOptimizerJobResult = async (
   );
   const status = toStatus(response.status);
   const result = mapResult(response.result ?? null);
-  const planId = resolvePlanId(response.plan_id, {}, jobId);
+  const canonicalJobId =
+    normalizeString(response.id) ??
+    normalizeString(response.legacy_job_id) ??
+    normalizeString(response.job_id) ??
+    jobId;
+  const legacyJobId =
+    normalizeString(response.legacy_job_id) ?? normalizeString(response.job_id) ?? null;
+  const planIdCandidate = response.plan_id ?? extractPlanIdentifier(response.plan);
+  const planId = resolvePlanId(planIdCandidate, {}, canonicalJobId, response.plan);
   return {
-    jobId: typeof response.job_id === 'string' && response.job_id ? response.job_id : jobId,
+    jobId: canonicalJobId,
+    legacyJobId,
     planId,
     status,
     result,
