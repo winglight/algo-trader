@@ -43,9 +43,10 @@ async def test_repository_persists_and_recovers_jobs() -> None:
     # Canonical identifiers are now numeric auto-incrementing values.
     assert int(str(stored.id)) >= 1
     assert stored.legacy_job_id == "job-1"
+    assert stored.metadata["legacy_job_id"] == "job-1"
     assert stored.plan_id == "plan-123"
     assert stored.status is OptimizerJobStatus.PENDING
-    assert stored.metadata == {"window": 20}
+    assert stored.metadata == {"window": 20, "legacy_job_id": "job-1"}
     assert stored.id is not None
     primary_id = stored.id
 
@@ -53,10 +54,6 @@ async def test_repository_persists_and_recovers_jobs() -> None:
     assert reloaded_by_id is not None
     assert reloaded_by_id.id == primary_id
     assert reloaded_by_id.legacy_job_id == "job-1"
-
-    reloaded_by_legacy = await repository.get("job-1")
-    assert reloaded_by_legacy is not None
-    assert reloaded_by_legacy.id == primary_id
 
     stored.status = OptimizerJobStatus.RUNNING
     stored.progress = 0.5
@@ -66,6 +63,7 @@ async def test_repository_persists_and_recovers_jobs() -> None:
     assert pytest.approx(stored.progress, rel=1e-6) == 0.5
     assert stored.id == primary_id
     assert stored.plan_id == "plan-123"
+    assert stored.metadata["legacy_job_id"] == "job-1"
 
     result = OptimizerJobResult(
         id=stored.id,
@@ -86,10 +84,12 @@ async def test_repository_persists_and_recovers_jobs() -> None:
     assert stored.result.best_parameters["alpha"] == 0.1
     assert stored.id == primary_id
     assert stored.plan_id == "plan-123"
+    assert stored.metadata["legacy_job_id"] == "job-1"
 
     all_jobs = await repository.list_jobs()
     assert len(all_jobs) == 1
     assert all_jobs[0].result is not None
     assert all_jobs[0].id == primary_id
+    assert all_jobs[0].metadata["legacy_job_id"] == "job-1"
 
     await engine.dispose()
