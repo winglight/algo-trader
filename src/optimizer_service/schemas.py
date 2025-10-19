@@ -175,7 +175,8 @@ class OptimizerJobResultModel(BaseModel):
 class OptimizerJobModel(BaseModel):
     """Serializer for optimizer job snapshots."""
 
-    job_id: str
+    id: str
+    legacy_job_id: str | None = None
     plan_id: str = Field(..., description="Identifier of the plan associated with the job")
     strategy_id: str
     objective: str
@@ -196,7 +197,8 @@ class OptimizerJobModel(BaseModel):
             else None
         )
         return cls(
-            job_id=snapshot.job_id,
+            id=snapshot.id,
+            legacy_job_id=snapshot.legacy_job_id,
             plan_id=snapshot.plan_id,
             strategy_id=snapshot.strategy_id,
             objective=snapshot.objective,
@@ -222,7 +224,7 @@ class OptimizerJobListResponse(BaseModel):
 
 
 class OptimizerJobResultResponse(BaseModel):
-    job_id: str
+    id: str
     plan_id: str
     status: OptimizerJobStatus
     result: OptimizerJobResultModel
@@ -233,7 +235,7 @@ class OptimizerJobResultResponse(BaseModel):
         if snapshot.result is None:
             raise ValueError("Snapshot does not contain a result")
         return cls(
-            job_id=snapshot.job_id,
+            id=snapshot.id,
             plan_id=snapshot.plan_id,
             status=snapshot.status,
             result=OptimizerJobResultModel.from_domain(snapshot.result),

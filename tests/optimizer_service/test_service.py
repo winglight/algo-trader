@@ -44,12 +44,13 @@ class StubEngine(OptimizerEngine):
         self.reported: list[float] = []
 
     async def evaluate(self, task, reporter=None):
-        self.invocations.append(task.job_id)
+        self.invocations.append(task.id)
         if reporter is not None:
             await reporter.report(0.55, {"stage": "backtest", "evaluations": 1})
             self.reported.append(0.55)
         return OptimizerJobResult(
-            job_id=task.job_id,
+            id=task.id,
+            legacy_job_id=task.legacy_job_id,
             best_parameters=dict(task.parameter_space.first_parameters()),
             metrics={"score": 42, "objective": task.objective},
             samples=7,
@@ -60,11 +61,14 @@ class StubEngine(OptimizerEngine):
 class InMemoryPlanRepository:
     def __init__(self) -> None:
         self.plans: dict[str, object] = {}
+        self._counter = 0
 
     async def list_plans(self):
         return list(self.plans.values())
 
     async def create(self, plan):
+        self._counter += 1
+        plan.id = str(self._counter)
         self.plans[plan.id] = plan
         return plan
 
@@ -114,7 +118,7 @@ async def test_submit_job_enqueues_task() -> None:
     assert service.queue.size() == 1
 
     message = await service.queue.dequeue()
-    assert message.payload["job_id"] == snapshot.job_id
+    assert message.payload["id"] == snapshot.id
     assert message.payload["plan_id"] == "plan-basic"
     assert message.payload["metadata"]["plan_id"] == "plan-basic"
     await service.queue.ack(message.id)
@@ -151,15 +155,15 @@ async def test_worker_processes_job_and_publishes_progress() -> None:
         raise AssertionError("job did not complete in time")
 
     try:
-        await wait_for_completion(snapshot.job_id)
+        await wait_for_completion(snapshot.id)
     finally:
         await worker.stop()
 
-    completed = await service.get_job(snapshot.job_id)
+    completed = await service.get_job(snapshot.id)
     assert completed is not None
     assert completed.status is OptimizerJobStatus.COMPLETED
     assert completed.result is not None
-    assert engine.invocations == [snapshot.job_id]
+    assert engine.invocations == [snapshot.id]
 
     channels = {channel for channel, _ in publisher.messages}
     assert settings.progress_channel in channels
@@ -181,7 +185,7 @@ class CompletingEngine(OptimizerEngine):
     async def evaluate(self, task, reporter=None):
         if reporter is not None:
             await reporter.report(0.6, {"index": 2, "total": 2})
-        self.calls.append(task.job_id)
+        self.calls.append(task.id)
         combinations = [
             {
                 "index": 1,
@@ -214,7 +218,8 @@ class CompletingEngine(OptimizerEngine):
             "combinations": combinations,
         }
         return OptimizerJobResult(
-            job_id=task.job_id,
+            id=task.id,
+            legacy_job_id=task.legacy_job_id,
             best_parameters={"alpha": 0.1},
             metrics=metrics,
             samples=2,
@@ -261,7 +266,7 @@ async def test_run_plan_enqueues_job_and_updates_report() -> None:
     assert response.report.job_id is not None
 
     message = await service.queue.dequeue()
-    assert message.payload["job_id"] == response.report.job_id
+    assert message.payload["id"] == response.report.job_id
     assert message.payload["plan_id"] == plan.id
     assert message.payload["metadata"]["plan_id"] == plan.id
 
@@ -352,7 +357,7 @@ async def test_service_startup_restores_plan_identifier() -> None:
     restored = OptimizerService(settings=settings, repository=repository)
     await restored.startup()
 
-    reloaded = await restored.get_job(snapshot.job_id)
+    reloaded = await restored.get_job(snapshot.id)
     assert reloaded is not None
     assert reloaded.plan_id == "plan-xyz"
 
