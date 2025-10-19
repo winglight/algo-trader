@@ -48,7 +48,7 @@ async def test_monitor_triggers_loss_events(
 
     await service.upsert_rule(
         RiskRule(
-            rule_id="loss", symbol="ES", loss_limit=LossLimit(max_unrealized=10.0)
+            id="loss", symbol="ES", loss_limit=LossLimit(max_unrealized=10.0)
         )
     )
 
@@ -126,7 +126,7 @@ async def test_monitor_normalizes_missing_scale(
 
     await service.upsert_rule(
         RiskRule(
-            rule_id="mnq-loss", symbol="MNQ", loss_limit=LossLimit(max_unrealized=10.0)
+            id="mnq-loss", symbol="MNQ", loss_limit=LossLimit(max_unrealized=10.0)
         )
     )
 
@@ -213,7 +213,7 @@ async def test_monitor_disables_rules_for_flat_positions(
 
     persisted_rule = await service.upsert_rule(
         RiskRule(
-            rule_id="loss",
+            id="loss",
             symbol="ES",
             loss_limit=LossLimit(max_unrealized=10.0),
         )
@@ -227,7 +227,7 @@ async def test_monitor_disables_rules_for_flat_positions(
         f"{settings.account_channel_prefix}{settings.account_positions_channel}"
     )
 
-    rule_before = await service.get_rule(persisted_rule.rule_id)
+    rule_before = await service.get_rule(persisted_rule.id)
     assert rule_before is not None and rule_before.enabled
 
     await pubsub.publish(
@@ -246,11 +246,11 @@ async def test_monitor_disables_rules_for_flat_positions(
 
     await asyncio.sleep(0.05)
 
-    rule_after = await service.get_rule(persisted_rule.rule_id)
+    rule_after = await service.get_rule(persisted_rule.id)
     assert rule_after is not None
     assert not rule_after.enabled
 
-    stored_rule = await risk_repository.get_rule(persisted_rule.rule_id)
+    stored_rule = await risk_repository.get_rule(persisted_rule.id)
     assert stored_rule is not None
     assert not stored_rule.enabled
 

@@ -37,7 +37,7 @@ def _create_manager() -> RiskManager:
     manager = RiskManager()
     manager.engine.upsert_rule(
         RiskRule(
-            rule_id="limit",
+            id="limit",
             symbol="ES",
             position_limit=PositionLimit(max_net=1.0),
         )
@@ -82,7 +82,7 @@ def test_atr_trailing_generates_close_event() -> None:
     manager = RiskManager(settings=settings)
     manager.engine.upsert_rule(
         RiskRule(
-            rule_id="atr-es",
+            id="atr-es",
             symbol="ES",
             rule_type="atr_trailing",
             trailing_stop=TrailingStopConfig(atr_multiplier=2.0),
