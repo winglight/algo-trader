@@ -431,6 +431,8 @@ class OptimizerParameterGroupCombination(BaseModel):
     horizon_average_return: float | None = Field(default=None, alias="horizonAverageReturn")
     horizon_total_return: float | None = Field(default=None, alias="horizonTotalReturn")
     horizon_hit_rate: float | None = Field(default=None, alias="horizonHitRate")
+    horizon_sharpe_ratio: float | None = Field(default=None, alias="horizonSharpeRatio")
+    horizon_max_drawdown: float | None = Field(default=None, alias="horizonMaxDrawdown")
     score: float | None = Field(default=None, alias="score")
 
     model_config = ConfigDict(populate_by_name=True)
