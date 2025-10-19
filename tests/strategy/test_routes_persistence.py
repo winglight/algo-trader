@@ -64,14 +64,17 @@ def test_strategy_routes_persist_configuration() -> None:
     def _fetch_config() -> StrategyConfigModel:
         record = asyncio.run(repository.get_record_by_slug(strategy_id))
         assert record is not None
-        return record.to_config()
+        config = record.to_config()
+        assert isinstance(config.id, int)
+        assert config.id > 0
+        return config
 
     with client:
         created = client.post("/strategies", json=create_payload)
         assert created.status_code == 201
 
         stored = _fetch_config()
-        assert isinstance(stored.id, int)
+        persisted_id = stored.id
         assert stored.parameters["pressure_threshold"] == 120.0
         assert stored.parameters["symbol"] == "MNQ"
         assert stored.file_path == "strategies/custom/dom_persisted.py"
@@ -88,6 +91,7 @@ def test_strategy_routes_persist_configuration() -> None:
         assert updated.status_code == 200
 
         stored_after_full_update = _fetch_config()
+        persisted_id = stored_after_full_update.id
         assert stored_after_full_update.parameters["pressure_threshold"] == 150.0
         assert stored_after_full_update.parameters["symbol"] == "ES"
         assert stored_after_full_update.file_path == "strategies/custom/dom_persisted_updated.py"
@@ -99,6 +103,7 @@ def test_strategy_routes_persist_configuration() -> None:
         assert update.status_code == 200
 
         stored_after_update = _fetch_config()
+        persisted_id = stored_after_update.id
         assert stored_after_update.parameters["order_quantity"] == 5.0
 
         detail = client.get(f"/strategies/{strategy_id}")
@@ -107,6 +112,7 @@ def test_strategy_routes_persist_configuration() -> None:
         config_payload = detail_payload["config"]
         assert config_payload["name"] == strategy_id
         assert isinstance(config_payload["id"], int)
+        assert config_payload["id"] == persisted_id
         assert detail_payload["runtime"]["trigger_count"] == stored_after_update.trigger_count
         assert detail_payload["risk"] is None
         assert detail_payload["config"]["file_path"] == "strategies/custom/dom_persisted_updated.py"
@@ -129,14 +135,14 @@ def test_strategy_routes_persist_configuration() -> None:
         assert saved_risk.status_code == 200
         saved_risk_payload = saved_risk.json()["risk_settings"]
         assert isinstance(saved_risk_payload["id"], int)
-        assert saved_risk_payload["strategy_id"] == stored_after_update.id
+        assert saved_risk_payload["strategy_id"] == persisted_id
         assert saved_risk_payload["max_position"] == 10
         assert saved_risk_payload["forbid_pyramiding"] is True
 
         fetched_risk = client.get(f"/strategies/{strategy_id}/risk-settings")
         assert fetched_risk.status_code == 200
         fetched_payload = fetched_risk.json()["risk_settings"]
-        assert fetched_payload["strategy_id"] == stored_after_update.id
+        assert fetched_payload["strategy_id"] == persisted_id
         assert fetched_payload["loss_duration_minutes"] == 20
 
         schedule_payload = {
@@ -150,6 +156,7 @@ def test_strategy_routes_persist_configuration() -> None:
         assert schedule.status_code == 200
 
         stored_after_schedule = _fetch_config()
+        persisted_id = stored_after_schedule.id
         assert stored_after_schedule.schedule is not None
         assert stored_after_schedule.schedule.skip_weekends is False
         assert stored_after_schedule.schedule.windows[0].start == "09:00:00"
@@ -174,6 +181,7 @@ def test_strategy_routes_persist_configuration() -> None:
         assert summary_body["last_triggered_at"] == "2024-05-01T09:30:00+00:00"
 
         stored_after_summary = _fetch_config()
+        persisted_id = stored_after_summary.id
         assert stored_after_summary.primary_symbol == "NQZ4"
         assert stored_after_summary.data_source == "dxfeed"
         assert stored_after_summary.trigger_count == 8
@@ -205,6 +213,7 @@ def test_strategy_routes_persist_configuration() -> None:
         detail_after_updates = client.get(f"/strategies/{strategy_id}")
         assert detail_after_updates.status_code == 200
         detail_after_payload = detail_after_updates.json()
+        assert detail_after_payload["config"]["id"] == persisted_id
         assert detail_after_payload["risk"]["max_position"] == 10
         assert detail_after_payload["runtime"]["trigger_count"] == 8
 
