@@ -27,6 +27,27 @@ from .resources import StrategyServiceResources
 __all__ = ["router", "include_routes"]
 
 
+system_router = APIRouter(tags=["system"])
+
+
+@system_router.get("/healthz", summary="Health check")
+async def health(request: Request) -> dict[str, object]:
+    resources = _get_resources(request)
+
+    redis_ready = True
+    if resources and resources.redis_manager is not None:
+        redis_ready = getattr(request.app.state, "redis_client", None) is not None
+
+    dependencies: dict[str, bool] = {"redis": redis_ready}
+    status = "ok" if all(dependencies.values()) else "degraded"
+
+    return {
+        "status": status,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "dependencies": dependencies,
+    }
+
+
 router = APIRouter(prefix="/strategies", tags=["strategies"])
 
 
@@ -1183,4 +1204,5 @@ async def get_strategy_candles(
 
 
 def include_routes(app) -> None:
+    app.include_router(system_router)
     app.include_router(router)
