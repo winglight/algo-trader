@@ -77,6 +77,7 @@ export interface StrategyFileListResponse {
 }
 
 export interface StrategyRecordPayload {
+  id: number;
   name: string;
   title?: string | null;
   description?: string | null;
@@ -141,24 +142,26 @@ export interface StrategyMetricsResponse {
 }
 
 export interface StrategyPerformanceParams {
-  strategyId: string;
+  strategyId: number | string;
   period?: string;
   page?: number;
   pageSize?: number;
 }
 
 export interface StrategyMetricsParams {
-  strategyId: string;
+  strategyId: number | string;
 }
 
 export interface StrategyCandlesParams {
-  strategyId: string;
+  strategyId: number | string;
   interval?: string;
   dom?: boolean;
   trend?: boolean;
 }
 
 export interface StrategyConfigResponsePayload {
+  id?: number | null;
+  name?: string | null;
   strategy_id: string;
   strategy_type?: string | null;
   title?: string | null;
@@ -181,7 +184,7 @@ export interface StrategyConfigResponsePayload {
 }
 
 export interface StrategyRuntimePayload {
-  strategy_id?: string | null;
+  strategy_id?: number | string | null;
   status?: { active?: boolean; enabled?: boolean } | null;
   snapshot?: Record<string, unknown> | null;
   trigger_count?: number | null;
@@ -208,7 +211,7 @@ export interface StrategyDetailResponsePayload {
 }
 
 export interface StrategyRuntimeResponsePayload {
-  strategy_id?: string | null;
+  strategy_id?: number | string | null;
   status?: { active?: boolean; enabled?: boolean } | null;
   snapshot?: Record<string, unknown> | null;
   trigger_count?: number | null;
@@ -236,12 +239,12 @@ export interface StrategyParameterUpdateResponse {
 }
 
 export interface StrategyRuntimeParams {
-  strategyId: string;
+  strategyId: number | string;
   refresh?: boolean;
 }
 
 export interface StrategySummaryUpdateParams {
-  strategyId: string;
+  strategyId: number | string;
   primarySymbol?: string | null;
   dataSource?: string | null;
   triggerCount?: number | null;
@@ -250,7 +253,7 @@ export interface StrategySummaryUpdateParams {
 }
 
 export interface StrategyParameterUpdateParams {
-  strategyId: string;
+  strategyId: number | string;
   parameters: Record<string, unknown>;
 }
 
@@ -264,16 +267,16 @@ export interface StrategyRiskSettingsMutation {
 }
 
 export interface StrategyStartParams {
-  strategyId: string;
+  strategyId: number | string;
   ignoreSchedule?: boolean;
 }
 
 export interface StrategyStopParams {
-  strategyId: string;
+  strategyId: number | string;
 }
 
 export interface StrategyDeleteParams {
-  strategyId: string;
+  strategyId: number | string;
 }
 
 export class StrategyApiError extends Error {
@@ -950,9 +953,20 @@ const mapStrategyDetailSummary = (
       ? payload.file_path.trim()
       : null;
   const triggerCount = toNumber(payload.trigger_count);
+  const recordId =
+    typeof payload.id === 'number' && Number.isFinite(payload.id)
+      ? String(payload.id)
+      : typeof payload.id === 'string'
+        ? payload.id
+        : payload.strategy_id;
+  const slug =
+    typeof payload.name === 'string' && payload.name.trim()
+      ? payload.name.trim()
+      : payload.strategy_id;
   const summary: StrategyDetailSummary = {
-    id: payload.strategy_id,
-    name: typeof payload.title === 'string' && payload.title.trim() ? payload.title : payload.strategy_id,
+    id: recordId,
+    slug,
+    name: typeof payload.title === 'string' && payload.title.trim() ? payload.title : slug,
     description: typeof payload.description === 'string' ? payload.description : null,
     strategyType: typeof payload.strategy_type === 'string' ? payload.strategy_type : null,
     primarySymbol,
@@ -1181,10 +1195,13 @@ export const mapStrategyRecord = (payload: StrategyRecordPayload): StrategyItem 
     ? payload.parameters.map((entry) => mapParameter(entry as Record<string, unknown>))
     : null;
   const metricsSnapshot = mapMetricsSnapshot(payload);
+  const numericId = typeof payload.id === 'number' ? payload.id : Number.NaN;
+  const identifier = Number.isFinite(numericId) ? String(numericId) : payload.name;
 
   return {
-    id: payload.name,
-    name: (payload.title ?? payload.name) ?? payload.name,
+    id: identifier,
+    slug: payload.name,
+    name: (payload.title ?? payload.name) ?? identifier,
     symbol: extractSymbol(payload),
     status: toStrategyStatus(payload),
     mode: toStrategyMode(payload),
