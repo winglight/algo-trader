@@ -173,7 +173,7 @@ def _serialize_schedule_model(
 def _serialize_strategy_config(config: StrategyConfigModel) -> dict[str, Any]:
     return {
         "id": config.id,
-        "strategy_id": config.strategy_id,
+        "name": config.strategy_id,
         "strategy_type": config.strategy_type,
         "title": config.title,
         "description": config.description,
@@ -191,10 +191,13 @@ def _serialize_strategy_config(config: StrategyConfigModel) -> dict[str, Any]:
 
 def _serialize_strategy_record(record: StrategyRecord) -> dict[str, Any]:
     payload = _serialize_strategy_config(record.to_config())
-    payload["created_at"] = _isoformat(record.created_at)
-    payload["updated_at"] = _isoformat(record.updated_at)
-    payload["id"] = record.id
-    payload["db_id"] = record.db_id
+    payload.setdefault("id", record.id)
+    payload.update(
+        {
+            "created_at": _isoformat(record.created_at),
+            "updated_at": _isoformat(record.updated_at),
+        }
+    )
     return payload
 
 
