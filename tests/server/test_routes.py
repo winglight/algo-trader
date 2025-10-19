@@ -12,6 +12,7 @@ from urllib.request import Request
 
 import httpx
 import pytest
+import asyncio
 
 pytest.importorskip("fastapi")
 pytest.importorskip("anyio")
@@ -67,7 +68,7 @@ KLINE_END = datetime(2024, 1, 1, 0, 1, 0, tzinfo=timezone.utc)
 @pytest.fixture()
 def app() -> TestClient:
     settings = AppSettings()
-    application = create_app(settings=settings, resources=AppResources())
+    application = asyncio.run(create_app(settings=settings, resources=AppResources()))
     with TestClient(application) as client:
         yield client
 
@@ -187,7 +188,7 @@ def data_app(tmp_path) -> Iterator[Tuple[TestClient, TaskQueue]]:
         market_data_client=_StubMarketDataClient(),
         backfill_worker=_StubBackfillWorker(),
     )
-    application = create_app(settings=settings, resources=resources)
+    application = asyncio.run(create_app(settings=settings, resources=resources))
     with TestClient(application) as client:
         yield client, queue
 
@@ -232,7 +233,7 @@ def logs_app(tmp_path) -> Iterator[Tuple[TestClient, Path]]:
             handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
     resources = AppResources(logging_config=log_config)
-    application = create_app(resources=resources)
+    application = asyncio.run(create_app(resources=resources))
     with TestClient(application) as client:
         yield client, log_path
 
@@ -424,7 +425,7 @@ def market_app() -> Iterator[TestClient]:
     )
     settings = AppSettings(market_data_service_url="http://market-service")
     resources = AppResources(market_data_client=client)
-    application = create_app(settings=settings, resources=resources)
+    application = asyncio.run(create_app(settings=settings, resources=resources))
     with TestClient(application) as test_client:
         yield test_client
 
@@ -812,7 +813,7 @@ def risk_app() -> Iterator[TestClient]:
         price_normalization_rules={"MNQ": 0.5},
     )
     resources = AppResources(risk_client=client)
-    application = create_app(settings=settings, resources=resources)
+    application = asyncio.run(create_app(settings=settings, resources=resources))
     with TestClient(application) as test_client:
         yield test_client
 
@@ -1036,7 +1037,7 @@ def strategy_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
     )
     settings = AppSettings(strategy_service_url="http://strategy-service")
     resources = AppResources(strategy_client=client)
-    application = create_app(settings=settings, resources=resources)
+    application = asyncio.run(create_app(settings=settings, resources=resources))
     with TestClient(application) as test_client:
         yield test_client, captured
 
@@ -1254,7 +1255,7 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
             service_discovery_enabled=False,
         )
         resources = AppResources(optimizer_client=client)
-        application = create_app(settings=settings, resources=resources)
+        application = asyncio.run(create_app(settings=settings, resources=resources))
         with TestClient(application) as test_client:
             yield test_client, captured
     finally:
@@ -2055,7 +2056,7 @@ def test_optimizer_dom_coverage_route_normalizes_summary() -> None:
     )
     settings = AppSettings(optimizer_service_url="http://optimizer-service")
     resources = AppResources(optimizer_client=client)
-    application = create_app(settings=settings, resources=resources)
+    application = asyncio.run(create_app(settings=settings, resources=resources))
 
     with TestClient(application) as http_client:
         token = _login_token(http_client)
@@ -2216,7 +2217,7 @@ def test_system_logs_stream_respects_filters(logs_app: Tuple[TestClient, Path]) 
 
 
 def test_system_logs_requires_logging_configuration() -> None:
-    application = create_app(resources=AppResources())
+    application = asyncio.run(create_app(resources=AppResources()))
     with TestClient(application) as client:
         response = client.get("/system/logs")
         assert response.status_code == 503
@@ -2228,7 +2229,7 @@ def test_system_services_reports_discovery_failures(
     monkeypatch.setenv("ACCOUNT_SERVICE_URL", "http://account-env")
 
     resources = AppResources(service_discovery=_MissingServiceDiscovery())
-    application = create_app(resources=resources)
+    application = asyncio.run(create_app(resources=resources))
 
     with TestClient(application) as client:
         response = client.get("/system/services")
@@ -2276,7 +2277,7 @@ def test_docs_aggregation(monkeypatch: pytest.MonkeyPatch) -> None:
         service_docs_auth_header_name="Authorization",
         service_docs_auth_header_value="Bearer global-token",
     )
-    application = create_app(settings=settings, resources=AppResources())
+    application = asyncio.run(create_app(settings=settings, resources=AppResources()))
     with TestClient(application) as client:
         summary_response = client.get("/system/services")
         assert summary_response.status_code == 200
@@ -2336,7 +2337,7 @@ def test_account_service_docs_auto_registration(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr("server.documentation.urllib.request.urlopen", fake_urlopen)
 
     settings = AppSettings(account_service_url="http://account-service")
-    application = create_app(settings=settings, resources=AppResources())
+    application = asyncio.run(create_app(settings=settings, resources=AppResources()))
     with TestClient(application) as client:
         docs_response = client.get("/system/docs/aggregate")
         assert docs_response.status_code == 200
@@ -2371,7 +2372,7 @@ def test_orders_service_docs_auto_registration(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr("server.documentation.urllib.request.urlopen", fake_urlopen)
 
     settings = AppSettings(orders_service_url="http://orders-service")
-    application = create_app(settings=settings, resources=AppResources())
+    application = asyncio.run(create_app(settings=settings, resources=AppResources()))
     with TestClient(application) as client:
         docs_response = client.get("/system/docs/aggregate")
         assert docs_response.status_code == 200
@@ -2410,7 +2411,7 @@ def test_market_data_service_docs_auto_registration(
     monkeypatch.setattr("server.documentation.urllib.request.urlopen", fake_urlopen)
 
     settings = AppSettings(market_data_service_url="http://market-service")
-    application = create_app(settings=settings, resources=AppResources())
+    application = asyncio.run(create_app(settings=settings, resources=AppResources()))
     with TestClient(application) as client:
         docs_response = client.get("/system/docs/aggregate")
         assert docs_response.status_code == 200
@@ -2463,7 +2464,7 @@ def test_docs_aggregate_uses_cached_results_when_service_unavailable(
         ),
         docs_request_timeout=0.1,
     )
-    application = create_app(settings=settings, resources=AppResources())
+    application = asyncio.run(create_app(settings=settings, resources=AppResources()))
 
     with TestClient(application) as client:
         first_response = client.get("/system/docs/aggregate")
@@ -2660,7 +2661,7 @@ def test_websocket_registers_stream_manager() -> None:
         market_stream_manager=stream_manager,
     )
     settings = AppSettings(market_data_service_url="http://market-service")
-    application = create_app(settings=settings, resources=resources)
+    application = asyncio.run(create_app(settings=settings, resources=resources))
 
     with TestClient(application) as test_client:
         token = _login_token(test_client)
@@ -2819,7 +2820,7 @@ def test_service_monitoring_and_restart_flow() -> None:
     )
 
     settings = AppSettings(managed_services=tuple())
-    application = create_app(settings=settings, resources=resources)
+    application = asyncio.run(create_app(settings=settings, resources=resources))
     with TestClient(application) as client:
         token = _login_token(client)
         headers = {"Authorization": f"Bearer {token}"}
@@ -2976,7 +2977,7 @@ def test_account_proxy_routes() -> None:
         account_client=AccountServiceClient("http://account", transport=transport)
     )
     settings = AppSettings(account_service_url=None)
-    application = create_app(settings=settings, resources=resources)
+    application = asyncio.run(create_app(settings=settings, resources=resources))
     with TestClient(application) as client:
         token = _login_token(client)
         headers = {"Authorization": f"Bearer {token}"}
@@ -3062,7 +3063,7 @@ def test_account_proxy_error_response() -> None:
         account_client=AccountServiceClient("http://account", transport=transport)
     )
     settings = AppSettings(account_service_url=None)
-    application = create_app(settings=settings, resources=resources)
+    application = asyncio.run(create_app(settings=settings, resources=resources))
     with TestClient(application) as client:
         token = _login_token(client)
         headers = {"Authorization": f"Bearer {token}"}
@@ -3083,7 +3084,7 @@ def test_account_proxy_unavailable() -> None:
         account_client=AccountServiceClient("http://account", transport=transport)
     )
     settings = AppSettings(account_service_url=None)
-    application = create_app(settings=settings, resources=resources)
+    application = asyncio.run(create_app(settings=settings, resources=resources))
     with TestClient(application) as client:
         token = _login_token(client)
         headers = {"Authorization": f"Bearer {token}"}
@@ -3154,7 +3155,7 @@ def test_account_proxy_uses_service_discovery(monkeypatch: pytest.MonkeyPatch) -
 
     resources = AppResources(service_discovery=DummyDiscovery())
     settings = AppSettings(account_service_url=None)
-    application = create_app(settings=settings, resources=resources)
+    application = asyncio.run(create_app(settings=settings, resources=resources))
 
     with TestClient(application) as client:
         token = _login_token(client)
@@ -3178,7 +3179,7 @@ def test_account_proxy_service_discovery_missing() -> None:
 
     resources = AppResources(service_discovery=DummyDiscovery())
     settings = AppSettings(account_service_url=None)
-    application = create_app(settings=settings, resources=resources)
+    application = asyncio.run(create_app(settings=settings, resources=resources))
     with TestClient(application) as client:
         token = _login_token(client)
         headers = {"Authorization": f"Bearer {token}"}
@@ -3199,7 +3200,7 @@ def test_account_proxy_service_discovery_error() -> None:
 
     resources = AppResources(service_discovery=FailingDiscovery())
     settings = AppSettings(account_service_url=None)
-    application = create_app(settings=settings, resources=resources)
+    application = asyncio.run(create_app(settings=settings, resources=resources))
     with TestClient(application) as client:
         token = _login_token(client)
         headers = {"Authorization": f"Bearer {token}"}
@@ -3214,7 +3215,7 @@ def test_account_proxy_service_discovery_error() -> None:
 
 def test_account_proxy_without_discovery() -> None:
     settings = AppSettings(account_service_url=None)
-    application = create_app(settings=settings, resources=AppResources())
+    application = asyncio.run(create_app(settings=settings, resources=AppResources()))
     with TestClient(application) as client:
         token = _login_token(client)
         headers = {"Authorization": f"Bearer {token}"}
@@ -3294,7 +3295,7 @@ def test_orders_proxy_routes() -> None:
         orders_client=OrderServiceClient("http://orders", transport=transport)
     )
     settings = AppSettings(orders_service_url=None)
-    application = create_app(settings=settings, resources=resources)
+    application = asyncio.run(create_app(settings=settings, resources=resources))
     with TestClient(application) as client:
         token = _login_token(client)
         headers = {"Authorization": f"Bearer {token}"}
@@ -3411,7 +3412,7 @@ def test_orders_proxy_error_response() -> None:
         orders_client=OrderServiceClient("http://orders", transport=transport)
     )
     settings = AppSettings(orders_service_url=None)
-    application = create_app(settings=settings, resources=resources)
+    application = asyncio.run(create_app(settings=settings, resources=resources))
     with TestClient(application) as client:
         token = _login_token(client)
         headers = {"Authorization": f"Bearer {token}"}
@@ -3428,7 +3429,7 @@ def test_orders_proxy_error_response() -> None:
 def test_orders_proxy_unavailable() -> None:
     resources = AppResources()
     settings = AppSettings(orders_service_url=None)
-    application = create_app(settings=settings, resources=resources)
+    application = asyncio.run(create_app(settings=settings, resources=resources))
     with TestClient(application) as client:
         token = _login_token(client)
         headers = {"Authorization": f"Bearer {token}"}

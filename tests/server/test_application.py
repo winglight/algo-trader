@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Callable
 
 import pytest
+
+import asyncio
 
 pytest.importorskip("fastapi")
 
@@ -15,6 +17,8 @@ from server import AppResources, AppSettings, create_app, load_app_settings
 from server.application import _sync_discovered_managed_services
 from server.discovery import ServiceDiscovery, ServiceInstance
 from server.services import ServiceRegistry, ServiceStatus
+from server.security import AuthenticatedUser, get_current_user
+from server.orders import OrderListResponse
 
 
 class DummyRedisManager:
@@ -140,7 +144,7 @@ def test_create_app_initializes_resources() -> None:
         service_discovery_enabled=False,
     )
 
-    app = create_app(settings=settings, resources=resources)
+    app = asyncio.run(create_app(settings=settings, resources=resources))
 
     assert app.title == "Test Backend"
     assert app.version == "1.2.3"
@@ -173,9 +177,11 @@ def test_create_app_auto_configures_redis_from_env(
         "socket_timeout=1.5&health_check_interval=7.5",
     )
 
-    app = create_app(
-        settings=AppSettings(service_discovery_enabled=False),
-        resources=AppResources(),
+    app = asyncio.run(
+        create_app(
+            settings=AppSettings(service_discovery_enabled=False),
+            resources=AppResources(),
+        )
     )
 
     resources = app.state.resources
@@ -201,9 +207,11 @@ def test_redis_url_without_password_does_not_set_username(
     monkeypatch.setenv("SERVER_AUTO_CONFIGURE_REDIS", "1")
     monkeypatch.setenv("REDIS_URL", "redis://example-user@redis.host:6379/0")
 
-    app = create_app(
-        settings=AppSettings(service_discovery_enabled=False),
-        resources=AppResources(),
+    app = asyncio.run(
+        create_app(
+            settings=AppSettings(service_discovery_enabled=False),
+            resources=AppResources(),
+        )
     )
 
     manager = app.state.resources.redis_manager
@@ -232,7 +240,7 @@ def test_discovered_service_registered_without_managed_services() -> None:
         service_status_refresh_interval=1.0,
     )
 
-    app = create_app(settings=settings, resources=resources)
+    app = asyncio.run(create_app(settings=settings, resources=resources))
     health_checker.registry_provider = lambda: app.state.service_registry
 
     assert any(
@@ -261,7 +269,7 @@ def test_service_registry_refreshes_after_discovery_update() -> None:
         service_status_refresh_interval=1.0,
     )
 
-    app = create_app(settings=settings, resources=resources)
+    app = asyncio.run(create_app(settings=settings, resources=resources))
     health_checker.registry_provider = lambda: app.state.service_registry
 
     with TestClient(app) as client:
@@ -273,11 +281,13 @@ def test_service_registry_refreshes_after_discovery_update() -> None:
             name="strategy",
             url="http://strategy.local",
         )
-        merged, discovered_map = _sync_discovered_managed_services(
-            settings=app.state.settings,
-            service_discovery=discovery,
-            discovery_snapshot=app.state.service_discovery_snapshot,
-            registry=app.state.service_registry,
+        merged, discovered_map = asyncio.run(
+            _sync_discovered_managed_services(
+                settings=app.state.settings,
+                service_discovery=discovery,
+                discovery_snapshot=app.state.service_discovery_snapshot,
+                registry=app.state.service_registry,
+            )
         )
         if discovered_map:
             resources.discovered_services.update(discovered_map)
@@ -311,7 +321,7 @@ def test_create_app_configures_logging_from_environment(
     monkeypatch.setenv("LOG_DATEFMT", "%Y-%m-%d %H:%M:%S")
 
     settings = AppSettings(app_name="Gateway Backend")
-    app = create_app(settings=settings)
+    app = asyncio.run(create_app(settings=settings))
 
     resources = app.state.resources
     assert resources.logging_config is not None
@@ -336,7 +346,7 @@ def test_cors_headers_with_credentials_and_wildcard_origin() -> None:
         cors_allow_origins=("*",),
         cors_allow_credentials=True,
     )
-    app = create_app(settings=settings, resources=AppResources())
+    app = asyncio.run(create_app(settings=settings, resources=AppResources()))
 
     with TestClient(app) as client:
         response = client.options(
@@ -358,7 +368,7 @@ def test_cors_headers_with_credentials_and_wildcard_origin() -> None:
 
 def test_docs_ui_includes_enhancements() -> None:
     settings = AppSettings(app_name="Docs Test")
-    app = create_app(settings=settings, resources=AppResources())
+    app = asyncio.run(create_app(settings=settings, resources=AppResources()))
 
     docs_path = settings.docs_url or "/docs"
 
@@ -378,7 +388,7 @@ def test_cors_headers_present_on_failed_login_with_wildcard_origin() -> None:
         cors_allow_origins=("*",),
         cors_allow_credentials=True,
     )
-    app = create_app(settings=settings, resources=AppResources())
+    app = asyncio.run(create_app(settings=settings, resources=AppResources()))
 
     with TestClient(app) as client:
         response = client.post(
@@ -401,7 +411,7 @@ def test_cors_headers_present_on_successful_get_with_wildcard_origin() -> None:
         cors_allow_origins=("*",),
         cors_allow_credentials=True,
     )
-    app = create_app(settings=settings, resources=AppResources())
+    app = asyncio.run(create_app(settings=settings, resources=AppResources()))
 
     with TestClient(app) as client:
         response = client.get(
@@ -425,7 +435,7 @@ def test_preflight_without_requested_method_header_returns_success() -> None:
         cors_allow_headers=("Content-Type",),
         cors_allow_credentials=True,
     )
-    app = create_app(settings=settings, resources=AppResources())
+    app = asyncio.run(create_app(settings=settings, resources=AppResources()))
 
     with TestClient(app) as client:
         response = client.options(
@@ -441,3 +451,113 @@ def test_preflight_without_requested_method_header_returns_success() -> None:
     assert response.headers.get("access-control-allow-credentials") == "true"
     assert response.headers.get("access-control-allow-methods") == "OPTIONS, POST"
     assert response.headers.get("access-control-allow-headers") == "content-type"
+
+
+@pytest.mark.anyio
+async def test_create_app_in_running_loop_uses_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    discovery = InMemoryServiceDiscovery()
+    service_urls = {
+        "account": "http://account.local",
+        "orders": "http://orders.local",
+        "market-data": "http://market.local",
+        "risk": "http://risk.local",
+        "strategy": "http://strategy.local",
+        "optimizer": "http://optimizer.local",
+    }
+    for name, url in service_urls.items():
+        discovery.instances[name] = ServiceInstance(name=name, url=url)
+
+    class _StubBaseClient:
+        def __init__(self, base_url: str, *, timeout: float = 5.0, **_: object) -> None:
+            self.base_url = base_url
+            self.timeout = timeout
+
+        async def aclose(self) -> None:  # pragma: no cover - stub helper
+            return
+
+    class _StubAccountServiceClient(_StubBaseClient):
+        async def fetch_positions(self) -> list[object]:  # pragma: no cover - stub helper
+            return []
+
+    class _StubOrderServiceClient(_StubBaseClient):
+        def __init__(self, base_url: str, *, timeout: float = 5.0, **kwargs: object) -> None:
+            super().__init__(base_url, timeout=timeout, **kwargs)
+            self.requests: list[dict[str, object]] = []
+
+        async def list_orders(self, params: dict[str, object]) -> OrderListResponse:
+            self.requests.append(params)
+            return OrderListResponse(
+                items=[],
+                total=0,
+                page=1,
+                page_size=50,
+                has_next=False,
+            )
+
+    class _StubMarketDataServiceClient(_StubBaseClient):
+        async def list_subscriptions(self) -> list[object]:  # pragma: no cover - stub helper
+            return []
+
+    class _StubRiskServiceClient(_StubBaseClient):
+        pass
+
+    class _StubStrategyServiceClient(_StubBaseClient):
+        pass
+
+    class _StubOptimizerServiceClient(_StubBaseClient):
+        pass
+
+    monkeypatch.setattr("server.application.AccountServiceClient", _StubAccountServiceClient)
+    monkeypatch.setattr(
+        "server.routes.account.AccountServiceClient",
+        _StubAccountServiceClient,
+        raising=False,
+    )
+    monkeypatch.setattr("server.application.OrderServiceClient", _StubOrderServiceClient)
+    monkeypatch.setattr(
+        "server.routes.orders.OrderServiceClient",
+        _StubOrderServiceClient,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        "server.application.MarketDataServiceClient",
+        _StubMarketDataServiceClient,
+    )
+    monkeypatch.setattr("server.application.RiskServiceClient", _StubRiskServiceClient)
+    monkeypatch.setattr(
+        "server.application.StrategyServiceClient",
+        _StubStrategyServiceClient,
+    )
+    monkeypatch.setattr(
+        "server.application.OptimizerServiceClient",
+        _StubOptimizerServiceClient,
+    )
+
+    resources = AppResources(service_discovery=discovery)
+    settings = AppSettings(service_discovery_enabled=True, jwt_secret="secret")
+
+    app = await create_app(settings=settings, resources=resources)
+
+    assert isinstance(app.state.orders_client, _StubOrderServiceClient)
+    assert isinstance(app.state.account_client, _StubAccountServiceClient)
+    assert isinstance(app.state.market_data_client, _StubMarketDataServiceClient)
+    assert isinstance(app.state.risk_client, _StubRiskServiceClient)
+    assert isinstance(app.state.strategy_client, _StubStrategyServiceClient)
+    assert isinstance(app.state.optimizer_client, _StubOptimizerServiceClient)
+    assert app.state.settings.orders_service_url == service_urls["orders"]
+    assert app.state.settings.account_service_url == service_urls["account"]
+
+    app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
+        username="tester",
+        roles=("trader",),
+        issued_at=datetime.now(timezone.utc),
+        expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+    )
+
+    with TestClient(app) as client:
+        response = client.get("/orders")
+
+    app.dependency_overrides.pop(get_current_user, None)
+
+    assert response.status_code == 200
+    assert response.json()["items"] == []

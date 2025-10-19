@@ -352,7 +352,7 @@ async def _resolve_discovered_managed_services(
     return merged, discovered
 
 
-def _sync_discovered_managed_services(
+async def _sync_discovered_managed_services(
     *,
     settings: AppSettings,
     service_discovery: ServiceDiscovery | None,
@@ -362,29 +362,15 @@ def _sync_discovered_managed_services(
     if service_discovery is None or not settings.service_discovery_enabled:
         return settings.managed_services, {}
 
-    async def _runner() -> tuple[
-        tuple[ManagedServiceConfig, ...],
-        dict[str, ServiceInstance | None],
-    ]:
-        return await _resolve_discovered_managed_services(
-            settings=settings,
-            service_discovery=service_discovery,
-            discovery_snapshot=discovery_snapshot,
-            registry=registry,
-        )
-
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(_runner())
-
-    LOGGER.warning(
-        "Skipping synchronous discovery refresh because an event loop is already running"
+    return await _resolve_discovered_managed_services(
+        settings=settings,
+        service_discovery=service_discovery,
+        discovery_snapshot=discovery_snapshot,
+        registry=registry,
     )
-    return settings.managed_services, {}
 
 
-def create_app(
+async def create_app(
     settings: AppSettings | None = None,
     resources: AppResources | None = None,
 ) -> FastAPI:
@@ -477,17 +463,7 @@ def create_app(
             discovery_snapshot["errors"] = errors
             return results
 
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            discovered_services = asyncio.run(_resolve_required())
-        else:
-            LOGGER.warning(
-                "Skipping synchronous discovery bootstrap because an event loop is already running"
-            )
-            discovery_snapshot["errors"] = {
-                "__bootstrap__": "event loop unavailable",
-            }
+        discovered_services = await _resolve_required()
     else:
         if not discovery_enabled:
             discovery_snapshot["reason"] = "service discovery disabled"
@@ -545,7 +521,7 @@ def create_app(
             ),
         )
 
-    merged_bootstrap, bootstrap_discovered = _sync_discovered_managed_services(
+    merged_bootstrap, bootstrap_discovered = await _sync_discovered_managed_services(
         settings=settings,
         service_discovery=service_discovery,
         discovery_snapshot=discovery_snapshot,
