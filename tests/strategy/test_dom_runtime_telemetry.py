@@ -26,12 +26,12 @@ def clock() -> ManualClock:
 @pytest.fixture()
 def service(clock: ManualClock) -> DomRuntimeTelemetryService:
     svc = DomRuntimeTelemetryService(clock=clock.now, stale_after=timedelta(seconds=3), max_logs=5)
-    svc.start_session("alpha", subscription_id="sub-1", symbol="ES")
+    svc.start_session(101, subscription_id="sub-1", symbol="ES")
     return svc
 
 
 def test_snapshot_initial_state(service: DomRuntimeTelemetryService) -> None:
-    snapshot = service.snapshot("alpha")
+    snapshot = service.snapshot(101)
     assert snapshot["summary"] == {
         "is_receiving_data": False,
         "awaiting_data": True,
@@ -54,12 +54,12 @@ def test_snapshot_initial_state(service: DomRuntimeTelemetryService) -> None:
 def test_record_dom_snapshot_and_counts(
     service: DomRuntimeTelemetryService, clock: ManualClock
 ) -> None:
-    service.record_dom_snapshot("alpha")
-    service.record_threshold_hit("alpha")
-    service.record_signal("alpha", "buy")
-    service.record_signal("alpha", "SELL")
+    service.record_dom_snapshot(101)
+    service.record_threshold_hit(101)
+    service.record_signal(101, "buy")
+    service.record_signal(101, "SELL")
     clock.tick(1)
-    snapshot = service.snapshot("alpha")
+    snapshot = service.snapshot(101)
     assert snapshot["summary"]["is_receiving_data"] is True
     assert snapshot["summary"]["awaiting_data"] is False
     assert snapshot["summary"]["processed_count"] == 1
@@ -71,13 +71,13 @@ def test_record_dom_snapshot_and_counts(
 
 def test_signal_side_validation(service: DomRuntimeTelemetryService) -> None:
     with pytest.raises(ValueError):
-        service.record_signal("alpha", "hold")
+        service.record_signal(101, "hold")
 
 
 def test_stale_detection(service: DomRuntimeTelemetryService, clock: ManualClock) -> None:
-    service.record_dom_snapshot("alpha")
+    service.record_dom_snapshot(101)
     clock.tick(4)
-    snapshot = service.snapshot("alpha")
+    snapshot = service.snapshot(101)
     assert snapshot["summary"]["is_receiving_data"] is False
     assert snapshot["summary"]["awaiting_data"] is True
     assert "No DOM data received" in snapshot["data_push"]["status_reason"]
@@ -88,9 +88,9 @@ def test_stale_detection(service: DomRuntimeTelemetryService, clock: ManualClock
 def test_stale_detection_logs_only_once(
     service: DomRuntimeTelemetryService, clock: ManualClock
 ) -> None:
-    service.record_dom_snapshot("alpha")
+    service.record_dom_snapshot(101)
     clock.tick(4)
-    first_snapshot = service.snapshot("alpha")
+    first_snapshot = service.snapshot(101)
     initial_count = sum(
         1 for entry in first_snapshot["logs"] if entry["message"].startswith("No DOM data received")
     )
@@ -98,7 +98,7 @@ def test_stale_detection_logs_only_once(
 
     # Subsequent snapshots without new data should not duplicate the warning.
     clock.tick(1)
-    second_snapshot = service.snapshot("alpha")
+    second_snapshot = service.snapshot(101)
     repeat_count = sum(
         1 for entry in second_snapshot["logs"] if entry["message"].startswith("No DOM data received")
     )
@@ -108,13 +108,13 @@ def test_stale_detection_logs_only_once(
 def test_warning_resets_after_new_data(
     service: DomRuntimeTelemetryService, clock: ManualClock
 ) -> None:
-    service.record_dom_snapshot("alpha")
+    service.record_dom_snapshot(101)
     clock.tick(4)
-    service.snapshot("alpha")
+    service.snapshot(101)
 
-    service.record_dom_snapshot("alpha")
+    service.record_dom_snapshot(101)
     clock.tick(4)
-    snapshot = service.snapshot("alpha")
+    snapshot = service.snapshot(101)
     warning_messages = [
         entry["message"]
         for entry in snapshot["logs"]
@@ -126,11 +126,11 @@ def test_warning_resets_after_new_data(
 
 def test_default_log_limit(clock: ManualClock) -> None:
     service = DomRuntimeTelemetryService(clock=clock.now, stale_after=timedelta(seconds=3))
-    service.start_session("bravo")
+    service.start_session(202)
     for idx in range(25):
         clock.tick(0.1)
-        service.log_event("bravo", f"log-{idx}")
-    logs = service.snapshot("bravo")["logs"]
+        service.log_event(202, f"log-{idx}")
+    logs = service.snapshot(202)["logs"]
     assert len(logs) == 20
     assert logs[0]["message"] == "log-5"
 
@@ -138,8 +138,8 @@ def test_default_log_limit(clock: ManualClock) -> None:
 def test_log_truncation(service: DomRuntimeTelemetryService, clock: ManualClock) -> None:
     for idx in range(10):
         clock.tick(0.1)
-        service.log_event("alpha", f"event-{idx}")
-    snapshot = service.snapshot("alpha")
+        service.log_event(101, f"event-{idx}")
+    snapshot = service.snapshot(101)
     logs = snapshot["logs"]
     assert len(logs) == 5
     assert logs[0]["message"] == "event-5"
@@ -148,13 +148,13 @@ def test_log_truncation(service: DomRuntimeTelemetryService, clock: ManualClock)
 
 def test_record_stop_levels(service: DomRuntimeTelemetryService) -> None:
     service.record_stop_levels(
-        "alpha",
+        101,
         stop_loss_enabled=True,
         stop_loss_price=10.5,
         take_profit_enabled=True,
         take_profit_price=15.25,
     )
-    snapshot = service.snapshot("alpha")
+    snapshot = service.snapshot(101)
     assert snapshot["stop_levels"] == {
         "stop_loss_enabled": True,
         "stop_loss_price": 10.5,

@@ -9,6 +9,7 @@ from typing import Any, Awaitable, Callable, ClassVar, Mapping
 
 from src.strategy.base import BaseStrategy, StrategyError
 from src.strategy.runtime import DomRuntimeTelemetryService
+from src.strategy.types import StrategyIdentifier
 
 try:  # pragma: no cover - optional typing dependency
     from src.redis_client.pubsub import PubSubChannel
@@ -265,13 +266,17 @@ class DOMSubscriptionStrategy(BaseStrategy):
     def _telemetry(self) -> DomRuntimeTelemetryService | None:
         return self.runtime_telemetry
 
+    def _telemetry_strategy_id(self) -> StrategyIdentifier:
+        identifier = getattr(self, "identifier", None)
+        return identifier if identifier is not None else self.name
+
     def _telemetry_start_session(self) -> None:
         telemetry = self._telemetry()
         if telemetry is None:
             return
         try:
             telemetry.start_session(
-                self.name,
+                self._telemetry_strategy_id(),
                 subscription_id=self.subscription_id,
                 symbol=self.symbol or None,
             )
@@ -283,7 +288,7 @@ class DOMSubscriptionStrategy(BaseStrategy):
         if telemetry is None:
             return
         try:
-            telemetry.stop_session(self.name, reason=reason)
+            telemetry.stop_session(self._telemetry_strategy_id(), reason=reason)
         except KeyError:
             return
         except Exception:  # pragma: no cover - defensive
@@ -302,7 +307,7 @@ class DOMSubscriptionStrategy(BaseStrategy):
             symbol = str(symbol)
         try:
             telemetry.record_dom_snapshot(
-                self.name,
+                self._telemetry_strategy_id(),
                 timestamp=timestamp,
                 subscription_id=subscription_id,
                 symbol=symbol,
@@ -326,7 +331,9 @@ class DOMSubscriptionStrategy(BaseStrategy):
         if deduplicate and message == self._last_runtime_status:
             return
         try:
-            telemetry.log_event(self.name, message, level=level, tone=tone)
+            telemetry.log_event(
+                self._telemetry_strategy_id(), message, level=level, tone=tone
+            )
             if deduplicate:
                 self._last_runtime_status = message
             else:

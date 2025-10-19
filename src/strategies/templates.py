@@ -12,6 +12,7 @@ from typing import Any, Awaitable, Callable, ClassVar, Deque, Dict, Iterable, Ma
 
 from src.strategy.base import BaseStrategy
 from src.strategy.runtime import DomRuntimeTelemetryService
+from src.strategy.types import StrategyIdentifier
 from src.market_data.dom_metrics import DOMAnalyticsProcessor
 
 from src.dom import DomSymbolConfig
@@ -495,13 +496,17 @@ class DomStructureStrategy(StrategyTemplate):
     def _telemetry(self) -> DomRuntimeTelemetryService | None:
         return self.runtime_telemetry
 
+    def _telemetry_strategy_id(self) -> StrategyIdentifier:
+        identifier = getattr(self, "identifier", None)
+        return identifier if identifier is not None else self.name
+
     def _telemetry_start_session(self) -> None:
         telemetry = self._telemetry()
         if telemetry is None:
             return
         try:
             telemetry.start_session(
-                self.name,
+                self._telemetry_strategy_id(),
                 subscription_id=self.symbol or None,
                 symbol=self.symbol or None,
             )
@@ -513,7 +518,7 @@ class DomStructureStrategy(StrategyTemplate):
         if telemetry is None:
             return
         try:
-            telemetry.stop_session(self.name, reason=reason)
+            telemetry.stop_session(self._telemetry_strategy_id(), reason=reason)
         except KeyError:
             return
         except Exception:  # pragma: no cover - defensive
@@ -529,7 +534,7 @@ class DomStructureStrategy(StrategyTemplate):
             timestamp = timestamp.replace(tzinfo=timezone.utc)
         try:
             telemetry.record_dom_snapshot(
-                self.name,
+                self._telemetry_strategy_id(),
                 timestamp=timestamp,
                 subscription_id=subscription_id,
                 symbol=snapshot.symbol,
@@ -544,7 +549,7 @@ class DomStructureStrategy(StrategyTemplate):
         if telemetry is None:
             return
         try:
-            telemetry.record_threshold_hit(self.name)
+            telemetry.record_threshold_hit(self._telemetry_strategy_id())
         except KeyError:
             return
         except Exception:  # pragma: no cover - defensive
@@ -555,7 +560,7 @@ class DomStructureStrategy(StrategyTemplate):
         if telemetry is None:
             return
         try:
-            telemetry.record_signal(self.name, side)
+            telemetry.record_signal(self._telemetry_strategy_id(), side)
         except KeyError:
             return
         except Exception:  # pragma: no cover - defensive
@@ -577,7 +582,7 @@ class DomStructureStrategy(StrategyTemplate):
             return
         try:
             telemetry.log_event(
-                self.name,
+                self._telemetry_strategy_id(),
                 message,
                 level=level,
                 tone=tone,

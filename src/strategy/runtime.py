@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Mapping, MutableMapping, Optional
 
+from .types import StrategyIdentifier, normalize_strategy_identifier
+
 __all__ = ["DomRuntimeTelemetryService"]
 
 
@@ -37,7 +39,7 @@ class _LogEntry:
 class _Session:
     """Mutable session state for an individual strategy."""
 
-    strategy_id: str
+    strategy_id: StrategyIdentifier
     subscription_id: str | None
     symbol: str | None
     start_time: datetime
@@ -89,7 +91,7 @@ class DomRuntimeTelemetryService:
             raise ValueError("max_logs must be positive")
         self._stale_after = stale_after
         self._max_logs = max_logs
-        self._sessions: MutableMapping[str, _Session] = {}
+        self._sessions: MutableMapping[StrategyIdentifier, _Session] = {}
 
     @staticmethod
     def _default_clock() -> datetime:
@@ -106,7 +108,7 @@ class DomRuntimeTelemetryService:
 
     def start_session(
         self,
-        strategy_id: str,
+        strategy_id: StrategyIdentifier,
         *,
         subscription_id: str | None = None,
         symbol: str | None = None,
@@ -114,27 +116,31 @@ class DomRuntimeTelemetryService:
         """Start a telemetry session for the given strategy."""
 
         now = self._now()
+        key = self._normalise_strategy_id(strategy_id)
         session = _Session(
-            strategy_id=strategy_id,
+            strategy_id=key,
             subscription_id=subscription_id,
             symbol=symbol,
             start_time=now,
             status_reason="Awaiting first DOM snapshot",
         )
-        self._sessions[strategy_id] = session
+        self._sessions[key] = session
         self.log_event(
-            strategy_id,
+            key,
             "DOM telemetry session started",
             level="INFO",
             tone="neutral",
         )
 
-    def stop_session(self, strategy_id: str, *, reason: str | None = None) -> None:
-        session = self._require_session(strategy_id)
+    def stop_session(
+        self, strategy_id: StrategyIdentifier, *, reason: str | None = None
+    ) -> None:
+        key = self._normalise_strategy_id(strategy_id)
+        session = self._require_session(key)
         session.active = False
         session.status_reason = reason or "DOM telemetry session stopped"
         self.log_event(
-            strategy_id,
+            key,
             session.status_reason,
             level="INFO",
             tone="neutral",
@@ -142,13 +148,14 @@ class DomRuntimeTelemetryService:
 
     def record_dom_snapshot(
         self,
-        strategy_id: str,
+        strategy_id: StrategyIdentifier,
         *,
         timestamp: datetime | None = None,
         subscription_id: str | None = None,
         symbol: str | None = None,
     ) -> None:
-        session = self._require_session(strategy_id)
+        key = self._normalise_strategy_id(strategy_id)
+        session = self._require_session(key)
         session.active = True
         now = self._normalise_timestamp(timestamp)
         session.last_dom_at = now
@@ -160,12 +167,14 @@ class DomRuntimeTelemetryService:
         session.status_reason = None
         session.stale_logged = False
 
-    def record_threshold_hit(self, strategy_id: str) -> None:
-        session = self._require_session(strategy_id)
+    def record_threshold_hit(self, strategy_id: StrategyIdentifier) -> None:
+        key = self._normalise_strategy_id(strategy_id)
+        session = self._require_session(key)
         session.threshold_hits += 1
 
-    def record_signal(self, strategy_id: str, side: str) -> None:
-        session = self._require_session(strategy_id)
+    def record_signal(self, strategy_id: StrategyIdentifier, side: str) -> None:
+        key = self._normalise_strategy_id(strategy_id)
+        session = self._require_session(key)
         normalised = side.upper()
         if normalised == "BUY":
             session.buy_signals += 1
@@ -176,14 +185,15 @@ class DomRuntimeTelemetryService:
 
     def record_stop_levels(
         self,
-        strategy_id: str,
+        strategy_id: StrategyIdentifier,
         *,
         stop_loss_enabled: bool | None = None,
         stop_loss_price: float | None = None,
         take_profit_enabled: bool | None = None,
         take_profit_price: float | None = None,
     ) -> None:
-        session = self._require_session(strategy_id)
+        key = self._normalise_strategy_id(strategy_id)
+        session = self._require_session(key)
         if stop_loss_enabled is not None:
             session.stop_loss_enabled = stop_loss_enabled
         if stop_loss_price is not None or stop_loss_enabled is False:
@@ -195,7 +205,7 @@ class DomRuntimeTelemetryService:
 
     def log_event(
         self,
-        strategy_id: str,
+        strategy_id: StrategyIdentifier,
         message: str,
         *,
         level: str = "INFO",
@@ -203,7 +213,8 @@ class DomRuntimeTelemetryService:
         details: Mapping[str, Any] | None = None,
         timestamp: datetime | None = None,
     ) -> None:
-        session = self._require_session(strategy_id)
+        key = self._normalise_strategy_id(strategy_id)
+        session = self._require_session(key)
         ts = self._normalise_timestamp(timestamp)
         entry = _LogEntry(
             id=session.next_log_id(),
@@ -215,8 +226,9 @@ class DomRuntimeTelemetryService:
         )
         session.append_log(entry, max_logs=self._max_logs)
 
-    def snapshot(self, strategy_id: str) -> Mapping[str, Any]:
-        session = self._require_session(strategy_id)
+    def snapshot(self, strategy_id: StrategyIdentifier) -> Mapping[str, Any]:
+        key = self._normalise_strategy_id(strategy_id)
+        session = self._require_session(key)
         now = self._now()
         receiving, awaiting, reason = self._compute_data_status(session, now)
         if reason is not None:
@@ -266,11 +278,19 @@ class DomRuntimeTelemetryService:
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
-    def _require_session(self, strategy_id: str) -> _Session:
+    def _require_session(self, strategy_id: StrategyIdentifier) -> _Session:
         session = self._sessions.get(strategy_id)
         if session is None:
             raise KeyError(f"No telemetry session for strategy {strategy_id!r}")
         return session
+
+    def _normalise_strategy_id(
+        self, strategy_id: StrategyIdentifier
+    ) -> StrategyIdentifier:
+        identifier = normalize_strategy_identifier(strategy_id)
+        if identifier is None:
+            raise ValueError("strategy identifier cannot be empty")
+        return identifier
 
     def _normalise_timestamp(self, timestamp: datetime | None) -> datetime:
         if timestamp is None:
