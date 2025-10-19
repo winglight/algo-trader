@@ -6,6 +6,7 @@ import type { OptimizerPlan } from './types';
 
 const samplePlan: OptimizerPlan = {
   id: 'plan-1',
+  legacyId: 'legacy-plan-1',
   name: '计划A',
   symbol: 'ESM4',
   algorithm: 'grid',
@@ -47,7 +48,10 @@ if (!html.includes('查看详情')) {
 
 const fallbackHtml = renderToString(
   <MemoryRouter>
-    <OptimizerPlanList plans={[{ ...samplePlan, id: 'plan-2', algorithm: 'random_search' }]} selectedId={null} />
+    <OptimizerPlanList
+      plans={[{ ...samplePlan, id: 'plan-2', legacyId: 'legacy-plan-2', algorithm: 'random_search' }]}
+      selectedId={null}
+    />
   </MemoryRouter>
 );
 
