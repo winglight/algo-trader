@@ -82,7 +82,7 @@ class RiskRulePayload(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    rule_id: str = Field(..., description="Unique identifier for the rule")
+    id: str | None = Field(None, description="Unique identifier for the rule")
     symbol: str | None = Field(
         None, description="Symbol the rule applies to; null for global rules"
     )
@@ -135,7 +135,7 @@ class RiskRulePayload(BaseModel):
 class RiskRuleCreatePayload(RiskRulePayload):
     """Payload used when creating a new risk rule."""
 
-    rule_id: str | None = Field(
+    id: str | None = Field(
         None,
         description="Optional identifier supplied by the client; generated when omitted",
     )
@@ -176,7 +176,7 @@ class RiskEventPayload(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    rule_id: str
+    id: str
     symbol: str
     message: str
     level: str
@@ -307,8 +307,8 @@ class RiskServiceClient:
         normalized = self._normalise_rule_collection(payload)
         return RiskRuleListResponse.model_validate(normalized)
 
-    async def get_rule(self, rule_id: str) -> RiskRuleResponse:
-        payload = await self._request("GET", f"/risk/rules/{rule_id}")
+    async def get_rule(self, id: str) -> RiskRuleResponse:
+        payload = await self._request("GET", f"/risk/rules/{id}")
         normalized = self._normalise_rule_envelope(payload)
         return RiskRuleResponse.model_validate(normalized)
 
@@ -323,17 +323,17 @@ class RiskServiceClient:
         normalized = self._normalise_rule_envelope(payload)
         return RiskRuleResponse.model_validate(normalized)
 
-    async def update_rule(self, rule_id: str, rule: RiskRulePayload) -> RiskRuleResponse:
+    async def update_rule(self, id: str, rule: RiskRulePayload) -> RiskRuleResponse:
         payload = await self._request(
             "PUT",
-            f"/risk/rules/{rule_id}",
+            f"/risk/rules/{id}",
             json=rule.model_dump(mode="json", exclude_none=True),
         )
         normalized = self._normalise_rule_envelope(payload)
         return RiskRuleResponse.model_validate(normalized)
 
-    async def delete_rule(self, rule_id: str) -> None:
-        await self._request("DELETE", f"/risk/rules/{rule_id}")
+    async def delete_rule(self, id: str) -> None:
+        await self._request("DELETE", f"/risk/rules/{id}")
 
     async def evaluate_order(
         self, payload: OrderEvaluationRequest
@@ -343,7 +343,8 @@ class RiskServiceClient:
             "/risk/evaluate/order",
             json=payload.model_dump(mode="json"),
         )
-        return OrderEvaluationResponse.model_validate(response or {})
+        normalised = self._normalise_events_envelope(response, key="events")
+        return OrderEvaluationResponse.model_validate(normalised)
 
     async def evaluate_position(
         self, payload: PositionEvaluationRequest
@@ -353,16 +354,18 @@ class RiskServiceClient:
             "/risk/evaluate/position",
             json=payload.model_dump(mode="json"),
         )
-        return PositionEvaluationResponse.model_validate(response or {})
+        normalised = self._normalise_events_envelope(response, key="events")
+        return PositionEvaluationResponse.model_validate(normalised)
 
     async def list_events(self, *, limit: int | None = None) -> RiskEventsResponse:
         params = {"limit": limit} if limit is not None else None
         payload = await self._request("GET", "/risk/events", params=params)
-        return RiskEventsResponse.model_validate(payload or {})
+        normalised = self._normalise_events_envelope(payload)
+        return RiskEventsResponse.model_validate(normalised)
 
     async def list_rule_events(
         self,
-        rule_id: str,
+        id: str,
         *,
         limit: int | None = None,
         action: str | None = None,
@@ -374,14 +377,16 @@ class RiskServiceClient:
             params["action"] = action
         payload = await self._request(
             "GET",
-            f"/risk/rules/{rule_id}/events",
+            f"/risk/rules/{id}/events",
             params=params or None,
         )
-        return RiskEventsResponse.model_validate(payload or {})
+        normalised = self._normalise_events_envelope(payload)
+        return RiskEventsResponse.model_validate(normalised)
 
     async def metrics_summary(self) -> RiskPerformanceSummary:
         payload = await self._request("GET", "/risk/metrics")
-        return RiskPerformanceSummary.model_validate(payload or {})
+        normalised = self._normalise_metrics_payload(payload)
+        return RiskPerformanceSummary.model_validate(normalised)
 
     async def _ensure_client(self) -> httpx.AsyncClient:
         if self._client is None:
@@ -472,8 +477,15 @@ class RiskServiceClient:
 
     def _normalise_rule_mapping(self, payload: Mapping[str, Any]) -> Mapping[str, Any]:
         if self._normalizer is None:
-            return dict(payload)
+            rule = dict(payload)
+            legacy_id = rule.pop("rule_id", None)
+            if "id" not in rule and legacy_id is not None:
+                rule["id"] = legacy_id
+            return rule
         rule: MutableMapping[str, Any] = dict(payload)
+        legacy_id = rule.pop("rule_id", None)
+        if "id" not in rule and legacy_id is not None:
+            rule["id"] = legacy_id
         existing_scale = rule.get("price_scale")
         existing_source = rule.get("price_scale_source")
         try:
@@ -519,3 +531,43 @@ class RiskServiceClient:
         rule["price_scale"] = context.scale
         rule["price_scale_source"] = context.source
         return rule
+
+    def _normalise_events_envelope(
+        self, payload: Mapping[str, Any] | None, *, key: str = "items"
+    ) -> Mapping[str, Any]:
+        if not payload:
+            return {key: ()}
+        result: MutableMapping[str, Any] = dict(payload)
+        items = payload.get(key)
+        if not isinstance(items, Sequence):
+            result[key] = ()
+            return result
+        result[key] = [
+            self._normalise_event_mapping(item) for item in items if isinstance(item, Mapping)
+        ]
+        return result
+
+    def _normalise_event_mapping(self, payload: Mapping[str, Any]) -> Mapping[str, Any]:
+        event = dict(payload)
+        legacy_rule_id = event.pop("rule_id", None)
+        if "id" not in event and legacy_rule_id is not None:
+            event["id"] = legacy_rule_id
+        return event
+
+    def _normalise_metrics_payload(
+        self, payload: Mapping[str, Any] | None
+    ) -> Mapping[str, Any]:
+        if not payload:
+            return {}
+        result: MutableMapping[str, Any] = dict(payload)
+        rules_payload = payload.get("rules")
+        if isinstance(rules_payload, Mapping):
+            normalised_rules: MutableMapping[str, Mapping[str, Any]] = {}
+            for key, value in rules_payload.items():
+                if not isinstance(value, Mapping):
+                    continue
+                entry = dict(value)
+                entry.setdefault("id", key)
+                normalised_rules[str(key)] = entry
+            result["rules"] = normalised_rules
+        return result

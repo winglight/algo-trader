@@ -43,6 +43,7 @@ async def metrics_summary(request: Request) -> RiskPerformanceSummary:
         "tracked_metrics": snapshot.tracked_metrics,
         "rules": {
             rule_id: {
+                "id": rule_id,
                 "events": metrics.event_count,
                 "last_event_at": metrics.last_event_at,
                 "levels": {level.value: count for level, count in metrics.level_counts.items()},
