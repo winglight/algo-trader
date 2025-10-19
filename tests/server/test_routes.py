@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -1037,7 +1038,8 @@ def strategy_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
 @pytest.fixture()
 def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
     job_payload = {
-        "job_id": "demo-job",
+        "id": "job-123",
+        "legacy_job_id": "demo-job",
         "plan_id": "plan-1",
         "strategy_id": "mean-reversion",
         "objective": "sharpe",
@@ -1055,7 +1057,8 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
         },
     }
     result_payload = {
-        "job_id": "demo-job",
+        "id": job_payload["id"],
+        "legacy_job_id": job_payload["legacy_job_id"],
         "plan_id": "plan-1",
         "status": "completed",
         "result": job_payload["result"],
@@ -1128,14 +1131,24 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
             assert payload["objective"] == "sharpe"
             assert payload["plan_id"] == "plan-1"
             assert payload["metadata"]["plan_id"] == "plan-1"
+            assert payload["job_id"] == job_payload["id"]
             return httpx.Response(202, json={"job": job_payload})
         if request.url.path == "/optimizer/tasks" and request.method == "GET":
             return httpx.Response(200, json={"items": [job_payload]})
-        if request.url.path == "/optimizer/tasks/demo-job" and request.method == "GET":
+        if request.url.path in {
+            f"/optimizer/tasks/{job_payload['id']}",
+            f"/optimizer/tasks/{job_payload['legacy_job_id']}",
+        } and request.method == "GET":
             return httpx.Response(200, json={"job": job_payload})
-        if request.url.path == "/optimizer/tasks/demo-job/result":
+        if request.url.path in {
+            f"/optimizer/tasks/{job_payload['id']}/result",
+            f"/optimizer/tasks/{job_payload['legacy_job_id']}/result",
+        }:
             return httpx.Response(200, json=result_payload)
-        if request.url.path == "/optimizer/tasks/demo-job/stop" and request.method == "POST":
+        if request.url.path in {
+            f"/optimizer/tasks/{job_payload['id']}/stop",
+            f"/optimizer/tasks/{job_payload['legacy_job_id']}/stop",
+        } and request.method == "POST":
             return httpx.Response(200, json={"accepted": True, "status": "stopping"})
         if request.url.path == "/optimize/metadata" and request.method == "GET":
             return httpx.Response(200, json=metadata_payload)
@@ -1229,11 +1242,22 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
         "http://optimizer-service",
         transport=transport,
     )
-    settings = AppSettings(optimizer_service_url="http://optimizer-service")
-    resources = AppResources(optimizer_client=client)
-    application = create_app(settings=settings, resources=resources)
-    with TestClient(application) as test_client:
-        yield test_client, captured
+    previous_optimizer_url = os.environ.get("OPTIMIZER_SERVICE_URL")
+    os.environ["OPTIMIZER_SERVICE_URL"] = "http://optimizer-service"
+    try:
+        settings = AppSettings(
+            optimizer_service_url="http://optimizer-service",
+            service_discovery_enabled=False,
+        )
+        resources = AppResources(optimizer_client=client)
+        application = create_app(settings=settings, resources=resources)
+        with TestClient(application) as test_client:
+            yield test_client, captured
+    finally:
+        if previous_optimizer_url is None:
+            os.environ.pop("OPTIMIZER_SERVICE_URL", None)
+        else:
+            os.environ["OPTIMIZER_SERVICE_URL"] = previous_optimizer_url
 
 
 def _login_token(client: TestClient) -> str:
@@ -1758,11 +1782,14 @@ def test_optimizer_proxy_routes(
             "objective": "sharpe",
             "metadata": {"requested_by": "qa", "plan_id": "plan-1"},
             "plan_id": "plan-1",
+            "id": "job-123",
         },
         headers=headers,
     )
     assert submission.status_code == 202
     job_payload = submission.json()["job"]
+    assert job_payload["id"] == "job-123"
+    assert job_payload["legacy_job_id"] == "demo-job"
     assert job_payload["job_id"] == "demo-job"
     assert job_payload["plan_id"] == "plan-1"
     assert job_payload["status"] == "completed"
@@ -1777,17 +1804,25 @@ def test_optimizer_proxy_routes(
     assert listing.status_code == 200
     assert listing.json()["items"]
 
-    detail = client.get("/optimizer/tasks/demo-job", headers=headers)
+    detail = client.get("/optimizer/tasks/job-123", headers=headers)
     assert detail.status_code == 200
     assert detail.json()["job"]["progress"] == 1.0
 
-    result = client.get("/optimizer/tasks/demo-job/result", headers=headers)
+    legacy_detail = client.get("/optimizer/tasks/demo-job", headers=headers)
+    assert legacy_detail.status_code == 200
+    assert legacy_detail.json()["job"]["id"] == "job-123"
+
+    result = client.get("/optimizer/tasks/job-123/result", headers=headers)
     assert result.status_code == 200
-    assert result.json()["result"]["best_parameters"]["lookback"] == 5
-    assert result.json()["plan_id"] == "plan-1"
+    result_payload = result.json()
+    assert result_payload["id"] == "job-123"
+    assert result_payload["legacy_job_id"] == "demo-job"
+    assert result_payload["job_id"] == "demo-job"
+    assert result_payload["result"]["best_parameters"]["lookback"] == 5
+    assert result_payload["plan_id"] == "plan-1"
 
     stop_response = client.post(
-        "/optimizer/tasks/demo-job/stop",
+        "/optimizer/tasks/job-123/stop",
         headers=headers,
     )
     assert stop_response.status_code == 200
@@ -1879,6 +1914,8 @@ def test_optimizer_proxy_routes(
     assert compat_listing.status_code == 200
     compat_items = compat_listing.json().get("items", [])
     assert compat_items and compat_items[0]["plan_id"] == "plan-1"
+    assert compat_items[0]["job_id"] == "demo-job"
+    assert compat_items[0]["id"] == "job-123"
 
     compat_metadata = client.get("/api/optimizer/metadata", headers=headers)
     assert compat_metadata.status_code == 200
@@ -1897,6 +1934,7 @@ def test_optimizer_proxy_routes(
     assert submit_entry["json"]["parameter_space"] == {"base": {"lookback": [5, 10]}, "features": {}}
     assert submit_entry["json"]["plan_id"] == "plan-1"
     assert submit_entry["json"]["metadata"]["plan_id"] == "plan-1"
+    assert submit_entry["json"]["job_id"] == "job-123"
 
     coverage_entry = next(
         entry
@@ -1923,7 +1961,7 @@ def test_optimizer_proxy_routes(
     stop_entry = next(
         entry
         for entry in captured
-        if entry["path"] == "/optimizer/tasks/demo-job/stop" and entry["method"] == "POST"
+        if entry["path"] == "/optimizer/tasks/job-123/stop" and entry["method"] == "POST"
     )
     assert stop_entry["path"].endswith("/stop")
 
