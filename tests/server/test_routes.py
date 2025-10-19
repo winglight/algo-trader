@@ -858,7 +858,8 @@ def strategy_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
         "orders": {
             "items": [
                 {
-                    "strategy_id": "mean-reversion",
+                    "strategy_id": 101,
+                    "name": "mean-reversion",
                     "timestamp": "2024-05-01T10:00:00+00:00",
                     "quantity": 1,
                     "price": 100.0,
@@ -900,6 +901,7 @@ def strategy_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
 
     runtime_payload = {
         "strategy_id": 101,
+        "name": "mean-reversion",
         "status": {"active": False, "enabled": True},
         "snapshot": {
             "summary": {"pnl": 12.5},
@@ -1678,7 +1680,10 @@ def test_strategy_proxy_routes(
         headers=headers,
     )
     assert runtime_response.status_code == 200
-    assert runtime_response.json()["status"]["enabled"] is True
+    runtime_body = runtime_response.json()
+    assert runtime_body["strategy_id"] == 101
+    assert runtime_body["name"] == "mean-reversion"
+    assert runtime_body["status"]["enabled"] is True
 
     performance = client.get(
         "/strategy/101/performance",
@@ -1689,6 +1694,8 @@ def test_strategy_proxy_routes(
     payload = performance.json()
     assert payload["summary"]["trade_count"] == 3
     assert payload["orders"]["page"] == 2
+    assert payload["orders"]["items"][0]["strategy_id"] == 101
+    assert payload["orders"]["items"][0]["name"] == "mean-reversion"
 
     metrics = client.get(
         "/strategy/101/metrics",
