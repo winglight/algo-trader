@@ -11,13 +11,16 @@ from src.risk.strategy_manager import (
     StrategyRiskDecision,
     StrategyRiskManager,
 )
+from src.strategy.types import StrategyIdentifier
 
 
 class StubStopHandler:
     def __init__(self) -> None:
-        self.calls: list[tuple[str, str, str]] = []
+        self.calls: list[tuple[StrategyIdentifier, str, str]] = []
 
-    async def trigger_stop(self, strategy_id: str, symbol: str, reason: str) -> None:
+    async def trigger_stop(
+        self, strategy_id: StrategyIdentifier, symbol: str, reason: str
+    ) -> None:
         self.calls.append((strategy_id, symbol, reason))
 
 
@@ -36,10 +39,10 @@ def _build_request(**kwargs) -> StrategyOrderRequest:
 
 def test_rejects_orders_exceeding_position_limit() -> None:
     manager = StrategyRiskManager()
-    manager.register_strategy(StrategyRiskConfig(strategy_id="alpha", max_position=2.0))
+    manager.register_strategy(StrategyRiskConfig(strategy_id=101, max_position=2.0))
 
     decision = manager.assess_order(
-        "alpha",
+        101,
         _build_request(quantity=3.0),
     )
 
@@ -51,11 +54,11 @@ def test_rejects_orders_exceeding_position_limit() -> None:
 def test_blocks_add_on_orders_when_disabled() -> None:
     manager = StrategyRiskManager()
     manager.register_strategy(
-        StrategyRiskConfig(strategy_id="beta", max_position=5.0, allow_add_ons=False)
+        StrategyRiskConfig(strategy_id=202, max_position=5.0, allow_add_ons=False)
     )
 
     decision = manager.assess_order(
-        "beta",
+        202,
         _build_request(current_position=1.5, quantity=0.5, side=OrderSide.BUY),
     )
 
@@ -66,11 +69,11 @@ def test_blocks_add_on_orders_when_disabled() -> None:
 def test_enforces_daily_loss_limit() -> None:
     manager = StrategyRiskManager()
     manager.register_strategy(
-        StrategyRiskConfig(strategy_id="gamma", max_daily_loss=100.0)
+        StrategyRiskConfig(strategy_id=303, max_daily_loss=100.0)
     )
 
     decision = manager.assess_order(
-        "gamma",
+        303,
         _build_request(realized_pnl=-60.0, unrealized_pnl=-50.0),
     )
 
@@ -84,13 +87,13 @@ def test_schedules_stop_when_position_open() -> None:
         handler = StubStopHandler()
         manager.set_stop_handler(handler)
         manager.register_strategy(
-            StrategyRiskConfig(strategy_id="delta", stop_timeout=0.05, allow_add_ons=True)
+            StrategyRiskConfig(strategy_id=404, stop_timeout=0.05, allow_add_ons=True)
         )
 
-        await manager.record_execution("delta", symbol="ES", net_position=1.0)
+        await manager.record_execution(404, symbol="ES", net_position=1.0)
         await asyncio.sleep(0.08)
 
-        assert handler.calls == [("delta", "ES", "scheduled_stop_timeout")]
+        assert handler.calls == [(404, "ES", "scheduled_stop_timeout")]
 
     asyncio.run(_run())
 
@@ -101,11 +104,11 @@ def test_cancel_scheduled_stop_when_flat() -> None:
         handler = StubStopHandler()
         manager.set_stop_handler(handler)
         manager.register_strategy(
-            StrategyRiskConfig(strategy_id="epsilon", stop_timeout=0.05)
+            StrategyRiskConfig(strategy_id=505, stop_timeout=0.05)
         )
 
-        await manager.record_execution("epsilon", symbol="ES", net_position=1.0)
-        await manager.record_execution("epsilon", symbol="ES", net_position=0.0)
+        await manager.record_execution(505, symbol="ES", net_position=1.0)
+        await manager.record_execution(505, symbol="ES", net_position=0.0)
         await asyncio.sleep(0.08)
 
         assert handler.calls == []

@@ -116,6 +116,11 @@ class StrategyRegistry:
             runtime_config=runtime_config,
             enabled=config.enabled,
         )
+        if config.id is not None:
+            try:
+                strategy.identifier = int(config.id)
+            except (TypeError, ValueError):
+                strategy.identifier = config.id
 
         if config.file_path:
             setattr(strategy, "file_path", config.file_path)

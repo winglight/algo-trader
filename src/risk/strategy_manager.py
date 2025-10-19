@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Mapping, Protocol, Sequence
 
+from src.strategy.types import StrategyIdentifier, normalize_strategy_identifier
+
 from ..orders.models import OrderSide
 
 __all__ = [
@@ -20,7 +22,9 @@ __all__ = [
 
 
 class StopHandler(Protocol):  # pragma: no cover - typing helper
-    async def trigger_stop(self, strategy_id: str, symbol: str, reason: str) -> None:  # noqa: D401
+    async def trigger_stop(
+        self, strategy_id: StrategyIdentifier, symbol: str, reason: str
+    ) -> None:  # noqa: D401
         """Trigger a protective stop for the supplied strategy."""
 
 
@@ -28,7 +32,7 @@ class StopHandler(Protocol):  # pragma: no cover - typing helper
 class StrategyRiskConfig:
     """Configuration applied to a single strategy instance."""
 
-    strategy_id: str
+    strategy_id: StrategyIdentifier
     max_position: float | None = None
     max_trade_quantity: float | None = None
     max_daily_loss: float | None = None
@@ -93,21 +97,28 @@ class StrategyRiskManager:
     """Lightweight strategy risk supervisor matching the demo capabilities."""
 
     def __init__(self) -> None:
-        self._configs: dict[str, StrategyRiskConfig] = {}
-        self._state: dict[str, _StrategyState] = {}
+        self._configs: dict[StrategyIdentifier, StrategyRiskConfig] = {}
+        self._state: dict[StrategyIdentifier, _StrategyState] = {}
         self._stop_handler: StopHandler | None = None
         self._lock = asyncio.Lock()
 
     def register_strategy(self, config: StrategyRiskConfig) -> None:
         """Register or update the configuration for a strategy."""
 
-        self._configs[config.strategy_id] = config
-        self._state.setdefault(config.strategy_id, _StrategyState())
+        key = self._normalise_id(config.strategy_id)
+        config.strategy_id = key
+        self._configs[key] = config
+        self._state.setdefault(key, _StrategyState())
 
     def configure_strategies(self, configs: Sequence[StrategyRiskConfig]) -> None:
         """Replace all configured strategies with ``configs``."""
 
-        self._configs = {config.strategy_id: config for config in configs}
+        normalised = []
+        for config in configs:
+            key = self._normalise_id(config.strategy_id)
+            config.strategy_id = key
+            normalised.append(config)
+        self._configs = {config.strategy_id: config for config in normalised}
         for strategy_id in self._state.keys() - self._configs.keys():
             self._state[strategy_id].cancel_stop()
             self._state.pop(strategy_id, None)
@@ -120,11 +131,12 @@ class StrategyRiskManager:
         self._stop_handler = handler
 
     def assess_order(
-        self, strategy_id: str, request: StrategyOrderRequest
+        self, strategy_id: StrategyIdentifier, request: StrategyOrderRequest
     ) -> StrategyRiskDecision:
         """Validate an order request against per-strategy limits."""
 
-        config = self._configs.get(strategy_id)
+        key = self._normalise_id(strategy_id)
+        config = self._configs.get(key)
         if config is None:
             return StrategyRiskDecision(permitted=True)
 
@@ -198,7 +210,7 @@ class StrategyRiskManager:
 
     async def record_execution(
         self,
-        strategy_id: str,
+        strategy_id: StrategyIdentifier,
         *,
         symbol: str,
         net_position: float,
@@ -207,12 +219,13 @@ class StrategyRiskManager:
     ) -> None:
         """Record the latest strategy position snapshot and manage scheduled stops."""
 
-        config = self._configs.get(strategy_id)
+        key = self._normalise_id(strategy_id)
+        config = self._configs.get(key)
         if config is None:
             return None
 
         async with self._lock:
-            state = self._state.setdefault(strategy_id, _StrategyState())
+            state = self._state.setdefault(key, _StrategyState())
             state.symbol = symbol
             state.net_position = float(net_position)
             if realized_pnl is not None:
@@ -231,11 +244,14 @@ class StrategyRiskManager:
             state.cancel_stop()
             loop = asyncio.get_running_loop()
             state.stop_task = loop.create_task(
-                self._issue_scheduled_stop(strategy_id, config, state.symbol)
+                self._issue_scheduled_stop(key, config, state.symbol)
             )
 
     async def _issue_scheduled_stop(
-        self, strategy_id: str, config: StrategyRiskConfig, symbol: str | None
+        self,
+        strategy_id: StrategyIdentifier,
+        config: StrategyRiskConfig,
+        symbol: str | None,
     ) -> None:
         try:
             await asyncio.sleep(config.stop_timeout or 0.0)
@@ -253,14 +269,17 @@ class StrategyRiskManager:
             if state is not None:
                 state.stop_task = None
 
-    def current_state(self, strategy_id: str) -> Mapping[str, object] | None:
+    def current_state(
+        self, strategy_id: StrategyIdentifier
+    ) -> Mapping[str, object] | None:
         """Return a serialisable snapshot of the tracked state for observability."""
 
-        state = self._state.get(strategy_id)
+        key = self._normalise_id(strategy_id)
+        state = self._state.get(key)
         if state is None:
             return None
         return {
-            "strategy_id": strategy_id,
+            "strategy_id": key,
             "symbol": state.symbol,
             "net_position": state.net_position,
             "realized_pnl": state.realized_pnl,
@@ -268,4 +287,11 @@ class StrategyRiskManager:
             "last_update": state.last_update.isoformat() if state.last_update else None,
             "stop_pending": state.stop_task is not None and not state.stop_task.done(),
         }
+
+    @staticmethod
+    def _normalise_id(strategy_id: StrategyIdentifier) -> StrategyIdentifier:
+        normalised = normalize_strategy_identifier(strategy_id)
+        if normalised is None:
+            raise ValueError("strategy identifier cannot be empty")
+        return normalised
 

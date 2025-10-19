@@ -21,6 +21,7 @@ from ..risk.strategy_manager import (
 from ..redis_client.pubsub import PubSubChannel
 from .base import BaseStrategy
 from .metrics import FillEvent, StrategyPerformanceService
+from .types import StrategyIdentifier, normalize_strategy_identifier
 
 __all__ = [
     "OrderSubmissionRequest",
@@ -288,9 +289,11 @@ class StrategyOrderExecutor:
         current_position = 0.0
         realized: float | None = None
         unrealized: float | None = None
+        strategy_key = _strategy_identifier(strategy)
+        strategy_slug = getattr(strategy, "name", None)
 
         if risk_manager is not None:
-            state = risk_manager.current_state(strategy.name)
+            state = risk_manager.current_state(strategy_key)
             if state is not None:
                 try:
                     current_position = float(state.get("net_position", 0.0) or 0.0)
@@ -302,17 +305,27 @@ class StrategyOrderExecutor:
         provider = self._position_provider
         if provider is not None:
             try:
-                current_position = float(provider(strategy.name, submission.symbol))
+                current_position = float(provider(strategy_key, submission.symbol))
             except TypeError:
-                try:
-                    current_position = float(provider(submission.symbol))  # type: ignore[misc]
-                except Exception:  # pragma: no cover - defensive logging only
-                    LOGGER.exception(
-                        "Position provider failed for %s on %s", strategy.name, submission.symbol
-                    )
+                fallback_args = []
+                if strategy_slug is not None and strategy_slug != strategy_key:
+                    fallback_args.append((strategy_slug, submission.symbol))
+                fallback_args.append((submission.symbol,))
+                for args in fallback_args:
+                    try:
+                        current_position = float(provider(*args))  # type: ignore[arg-type]
+                        break
+                    except Exception:  # pragma: no cover - defensive logging only
+                        LOGGER.exception(
+                            "Position provider failed for %s on %s",
+                            strategy_slug or strategy_key,
+                            submission.symbol,
+                        )
             except Exception:  # pragma: no cover - defensive logging only
                 LOGGER.exception(
-                    "Position provider failed for %s on %s", strategy.name, submission.symbol
+                    "Position provider failed for %s on %s",
+                    strategy_slug or strategy_key,
+                    submission.symbol,
                 )
 
         if risk_manager is not None:
@@ -325,7 +338,7 @@ class StrategyOrderExecutor:
                 unrealized_pnl=unrealized,
             )
             decision: StrategyRiskDecision = risk_manager.assess_order(
-                strategy.name, request
+                strategy_key, request
             )
             permitted = decision.permitted
             reason = decision.reason
@@ -333,9 +346,9 @@ class StrategyOrderExecutor:
         evaluator = self._risk_evaluator
         if permitted and evaluator is not None:
             try:
-                decision = await evaluator(strategy.name, submission)
+                decision = await evaluator(str(strategy_key), submission)
             except Exception:  # pragma: no cover - network/remote error path
-                LOGGER.exception("Risk evaluation failed for %s", strategy.name)
+                LOGGER.exception("Risk evaluation failed for %s", strategy_slug or strategy_key)
             else:
                 permitted = getattr(decision, "permitted", bool(decision))
                 reason = getattr(decision, "reason", reason)
@@ -357,7 +370,7 @@ class StrategyOrderExecutor:
         if telemetry is not None:
             try:
                 telemetry.log_event(
-                    strategy.name,
+                    _strategy_identifier(strategy),
                     message,
                     level="WARN",
                     tone="warning",
@@ -424,8 +437,16 @@ class StrategyOrderExecutor:
         if rule_id is not None:
             submission.rule_id = str(rule_id)
 
-        metadata_overrides = self._metadata_provider(strategy)
-        strategy_identifier = metadata_overrides.get("strategy_id") or strategy.name
+        metadata_overrides = dict(self._metadata_provider(strategy))
+        strategy_identifier = metadata_overrides.get("strategy_id")
+        identifier = normalize_strategy_identifier(strategy_identifier)
+        if identifier is None:
+            identifier = _strategy_identifier(strategy)
+        else:
+            strategy.identifier = identifier
+        metadata_overrides["strategy_id"] = identifier
+        metadata_overrides.setdefault("strategy_slug", strategy.name)
+        strategy_identifier = identifier
         runtime_config = getattr(strategy, "runtime_config", None)
         runtime_name = getattr(runtime_config, "name", None) if runtime_config else None
         if isinstance(runtime_name, str):
@@ -550,27 +571,26 @@ class OrdersEventBridge:
             return
         info = self._orders_by_id.setdefault(order_id, {})
         strategy_field = payload.get("strategy")
-        record_id = _coerce_optional_int(payload.get("strategy_id"))
+        identifier = normalize_strategy_identifier(payload.get("strategy_id"))
         slug = None
         if isinstance(strategy_field, Mapping):
             slug = _normalise_key(
                 strategy_field.get("slug") or strategy_field.get("name")
             )
-            if record_id is None:
-                record_id = _coerce_optional_int(strategy_field.get("id"))
+            if identifier is None:
+                identifier = normalize_strategy_identifier(strategy_field.get("id"))
         elif strategy_field is not None:
             slug = _normalise_key(strategy_field)
         if slug is None:
             slug = _normalise_key(
                 payload.get("strategy_slug") or payload.get("strategy_name")
             )
-        if slug is None:
-            text_id = _normalise_key(payload.get("strategy_id"))
-            if text_id and not text_id.isdigit():
-                slug = text_id
-        if record_id is not None:
-            info["strategy_record_id"] = record_id
-            info["strategy_id"] = record_id
+        if identifier is None:
+            identifier = normalize_strategy_identifier(slug)
+        if identifier is not None:
+            info["strategy_id"] = identifier
+            if isinstance(identifier, int):
+                info["strategy_record_id"] = identifier
         elif slug is not None:
             info["strategy_id"] = slug
         if slug is not None:
@@ -596,9 +616,11 @@ class OrdersEventBridge:
             info = self._orders_by_ib[ib_id]
         if not info:
             return
-        record_id = info.get("strategy_record_id")
+        identifier = info.get("strategy_id")
         slug = info.get("strategy_slug")
-        strategy_id = record_id if record_id is not None else slug
+        strategy_id: StrategyIdentifier | None = (
+            identifier if identifier is not None else slug
+        )
         if strategy_id is None:
             return
         quantity = _coerce_float(payload.get("fill_delta"))
@@ -637,7 +659,7 @@ class OrdersEventBridge:
         if risk_manager is not None and symbol:
             side_norm = str(side).upper()
             signed = abs(quantity) if side_norm == "BUY" else -abs(quantity)
-            position_key = _strategy_position_key(record_id, slug)
+            position_key = _strategy_position_key(identifier, slug)
             net = self._positions.get(position_key, 0.0) + signed
             if abs(net) < 1e-9:
                 self._positions.pop(position_key, None)
@@ -645,13 +667,13 @@ class OrdersEventBridge:
                 self._positions[position_key] = net
             try:
                 await risk_manager.record_execution(
-                    str(slug or strategy_id),
+                    strategy_id,
                     symbol=str(symbol),
                     net_position=net,
                 )
             except Exception:  # pragma: no cover - defensive logging
                 LOGGER.exception(
-                    "Failed to record execution for strategy %s", strategy_id
+                    "Failed to record execution for strategy %s", slug or strategy_id
                 )
 
     def _channel(self, name: str) -> str:
@@ -711,6 +733,17 @@ def _coerce_optional_int(value: Any) -> int | None:
         return None
 
 
+def _strategy_identifier(strategy: BaseStrategy) -> StrategyIdentifier:
+    identifier = normalize_strategy_identifier(getattr(strategy, "identifier", None))
+    if identifier is not None:
+        strategy.identifier = identifier
+        return identifier
+    slug = normalize_strategy_identifier(strategy.name)
+    if slug is not None:
+        return slug
+    return strategy.name
+
+
 def _normalise_key(value: Any) -> str | None:
     if value is None:
         return None
@@ -735,9 +768,11 @@ def _parse_timestamp(value: Any) -> datetime:
     return timestamp
 
 
-def _strategy_position_key(record_id: int | None, slug: str | None) -> str:
-    if record_id is not None:
-        return f"id:{record_id}"
+def _strategy_position_key(
+    identifier: StrategyIdentifier | None, slug: str | None
+) -> str:
+    if identifier is not None:
+        return f"id:{identifier}"
     if slug:
         return f"slug:{slug}"
     return "unknown"
