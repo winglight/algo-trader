@@ -35,18 +35,18 @@ async def list_rules(request: Request) -> dict[str, object]:
     return {"items": [RiskRulePayload.from_domain(rule) for rule in rules]}
 
 
-@router.get("/rules/{rule_uid}", summary="Retrieve a single rule")
-async def get_rule(rule_uid: str, request: Request) -> RiskRuleResponse:
+@router.get("/rules/{rule_id}", summary="Retrieve a single rule")
+async def get_rule(rule_id: str, request: Request) -> RiskRuleResponse:
     service = _get_service(request)
-    rule = await service.get_rule(rule_uid)
+    rule = await service.get_rule(rule_id)
     if rule is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Rule not found")
     return RiskRuleResponse(rule=RiskRulePayload.from_domain(rule))
 
 
-@router.get("/rules/{rule_uid}/events", summary="List recent events for a rule")
+@router.get("/rules/{rule_id}/events", summary="List recent events for a rule")
 async def list_rule_events(
-    rule_uid: str,
+    rule_id: str,
     request: Request,
     limit: int = Query(20, ge=1, le=200),
     action: str | None = Query(
@@ -55,7 +55,7 @@ async def list_rule_events(
     ),
 ) -> dict[str, object]:
     service = _get_service(request)
-    rule = await service.get_rule(rule_uid)
+    rule = await service.get_rule(rule_id)
     if rule is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Rule not found")
     action_filter = None
@@ -68,7 +68,7 @@ async def list_rule_events(
                 detail="Invalid action filter",
             ) from exc
     events = await service.list_recent_events_for_rule(
-        rule.uid, limit=limit, action=action_filter
+        rule.rule_id, limit=limit, action=action_filter
     )
     return {"items": [RiskEventModel.from_domain(event) for event in events]}
 
@@ -89,12 +89,12 @@ async def create_rule(
     return RiskRuleResponse(rule=RiskRulePayload.from_domain(rule))
 
 
-@router.put("/rules/{rule_uid}", summary="Update an existing rule")
-async def update_rule(rule_uid: str, payload: RiskRulePayload, request: Request) -> RiskRuleResponse:
-    if payload.uid != rule_uid:
+@router.put("/rules/{rule_id}", summary="Update an existing rule")
+async def update_rule(rule_id: str, payload: RiskRulePayload, request: Request) -> RiskRuleResponse:
+    if payload.rule_id != rule_id:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
-            detail="Payload rule_uid does not match path parameter",
+            detail="Payload rule_id does not match path parameter",
         )
     service = _get_service(request)
     try:
@@ -104,8 +104,8 @@ async def update_rule(rule_uid: str, payload: RiskRulePayload, request: Request)
     return RiskRuleResponse(rule=RiskRulePayload.from_domain(rule))
 
 
-@router.delete("/rules/{rule_uid}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_rule(rule_uid: str, request: Request) -> Response:
+@router.delete("/rules/{rule_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_rule(rule_id: str, request: Request) -> Response:
     service = _get_service(request)
-    await service.remove_rule(rule_uid)
+    await service.remove_rule(rule_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

@@ -67,22 +67,22 @@ async def risk_service(
 @pytest.mark.anyio("asyncio")
 async def test_risk_service_rule_crud(risk_service: RiskService) -> None:
     rule = RiskRule(
-        uid="max-position",
+        rule_id="max-position",
         symbol=None,
         position_limit=PositionLimit(max_net=10),
         loss_limit=LossLimit(max_unrealized=1000),
     )
 
     stored_rule = await risk_service.upsert_rule(rule)
-    stored = await risk_service.get_rule(stored_rule.uid)
+    stored = await risk_service.get_rule(stored_rule.rule_id)
     assert stored is not None
     assert stored.position_limit.max_net == 10
 
     rules = await risk_service.list_rules()
     assert any(r.db_id == stored_rule.db_id for r in rules)
 
-    await risk_service.remove_rule(stored_rule.uid)
-    assert await risk_service.get_rule(stored_rule.uid) is None
+    await risk_service.remove_rule(stored_rule.rule_id)
+    assert await risk_service.get_rule(stored_rule.rule_id) is None
 
 
 @pytest.mark.anyio("asyncio")
@@ -98,7 +98,7 @@ async def test_risk_service_evaluation_records_events(
     await service.startup()
     await service.upsert_rule(
         RiskRule(
-            uid="limit",
+            rule_id="limit",
             symbol="AAPL",
             position_limit=PositionLimit(max_net=5),
         )
@@ -144,7 +144,7 @@ def test_risk_service_endpoints_flow(
     client, publisher, settings = risk_client
 
     rule_payload = {
-        "rule_uid": "rule-1",
+        "rule_id": "rule-1",
         "symbol": "AAPL",
         "enabled": True,
         "position_limit": {"max_net": 5},
@@ -155,7 +155,7 @@ def test_risk_service_endpoints_flow(
     assert response.status_code == 201
     created_rule = response.json()["rule"]
 
-    duplicate_payload = dict(rule_payload, rule_uid="rule-duplicate")
+    duplicate_payload = dict(rule_payload, rule_id="rule-duplicate")
     response = client.post("/risk/rules", json=duplicate_payload)
     assert response.status_code == 409
     assert "already assigned" in response.json()["detail"]
@@ -169,7 +169,7 @@ def test_risk_service_endpoints_flow(
     response = client.post("/risk/rules", json=auto_id_payload)
     assert response.status_code == 201
     generated_rule = response.json()["rule"]
-    assert generated_rule["rule_uid"]
+    assert generated_rule["rule_id"]
     assert generated_rule["symbol"] == "MSFT"
 
     response = client.get("/risk/rules")
@@ -210,7 +210,7 @@ def test_risk_service_endpoints_flow(
     assert len(events) == 2
 
     response = client.get(
-        f"/risk/rules/{created_rule['rule_uid']}/events",
+        f"/risk/rules/{created_rule['rule_id']}/events",
         params={"limit": 10, "action": "close_position"},
     )
     assert response.status_code == 200
@@ -219,7 +219,7 @@ def test_risk_service_endpoints_flow(
     assert rule_events[0]["actions"][0]["action"] == "close_position"
 
     invalid_action = client.get(
-        f"/risk/rules/{created_rule['rule_uid']}/events", params={"action": "invalid"}
+        f"/risk/rules/{created_rule['rule_id']}/events", params={"action": "invalid"}
     )
     assert invalid_action.status_code == 422
 
@@ -229,7 +229,7 @@ def test_risk_service_endpoints_flow(
     assert metrics["total_events"] == 2
     assert metrics["actions"]["block_order"] == 1
     assert metrics["actions"]["close_position"] == 1
-    assert metrics["rules"][created_rule["rule_uid"]]["events"] == 2
+    assert metrics["rules"][created_rule["rule_id"]]["events"] == 2
 
     counts = Counter(channel for channel, _ in publisher.messages)
     assert counts[settings.alerts_channel] == 2

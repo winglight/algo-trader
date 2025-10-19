@@ -28,8 +28,8 @@ export const saveRiskRule = createAsyncThunk<
   const token = requireToken(state);
 
   try {
-    const response = input.ruleUid
-      ? await updateRiskRuleRequest(token, input.ruleUid, input)
+    const response = input.ruleId
+      ? await updateRiskRuleRequest(token, input.ruleId, input)
       : await createRiskRuleRequest(token, input);
 
     return mapRiskRule(response, undefined);
