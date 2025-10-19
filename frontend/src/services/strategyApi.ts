@@ -77,7 +77,7 @@ export interface StrategyFileListResponse {
 }
 
 export interface StrategyRecordPayload {
-  id: number;
+  id: number | string;
   name: string;
   title?: string | null;
   description?: string | null;
@@ -89,6 +89,7 @@ export interface StrategyRecordPayload {
   parameters?: Array<Record<string, unknown>> | null;
   state?: string | null;
   mode?: string | null;
+  strategy_id?: string | number | null;
   strategy_type?: string | null;
   template?: string | null;
   last_signal?: string | null;
@@ -160,7 +161,7 @@ export interface StrategyCandlesParams {
 }
 
 export interface StrategyConfigResponsePayload {
-  id?: number | null;
+  id?: number | string | null;
   name?: string | null;
   strategy_id: string;
   strategy_type?: string | null;
@@ -184,6 +185,7 @@ export interface StrategyConfigResponsePayload {
 }
 
 export interface StrategyRuntimePayload {
+  id?: number | string | null;
   strategy_id?: number | string | null;
   status?: { active?: boolean; enabled?: boolean } | null;
   snapshot?: Record<string, unknown> | null;
@@ -211,6 +213,7 @@ export interface StrategyDetailResponsePayload {
 }
 
 export interface StrategyRuntimeResponsePayload {
+  id?: number | string | null;
   strategy_id?: number | string | null;
   status?: { active?: boolean; enabled?: boolean } | null;
   snapshot?: Record<string, unknown> | null;
@@ -468,6 +471,25 @@ const toStringOrNull = (value: unknown): string | null => {
     return value.toString();
   }
   return null;
+};
+
+const toIdentifier = (...candidates: unknown[]): string | null => {
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string') {
+      const trimmed = candidate.trim();
+      if (trimmed) {
+        return trimmed;
+      }
+    }
+    if (typeof candidate === 'number' && Number.isFinite(candidate)) {
+      return String(candidate);
+    }
+  }
+  return null;
+};
+
+const ensureStrategyId = (value: number | string): string => {
+  return toIdentifier(value) ?? String(value);
 };
 
 const mapParameter = (payload: Record<string, unknown>): StrategyParameterConfig => {
@@ -954,19 +976,14 @@ const mapStrategyDetailSummary = (
       : null;
   const triggerCount = toNumber(payload.trigger_count);
   const recordId =
-    typeof payload.id === 'number' && Number.isFinite(payload.id)
-      ? String(payload.id)
-      : typeof payload.id === 'string'
-        ? payload.id
-        : payload.strategy_id;
+    toIdentifier(payload.id, payload.strategy_id, payload.name) ?? 'unknown-strategy';
   const slug =
-    typeof payload.name === 'string' && payload.name.trim()
-      ? payload.name.trim()
-      : payload.strategy_id;
+    toIdentifier(payload.name, payload.strategy_id, recordId) ?? recordId;
   const summary: StrategyDetailSummary = {
     id: recordId,
     slug,
-    name: typeof payload.title === 'string' && payload.title.trim() ? payload.title : slug,
+    name:
+      typeof payload.title === 'string' && payload.title.trim() ? payload.title.trim() : slug,
     description: typeof payload.description === 'string' ? payload.description : null,
     strategyType: typeof payload.strategy_type === 'string' ? payload.strategy_type : null,
     primarySymbol,
@@ -1157,8 +1174,9 @@ const mapRuntimeDetailFromPayload = (
   const statusPayload = payload?.status ?? {};
   const triggerCount = toNumber(payload?.trigger_count);
   const snapshotPayload = (payload?.snapshot ?? null) as Record<string, unknown> | null;
+  const canonicalId = toIdentifier(payload?.id, strategyId, payload?.strategy_id) ?? strategyId;
   return {
-    strategyId,
+    strategyId: canonicalId,
     status: {
       active: toBoolean(statusPayload?.active, false),
       enabled: toBoolean(statusPayload?.enabled, false)
@@ -1174,11 +1192,12 @@ const mapRiskSettingsRecord = (
   payload?: StrategyRiskSettingsPayload | null
 ): StrategyRiskSettings => {
   const recordId = toNumber(payload?.id);
-  const strategyRecordId = toNumber(payload?.strategy_id);
+  const strategyRecordId = toIdentifier(payload?.strategy_id);
+  const canonicalId = toIdentifier(strategyId) ?? 'unknown-strategy';
   return {
     id: recordId,
     strategyRecordId,
-    strategyId,
+    strategyId: canonicalId,
     maxPosition: toNumber(payload?.max_position),
     forbidPyramiding: toBoolean(payload?.forbid_pyramiding, false),
     lossThreshold: toNumber(payload?.loss_threshold),
@@ -1195,13 +1214,17 @@ export const mapStrategyRecord = (payload: StrategyRecordPayload): StrategyItem 
     ? payload.parameters.map((entry) => mapParameter(entry as Record<string, unknown>))
     : null;
   const metricsSnapshot = mapMetricsSnapshot(payload);
-  const numericId = typeof payload.id === 'number' ? payload.id : Number.NaN;
-  const identifier = Number.isFinite(numericId) ? String(numericId) : payload.name;
+  const identifier = toIdentifier(payload.id, payload.strategy_id, payload.name) ?? 'unknown-strategy';
+  const slug = toIdentifier(payload.name, payload.strategy_id, identifier) ?? identifier;
+  const title =
+    typeof payload.title === 'string' && payload.title.trim()
+      ? payload.title.trim()
+      : null;
 
   return {
     id: identifier,
-    slug: payload.name,
-    name: (payload.title ?? payload.name) ?? identifier,
+    slug,
+    name: title ?? slug,
     symbol: extractSymbol(payload),
     status: toStrategyStatus(payload),
     mode: toStrategyMode(payload),
@@ -1371,12 +1394,13 @@ export const fetchStrategyPerformance = async (
   token: string,
   params: StrategyPerformanceParams
 ): Promise<StrategyPerformanceResponse> => {
+  const strategyKey = ensureStrategyId(params.strategyId);
   const searchParams = new URLSearchParams();
   searchParams.set('period', params.period ?? 'day');
   searchParams.set('page', String(params.page ?? 1));
   searchParams.set('page_size', String(params.pageSize ?? 50));
   const query = searchParams.toString();
-  const endpoint = `/strategy/${params.strategyId}/performance${query ? `?${query}` : ''}`;
+  const endpoint = `/strategy/${strategyKey}/performance${query ? `?${query}` : ''}`;
   return requestJson<StrategyPerformanceResponse>(endpoint, token);
 };
 
@@ -1384,6 +1408,7 @@ export const fetchStrategyCandles = async (
   token: string,
   params: StrategyCandlesParams
 ): Promise<StrategyCandlesResponse> => {
+  const strategyKey = ensureStrategyId(params.strategyId);
   const searchParams = new URLSearchParams();
   if (params.interval) {
     searchParams.set('interval', params.interval);
@@ -1395,7 +1420,7 @@ export const fetchStrategyCandles = async (
     searchParams.set('trend', 'true');
   }
   const query = searchParams.toString();
-  const endpoint = `/strategy/${params.strategyId}/candles${query ? `?${query}` : ''}`;
+  const endpoint = `/strategy/${strategyKey}/candles${query ? `?${query}` : ''}`;
   return requestJson<StrategyCandlesResponse>(endpoint, token);
 };
 
@@ -1403,7 +1428,8 @@ export const fetchStrategyMetrics = async (
   token: string,
   params: StrategyMetricsParams
 ): Promise<StrategyMetricsResponse> => {
-  return requestJson<StrategyMetricsResponse>(`/strategy/${params.strategyId}/metrics`, token);
+  const strategyKey = ensureStrategyId(params.strategyId);
+  return requestJson<StrategyMetricsResponse>(`/strategy/${strategyKey}/metrics`, token);
 };
 
 export const fetchStrategyDetail = async (
@@ -1417,12 +1443,13 @@ export const fetchStrategyRuntimeDetail = async (
   token: string,
   params: StrategyRuntimeParams
 ): Promise<StrategyRuntimeResponsePayload> => {
+  const strategyKey = ensureStrategyId(params.strategyId);
   const searchParams = new URLSearchParams();
   if (params.refresh) {
     searchParams.set('refresh', 'true');
   }
   const query = searchParams.toString();
-  const endpoint = `/strategy/${params.strategyId}/runtime${query ? `?${query}` : ''}`;
+  const endpoint = `/strategy/${strategyKey}/runtime${query ? `?${query}` : ''}`;
   return requestJson<StrategyRuntimeResponsePayload>(endpoint, token);
 };
 
@@ -1453,8 +1480,9 @@ export const postStrategySummaryUpdate = async (
   if (params.strategyOrigin !== undefined) {
     body.strategy_origin = params.strategyOrigin;
   }
+  const strategyKey = ensureStrategyId(params.strategyId);
   return requestJson<StrategySummaryUpdateResponse>(
-    `/strategy/${params.strategyId}/summary`,
+    `/strategy/${strategyKey}/summary`,
     token,
     {
       method: 'POST',
@@ -1713,7 +1741,8 @@ export const getStrategyPerformanceSnapshot = async (
   params: StrategyPerformanceParams
 ): Promise<{ performance: StrategyPerformanceSnapshot; metrics: StrategyMetricsSnapshot | null }> => {
   const payload = await fetchStrategyPerformance(token, params);
-  const performance = mapStrategyPerformance(params.strategyId, payload, params.period ?? 'day');
+  const strategyKey = ensureStrategyId(params.strategyId);
+  const performance = mapStrategyPerformance(strategyKey, payload, params.period ?? 'day');
   const metrics = payload.realtime
     ? mapStrategyMetrics({
         metrics: payload.realtime,
@@ -1782,6 +1811,7 @@ export const getStrategyDetailSnapshot = async (
     const record = mapStrategyRecord(payload.strategy as unknown as StrategyRecordPayload);
     detail = {
       id: record.id,
+      slug: record.slug,
       name: record.name,
       description: record.description ?? null,
       strategyType: record.templateId ?? null,
@@ -1803,9 +1833,11 @@ export const getStrategyDetailSnapshot = async (
       parameterDefinitions: record.parameters ?? null
     };
   } else {
+    const fallbackId = toIdentifier(strategyId) ?? 'unknown-strategy';
     detail = {
-      id: strategyId,
-      name: strategyId,
+      id: fallbackId,
+      slug: fallbackId,
+      name: fallbackId,
       description: null,
       strategyType: null,
       primarySymbol: null,
@@ -1821,8 +1853,8 @@ export const getStrategyDetailSnapshot = async (
     };
   }
 
-  const runtime = mapRuntimeDetailFromPayload(strategyId, payload.runtime ?? null);
-  const risk = mapRiskSettingsRecord(strategyId, payload.risk ?? null);
+  const runtime = mapRuntimeDetailFromPayload(detail.id, payload.runtime ?? null);
+  const risk = mapRiskSettingsRecord(detail.id, payload.risk ?? null);
 
   return { detail, runtime, risk };
 };
@@ -1832,7 +1864,8 @@ export const getStrategyRuntimeSnapshot = async (
   params: StrategyRuntimeParams
 ): Promise<StrategyRuntimeDetail> => {
   const payload = await fetchStrategyRuntimeDetail(token, params);
-  return mapRuntimeDetailFromPayload(params.strategyId, payload);
+  const strategyKey = ensureStrategyId(params.strategyId);
+  return mapRuntimeDetailFromPayload(strategyKey, payload);
 };
 
 export const updateStrategySummary = async (
@@ -1843,9 +1876,11 @@ export const updateStrategySummary = async (
   if (response.summary) {
     return mapStrategyDetailSummary(response.summary);
   }
+  const fallbackId = toIdentifier(params.strategyId) ?? 'unknown-strategy';
   return {
-    id: params.strategyId,
-    name: params.strategyId,
+    id: fallbackId,
+    slug: fallbackId,
+    name: fallbackId,
     description: null,
     strategyType: null,
     primarySymbol: params.primarySymbol ?? null,
