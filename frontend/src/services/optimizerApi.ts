@@ -138,6 +138,9 @@ export interface OptimizerParameterGroupPayload {
   horizon?: string | null;
   metrics?: Record<string, unknown> | null;
   rankings?: Record<string, unknown> | null;
+  top_by_sharpe?: Record<string, unknown> | null;
+  top_by_return?: Record<string, unknown> | null;
+  top_by_drawdown?: Record<string, unknown> | null;
 }
 
 export interface OptimizerParameterGroupRankings {
@@ -973,7 +976,7 @@ const mapParameterGroupPayload = (payload: OptimizerParameterGroupPayload): Opti
   const planName =
     normalizeString(payload.plan_name ?? (planDetails && (planDetails as { name?: unknown }).name)) ??
     '未命名计划';
-  const metrics = mapMetricSet(payload.metrics ?? {}, 0);
+  const metrics = mapMetricSet(payload.metrics ?? {}, Number.NaN);
   const rankings = mapGroupRankings(payload.rankings);
   return {
     planId,

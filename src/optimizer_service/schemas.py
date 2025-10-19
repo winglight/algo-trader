@@ -38,6 +38,8 @@ __all__ = [
     "OptimizerParameterSpaceModel",
     "OptimizerParameterGroupCombination",
     "OptimizerParameterGroupEntry",
+    "OptimizerParameterGroupMetrics",
+    "OptimizerParameterGroupRankings",
     "OptimizerParameterGroupsResponse",
     "OptimizerStrategyCreation",
     "OptimizerTaskStopResponse",
@@ -429,6 +431,28 @@ class OptimizerParameterGroupCombination(BaseModel):
     horizon_average_return: float | None = Field(default=None, alias="horizonAverageReturn")
     horizon_total_return: float | None = Field(default=None, alias="horizonTotalReturn")
     horizon_hit_rate: float | None = Field(default=None, alias="horizonHitRate")
+    score: float | None = Field(default=None, alias="score")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class OptimizerParameterGroupMetrics(BaseModel):
+    """Aggregated performance metrics for a plan/horizon pair."""
+
+    sharpe_ratio: float | None = Field(default=None, alias="sharpeRatio")
+    total_return: float | None = Field(default=None, alias="totalReturn")
+    max_drawdown: float | None = Field(default=None, alias="maxDrawdown")
+    score: float | None = Field(default=None, alias="score")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class OptimizerParameterGroupRankings(BaseModel):
+    """Rankings of a plan relative to others for key metrics."""
+
+    sharpe_ratio: int | None = Field(default=None, alias="sharpeRatio")
+    total_return: int | None = Field(default=None, alias="totalReturn")
+    max_drawdown: int | None = Field(default=None, alias="maxDrawdown")
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -438,6 +462,7 @@ class OptimizerParameterGroupEntry(BaseModel):
 
     plan_id: str = Field(alias="planId")
     plan_name: str = Field(alias="planName")
+    symbol: str
     horizon: str
     top_by_sharpe: OptimizerParameterGroupCombination | None = Field(
         default=None, alias="topBySharpe"
@@ -448,6 +473,8 @@ class OptimizerParameterGroupEntry(BaseModel):
     top_by_drawdown: OptimizerParameterGroupCombination | None = Field(
         default=None, alias="topByDrawdown"
     )
+    metrics: OptimizerParameterGroupMetrics = Field(default_factory=OptimizerParameterGroupMetrics)
+    rankings: OptimizerParameterGroupRankings = Field(default_factory=OptimizerParameterGroupRankings)
 
     model_config = ConfigDict(populate_by_name=True)
 
