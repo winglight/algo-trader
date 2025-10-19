@@ -28,7 +28,7 @@ class _StubOrdersClient:
 
 def _sample_event(quantity: float = 1.0) -> RiskEvent:
     return RiskEvent(
-        rule_id="risk-rule",
+        rule_uid="risk-rule",
         symbol="ES",
         message="Reduce position",
         level=RiskEventLevel.WARNING,
@@ -54,7 +54,7 @@ async def test_risk_service_dispatches_orders_when_actions_present(
     service = RiskService(settings=risk_settings_factory(), orders_client=client)
     service.engine.upsert_rule(
         RiskRule(
-            rule_id="risk-rule",
+            uid="risk-rule",
             symbol="ES",
             notes="ES Max Exposure Limit",
             rule_type="exposure",
