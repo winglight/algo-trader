@@ -73,7 +73,7 @@ const report: OptimizerPlanReport = {
   combinations: [
     {
       index: 1,
-      feature: 'base',
+      feature: 'alpha',
       parameters: { lookback: 5 },
       metrics: {
         sharpeRatio: 1.5,
@@ -86,6 +86,62 @@ const report: OptimizerPlanReport = {
             maxDrawdown: 0.08,
             totalReturn: 0.18,
             score: 90
+          },
+          '5m': {
+            sharpeRatio: 0.6,
+            maxDrawdown: 0.05,
+            totalReturn: 0.12,
+            score: 80
+          }
+        }
+      }
+    },
+    {
+      index: 2,
+      feature: 'beta',
+      parameters: { lookback: 10 },
+      metrics: {
+        sharpeRatio: 0.9,
+        maxDrawdown: 0.2,
+        totalReturn: 0.1,
+        score: 80,
+        horizons: {
+          '1d': {
+            sharpeRatio: 0.7,
+            maxDrawdown: 0.12,
+            totalReturn: 0.1,
+            score: 70
+          },
+          '5m': {
+            sharpeRatio: 1.2,
+            maxDrawdown: 0.06,
+            totalReturn: 0.14,
+            score: 85
+          }
+        }
+      }
+    },
+    {
+      index: 3,
+      feature: 'gamma',
+      parameters: { lookback: 15 },
+      metrics: {
+        sharpeRatio: 1.8,
+        maxDrawdown: 0.15,
+        totalReturn: 0.25,
+        score: 88,
+        horizons: {
+          '1d': {
+            sharpeRatio: 1.0,
+            maxDrawdown: 0.09,
+            totalReturn: 0.16,
+            score: 82
+          },
+          '5m': {
+            sharpeRatio: 0.3,
+            maxDrawdown: 0.04,
+            totalReturn: 0.11,
+            score: 78
           }
         }
       }
@@ -134,11 +190,11 @@ await (async () => {
   const stopCalls: number[] = [];
   const stopTaskCalls: string[] = [];
 
-    const user = userEvent.setup({ document: window.document });
+  const user = userEvent.setup({ document: window.document });
 
-    const store = createStore();
+  const store = createStore();
 
-    ensureDocument();
+  ensureDocument();
 
   const view = render(
     <Provider store={store}>
@@ -288,3 +344,76 @@ await (async () => {
     await cleanup();
   })();
 
+
+await (async () => {
+  ensureDocument();
+
+  const user = userEvent.setup({ document: window.document });
+
+  const view = render(
+    <Provider store={createStore()}>
+      <OptimizerPlanDetail
+        plan={plan}
+        reports={[report]}
+        reportsStatus="succeeded"
+        runStatus="idle"
+        stopTaskStatus="idle"
+        onRun={() => undefined}
+        onEdit={() => undefined}
+        onDelete={() => undefined}
+      />
+    </Provider>
+  );
+
+  const heading = view.getByRole('heading', { name: '组合结果' });
+  const section = heading.closest('section');
+  assert(section, '组合结果标题应包含在 section 中');
+  const combinationTable = section?.querySelector('table');
+  assert(combinationTable, '组合结果区域应渲染表格');
+
+  const headerRows = combinationTable.querySelectorAll('thead tr');
+  assert(headerRows.length === 2, '组合结果表头应包含两行');
+
+  const firstRowHeaders = headerRows[0].querySelectorAll('th');
+  assert(firstRowHeaders.length === 6, '第一行表头应包含固定列和两组时段列');
+  assert(firstRowHeaders[2].textContent?.includes('总体指标'), '应包含总体指标列组');
+  assert(firstRowHeaders[3].textContent?.includes('1d'), '应包含 1d 时段列组');
+  assert(firstRowHeaders[4].textContent?.includes('5m'), '应包含 5m 时段列组');
+
+  const secondRowButtons = headerRows[1].querySelectorAll('button');
+  const buttonLabels = Array.from(secondRowButtons).map((button) => button.getAttribute('aria-label'));
+  assert(
+    buttonLabels.includes('按 总体 夏普 排序') &&
+      buttonLabels.includes('按 1d 回撤 排序') &&
+      buttonLabels.includes('按 5m 收益 排序'),
+    '第二行应渲染总体与分时段的排序按钮'
+  );
+
+  const bodyRows = combinationTable.querySelectorAll('tbody tr');
+  assert(bodyRows.length === 3, '组合表格应渲染全部组合行');
+  const firstRowCells = bodyRows[0].querySelectorAll('td');
+  assert(firstRowCells[5].textContent === '1.2000', '第一行应展示 1d 夏普指标');
+  assert(firstRowCells[8].textContent === '0.6000', '第一行应展示 5m 夏普指标');
+  assert(firstRowCells[9].textContent === '0.0500', '第一行应展示 5m 最大回撤指标');
+
+  const sortButton = combinationTable.querySelector('button[aria-label="按 5m 夏普 排序"]');
+  assert(sortButton, '应存在 5m 夏普排序按钮');
+
+  await user.click(sortButton as HTMLButtonElement);
+  const sortedDescRows = combinationTable.querySelectorAll('tbody tr');
+  const descOrder = Array.from(sortedDescRows).map((row) => row.querySelectorAll('td')[1]?.textContent);
+  assert(
+    descOrder[0] === 'beta' && descOrder[1] === 'alpha' && descOrder[2] === 'gamma',
+    '首次点击应按 5m 夏普降序排序'
+  );
+
+  await user.click(sortButton as HTMLButtonElement);
+  const sortedAscRows = combinationTable.querySelectorAll('tbody tr');
+  const ascOrder = Array.from(sortedAscRows).map((row) => row.querySelectorAll('td')[1]?.textContent);
+  assert(
+    ascOrder[0] === 'gamma' && ascOrder[1] === 'alpha' && ascOrder[2] === 'beta',
+    '再次点击应按 5m 夏普升序排序'
+  );
+
+  await cleanup();
+})();

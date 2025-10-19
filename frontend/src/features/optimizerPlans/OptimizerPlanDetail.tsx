@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { OptimizerPlan, OptimizerPlanReport } from './types';
 import type { OptimizerMetricSet } from '@features/optimizer/types';
 import type { RequestStatus } from '@store/slices/optimizerSlice';
@@ -82,23 +82,38 @@ const formatStatBigInt = (value: bigint | null): string => {
   return text.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 };
 
-const renderHorizonSummary = (horizons: Record<string, OptimizerMetricSet>) => {
-  const entries = Object.entries(horizons);
-  if (entries.length === 0) {
-    return <span className={styles.muted}>—</span>;
+const METRIC_LABELS: Record<keyof Pick<OptimizerMetricSet, 'sharpeRatio' | 'maxDrawdown' | 'totalReturn'>, string> = {
+  sharpeRatio: '夏普',
+  maxDrawdown: '回撤',
+  totalReturn: '收益'
+};
+
+type SortDirection = 'asc' | 'desc';
+
+type SortState =
+  | {
+      type: 'overall';
+      metric: keyof Pick<OptimizerMetricSet, 'sharpeRatio' | 'maxDrawdown' | 'totalReturn'>;
+      direction: SortDirection;
+    }
+  | {
+      type: 'horizon';
+      horizon: string;
+      metric: keyof Pick<OptimizerMetricSet, 'sharpeRatio' | 'maxDrawdown' | 'totalReturn'>;
+      direction: SortDirection;
+    };
+
+const METRIC_KEYS: Array<keyof Pick<OptimizerMetricSet, 'sharpeRatio' | 'maxDrawdown' | 'totalReturn'>> = [
+  'sharpeRatio',
+  'maxDrawdown',
+  'totalReturn'
+];
+
+const formatMetricValue = (value: number | null | undefined) => {
+  if (value == null || Number.isNaN(value) || !Number.isFinite(value)) {
+    return '--';
   }
-  return (
-    <ul className={styles.horizonList}>
-      {entries.map(([horizon, metrics]) => (
-        <li key={horizon}>
-          <span className={styles.horizonLabel}>{horizon}</span>
-          <span className={styles.horizonValues}>
-            夏普 {metrics.sharpeRatio.toFixed(4)} · 回撤 {metrics.maxDrawdown.toFixed(4)} · 收益 {metrics.totalReturn.toFixed(4)}
-          </span>
-        </li>
-      ))}
-    </ul>
-  );
+  return value.toFixed(4);
 };
 
 function OptimizerPlanDetail({
@@ -128,6 +143,53 @@ function OptimizerPlanDetail({
   const featureParameters = plan ? formatFeatureParameters(plan.parameters.features) : [];
   const isActive = plan?.isActive === true;
   const [isMetricsExpanded, setIsMetricsExpanded] = useState(false);
+  const [sortState, setSortState] = useState<SortState | null>(null);
+
+  const horizonKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const combo of combinations) {
+      for (const horizon of Object.keys(combo.metrics.horizons ?? {})) {
+        keys.add(horizon);
+      }
+    }
+    return Array.from(keys).sort((a, b) => a.localeCompare(b, 'zh-Hans-CN'));
+  }, [combinations]);
+
+  const sortedCombinations = useMemo(() => {
+    if (!sortState) {
+      return combinations;
+    }
+    const next = [...combinations];
+    const getMetricValue = (combo: (typeof combinations)[number]) => {
+      if (sortState.type === 'overall') {
+        return combo.metrics[sortState.metric];
+      }
+      const metric = combo.metrics.horizons?.[sortState.horizon]?.[sortState.metric];
+      return metric;
+    };
+    const directionFactor = sortState.direction === 'asc' ? 1 : -1;
+    next.sort((a, b) => {
+      const valueA = getMetricValue(a);
+      const valueB = getMetricValue(b);
+      const normalizedA =
+        valueA == null || Number.isNaN(valueA) || !Number.isFinite(valueA)
+          ? sortState.direction === 'asc'
+            ? Number.POSITIVE_INFINITY
+            : Number.NEGATIVE_INFINITY
+          : valueA;
+      const normalizedB =
+        valueB == null || Number.isNaN(valueB) || !Number.isFinite(valueB)
+          ? sortState.direction === 'asc'
+            ? Number.POSITIVE_INFINITY
+            : Number.NEGATIVE_INFINITY
+          : valueB;
+      if (normalizedA === normalizedB) {
+        return a.index - b.index;
+      }
+      return (normalizedA - normalizedB) * directionFactor;
+    });
+    return next;
+  }, [combinations, sortState]);
 
   const {
     stats: rangeStats,
@@ -160,6 +222,7 @@ function OptimizerPlanDetail({
 
   useEffect(() => {
     setIsMetricsExpanded(false);
+    setSortState(null);
   }, [plan?.id]);
 
   const handleToggleMetrics = () => {
@@ -236,6 +299,38 @@ function OptimizerPlanDetail({
       return;
     }
     downloadCombinationsAsCsv(combinations, `${plan.id}-combinations.csv`);
+  };
+
+  const toggleSort = (state: SortState) => {
+    setSortState((previous) => {
+      if (!previous) {
+        return state;
+      }
+      if (previous.type !== state.type || previous.metric !== state.metric) {
+        return state;
+      }
+      if (previous.type === 'horizon') {
+        if (state.type !== 'horizon' || previous.horizon !== state.horizon) {
+          return state;
+        }
+      }
+
+      const nextDirection: SortDirection = previous.direction === 'desc' ? 'asc' : 'desc';
+      return { ...previous, direction: nextDirection };
+    });
+  };
+
+  const resolveSortState = (state: SortState) => {
+    const isActive = Boolean(
+      sortState &&
+        sortState.type === state.type &&
+        sortState.metric === state.metric &&
+        (sortState.type !== 'horizon' || (state.type === 'horizon' && sortState.horizon === state.horizon))
+    );
+    return {
+      isActive,
+      direction: isActive ? sortState?.direction ?? 'desc' : state.direction
+    } as const;
   };
 
   return (
@@ -535,27 +630,101 @@ function OptimizerPlanDetail({
             ) : (
               <div className={styles.tableWrapper}>
                 <table className={styles.combinationTable}>
-                  <thead>
+                  <thead className={styles.combinationHead}>
                     <tr>
-                      <th>序号</th>
-                      <th>特征</th>
-                      <th>夏普比率</th>
-                      <th>最大回撤</th>
-                      <th>总收益率</th>
-                      <th>评分</th>
-                      <th>分时段指标</th>
+                      <th rowSpan={2} className={styles.fixedColumn} scope="col">
+                        序号
+                      </th>
+                      <th rowSpan={2} className={styles.fixedColumn} scope="col">
+                        特征
+                      </th>
+                      <th colSpan={METRIC_KEYS.length} className={styles.groupHeader} scope="colgroup">
+                        总体指标
+                      </th>
+                      {horizonKeys.map((horizon) => (
+                        <th key={horizon} colSpan={METRIC_KEYS.length} className={styles.groupHeader} scope="colgroup">
+                          {horizon}
+                        </th>
+                      ))}
+                      <th rowSpan={2} className={`${styles.fixedColumn} ${styles.scoreColumn}`} scope="col">
+                        评分
+                      </th>
+                    </tr>
+                    <tr>
+                      {METRIC_KEYS.map((metricKey) => {
+                        const baseState: SortState = {
+                          type: 'overall',
+                          metric: metricKey,
+                          direction: 'desc'
+                        };
+                        const { isActive, direction } = resolveSortState(baseState);
+                        return (
+                          <th key={`overall-${metricKey}`} className={styles.metricHeader} scope="col">
+                            <button
+                              type="button"
+                              className={`${styles.sortButton} ${isActive ? styles.sortButtonActive : ''} ${
+                                isActive && direction === 'asc' ? styles.sortAsc : ''
+                              } ${isActive && direction === 'desc' ? styles.sortDesc : ''}`}
+                              aria-pressed={isActive}
+                              aria-label={`按 总体 ${METRIC_LABELS[metricKey]} 排序`}
+                              onClick={() => toggleSort(baseState)}
+                            >
+                              <span>{METRIC_LABELS[metricKey]}</span>
+                              <span className={styles.sortIcon} aria-hidden />
+                            </button>
+                          </th>
+                        );
+                      })}
+                      {horizonKeys.flatMap((horizon) =>
+                        METRIC_KEYS.map((metricKey) => {
+                          const baseState: SortState = {
+                            type: 'horizon',
+                            horizon,
+                            metric: metricKey,
+                            direction: 'desc'
+                          };
+                          const { isActive, direction } = resolveSortState(baseState);
+                          return (
+                            <th key={`${horizon}-${metricKey}`} className={styles.metricHeader} scope="col">
+                              <button
+                                type="button"
+                                className={`${styles.sortButton} ${isActive ? styles.sortButtonActive : ''} ${
+                                  isActive && direction === 'asc' ? styles.sortAsc : ''
+                                } ${isActive && direction === 'desc' ? styles.sortDesc : ''}`}
+                                aria-pressed={isActive}
+                                aria-label={`按 ${horizon} ${METRIC_LABELS[metricKey]} 排序`}
+                                onClick={() => toggleSort(baseState)}
+                              >
+                                <span>{METRIC_LABELS[metricKey]}</span>
+                                <span className={styles.sortIcon} aria-hidden />
+                              </button>
+                            </th>
+                          );
+                        })
+                      )}
                     </tr>
                   </thead>
                   <tbody>
-                    {combinations.map((combo) => (
+                    {sortedCombinations.map((combo) => (
                       <tr key={combo.index}>
-                        <td>{combo.index}</td>
-                        <td>{combo.feature ?? 'base'}</td>
-                        <td>{combo.metrics.sharpeRatio.toFixed(4)}</td>
-                        <td>{combo.metrics.maxDrawdown.toFixed(4)}</td>
-                        <td>{combo.metrics.totalReturn.toFixed(4)}</td>
-                        <td>{combo.metrics.score.toFixed(4)}</td>
-                        <td>{renderHorizonSummary(combo.metrics.horizons)}</td>
+                        <td className={styles.fixedColumn}>{combo.index}</td>
+                        <td className={styles.fixedColumn}>{combo.feature ?? 'base'}</td>
+                        {METRIC_KEYS.map((metricKey) => (
+                          <td key={`overall-${combo.index}-${metricKey}`} className={styles.numericCell}>
+                            {formatMetricValue(combo.metrics[metricKey])}
+                          </td>
+                        ))}
+                        {horizonKeys.flatMap((horizon) => {
+                          const horizonMetrics = combo.metrics.horizons?.[horizon];
+                          return METRIC_KEYS.map((metricKey) => (
+                            <td key={`${combo.index}-${horizon}-${metricKey}`} className={styles.numericCell}>
+                              {formatMetricValue(horizonMetrics?.[metricKey])}
+                            </td>
+                          ));
+                        })}
+                        <td className={`${styles.numericCell} ${styles.scoreColumn}`}>
+                          {formatMetricValue(combo.metrics.score)}
+                        </td>
                       </tr>
                     ))}
                   </tbody>

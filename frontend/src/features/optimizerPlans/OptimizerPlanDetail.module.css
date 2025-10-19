@@ -324,30 +324,89 @@
   text-align: left;
 }
 
-.horizonList {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+.combinationTable {
+  min-width: 720px;
 }
 
-.horizonList li {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+.combinationHead tr:first-child th {
+  border-bottom: 0;
 }
 
-.horizonLabel {
+.groupHeader {
+  text-align: center;
+  background-color: rgba(148, 163, 184, 0.12);
   font-weight: 600;
-  color: var(--color-text-secondary);
 }
 
-.horizonValues {
-  color: var(--color-text-primary);
+.metricHeader {
+  padding: 0;
+  min-width: 90px;
 }
 
-.muted {
-  color: var(--color-text-tertiary);
+.sortButton {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.sortButton:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
+}
+
+.sortButtonActive {
+  color: var(--color-primary);
+  font-weight: 600;
+}
+
+.sortIcon {
+  width: 0;
+  height: 0;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-top: 6px solid currentColor;
+  opacity: 0.25;
+  transition: transform 0.2s ease, opacity 0.2s ease;
+}
+
+.sortAsc .sortIcon {
+  transform: rotate(180deg);
+  opacity: 0.9;
+}
+
+.sortDesc .sortIcon {
+  opacity: 0.9;
+}
+
+.numericCell {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.fixedColumn {
+  min-width: 72px;
+  white-space: nowrap;
+}
+
+.scoreColumn {
+  min-width: 88px;
+}
+
+@media (max-width: 960px) {
+  .combinationTable {
+    min-width: 640px;
+  }
+
+  .metricHeader {
+    min-width: 72px;
+  }
 }
