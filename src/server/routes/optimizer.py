@@ -12,6 +12,7 @@ from ..optimizer import (
     OptimizerJobResponse,
     OptimizerJobResultResponse,
     OptimizerParameterSpacePayload,
+    OptimizerParameterGroupsResponse,
     OptimizerPlanDataRangePayload,
     OptimizerPlanListResponse,
     OptimizerPlanReportListResponse,
@@ -149,6 +150,37 @@ class OptimizerDomCoverageResponse(BaseModel):
 
 class OptimizerPlanDataRangeResponse(OptimizerPlanDataRangePayload):
     """Response payload wrapping available market data bounds for a symbol."""
+
+
+@router.get(
+    "/parameter-groups",
+    response_model=OptimizerParameterGroupsResponse,
+    summary="List optimizer parameter comparison groups",
+)
+async def list_optimizer_parameter_groups(
+    request: Request, user: AuthenticatedUser = Depends(get_current_user)
+) -> OptimizerParameterGroupsResponse:
+    client = _get_optimizer_client(request)
+    try:
+        return await client.list_parameter_groups()
+    except OptimizerServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except OptimizerServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@compat_router.get(
+    "/parameter-groups",
+    response_model=OptimizerParameterGroupsResponse,
+    summary="List optimizer parameter comparison groups",
+)
+async def list_optimizer_parameter_groups_compat(
+    request: Request, user: AuthenticatedUser = Depends(get_current_user)
+) -> OptimizerParameterGroupsResponse:
+    return await list_optimizer_parameter_groups(request, user)
 
 
 @router.get(
