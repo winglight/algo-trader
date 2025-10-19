@@ -22,10 +22,13 @@ def test_performance_service_summary_and_listing():
     service = StrategyPerformanceService(store, clock=clock)
 
     async def scenario():
+        strategy_pk = 101
+        slug = "strat"
         await service.update_on_fill(
-            "strat",
+            strategy_pk,
             FillEvent(
-                strategy_id="strat",
+                strategy_id=strategy_pk,
+                strategy_slug=slug,
                 timestamp=base_time - timedelta(minutes=10),
                 quantity=1,
                 price=100,
@@ -35,9 +38,10 @@ def test_performance_service_summary_and_listing():
             ),
         )
         await service.update_on_fill(
-            "strat",
+            strategy_pk,
             FillEvent(
-                strategy_id="strat",
+                strategy_id=strategy_pk,
+                strategy_slug=slug,
                 timestamp=base_time - timedelta(minutes=5),
                 quantity=1,
                 price=95,
@@ -46,12 +50,12 @@ def test_performance_service_summary_and_listing():
                 order_id="2",
             ),
         )
-        summary = await service.summarize("strat", "day")
-        snapshot = await service.refresh_runtime_snapshot("strat")
-        orders = await service.list_orders("strat", "day", page=1, page_size=10)
-        charts = await service.get_visual_metrics("strat", "day")
-        calendar = await service.get_pnl_calendar("strat", "day")
-        candles = await service.get_candles("strat", interval="5m")
+        summary = await service.summarize(strategy_pk, "day")
+        snapshot = await service.refresh_runtime_snapshot(strategy_pk)
+        orders = await service.list_orders(strategy_pk, "day", page=1, page_size=10)
+        charts = await service.get_visual_metrics(strategy_pk, "day")
+        calendar = await service.get_pnl_calendar(strategy_pk, "day")
+        candles = await service.get_candles(strategy_pk, interval="5m")
         return summary, snapshot, orders, charts, calendar, candles
 
     summary, snapshot, orders, charts, calendar, candles = asyncio.run(scenario())
@@ -84,10 +88,13 @@ def test_metrics_scheduler_refreshes_realtime_metrics():
     scheduler = StrategyMetricsScheduler(service, interval_seconds=0.05)
 
     async def scenario():
+        strategy_pk = 202
+        slug = "strat"
         await service.update_on_fill(
-            "strat",
+            strategy_pk,
             FillEvent(
-                strategy_id="strat",
+                strategy_id=strategy_pk,
+                strategy_slug=slug,
                 timestamp=base_time,
                 quantity=1,
                 price=101,
@@ -95,12 +102,12 @@ def test_metrics_scheduler_refreshes_realtime_metrics():
                 pnl=5.0,
             ),
         )
-        await scheduler.start_realtime_metrics("strat")
+        await scheduler.start_realtime_metrics(strategy_pk, slug=slug)
         await asyncio.sleep(0.2)
         await scheduler.shutdown()
         return (
-            await service.get_realtime_metrics("strat"),
-            await service.get_runtime_snapshot("strat"),
+            await service.get_realtime_metrics(strategy_pk),
+            await service.get_runtime_snapshot(strategy_pk),
         )
 
     metrics, runtime = asyncio.run(scenario())
@@ -117,8 +124,9 @@ def test_refresh_runtime_snapshot_without_trades():
     service = StrategyPerformanceService(store)
 
     async def scenario():
-        snapshot = await service.refresh_runtime_snapshot("empty")
-        stored = await service.get_runtime_snapshot("empty")
+        strategy_pk = 303
+        snapshot = await service.refresh_runtime_snapshot(strategy_pk)
+        stored = await service.get_runtime_snapshot(strategy_pk)
         return snapshot, stored
 
     snapshot, stored = asyncio.run(scenario())

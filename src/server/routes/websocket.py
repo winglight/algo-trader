@@ -13,6 +13,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
 from starlette.websockets import WebSocketState
 
 from ..security import InvalidTokenError, TokenExpiredError
+from ..pricing import PriceNormalizer
 from ..websocket import (
     WebSocketHub,
     _ensure_market_payload_normalized,
@@ -24,6 +25,8 @@ from ..market_data import MarketDataServiceError, MarketDataServiceResponseError
 
 router = APIRouter()
 LOGGER = logging.getLogger(__name__)
+
+_PRICE_NORMALIZER = PriceNormalizer()
 
 
 @router.websocket("/ws")
@@ -275,6 +278,29 @@ def _build_subscription_ack(details: SubscriptionDetails) -> dict[str, object]:
     else:
         bar_metadata = record.metadata
 
+    def _normalize_history_bars(
+        entries: Sequence[Any],
+        *,
+        symbol: str | None,
+        sec_type: str | None,
+        metadata: Mapping[str, Any] | None,
+    ) -> list[Any]:
+        context = _PRICE_NORMALIZER.resolve(symbol, sec_type, metadata)
+        normalized_entries: list[Any] = []
+        for item in entries:
+            if not isinstance(item, Mapping):
+                normalized_entries.append(item)
+                continue
+            scaled = dict(item)
+            for field in ("open", "high", "low", "close", "wap", "last"):
+                if field not in scaled:
+                    continue
+                value = context.apply(scaled.get(field))
+                if value is not None:
+                    scaled[field] = value
+            normalized_entries.append(scaled)
+        return normalized_entries
+
     history = snapshots_payload.get("historical_bars")
     if history is not None:
         history_metadata: dict[str, Any] = {}
@@ -293,9 +319,22 @@ def _build_subscription_ack(details: SubscriptionDetails) -> dict[str, object]:
         if isinstance(normalized_history, Mapping):
             bars = normalized_history.get("bars")
             if isinstance(bars, Sequence):
-                snapshots["historical_bars"] = [
-                    dict(item) if isinstance(item, Mapping) else item for item in bars
-                ]
+                symbol = (
+                    snapshots.get("market.bar", {}).get("symbol")
+                    if isinstance(snapshots.get("market.bar"), Mapping)
+                    else record.symbol
+                )
+                sec_type = (
+                    snapshots.get("market.bar", {}).get("sec_type")
+                    if isinstance(snapshots.get("market.bar"), Mapping)
+                    else record.sec_type
+                )
+                snapshots["historical_bars"] = _normalize_history_bars(
+                    bars,
+                    symbol=symbol if isinstance(symbol, str) else record.symbol,
+                    sec_type=sec_type if isinstance(sec_type, str) else record.sec_type,
+                    metadata=history_metadata,
+                )
             else:
                 snapshots["historical_bars"] = history
         else:
