@@ -129,6 +129,12 @@
   flex-wrap: wrap;
 }
 
+.serviceHeaderActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
 .serviceName {
   font-size: 0.98rem;
   font-weight: 600;
@@ -207,6 +213,10 @@
   color: var(--color-text-tertiary);
 }
 
+.metadataListCollapsed {
+  position: relative;
+}
+
 .metadataItem {
   display: inline-flex;
   align-items: center;
@@ -217,23 +227,56 @@
   border: 1px solid rgba(148, 163, 184, 0.35);
 }
 
-.serviceActions {
-  margin-top: 0.6rem;
-  display: flex;
+.metadataEllipsis {
+  display: inline-flex;
   align-items: center;
-  gap: 0.6rem;
-  flex-wrap: wrap;
+  justify-content: center;
+  padding: 0.18rem 0.4rem;
+  border-radius: 999px;
+  background: rgba(226, 232, 240, 0.45);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  color: var(--color-text-tertiary);
+  font-weight: 600;
+}
+
+.toggleDetailsButton {
+  margin-top: 0.25rem;
+  padding: 0.18rem 0.55rem;
+  border-radius: 999px;
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  background: transparent;
+  color: #2563eb;
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+}
+
+.toggleDetailsButton:hover {
+  background: rgba(59, 130, 246, 0.1);
+  border-color: rgba(59, 130, 246, 0.5);
+  color: #1d4ed8;
+}
+
+.toggleDetailsButton:focus-visible {
+  outline: 2px solid rgba(59, 130, 246, 0.6);
+  outline-offset: 2px;
 }
 
 .restartButton {
-  padding: 0.32rem 0.85rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.18rem 0.6rem;
   border-radius: 999px;
   border: 1px solid rgba(59, 130, 246, 0.45);
-  background: rgba(59, 130, 246, 0.15);
+  background: rgba(59, 130, 246, 0.12);
   color: #1d4ed8;
-  font-size: 0.76rem;
+  font-size: 0.7rem;
   font-weight: 600;
   letter-spacing: 0.02em;
+  line-height: 1.1;
   transition: background 0.2s ease, color 0.2s ease, border-color 0.2s ease;
 }
 
@@ -266,10 +309,10 @@
   color: #b91c1c;
 }
 
-.restartHint {
-  margin-top: 0.35rem;
-  font-size: 0.74rem;
-  color: var(--color-text-tertiary);
+.restartMessageContainer {
+  margin-top: 0.45rem;
+  display: flex;
+  align-items: center;
 }
 
 .empty {

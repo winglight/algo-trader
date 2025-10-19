@@ -9,6 +9,8 @@ import {
   type ManagedServiceRestartResult,
   type ManagedServiceStatusEntry
 } from '@services/systemApi';
+import { useAppDispatch } from '@store/hooks';
+import { addToast } from '@store/slices/toastSlice';
 
 const MIN_AUTO_REFRESH_SECONDS = 5;
 const MANUAL_REFRESH_COOLDOWN_SECONDS = 5;
@@ -123,6 +125,7 @@ const describeRestartResult = (result: ManagedServiceRestartResult | null): stri
 };
 
 function ServiceStatusPanel() {
+  const dispatch = useAppDispatch();
   const [services, setServices] = useState<ManagedServiceStatusEntry[]>([]);
   const [cacheStatus, setCacheStatus] = useState<string>('unknown');
   const [cacheError, setCacheError] = useState<string | null>(null);
@@ -133,6 +136,7 @@ function ServiceStatusPanel() {
   const [nextRefreshTarget, setNextRefreshTarget] = useState<number | null>(null);
   const [countdown, setCountdown] = useState<number | null>(null);
   const [restartStates, setRestartStates] = useState<Record<string, ServiceRestartState>>({});
+  const [expandedServices, setExpandedServices] = useState<Record<string, boolean>>({});
 
   const autoRefreshTimeoutRef = useRef<number | null>(null);
 
@@ -249,6 +253,13 @@ function ServiceStatusPanel() {
     });
   }, [services]);
 
+  const toggleServiceDetails = useCallback((serviceName: string) => {
+    setExpandedServices((prev) => ({
+      ...prev,
+      [serviceName]: !prev[serviceName]
+    }));
+  }, []);
+
   const handleRestartService = useCallback(
     async (service: ManagedServiceStatusEntry) => {
       const serviceName = service.name;
@@ -364,7 +375,6 @@ function ServiceStatusPanel() {
           {services.map((service) => {
             const restartInfo = service.restart;
             const restartState = restartStates[service.name];
-            const restartDisabled = !restartInfo?.available || restartState?.status === 'loading';
             const restartButtonLabel = restartState?.status === 'loading' ? '重启中…' : '重启服务';
             const restartButtonClass = clsx(
               styles.restartButton,
@@ -373,17 +383,44 @@ function ServiceStatusPanel() {
             const restartDetail = restartState?.detail ?? describeRestartResult(restartState?.result ?? null);
             const restartTitle = !restartInfo?.available && restartInfo?.reason ? restartInfo.reason : undefined;
             const onRestartClick = () => {
-              if (!restartDisabled) {
-                void handleRestartService(service);
+              if (restartState?.status === 'loading') {
+                return;
               }
+              if (!restartInfo?.available) {
+                dispatch(
+                  addToast({
+                    message: restartInfo?.reason ?? '未配置重启方式',
+                    variant: 'info',
+                    duration: 5000,
+                    preventDuplicates: true
+                  })
+                );
+                return;
+              }
+              void handleRestartService(service);
             };
+            const metadataEntries = Object.entries(service.metadata ?? {});
+            const isExpanded = expandedServices[service.name] ?? false;
+            const visibleMetadataEntries = isExpanded ? metadataEntries : metadataEntries.slice(0, 2);
+            const hasHiddenMetadata = metadataEntries.length > visibleMetadataEntries.length;
             return (
               <div key={service.name} className={styles.serviceItem}>
                 <div className={styles.serviceHeader}>
                   <div className={styles.serviceName}>{service.name}</div>
-                  <span className={clsx(styles.statusBadge, serviceStatusClassMap[service.status])}>
-                    {serviceStatusLabelMap[service.status]}
-                  </span>
+                  <div className={styles.serviceHeaderActions}>
+                    <button
+                      type="button"
+                      className={restartButtonClass}
+                      onClick={onRestartClick}
+                      disabled={restartState?.status === 'loading'}
+                      title={restartTitle ?? undefined}
+                    >
+                      {restartButtonLabel}
+                    </button>
+                    <span className={clsx(styles.statusBadge, serviceStatusClassMap[service.status])}>
+                      {serviceStatusLabelMap[service.status]}
+                    </span>
+                  </div>
                 </div>
                 <div className={styles.serviceMeta}>
                   <span>
@@ -414,27 +451,35 @@ function ServiceStatusPanel() {
                   ) : null}
                 </div>
                 {service.error ? <div className={styles.serviceError}>{service.error}</div> : null}
-                {service.metadata ? (
-                  <div className={styles.metadataList}>
-                    {Object.entries(service.metadata).map(([key, value]) => (
+                {visibleMetadataEntries.length > 0 ? (
+                  <div
+                    className={clsx(
+                      styles.metadataList,
+                      !isExpanded && hasHiddenMetadata && styles.metadataListCollapsed
+                    )}
+                  >
+                    {visibleMetadataEntries.map(([key, value]) => (
                       <span key={key} className={styles.metadataItem}>
                         <strong>{key}</strong>
                         {String(value)}
                       </span>
                     ))}
+                    {!isExpanded && hasHiddenMetadata ? (
+                      <span className={styles.metadataEllipsis}>…</span>
+                    ) : null}
                   </div>
                 ) : null}
-                <div className={styles.serviceActions}>
+                {hasHiddenMetadata ? (
                   <button
                     type="button"
-                    className={restartButtonClass}
-                    onClick={onRestartClick}
-                    disabled={restartDisabled}
-                    title={restartTitle ?? undefined}
+                    className={styles.toggleDetailsButton}
+                    onClick={() => toggleServiceDetails(service.name)}
                   >
-                    {restartButtonLabel}
+                    {isExpanded ? '收起详情' : '查看详情'}
                   </button>
-                  {restartState && restartState.status !== 'loading' ? (
+                ) : null}
+                {restartState && restartState.status !== 'loading' ? (
+                  <div className={styles.restartMessageContainer}>
                     <span
                       className={clsx(
                         styles.restartMessage,
@@ -444,10 +489,7 @@ function ServiceStatusPanel() {
                       {restartState.message}
                       {restartDetail ? ` · ${restartDetail}` : null}
                     </span>
-                  ) : null}
-                </div>
-                {!restartInfo?.available && restartInfo?.reason ? (
-                  <div className={styles.restartHint}>{restartInfo.reason}</div>
+                  </div>
                 ) : null}
               </div>
             );
