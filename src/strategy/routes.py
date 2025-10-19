@@ -130,13 +130,14 @@ class StrategyRiskSettingsPayload(BaseModel):
         None, description="Emit notifications when a risk rule is breached"
     )
 
-    def to_model(self, strategy_id: str) -> StrategyRiskSettingsModel:
+    def to_model(self, strategy_id: int | str) -> StrategyRiskSettingsModel:
         payload = self.model_dump()
         if payload.get("forbid_pyramiding") is None:
             payload["forbid_pyramiding"] = False
         if payload.get("notify_on_breach") is None:
             payload["notify_on_breach"] = True
-        return StrategyRiskSettingsModel(strategy_id=strategy_id, **payload)
+        identifier = int(strategy_id)
+        return StrategyRiskSettingsModel(strategy_id=identifier, **payload)
 
 
 def _isoformat(value: datetime | None) -> str | None:
@@ -171,6 +172,7 @@ def _serialize_schedule_model(
 
 def _serialize_strategy_config(config: StrategyConfigModel) -> dict[str, Any]:
     return {
+        "id": config.id,
         "strategy_id": config.strategy_id,
         "strategy_type": config.strategy_type,
         "title": config.title,
@@ -191,6 +193,7 @@ def _serialize_strategy_record(record: StrategyRecord) -> dict[str, Any]:
     payload = _serialize_strategy_config(record.to_config())
     payload["created_at"] = _isoformat(record.created_at)
     payload["updated_at"] = _isoformat(record.updated_at)
+    payload["id"] = record.id
     payload["db_id"] = record.db_id
     return payload
 
@@ -265,6 +268,7 @@ def _serialize_risk_settings(
     if settings is None:
         return None
     return {
+        "id": settings.id,
         "strategy_id": settings.strategy_id,
         "max_position": settings.max_position,
         "forbid_pyramiding": settings.forbid_pyramiding,
