@@ -37,7 +37,7 @@ def _create_manager() -> RiskManager:
     manager = RiskManager()
     manager.engine.upsert_rule(
         RiskRule(
-            rule_id="limit",
+            uid="limit",
             symbol="ES",
             position_limit=PositionLimit(max_net=1.0),
         )
@@ -82,7 +82,7 @@ def test_atr_trailing_generates_close_event() -> None:
     manager = RiskManager(settings=settings)
     manager.engine.upsert_rule(
         RiskRule(
-            rule_id="atr-es",
+            uid="atr-es",
             symbol="ES",
             rule_type="atr_trailing",
             trailing_stop=TrailingStopConfig(atr_multiplier=2.0),
@@ -107,7 +107,7 @@ def test_atr_trailing_generates_close_event() -> None:
         atr_value=4.0,
     )
     events = manager.evaluate_positions([trigger_context], atr_values={"ES": 4.0})
-    assert any(event.rule_id == "atr-es" for event in events)
+    assert any(event.uid == "atr-es" for event in events)
     pending = manager.list_pending_orders()
     assert len(pending) == 1
     assert pending[0].side is OrderSide.SELL

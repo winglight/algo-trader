@@ -347,7 +347,7 @@ class RiskManager:
                     side=side,
                     quantity=quantity,
                     reason=event.message,
-                    rule_id=event.rule_id,
+                    rule_id=event.rule_uid,
                 )
                 self.enqueue_order(order)
 
