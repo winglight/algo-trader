@@ -6,8 +6,12 @@ from dataclasses import dataclass
 from datetime import time
 from typing import Any, Mapping
 
+from urllib.parse import quote
+
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
+
+StrategyIdentifier = int | str
 
 __all__ = [
     "StrategyTemplatePayload",
@@ -153,7 +157,9 @@ class StrategyRecordPayload(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
-    id: int = Field(..., description="Unique numeric identifier of the strategy instance")
+    id: StrategyIdentifier = Field(
+        ..., description="Unique identifier of the strategy instance"
+    )
     name: str = Field(..., description="Slug identifier of the strategy instance")
     description: str | None = Field(None, description="Optional description")
     file_path: str | None = Field(
@@ -280,8 +286,10 @@ class StrategyServiceClient:
         payload = await self._request("GET", "/strategies")
         return StrategyListResponse.model_validate(payload)
 
-    async def get_strategy_detail(self, strategy_id: int) -> Mapping[str, Any]:
-        payload = await self._request("GET", f"/strategies/{strategy_id}")
+    async def get_strategy_detail(
+        self, strategy_id: StrategyIdentifier
+    ) -> Mapping[str, Any]:
+        payload = await self._request("GET", f"/strategies/{self._encode_id(strategy_id)}")
         if not isinstance(payload, Mapping):
             raise StrategyServiceResponseError(
                 502, "Strategy service returned an unexpected payload"
@@ -298,10 +306,10 @@ class StrategyServiceClient:
         return StrategyRecordPayload.model_validate(record)
 
     async def update_strategy(
-        self, strategy_id: int, body: Mapping[str, Any]
+        self, strategy_id: StrategyIdentifier, body: Mapping[str, Any]
     ) -> StrategyRecordPayload:
         payload = await self._request(
-            "PUT", f"/strategies/{strategy_id}", json=dict(body)
+            "PUT", f"/strategies/{self._encode_id(strategy_id)}", json=dict(body)
         )
         record = payload.get("strategy") if isinstance(payload, Mapping) else None
         if not isinstance(record, Mapping):
@@ -311,11 +319,13 @@ class StrategyServiceClient:
         return StrategyRecordPayload.model_validate(record)
 
     async def start_strategy(
-        self, strategy_id: int, *, ignore_schedule: bool = False
+        self, strategy_id: StrategyIdentifier, *, ignore_schedule: bool = False
     ) -> StrategyRecordPayload:
         params = {"ignore_schedule": str(ignore_schedule).lower()} if ignore_schedule else None
         payload = await self._request(
-            "POST", f"/strategies/{strategy_id}/start", params=params
+            "POST",
+            f"/strategies/{self._encode_id(strategy_id)}/start",
+            params=params,
         )
         record = payload.get("strategy") if isinstance(payload, Mapping) else None
         if not isinstance(record, Mapping):
@@ -324,8 +334,12 @@ class StrategyServiceClient:
             )
         return StrategyRecordPayload.model_validate(record)
 
-    async def stop_strategy(self, strategy_id: int) -> StrategyRecordPayload:
-        payload = await self._request("POST", f"/strategies/{strategy_id}/stop")
+    async def stop_strategy(
+        self, strategy_id: StrategyIdentifier
+    ) -> StrategyRecordPayload:
+        payload = await self._request(
+            "POST", f"/strategies/{self._encode_id(strategy_id)}/stop"
+        )
         record = payload.get("strategy") if isinstance(payload, Mapping) else None
         if not isinstance(record, Mapping):
             raise StrategyServiceResponseError(
@@ -333,8 +347,12 @@ class StrategyServiceClient:
             )
         return StrategyRecordPayload.model_validate(record)
 
-    async def delete_strategy(self, strategy_id: int) -> Mapping[str, Any]:
-        payload = await self._request("DELETE", f"/strategies/{strategy_id}")
+    async def delete_strategy(
+        self, strategy_id: StrategyIdentifier
+    ) -> Mapping[str, Any]:
+        payload = await self._request(
+            "DELETE", f"/strategies/{self._encode_id(strategy_id)}"
+        )
         if not isinstance(payload, Mapping):
             raise StrategyServiceResponseError(
                 502, "Strategy service returned an unexpected payload"
@@ -342,18 +360,22 @@ class StrategyServiceClient:
         return payload
 
     async def update_parameters(
-        self, strategy_id: int, updates: Mapping[str, Any]
+        self, strategy_id: StrategyIdentifier, updates: Mapping[str, Any]
     ) -> StrategyParametersResponse:
         payload = await self._request(
-            "POST", f"/strategies/{strategy_id}/parameters", json=dict(updates)
+            "POST",
+            f"/strategies/{self._encode_id(strategy_id)}/parameters",
+            json=dict(updates),
         )
         return StrategyParametersResponse.model_validate(payload)
 
     async def update_schedule(
-        self, strategy_id: int, updates: Mapping[str, Any]
+        self, strategy_id: StrategyIdentifier, updates: Mapping[str, Any]
     ) -> StrategyRecordPayload:
         payload = await self._request(
-            "POST", f"/strategies/{strategy_id}/schedule", json=dict(updates)
+            "POST",
+            f"/strategies/{self._encode_id(strategy_id)}/schedule",
+            json=dict(updates),
         )
         record = payload.get("strategy") if isinstance(payload, Mapping) else None
         if not isinstance(record, Mapping):
@@ -364,7 +386,7 @@ class StrategyServiceClient:
 
     async def get_performance(
         self,
-        strategy_id: int,
+        strategy_id: StrategyIdentifier,
         *,
         period: str = "day",
         page: int = 1,
@@ -376,24 +398,28 @@ class StrategyServiceClient:
             "page_size": str(page_size),
         }
         payload = await self._request(
-            "GET", f"/strategies/{strategy_id}/performance", params=params
+            "GET",
+            f"/strategies/{self._encode_id(strategy_id)}/performance",
+            params=params,
         )
         return StrategyPerformancePayload.model_validate(payload)
 
     async def get_realtime_metrics(
-        self, strategy_id: int
+        self, strategy_id: StrategyIdentifier
     ) -> StrategyMetricsPayload:
         payload = await self._request(
-            "GET", f"/strategies/{strategy_id}/metrics"
+            "GET", f"/strategies/{self._encode_id(strategy_id)}/metrics"
         )
         return StrategyMetricsPayload.model_validate(payload)
 
     async def get_runtime_detail(
-        self, strategy_id: int, *, refresh: bool = False
+        self, strategy_id: StrategyIdentifier, *, refresh: bool = False
     ) -> Mapping[str, Any]:
         params = {"refresh": "true"} if refresh else None
         payload = await self._request(
-            "GET", f"/strategies/{strategy_id}/runtime", params=params
+            "GET",
+            f"/strategies/{self._encode_id(strategy_id)}/runtime",
+            params=params,
         )
         if not isinstance(payload, Mapping):
             raise StrategyServiceResponseError(
@@ -402,10 +428,12 @@ class StrategyServiceClient:
         return payload
 
     async def update_summary(
-        self, strategy_id: int, updates: Mapping[str, Any]
+        self, strategy_id: StrategyIdentifier, updates: Mapping[str, Any]
     ) -> Mapping[str, Any]:
         payload = await self._request(
-            "POST", f"/strategies/{strategy_id}/summary", json=dict(updates)
+            "POST",
+            f"/strategies/{self._encode_id(strategy_id)}/summary",
+            json=dict(updates),
         )
         if not isinstance(payload, Mapping):
             raise StrategyServiceResponseError(
@@ -413,9 +441,12 @@ class StrategyServiceClient:
             )
         return payload
 
-    async def get_risk_settings(self, strategy_id: int) -> Mapping[str, Any]:
+    async def get_risk_settings(
+        self, strategy_id: StrategyIdentifier
+    ) -> Mapping[str, Any]:
         payload = await self._request(
-            "GET", f"/strategies/{strategy_id}/risk-settings"
+            "GET",
+            f"/strategies/{self._encode_id(strategy_id)}/risk-settings",
         )
         if not isinstance(payload, Mapping):
             raise StrategyServiceResponseError(
@@ -424,10 +455,12 @@ class StrategyServiceClient:
         return payload
 
     async def save_risk_settings(
-        self, strategy_id: int, updates: Mapping[str, Any]
+        self, strategy_id: StrategyIdentifier, updates: Mapping[str, Any]
     ) -> Mapping[str, Any]:
         payload = await self._request(
-            "POST", f"/strategies/{strategy_id}/risk-settings", json=dict(updates)
+            "POST",
+            f"/strategies/{self._encode_id(strategy_id)}/risk-settings",
+            json=dict(updates),
         )
         if not isinstance(payload, Mapping):
             raise StrategyServiceResponseError(
@@ -437,7 +470,7 @@ class StrategyServiceClient:
 
     async def get_candles(
         self,
-        strategy_id: int,
+        strategy_id: StrategyIdentifier,
         *,
         interval: str = "5m",
         include_dom: bool = False,
@@ -449,7 +482,9 @@ class StrategyServiceClient:
         if include_trend:
             params["trend"] = "true"
         payload = await self._request(
-            "GET", f"/strategies/{strategy_id}/candles", params=params
+            "GET",
+            f"/strategies/{self._encode_id(strategy_id)}/candles",
+            params=params,
         )
         if not isinstance(payload, Mapping):
             raise StrategyServiceResponseError(
@@ -505,4 +540,11 @@ class StrategyServiceClient:
             if isinstance(detail, str):
                 return detail
         return response.text or None
+
+    @staticmethod
+    def _encode_id(strategy_id: StrategyIdentifier) -> str:
+        text = str(strategy_id).strip()
+        if not text:
+            raise ValueError("strategy identifier cannot be empty")
+        return quote(text, safe="")
 

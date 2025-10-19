@@ -27,6 +27,7 @@ from .runner import StrategyRunner
 from .base import BaseStrategy, StrategyManager, StrategyRegistrationError
 from .templates import DomMomentumStrategy, MeanReversionStrategy
 from .orders_client import AsyncOrdersClient, StrategyOrderExecutor
+from .types import StrategyIdentifier, normalize_strategy_identifier
 
 from ..app_logging.config import LoggingConfig
 from ..redis_client.manager import RedisClientManager
@@ -319,8 +320,12 @@ class StrategyServiceResources:
     _strategy_configs: dict[str, StrategyConfigModel] = field(
         default_factory=dict, init=False, repr=False
     )
-    _strategy_db_ids: dict[str, int] = field(default_factory=dict, init=False, repr=False)
-    _strategy_slugs: dict[int, str] = field(default_factory=dict, init=False, repr=False)
+    _strategy_db_ids: dict[str, StrategyIdentifier] = field(
+        default_factory=dict, init=False, repr=False
+    )
+    _strategy_slugs: dict[StrategyIdentifier, str] = field(
+        default_factory=dict, init=False, repr=False
+    )
 
     def initialise(self, settings: "StrategyServiceSettings | None" = None) -> None:
         if settings is not None:
@@ -446,9 +451,14 @@ class StrategyServiceResources:
 
     def _build_strategy_metadata(self, strategy: BaseStrategy) -> Mapping[str, Any]:
         metadata: dict[str, Any] = {}
-        strategy_id = getattr(strategy, "name", None)
-        if strategy_id:
-            metadata["strategy_id"] = strategy_id
+        identifier = getattr(strategy, "identifier", None)
+        slug = getattr(strategy, "name", None)
+        if identifier is not None:
+            metadata["strategy_id"] = identifier
+        elif slug:
+            metadata["strategy_id"] = slug
+        if slug:
+            metadata["strategy_slug"] = slug
         description = getattr(strategy, "description", None)
         if description:
             metadata["strategy_name"] = description
@@ -524,29 +534,38 @@ class StrategyServiceResources:
     def get_strategy_config(self, strategy_id: str) -> StrategyConfigModel | None:
         return self._strategy_configs.get(strategy_id)
 
-    def get_strategy_db_id(self, strategy_id: str) -> int | None:
+    def get_strategy_db_id(self, strategy_id: str) -> StrategyIdentifier | None:
         return self._strategy_db_ids.get(strategy_id)
 
-    def get_strategy_slug(self, identifier: int | str | None) -> str | None:
+    def get_strategy_slug(
+        self, identifier: StrategyIdentifier | None
+    ) -> str | None:
         if identifier is None:
             return None
-        if isinstance(identifier, int):
-            return self._strategy_slugs.get(identifier)
-        text = str(identifier).strip()
-        if not text:
+        normalised = normalize_strategy_identifier(identifier)
+        if normalised is None:
             return None
-        if text.isdigit():
-            return self._strategy_slugs.get(int(text))
-        return text
+        if normalised in self._strategy_slugs:
+            return self._strategy_slugs[normalised]
+        text = str(normalised).strip()
+        return text or None
 
     def _record_strategy_identity(
-        self, slug: str, identifier: int | None
+        self, slug: str, identifier: StrategyIdentifier | None
     ) -> None:
         if not slug:
             return
-        if identifier is not None:
-            self._strategy_db_ids[slug] = int(identifier)
-            self._strategy_slugs[int(identifier)] = slug
+        normalised = normalize_strategy_identifier(identifier)
+        if normalised is None:
+            return
+        self._strategy_db_ids[slug] = normalised
+        self._strategy_slugs[normalised] = slug
+        try:
+            strategy = self.manager.get(slug)
+        except StrategyRegistrationError:
+            strategy = None
+        if strategy is not None:
+            strategy.identifier = normalised
 
     def _strategy_metadata_payload(self, strategy_id: str) -> Mapping[str, str]:
         metadata: dict[str, str] = {}
@@ -675,9 +694,13 @@ class StrategyServiceResources:
                 config = record.to_config()
                 self._strategy_configs[strategy.name] = config
                 self._record_strategy_identity(strategy.name, config.id)
-        db_id = config.id if config and config.id is not None else None
-        strategy_identifier: int | str = (
-            int(db_id) if db_id is not None else strategy.name
+        identifier = getattr(strategy, "identifier", None)
+        if identifier is None and config is not None and config.id is not None:
+            identifier = normalize_strategy_identifier(config.id)
+        if identifier is not None:
+            strategy.identifier = identifier
+        strategy_identifier: StrategyIdentifier = (
+            identifier if identifier is not None else strategy.name
         )
 
         timestamp = datetime.now(timezone.utc)
