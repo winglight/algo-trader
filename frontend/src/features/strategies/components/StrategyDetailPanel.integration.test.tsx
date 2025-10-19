@@ -64,9 +64,12 @@ const dependenciesFactory = () => {
 };
 
 (async () => {
+  const canonicalId = 'alpha-id';
+  const legacySlug = 'alpha';
+
   const baseStrategy: StrategyItem = {
-    id: 'alpha',
-    slug: 'alpha',
+    id: canonicalId,
+    slug: legacySlug,
     name: 'Alpha',
     symbol: 'BTCUSDT',
     status: 'running',
@@ -175,8 +178,8 @@ const dependenciesFactory = () => {
   };
 
   const detail: StrategyDetailSummary = {
-    id: 'alpha',
-    slug: 'alpha',
+    id: canonicalId,
+    slug: legacySlug,
     name: 'Alpha',
     description: 'Momentum strategy',
     strategyType: 'momentum',
@@ -232,7 +235,7 @@ const dependenciesFactory = () => {
   };
 
   const runtime: StrategyRuntimeDetail = {
-    strategyId: 'alpha',
+    strategyId: canonicalId,
     status: { active: true, enabled: true },
     snapshot: {
       summary: {
@@ -247,8 +250,8 @@ const dependenciesFactory = () => {
 
   const riskSettings: StrategyRiskSettings = {
     id: 17,
-    strategyRecordId: 3,
-    strategyId: 'alpha',
+    strategyRecordId: '3',
+    strategyId: canonicalId,
     maxPosition: 3,
     forbidPyramiding: false,
     lossThreshold: 1200,
@@ -358,12 +361,12 @@ const dependenciesFactory = () => {
   });
 
   storeBase.dispatch(setStrategies([baseStrategy]));
-  storeBase.dispatch(selectStrategy('alpha'));
-  storeBase.dispatch(setStrategyPerformance({ id: 'alpha', performance: basePerformance }));
-  storeBase.dispatch(setStrategyMetrics({ id: 'alpha', metrics: baseMetrics }));
+  storeBase.dispatch(selectStrategy(canonicalId));
+  storeBase.dispatch(setStrategyPerformance({ id: canonicalId, performance: basePerformance }));
+  storeBase.dispatch(setStrategyMetrics({ id: canonicalId, metrics: baseMetrics }));
   storeBase.dispatch(
     setStrategyCandles({
-      id: 'alpha',
+      id: canonicalId,
       candles: baseCandles,
       request: { interval: '5m', dom: false, trend: true }
     })
@@ -371,7 +374,7 @@ const dependenciesFactory = () => {
   storeBase.dispatch({
     type: loadStrategyDetail.fulfilled.type,
     payload: {
-      id: 'alpha',
+      id: canonicalId,
       detail,
       runtime,
       risk: riskSettings
@@ -452,7 +455,8 @@ const dependenciesFactory = () => {
       type: 'event',
       event: 'strategy.status',
       payload: {
-        strategy_id: 'alpha',
+        id: canonicalId,
+        strategy_id: legacySlug,
         metrics_updated_at: '2024-05-01T00:01:00Z'
       }
     })

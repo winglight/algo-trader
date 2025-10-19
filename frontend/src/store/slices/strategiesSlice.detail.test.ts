@@ -47,9 +47,12 @@ import type {
   StrategyItem
 } from '@features/dashboard/types';
 
+const canonicalId = 'alpha-id';
+const legacySlug = 'alpha';
+
 const baseStrategy: StrategyItem = {
-  id: 'alpha',
-  slug: 'alpha',
+  id: canonicalId,
+  slug: legacySlug,
   name: 'Alpha',
   symbol: '--',
   status: 'stopped',
@@ -76,8 +79,8 @@ const createInitialState = () => reducer(undefined, { type: '@@INIT' });
 const getStatus = (status: Record<string, RequestStatus>, id: string) => status[id] ?? 'idle';
 
 const detailSnapshot: StrategyDetailSummary = {
-  id: 'alpha',
-  slug: 'alpha',
+  id: canonicalId,
+  slug: legacySlug,
   name: 'Alpha',
   description: 'Mean reversion strategy',
   strategyType: 'sma_pair',
@@ -106,7 +109,7 @@ const detailSnapshot: StrategyDetailSummary = {
 };
 
 const runtimeSnapshot: StrategyRuntimeDetail = {
-  strategyId: 'alpha',
+  strategyId: canonicalId,
   status: { active: true, enabled: true },
   snapshot: {
     summary: { eventsProcessed: 12 },
@@ -118,8 +121,8 @@ const runtimeSnapshot: StrategyRuntimeDetail = {
 
 const riskSnapshot: StrategyRiskSettings = {
   id: 55,
-  strategyRecordId: 12,
-  strategyId: 'alpha',
+  strategyRecordId: '12',
+  strategyId: canonicalId,
   maxPosition: 4,
   forbidPyramiding: true,
   lossThreshold: 1500,
@@ -130,7 +133,7 @@ const riskSnapshot: StrategyRiskSettings = {
 };
 
 const refreshedRuntime: StrategyRuntimeDetail = {
-  strategyId: 'alpha',
+  strategyId: canonicalId,
   status: { active: true, enabled: true },
   snapshot: {
     summary: { eventsProcessed: 22, signals: 4 },
@@ -141,8 +144,8 @@ const refreshedRuntime: StrategyRuntimeDetail = {
 };
 
 const summaryUpdate: StrategyDetailSummary = {
-  id: 'alpha',
-  slug: 'alpha',
+  id: canonicalId,
+  slug: legacySlug,
   name: 'Alpha',
   description: 'Mean reversion strategy',
   strategyType: 'sma_pair',
@@ -172,8 +175,8 @@ const summaryUpdate: StrategyDetailSummary = {
 
 const savedRisk: StrategyRiskSettings = {
   id: 56,
-  strategyRecordId: 12,
-  strategyId: 'alpha',
+  strategyRecordId: '12',
+  strategyId: canonicalId,
   maxPosition: 2,
   forbidPyramiding: false,
   lossThreshold: 1000,
@@ -200,32 +203,51 @@ const candleSnapshot = {
 const initial = createInitialState();
 const seeded = reducer(initial, setStrategies([baseStrategy]));
 
-const detailPending = reducer(seeded, loadStrategyDetail.pending('req-1', { strategyId: 'alpha' }));
+const detailPending = reducer(seeded, loadStrategyDetail.pending('req-1', { strategyId: canonicalId }));
 
-assert(getStatus(detailPending.detailStatus, 'alpha') === 'loading', 'detail status should be loading');
-assert(detailPending.detailError['alpha'] === undefined, 'detail error should be reset');
+assert(getStatus(detailPending.detailStatus, canonicalId) === 'loading', 'detail status should be loading');
+assert(detailPending.detailError[canonicalId] === undefined, 'detail error should be reset');
 
 const detailFulfilled = reducer(
   detailPending,
   loadStrategyDetail.fulfilled(
-    { id: 'alpha', detail: detailSnapshot, runtime: runtimeSnapshot, risk: riskSnapshot },
+    { id: canonicalId, detail: detailSnapshot, runtime: runtimeSnapshot, risk: riskSnapshot },
     'req-1',
-    { strategyId: 'alpha' }
+    { strategyId: canonicalId }
   )
 );
 
-assert(getStatus(detailFulfilled.detailStatus, 'alpha') === 'succeeded', 'detail status should be succeeded after fulfillment');
-assertDeepEqual(detailFulfilled.details['alpha'], detailSnapshot, 'detail payload should be stored');
-assertDeepEqual(detailFulfilled.runtime['alpha'], runtimeSnapshot, 'runtime snapshot should be stored from detail load');
-assertDeepEqual(detailFulfilled.risk['alpha'], riskSnapshot, 'risk snapshot should be stored from detail load');
-assert(getStatus(detailFulfilled.runtimeStatus, 'alpha') === 'succeeded', 'runtime status should be succeeded after detail load');
-assert(getStatus(detailFulfilled.riskStatus, 'alpha') === 'succeeded', 'risk status should be succeeded after detail load');
-assert(getStatus(detailFulfilled.summaryStatus, 'alpha') === 'idle', 'summary status should reset to idle after detail load');
-assert(getStatus(detailFulfilled.riskSaveStatus, 'alpha') === 'idle', 'risk save status should reset to idle after detail load');
-assert(detailFulfilled.summaryError['alpha'] === undefined, 'summary error should clear after detail load');
-assert(detailFulfilled.riskSaveError['alpha'] === undefined, 'risk save error should clear after detail load');
+assert(
+  getStatus(detailFulfilled.detailStatus, canonicalId) === 'succeeded',
+  'detail status should be succeeded after fulfillment'
+);
+assertDeepEqual(detailFulfilled.details[canonicalId], detailSnapshot, 'detail payload should be stored');
+assertDeepEqual(
+  detailFulfilled.runtime[canonicalId],
+  runtimeSnapshot,
+  'runtime snapshot should be stored from detail load'
+);
+assertDeepEqual(detailFulfilled.risk[canonicalId], riskSnapshot, 'risk snapshot should be stored from detail load');
+assert(
+  getStatus(detailFulfilled.runtimeStatus, canonicalId) === 'succeeded',
+  'runtime status should be succeeded after detail load'
+);
+assert(
+  getStatus(detailFulfilled.riskStatus, canonicalId) === 'succeeded',
+  'risk status should be succeeded after detail load'
+);
+assert(
+  getStatus(detailFulfilled.summaryStatus, canonicalId) === 'idle',
+  'summary status should reset to idle after detail load'
+);
+assert(
+  getStatus(detailFulfilled.riskSaveStatus, canonicalId) === 'idle',
+  'risk save status should reset to idle after detail load'
+);
+assert(detailFulfilled.summaryError[canonicalId] === undefined, 'summary error should clear after detail load');
+assert(detailFulfilled.riskSaveError[canonicalId] === undefined, 'risk save error should clear after detail load');
 
-const enrichedItem = detailFulfilled.items.find((item) => item.id === 'alpha');
+const enrichedItem = detailFulfilled.items.find((item) => item.id === canonicalId);
 assert(enrichedItem !== undefined, 'strategy item should still exist after detail load');
 assert(enrichedItem?.symbol === 'ESM4', 'item symbol should sync with detail primary symbol');
 assert(enrichedItem?.dataSource === 'md-primary', 'item data source should sync with detail');
@@ -235,27 +257,49 @@ assert(enrichedItem?.lastTriggeredAt === '2024-05-01T00:05:04Z', 'item last trig
 
 const runtimePending = reducer(
   detailFulfilled,
-  loadStrategyRuntime.pending('req-2', { strategyId: 'alpha', refresh: true })
+  loadStrategyRuntime.pending('req-2', { strategyId: canonicalId, refresh: true })
 );
-assert(getStatus(runtimePending.runtimeStatus, 'alpha') === 'loading', 'runtime status should be loading while refreshing');
+assert(
+  getStatus(runtimePending.runtimeStatus, canonicalId) === 'loading',
+  'runtime status should be loading while refreshing'
+);
 
 const runtimeFulfilled = reducer(
   runtimePending,
-  loadStrategyRuntime.fulfilled({ id: 'alpha', runtime: refreshedRuntime }, 'req-2', {
-    strategyId: 'alpha',
+  loadStrategyRuntime.fulfilled({ id: canonicalId, runtime: refreshedRuntime }, 'req-2', {
+    strategyId: canonicalId,
     refresh: true
   })
 );
 
-assert(getStatus(runtimeFulfilled.runtimeStatus, 'alpha') === 'succeeded', 'runtime status should succeed after refresh');
-assertDeepEqual(runtimeFulfilled.runtime['alpha'], refreshedRuntime, 'runtime snapshot should replace with refreshed payload');
-assert(runtimeFulfilled.details['alpha']?.triggerCount === 5, 'detail trigger count should update from runtime refresh');
-assert(runtimeFulfilled.details['alpha']?.lastTriggeredAt === '2024-05-01T00:09:55Z', 'detail last triggered should update from runtime refresh');
-assert(runtimeFulfilled.details['alpha']?.updatedAt === '2024-05-01T00:05:00Z', 'detail updated timestamp should retain original value when runtime lacks override');
-assert(runtimeFulfilled.items.find((item) => item.id === 'alpha')?.triggerCount === 5, 'item trigger count should update from runtime refresh');
+assert(
+  getStatus(runtimeFulfilled.runtimeStatus, canonicalId) === 'succeeded',
+  'runtime status should succeed after refresh'
+);
+assertDeepEqual(
+  runtimeFulfilled.runtime[canonicalId],
+  refreshedRuntime,
+  'runtime snapshot should replace with refreshed payload'
+);
+assert(
+  runtimeFulfilled.details[canonicalId]?.triggerCount === 5,
+  'detail trigger count should update from runtime refresh'
+);
+assert(
+  runtimeFulfilled.details[canonicalId]?.lastTriggeredAt === '2024-05-01T00:09:55Z',
+  'detail last triggered should update from runtime refresh'
+);
+assert(
+  runtimeFulfilled.details[canonicalId]?.updatedAt === '2024-05-01T00:05:00Z',
+  'detail updated timestamp should retain original value when runtime lacks override'
+);
+assert(
+  runtimeFulfilled.items.find((item) => item.id === canonicalId)?.triggerCount === 5,
+  'item trigger count should update from runtime refresh'
+);
 
 const summaryParams = {
-  strategyId: 'alpha',
+  strategyId: canonicalId,
   primarySymbol: 'ESU4',
   dataSource: 'md-secondary',
   strategyOrigin: 'external',
@@ -268,18 +312,32 @@ const summaryPending = reducer(
   updateStrategySummarySettings.pending('req-3', summaryParams)
 );
 
-assert(getStatus(summaryPending.summaryStatus, 'alpha') === 'loading', 'summary status should be loading while submitting');
+assert(
+  getStatus(summaryPending.summaryStatus, canonicalId) === 'loading',
+  'summary status should be loading while submitting'
+);
 
 const summaryFulfilled = reducer(
   summaryPending,
-  updateStrategySummarySettings.fulfilled({ id: 'alpha', detail: summaryUpdate }, 'req-3', summaryParams)
+  updateStrategySummarySettings.fulfilled(
+    { id: canonicalId, detail: summaryUpdate },
+    'req-3',
+    summaryParams
+  )
 );
 
-assert(getStatus(summaryFulfilled.summaryStatus, 'alpha') === 'succeeded', 'summary status should succeed after save');
-assert(summaryFulfilled.summaryError['alpha'] === undefined, 'summary error should remain cleared after success');
-assertDeepEqual(summaryFulfilled.details['alpha'], summaryUpdate, 'detail summary should merge latest save response');
+assert(
+  getStatus(summaryFulfilled.summaryStatus, canonicalId) === 'succeeded',
+  'summary status should succeed after save'
+);
+assert(summaryFulfilled.summaryError[canonicalId] === undefined, 'summary error should remain cleared after success');
+assertDeepEqual(
+  summaryFulfilled.details[canonicalId],
+  summaryUpdate,
+  'detail summary should merge latest save response'
+);
 
-const updatedItem = summaryFulfilled.items.find((item) => item.id === 'alpha');
+const updatedItem = summaryFulfilled.items.find((item) => item.id === canonicalId);
 assert(updatedItem?.symbol === 'ESU4', 'item symbol should update from summary save');
 assert(updatedItem?.dataSource === 'md-secondary', 'item data source should update from summary save');
 assert(updatedItem?.strategyOrigin === 'external', 'item origin should update from summary save');
@@ -288,61 +346,74 @@ assert(updatedItem?.lastTriggeredAt === '2024-05-01T00:12:00Z', 'item last trigg
 
 const riskPending = reducer(
   summaryFulfilled,
-  saveStrategyRiskSettings.pending('req-4', { strategyId: 'alpha', forbidPyramiding: false, notifyOnBreach: false })
-);
-
-assert(getStatus(riskPending.riskSaveStatus, 'alpha') === 'loading', 'risk save status should be loading while submitting');
-
-const riskFulfilled = reducer(
-  riskPending,
-  saveStrategyRiskSettings.fulfilled({ id: 'alpha', risk: savedRisk }, 'req-4', {
-    strategyId: 'alpha',
+  saveStrategyRiskSettings.pending('req-4', {
+    strategyId: canonicalId,
     forbidPyramiding: false,
     notifyOnBreach: false
   })
 );
 
-assert(getStatus(riskFulfilled.riskSaveStatus, 'alpha') === 'succeeded', 'risk save status should succeed after save');
-assert(riskFulfilled.riskSaveError['alpha'] === undefined, 'risk save error should remain cleared after success');
-assertDeepEqual(riskFulfilled.risk['alpha'], savedRisk, 'risk settings should persist latest save response');
-assert(getStatus(riskFulfilled.riskStatus, 'alpha') === 'succeeded', 'risk status should reflect successful save');
+assert(
+  getStatus(riskPending.riskSaveStatus, canonicalId) === 'loading',
+  'risk save status should be loading while submitting'
+);
+
+const riskFulfilled = reducer(
+  riskPending,
+  saveStrategyRiskSettings.fulfilled({ id: canonicalId, risk: savedRisk }, 'req-4', {
+    strategyId: canonicalId,
+    forbidPyramiding: false,
+    notifyOnBreach: false
+  })
+);
+
+assert(
+  getStatus(riskFulfilled.riskSaveStatus, canonicalId) === 'succeeded',
+  'risk save status should succeed after save'
+);
+assert(riskFulfilled.riskSaveError[canonicalId] === undefined, 'risk save error should remain cleared after success');
+assertDeepEqual(riskFulfilled.risk[canonicalId], savedRisk, 'risk settings should persist latest save response');
+assert(
+  getStatus(riskFulfilled.riskStatus, canonicalId) === 'succeeded',
+  'risk status should reflect successful save'
+);
 
 const parametersPending = reducer(
   riskFulfilled,
   updateStrategyParameters.pending('req-5', {
-    strategyId: 'alpha',
+    strategyId: canonicalId,
     parameters: { fast: 8, slow: 21 }
   })
 );
 
 assert(
-  getStatus(parametersPending.parameterStatus, 'alpha') === 'loading',
+  getStatus(parametersPending.parameterStatus, canonicalId) === 'loading',
   'parameter status should be loading while submitting'
 );
 assert(
-  parametersPending.parameterError['alpha'] === undefined,
+  parametersPending.parameterError[canonicalId] === undefined,
   'parameter error should clear on new submission'
 );
 
 const parametersFulfilled = reducer(
   parametersPending,
   updateStrategyParameters.fulfilled(
-    { id: 'alpha', parameters: { fast: 8, slow: 21 } },
+    { id: canonicalId, parameters: { fast: 8, slow: 21 } },
     'req-5',
     {
-      strategyId: 'alpha',
+      strategyId: canonicalId,
       parameters: { fast: 8, slow: 21 }
     }
   )
 );
 
 assert(
-  getStatus(parametersFulfilled.parameterStatus, 'alpha') === 'succeeded',
+  getStatus(parametersFulfilled.parameterStatus, canonicalId) === 'succeeded',
   'parameter status should succeed after save'
 );
-assert(parametersFulfilled.parameterError['alpha'] === undefined, 'parameter error should remain cleared after success');
+assert(parametersFulfilled.parameterError[canonicalId] === undefined, 'parameter error should remain cleared after success');
 assertDeepEqual(
-  parametersFulfilled.details['alpha']?.parameters,
+  parametersFulfilled.details[canonicalId]?.parameters,
   { fast: 8, slow: 21 },
   'detail parameters should merge updated values'
 );
@@ -350,70 +421,70 @@ assertDeepEqual(
 const parametersRejected = reducer(
   parametersFulfilled,
   updateStrategyParameters.rejected(new Error('parameter failed'), 'req-6', {
-    strategyId: 'alpha',
+    strategyId: canonicalId,
     parameters: { fast: 10 }
   })
 );
 
 assert(
-  getStatus(parametersRejected.parameterStatus, 'alpha') === 'failed',
+  getStatus(parametersRejected.parameterStatus, canonicalId) === 'failed',
   'parameter status should be failed on rejection'
 );
 assert(
-  parametersRejected.parameterError['alpha'] === 'parameter failed',
+  parametersRejected.parameterError[canonicalId] === 'parameter failed',
   'parameter error should store rejection message'
 );
 
 const runtimeRejected = reducer(
   parametersRejected,
-  loadStrategyRuntime.rejected(new Error('runtime failed'), 'req-7', { strategyId: 'alpha' })
+  loadStrategyRuntime.rejected(new Error('runtime failed'), 'req-7', { strategyId: canonicalId })
 );
-assert(getStatus(runtimeRejected.runtimeStatus, 'alpha') === 'failed', 'runtime status should be failed on rejection');
-assert(runtimeRejected.runtimeError['alpha'] === 'runtime failed', 'runtime error should be captured on rejection');
+assert(getStatus(runtimeRejected.runtimeStatus, canonicalId) === 'failed', 'runtime status should be failed on rejection');
+assert(runtimeRejected.runtimeError[canonicalId] === 'runtime failed', 'runtime error should be captured on rejection');
 
 const summaryRejected = reducer(
   runtimeRejected,
   updateStrategySummarySettings.rejected(new Error('summary failed'), 'req-8', summaryParams)
 );
-assert(getStatus(summaryRejected.summaryStatus, 'alpha') === 'failed', 'summary status should be failed on rejection');
-assert(summaryRejected.summaryError['alpha'] === 'summary failed', 'summary error should store rejection message');
+assert(getStatus(summaryRejected.summaryStatus, canonicalId) === 'failed', 'summary status should be failed on rejection');
+assert(summaryRejected.summaryError[canonicalId] === 'summary failed', 'summary error should store rejection message');
 
 const riskRejected = reducer(
   summaryRejected,
-  saveStrategyRiskSettings.rejected(new Error('risk failed'), 'req-9', { strategyId: 'alpha' })
+  saveStrategyRiskSettings.rejected(new Error('risk failed'), 'req-9', { strategyId: canonicalId })
 );
-assert(getStatus(riskRejected.riskSaveStatus, 'alpha') === 'failed', 'risk save status should be failed on rejection');
-assert(riskRejected.riskSaveError['alpha'] === 'risk failed', 'risk save error should store rejection message');
+assert(getStatus(riskRejected.riskSaveStatus, canonicalId) === 'failed', 'risk save status should be failed on rejection');
+assert(riskRejected.riskSaveError[canonicalId] === 'risk failed', 'risk save error should store rejection message');
 
 const detailRejected = reducer(
   riskRejected,
-  loadStrategyDetail.rejected(new Error('detail failed'), 'req-10', { strategyId: 'alpha' })
+  loadStrategyDetail.rejected(new Error('detail failed'), 'req-10', { strategyId: canonicalId })
 );
-assert(getStatus(detailRejected.detailStatus, 'alpha') === 'failed', 'detail status should be failed on rejection');
-assert(detailRejected.detailError['alpha'] === 'detail failed', 'detail error should store rejection message');
+assert(getStatus(detailRejected.detailStatus, canonicalId) === 'failed', 'detail status should be failed on rejection');
+assert(detailRejected.detailError[canonicalId] === 'detail failed', 'detail error should store rejection message');
 
 const candlesPending = reducer(
   detailRejected,
-  loadStrategyCandles.pending('req-11', { strategyId: 'alpha', interval: '5m' })
+  loadStrategyCandles.pending('req-11', { strategyId: canonicalId, interval: '5m' })
 );
-assert(getStatus(candlesPending.candlesStatus, 'alpha') === 'loading', 'candles status should be loading while requesting');
+assert(getStatus(candlesPending.candlesStatus, canonicalId) === 'loading', 'candles status should be loading while requesting');
 assertDeepEqual(
-  candlesPending.candlesRequest['alpha'],
+  candlesPending.candlesRequest[canonicalId],
   { interval: '5m', dom: false, trend: false },
   'candles request should snapshot pending parameters'
 );
 
 const candlesFulfilled = reducer(
   candlesPending,
-  loadStrategyCandles.fulfilled({ id: 'alpha', candles: candleSnapshot }, 'req-11', {
-    strategyId: 'alpha',
+  loadStrategyCandles.fulfilled({ id: canonicalId, candles: candleSnapshot }, 'req-11', {
+    strategyId: canonicalId,
     interval: '5m'
   })
 );
-assert(getStatus(candlesFulfilled.candlesStatus, 'alpha') === 'succeeded', 'candles status should succeed after load');
-assertDeepEqual(candlesFulfilled.candles['alpha'], candleSnapshot, 'candles snapshot should store fulfilled payload');
+assert(getStatus(candlesFulfilled.candlesStatus, canonicalId) === 'succeeded', 'candles status should succeed after load');
+assertDeepEqual(candlesFulfilled.candles[canonicalId], candleSnapshot, 'candles snapshot should store fulfilled payload');
 assertDeepEqual(
-  candlesFulfilled.candlesRequest['alpha'],
+  candlesFulfilled.candlesRequest[canonicalId],
   { interval: '5m', dom: false, trend: false },
   'candles request should persist after fulfillment'
 );
@@ -421,14 +492,14 @@ assertDeepEqual(
 const candlesRejected = reducer(
   candlesFulfilled,
   loadStrategyCandles.rejected(new Error('candles failed'), 'req-12', {
-    strategyId: 'alpha',
+    strategyId: canonicalId,
     interval: '5m'
   })
 );
-assert(getStatus(candlesRejected.candlesStatus, 'alpha') === 'failed', 'candles status should be failed on rejection');
-assert(candlesRejected.candlesError['alpha'] === 'candles failed', 'candles error should store rejection message');
+assert(getStatus(candlesRejected.candlesStatus, canonicalId) === 'failed', 'candles status should be failed on rejection');
+assert(candlesRejected.candlesError[canonicalId] === 'candles failed', 'candles error should store rejection message');
 assertDeepEqual(
-  candlesRejected.candlesRequest['alpha'],
+  candlesRejected.candlesRequest[canonicalId],
   { interval: '5m', dom: false, trend: false },
   'candles request should remain intact on rejection'
 );
@@ -436,7 +507,7 @@ assertDeepEqual(
 const realtimeCandles = reducer(
   candlesRejected,
   setStrategyCandles({
-    id: 'alpha',
+    id: canonicalId,
     candles: {
       interval: '1m',
       candles: candleSnapshot.candles,
@@ -448,7 +519,7 @@ const realtimeCandles = reducer(
   })
 );
 assertDeepEqual(
-  realtimeCandles.candles['alpha'],
+  realtimeCandles.candles[canonicalId],
   {
     interval: '1m',
     candles: candleSnapshot.candles,
@@ -459,7 +530,7 @@ assertDeepEqual(
   'setStrategyCandles should replace the cached snapshot'
 );
 assertDeepEqual(
-  realtimeCandles.candlesRequest['alpha'],
+  realtimeCandles.candlesRequest[canonicalId],
   { interval: '1m', dom: true, trend: false },
   'setStrategyCandles should store the associated request parameters'
 );
