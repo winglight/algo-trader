@@ -65,8 +65,8 @@ async def test_risk_service_manages_market_data_subscriptions(risk_settings_fact
     await service.startup()
     assert helper.ensured == []
 
-    await service.upsert_rule(RiskRule(rule_id="r1", symbol="ES"))
-    await service.upsert_rule(RiskRule(rule_id="r2", symbol="NQ"))
+    await service.upsert_rule(RiskRule(id="r1", symbol="ES"))
+    await service.upsert_rule(RiskRule(id="r2", symbol="NQ"))
 
     assert len(helper.ensured) == 2
     first_call = helper.ensured[0]
