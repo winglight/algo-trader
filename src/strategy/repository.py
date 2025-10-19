@@ -27,7 +27,6 @@ __all__ = [
 STRATEGIES_SCHEMA = """
 CREATE TABLE IF NOT EXISTS strategies (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    slug VARCHAR(191) NOT NULL UNIQUE,
     strategy_type VARCHAR(191) NOT NULL,
     strategy_origin VARCHAR(32) NOT NULL DEFAULT 'internal',
     title VARCHAR(191) NOT NULL,
@@ -67,7 +66,6 @@ class StrategyRecord:
     """Serializable representation of a persisted strategy."""
 
     id: int
-    slug: str
     strategy_type: str
     strategy_origin: str
     title: str
@@ -90,14 +88,14 @@ class StrategyRecord:
 
     @property
     def strategy_id(self) -> str:
-        """Backward compatible alias for the strategy slug."""
+        """Backward compatible alias for the strategy id."""
 
-        return self.slug
+        return str(self.id)
 
     def to_config(self) -> StrategyConfigModel:
         return StrategyConfigModel(
             id=self.id,
-            strategy_id=self.slug,
+            strategy_id=str(self.id),
             strategy_type=self.strategy_type,
             strategy_origin=self.strategy_origin,
             title=self.title,
@@ -342,7 +340,7 @@ def _coerce_bool(value: Any, *, default: bool) -> bool:
 class StrategyRepository(BaseRepository):
     """CRUD operations for persisted strategy configurations."""
 
-    _DEFAULT_SORT = "ORDER BY created_at DESC, slug"
+    _DEFAULT_SORT = "ORDER BY created_at DESC, id DESC"
 
     def __init__(
         self,
@@ -395,14 +393,13 @@ class StrategyRepository(BaseRepository):
     async def save(self, config: StrategyConfigModel) -> StrategyRecord:
         await self._ensure_schema()
         await self._ensure_file_path_column()
+        identifier = config.id
         now = datetime.now(timezone.utc)
         params_json = _serialize_parameters(config.parameters)
         schedule_json = _serialize_schedule(config.schedule)
         updated_at = _serialize_datetime(now)
         origin = (config.strategy_origin or "internal").strip() or "internal"
-        slug = (config.strategy_id or "").strip()
-        if not slug:
-            raise ValueError("Strategy configuration requires a non-empty slug")
+        
         primary_symbol_value: Any = config.primary_symbol
         if not primary_symbol_value:
             candidate = (
@@ -419,14 +416,12 @@ class StrategyRepository(BaseRepository):
         file_path = _normalize_file_path(config.file_path) if include_file_path else None
 
         assignments = [
-            "slug = ?",
             "strategy_type = ?",
             "strategy_origin = ?",
             "title = ?",
             "description = ?",
         ]
         parameters: list[Any] = [
-            slug,
             config.strategy_type,
             origin,
             config.title,
@@ -460,10 +455,6 @@ class StrategyRepository(BaseRepository):
             ]
         )
 
-        identifier = await self._resolve_identifier(config.id)
-        if identifier is None and slug:
-            identifier = await self._resolve_identifier(slug)
-
         update_result = None
         if identifier is not None:
             update_sql = "UPDATE strategies SET " + ", ".join(assignments) + " WHERE id = ?"
@@ -472,14 +463,12 @@ class StrategyRepository(BaseRepository):
         if update_result is None or update_result.rowcount == 0:
             created_at = _serialize_datetime(now)
             columns = [
-                "slug",
                 "strategy_type",
                 "strategy_origin",
                 "title",
                 "description",
             ]
             values: list[Any] = [
-                slug,
                 config.strategy_type,
                 origin,
                 config.title,
@@ -514,93 +503,9 @@ class StrategyRepository(BaseRepository):
                     updated_at,
                 ]
             )
-            placeholders = ", ".join(["?"] * len(columns))
-            insert_sql = (
-                "INSERT INTO strategies ("
-                + ", ".join(columns)
-                + ") VALUES ("
-                + placeholders
-                + ")"
-            )
-            inserted_id: int | None = None
-            legacy_insert_performed = False
-            try:
-                await self.execute(insert_sql, values)
-            except Exception as exc:  # pragma: no cover - legacy column support
-                message = str(exc).lower()
-                if "no such column" in message and "slug" in message:
-                    legacy_columns = [
-                        "strategy_id",
-                        "strategy_type",
-                        "strategy_origin",
-                        "title",
-                        "description",
-                    ]
-                    legacy_values = [
-                        slug,
-                        config.strategy_type,
-                        origin,
-                        config.title,
-                        config.description,
-                    ]
-                    if include_file_path:
-                        legacy_columns.append("file_path")
-                        legacy_values.append(file_path)
-                    legacy_columns.extend(
-                        [
-                            "enabled",
-                            "parameters",
-                            "schedule",
-                            "primary_symbol",
-                            "data_source",
-                            "trigger_count",
-                            "last_triggered_at",
-                            "created_at",
-                            "updated_at",
-                        ]
-                    )
-                    legacy_values.extend(
-                        [
-                            int(config.enabled),
-                            params_json,
-                            schedule_json,
-                            primary_symbol,
-                            data_source,
-                            trigger_count,
-                            last_triggered_at,
-                            created_at,
-                            updated_at,
-                        ]
-                    )
-                    legacy_placeholders = ", ".join(["?"] * len(legacy_columns))
-                    legacy_insert = (
-                        "INSERT INTO strategies ("
-                        + ", ".join(legacy_columns)
-                        + ") VALUES ("
-                        + legacy_placeholders
-                        + ")"
-                    )
-                    await self.execute(legacy_insert, legacy_values)
-                    legacy_insert_performed = True
-                else:
-                    raise
-            row = await self.fetch_one("SELECT last_insert_rowid() AS id")
-            if row is not None:
-                inserted_id = _coerce_optional_int(row.get("id"))
-                if inserted_id is None:
-                    inserted_id = _coerce_optional_int(row.get("last_insert_rowid()"))
-            identifier = inserted_id if inserted_id is not None else identifier
-            if identifier is None and legacy_insert_performed:
-                identifier = await self._resolve_identifier(slug)
 
-        if identifier is None and slug:
-            resolved = await self._resolve_identifier(slug)
-            if resolved is not None:
-                identifier = resolved
         if identifier is not None:
             record = await self.get_record(identifier)
-        else:
-            record = await self.get_record_by_slug(slug)
         if record is None:  # pragma: no cover - defensive
             raise RuntimeError(f"Strategy {slug} was not persisted")
         return record
@@ -612,29 +517,7 @@ class StrategyRepository(BaseRepository):
         return record.to_config()
 
     async def get_record(self, strategy_id: int | str) -> StrategyRecord | None:
-        identifier = await self._resolve_identifier(strategy_id)
-        if identifier is None:
-            return None
-        row = await self.fetch_one("SELECT * FROM strategies WHERE id = ?", (int(identifier),))
-        if row is None:
-            return None
-        return self._row_to_record(row)
-
-    async def get_record_by_slug(self, slug: str) -> StrategyRecord | None:
-        slug = (slug or "").strip()
-        if not slug:
-            return None
-        try:
-            row = await self.fetch_one("SELECT * FROM strategies WHERE slug = ?", (slug,))
-        except Exception as exc:  # pragma: no cover - legacy column support
-            message = str(exc).lower()
-            if "no such column" in message and "slug" in message:
-                row = await self.fetch_one(
-                    "SELECT * FROM strategies WHERE strategy_id = ?",
-                    (slug,),
-                )
-            else:
-                raise
+        row = await self.fetch_one("SELECT * FROM strategies WHERE id = ?", (int(strategy_id),))
         if row is None:
             return None
         return self._row_to_record(row)
@@ -646,50 +529,8 @@ class StrategyRepository(BaseRepository):
         return [self._row_to_record(row) for row in rows]
 
     async def delete(self, strategy_id: int | str) -> bool:
-        identifier = await self._resolve_identifier(strategy_id)
-        if identifier is None:
-            return False
-        result = await self.execute("DELETE FROM strategies WHERE id = ?", (int(identifier),))
+        result = await self.execute("DELETE FROM strategies WHERE id = ?", (int(strategy_id),))
         return bool(result.rowcount)
-
-    async def _resolve_identifier(self, strategy_id: int | str | None) -> int | None:
-        if strategy_id is None:
-            return None
-        if isinstance(strategy_id, int):
-            return strategy_id
-        text = str(strategy_id).strip()
-        if not text:
-            return None
-        if text.isdigit():
-            return int(text)
-        try:
-            row = await self.fetch_one(
-                "SELECT id FROM strategies WHERE slug = ?",
-                (text,),
-            )
-        except Exception as exc:  # pragma: no cover - legacy column support
-            message = str(exc).lower()
-            if "no such column" in message and "slug" in message:
-                row = await self.fetch_one(
-                    "SELECT id FROM strategies WHERE strategy_id = ?",
-                    (text,),
-                )
-            else:
-                raise
-        if row is None:
-            try:
-                row = await self.fetch_one(
-                    "SELECT id FROM strategies WHERE strategy_id = ?",
-                    (text,),
-                )
-            except Exception:
-                row = None
-        if row is None:
-            return None
-        identifier = _coerce_optional_int(row.get("id"))
-        if identifier is None:
-            identifier = _coerce_optional_int(row.get("strategy_id"))
-        return identifier
 
     @staticmethod
     def _row_to_record(row: Any) -> StrategyRecord:
@@ -716,14 +557,9 @@ class StrategyRepository(BaseRepository):
         identifier = _coerce_optional_int(data.get("id"))
         if identifier is None:  # pragma: no cover - legacy rows without numeric id
             identifier = _coerce_int_default(data.get("db_id"), default=0)
-        slug = (
-            _normalize_optional_str(data.get("slug"))
-            or _normalize_optional_str(data.get("strategy_id"))
-            or ""
-        )
+        
         return StrategyRecord(
             id=int(identifier),
-            slug=slug,
             strategy_type=str(data.get("strategy_type")),
             strategy_origin=strategy_origin,
             title=str(data.get("title", "")),

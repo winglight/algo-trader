@@ -48,11 +48,9 @@ import type {
 } from '@features/dashboard/types';
 
 const canonicalId = 'alpha-id';
-const legacySlug = 'alpha';
 
 const baseStrategy: StrategyItem = {
   id: canonicalId,
-  slug: legacySlug,
   name: 'Alpha',
   symbol: '--',
   status: 'stopped',
@@ -80,7 +78,6 @@ const getStatus = (status: Record<string, RequestStatus>, id: string) => status[
 
 const detailSnapshot: StrategyDetailSummary = {
   id: canonicalId,
-  slug: legacySlug,
   name: 'Alpha',
   description: 'Mean reversion strategy',
   strategyType: 'sma_pair',
@@ -145,7 +142,6 @@ const refreshedRuntime: StrategyRuntimeDetail = {
 
 const summaryUpdate: StrategyDetailSummary = {
   id: canonicalId,
-  slug: legacySlug,
   name: 'Alpha',
   description: 'Mean reversion strategy',
   strategyType: 'sma_pair',

@@ -69,7 +69,6 @@ const dependenciesFactory = () => {
 
   const baseStrategy: StrategyItem = {
     id: canonicalId,
-    slug: legacySlug,
     name: 'Alpha',
     symbol: 'BTCUSDT',
     status: 'running',
@@ -179,7 +178,6 @@ const dependenciesFactory = () => {
 
   const detail: StrategyDetailSummary = {
     id: canonicalId,
-    slug: legacySlug,
     name: 'Alpha',
     description: 'Momentum strategy',
     strategyType: 'momentum',
