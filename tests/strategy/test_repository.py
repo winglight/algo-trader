@@ -52,6 +52,8 @@ async def test_strategy_repository_persistence_roundtrip(anyio_backend: str) -> 
     )
 
     record = await repository.save(config)
+    assert isinstance(record.id, int)
+    assert record.id > 0
     assert record.strategy_id == "alpha"
     assert record.schedule is not None
     assert record.parameters["pressure_threshold"] == 120.0
@@ -66,6 +68,7 @@ async def test_strategy_repository_persistence_roundtrip(anyio_backend: str) -> 
     fetched_record = await repository.get_record(record.id)
     assert fetched_record is not None
     fetched = fetched_record.to_config()
+    assert isinstance(fetched.id, int)
     assert fetched.id == record.id
     assert fetched.schedule is not None
     assert fetched.schedule.windows[0].start == "09:30:00"
@@ -191,6 +194,9 @@ async def test_strategy_risk_settings_repository_roundtrip(anyio_backend: str) -
     )
 
     saved = await repository.save(settings_model)
+    assert isinstance(saved.id, int)
+    assert saved.id > 0
+    assert saved.strategy_id == strategy_record.id
     assert saved.max_position == 10
     assert saved.forbid_pyramiding is True
     assert saved.loss_threshold == 2500.5
