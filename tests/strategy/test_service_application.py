@@ -338,6 +338,46 @@ def _configure_stub_redis(monkeypatch):
     return stub_redis
 
 
+def test_health_endpoint_reports_ok(monkeypatch, strategy_settings_factory) -> None:
+    stub_redis = _configure_stub_redis(monkeypatch)
+    settings = strategy_settings_factory({"publish_status_events": False})
+    manager = RedisClientManager(
+        RedisSettings(), client_factory=lambda _: stub_redis
+    )
+    resources = StrategyServiceResources(redis_manager=manager)
+    app = create_app(settings=settings, resources=resources)
+
+    with TestClient(app) as client:
+        response = client.get("/healthz")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["status"] == "ok"
+    assert payload["dependencies"]["redis"] is True
+    assert "timestamp" in payload
+
+
+def test_health_endpoint_reports_degraded_when_redis_missing(
+    monkeypatch, strategy_settings_factory
+) -> None:
+    stub_redis = _configure_stub_redis(monkeypatch)
+    settings = strategy_settings_factory({"publish_status_events": False})
+    manager = RedisClientManager(
+        RedisSettings(), client_factory=lambda _: stub_redis
+    )
+    resources = StrategyServiceResources(redis_manager=manager)
+    app = create_app(settings=settings, resources=resources)
+
+    with TestClient(app) as client:
+        client.app.state.redis_client = None
+        response = client.get("/healthz")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["status"] == "degraded"
+    assert payload["dependencies"]["redis"] is False
+
+
 def test_strategy_application_uses_discovery_config(
     monkeypatch, strategy_settings_factory
 ) -> None:
