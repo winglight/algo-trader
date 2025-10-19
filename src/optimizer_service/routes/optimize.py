@@ -428,6 +428,8 @@ def _build_group_combination(
         horizon_average_return=_as_float(_get_mapping_value(horizon_map, "average_return")),
         horizon_total_return=_as_float(_get_mapping_value(horizon_map, "total_return")),
         horizon_hit_rate=_as_float(_get_mapping_value(horizon_map, "hit_rate")),
+        horizon_sharpe_ratio=_as_float(_get_mapping_value(horizon_map, "sharpe_ratio")),
+        horizon_max_drawdown=_as_float(_get_mapping_value(horizon_map, "max_drawdown")),
         score=_as_float(metrics_map.get("score")),
     )
 
