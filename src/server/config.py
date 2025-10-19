@@ -120,11 +120,7 @@ class AppSettings:
     jwt_secret: str = "change-me"
     token_expire_minutes: int = 60
     docs_request_timeout: float = 5.0
-    service_docs: Tuple[ServiceDocConfig, ...] = field(
-        default_factory=lambda: (
-            ServiceDocConfig(name="optimizer", openapi_url="/optimizer/openapi.json"),
-        )
-    )
+    service_docs: Tuple[ServiceDocConfig, ...] = field(default_factory=tuple)
     service_docs_auth_header_name: str | None = None
     service_docs_auth_header_value: str | None = None
     websocket_channels: Tuple[str, ...] = field(default_factory=tuple)
