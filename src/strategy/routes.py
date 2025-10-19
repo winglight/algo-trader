@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import suppress
 from datetime import datetime, timezone
+import logging
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
@@ -494,6 +495,7 @@ async def _persist_registered_strategy(
     auto_start: bool,
     ignore_schedule: bool,
 ) -> dict[str, Any]:
+    logger = logging.getLogger("strategy.manager")
     runtime_name = strategy.name
     persisted_config = config.model_copy(
         update={
@@ -515,11 +517,32 @@ async def _persist_registered_strategy(
             runtime_name = record.title
             record_id = record.id
 
+    warnings: list[dict[str, str]] = []
+    auto_start_failed = False
     if auto_start:
-        await runner.start_strategy(runtime_name, ignore_schedule=ignore_schedule)
-        await scheduler.start_realtime_metrics(
-            record_id if record_id is not None else runtime_name
-        )
+        try:
+            await runner.start_strategy(runtime_name, ignore_schedule=ignore_schedule)
+            await scheduler.start_realtime_metrics(
+                record_id if record_id is not None else runtime_name
+            )
+        except StrategyError as exc:
+            auto_start_failed = True
+            logger.info("Deferred auto-start for '%s': %s", runtime_name, exc)
+            moment = getattr(manager, "_clock", datetime.now)()
+            schedule = strategy.runtime_config.schedule
+            code = "auto_start_failed"
+            message = str(exc)
+            if (
+                not ignore_schedule
+                and schedule.skip_weekends
+                and moment.weekday() >= 5
+            ):
+                code = "auto_start_weekend_blocked"
+                message = "周末不能执行策略"
+            elif not ignore_schedule and "outside configured schedule" in message:
+                code = "auto_start_outside_schedule"
+                message = "当前不在策略允许的运行时间内，策略稍后会自动启动"
+            warnings.append({"code": code, "message": message})
 
     runtime_strategy = manager.get(runtime_name)
     payload = _describe_runtime_strategy(runtime_strategy, runtime_name, record_id)
@@ -529,7 +552,10 @@ async def _persist_registered_strategy(
             fallback["id"] = record_id
         payload = fallback
 
-    return {"strategy": payload}
+    response: dict[str, Any] = {"strategy": payload}
+    if auto_start_failed and warnings:
+        response["warnings"] = warnings
+    return response
 
 
 def _apply_optional_attributes(
