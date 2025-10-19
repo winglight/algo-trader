@@ -26,9 +26,9 @@ def test_performance_service_summary_and_listing():
         slug = "strat"
         await service.update_on_fill(
             strategy_pk,
-            FillEvent(
-                strategy_id=strategy_pk,
-                strategy_slug=slug,
+                FillEvent(
+                    strategy_id=strategy_pk,
+                    strategy_name=slug,
                 timestamp=base_time - timedelta(minutes=10),
                 quantity=1,
                 price=100,
@@ -39,9 +39,9 @@ def test_performance_service_summary_and_listing():
         )
         await service.update_on_fill(
             strategy_pk,
-            FillEvent(
-                strategy_id=strategy_pk,
-                strategy_slug=slug,
+                FillEvent(
+                    strategy_id=strategy_pk,
+                    strategy_name=slug,
                 timestamp=base_time - timedelta(minutes=5),
                 quantity=1,
                 price=95,
@@ -92,9 +92,9 @@ def test_metrics_scheduler_refreshes_realtime_metrics():
         slug = "strat"
         await service.update_on_fill(
             strategy_pk,
-            FillEvent(
-                strategy_id=strategy_pk,
-                strategy_slug=slug,
+                FillEvent(
+                    strategy_id=strategy_pk,
+                    strategy_name=slug,
                 timestamp=base_time,
                 quantity=1,
                 price=101,
@@ -102,7 +102,7 @@ def test_metrics_scheduler_refreshes_realtime_metrics():
                 pnl=5.0,
             ),
         )
-        await scheduler.start_realtime_metrics(strategy_pk, slug=slug)
+        await scheduler.start_realtime_metrics(strategy_pk)
         await asyncio.sleep(0.2)
         await scheduler.shutdown()
         return (

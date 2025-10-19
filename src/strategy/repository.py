@@ -86,6 +86,12 @@ class StrategyRecord:
         if self.db_id is None:
             object.__setattr__(self, "db_id", self.id)
 
+    @property
+    def name(self) -> str:
+        """Return the runtime name associated with the strategy instance."""
+
+        return self.title
+
 
 
     def to_config(self) -> StrategyConfigModel:
@@ -520,9 +526,38 @@ class StrategyRepository(BaseRepository):
             return None
         return record.to_config()
 
-    async def get_record(self, record_id: int) -> StrategyRecord | None:
-        row = await self.fetch_one("SELECT * FROM strategies WHERE id = ?", (record_id,))
-        
+    async def get_record(self, record_id: int | str) -> StrategyRecord | None:
+        await self._ensure_schema()
+        identifier: int | None = None
+        if isinstance(record_id, int):
+            identifier = record_id
+        else:
+            text = (record_id or "").strip()
+            if not text:
+                return None
+            if text.isdigit():
+                identifier = int(text)
+            else:
+                return await self.get_by_title(text)
+
+        if identifier is None:
+            return None
+
+        row = await self.fetch_one("SELECT * FROM strategies WHERE id = ?", (identifier,))
+
+        if row is None:
+            return None
+        return self._row_to_record(row)
+
+    async def get_by_title(self, title: str) -> StrategyRecord | None:
+        await self._ensure_schema()
+        normalised = (title or "").strip()
+        if not normalised:
+            return None
+        row = await self.fetch_one(
+            "SELECT * FROM strategies WHERE title = ? ORDER BY updated_at DESC, id DESC LIMIT 1",
+            (normalised,),
+        )
         if row is None:
             return None
         return self._row_to_record(row)
