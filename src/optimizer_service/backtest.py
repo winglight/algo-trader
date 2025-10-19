@@ -109,6 +109,21 @@ class _MomentumSimulator(_StrategySimulator):
         return _vectorized_simulation(dataset, parameters, mean_reversion=False)
 
 
+class _VectorSignalSimulator(_StrategySimulator):
+    """Simulator for the VECTOR_SIGNAL_ENGINE strategy identifier."""
+
+    def __init__(self) -> None:
+        self._delegate = _MomentumSimulator()
+
+    def run(self, dataset: BacktestDataset, parameters: Mapping[str, object]) -> BacktestRun:
+        return self._delegate.run(dataset, parameters)
+
+    def run_many(
+        self, dataset: BacktestDataset, parameters: Iterable[Mapping[str, object]]
+    ) -> Sequence[BacktestRun]:
+        return self._delegate.run_many(dataset, parameters)
+
+
 def _simulate_signals(
     dataset: BacktestDataset,
     parameters: Mapping[str, object],
@@ -486,6 +501,7 @@ class GridSearchBacktestEngine:
         self._simulators = dict(simulators or {
             "mean-reversion": _MeanReversionSimulator(),
             "momentum": _MomentumSimulator(),
+            "VECTOR_SIGNAL_ENGINE": _VectorSignalSimulator(),
         })
         self._loader = loader
         self._strategy_bindings: dict[str, str] = {}
