@@ -19,11 +19,24 @@ __all__ = [
 ]
 
 
+def _normalise_strategy_key(strategy_id: int | str) -> str:
+    """Return a canonical key for metrics storage."""
+
+    if isinstance(strategy_id, int):
+        return f"id:{strategy_id}"
+    text = str(strategy_id).strip()
+    if not text:
+        raise ValueError("strategy identifier cannot be empty")
+    if text.isdigit():
+        return f"id:{int(text)}"
+    return f"slug:{text}"
+
+
 @dataclass(slots=True)
 class FillEvent:
     """A trade fill emitted by a running strategy."""
 
-    strategy_id: str
+    strategy_id: int | str
     timestamp: datetime
     quantity: float
     price: float
@@ -31,6 +44,7 @@ class FillEvent:
     pnl: float
     order_id: str | None = None
     metadata: Mapping[str, Any] | None = None
+    strategy_slug: str | None = None
 
     def as_dict(self) -> Dict[str, Any]:
         payload = {
@@ -41,6 +55,11 @@ class FillEvent:
             "side": self.side,
             "pnl": self.pnl,
         }
+        slug = self.strategy_slug
+        if slug is None and isinstance(self.strategy_id, str):
+            slug = self.strategy_id
+        if slug:
+            payload["name"] = slug
         if self.order_id is not None:
             payload["order_id"] = self.order_id
         if self.metadata:
@@ -51,35 +70,41 @@ class FillEvent:
 class StrategyMetricsStore:
     """Interface for metrics persistence backends."""
 
-    async def set_realtime_metrics(self, strategy_id: str, metrics: Mapping[str, Any]) -> None:
+    async def set_realtime_metrics(
+        self, strategy_id: int | str, metrics: Mapping[str, Any]
+    ) -> None:
         raise NotImplementedError
 
-    async def get_realtime_metrics(self, strategy_id: str) -> Mapping[str, Any] | None:
+    async def get_realtime_metrics(
+        self, strategy_id: int | str
+    ) -> Mapping[str, Any] | None:
         raise NotImplementedError
 
-    async def set_runtime_snapshot(self, strategy_id: str, snapshot: Mapping[str, Any]) -> None:
+    async def set_runtime_snapshot(
+        self, strategy_id: int | str, snapshot: Mapping[str, Any]
+    ) -> None:
         raise NotImplementedError
 
     async def get_runtime_snapshot(
-        self, strategy_id: str
+        self, strategy_id: int | str
     ) -> Mapping[str, Any] | None:
         raise NotImplementedError
 
     async def set_performance_summary(
-        self, strategy_id: str, period: str, summary: Mapping[str, Any]
+        self, strategy_id: int | str, period: str, summary: Mapping[str, Any]
     ) -> None:
         raise NotImplementedError
 
     async def get_performance_summary(
-        self, strategy_id: str, period: str
+        self, strategy_id: int | str, period: str
     ) -> Mapping[str, Any] | None:
         raise NotImplementedError
 
-    async def append_fill(self, strategy_id: str, fill: FillEvent) -> None:
+    async def append_fill(self, strategy_id: int | str, fill: FillEvent) -> None:
         raise NotImplementedError
 
     async def list_fills(
-        self, strategy_id: str, *, start: datetime | None = None
+        self, strategy_id: int | str, *, start: datetime | None = None
     ) -> List[FillEvent]:
         raise NotImplementedError
 
@@ -93,39 +118,47 @@ class InMemoryMetricsStore(StrategyMetricsStore):
         self.fills: Dict[str, List[FillEvent]] = {}
         self.runtime: Dict[str, Dict[str, Any]] = {}
 
-    async def set_realtime_metrics(self, strategy_id: str, metrics: Mapping[str, Any]) -> None:
-        self.realtime[strategy_id] = dict(metrics)
+    def _key(self, strategy_id: int | str) -> str:
+        return _normalise_strategy_key(strategy_id)
 
-    async def get_realtime_metrics(self, strategy_id: str) -> Mapping[str, Any] | None:
-        return self.realtime.get(strategy_id)
+    async def set_realtime_metrics(
+        self, strategy_id: int | str, metrics: Mapping[str, Any]
+    ) -> None:
+        self.realtime[self._key(strategy_id)] = dict(metrics)
+
+    async def get_realtime_metrics(
+        self, strategy_id: int | str
+    ) -> Mapping[str, Any] | None:
+        return self.realtime.get(self._key(strategy_id))
 
     async def set_runtime_snapshot(
-        self, strategy_id: str, snapshot: Mapping[str, Any]
+        self, strategy_id: int | str, snapshot: Mapping[str, Any]
     ) -> None:
-        self.runtime[strategy_id] = dict(snapshot)
+        self.runtime[self._key(strategy_id)] = dict(snapshot)
 
     async def get_runtime_snapshot(
-        self, strategy_id: str
+        self, strategy_id: int | str
     ) -> Mapping[str, Any] | None:
-        return self.runtime.get(strategy_id)
+        return self.runtime.get(self._key(strategy_id))
 
     async def set_performance_summary(
-        self, strategy_id: str, period: str, summary: Mapping[str, Any]
+        self, strategy_id: int | str, period: str, summary: Mapping[str, Any]
     ) -> None:
-        self.performance.setdefault(strategy_id, {})[period] = dict(summary)
+        key = self._key(strategy_id)
+        self.performance.setdefault(key, {})[period] = dict(summary)
 
     async def get_performance_summary(
-        self, strategy_id: str, period: str
+        self, strategy_id: int | str, period: str
     ) -> Mapping[str, Any] | None:
-        return self.performance.get(strategy_id, {}).get(period)
+        return self.performance.get(self._key(strategy_id), {}).get(period)
 
-    async def append_fill(self, strategy_id: str, fill: FillEvent) -> None:
-        self.fills.setdefault(strategy_id, []).append(fill)
+    async def append_fill(self, strategy_id: int | str, fill: FillEvent) -> None:
+        self.fills.setdefault(self._key(strategy_id), []).append(fill)
 
     async def list_fills(
-        self, strategy_id: str, *, start: datetime | None = None
+        self, strategy_id: int | str, *, start: datetime | None = None
     ) -> List[FillEvent]:
-        events = self.fills.get(strategy_id, [])
+        events = self.fills.get(self._key(strategy_id), [])
         if start is None:
             return list(events)
         return [event for event in events if event.timestamp >= start]
@@ -148,10 +181,10 @@ class StrategyPerformanceService:
 
         return self._clock()
 
-    async def update_on_fill(self, strategy_id: str, fill: FillEvent) -> None:
+    async def update_on_fill(self, strategy_id: int | str, fill: FillEvent) -> None:
         await self._store.append_fill(strategy_id, fill)
 
-    async def summarize(self, strategy_id: str, period: str) -> Mapping[str, Any]:
+    async def summarize(self, strategy_id: int | str, period: str) -> Mapping[str, Any]:
         start = self._period_start(period)
         fills = await self._store.list_fills(strategy_id, start=start)
         summary = self._compute_summary(fills)
@@ -159,7 +192,7 @@ class StrategyPerformanceService:
         return summary
 
     async def list_orders(
-        self, strategy_id: str, period: str, page: int = 1, page_size: int = 50
+        self, strategy_id: int | str, period: str, page: int = 1, page_size: int = 50
     ) -> Mapping[str, Any]:
         start = self._period_start(period)
         fills = await self._store.list_fills(strategy_id, start=start)
@@ -174,23 +207,27 @@ class StrategyPerformanceService:
             "has_next": offset + page_size < len(fills),
         }
 
-    async def get_realtime_metrics(self, strategy_id: str) -> Mapping[str, Any] | None:
+    async def get_realtime_metrics(
+        self, strategy_id: int | str
+    ) -> Mapping[str, Any] | None:
         return await self._store.get_realtime_metrics(strategy_id)
 
-    async def publish_realtime_metrics(self, strategy_id: str, metrics: Mapping[str, Any]) -> None:
+    async def publish_realtime_metrics(
+        self, strategy_id: int | str, metrics: Mapping[str, Any]
+    ) -> None:
         await self._store.set_realtime_metrics(strategy_id, metrics)
 
     async def get_runtime_snapshot(
-        self, strategy_id: str
+        self, strategy_id: int | str
     ) -> Mapping[str, Any] | None:
         return await self._store.get_runtime_snapshot(strategy_id)
 
     async def publish_runtime_snapshot(
-        self, strategy_id: str, snapshot: Mapping[str, Any]
+        self, strategy_id: int | str, snapshot: Mapping[str, Any]
     ) -> None:
         await self._store.set_runtime_snapshot(strategy_id, snapshot)
 
-    async def refresh_runtime_snapshot(self, strategy_id: str) -> Mapping[str, Any]:
+    async def refresh_runtime_snapshot(self, strategy_id: int | str) -> Mapping[str, Any]:
         summary = await self.summarize(strategy_id, "day")
         refreshed_at = self.current_time()
         if refreshed_at.tzinfo is None:
@@ -277,7 +314,9 @@ class StrategyPerformanceService:
             "avg_trade_duration_seconds": avg_duration,
         }
 
-    async def get_visual_metrics(self, strategy_id: str, period: str) -> Mapping[str, Any]:
+    async def get_visual_metrics(
+        self, strategy_id: int | str, period: str
+    ) -> Mapping[str, Any]:
         start = self._period_start(period)
         fills = await self._store.list_fills(strategy_id, start=start)
         fills = sorted(fills, key=lambda item: item.timestamp)
@@ -295,7 +334,9 @@ class StrategyPerformanceService:
             "win_loss": win_loss,
         }
 
-    async def get_pnl_calendar(self, strategy_id: str, period: str) -> Mapping[str, Any]:
+    async def get_pnl_calendar(
+        self, strategy_id: int | str, period: str
+    ) -> Mapping[str, Any]:
         start = self._period_start(period)
         fills = await self._store.list_fills(strategy_id, start=start)
         fills = sorted(fills, key=lambda item: item.timestamp)
@@ -325,7 +366,7 @@ class StrategyPerformanceService:
 
     async def get_candles(
         self,
-        strategy_id: str,
+        strategy_id: int | str,
         *,
         interval: str = "5m",
         include_dom: bool = False,
@@ -532,31 +573,84 @@ class StrategyMetricsScheduler:
         self._interval = interval_seconds
         self._tasks: Dict[str, asyncio.Task[None]] = {}
         self._stop_signals: Dict[str, asyncio.Event] = {}
+        self._identities: Dict[str, tuple[int | str, str | None]] = {}
+        self._slug_lookup: Dict[str, str] = {}
+        self._id_lookup: Dict[int, str] = {}
 
-    async def start_realtime_metrics(self, strategy_id: str) -> None:
-        if strategy_id in self._tasks:
+    def _task_key(self, strategy_id: int | str, slug: str | None) -> str:
+        if isinstance(strategy_id, int):
+            return _normalise_strategy_key(strategy_id)
+        if isinstance(strategy_id, str):
+            text = strategy_id.strip()
+            if text.isdigit():
+                return _normalise_strategy_key(int(text))
+            if text:
+                return _normalise_strategy_key(text)
+        if slug:
+            return _normalise_strategy_key(slug)
+        raise ValueError("strategy identifier required")
+
+    def _resolve_key(self, strategy_id: int | str, slug: str | None) -> str | None:
+        if slug and slug in self._slug_lookup:
+            return self._slug_lookup[slug]
+        if isinstance(strategy_id, int) and strategy_id in self._id_lookup:
+            return self._id_lookup[strategy_id]
+        key = _normalise_strategy_key(strategy_id)
+        if key in self._tasks:
+            return key
+        return None
+
+    async def start_realtime_metrics(
+        self, strategy_id: int | str, *, slug: str | None = None
+    ) -> None:
+        key = self._task_key(strategy_id, slug)
+        if key in self._tasks:
             return
         stop_event = asyncio.Event()
-        self._stop_signals[strategy_id] = stop_event
-        task = asyncio.create_task(self._refresh_loop(strategy_id, stop_event))
-        self._tasks[strategy_id] = task
+        self._stop_signals[key] = stop_event
+        self._identities[key] = (strategy_id, slug)
+        if slug:
+            self._slug_lookup[slug] = key
+        if isinstance(strategy_id, int):
+            self._id_lookup[strategy_id] = key
+        task = asyncio.create_task(
+            self._refresh_loop(strategy_id, stop_event)
+        )
+        self._tasks[key] = task
 
-    async def stop_realtime_metrics(self, strategy_id: str) -> None:
-        stop_event = self._stop_signals.pop(strategy_id, None)
+    async def stop_realtime_metrics(
+        self, strategy_id: int | str, *, slug: str | None = None
+    ) -> None:
+        key = self._resolve_key(strategy_id, slug)
+        if key is None:
+            return
+        stop_event = self._stop_signals.pop(key, None)
         if stop_event is not None:
             stop_event.set()
-        task = self._tasks.pop(strategy_id, None)
+        task = self._tasks.pop(key, None)
         if task is not None:
             with suppress(asyncio.CancelledError):
                 await task
+        identity = self._identities.pop(key, None)
+        if identity is not None:
+            stored_id, stored_slug = identity
+            if isinstance(stored_id, int):
+                self._id_lookup.pop(stored_id, None)
+            if stored_slug:
+                self._slug_lookup.pop(stored_slug, None)
 
     async def shutdown(self) -> None:
-        for strategy_id in list(self._tasks):
-            await self.stop_realtime_metrics(strategy_id)
+        for key, (strategy_id, slug) in list(self._identities.items()):
+            await self.stop_realtime_metrics(strategy_id, slug=slug)
 
-    async def _refresh_loop(self, strategy_id: str, stop_event: asyncio.Event) -> None:
+    async def _refresh_loop(
+        self, strategy_id: int | str, stop_event: asyncio.Event
+    ) -> None:
+        target = strategy_id
+        if isinstance(strategy_id, str) and strategy_id.isdigit():
+            target = int(strategy_id)
         while not stop_event.is_set():
-            summary = await self._performance_service.summarize(strategy_id, "day")
-            await self._performance_service.publish_realtime_metrics(strategy_id, summary)
-            await self._performance_service.refresh_runtime_snapshot(strategy_id)
+            summary = await self._performance_service.summarize(target, "day")
+            await self._performance_service.publish_realtime_metrics(target, summary)
+            await self._performance_service.refresh_runtime_snapshot(target)
             await asyncio.sleep(self._interval)

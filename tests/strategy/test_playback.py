@@ -70,10 +70,12 @@ def test_strategy_playback_generates_orders_and_metrics():
     ]
 
     async def scenario():
-        await scheduler.start_realtime_metrics("mean")
-        report = await playback.run("mean", events)
+        strategy_pk = 404
+        slug = "mean"
+        await scheduler.start_realtime_metrics(strategy_pk, slug=slug)
+        report = await playback.run(slug, events)
         await asyncio.sleep(0.2)
-        realtime = await performance.get_realtime_metrics("mean")
+        realtime = await performance.get_realtime_metrics(strategy_pk)
         await runner.shutdown()
         await scheduler.shutdown()
         return report, realtime

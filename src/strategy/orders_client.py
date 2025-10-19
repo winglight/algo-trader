@@ -549,9 +549,32 @@ class OrdersEventBridge:
         if not order_id:
             return
         info = self._orders_by_id.setdefault(order_id, {})
-        strategy_id = payload.get("strategy") or payload.get("strategy_id")
-        if strategy_id:
-            info["strategy_id"] = str(strategy_id)
+        strategy_field = payload.get("strategy")
+        record_id = _coerce_optional_int(payload.get("strategy_id"))
+        slug = None
+        if isinstance(strategy_field, Mapping):
+            slug = _normalise_key(
+                strategy_field.get("slug") or strategy_field.get("name")
+            )
+            if record_id is None:
+                record_id = _coerce_optional_int(strategy_field.get("id"))
+        elif strategy_field is not None:
+            slug = _normalise_key(strategy_field)
+        if slug is None:
+            slug = _normalise_key(
+                payload.get("strategy_slug") or payload.get("strategy_name")
+            )
+        if slug is None:
+            text_id = _normalise_key(payload.get("strategy_id"))
+            if text_id and not text_id.isdigit():
+                slug = text_id
+        if record_id is not None:
+            info["strategy_record_id"] = record_id
+            info["strategy_id"] = record_id
+        elif slug is not None:
+            info["strategy_id"] = slug
+        if slug is not None:
+            info["strategy_slug"] = slug
         if payload.get("side"):
             info["side"] = str(payload.get("side"))
         if payload.get("symbol"):
@@ -573,8 +596,10 @@ class OrdersEventBridge:
             info = self._orders_by_ib[ib_id]
         if not info:
             return
-        strategy_id = info.get("strategy_id")
-        if not strategy_id:
+        record_id = info.get("strategy_record_id")
+        slug = info.get("strategy_slug")
+        strategy_id = record_id if record_id is not None else slug
+        if strategy_id is None:
             return
         quantity = _coerce_float(payload.get("fill_delta"))
         if quantity is None or abs(quantity) < 1e-9:
@@ -598,27 +623,29 @@ class OrdersEventBridge:
         if symbol:
             metadata["symbol"] = symbol
         fill_event = FillEvent(
-            strategy_id=str(strategy_id),
+            strategy_id=strategy_id,
             timestamp=timestamp,
             quantity=abs(quantity),
             price=price or 0.0,
             side=str(side).upper(),
             pnl=0.0,
             metadata=metadata,
+            strategy_slug=slug,
         )
-        await self._performance.update_on_fill(str(strategy_id), fill_event)
+        await self._performance.update_on_fill(strategy_id, fill_event)
         risk_manager = self._risk_manager
         if risk_manager is not None and symbol:
             side_norm = str(side).upper()
             signed = abs(quantity) if side_norm == "BUY" else -abs(quantity)
-            net = self._positions.get(str(strategy_id), 0.0) + signed
+            position_key = _strategy_position_key(record_id, slug)
+            net = self._positions.get(position_key, 0.0) + signed
             if abs(net) < 1e-9:
-                self._positions.pop(str(strategy_id), None)
+                self._positions.pop(position_key, None)
             else:
-                self._positions[str(strategy_id)] = net
+                self._positions[position_key] = net
             try:
                 await risk_manager.record_execution(
-                    str(strategy_id),
+                    str(slug or strategy_id),
                     symbol=str(symbol),
                     net_position=net,
                 )
@@ -668,6 +695,22 @@ def _coerce_float(value: Any) -> float | None:
         return None
 
 
+def _coerce_optional_int(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        if not text or not text.isdigit():
+            return None
+        return int(text)
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _normalise_key(value: Any) -> str | None:
     if value is None:
         return None
@@ -690,4 +733,12 @@ def _parse_timestamp(value: Any) -> datetime:
     else:
         timestamp = timestamp.astimezone(timezone.utc)
     return timestamp
+
+
+def _strategy_position_key(record_id: int | None, slug: str | None) -> str:
+    if record_id is not None:
+        return f"id:{record_id}"
+    if slug:
+        return f"slug:{slug}"
+    return "unknown"
 

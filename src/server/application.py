@@ -44,7 +44,12 @@ from .orders import OrderServiceClient
 from .optimizer import OptimizerServiceClient
 from .risk import RiskServiceClient
 from .strategy import StrategyServiceClient
-from .config import AppSettings, load_app_settings, _merge_managed_services_with_discovery
+from .config import (
+    AppSettings,
+    ServiceDocConfig,
+    load_app_settings,
+    _merge_managed_services_with_discovery,
+)
 from .environment import ensure_server_env_loaded
 from .anyio_compat import register_asyncio_loop
 from .middleware import (
@@ -495,18 +500,49 @@ def create_app(
         settings = load_app_settings(discovered_services=discovered_services)
     else:
         discovered_settings = load_app_settings(discovered_services=discovered_services)
+        def _pick(preferred, discovered):
+            return preferred or discovered
+
+        merged_service_docs: dict[str, ServiceDocConfig] = {
+            doc.name: doc for doc in discovered_settings.service_docs
+        }
+        for doc in settings.service_docs:
+            merged_service_docs.setdefault(doc.name, doc)
+
         settings = replace(
             settings,
-            account_service_url=discovered_settings.account_service_url,
-            orders_service_url=discovered_settings.orders_service_url,
-            market_data_service_url=discovered_settings.market_data_service_url,
-            risk_service_url=discovered_settings.risk_service_url,
-            strategy_service_url=discovered_settings.strategy_service_url,
-            optimizer_service_url=discovered_settings.optimizer_service_url,
-            service_docs=discovered_settings.service_docs,
-            websocket_channels=discovered_settings.websocket_channels,
-            websocket_channel_mappings=discovered_settings.websocket_channel_mappings,
-            managed_services=discovered_settings.managed_services,
+            account_service_url=_pick(
+                settings.account_service_url, discovered_settings.account_service_url
+            ),
+            orders_service_url=_pick(
+                settings.orders_service_url, discovered_settings.orders_service_url
+            ),
+            market_data_service_url=_pick(
+                settings.market_data_service_url,
+                discovered_settings.market_data_service_url,
+            ),
+            risk_service_url=_pick(
+                settings.risk_service_url, discovered_settings.risk_service_url
+            ),
+            strategy_service_url=_pick(
+                settings.strategy_service_url,
+                discovered_settings.strategy_service_url,
+            ),
+            optimizer_service_url=_pick(
+                settings.optimizer_service_url,
+                discovered_settings.optimizer_service_url,
+            ),
+            service_docs=tuple(merged_service_docs.values()),
+            websocket_channels=_pick(
+                settings.websocket_channels, discovered_settings.websocket_channels
+            ),
+            websocket_channel_mappings=_pick(
+                settings.websocket_channel_mappings,
+                discovered_settings.websocket_channel_mappings,
+            ),
+            managed_services=_pick(
+                settings.managed_services, discovered_settings.managed_services
+            ),
         )
 
     merged_bootstrap, bootstrap_discovered = _sync_discovered_managed_services(
@@ -852,9 +888,14 @@ def create_app(
     )
     app.state.backfill_manager = backfill_manager
 
+    from .routes import account as account_routes
+
     account_client = resources.account_client
     if account_client is None and settings.account_service_url:
-        account_client = AccountServiceClient(
+        account_client_cls = getattr(
+            account_routes, "AccountServiceClient", AccountServiceClient
+        )
+        account_client = account_client_cls(
             settings.account_service_url,
             timeout=settings.account_request_timeout,
         )

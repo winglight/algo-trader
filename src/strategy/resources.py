@@ -319,6 +319,8 @@ class StrategyServiceResources:
     _strategy_configs: dict[str, StrategyConfigModel] = field(
         default_factory=dict, init=False, repr=False
     )
+    _strategy_db_ids: dict[str, int] = field(default_factory=dict, init=False, repr=False)
+    _strategy_slugs: dict[int, str] = field(default_factory=dict, init=False, repr=False)
 
     def initialise(self, settings: "StrategyServiceSettings | None" = None) -> None:
         if settings is not None:
@@ -502,6 +504,7 @@ class StrategyServiceResources:
             except StrategyRegistrationError:
                 continue
             self._strategy_configs[strategy.name] = config
+            self._record_strategy_identity(strategy.name, config.id)
             loaded.append(strategy.name)
         await self.refresh_risk_settings()
         return loaded
@@ -510,15 +513,40 @@ class StrategyServiceResources:
         if self.risk_repository is None or self.risk_manager is None:
             return
         records = await self.risk_repository.list()
-        configs = [
-            _record_to_risk_config(record)
-            for record in records
-            if record is not None
-        ]
+        configs: list[StrategyRiskConfig] = []
+        for record in records:
+            if record is None:
+                continue
+            slug = self.get_strategy_slug(record.strategy_id)
+            configs.append(_record_to_risk_config(record, slug=slug))
         self.risk_manager.configure_strategies(configs)
 
     def get_strategy_config(self, strategy_id: str) -> StrategyConfigModel | None:
         return self._strategy_configs.get(strategy_id)
+
+    def get_strategy_db_id(self, strategy_id: str) -> int | None:
+        return self._strategy_db_ids.get(strategy_id)
+
+    def get_strategy_slug(self, identifier: int | str | None) -> str | None:
+        if identifier is None:
+            return None
+        if isinstance(identifier, int):
+            return self._strategy_slugs.get(identifier)
+        text = str(identifier).strip()
+        if not text:
+            return None
+        if text.isdigit():
+            return self._strategy_slugs.get(int(text))
+        return text
+
+    def _record_strategy_identity(
+        self, slug: str, identifier: int | None
+    ) -> None:
+        if not slug:
+            return
+        if identifier is not None:
+            self._strategy_db_ids[slug] = int(identifier)
+            self._strategy_slugs[int(identifier)] = slug
 
     def _strategy_metadata_payload(self, strategy_id: str) -> Mapping[str, str]:
         metadata: dict[str, str] = {}
@@ -637,6 +665,21 @@ class StrategyServiceResources:
         if self.performance_service is None:
             return
 
+        config = self.get_strategy_config(strategy.name)
+        if config is None and self.repository is not None:
+            try:
+                record = await self.repository.get_record_by_slug(strategy.name)
+            except Exception:  # pragma: no cover - defensive fallback
+                record = None
+            if record is not None:
+                config = record.to_config()
+                self._strategy_configs[strategy.name] = config
+                self._record_strategy_identity(strategy.name, config.id)
+        db_id = config.id if config and config.id is not None else None
+        strategy_identifier: int | str = (
+            int(db_id) if db_id is not None else strategy.name
+        )
+
         timestamp = datetime.now(timezone.utc)
         for index, order in enumerate(orders):
             try:
@@ -666,15 +709,16 @@ class StrategyServiceResources:
             }
 
             fill = FillEvent(
-                strategy_id=strategy.name,
+                strategy_id=strategy_identifier,
                 timestamp=timestamp,
                 quantity=quantity,
                 price=price,
                 side=side.upper(),
                 pnl=pnl,
                 metadata=metadata or None,
+                strategy_slug=strategy.name,
             )
-            await self.performance_service.update_on_fill(strategy.name, fill)
+            await self.performance_service.update_on_fill(strategy_identifier, fill)
 
     def _ensure_dom_service(self) -> None:
         if self.dom_service is not None:
@@ -706,7 +750,9 @@ class StrategyServiceResources:
         self.shared_dependencies["dom_service"] = service
 
 
-def _record_to_risk_config(record: StrategyRiskSettingsRecord) -> StrategyRiskConfig:
+def _record_to_risk_config(
+    record: StrategyRiskSettingsRecord, *, slug: str | None = None
+) -> StrategyRiskConfig:
     max_position = (
         float(record.max_position)
         if record.max_position is not None
@@ -724,8 +770,9 @@ def _record_to_risk_config(record: StrategyRiskSettingsRecord) -> StrategyRiskCo
             stop_timeout = float(record.loss_duration_minutes) * 60.0
         except (TypeError, ValueError):  # pragma: no cover - defensive
             stop_timeout = None
+    strategy_identifier = slug or str(record.strategy_id)
     return StrategyRiskConfig(
-        strategy_id=str(record.strategy_id),
+        strategy_id=strategy_identifier,
         max_position=max_position,
         max_trade_quantity=max_trade_quantity,
         max_daily_loss=max_daily_loss,
