@@ -673,7 +673,7 @@ function RiskRuleEditorModal({
     const maxUnrealizedPctNumber = parseNullableNumber(form.lossLimit.percent);
 
     const payload: UpsertRiskRuleInput = {
-      ruleUid: rule?.id,
+      ruleId: rule?.id,
       symbol: form.symbol.trim() || null,
       enabled: form.enabled,
       type: form.type,

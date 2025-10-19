@@ -62,18 +62,18 @@ async def list_risk_rules(
 
 
 @router.get(
-    "/rules/{rule_uid}",
+    "/rules/{rule_id}",
     response_model=RiskRuleResponse,
     summary="Get a single risk rule",
 )
 async def get_risk_rule(
-    rule_uid: str,
+    rule_id: str,
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> RiskRuleResponse:
     client = _get_risk_client(request)
     try:
-        return await client.get_rule(rule_uid)
+        return await client.get_rule(rule_id)
     except RiskServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -84,12 +84,12 @@ async def get_risk_rule(
 
 
 @router.get(
-    "/rules/{rule_uid}/events",
+    "/rules/{rule_id}/events",
     response_model=RiskEventsResponse,
     summary="List recent events for a risk rule",
 )
 async def list_risk_rule_events(
-    rule_uid: str,
+    rule_id: str,
     request: Request,
     limit: int | None = Query(
         None,
@@ -105,7 +105,7 @@ async def list_risk_rule_events(
 ) -> RiskEventsResponse:
     client = _get_risk_client(request)
     try:
-        return await client.list_rule_events(rule_uid, limit=limit, action=action)
+        return await client.list_rule_events(rule_id, limit=limit, action=action)
     except RiskServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -139,24 +139,24 @@ async def create_risk_rule(
 
 
 @router.put(
-    "/rules/{rule_uid}",
+    "/rules/{rule_id}",
     response_model=RiskRuleResponse,
     summary="Update an existing risk rule",
 )
 async def update_risk_rule(
-    rule_uid: str,
+    rule_id: str,
     payload: RiskRulePayload,
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> RiskRuleResponse:
-    if payload.uid != rule_uid:
+    if payload.rule_id != rule_id:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
-            detail="Payload rule_uid does not match path parameter",
+            detail="Payload rule_id does not match path parameter",
         )
     client = _get_risk_client(request)
     try:
-        return await client.update_rule(rule_uid, payload)
+        return await client.update_rule(rule_id, payload)
     except RiskServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -167,18 +167,18 @@ async def update_risk_rule(
 
 
 @router.delete(
-    "/rules/{rule_uid}",
+    "/rules/{rule_id}",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Delete a risk rule",
 )
 async def delete_risk_rule(
-    rule_uid: str,
+    rule_id: str,
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> Response:
     client = _get_risk_client(request)
     try:
-        await client.delete_rule(rule_uid)
+        await client.delete_rule(rule_id)
     except RiskServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

@@ -65,7 +65,7 @@ class AtrTrailingConfig:
 class RiskRule:
     """Declarative risk constraint applied to one or multiple symbols."""
 
-    uid: str
+    rule_id: str
     symbol: str | None
     enabled: bool = True
     position_limit: PositionLimit | None = None
@@ -85,12 +85,6 @@ class RiskRule:
 
     def matches(self, symbol: str) -> bool:
         return self.symbol in (None, symbol)
-
-    @property
-    def rule_id(self) -> str:  # pragma: no cover - compatibility shim
-        """Alias retained for backward compatibility with legacy naming."""
-
-        return self.uid
 
 
 class RiskEventLevel(str, Enum):
@@ -125,22 +119,10 @@ class RiskAction:
 class RiskEvent:
     """Structured risk event produced after evaluation."""
 
-    rule_uid: str
+    rule_id: str
     symbol: str
     message: str
     level: RiskEventLevel
     created_at: datetime
     metrics: Mapping[str, float | int | str | None] | None = None
     actions: Sequence[RiskAction] = ()
-
-    @property
-    def rule_id(self) -> str:  # pragma: no cover - compatibility shim
-        """Alias retained for components that still expect ``rule_id``."""
-
-        return self.rule_uid
-
-    @property
-    def uid(self) -> str:  # pragma: no cover - convenience alias
-        """Canonical accessor mirroring :class:`RiskRule` identifiers."""
-
-        return self.rule_uid

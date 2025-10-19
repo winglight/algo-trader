@@ -157,8 +157,8 @@ class RiskRuleRepository(BaseRepository):
         rows = await self.fetch_all("SELECT * FROM risk_rules ORDER BY id ASC")
         return [self._from_row(row) for row in rows]
 
-    async def get_rule(self, uid: str) -> RiskRule | None:
-        row = await self._fetch_by_identifier(uid)
+    async def get_rule(self, rule_id: str) -> RiskRule | None:
+        row = await self._fetch_by_identifier(rule_id)
         if row is None:
             return None
         return self._from_row(row)
@@ -205,11 +205,6 @@ class RiskRuleRepository(BaseRepository):
         ]
 
         target_id = rule.db_id
-        if target_id is None:
-            try:
-                target_id = int(rule.uid)
-            except (TypeError, ValueError):
-                target_id = None
         if target_id is None and rule.symbol:
             existing = await self.get_rule(rule.symbol)
             if existing is not None:
@@ -250,14 +245,9 @@ class RiskRuleRepository(BaseRepository):
             payload["rule_type"],
             payload["notes"],
         ]
-        result = await self.execute(insert_sql, insert_params)
+        await self.execute(insert_sql, insert_params)
 
-        refreshed = None
-        last_identifier = getattr(result, "lastrowid", None)
-        if last_identifier is not None:
-            refreshed = await self.get_rule(str(last_identifier))
-        if refreshed is None:
-            refreshed = await self.get_rule(rule.symbol or "")
+        refreshed = await self.get_rule(rule.symbol or "")
         if refreshed is None:  # pragma: no cover - defensive
             fallback = await self.fetch_one(
                 "SELECT * FROM risk_rules ORDER BY id DESC LIMIT 1"
@@ -267,8 +257,8 @@ class RiskRuleRepository(BaseRepository):
             return self._from_row(fallback)
         return refreshed
 
-    async def delete_rule(self, uid: str) -> None:
-        row = await self._fetch_by_identifier(uid)
+    async def delete_rule(self, rule_id: str) -> None:
+        row = await self._fetch_by_identifier(rule_id)
         if row is None:
             return
         identifier = row.get("id")
@@ -308,13 +298,9 @@ class RiskRuleRepository(BaseRepository):
         except (TypeError, ValueError):
             max_time_span = None
         identifier = data.get("id")
-        rule_identifier = (
-            str(identifier)
-            if identifier is not None
-            else str(data.get("symbol"))
-        )
+        rule_identifier = str(identifier) if identifier is not None else str(data.get("symbol"))
         return RiskRule(
-            uid=rule_identifier,
+            rule_id=rule_identifier,
             symbol=symbol,
             enabled=enabled,
             position_limit=_deserialize_position_limit(data.get("position_limit")),
