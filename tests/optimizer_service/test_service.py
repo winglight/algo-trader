@@ -4,6 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from datetime import datetime, timezone
+
 from src.database.engine import create_async_engine
 from src.database.settings import DatabaseSettings
 from src.optimizer_service import (
@@ -108,19 +110,23 @@ async def test_submit_job_enqueues_task() -> None:
             features={},
         ),
         metadata={"window": 20},
+        optimizer_plan_id="plan-basic",
         plan_id="plan-basic",
     )
 
     snapshot = await service.submit_job(request)
 
     assert snapshot.status is OptimizerJobStatus.PENDING
+    assert snapshot.optimizer_plan_id == "plan-basic"
     assert snapshot.plan_id == "plan-basic"
     assert service.queue.size() == 1
 
     message = await service.queue.dequeue()
     assert message.payload["id"] == snapshot.id
-    assert message.payload["plan_id"] == "plan-basic"
+    assert message.payload["optimizer_plan_id"] == "plan-basic"
+    assert message.payload.get("plan_id", "plan-basic") == "plan-basic"
     assert message.payload["metadata"]["plan_id"] == "plan-basic"
+    assert message.payload["metadata"]["optimizer_plan_id"] == "plan-basic"
     await service.queue.ack(message.id)
 
 
@@ -139,6 +145,7 @@ async def test_worker_processes_job_and_publishes_progress() -> None:
             features={},
         ),
         metadata={"lookback": 50},
+        optimizer_plan_id="plan-progress",
         plan_id="plan-progress",
     )
 
@@ -169,7 +176,8 @@ async def test_worker_processes_job_and_publishes_progress() -> None:
     assert settings.progress_channel in channels
     assert settings.result_channel in channels
     assert any(
-        message[1]["plan_id"] == "plan-progress" for message in publisher.messages
+        message[1]["optimizer_plan_id"] == "plan-progress"
+        for message in publisher.messages
     )
     assert any(
         message[1]["progress"] > 0.5
@@ -267,8 +275,10 @@ async def test_run_plan_enqueues_job_and_updates_report() -> None:
 
     message = await service.queue.dequeue()
     assert message.payload["id"] == response.report.job_id
-    assert message.payload["plan_id"] == plan.id
+    assert message.payload["optimizer_plan_id"] == plan.id
+    assert message.payload.get("plan_id", plan.id) == plan.id
     assert message.payload["metadata"]["plan_id"] == plan.id
+    assert message.payload["metadata"]["optimizer_plan_id"] == plan.id
 
     await service.handle_queue_message(message)
     await service.queue.ack(message.id)
@@ -317,7 +327,8 @@ async def test_run_plan_without_strategy_uses_default_identifier() -> None:
     message = await service.queue.dequeue()
     assert message.payload["strategy_id"] == _SIMULATOR_STRATEGY_ID
     assert message.payload["metadata"]["strategy"] == _SIMULATOR_STRATEGY_ID
-    assert message.payload["plan_id"] == plan.id
+    assert message.payload["optimizer_plan_id"] == plan.id
+    assert message.payload.get("plan_id", plan.id) == plan.id
 
     await service.handle_queue_message(message)
     await service.queue.ack(message.id)
@@ -347,7 +358,8 @@ async def test_service_startup_restores_plan_identifier() -> None:
     request = OptimizerJobRequest(
         strategy_id="mean-reversion",
         parameter_space=OptimizerParameterSpace(base={"alpha": [0.1]}, features={}),
-        metadata={"plan_id": "plan-xyz"},
+        metadata={"plan_id": "plan-xyz", "optimizer_plan_id": "plan-xyz"},
+        optimizer_plan_id="plan-xyz",
         plan_id="plan-xyz",
     )
 
@@ -359,6 +371,7 @@ async def test_service_startup_restores_plan_identifier() -> None:
 
     reloaded = await restored.get_job(snapshot.id)
     assert reloaded is not None
+    assert reloaded.optimizer_plan_id == "plan-xyz"
     assert reloaded.plan_id == "plan-xyz"
 
     await engine.dispose()

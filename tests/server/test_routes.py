@@ -1036,7 +1036,10 @@ def strategy_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
 @pytest.fixture()
 def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
     job_payload = {
+        "id": "demo-job",
         "job_id": "demo-job",
+        "legacy_job_id": "demo-job",
+        "optimizer_plan_id": "plan-1",
         "plan_id": "plan-1",
         "strategy_id": "mean-reversion",
         "objective": "sharpe",
@@ -1044,7 +1047,12 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
         "progress": 1.0,
         "created_at": "2024-06-14T00:00:00+00:00",
         "updated_at": "2024-06-14T00:05:00+00:00",
-        "metadata": {"requested_by": "qa", "symbol": "ESM4", "plan_id": "plan-1"},
+        "metadata": {
+            "requested_by": "qa",
+            "symbol": "ESM4",
+            "plan_id": "plan-1",
+            "optimizer_plan_id": "plan-1",
+        },
         "parameter_space": {"base": {"lookback": [5, 10]}, "features": {}},
         "result": {
             "best_parameters": {"lookback": 5},
@@ -1054,7 +1062,9 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
         },
     }
     result_payload = {
+        "id": "demo-job",
         "job_id": "demo-job",
+        "optimizer_plan_id": "plan-1",
         "plan_id": "plan-1",
         "status": "completed",
         "result": job_payload["result"],
@@ -1750,14 +1760,20 @@ def test_optimizer_proxy_routes(
             "strategy_id": "mean-reversion",
             "parameter_space": {"base": {"lookback": [5, 10]}},
             "objective": "sharpe",
-            "metadata": {"requested_by": "qa", "plan_id": "plan-1"},
+            "metadata": {
+                "requested_by": "qa",
+                "plan_id": "plan-1",
+                "optimizer_plan_id": "plan-1",
+            },
+            "optimizer_plan_id": "plan-1",
             "plan_id": "plan-1",
         },
         headers=headers,
     )
     assert submission.status_code == 202
     job_payload = submission.json()["job"]
-    assert job_payload["job_id"] == "demo-job"
+    assert job_payload["id"] == "demo-job"
+    assert job_payload["optimizer_plan_id"] == "plan-1"
     assert job_payload["plan_id"] == "plan-1"
     assert job_payload["status"] == "completed"
 
@@ -1773,12 +1789,16 @@ def test_optimizer_proxy_routes(
 
     detail = client.get("/optimizer/tasks/demo-job", headers=headers)
     assert detail.status_code == 200
-    assert detail.json()["job"]["progress"] == 1.0
+    detail_payload = detail.json()["job"]
+    assert detail_payload["progress"] == 1.0
+    assert detail_payload["optimizer_plan_id"] == "plan-1"
 
     result = client.get("/optimizer/tasks/demo-job/result", headers=headers)
     assert result.status_code == 200
-    assert result.json()["result"]["best_parameters"]["lookback"] == 5
-    assert result.json()["plan_id"] == "plan-1"
+    result_body = result.json()
+    assert result_body["result"]["best_parameters"]["lookback"] == 5
+    assert result_body["optimizer_plan_id"] == "plan-1"
+    assert result_body["plan_id"] == "plan-1"
 
     stop_response = client.post(
         "/optimizer/tasks/demo-job/stop",

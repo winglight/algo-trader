@@ -177,32 +177,42 @@ class OptimizerJobRequest:
     parameter_space: OptimizerParameterSpace
     objective: str = "sharpe"
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    id: str | None = None
+    optimizer_plan_id: str | None = None
     plan_id: str | None = None
     job_id: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.parameter_space, OptimizerParameterSpace):
             self.parameter_space = OptimizerParameterSpace.from_raw(self.parameter_space)
+        if self.id is not None:
+            self.id = str(self.id)
+        if self.optimizer_plan_id is not None:
+            self.optimizer_plan_id = str(self.optimizer_plan_id)
+        if self.plan_id is not None and self.optimizer_plan_id is None:
+            self.optimizer_plan_id = str(self.plan_id)
+        if self.job_id is not None:
+            self.job_id = str(self.job_id)
 
 
 @dataclass(slots=True)
 class OptimizerTaskDefinition:
     """Task metadata stored on the queue for asynchronous execution."""
 
+    id: str
     strategy_id: str
     parameter_space: OptimizerParameterSpace
     objective: str
     metadata: Mapping[str, Any]
+    optimizer_plan_id: str | None = None
     plan_id: str | None = None
     legacy_job_id: str | None = None
     enqueued_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
-    id: str = ""
-    job_id: str | None = None
 
     def to_payload(self) -> dict[str, Any]:
         """Convert the task definition into a serialisable mapping."""
 
-        identifier = self.id or self.legacy_job_id or self.job_id or ""
+        identifier = self.id or self.legacy_job_id or ""
         payload: dict[str, Any] = {
             "id": identifier,
             "strategy_id": self.strategy_id,
@@ -210,23 +220,28 @@ class OptimizerTaskDefinition:
             "metadata": dict(self.metadata),
             "parameter_space": self.parameter_space.as_dict(),
             "enqueued_at": self.enqueued_at.isoformat(),
-            "plan_id": self.plan_id,
+            "optimizer_plan_id": self.optimizer_plan_id,
         }
+        if self.optimizer_plan_id is None and self.plan_id is not None:
+            payload.setdefault("plan_id", self.plan_id)
         if self.legacy_job_id is not None:
             payload["legacy_job_id"] = self.legacy_job_id
-        if self.job_id is not None:
-            payload.setdefault("job_id", self.job_id)
-        else:
-            payload.setdefault("job_id", identifier)
+            payload.setdefault("job_id", self.legacy_job_id)
+        payload.setdefault("job_id", identifier)
         return payload
 
     def __post_init__(self) -> None:
         if not isinstance(self.parameter_space, OptimizerParameterSpace):
             self.parameter_space = OptimizerParameterSpace.from_raw(self.parameter_space)
-        if not self.id and self.job_id:
-            self.id = str(self.job_id)
-        if self.job_id and not self.legacy_job_id:
-            self.legacy_job_id = str(self.job_id)
+        if not self.id and self.legacy_job_id:
+            self.id = str(self.legacy_job_id)
+        self.id = str(self.id)
+        if self.optimizer_plan_id is not None:
+            self.optimizer_plan_id = str(self.optimizer_plan_id)
+        if self.plan_id is not None and self.optimizer_plan_id is None:
+            self.optimizer_plan_id = str(self.plan_id)
+        if self.legacy_job_id is not None:
+            self.legacy_job_id = str(self.legacy_job_id)
 
     @classmethod
     def from_payload(cls, payload: Mapping[str, Any]) -> "OptimizerTaskDefinition":
@@ -239,7 +254,6 @@ class OptimizerTaskDefinition:
                 identifier = payload.get("job_id")
             if identifier is None:
                 raise KeyError("id")
-            job_id = str(identifier)
             strategy_id = str(payload["strategy_id"])
         except KeyError as exc:  # pragma: no cover - defensive
             raise ValueError("invalid optimizer task payload") from exc
@@ -262,15 +276,19 @@ class OptimizerTaskDefinition:
             enqueued_at = datetime.now(timezone.utc)
 
         return cls(
-            id=str(job_id) if job_id is not None else "",
+            id=str(identifier),
             strategy_id=strategy_id,
             objective=objective,
             metadata=dict(metadata_raw),
             parameter_space=parameter_space,
+            optimizer_plan_id=(
+                str(payload.get("optimizer_plan_id"))
+                if payload.get("optimizer_plan_id") is not None
+                else None
+            ),
             plan_id=str(payload.get("plan_id")) if payload.get("plan_id") is not None else None,
             legacy_job_id=str(legacy) if legacy is not None else None,
             enqueued_at=enqueued_at,
-            job_id=str(payload.get("job_id")) if payload.get("job_id") is not None else None,
         )
 
 
@@ -278,10 +296,12 @@ class OptimizerTaskDefinition:
 class OptimizerJobEntity:
     """Representation of a persisted optimizer job."""
 
-    plan_id: str
     strategy_id: str
     objective: str
     parameter_space: OptimizerParameterSpace
+    id: str = ""
+    optimizer_plan_id: str | None = None
+    plan_id: str | None = None
     metadata: Mapping[str, Any] = field(default_factory=dict)
     status: OptimizerJobStatus = OptimizerJobStatus.PENDING
     progress: float = 0.0
@@ -289,18 +309,31 @@ class OptimizerJobEntity:
     updated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     result: "OptimizerJobResult | None" = None
     error: str | None = None
-    id: str | None = None
     legacy_job_id: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.parameter_space, OptimizerParameterSpace):
             self.parameter_space = OptimizerParameterSpace.from_raw(self.parameter_space)
+        if self.optimizer_plan_id is None and self.plan_id is not None:
+            self.optimizer_plan_id = str(self.plan_id)
+        if self.optimizer_plan_id is not None:
+            self.optimizer_plan_id = str(self.optimizer_plan_id)
+        if not self.id and self.legacy_job_id:
+            self.id = str(self.legacy_job_id)
+        if self.id:
+            self.id = str(self.id)
+        if self.plan_id is not None:
+            self.plan_id = str(self.plan_id)
+        if self.legacy_job_id is not None:
+            self.legacy_job_id = str(self.legacy_job_id)
 
     def snapshot(self) -> "OptimizerJobSnapshot":
-        identifier = str(self.id) if self.id is not None else (self.legacy_job_id or "")
+        identifier = self.id or self.legacy_job_id or ""
+        plan_identifier = self.optimizer_plan_id or self.plan_id or ""
         return OptimizerJobSnapshot(
             id=identifier,
-            plan_id=self.plan_id,
+            optimizer_plan_id=self.optimizer_plan_id,
+            plan_id=plan_identifier,
             strategy_id=self.strategy_id,
             objective=self.objective,
             status=self.status,
@@ -315,13 +348,14 @@ class OptimizerJobEntity:
         )
 
     def to_task_definition(self) -> OptimizerTaskDefinition:
-        identifier = str(self.id) if self.id is not None else (self.legacy_job_id or "")
+        identifier = self.id or self.legacy_job_id or ""
         return OptimizerTaskDefinition(
             id=identifier,
             strategy_id=self.strategy_id,
             objective=self.objective,
             metadata=dict(self.metadata),
             parameter_space=self.parameter_space.copy(),
+            optimizer_plan_id=self.optimizer_plan_id,
             plan_id=self.plan_id,
             legacy_job_id=self.legacy_job_id,
         )
@@ -344,7 +378,6 @@ class OptimizerJobSnapshot:
     """Immutable snapshot exposed to API consumers."""
 
     id: str
-    plan_id: str
     strategy_id: str
     objective: str
     status: OptimizerJobStatus
@@ -353,6 +386,8 @@ class OptimizerJobSnapshot:
     updated_at: datetime
     metadata: Mapping[str, Any]
     parameter_space: OptimizerParameterSpace
+    optimizer_plan_id: str | None = None
+    plan_id: str = ""
     result: OptimizerJobResult | None = None
     error: str | None = None
     legacy_job_id: str | None = None
@@ -360,13 +395,22 @@ class OptimizerJobSnapshot:
     def __post_init__(self) -> None:
         if not isinstance(self.parameter_space, OptimizerParameterSpace):
             self.parameter_space = OptimizerParameterSpace.from_raw(self.parameter_space)
+        if self.optimizer_plan_id is None and self.plan_id:
+            self.optimizer_plan_id = str(self.plan_id)
+        if self.optimizer_plan_id is not None:
+            self.optimizer_plan_id = str(self.optimizer_plan_id)
+        if self.plan_id is None:
+            self.plan_id = ""
+        else:
+            self.plan_id = str(self.plan_id)
 
     def to_dict(self) -> MutableMapping[str, Any]:
         """Convert the snapshot into a serialisable mapping."""
 
         payload: MutableMapping[str, Any] = {
             "id": self.id,
-            "plan_id": self.plan_id,
+            "optimizer_plan_id": self.optimizer_plan_id,
+            "plan_id": self.plan_id or self.optimizer_plan_id,
             "strategy_id": self.strategy_id,
             "objective": self.objective,
             "status": self.status.value,
@@ -376,6 +420,10 @@ class OptimizerJobSnapshot:
             "metadata": dict(self.metadata),
             "parameter_space": self.parameter_space.as_dict(),
         }
+        if payload["plan_id"] is None:
+            payload["plan_id"] = ""
+        if self.optimizer_plan_id is not None:
+            payload.setdefault("plan_id", self.optimizer_plan_id)
         if self.legacy_job_id:
             payload["legacy_job_id"] = self.legacy_job_id
             payload.setdefault("job_id", self.legacy_job_id)
