@@ -122,7 +122,7 @@ class AtrTrailingConfigModel(BaseModel):
 
 
 class RiskRulePayload(BaseModel):
-    rule_id: str | None = None
+    id: str | None = None
     symbol: str | None = Field(None, description="Symbol this rule applies to; null for global rules")
     enabled: bool = True
     position_limit: PositionLimitModel | None = None
@@ -157,7 +157,7 @@ class RiskRulePayload(BaseModel):
 
     def to_domain(self) -> RiskRule:
         identifier = (
-            self.rule_id
+            self.id
             or (str(self.db_id) if self.db_id is not None else None)
             or (self.symbol or str(uuid4()))
         )
@@ -184,7 +184,7 @@ class RiskRulePayload(BaseModel):
     @classmethod
     def from_domain(cls, rule: RiskRule) -> "RiskRulePayload":
         return cls(
-            rule_id=rule.id,
+            id=rule.id,
             symbol=rule.symbol,
             enabled=rule.enabled,
             position_limit=PositionLimitModel.from_domain(rule.position_limit),
@@ -211,7 +211,7 @@ class RiskRuleResponse(BaseModel):
 class RiskRuleCreatePayload(RiskRulePayload):
     """Schema used when creating a new rule via the REST API."""
 
-    rule_id: str | None = Field(
+    id: str | None = Field(
         None,
         description="Optional identifier supplied by the client; generated when omitted",
     )
@@ -220,10 +220,10 @@ class RiskRuleCreatePayload(RiskRulePayload):
         """Convert the payload to a domain model, generating an id when absent."""
 
         generator = id_factory or (lambda: uuid4().hex)
-        rule_id = self.rule_id or generator()
+        rule_id = self.id or generator()
 
         base_payload = RiskRulePayload.model_validate(
-            {**self.model_dump(), "rule_id": rule_id}
+            {**self.model_dump(), "id": rule_id}
         )
         return base_payload.to_domain()
 
@@ -267,7 +267,7 @@ class RiskActionModel(BaseModel):
 
 
 class RiskEventModel(BaseModel):
-    rule_id: str
+    id: str
     symbol: str
     message: str
     level: RiskEventLevel
@@ -278,7 +278,7 @@ class RiskEventModel(BaseModel):
     @classmethod
     def from_domain(cls, event: RiskEvent) -> "RiskEventModel":
         return cls(
-            rule_id=event.rule_id,
+            id=event.rule_id,
             symbol=event.symbol,
             message=event.message,
             level=event.level,
