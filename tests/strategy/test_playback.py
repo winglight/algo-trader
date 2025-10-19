@@ -49,7 +49,9 @@ def test_strategy_playback_generates_orders_and_metrics():
             "order_quantity": 1.0,
         },
     )
+    strategy_pk = 404
     strategy = registry.create_instance(config)
+    strategy.identifier = strategy_pk
     manager.register(strategy)
     runner.register_config("mean", config.model_dump())
 
@@ -70,20 +72,20 @@ def test_strategy_playback_generates_orders_and_metrics():
     ]
 
     async def scenario():
-        strategy_pk = 404
         slug = "mean"
         await scheduler.start_realtime_metrics(strategy_pk, slug=slug)
         report = await playback.run(slug, events)
+        summary = await performance.summarize(strategy_pk, "all")
         await asyncio.sleep(0.2)
         realtime = await performance.get_realtime_metrics(strategy_pk)
         await runner.shutdown()
         await scheduler.shutdown()
-        return report, realtime
+        return report, summary, realtime
 
-    report, realtime = asyncio.run(scenario())
+    report, summary, realtime = asyncio.run(scenario())
 
     assert report.processed_events == len(events)
     assert len(report.orders) >= 2
-    assert report.performance_summary["trade_count"] >= 2
+    assert summary["trade_count"] >= 2
     assert realtime is not None
     assert realtime["trade_count"] >= 2

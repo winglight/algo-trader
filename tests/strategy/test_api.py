@@ -97,8 +97,9 @@ def test_strategy_routes_crud_flow(strategy_settings_factory):
         assert created.status_code == 201
         strategy = created.json()["strategy"]
         assert strategy["name"] == "strat1"
+        persisted_id = strategy["id"]
 
-        detail_initial = client.get("/strategies/strat1")
+        detail_initial = client.get(f"/strategies/{persisted_id}")
         assert detail_initial.status_code == 200
         config_initial = detail_initial.json()["config"]
         assert isinstance(config_initial["id"], int)
@@ -110,13 +111,13 @@ def test_strategy_routes_crud_flow(strategy_settings_factory):
         assert parameter_map["trend_threshold"]["value"] == 0.8
 
         update = client.post(
-            "/strategies/strat1/parameters",
+            f"/strategies/{persisted_id}/parameters",
             json={"parameters": {"cooldown_seconds": 30.0}},
         )
         assert update.status_code == 200
         assert update.json()["parameters"]["cooldown_seconds"] == 30.0
 
-        detail_updated = client.get("/strategies/strat1")
+        detail_updated = client.get(f"/strategies/{persisted_id}")
         assert detail_updated.status_code == 200
         config_updated = detail_updated.json()["config"]
         assert config_updated["id"] == persisted_id
@@ -124,11 +125,11 @@ def test_strategy_routes_crud_flow(strategy_settings_factory):
         updated_map = {entry["name"]: entry for entry in parameters_updated}
         assert updated_map["cooldown_seconds"]["value"] == 30.0
 
-        perf = client.get("/strategies/strat1/performance")
+        perf = client.get(f"/strategies/{persisted_id}/performance")
         assert perf.status_code == 200
         assert "summary" in perf.json()
 
-        delete = client.delete("/strategies/strat1")
+        delete = client.delete(f"/strategies/{persisted_id}")
         assert delete.status_code == 200
 
     asyncio.run(runner.shutdown())
@@ -184,12 +185,13 @@ def test_strategy_detail_includes_parameter_definitions_for_persisted_record(
     )
     persisted_record = asyncio.run(repository.save(persisted_config))
     assert isinstance(persisted_record.id, int)
+    persisted_id = persisted_record.id
 
     with client:
-        detail = client.get("/strategies/persisted-only")
+        detail = client.get(f"/strategies/{persisted_id}")
         assert detail.status_code == 200
         payload = detail.json()
-        assert payload["config"]["id"] == persisted_record.id
+        assert payload["config"]["id"] == persisted_id
         parameter_definitions = payload["config"].get("parameter_definitions")
         assert isinstance(parameter_definitions, list) and parameter_definitions
         param_map = {entry["name"]: entry for entry in parameter_definitions}
@@ -220,29 +222,34 @@ def test_strategy_runtime_endpoint_prefers_dom_telemetry(strategy_settings_facto
         }
         created = client.post("/strategies", json=create_payload)
         assert created.status_code == 201
+        created_strategy = created.json()["strategy"]
+        persisted_id = created_strategy["id"]
+        slug = created_strategy["name"]
 
-        created_detail = client.get("/strategies/telemetry-test")
+        created_detail = client.get(f"/strategies/{persisted_id}")
         assert created_detail.status_code == 200
         created_config = created_detail.json()["config"]
         assert isinstance(created_config["id"], int)
 
         telemetry.start_session(
-            "telemetry-test",
+            slug,
             subscription_id="ES",
             symbol="ES",
         )
         telemetry.record_dom_snapshot(
-            "telemetry-test",
+            slug,
             timestamp=datetime(2024, 1, 1, 12, 0, tzinfo=timezone.utc),
             subscription_id="ES",
             symbol="ES",
         )
-        telemetry.record_threshold_hit("telemetry-test")
-        telemetry.record_signal("telemetry-test", "BUY")
+        telemetry.record_threshold_hit(slug)
+        telemetry.record_signal(slug, "BUY")
 
-        response = client.get("/strategies/telemetry-test/runtime")
+        response = client.get(f"/strategies/{persisted_id}/runtime")
         assert response.status_code == 200
         payload = response.json()
+        assert payload["strategy_id"] == persisted_id
+        assert payload["name"] == slug
         summary = payload["snapshot"]["summary"]
         assert summary["processed_count"] == 1
         assert summary["threshold_hits"] == 1
@@ -254,7 +261,7 @@ def test_strategy_runtime_endpoint_prefers_dom_telemetry(strategy_settings_facto
         assert payload["snapshot"]["refreshed_at"]
 
         refreshed = client.get(
-            "/strategies/telemetry-test/runtime", params={"refresh": "true"}
+            f"/strategies/{persisted_id}/runtime", params={"refresh": "true"}
         )
         assert refreshed.status_code == 200
         refreshed_summary = refreshed.json()["snapshot"]["summary"]
