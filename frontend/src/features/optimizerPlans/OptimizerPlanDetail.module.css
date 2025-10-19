@@ -172,6 +172,26 @@
   padding-top: 0;
 }
 
+.parametersContent {
+  overflow: hidden;
+  transition: max-height 0.3s ease, opacity 0.3s ease, transform 0.3s ease;
+  transform-origin: top;
+}
+
+.parametersExpanded {
+  max-height: 800px;
+  opacity: 1;
+  transform: translateY(0);
+  padding-top: 12px;
+}
+
+.parametersCollapsed {
+  max-height: 0;
+  opacity: 0;
+  transform: translateY(-4px);
+  padding-top: 0;
+}
+
 .metrics ul {
   margin: 0;
   padding-left: 18px;
