@@ -384,6 +384,60 @@ def _sync_discovered_managed_services(
     return settings.managed_services, {}
 
 
+def _merge_settings_with_discovery(
+    settings: AppSettings,
+    discovered_services: Mapping[str, ServiceInstance | None],
+) -> AppSettings:
+    """Merge discovered service metadata into the provided settings."""
+
+    discovered_settings = load_app_settings(discovered_services=discovered_services)
+
+    def _pick(preferred, discovered):
+        return preferred or discovered
+
+    merged_service_docs: dict[str, ServiceDocConfig] = {
+        doc.name: doc for doc in discovered_settings.service_docs
+    }
+    for doc in settings.service_docs:
+        merged_service_docs.setdefault(doc.name, doc)
+
+    return replace(
+        settings,
+        account_service_url=_pick(
+            settings.account_service_url, discovered_settings.account_service_url
+        ),
+        orders_service_url=_pick(
+            settings.orders_service_url, discovered_settings.orders_service_url
+        ),
+        market_data_service_url=_pick(
+            settings.market_data_service_url,
+            discovered_settings.market_data_service_url,
+        ),
+        risk_service_url=_pick(
+            settings.risk_service_url, discovered_settings.risk_service_url
+        ),
+        strategy_service_url=_pick(
+            settings.strategy_service_url,
+            discovered_settings.strategy_service_url,
+        ),
+        optimizer_service_url=_pick(
+            settings.optimizer_service_url,
+            discovered_settings.optimizer_service_url,
+        ),
+        service_docs=tuple(merged_service_docs.values()),
+        websocket_channels=_pick(
+            settings.websocket_channels, discovered_settings.websocket_channels
+        ),
+        websocket_channel_mappings=_pick(
+            settings.websocket_channel_mappings,
+            discovered_settings.websocket_channel_mappings,
+        ),
+        managed_services=_pick(
+            settings.managed_services, discovered_settings.managed_services
+        ),
+    )
+
+
 def create_app(
     settings: AppSettings | None = None,
     resources: AppResources | None = None,
@@ -448,6 +502,10 @@ def create_app(
         return payload
 
     discovered_services: dict[str, ServiceInstance | None] = {}
+    pending_discovery_task: asyncio.Task[
+        dict[str, ServiceInstance | None]
+    ] | None = None
+    deferred_managed_refresh = False
     if service_discovery is not None and discovery_enabled:
         async def _resolve_required() -> dict[str, ServiceInstance | None]:
             names = discovery_snapshot["queried"]
@@ -478,15 +536,15 @@ def create_app(
             return results
 
         try:
-            asyncio.get_running_loop()
+            loop = asyncio.get_running_loop()
         except RuntimeError:
             discovered_services = asyncio.run(_resolve_required())
         else:
-            LOGGER.warning(
-                "Skipping synchronous discovery bootstrap because an event loop is already running"
-            )
-            discovery_snapshot["errors"] = {
-                "__bootstrap__": "event loop unavailable",
+            pending_discovery_task = loop.create_task(_resolve_required())
+            deferred_managed_refresh = True
+            discovery_snapshot["pending"] = {
+                "required_services": True,
+                "managed_services": True,
             }
     else:
         if not discovery_enabled:
@@ -499,51 +557,7 @@ def create_app(
     if settings is None:
         settings = load_app_settings(discovered_services=discovered_services)
     else:
-        discovered_settings = load_app_settings(discovered_services=discovered_services)
-        def _pick(preferred, discovered):
-            return preferred or discovered
-
-        merged_service_docs: dict[str, ServiceDocConfig] = {
-            doc.name: doc for doc in discovered_settings.service_docs
-        }
-        for doc in settings.service_docs:
-            merged_service_docs.setdefault(doc.name, doc)
-
-        settings = replace(
-            settings,
-            account_service_url=_pick(
-                settings.account_service_url, discovered_settings.account_service_url
-            ),
-            orders_service_url=_pick(
-                settings.orders_service_url, discovered_settings.orders_service_url
-            ),
-            market_data_service_url=_pick(
-                settings.market_data_service_url,
-                discovered_settings.market_data_service_url,
-            ),
-            risk_service_url=_pick(
-                settings.risk_service_url, discovered_settings.risk_service_url
-            ),
-            strategy_service_url=_pick(
-                settings.strategy_service_url,
-                discovered_settings.strategy_service_url,
-            ),
-            optimizer_service_url=_pick(
-                settings.optimizer_service_url,
-                discovered_settings.optimizer_service_url,
-            ),
-            service_docs=tuple(merged_service_docs.values()),
-            websocket_channels=_pick(
-                settings.websocket_channels, discovered_settings.websocket_channels
-            ),
-            websocket_channel_mappings=_pick(
-                settings.websocket_channel_mappings,
-                discovered_settings.websocket_channel_mappings,
-            ),
-            managed_services=_pick(
-                settings.managed_services, discovered_settings.managed_services
-            ),
-        )
+        settings = _merge_settings_with_discovery(settings, discovered_services)
 
     merged_bootstrap, bootstrap_discovered = _sync_discovered_managed_services(
         settings=settings,
@@ -574,6 +588,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        nonlocal settings, discovered_services, pending_discovery_task, deferred_managed_refresh
         register_asyncio_loop(asyncio.get_running_loop())
         logger = None
         if resources.logging_config is not None:
@@ -641,6 +656,55 @@ def create_app(
                 )
             )
 
+        if pending_discovery_task is not None:
+            try:
+                pending_results = await pending_discovery_task
+            except Exception as exc:  # pragma: no cover - defensive logging
+                LOGGER.exception(
+                    "Deferred service discovery bootstrap failed: %s", exc
+                )
+                discovery_snapshot.setdefault("errors", {})["__bootstrap__"] = str(exc)
+            else:
+                if pending_results:
+                    discovered_services.update(pending_results)
+                    resources.discovered_services = dict(discovered_services)
+                discovery_snapshot["timestamp"] = datetime.now(timezone.utc).isoformat()
+            finally:
+                pending_discovery_task = None
+                discovery_snapshot.pop("pending", None)
+
+        if discovered_services:
+            settings = _merge_settings_with_discovery(settings, discovered_services)
+            app.state.settings = settings
+            _configure_websocket_topics()
+
+        if deferred_managed_refresh:
+            try:
+                merged_bootstrap_async, bootstrap_discovered = await _resolve_discovered_managed_services(
+                    settings=settings,
+                    service_discovery=service_discovery,
+                    discovery_snapshot=discovery_snapshot,
+                    registry=service_registry,
+                )
+            except Exception as exc:  # pragma: no cover - defensive logging
+                LOGGER.exception("Deferred managed-service refresh failed: %s", exc)
+            else:
+                if bootstrap_discovered:
+                    discovered_services.update(bootstrap_discovered)
+                    resources.discovered_services = dict(discovered_services)
+                if merged_bootstrap_async != settings.managed_services:
+                    settings = replace(settings, managed_services=merged_bootstrap_async)
+                    app.state.settings = settings
+                    _configure_websocket_topics()
+                if merged_bootstrap_async:
+                    service_registry.register_from_config(merged_bootstrap_async)
+            finally:
+                deferred_managed_refresh = False
+
+        resources.service_discovery_snapshot = discovery_snapshot
+        app.state.service_discovery_snapshot = discovery_snapshot
+        _ensure_runtime_dependencies()
+
         try:
             yield
         finally:
@@ -696,22 +760,27 @@ def create_app(
     app.state.service_discovery_snapshot = discovery_snapshot
 
     hub = resources.websocket_hub or WebSocketHub()
-    allowed_topics: set[str] = set()
-    prefix = settings.websocket_channel_prefix or ""
-    for channel in settings.websocket_channels:
-        if not channel:
-            continue
-        allowed_topics.add(channel)
-        if prefix and channel.startswith(prefix):
-            candidate = channel[len(prefix) :]
-            if candidate:
-                allowed_topics.add(candidate)
-    for mapping in settings.websocket_channel_mappings:
-        if mapping.target:
-            allowed_topics.add(mapping.target)
-    allowed_topics.add("notifications")
-    hub.set_allowed_topics(allowed_topics or None)
+
+    def _configure_websocket_topics() -> None:
+        allowed_topics: set[str] = set()
+        prefix = settings.websocket_channel_prefix or ""
+        for channel in settings.websocket_channels:
+            if not channel:
+                continue
+            allowed_topics.add(channel)
+            if prefix and channel.startswith(prefix):
+                candidate = channel[len(prefix) :]
+                if candidate:
+                    allowed_topics.add(candidate)
+        for mapping in settings.websocket_channel_mappings:
+            if mapping.target:
+                allowed_topics.add(mapping.target)
+        allowed_topics.add("notifications")
+        hub.set_allowed_topics(allowed_topics or None)
+
+    _configure_websocket_topics()
     app.state.websocket_hub = hub
+    resources.websocket_hub = hub
 
     app.state.notification_settings = notification_settings_manager
     notification_dispatcher = resources.notification_dispatcher or NotificationDispatcher(
@@ -872,6 +941,7 @@ def create_app(
         settings.market_data_path
     )
     app.state.market_data_catalog = catalog
+    resources.market_data_catalog = catalog
 
     backfill_queue = None
     if settings.backfill_queue_name:
@@ -887,115 +957,145 @@ def create_app(
         catalog=catalog,
     )
     app.state.backfill_manager = backfill_manager
+    resources.backfill_manager = backfill_manager
 
     from .routes import account as account_routes
 
-    account_client = resources.account_client
-    if account_client is None and settings.account_service_url:
-        account_client_cls = getattr(
-            account_routes, "AccountServiceClient", AccountServiceClient
-        )
-        account_client = account_client_cls(
-            settings.account_service_url,
-            timeout=settings.account_request_timeout,
-        )
-    app.state.account_client = account_client
+    backfill_handlers_registered = False
+    backfill_warning_emitted = False
 
-    orders_client = resources.orders_client
-    if orders_client is None and settings.orders_service_url:
-        orders_client = OrderServiceClient(
-            settings.orders_service_url,
-            timeout=settings.orders_request_timeout,
-        )
-    app.state.orders_client = orders_client
+    async def _start_backfill_worker() -> None:
+        worker = getattr(app.state, "backfill_worker", None)
+        if worker is not None:
+            await worker.start()
 
-    market_data_client = resources.market_data_client
-    if market_data_client is None and settings.market_data_service_url:
-        market_data_client = MarketDataServiceClient(
-            settings.market_data_service_url,
-            timeout=settings.market_data_request_timeout,
-        )
-    app.state.market_data_client = market_data_client
+    async def _stop_backfill_worker() -> None:
+        worker = getattr(app.state, "backfill_worker", None)
+        if worker is not None:
+            await worker.stop()
 
-    subscription_coordinator = resources.market_subscription_coordinator
-    if subscription_coordinator is None and market_data_client is not None:
-        subscription_coordinator = MarketSubscriptionCoordinator(market_data_client)
-    app.state.market_subscription_coordinator = subscription_coordinator
+    def _ensure_runtime_dependencies() -> None:
+        nonlocal settings, backfill_handlers_registered, backfill_warning_emitted, backfill_queue
 
-    stream_manager = resources.market_stream_manager
-    if (
-        stream_manager is None
-        and subscription_coordinator is not None
-        and market_data_client is not None
-    ):
-        stream_manager = MarketSubscriptionStreamManager(
-            hub,
-            subscription_coordinator,
-            market_data_client,
-            poll_interval=settings.market_data_poll_interval,
-            min_poll_interval=settings.market_data_poll_interval_min,
-            max_poll_interval=settings.market_data_poll_interval_max,
-            throttle_backoff=settings.market_data_poll_backoff,
-            throttle_recovery=settings.market_data_poll_recovery,
-        )
-    app.state.market_stream_manager = stream_manager
-
-    backfill_worker = resources.backfill_worker
-    if (
-        backfill_worker is None
-        and backfill_queue is not None
-        and market_data_client is not None
-    ):
-        try:
-            backfill_worker = MarketDataBackfillWorker(
-                backfill_manager,
-                backfill_queue,
-                catalog,
-                market_data_client=market_data_client,
+        account_client = resources.account_client
+        if account_client is None and settings.account_service_url:
+            account_client_cls = getattr(
+                account_routes, "AccountServiceClient", AccountServiceClient
             )
-        except RuntimeError as exc:
-            LOGGER.warning("Backfill worker disabled: %s", exc)
-            backfill_worker = None
-    elif backfill_worker is None and settings.backfill_queue_name and market_data_client is None:
-        LOGGER.warning(
-            "Backfill queue '%s' configured but MARKET_DATA_SERVICE_URL is missing; backfill worker not started",
-            settings.backfill_queue_name,
-        )
-    app.state.backfill_worker = backfill_worker
+            account_client = account_client_cls(
+                settings.account_service_url,
+                timeout=settings.account_request_timeout,
+            )
+            resources.account_client = account_client
+        app.state.account_client = account_client
 
-    risk_client = resources.risk_client
-    if risk_client is None and settings.risk_service_url:
-        risk_client = RiskServiceClient(
-            settings.risk_service_url,
-            timeout=settings.risk_request_timeout,
-        )
-    app.state.risk_client = risk_client
+        orders_client = resources.orders_client
+        if orders_client is None and settings.orders_service_url:
+            orders_client = OrderServiceClient(
+                settings.orders_service_url,
+                timeout=settings.orders_request_timeout,
+            )
+            resources.orders_client = orders_client
+        app.state.orders_client = orders_client
 
-    strategy_client = resources.strategy_client
-    if strategy_client is None and settings.strategy_service_url:
-        strategy_client = StrategyServiceClient(
-            settings.strategy_service_url,
-            timeout=settings.strategy_request_timeout,
-        )
-    app.state.strategy_client = strategy_client
+        market_data_client = resources.market_data_client
+        if market_data_client is None and settings.market_data_service_url:
+            market_data_client = MarketDataServiceClient(
+                settings.market_data_service_url,
+                timeout=settings.market_data_request_timeout,
+            )
+            resources.market_data_client = market_data_client
+        app.state.market_data_client = market_data_client
 
-    optimizer_client = resources.optimizer_client
-    if optimizer_client is None and settings.optimizer_service_url:
-        optimizer_client = OptimizerServiceClient(
-            settings.optimizer_service_url,
-            timeout=settings.optimizer_request_timeout,
-        )
-    app.state.optimizer_client = optimizer_client
+        subscription_coordinator = resources.market_subscription_coordinator
+        if subscription_coordinator is None and market_data_client is not None:
+            subscription_coordinator = MarketSubscriptionCoordinator(market_data_client)
+            resources.market_subscription_coordinator = subscription_coordinator
+        app.state.market_subscription_coordinator = subscription_coordinator
 
-    if backfill_worker is not None:
+        stream_manager = resources.market_stream_manager
+        if (
+            stream_manager is None
+            and subscription_coordinator is not None
+            and market_data_client is not None
+        ):
+            stream_manager = MarketSubscriptionStreamManager(
+                hub,
+                subscription_coordinator,
+                market_data_client,
+                poll_interval=settings.market_data_poll_interval,
+                min_poll_interval=settings.market_data_poll_interval_min,
+                max_poll_interval=settings.market_data_poll_interval_max,
+                throttle_backoff=settings.market_data_poll_backoff,
+                throttle_recovery=settings.market_data_poll_recovery,
+            )
+            resources.market_stream_manager = stream_manager
+        app.state.market_stream_manager = stream_manager
 
-        @app.on_event("startup")
-        async def _start_backfill_worker() -> None:
-            await backfill_worker.start()
+        backfill_worker = resources.backfill_worker
+        if (
+            backfill_worker is None
+            and backfill_queue is not None
+            and market_data_client is not None
+        ):
+            try:
+                backfill_worker = MarketDataBackfillWorker(
+                    backfill_manager,
+                    backfill_queue,
+                    catalog,
+                    market_data_client=market_data_client,
+                )
+            except RuntimeError as exc:
+                LOGGER.warning("Backfill worker disabled: %s", exc)
+                backfill_worker = None
+            else:
+                resources.backfill_worker = backfill_worker
+        elif (
+            backfill_worker is None
+            and settings.backfill_queue_name
+            and market_data_client is None
+            and not backfill_warning_emitted
+        ):
+            LOGGER.warning(
+                "Backfill queue '%s' configured but MARKET_DATA_SERVICE_URL is missing; backfill worker not started",
+                settings.backfill_queue_name,
+            )
+            backfill_warning_emitted = True
+        app.state.backfill_worker = backfill_worker
 
-        @app.on_event("shutdown")
-        async def _stop_backfill_worker() -> None:
-            await backfill_worker.stop()
+        risk_client = resources.risk_client
+        if risk_client is None and settings.risk_service_url:
+            risk_client = RiskServiceClient(
+                settings.risk_service_url,
+                timeout=settings.risk_request_timeout,
+            )
+            resources.risk_client = risk_client
+        app.state.risk_client = risk_client
+
+        strategy_client = resources.strategy_client
+        if strategy_client is None and settings.strategy_service_url:
+            strategy_client = StrategyServiceClient(
+                settings.strategy_service_url,
+                timeout=settings.strategy_request_timeout,
+            )
+            resources.strategy_client = strategy_client
+        app.state.strategy_client = strategy_client
+
+        optimizer_client = resources.optimizer_client
+        if optimizer_client is None and settings.optimizer_service_url:
+            optimizer_client = OptimizerServiceClient(
+                settings.optimizer_service_url,
+                timeout=settings.optimizer_request_timeout,
+            )
+            resources.optimizer_client = optimizer_client
+        app.state.optimizer_client = optimizer_client
+
+        if backfill_worker is not None and not backfill_handlers_registered:
+            app.add_event_handler("startup", _start_backfill_worker)
+            app.add_event_handler("shutdown", _stop_backfill_worker)
+            backfill_handlers_registered = True
+
+    _ensure_runtime_dependencies()
 
     wildcard_credentials = (
         settings.cors_enabled
