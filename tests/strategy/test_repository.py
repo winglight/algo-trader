@@ -61,10 +61,11 @@ async def test_strategy_repository_persistence_roundtrip(anyio_backend: str) -> 
     assert record.data_source == "md-feed"
     assert record.trigger_count == 5
     assert record.last_triggered_at == last_triggered
-    assert record.db_id is not None
+    assert record.id == record.db_id
 
     fetched = await repository.get("alpha")
     assert fetched is not None
+    assert fetched.id == record.id
     assert fetched.schedule is not None
     assert fetched.schedule.windows[0].start == "09:30:00"
     assert fetched.primary_symbol == "MNQ"
@@ -98,7 +99,7 @@ async def test_strategy_repository_persistence_roundtrip(anyio_backend: str) -> 
 
     records = await repository.list()
     assert len(records) == 1
-    assert records[0].db_id == record.db_id
+    assert records[0].id == record.id
 
     removed = await repository.delete("alpha")
     assert removed is True
@@ -124,7 +125,8 @@ def test_row_to_record_handles_sqlalchemy_style_rows() -> None:
     }
     fake_row = FakeRow(
         {
-            "strategy_id": "gamma",
+            "id": 5,
+            "slug": "gamma",
             "strategy_type": "dom_momentum",
             "strategy_origin": "internal",
             "title": "Gamma",
@@ -144,6 +146,7 @@ def test_row_to_record_handles_sqlalchemy_style_rows() -> None:
 
     record = StrategyRepository._row_to_record(fake_row)
 
+    assert record.id == 5
     assert record.strategy_id == "gamma"
     assert record.enabled is True
     assert record.schedule is not None
@@ -163,12 +166,21 @@ async def test_strategy_risk_settings_repository_roundtrip(anyio_backend: str) -
     session_factory = create_session_factory(engine)
 
     async with session_factory() as session:
+        await session.execute(STRATEGIES_SCHEMA)
         await session.execute(STRATEGY_RISK_SETTINGS_SCHEMA)
+
+    strategy_repository = StrategyRepository(session_factory)
+    config = StrategyConfigModel(
+        strategy_id="risk-alpha",
+        strategy_type="dom_momentum",
+        title="Risk Alpha",
+    )
+    strategy_record = await strategy_repository.save(config)
 
     repository = StrategyRiskSettingsRepository(session_factory)
 
     settings_model = StrategyRiskSettingsModel(
-        strategy_id="risk-alpha",
+        strategy_id=strategy_record.id,
         max_position=10,
         forbid_pyramiding=True,
         loss_threshold=2500.5,
@@ -184,7 +196,7 @@ async def test_strategy_risk_settings_repository_roundtrip(anyio_backend: str) -
     assert saved.notify_on_breach is False
     assert saved.db_id is not None
 
-    fetched = await repository.get("risk-alpha")
+    fetched = await repository.get(strategy_record.id)
     assert fetched is not None
     assert fetched.max_position == 10
     assert fetched.forbid_pyramiding is True
@@ -194,6 +206,7 @@ async def test_strategy_risk_settings_repository_roundtrip(anyio_backend: str) -
     assert fetched.created_at is not None
     assert fetched.updated_at is not None
     assert fetched.db_id == saved.db_id
+    assert fetched.strategy_id == strategy_record.id
 
     updated_model = settings_model.model_copy(
         update={
@@ -207,7 +220,7 @@ async def test_strategy_risk_settings_repository_roundtrip(anyio_backend: str) -
 
     await repository.save(updated_model)
 
-    refreshed = await repository.get("risk-alpha")
+    refreshed = await repository.get(strategy_record.id)
     assert refreshed is not None
     assert refreshed.max_position is None
     assert refreshed.forbid_pyramiding is False
@@ -215,9 +228,9 @@ async def test_strategy_risk_settings_repository_roundtrip(anyio_backend: str) -
     assert refreshed.loss_duration_minutes is None
     assert refreshed.notify_on_breach is True
 
-    removed = await repository.delete("risk-alpha")
+    removed = await repository.delete(strategy_record.id)
     assert removed is True
-    assert await repository.get("risk-alpha") is None
+    assert await repository.get(strategy_record.id) is None
 
     await engine.dispose()
 
@@ -225,7 +238,8 @@ async def test_strategy_risk_settings_repository_roundtrip(anyio_backend: str) -
 def test_serialize_strategy_record_exposes_db_id() -> None:
     timestamp = datetime(2024, 1, 1, tzinfo=timezone.utc)
     record = StrategyRecord(
-        strategy_id="gamma",
+        id=77,
+        slug="gamma",
         strategy_type="dom_momentum",
         strategy_origin="internal",
         title="Gamma",
@@ -244,13 +258,15 @@ def test_serialize_strategy_record_exposes_db_id() -> None:
     )
 
     payload = _serialize_strategy_record(record)
+    assert payload["id"] == 77
     assert payload["db_id"] == 77
 
 
 def test_serialize_risk_settings_includes_db_id() -> None:
     timestamp = datetime(2024, 2, 2, tzinfo=timezone.utc)
     settings = StrategyRiskSettingsModel(
-        strategy_id="risk-beta",
+        id=11,
+        strategy_id=3,
         max_position=5,
         forbid_pyramiding=False,
         loss_threshold=1500.0,
@@ -263,4 +279,5 @@ def test_serialize_risk_settings_includes_db_id() -> None:
 
     payload = _serialize_risk_settings(settings)
     assert payload is not None
+    assert payload["id"] == 11
     assert payload["db_id"] == 11
