@@ -31,7 +31,8 @@ async def test_grid_search_engine_selects_best_combo(dataset: BacktestDataset) -
         features={},
     )
     task = OptimizerTaskDefinition(
-        job_id="job-1",
+        id="101",
+        legacy_job_id="job-1",
         strategy_id="mean-reversion",
         objective="sharpe",
         metadata={},
@@ -68,7 +69,8 @@ async def test_grid_search_engine_supports_minimization_objective(dataset: Backt
         features={},
     )
     task = OptimizerTaskDefinition(
-        job_id="job-2",
+        id="102",
+        legacy_job_id="job-2",
         strategy_id="momentum",
         objective="max_drawdown",
         metadata={},
@@ -118,7 +120,8 @@ async def test_grid_search_engine_loads_dataset_via_loader() -> None:
         features={},
     )
     task = OptimizerTaskDefinition(
-        job_id="job-loader-1",
+        id="201",
+        legacy_job_id="job-loader-1",
         strategy_id="mean-reversion",
         objective="sharpe",
         metadata={"symbol": "ES", "frequency": "dom"},
@@ -131,7 +134,8 @@ async def test_grid_search_engine_loads_dataset_via_loader() -> None:
     assert result.samples == 1
 
     task_repeat = OptimizerTaskDefinition(
-        job_id="job-loader-2",
+        id="202",
+        legacy_job_id="job-loader-2",
         strategy_id="mean-reversion",
         objective="sharpe",
         metadata={"symbol": "ES", "frequency": "dom"},
@@ -153,7 +157,8 @@ async def test_grid_search_engine_expands_feature_combinations(dataset: Backtest
         },
     )
     task = OptimizerTaskDefinition(
-        job_id="job-3",
+        id="103",
+        legacy_job_id="job-3",
         strategy_id="mean-reversion",
         objective="sharpe",
         metadata={},
