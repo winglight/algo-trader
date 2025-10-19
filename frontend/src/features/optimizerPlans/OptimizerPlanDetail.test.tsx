@@ -118,6 +118,10 @@ assert(html.includes('查看报告/执行记录'), '计划详情应提供报告�
 assert(html.includes('区间统计'), '计划详情应展示区间统计信息');
 assert(normalizedHtml.includes('算法：grid'), '计划详情应展示算法信息');
 assert(html.includes('1d'), '计划详情应展示分时段指标');
+assert(
+  normalizedHtml.includes('夏普 1.2000 · 回撤 0.0800 · 收益 0.1800'),
+  '计划详情应渲染分时段指标的实际数值'
+);
 
 await (async () => {
   const baseProps = {

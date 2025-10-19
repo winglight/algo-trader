@@ -74,11 +74,15 @@ async def test_parameter_groups_aggregate_horizon_metrics() -> None:
                         "average_return": 0.018,
                         "total_return": 0.12,
                         "hit_rate": 0.58,
+                        "sharpe_ratio": 1.15,
+                        "max_drawdown": -0.04,
                     },
                     "1h": {
                         "average_return": 0.024,
                         "total_return": 0.20,
                         "hit_rate": 0.62,
+                        "sharpe_ratio": 1.22,
+                        "max_drawdown": -0.05,
                     },
                 },
             },
@@ -96,11 +100,15 @@ async def test_parameter_groups_aggregate_horizon_metrics() -> None:
                         "average_return": 0.022,
                         "total_return": 0.18,
                         "hit_rate": 0.6,
+                        "sharpe_ratio": 1.32,
+                        "max_drawdown": -0.035,
                     },
                     "1h": {
                         "average_return": 0.028,
                         "total_return": 0.26,
                         "hit_rate": 0.64,
+                        "sharpe_ratio": 1.4,
+                        "max_drawdown": -0.045,
                     },
                 },
             },
@@ -134,15 +142,18 @@ async def test_parameter_groups_aggregate_horizon_metrics() -> None:
     assert entry.top_by_sharpe.combination_index == 1
     assert entry.top_by_sharpe.sharpe == pytest.approx(1.25)
     assert entry.top_by_sharpe.horizon_total_return == pytest.approx(0.12)
+    assert entry.top_by_sharpe.horizon_sharpe_ratio == pytest.approx(1.15)
 
     assert entry.top_by_return is not None
     assert entry.top_by_return.combination_index == 2
     assert entry.top_by_return.total_return == pytest.approx(0.45)
     assert entry.top_by_return.horizon_average_return == pytest.approx(0.022)
+    assert entry.top_by_return.horizon_max_drawdown == pytest.approx(-0.035)
 
     assert entry.top_by_drawdown is not None
     assert entry.top_by_drawdown.combination_index == 2
     assert entry.top_by_drawdown.max_drawdown == pytest.approx(-0.03)
+    assert entry.top_by_drawdown.horizon_sharpe_ratio == pytest.approx(1.32)
 
     assert entry.metrics.sharpe_ratio == pytest.approx(1.25)
     assert entry.metrics.total_return == pytest.approx(0.18)
@@ -156,3 +167,5 @@ async def test_parameter_groups_aggregate_horizon_metrics() -> None:
     assert payload["groups"]["5m"][0]["symbol"] == plan.symbol
     assert payload["groups"]["5m"][0]["metrics"]["totalReturn"] == pytest.approx(0.18)
     assert payload["groups"]["5m"][0]["rankings"]["maxDrawdown"] == 1
+    assert payload["groups"]["5m"][0]["topByReturn"]["horizonMaxDrawdown"] == pytest.approx(-0.035)
+    assert payload["groups"]["5m"][0]["topBySharpe"]["horizonSharpeRatio"] == pytest.approx(1.15)
