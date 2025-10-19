@@ -49,6 +49,7 @@ import type {
 
 const baseStrategy: StrategyItem = {
   id: 'alpha',
+  slug: 'alpha',
   name: 'Alpha',
   symbol: '--',
   status: 'stopped',
@@ -76,6 +77,7 @@ const getStatus = (status: Record<string, RequestStatus>, id: string) => status[
 
 const detailSnapshot: StrategyDetailSummary = {
   id: 'alpha',
+  slug: 'alpha',
   name: 'Alpha',
   description: 'Mean reversion strategy',
   strategyType: 'sma_pair',
@@ -140,6 +142,7 @@ const refreshedRuntime: StrategyRuntimeDetail = {
 
 const summaryUpdate: StrategyDetailSummary = {
   id: 'alpha',
+  slug: 'alpha',
   name: 'Alpha',
   description: 'Mean reversion strategy',
   strategyType: 'sma_pair',

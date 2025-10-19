@@ -74,7 +74,8 @@ def test_strategy_routes_persist_configuration() -> None:
         assert created.status_code == 201
 
         stored = _fetch_config()
-        persisted_id = stored.id
+        assert isinstance(stored.id, int)
+        record_id = stored.id
         assert stored.parameters["pressure_threshold"] == 120.0
         assert stored.parameters["symbol"] == "MNQ"
         assert stored.file_path == "strategies/custom/dom_persisted.py"
@@ -87,7 +88,7 @@ def test_strategy_routes_persist_configuration() -> None:
             "file_path": "strategies/custom/dom_persisted_updated.py",
         }
 
-        updated = client.put(f"/strategies/{strategy_id}", json=update_payload)
+        updated = client.put(f"/strategies/{record_id}", json=update_payload)
         assert updated.status_code == 200
 
         stored_after_full_update = _fetch_config()
@@ -97,7 +98,7 @@ def test_strategy_routes_persist_configuration() -> None:
         assert stored_after_full_update.file_path == "strategies/custom/dom_persisted_updated.py"
 
         update = client.post(
-            f"/strategies/{strategy_id}/parameters",
+            f"/strategies/{record_id}/parameters",
             json={"parameters": {"order_quantity": 5.0}},
         )
         assert update.status_code == 200
@@ -106,7 +107,7 @@ def test_strategy_routes_persist_configuration() -> None:
         persisted_id = stored_after_update.id
         assert stored_after_update.parameters["order_quantity"] == 5.0
 
-        detail = client.get(f"/strategies/{strategy_id}")
+        detail = client.get(f"/strategies/{record_id}")
         assert detail.status_code == 200
         detail_payload = detail.json()
         config_payload = detail_payload["config"]
@@ -117,7 +118,7 @@ def test_strategy_routes_persist_configuration() -> None:
         assert detail_payload["risk"] is None
         assert detail_payload["config"]["file_path"] == "strategies/custom/dom_persisted_updated.py"
 
-        empty_risk = client.get(f"/strategies/{strategy_id}/risk-settings")
+        empty_risk = client.get(f"/strategies/{record_id}/risk-settings")
         assert empty_risk.status_code == 200
         assert empty_risk.json()["risk_settings"] is None
 
@@ -130,7 +131,7 @@ def test_strategy_routes_persist_configuration() -> None:
         }
 
         saved_risk = client.post(
-            f"/strategies/{strategy_id}/risk-settings", json=risk_payload
+            f"/strategies/{record_id}/risk-settings", json=risk_payload
         )
         assert saved_risk.status_code == 200
         saved_risk_payload = saved_risk.json()["risk_settings"]
@@ -139,7 +140,7 @@ def test_strategy_routes_persist_configuration() -> None:
         assert saved_risk_payload["max_position"] == 10
         assert saved_risk_payload["forbid_pyramiding"] is True
 
-        fetched_risk = client.get(f"/strategies/{strategy_id}/risk-settings")
+        fetched_risk = client.get(f"/strategies/{record_id}/risk-settings")
         assert fetched_risk.status_code == 200
         fetched_payload = fetched_risk.json()["risk_settings"]
         assert fetched_payload["strategy_id"] == persisted_id
@@ -150,7 +151,7 @@ def test_strategy_routes_persist_configuration() -> None:
             "windows": [{"start": "09:00:00", "end": "10:00:00"}],
         }
         schedule = client.post(
-            f"/strategies/{strategy_id}/schedule",
+            f"/strategies/{record_id}/schedule",
             json=schedule_payload,
         )
         assert schedule.status_code == 200
@@ -170,7 +171,7 @@ def test_strategy_routes_persist_configuration() -> None:
         }
 
         summary_update = client.post(
-            f"/strategies/{strategy_id}/summary", json=summary_payload
+            f"/strategies/{record_id}/summary", json=summary_payload
         )
         assert summary_update.status_code == 200
         summary_body = summary_update.json()["summary"]
@@ -188,7 +189,7 @@ def test_strategy_routes_persist_configuration() -> None:
         assert stored_after_summary.file_path == "strategies/custom/dom_persisted_updated.py"
 
         runtime_response = client.get(
-            f"/strategies/{strategy_id}/runtime", params={"refresh": "true"}
+            f"/strategies/{record_id}/runtime", params={"refresh": "true"}
         )
         assert runtime_response.status_code == 200
         runtime_payload = runtime_response.json()
@@ -196,7 +197,7 @@ def test_strategy_routes_persist_configuration() -> None:
         assert "summary" in runtime_payload["snapshot"]
 
         performance_response = client.get(
-            f"/strategies/{strategy_id}/performance", params={"period": "day"}
+            f"/strategies/{record_id}/performance", params={"period": "day"}
         )
         assert performance_response.status_code == 200
         performance_body = performance_response.json()
@@ -204,20 +205,20 @@ def test_strategy_routes_persist_configuration() -> None:
         assert "calendar" in performance_body
 
         candles_response = client.get(
-            f"/strategies/{strategy_id}/candles", params={"interval": "5m", "trend": "true"}
+            f"/strategies/{record_id}/candles", params={"interval": "5m", "trend": "true"}
         )
         assert candles_response.status_code == 200
         candles_body = candles_response.json()
         assert "candles" in candles_body
 
-        detail_after_updates = client.get(f"/strategies/{strategy_id}")
+        detail_after_updates = client.get(f"/strategies/{record_id}")
         assert detail_after_updates.status_code == 200
         detail_after_payload = detail_after_updates.json()
         assert detail_after_payload["config"]["id"] == persisted_id
         assert detail_after_payload["risk"]["max_position"] == 10
         assert detail_after_payload["runtime"]["trigger_count"] == 8
 
-        delete = client.delete(f"/strategies/{strategy_id}")
+        delete = client.delete(f"/strategies/{record_id}")
         assert delete.status_code == 200
         assert asyncio.run(repository.get_record_by_slug(strategy_id)) is None
 

@@ -51,7 +51,8 @@ interface WebSocketEnvelope {
 }
 
 interface StrategyStatusEventPayload {
-  strategy_id?: string;
+  strategy_id?: string | number;
+  id?: number | string;
   name?: string;
   title?: string;
   description?: string | null;
@@ -76,7 +77,7 @@ interface StrategyStatusEventPayload {
 }
 
 interface StrategyMetricEventPayload {
-  strategy_id?: string;
+  strategy_id?: string | number;
   metrics?: Record<string, unknown> | null;
   period?: string | null;
   updated_at?: string | null;
@@ -190,11 +191,23 @@ export class StrategyRealtimeClient {
     if (!payload) {
       return;
     }
-    const id = typeof payload.strategy_id === 'string' && payload.strategy_id
-      ? payload.strategy_id
-      : typeof payload.name === 'string'
-        ? payload.name
-        : null;
+    const rawId =
+      payload.id ??
+      payload.strategy_id ??
+      (typeof payload.name === 'string' ? payload.name : null);
+    const numericId =
+      typeof rawId === 'number'
+        ? rawId
+        : typeof rawId === 'string'
+          ? Number.parseInt(rawId, 10)
+          : Number.NaN;
+    const id = Number.isFinite(numericId)
+      ? String(numericId)
+      : typeof payload.strategy_id === 'string' && payload.strategy_id
+        ? payload.strategy_id
+        : typeof payload.name === 'string'
+          ? payload.name
+          : null;
     if (!id) {
       return;
     }
@@ -221,14 +234,20 @@ export class StrategyRealtimeClient {
           step: parameter.step
         })) ?? null;
 
+    const slug =
+      typeof payload.name === 'string'
+        ? payload.name
+        : existing?.slug ?? id;
+
     const record: StrategyRecordPayload = {
-      name: id,
+      id: Number.isFinite(numericId) ? numericId : Number.NaN,
+      name: slug,
       title:
         typeof payload.title === 'string'
           ? payload.title
           : typeof payload.name === 'string'
             ? payload.name
-            : existing?.name ?? id,
+            : existing?.name ?? slug,
       description:
         typeof payload.description === 'string'
           ? payload.description
@@ -308,7 +327,13 @@ export class StrategyRealtimeClient {
     if (!payload) {
       return;
     }
-    const id = typeof payload.strategy_id === 'string' ? payload.strategy_id : null;
+    const rawId = payload.strategy_id;
+    const id =
+      typeof rawId === 'number'
+        ? String(rawId)
+        : typeof rawId === 'string'
+          ? rawId
+          : null;
     if (!id) {
       return;
     }
