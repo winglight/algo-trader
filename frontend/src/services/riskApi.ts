@@ -25,6 +25,7 @@ export interface RiskRuleTrailingPayload {
 }
 
 export interface RiskRulePayload {
+  id?: string;
   rule_id?: string;
   symbol?: string | null;
   enabled: boolean;
@@ -55,7 +56,9 @@ export interface RiskRuleListResponse {
 }
 
 export interface RiskEventPayload {
-  rule_id: string;
+  id?: string;
+  rule_id?: string;
+  rule?: { id?: string | null } | null;
   symbol: string;
   message: string;
   level: string;
@@ -231,7 +234,8 @@ export const mapRiskRule = (
 ): RiskRuleItem => {
   const trailing = payload.trailing_stop ?? null;
   const atrConfig = toAtrConfig(payload.atr_params ?? null);
-  const ruleId = payload.rule_id ?? payload.symbol ?? `rule-${Math.random().toString(36).slice(2, 10)}`;
+  const ruleId =
+    payload.id ?? payload.rule_id ?? payload.symbol ?? `rule-${Math.random().toString(36).slice(2, 10)}`;
   const metrics = toRuleMetrics(metricsMap?.[ruleId]);
   const maxTimeSpanRaw = payload.max_time_span ?? null;
   let maxTimeSpan: string | null = null;
@@ -288,9 +292,10 @@ export const mapRiskRules = (
 };
 
 const normalizeEvent = (payload: RiskEventPayload): RiskEventItem => {
+  const ruleId = payload.rule_id ?? payload.rule?.id ?? payload.id ?? 'unknown';
   return {
-    id: `${payload.rule_id}:${payload.created_at}`,
-    ruleId: payload.rule_id,
+    id: payload.id ?? `${ruleId}:${payload.created_at}`,
+    ruleId,
     symbol: payload.symbol,
     level: payload.level,
     message: payload.message,
@@ -482,7 +487,7 @@ const serializeRiskRuleRequest = (input: UpsertRiskRuleInput): RiskRulePayload =
   }
 
   return {
-    rule_id: input.ruleId ?? undefined,
+    id: input.ruleId ?? undefined,
     symbol: input.symbol ?? null,
     enabled: input.enabled,
     position_limit: positionLimit,
