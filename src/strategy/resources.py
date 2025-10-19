@@ -687,7 +687,7 @@ class StrategyServiceResources:
         config = self.get_strategy_config(strategy.name)
         if config is None and self.repository is not None:
             try:
-                record = await self.repository.get_record_by_slug(strategy.name)
+                record = await self.repository.get_record(strategy.name)
             except Exception:  # pragma: no cover - defensive fallback
                 record = None
             if record is not None:

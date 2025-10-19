@@ -39,6 +39,10 @@ class AsyncCursorResult:
     def description(self):
         return self._cursor.description
 
+    @property
+    def lastrowid(self) -> int | None:
+        return self._cursor.lastrowid
+
 
 class AsyncSession:
     def __init__(self, engine: "AsyncEngine") -> None:
@@ -142,6 +146,10 @@ if SQLALCHEMY_AVAILABLE:
 
         def mappings(self):
             return self._result.mappings()
+
+        @property
+        def lastrowid(self) -> int | None:
+            return getattr(self._result, 'lastrowid', None)
     
     
     class SQLAlchemyAsyncSessionWrapper:

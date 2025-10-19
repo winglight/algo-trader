@@ -19,19 +19,6 @@ __all__ = [
 ]
 
 
-def _normalise_strategy_key(strategy_id: int | str) -> str:
-    """Return a canonical key for metrics storage."""
-
-    if isinstance(strategy_id, int):
-        return f"id:{strategy_id}"
-    text = str(strategy_id).strip()
-    if not text:
-        raise ValueError("strategy identifier cannot be empty")
-    if text.isdigit():
-        return f"id:{int(text)}"
-    return f"slug:{text}"
-
-
 @dataclass(slots=True)
 class FillEvent:
     """A trade fill emitted by a running strategy."""
@@ -44,7 +31,6 @@ class FillEvent:
     pnl: float
     order_id: str | None = None
     metadata: Mapping[str, Any] | None = None
-    strategy_slug: str | None = None
 
     def as_dict(self) -> Dict[str, Any]:
         payload = {
@@ -55,11 +41,6 @@ class FillEvent:
             "side": self.side,
             "pnl": self.pnl,
         }
-        slug = self.strategy_slug
-        if slug is None and isinstance(self.strategy_id, str):
-            slug = self.strategy_id
-        if slug:
-            payload["name"] = slug
         if self.order_id is not None:
             payload["order_id"] = self.order_id
         if self.metadata:
@@ -574,10 +555,9 @@ class StrategyMetricsScheduler:
         self._tasks: Dict[str, asyncio.Task[None]] = {}
         self._stop_signals: Dict[str, asyncio.Event] = {}
         self._identities: Dict[str, tuple[int | str, str | None]] = {}
-        self._slug_lookup: Dict[str, str] = {}
         self._id_lookup: Dict[int, str] = {}
 
-    def _task_key(self, strategy_id: int | str, slug: str | None) -> str:
+    def _task_key(self, strategy_id: int | str) -> str:
         if isinstance(strategy_id, int):
             return _normalise_strategy_key(strategy_id)
         if isinstance(strategy_id, str):
@@ -586,13 +566,9 @@ class StrategyMetricsScheduler:
                 return _normalise_strategy_key(int(text))
             if text:
                 return _normalise_strategy_key(text)
-        if slug:
-            return _normalise_strategy_key(slug)
         raise ValueError("strategy identifier required")
 
-    def _resolve_key(self, strategy_id: int | str, slug: str | None) -> str | None:
-        if slug and slug in self._slug_lookup:
-            return self._slug_lookup[slug]
+    def _resolve_key(self, strategy_id: int) -> str | None:
         if isinstance(strategy_id, int) and strategy_id in self._id_lookup:
             return self._id_lookup[strategy_id]
         key = _normalise_strategy_key(strategy_id)
@@ -601,27 +577,23 @@ class StrategyMetricsScheduler:
         return None
 
     async def start_realtime_metrics(
-        self, strategy_id: int | str, *, slug: str | None = None
+        self, strategy_id: int | str
     ) -> None:
-        key = self._task_key(strategy_id, slug)
+        key = self._task_key(strategy_id)
         if key in self._tasks:
             return
         stop_event = asyncio.Event()
         self._stop_signals[key] = stop_event
-        self._identities[key] = (strategy_id, slug)
-        if slug:
-            self._slug_lookup[slug] = key
-        if isinstance(strategy_id, int):
-            self._id_lookup[strategy_id] = key
+        self._identities[key] = (strategy_id)
         task = asyncio.create_task(
             self._refresh_loop(strategy_id, stop_event)
         )
         self._tasks[key] = task
 
     async def stop_realtime_metrics(
-        self, strategy_id: int | str, *, slug: str | None = None
+        self, strategy_id: int | str
     ) -> None:
-        key = self._resolve_key(strategy_id, slug)
+        key = self._resolve_key(strategy_id)
         if key is None:
             return
         stop_event = self._stop_signals.pop(key, None)
@@ -633,15 +605,12 @@ class StrategyMetricsScheduler:
                 await task
         identity = self._identities.pop(key, None)
         if identity is not None:
-            stored_id, stored_slug = identity
-            if isinstance(stored_id, int):
-                self._id_lookup.pop(stored_id, None)
-            if stored_slug:
-                self._slug_lookup.pop(stored_slug, None)
+            if isinstance(identity, int):
+                self._id_lookup.pop(identity, None)
 
     async def shutdown(self) -> None:
-        for key, (strategy_id, slug) in list(self._identities.items()):
-            await self.stop_realtime_metrics(strategy_id, slug=slug)
+        for key, (strategy_id) in list(self._identities.items()):
+            await self.stop_realtime_metrics(strategy_id)
 
     async def _refresh_loop(
         self, strategy_id: int | str, stop_event: asyncio.Event

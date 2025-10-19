@@ -36,7 +36,6 @@ async def test_strategy_repository_persistence_roundtrip(anyio_backend: str) -> 
     )
     last_triggered = datetime(2024, 4, 1, tzinfo=timezone.utc)
     config = StrategyConfigModel(
-        strategy_id="alpha",
         strategy_type="dom_momentum",
         strategy_origin="external",
         title="Alpha DOM",
@@ -54,7 +53,6 @@ async def test_strategy_repository_persistence_roundtrip(anyio_backend: str) -> 
     record = await repository.save(config)
     assert isinstance(record.id, int)
     assert record.id > 0
-    assert record.strategy_id == "alpha"
     assert record.schedule is not None
     assert record.parameters["pressure_threshold"] == 120.0
     assert record.strategy_origin == "external"
@@ -152,7 +150,6 @@ def test_row_to_record_handles_sqlalchemy_style_rows() -> None:
     record = StrategyRepository._row_to_record(fake_row)
 
     assert record.id == 5
-    assert record.strategy_id == "gamma"
     assert record.enabled is True
     assert record.schedule is not None
     assert record.schedule.windows[0].start == "09:00:00"
@@ -176,7 +173,6 @@ async def test_strategy_risk_settings_repository_roundtrip(anyio_backend: str) -
 
     strategy_repository = StrategyRepository(session_factory)
     config = StrategyConfigModel(
-        strategy_id="risk-alpha",
         strategy_type="dom_momentum",
         title="Risk Alpha",
     )
@@ -247,7 +243,6 @@ def test_serialize_strategy_record_exposes_db_id() -> None:
     timestamp = datetime(2024, 1, 1, tzinfo=timezone.utc)
     record = StrategyRecord(
         id=77,
-        slug="gamma",
         strategy_type="dom_momentum",
         strategy_origin="internal",
         title="Gamma",
