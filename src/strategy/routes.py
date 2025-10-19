@@ -478,6 +478,18 @@ def _snapshot_schedule(strategy: BaseStrategy) -> StrategyScheduleModel:
     return StrategyScheduleModel(skip_weekends=schedule.skip_weekends, windows=windows)
 
 
+def _describe_runtime_strategy(
+    strategy: BaseStrategy | None, slug: str, identifier: int | None
+) -> dict[str, Any] | None:
+    if strategy is None:
+        return None
+    payload = dict(strategy.describe())
+    payload.setdefault("name", slug)
+    if identifier is not None:
+        payload["id"] = identifier
+    return payload
+
+
 async def _persist_registered_strategy(
     manager: StrategyManager,
     runner: StrategyRunner,
@@ -499,14 +511,29 @@ async def _persist_registered_strategy(
 
     runner.register_config(strategy.name, persisted_config.model_dump())
 
+    record_id: int | None = None
     if repository is not None:
-        await repository.save(persisted_config)
+        record = await repository.save(persisted_config)
+        if record is not None:
+            persisted_config = record.to_config()
+            record_id = record.id
 
     if auto_start:
         await runner.start_strategy(strategy.name, ignore_schedule=ignore_schedule)
-        await scheduler.start_realtime_metrics(strategy.name)
+        await scheduler.start_realtime_metrics(
+            record_id if record_id is not None else strategy.name,
+            slug=strategy.name,
+        )
 
-    return {"strategy": manager.get(strategy.name).describe()}
+    runtime_strategy = manager.get(strategy.name)
+    payload = _describe_runtime_strategy(runtime_strategy, strategy.name, record_id)
+    if payload is None:
+        fallback: dict[str, Any] = {"name": strategy.name}
+        if record_id is not None:
+            fallback["id"] = record_id
+        payload = fallback
+
+    return {"strategy": payload}
 
 
 def _apply_optional_attributes(
@@ -590,14 +617,16 @@ async def get_strategy_detail(strategy_id: int, request: Request) -> dict[str, A
     )
     config_payload["parameter_definitions"] = parameter_definitions
 
-    runtime_snapshot = await performance.get_runtime_snapshot(slug)
+    runtime_snapshot = await performance.get_runtime_snapshot(record.id)
     runtime_payload: dict[str, Any] = dict(runtime_snapshot or {})
     if "summary" not in runtime_payload:
-        realtime = await performance.get_realtime_metrics(slug)
+        realtime = await performance.get_realtime_metrics(record.id)
         if realtime is not None:
             runtime_payload["summary"] = dict(realtime)
     if "refreshed_at" not in runtime_payload:
         runtime_payload["refreshed_at"] = _current_time_iso(performance)
+    runtime_payload.setdefault("id", record.id)
+    runtime_payload.setdefault("name", slug)
 
     risk_settings = None
     if risk_repository is not None and record is not None:
@@ -609,6 +638,8 @@ async def get_strategy_detail(strategy_id: int, request: Request) -> dict[str, A
     }
 
     runtime_detail = {
+        "id": record.id,
+        "name": slug,
         "status": runtime_status,
         "snapshot": runtime_payload,
         "trigger_count": config_model.trigger_count,
@@ -616,7 +647,7 @@ async def get_strategy_detail(strategy_id: int, request: Request) -> dict[str, A
     }
 
     return {
-        "strategy": strategy.describe() if strategy is not None else None,
+        "strategy": _describe_runtime_strategy(strategy, slug, record.id),
         "config": config_payload,
         "runtime": runtime_detail,
         "risk": _serialize_risk_settings(risk_settings),
@@ -709,7 +740,7 @@ async def update_strategy(
         pass
 
     try:
-        await scheduler.stop_realtime_metrics(slug)
+        await scheduler.stop_realtime_metrics(record.id, slug=slug)
     except StrategyRegistrationError:
         pass
 
@@ -749,9 +780,10 @@ async def start_strategy(
         await runner.start_strategy(slug, ignore_schedule=ignore_schedule)
     except StrategyError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    await scheduler.start_realtime_metrics(slug)
+    await scheduler.start_realtime_metrics(record.id, slug=slug)
     manager = _get_manager(request)
-    return {"strategy": manager.get(slug).describe()}
+    payload = _describe_runtime_strategy(manager.get(slug), slug, record.id)
+    return {"strategy": payload}
 
 
 @router.post("/{strategy_id:int}/stop", summary="Stop a running strategy")
@@ -762,9 +794,10 @@ async def stop_strategy(strategy_id: int, request: Request) -> dict[str, Any]:
     runner = _get_runner(request)
     scheduler = _get_scheduler(request)
     await runner.stop_strategy(slug)
-    await scheduler.stop_realtime_metrics(slug)
+    await scheduler.stop_realtime_metrics(record.id, slug=slug)
     manager = _get_manager(request)
-    return {"strategy": manager.get(slug).describe()}
+    payload = _describe_runtime_strategy(manager.get(slug), slug, record.id)
+    return {"strategy": payload}
 
 
 @router.delete("/{strategy_id:int}", summary="Delete a strategy")
@@ -780,7 +813,7 @@ async def delete_strategy(strategy_id: int, request: Request) -> dict[str, Any]:
         await runner.stop_strategy(slug)
     except StrategyRegistrationError:
         pass
-    await scheduler.stop_realtime_metrics(slug)
+    await scheduler.stop_realtime_metrics(record.id, slug=slug)
 
     try:
         manager.unregister(slug)
@@ -849,7 +882,7 @@ async def update_schedule(
             }
         )
         await repository.save(updated_config)
-    return {"strategy": strategy.describe()}
+    return {"strategy": _describe_runtime_strategy(strategy, slug, record.id)}
 
 
 @router.post("/{strategy_id:int}/summary", summary="Update strategy summary metadata")
@@ -938,26 +971,26 @@ async def get_strategy_runtime(
         refreshed_at = _current_time_iso(performance)
         snapshot = dict(telemetry_snapshot)
         snapshot["refreshed_at"] = refreshed_at
-        await performance.publish_runtime_snapshot(slug, snapshot)
+        await performance.publish_runtime_snapshot(record.id, snapshot)
     else:
         if refresh:
-            snapshot = await performance.refresh_runtime_snapshot(slug)
+            snapshot = await performance.refresh_runtime_snapshot(record.id)
         else:
-            snapshot = await performance.get_runtime_snapshot(slug)
+            snapshot = await performance.get_runtime_snapshot(record.id)
             if snapshot is None:
-                realtime = await performance.get_realtime_metrics(slug)
+                realtime = await performance.get_realtime_metrics(record.id)
                 if realtime is not None:
                     snapshot = {
                         "summary": dict(realtime),
                         "refreshed_at": _current_time_iso(performance),
                     }
-                    await performance.publish_runtime_snapshot(slug, snapshot)
+                    await performance.publish_runtime_snapshot(record.id, snapshot)
                 else:
                     snapshot = {
                         "summary": {},
                         "refreshed_at": _current_time_iso(performance),
                     }
-                    await performance.publish_runtime_snapshot(slug, snapshot)
+                    await performance.publish_runtime_snapshot(record.id, snapshot)
 
     runtime_status = {
         "active": strategy.active if strategy is not None else False,
@@ -965,7 +998,8 @@ async def get_strategy_runtime(
     }
 
     return {
-        "strategy_id": strategy_id,
+        "strategy_id": record.id,
+        "name": slug,
         "status": runtime_status,
         "snapshot": dict(snapshot),
         "trigger_count": config_model.trigger_count,
@@ -985,11 +1019,11 @@ async def get_performance(
     record = await _require_strategy_record(repository, strategy_id)
     slug = record.strategy_id
     service = _get_performance(request)
-    summary = await service.summarize(slug, period)
-    orders = await service.list_orders(slug, period, page=page, page_size=page_size)
-    realtime = await service.get_realtime_metrics(slug)
-    charts = await service.get_visual_metrics(slug, period)
-    calendar = await service.get_pnl_calendar(slug, period)
+    summary = await service.summarize(record.id, period)
+    orders = await service.list_orders(record.id, period, page=page, page_size=page_size)
+    realtime = await service.get_realtime_metrics(record.id)
+    charts = await service.get_visual_metrics(record.id, period)
+    calendar = await service.get_pnl_calendar(record.id, period)
     return {
         "summary": summary,
         "orders": orders,
@@ -1005,7 +1039,7 @@ async def get_realtime_metrics(strategy_id: int, request: Request) -> dict[str, 
     record = await _require_strategy_record(repository, strategy_id)
     slug = record.strategy_id
     service = _get_performance(request)
-    metrics = await service.get_realtime_metrics(slug)
+    metrics = await service.get_realtime_metrics(record.id)
     return {"metrics": metrics or {}}
 
 
@@ -1057,7 +1091,7 @@ async def get_strategy_candles(
     slug = record.strategy_id
     service = _get_performance(request)
     payload = await service.get_candles(
-        slug,
+        record.id,
         interval=interval,
         include_dom=dom,
         include_trend=trend,
