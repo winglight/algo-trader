@@ -708,7 +708,7 @@ async def test_market_data_client_handles_no_data_snapshots() -> None:
 @pytest.fixture()
 def risk_app() -> Iterator[TestClient]:
     rule_payload = {
-        "rule_id": "1",
+        "id": "1",
         "symbol": "MNQ",
         "enabled": True,
         "position_limit": {"max_net": 10},
@@ -721,7 +721,7 @@ def risk_app() -> Iterator[TestClient]:
     }
 
     event_payload = {
-        "rule_id": "1",
+        "id": "1",
         "symbol": "MNQ",
         "message": "position limit exceeded",
         "level": "critical",
@@ -743,14 +743,14 @@ def risk_app() -> Iterator[TestClient]:
             return httpx.Response(200, json={"items": [rule_payload]})
         if request.url.path == "/risk/rules" and request.method == "POST":
             body = json.loads(request.content.decode())
-            if "rule_id" not in body:
-                body["rule_id"] = rule_payload["rule_id"]
+            if "id" not in body:
+                body["id"] = rule_payload["id"]
             return httpx.Response(201, json={"rule": {**rule_payload, **body}})
         if request.url.path == "/risk/rules/1" and request.method == "GET":
             return httpx.Response(200, json={"rule": rule_payload})
         if request.url.path == "/risk/rules/1" and request.method == "PUT":
             payload = json.loads(request.content.decode())
-            assert payload["rule_id"] == "1"
+            assert payload["id"] == "1"
             return httpx.Response(200, json={"rule": payload})
         if request.url.path == "/risk/rules/1" and request.method == "DELETE":
             return httpx.Response(status_code=204)
@@ -788,6 +788,7 @@ def risk_app() -> Iterator[TestClient]:
                     "tracked_metrics": {"unrealized_pnl": -250.0},
                     "rules": {
                         "1": {
+                            "id": "1",
                             "events": 1,
                             "last_event_at": "2024-05-01T00:00:00+00:00",
                             "levels": {"critical": 1},
@@ -1433,7 +1434,7 @@ def test_risk_proxy_routes(risk_app: TestClient) -> None:
     list_response = risk_app.get("/risk/rules", headers=headers)
     assert list_response.status_code == 200
     list_payload = list_response.json()["items"][0]
-    assert list_payload["rule_id"] == "1"
+    assert list_payload["id"] == "1"
     assert list_payload["symbol"] == "MNQ"
     assert list_payload["stop_loss_price"] == pytest.approx(12250.0)
     assert list_payload["take_profit_price"] == pytest.approx(12750.0)
@@ -1469,7 +1470,7 @@ def test_risk_proxy_routes(risk_app: TestClient) -> None:
     assert create_without_id.status_code == 201
 
     update_payload = {
-        "rule_id": "1",
+        "id": "1",
         "symbol": "MNQ",
         "enabled": False,
         "position_limit": {"max_net": 5},
@@ -1499,6 +1500,7 @@ def test_risk_proxy_routes(risk_app: TestClient) -> None:
     )
     assert order_eval.status_code == 200
     assert order_eval.json()["permitted"] is False
+    assert order_eval.json()["events"][0]["id"] == "1"
 
     position_eval = risk_app.post(
         "/risk/evaluate/position",
@@ -1512,6 +1514,7 @@ def test_risk_proxy_routes(risk_app: TestClient) -> None:
     )
     assert position_eval.status_code == 200
     assert position_eval.json()["events"]
+    assert position_eval.json()["events"][0]["id"] == "1"
 
     events_response = risk_app.get(
         "/risk/events",
@@ -1520,6 +1523,7 @@ def test_risk_proxy_routes(risk_app: TestClient) -> None:
     )
     assert events_response.status_code == 200
     assert events_response.json()["items"]
+    assert events_response.json()["items"][0]["id"] == "1"
 
     rule_events_response = risk_app.get(
         "/risk/rules/1/events",
@@ -1528,11 +1532,13 @@ def test_risk_proxy_routes(risk_app: TestClient) -> None:
     )
     assert rule_events_response.status_code == 200
     assert rule_events_response.json()["items"]
+    assert rule_events_response.json()["items"][0]["id"] == "1"
 
     metrics_response = risk_app.get("/risk/metrics", headers=headers)
     assert metrics_response.status_code == 200
     payload = metrics_response.json()
     assert payload["total_events"] == 1
+    assert payload["rules"]["1"]["id"] == "1"
     assert payload["rules"]["1"]["events"] == 1
 
     compat_metrics = risk_app.get("/api/risk/metrics", headers=headers)
