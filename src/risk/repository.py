@@ -205,6 +205,11 @@ class RiskRuleRepository(BaseRepository):
         ]
 
         target_id = rule.db_id
+        if target_id is None:
+            try:
+                target_id = int(rule.id)
+            except (TypeError, ValueError):
+                target_id = None
         if target_id is None and rule.symbol:
             existing = await self.get_rule(rule.symbol)
             if existing is not None:
@@ -247,7 +252,7 @@ class RiskRuleRepository(BaseRepository):
         ]
         await self.execute(insert_sql, insert_params)
 
-        refreshed = await self.get_rule(rule.symbol or "")
+        refreshed = await self.get_rule(rule.id or (rule.symbol or ""))
         if refreshed is None:  # pragma: no cover - defensive
             fallback = await self.fetch_one(
                 "SELECT * FROM risk_rules ORDER BY id DESC LIMIT 1"
@@ -300,7 +305,7 @@ class RiskRuleRepository(BaseRepository):
         identifier = data.get("id")
         rule_identifier = str(identifier) if identifier is not None else str(data.get("symbol"))
         return RiskRule(
-            rule_id=rule_identifier,
+            id=rule_identifier,
             symbol=symbol,
             enabled=enabled,
             position_limit=_deserialize_position_limit(data.get("position_limit")),
