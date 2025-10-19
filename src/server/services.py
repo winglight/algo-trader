@@ -62,7 +62,9 @@ class ServiceDefinition:
         restart_mode = normalize_restart_mode(config.restart_mode)
         docker_container = _normalize_optional_str(config.docker_container)
         docker_host = _normalize_optional_str(config.docker_host)
-        if not restart_mode or (restart_mode == "docker" and not docker_container):
+        if not restart_mode or (
+            restart_mode == "docker" and (not docker_container or not docker_host)
+        ):
             extracted_mode, extracted_container, extracted_host = extract_restart_metadata(metadata)
             restart_mode = restart_mode or extracted_mode
             docker_container = docker_container or extracted_container
