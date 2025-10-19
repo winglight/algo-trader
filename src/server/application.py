@@ -497,30 +497,16 @@ def create_app(
         discovered_settings = load_app_settings(discovered_services=discovered_services)
         settings = replace(
             settings,
-            account_service_url=
-                discovered_settings.account_service_url or settings.account_service_url,
-            orders_service_url=
-                discovered_settings.orders_service_url or settings.orders_service_url,
-            market_data_service_url=
-                discovered_settings.market_data_service_url
-                or settings.market_data_service_url,
-            risk_service_url=
-                discovered_settings.risk_service_url or settings.risk_service_url,
-            strategy_service_url=
-                discovered_settings.strategy_service_url or settings.strategy_service_url,
-            optimizer_service_url=
-                discovered_settings.optimizer_service_url
-                or settings.optimizer_service_url,
-            service_docs=
-                discovered_settings.service_docs or settings.service_docs,
-            websocket_channels=
-                discovered_settings.websocket_channels
-                or settings.websocket_channels,
-            websocket_channel_mappings=
-                discovered_settings.websocket_channel_mappings
-                or settings.websocket_channel_mappings,
-            managed_services=
-                discovered_settings.managed_services or settings.managed_services,
+            account_service_url=discovered_settings.account_service_url,
+            orders_service_url=discovered_settings.orders_service_url,
+            market_data_service_url=discovered_settings.market_data_service_url,
+            risk_service_url=discovered_settings.risk_service_url,
+            strategy_service_url=discovered_settings.strategy_service_url,
+            optimizer_service_url=discovered_settings.optimizer_service_url,
+            service_docs=discovered_settings.service_docs,
+            websocket_channels=discovered_settings.websocket_channels,
+            websocket_channel_mappings=discovered_settings.websocket_channel_mappings,
+            managed_services=discovered_settings.managed_services,
         )
 
     merged_bootstrap, bootstrap_discovered = _sync_discovered_managed_services(
