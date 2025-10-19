@@ -32,6 +32,10 @@ class StrategyScheduleModel(BaseModel):
 
 
 class StrategyConfigModel(BaseModel):
+    id: int | None = Field(
+        None,
+        description="Database identifier for the persisted strategy configuration",
+    )
     strategy_id: str
     strategy_type: str
     title: str
