@@ -725,7 +725,7 @@ def _record_to_risk_config(record: StrategyRiskSettingsRecord) -> StrategyRiskCo
         except (TypeError, ValueError):  # pragma: no cover - defensive
             stop_timeout = None
     return StrategyRiskConfig(
-        strategy_id=record.strategy_id,
+        strategy_id=str(record.strategy_id),
         max_position=max_position,
         max_trade_quantity=max_trade_quantity,
         max_daily_loss=max_daily_loss,
