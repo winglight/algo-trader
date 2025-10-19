@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { OptimizerPlan, OptimizerPlanReport } from './types';
 import type { OptimizerMetricSet } from '@features/optimizer/types';
 import type { RequestStatus } from '@store/slices/optimizerSlice';
@@ -22,6 +22,8 @@ interface OptimizerPlanDetailProps {
   onDelete?: () => void;
   onEdit?: () => void;
 }
+
+const PAGE_SIZE = 10;
 
 const formatTimestamp = (value: string | null): string => {
   if (!value) {
@@ -101,6 +103,8 @@ const renderHorizonSummary = (horizons: Record<string, OptimizerMetricSet>) => {
   );
 };
 
+type CombinationSortKey = 'sharpeRatio' | 'maxDrawdown' | 'totalReturn';
+
 function OptimizerPlanDetail({
   plan,
   reports,
@@ -116,18 +120,15 @@ function OptimizerPlanDetail({
   onDelete,
   onEdit
 }: OptimizerPlanDetailProps) {
-  let token: string | null;
-  try {
-    token = useAppSelector((state) => state.auth.token);
-  } catch (selectorError) {
-    token = null;
-  }
+  const token = useAppSelector((state) => state.auth?.token ?? null);
   const latestReport = reports[0] ?? null;
-  const combinations = latestReport?.combinations ?? [];
+  const combinations = useMemo(() => latestReport?.combinations ?? [], [latestReport]);
   const baseParameters = plan ? formatBaseParameters(plan.parameters.base) : [];
   const featureParameters = plan ? formatFeatureParameters(plan.parameters.features) : [];
   const isActive = plan?.isActive === true;
   const [isMetricsExpanded, setIsMetricsExpanded] = useState(false);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [sortConfig, setSortConfig] = useState<{ key: CombinationSortKey; direction: 'asc' | 'desc' } | null>(null);
 
   const {
     stats: rangeStats,
@@ -161,6 +162,17 @@ function OptimizerPlanDetail({
   useEffect(() => {
     setIsMetricsExpanded(false);
   }, [plan?.id]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+    setSortConfig(null);
+  }, [plan?.id]);
+
+  const latestReportId = latestReport?.taskId ?? null;
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [latestReportId]);
 
   const handleToggleMetrics = () => {
     setIsMetricsExpanded((previous) => !previous);
@@ -236,6 +248,62 @@ function OptimizerPlanDetail({
       return;
     }
     downloadCombinationsAsCsv(combinations, `${plan.id}-combinations.csv`);
+  };
+
+  const handleSort = (key: CombinationSortKey) => {
+    setCurrentPage(1);
+    setSortConfig((previous) => {
+      if (previous?.key === key) {
+        return { key, direction: previous.direction === 'asc' ? 'desc' : 'asc' };
+      }
+      return { key, direction: 'desc' };
+    });
+  };
+
+  const sortedCombinations = useMemo(() => {
+    if (!sortConfig) {
+      return combinations;
+    }
+    const sorted = [...combinations];
+    sorted.sort((a, b) => {
+      const aValue = a.metrics[sortConfig.key];
+      const bValue = b.metrics[sortConfig.key];
+      if (aValue === bValue) {
+        return 0;
+      }
+      return sortConfig.direction === 'asc' ? aValue - bValue : bValue - aValue;
+    });
+    return sorted;
+  }, [combinations, sortConfig]);
+
+  const totalPages = sortedCombinations.length > 0 ? Math.ceil(sortedCombinations.length / PAGE_SIZE) : 0;
+  const pageStartIndex = (currentPage - 1) * PAGE_SIZE;
+  const pageEndIndex = pageStartIndex + PAGE_SIZE;
+  const paginatedCombinations = sortedCombinations.slice(pageStartIndex, pageEndIndex);
+  const pageStartItem = pageStartIndex + 1;
+  const pageEndItem = Math.min(pageEndIndex, sortedCombinations.length);
+  const canGoPrevious = currentPage > 1;
+  const canGoNext = totalPages > 0 && currentPage < totalPages;
+
+  useEffect(() => {
+    if (sortedCombinations.length === 0) {
+      setCurrentPage(1);
+      return;
+    }
+    if (totalPages > 0 && currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    }
+  }, [sortedCombinations, totalPages, currentPage]);
+
+  const renderSortIndicator = (key: CombinationSortKey) => {
+    if (sortConfig?.key !== key) {
+      return <span className={styles.sortIndicator} aria-hidden>↕</span>;
+    }
+    return (
+      <span className={styles.sortIndicator} aria-hidden>
+        {sortConfig.direction === 'asc' ? '↑' : '↓'}
+      </span>
+    );
   };
 
   return (
@@ -539,15 +607,42 @@ function OptimizerPlanDetail({
                     <tr>
                       <th>序号</th>
                       <th>特征</th>
-                      <th>夏普比率</th>
-                      <th>最大回撤</th>
-                      <th>总收益率</th>
+                      <th>
+                        <button
+                          type="button"
+                          className={styles.sortableHeader}
+                          onClick={() => handleSort('sharpeRatio')}
+                        >
+                          夏普比率
+                          {renderSortIndicator('sharpeRatio')}
+                        </button>
+                      </th>
+                      <th>
+                        <button
+                          type="button"
+                          className={styles.sortableHeader}
+                          onClick={() => handleSort('maxDrawdown')}
+                        >
+                          最大回撤
+                          {renderSortIndicator('maxDrawdown')}
+                        </button>
+                      </th>
+                      <th>
+                        <button
+                          type="button"
+                          className={styles.sortableHeader}
+                          onClick={() => handleSort('totalReturn')}
+                        >
+                          总收益率
+                          {renderSortIndicator('totalReturn')}
+                        </button>
+                      </th>
                       <th>评分</th>
                       <th>分时段指标</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {combinations.map((combo) => (
+                    {paginatedCombinations.map((combo) => (
                       <tr key={combo.index}>
                         <td>{combo.index}</td>
                         <td>{combo.feature ?? 'base'}</td>
@@ -560,6 +655,34 @@ function OptimizerPlanDetail({
                     ))}
                   </tbody>
                 </table>
+                {sortedCombinations.length > PAGE_SIZE ? (
+                  <div className={styles.pagination}>
+                    <span className={styles.paginationInfo}>
+                      第 {pageStartItem} - {pageEndItem} 条 / 共 {sortedCombinations.length} 条
+                    </span>
+                    <div className={styles.paginationControls}>
+                      <button
+                        type="button"
+                        className={styles.actionButton}
+                        onClick={() => setCurrentPage((page) => Math.max(1, page - 1))}
+                        disabled={!canGoPrevious}
+                      >
+                        上一页
+                      </button>
+                      <span className={styles.paginationStatus}>
+                        第 {currentPage} / {totalPages} 页
+                      </span>
+                      <button
+                        type="button"
+                        className={styles.actionButton}
+                        onClick={() => setCurrentPage((page) => Math.min(totalPages, page + 1))}
+                        disabled={!canGoNext}
+                      >
+                        下一页
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
               </div>
             )}
           </section>

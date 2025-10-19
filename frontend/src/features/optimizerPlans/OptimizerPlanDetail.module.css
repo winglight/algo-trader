@@ -74,6 +74,13 @@
   cursor: pointer;
 }
 
+.actionButton:disabled,
+.primaryButton:disabled,
+.dangerButton:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .section {
   background-color: rgba(248, 250, 252, 0.7);
   border-radius: 10px;
@@ -324,6 +331,29 @@
   text-align: left;
 }
 
+.sortableHeader {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.sortableHeader:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.sortIndicator {
+  font-size: 11px;
+  color: var(--color-text-tertiary);
+}
+
 .horizonList {
   list-style: none;
   margin: 0;
@@ -350,4 +380,27 @@
 
 .muted {
   color: var(--color-text-tertiary);
+}
+
+.pagination {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.paginationInfo {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.paginationControls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.paginationStatus {
+  font-size: 12px;
+  color: var(--color-text-secondary);
 }
