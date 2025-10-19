@@ -410,7 +410,6 @@ class OptimizerPlanPayload(BaseModel):
 
     id: str = Field(..., description="Unique identifier of the optimisation plan")
     name: str = Field(..., description="Display name of the plan")
-    strategy: str = Field(..., description="Strategy identifier associated with the plan")
     symbol: str = Field(..., description="Primary trading symbol for the plan")
     algorithm: str = Field(..., description="Optimisation algorithm to execute")
     base_metrics: list[str] = Field(default_factory=list, description="Base metrics to track")
