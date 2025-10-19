@@ -56,6 +56,9 @@ class RiskServiceSettings:
     service_registry_url: str | None = None
     service_registry_key: str = "services:registry"
     service_registry_heartbeat: float = 30.0
+    service_registry_restart_mode: str | None = None
+    service_registry_docker_container: str | None = None
+    service_registry_docker_host: str | None = None
     service_discovery_enabled: bool = True
     service_discovery_registry_key: str = "services:registry"
     orders_service_name: str = "orders"
@@ -172,6 +175,9 @@ def _load_risk_env_defaults() -> Mapping[str, str]:
         "RISK_SERVICE_REGISTRY_URL": defaults.service_registry_url,
         "RISK_SERVICE_REGISTRY_KEY": defaults.service_registry_key,
         "RISK_SERVICE_REGISTRY_HEARTBEAT": defaults.service_registry_heartbeat,
+        "RISK_SERVICE_REGISTRY_RESTART_MODE": defaults.service_registry_restart_mode,
+        "RISK_SERVICE_REGISTRY_DOCKER_CONTAINER": defaults.service_registry_docker_container,
+        "RISK_SERVICE_REGISTRY_DOCKER_HOST": defaults.service_registry_docker_host,
         "RISK_SERVICE_DISCOVERY_ENABLED": defaults.service_discovery_enabled,
         "RISK_SERVICE_DISCOVERY_REGISTRY_KEY": (
             defaults.service_discovery_registry_key
@@ -482,6 +488,27 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
                 "RISK_SERVICE_REGISTRY_HEARTBEAT",
                 str(defaults.service_registry_heartbeat),
             )
+        ),
+        service_registry_restart_mode=(
+            env_map.get(
+                "RISK_SERVICE_REGISTRY_RESTART_MODE",
+                defaults.service_registry_restart_mode or "",
+            )
+            or None
+        ),
+        service_registry_docker_container=(
+            env_map.get(
+                "RISK_SERVICE_REGISTRY_DOCKER_CONTAINER",
+                defaults.service_registry_docker_container or "",
+            )
+            or None
+        ),
+        service_registry_docker_host=(
+            env_map.get(
+                "RISK_SERVICE_REGISTRY_DOCKER_HOST",
+                defaults.service_registry_docker_host or "",
+            )
+            or None
         ),
         service_discovery_enabled=service_discovery_enabled,
         service_discovery_registry_key=service_discovery_registry_key,
