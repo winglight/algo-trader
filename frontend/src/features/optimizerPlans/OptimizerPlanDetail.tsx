@@ -133,6 +133,7 @@ function OptimizerPlanDetail({
   const [isMetricsExpanded, setIsMetricsExpanded] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [sortState, setSortState] = useState<CombinationSortState | null>(null);
+  const [isParametersExpanded, setIsParametersExpanded] = useState(false);
 
   const {
     stats: rangeStats,
@@ -165,6 +166,7 @@ function OptimizerPlanDetail({
 
   useEffect(() => {
     setIsMetricsExpanded(false);
+    setIsParametersExpanded(false);
   }, [plan?.id]);
 
   useEffect(() => {
@@ -180,6 +182,10 @@ function OptimizerPlanDetail({
 
   const handleToggleMetrics = () => {
     setIsMetricsExpanded((previous) => !previous);
+  };
+
+  const handleToggleParameters = () => {
+    setIsParametersExpanded((previous) => !previous);
   };
 
   const activeTaskId = activeReport?.taskId ?? null;
@@ -547,44 +553,69 @@ function OptimizerPlanDetail({
           </section>
 
           <section className={styles.section}>
-            <h3 className={styles.sectionTitle}>参数</h3>
-            <div className={styles.parameterGroups}>
-              <div>
-                <h4 className={styles.parameterHeading}>基础参数</h4>
-                {baseParameters.length === 0 ? (
-                  <p className={styles.placeholder}>暂无基础参数覆盖。</p>
-                ) : (
-                  <ul className={styles.parameters}>
-                    {baseParameters.map(([key, value]) => (
-                      <li key={key}>
-                        <span className={styles.paramKey}>{key}</span>
-                        <span className={styles.paramValue}>{value}</span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-              <div>
-                <h4 className={styles.parameterHeading}>特征参数</h4>
-                {featureParameters.length === 0 ? (
-                  <p className={styles.placeholder}>暂无特征参数覆盖。</p>
-                ) : (
-                  <div className={styles.featureParameters}>
-                    {featureParameters.map((feature) => (
-                      <div key={feature.metric} className={styles.featureBlock}>
-                        <h5 className={styles.featureTitle}>{feature.metric}</h5>
-                        <ul className={styles.parameters}>
-                          {feature.entries.map(([key, value]) => (
-                            <li key={`${feature.metric}-${key}`}>
-                              <span className={styles.paramKey}>{key}</span>
-                              <span className={styles.paramValue}>{value}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    ))}
-                  </div>
-                )}
+            <button
+              type="button"
+              className={styles.sectionToggle}
+              onClick={handleToggleParameters}
+              aria-expanded={isParametersExpanded}
+              aria-controls={plan ? `parameters-config-${plan.id}` : 'parameters-config'}
+            >
+              <span className={`${styles.sectionTitle} ${styles.sectionToggleTitle}`}>参数</span>
+              <span
+                className={`${styles.sectionToggleIcon} ${
+                  isParametersExpanded ? styles.sectionToggleIconOpen : ''
+                }`}
+                aria-hidden
+              />
+            </button>
+            <div
+              id={plan ? `parameters-config-${plan.id}` : 'parameters-config'}
+              className={`${styles.parametersContent} ${
+                isParametersExpanded ? styles.parametersExpanded : styles.parametersCollapsed
+              }`}
+            >
+              <div className={styles.parameterGroups}>
+                <div>
+                  <h4 className={styles.parameterHeading}>基础参数</h4>
+                  {baseParameters.length === 0 ? (
+                    <p className={styles.placeholder}>暂无基础参数覆盖。</p>
+                  ) : (
+                    <ul className={styles.parameters}>
+                      {baseParameters.map(([key, value]) => (
+                        <li key={key}>
+                          <span className={styles.paramKey}>{key}</span>
+                          <span className={styles.paramValue}>{value}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+                <div>
+                  <h4 className={styles.parameterHeading}>特征参数</h4>
+                  {featureParameters.length === 0 ? (
+                    <p className={styles.placeholder}>暂无特征参数覆盖。</p>
+                  ) : (
+                    <div className={styles.featureParameters}>
+                      {featureParameters.map((feature) => (
+                        <div key={feature.metric} className={styles.featureBlock}>
+                          <h5 className={styles.featureTitle}>{feature.metric}</h5>
+                          {feature.entries.length === 0 ? (
+                            <p className={styles.placeholder}>暂无参数覆盖。</p>
+                          ) : (
+                            <ul className={styles.parameters}>
+                              {feature.entries.map(([key, value]) => (
+                                <li key={`${feature.metric}-${key}`}>
+                                  <span className={styles.paramKey}>{key}</span>
+                                  <span className={styles.paramValue}>{value}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
           </section>
