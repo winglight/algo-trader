@@ -561,7 +561,39 @@ async def list_strategy_files(request: Request) -> dict[str, Any]:
 @router.get("", summary="List registered strategies")
 async def list_strategies(request: Request) -> dict[str, Any]:
     manager = _get_manager(request)
-    return {"strategies": manager.list_descriptions()}
+    repository = _get_repository(request)
+    if repository is None:
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR, "Strategy repository unavailable"
+        )
+
+    descriptions = manager.list_descriptions()
+    if not descriptions:
+        return {"strategies": []}
+
+    records = await repository.list()
+    records_by_slug: dict[str, StrategyRecord] = {record.slug: record for record in records}
+
+    strategies: list[dict[str, Any]] = []
+    for description in descriptions:
+        slug = description.get("name")
+        if not isinstance(slug, str) or not slug:
+            continue
+
+        record = records_by_slug.get(slug)
+        if record is None:
+            record = await _get_persisted_record(repository, slug)
+        if record is None:
+            raise HTTPException(
+                status.HTTP_500_INTERNAL_SERVER_ERROR,
+                f"Persisted record for strategy '{slug}' unavailable",
+            )
+
+        payload = _serialize_strategy_record(record)
+        payload.update(description)
+        strategies.append(payload)
+
+    return {"strategies": strategies}
 
 
 @router.get("/{strategy_id:int}", summary="Fetch complete strategy detail")
