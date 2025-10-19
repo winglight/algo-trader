@@ -6,12 +6,13 @@ import type {
 } from '@features/optimizer/types';
 import type { RootState } from '@store/index';
 import {
+  deleteOptimizerTask,
+  fetchOptimizerDomCoverage,
   getOptimizerJobResult,
   getOptimizerJobSnapshot,
   listOptimizerJobs,
   type OptimizerJobResultResponseData
 } from '@services/optimizerApi';
-import { fetchOptimizerDomCoverage } from '@services/optimizerApi';
 
 export const optimizerServiceAdapters = {
   fetchDomCoverage: fetchOptimizerDomCoverage
@@ -85,4 +86,20 @@ export const loadOptimizerDomCoverage = createAsyncThunk<
   const symbol = symbolCandidate.trim();
   const coverage = await optimizerServiceAdapters.fetchDomCoverage(token, symbol, limit);
   return { jobId, symbol, coverage };
+});
+
+export const deleteOptimizerJobThunk = createAsyncThunk<
+  { jobId: string },
+  { jobId: string },
+  { state: RootState }
+>('optimizer/deleteJob', async ({ jobId }, thunkAPI) => {
+  const token = thunkAPI.getState().auth.token;
+  if (!token) {
+    throw new Error('缺少访问令牌，无法删除优化任务');
+  }
+  const deleted = await deleteOptimizerTask(token, jobId);
+  if (!deleted) {
+    throw new Error('优化器服务拒绝删除该任务');
+  }
+  return { jobId };
 });
