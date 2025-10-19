@@ -93,6 +93,31 @@ async def test_grid_search_engine_supports_minimization_objective(dataset: Backt
     assert result.metrics["evaluations"][0]["metrics"]["evaluation_mode"] == "vectorized"
 
 
+@pytest.mark.anyio
+async def test_grid_search_engine_supports_vector_signal_strategy(
+    dataset: BacktestDataset,
+) -> None:
+    engine = GridSearchBacktestEngine({"VECTOR_SIGNAL_ENGINE": dataset})
+    parameter_space = OptimizerParameterSpace(
+        base={"window": [2, 3], "threshold": [0.0]},
+        features={},
+    )
+    task = OptimizerTaskDefinition(
+        id="103-vector",
+        legacy_job_id="job-vector",
+        strategy_id="VECTOR_SIGNAL_ENGINE",
+        objective="sharpe",
+        metadata={},
+        parameter_space=parameter_space,
+    )
+
+    result = await engine.evaluate(task)
+
+    assert result.samples == parameter_space.combinations_count()
+    assert result.metrics["objective"] == "sharpe"
+    assert result.metrics["evaluations"][0]["metrics"]["evaluation_mode"] == "vectorized"
+
+
 class _StubLoader:
     def __init__(self) -> None:
         self.calls = 0
