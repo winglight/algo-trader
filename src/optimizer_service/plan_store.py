@@ -62,6 +62,7 @@ class OptimizerPlanReport:
     plan_id: str
     task_id: str
     state: str
+    optimizer_job_id: str | None = None
     job_id: str | None = None
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     completed_at: datetime | None = None
@@ -74,7 +75,8 @@ class OptimizerPlanReport:
         return {
             "task_id": self.task_id,
             "state": self.state,
-            "job_id": self.job_id,
+            "job_id": self.job_id or self.optimizer_job_id,
+            "optimizer_job_id": self.optimizer_job_id,
             "created_at": self.created_at.isoformat(),
             "completed_at": self.completed_at.isoformat() if self.completed_at else None,
             "report": dict(self.report) if self.report else None,
@@ -113,8 +115,10 @@ class OptimizerPlanStore:
             self._job_index = {}
             for reports in self._reports.values():
                 for report in reports:
-                    if report.job_id:
-                        self._job_index[report.job_id] = report
+                    identifier = report.optimizer_job_id or report.job_id
+                    if identifier:
+                        report.optimizer_job_id = identifier
+                        self._job_index[identifier] = report
 
     async def list_plans(self) -> list[OptimizerPlan]:
         async with self._lock:
@@ -212,11 +216,13 @@ class OptimizerPlanStore:
             plan = self._require_plan(plan_id)
             task_id = str(uuid4())
             now = datetime.now(UTC)
+            canonical_job_id = str(job_id) if job_id else None
             report = OptimizerPlanReport(
                 plan_id=plan_id,
                 task_id=task_id,
                 state="running",
-                job_id=job_id,
+                optimizer_job_id=canonical_job_id,
+                job_id=canonical_job_id,
                 created_at=now,
                 report={
                     "summary": {
@@ -244,8 +250,8 @@ class OptimizerPlanStore:
                 except Exception:
                     pass
             self._reports.setdefault(plan_id, []).insert(0, report)
-            if job_id:
-                self._job_index[job_id] = report
+            if canonical_job_id:
+                self._job_index[canonical_job_id] = report
             plan.updated_at = now
             plan.last_run_at = now
             updated = await self._repository.update(plan)
@@ -269,8 +275,9 @@ class OptimizerPlanStore:
     ) -> bool:
         async with self._lock:
             report = None
-            if job_id and job_id in self._job_index:
-                report = self._job_index.pop(job_id)
+            canonical_job_id = str(job_id) if job_id else None
+            if canonical_job_id and canonical_job_id in self._job_index:
+                report = self._job_index.pop(canonical_job_id)
             if report is None:
                 for reports in self._reports.values():
                     for candidate in reports:
@@ -282,7 +289,9 @@ class OptimizerPlanStore:
             if report is None:
                 return False
             report.state = state
-            report.job_id = job_id or report.job_id
+            if canonical_job_id:
+                report.optimizer_job_id = canonical_job_id
+                report.job_id = canonical_job_id
             report.completed_at = datetime.now(UTC)
             if last_progress is not None:
                 report.last_progress = dict(last_progress)
