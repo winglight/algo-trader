@@ -56,7 +56,7 @@ correctly.
 - Whenever a rule fires, the service logs "Position rule triggered …" and passes
   the resulting events to `_handle_events`. Those events are also published to
   the `risk.alert` channel and aggregated into metrics.
-- Use the REST endpoints `GET /risk/events`, `GET /risk/rules/{rule_uid}/events`,
+- Use the REST endpoints `GET /risk/events`, `GET /risk/rules/{rule_id}/events`,
   and `GET /risk/metrics` to confirm whether events exist even when the UI shows
   nothing.
 - For deterministic verification, call `POST /risk/evaluate/position` with a

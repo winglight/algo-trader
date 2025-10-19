@@ -35,10 +35,10 @@
 | 行情目录 | GET | http://localhost:8000/data/market/backfill/{job_id} | `src/server/routes/data.py` L118-L132【F:src/server/routes/data.py†L118-L149】 |
 | 行情目录 | POST | http://localhost:8000/data/market/backfill/{job_id}/run | `src/server/routes/data.py` L135-L149【F:src/server/routes/data.py†L135-L149】 |
 | 风控 | GET | http://localhost:8000/risk/rules | `src/server/routes/risk.py` L46-L60【F:src/server/routes/risk.py†L46-L158】 |
-| 风控 | GET | http://localhost:8000/risk/rules/{rule_uid} | `src/server/routes/risk.py` L63-L84【F:src/server/routes/risk.py†L63-L158】 |
+| 风控 | GET | http://localhost:8000/risk/rules/{rule_id} | `src/server/routes/risk.py` L63-L84【F:src/server/routes/risk.py†L63-L158】 |
 | 风控 | POST | http://localhost:8000/risk/rules | `src/server/routes/risk.py` L85-L107【F:src/server/routes/risk.py†L85-L158】 |
-| 风控 | PUT | http://localhost:8000/risk/rules/{rule_uid} | `src/server/routes/risk.py` L108-L135【F:src/server/routes/risk.py†L108-L158】 |
-| 风控 | DELETE | http://localhost:8000/risk/rules/{rule_uid} | `src/server/routes/risk.py` L136-L158【F:src/server/routes/risk.py†L136-L158】 |
+| 风控 | PUT | http://localhost:8000/risk/rules/{rule_id} | `src/server/routes/risk.py` L108-L135【F:src/server/routes/risk.py†L108-L158】 |
+| 风控 | DELETE | http://localhost:8000/risk/rules/{rule_id} | `src/server/routes/risk.py` L136-L158【F:src/server/routes/risk.py†L136-L158】 |
 | 风控 | POST | http://localhost:8000/risk/evaluate/order | `src/server/routes/risk.py` L159-L178【F:src/server/routes/risk.py†L159-L231】 |
 | 风控 | POST | http://localhost:8000/risk/evaluate/position | `src/server/routes/risk.py` L181-L201【F:src/server/routes/risk.py†L181-L231】 |
 | 风控 | GET | http://localhost:8000/risk/events | `src/server/routes/risk.py` L203-L227【F:src/server/routes/risk.py†L203-L231】 |

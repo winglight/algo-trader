@@ -91,7 +91,7 @@ export const toUpsertInputFromRule = (
       : overrides.trailingPercent ?? null;
 
   return {
-    ruleUid: rule.id,
+    ruleId: rule.id,
     symbol,
     enabled,
     type,
