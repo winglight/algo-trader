@@ -215,6 +215,48 @@ def test_redis_url_without_password_does_not_set_username(
     assert "username" not in settings.extra_options
 
 
+@pytest.mark.asyncio
+async def test_create_app_bootstraps_discovery_with_running_loop() -> None:
+    discovery = InMemoryServiceDiscovery()
+    discovery.instances = {
+        name: ServiceInstance(name=name, url=f"http://{name}.svc")
+        for name in (
+            "account",
+            "orders",
+            "market-data",
+            "risk",
+            "strategy",
+            "optimizer",
+        )
+    }
+
+    resources = AppResources(
+        service_discovery=discovery,
+        queues={"default": DummyQueue()},
+    )
+    settings = AppSettings(
+        service_discovery_enabled=True,
+        backfill_queue_name=None,
+    )
+
+    app = create_app(settings=settings, resources=resources)
+
+    async with app.router.lifespan_context(app):
+        assert app.state.settings.account_service_url == "http://account.svc"
+        assert app.state.settings.orders_service_url == "http://orders.svc"
+        assert app.state.settings.market_data_service_url == "http://market-data.svc"
+        assert app.state.settings.risk_service_url == "http://risk.svc"
+        assert app.state.settings.strategy_service_url == "http://strategy.svc"
+        assert app.state.settings.optimizer_service_url == "http://optimizer.svc"
+
+        assert app.state.account_client is not None
+        assert app.state.orders_client is not None
+        assert app.state.market_data_client is not None
+        assert app.state.risk_client is not None
+        assert app.state.strategy_client is not None
+        assert app.state.optimizer_client is not None
+
+
 def test_discovered_service_registered_without_managed_services() -> None:
     discovery = InMemoryServiceDiscovery()
     discovery.instances["orders"] = ServiceInstance(
