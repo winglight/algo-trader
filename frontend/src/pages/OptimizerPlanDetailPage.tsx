@@ -19,6 +19,7 @@ import {
   deleteOptimizerPlanThunk
 } from '@store/thunks/optimizerPlans';
 import {
+  deleteOptimizerJobThunk,
   loadOptimizerJobs,
   loadOptimizerDomCoverage,
   loadOptimizerJobResult,
@@ -46,6 +47,8 @@ function OptimizerPlanDetailPage() {
   const domCoverage = useAppSelector((state) => state.optimizer.domCoverage);
   const domCoverageStatus = useAppSelector((state) => state.optimizer.domCoverageStatus);
   const domCoverageError = useAppSelector((state) => state.optimizer.domCoverageError);
+  const jobDeletionStatus = useAppSelector((state) => state.optimizer.jobDeletionStatus);
+  const jobDeletionError = useAppSelector((state) => state.optimizer.jobDeletionError);
   const selectedJobId = useAppSelector((state) => state.optimizer.selectedJobId);
   const [reportsModalOpen, setReportsModalOpen] = useState(false);
 
@@ -188,6 +191,11 @@ function OptimizerPlanDetailPage() {
           onReloadDomCoverage={reloadDomCoverageForSelectedJob}
           showDomCoverage={fallbackMode === 'websocket'}
           onSelect={(jobId) => dispatch(selectOptimizerJob(jobId))}
+          onDelete={(jobId) => {
+            void dispatch(deleteOptimizerJobThunk({ jobId }));
+          }}
+          deletionStatus={jobDeletionStatus}
+          deletionError={jobDeletionError}
         />
         <OptimizerJobDetail
           job={selectedJob}

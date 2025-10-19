@@ -31,6 +31,11 @@
   box-shadow: 0 12px 24px rgba(37, 99, 235, 0.12);
 }
 
+.item:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
 .selected {
   border-color: var(--color-primary);
   background-color: var(--color-surface-hover);
@@ -43,6 +48,18 @@
   justify-content: space-between;
   width: 100%;
   gap: 12px;
+}
+
+.rowHeaderMain {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rowHeaderActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .jobId {
@@ -129,6 +146,36 @@
 .progressLabel {
   font-size: 12px;
   color: var(--color-text-secondary);
+}
+
+.deleteButton {
+  padding: 6px 12px;
+  font-size: 12px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border-subtle);
+  background-color: transparent;
+  color: var(--color-danger, #dc2626);
+  cursor: pointer;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+}
+
+.deleteButton:hover {
+  background-color: rgba(220, 38, 38, 0.08);
+  border-color: rgba(220, 38, 38, 0.4);
+}
+
+.deleteButton:disabled,
+.deleteButtonBusy {
+  cursor: not-allowed;
+  background-color: rgba(148, 163, 184, 0.12);
+  border-color: rgba(148, 163, 184, 0.3);
+  color: var(--color-text-tertiary);
+}
+
+.deleteError {
+  width: 100%;
+  font-size: 12px;
+  color: #b91c1c;
 }
 
 .footerRow {
