@@ -10,7 +10,6 @@ type StrategyDetailTab = 'summary' | 'risk' | 'orders' | 'visual' | 'candles' | 
 
 const DEFAULT_STRATEGY: StrategyItem = {
   id: 'strategy-e2e',
-  slug: 'strategy-e2e',
   name: 'E2E Momentum',
   symbol: 'ETH-USD',
   status: 'running',

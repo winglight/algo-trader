@@ -82,8 +82,7 @@ const createStrategyItem = (
   partial: Partial<StrategyItem> & { id: string }
 ): StrategyItem => ({
   id: partial.id,
-  slug: partial.slug ?? partial.id,
-  name: partial.name ?? partial.slug ?? partial.id,
+  name: partial.name ?? partial.id,
   symbol: partial.symbol ?? '--',
   status: partial.status ?? 'stopped',
   mode: partial.mode ?? 'paper',

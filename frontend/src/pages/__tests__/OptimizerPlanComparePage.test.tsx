@@ -39,64 +39,70 @@ const store = configureStore({
   }
 });
 
-const originalLoader = optimizerService.listOptimizerParameterGroups;
-
 const waitForUpdate = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-void (async () => {
-  optimizerService.listOptimizerParameterGroups = async () => [
-    {
-      planId: 'plan-1',
-      planName: '计划一号',
-      symbol: 'ESM4',
-      horizon: '1D',
-      metrics: {
-        sharpeRatio: 1.5,
-        totalReturn: 0.24,
-        maxDrawdown: 0.15,
-        score: 92
-      },
-      rankings: {
-        sharpeRatio: 1,
-        totalReturn: 2,
-        maxDrawdown: 3
-      }
+// Mock data for testing
+const mockParameterGroups = [
+  {
+    planId: 'plan-1',
+    planName: '计划一号',
+    symbol: 'ESM4',
+    horizon: '1D',
+    metrics: {
+      sharpeRatio: 1.5,
+      totalReturn: 0.24,
+      maxDrawdown: 0.15,
+      score: 92
     },
-    {
-      planId: 'plan-2',
-      planName: '计划二号',
-      symbol: 'NQM4',
-      horizon: '1D',
-      metrics: {
-        sharpeRatio: 1.2,
-        totalReturn: 0.3,
-        maxDrawdown: 0.05,
-        score: 95
-      },
-      rankings: {
-        sharpeRatio: 3,
-        totalReturn: 1,
-        maxDrawdown: 2
-      }
-    },
-    {
-      planId: 'plan-3',
-      planName: '计划三号',
-      symbol: 'CLM4',
-      horizon: '1W',
-      metrics: {
-        sharpeRatio: 0.9,
-        totalReturn: 0.12,
-        maxDrawdown: 0.08,
-        score: 80
-      },
-      rankings: {
-        sharpeRatio: 2,
-        totalReturn: 3,
-        maxDrawdown: 1
-      }
+    rankings: {
+      sharpeRatio: 1,
+      totalReturn: 2,
+      maxDrawdown: 3
     }
-  ];
+  },
+  {
+    planId: 'plan-2',
+    planName: '计划二号',
+    symbol: 'NQM4',
+    horizon: '1D',
+    metrics: {
+      sharpeRatio: 1.2,
+      totalReturn: 0.3,
+      maxDrawdown: 0.05,
+      score: 95
+    },
+    rankings: {
+      sharpeRatio: 3,
+      totalReturn: 1,
+      maxDrawdown: 2
+    }
+  },
+  {
+    planId: 'plan-3',
+    planName: '计划三号',
+    symbol: 'CLM4',
+    horizon: '1W',
+    metrics: {
+      sharpeRatio: 0.9,
+      totalReturn: 0.12,
+      maxDrawdown: 0.08,
+      score: 80
+    },
+    rankings: {
+      sharpeRatio: 2,
+      totalReturn: 3,
+      maxDrawdown: 1
+    }
+  }
+];
+
+void (async () => {
+  // Mock the service function
+  Object.defineProperty(optimizerService, 'listOptimizerParameterGroups', {
+    value: async () => mockParameterGroups,
+    writable: true,
+    configurable: true
+  });
 
   try {
     const view = render(
@@ -137,7 +143,6 @@ void (async () => {
       '切换最大回撤排序后应将回撤更小的计划置于首行'
     );
   } finally {
-    optimizerService.listOptimizerParameterGroups = originalLoader;
     await cleanup();
   }
 })();
