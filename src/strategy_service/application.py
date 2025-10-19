@@ -490,7 +490,7 @@ def create_app(
                 if record is None:
                     continue
                 config = record.to_config()
-                runner.register_config(record.slug, config.model_dump())
+                runner.register_config(strategy_id, config.model_dump())
             if loaded:
                 try:
                     resources.manager.synchronize()
