@@ -183,6 +183,37 @@ class OrderServiceClient:
             )
         return payload
 
+    async def cancel_order_by_identifier(
+        self,
+        *,
+        id: int | None = None,
+        ib_order_id: str | None = None,
+        client_order_id: str | None = None,
+        reason: str | None = None,
+    ) -> OrderRecordPayload:
+        """Cancel an order by any known identifier."""
+
+        body = {
+            key: value
+            for key, value in (
+                ("id", id),
+                ("ib_order_id", ib_order_id),
+                ("client_order_id", client_order_id),
+                ("reason", reason),
+            )
+            if value is not None
+        }
+        if not any(key in body for key in ("id", "ib_order_id", "client_order_id")):
+            raise OrderServiceResponseError(400, "Missing order identifier")
+        payload = await self._request("POST", "/orders/cancel", json=body)
+        record = payload.get("order") if isinstance(payload, Mapping) else None
+        if not isinstance(record, Mapping):
+            raise OrderServiceResponseError(
+                502,
+                "Orders service returned an unexpected payload",
+            )
+        return OrderRecordPayload.model_validate(record)
+
     async def sync_orders(self) -> OrderSyncResponse:
         """Request synchronisation with the downstream broker service."""
 

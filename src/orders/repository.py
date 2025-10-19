@@ -92,6 +92,25 @@ class OrderRepository(BaseRepository):
             return None
         return OrderRecord.from_row(row)
 
+    async def get_by_identifiers(
+        self,
+        *,
+        id: int | None = None,
+        ib_order_id: str | None = None,
+        client_order_id: str | None = None,
+    ) -> OrderRecord | None:
+        if id is not None:
+            record = await self.get_by_id(id)
+            if record is not None:
+                return record
+        if ib_order_id:
+            record = await self.get_by_ib_order_id(ib_order_id)
+            if record is not None:
+                return record
+        if client_order_id:
+            return await self.get_by_client_order_id(client_order_id)
+        return None
+
     async def list(self, query: OrderQuery) -> list[OrderRecord]:
         where_sql, params = self._build_filters(query)
         sql = "SELECT * FROM orders"

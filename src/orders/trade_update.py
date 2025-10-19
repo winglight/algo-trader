@@ -27,4 +27,3 @@ class TradeUpdate:
     event_time: datetime | None = None
     message: Mapping[str, Any] | None = None
     client_order_id: str | None = None
-    order_id: str | None = None
