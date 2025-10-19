@@ -144,7 +144,7 @@ def test_risk_service_endpoints_flow(
     client, publisher, settings = risk_client
 
     rule_payload = {
-        "rule_id": "rule-1",
+        "id": "rule-1",
         "symbol": "AAPL",
         "enabled": True,
         "position_limit": {"max_net": 5},
@@ -155,7 +155,7 @@ def test_risk_service_endpoints_flow(
     assert response.status_code == 201
     created_rule = response.json()["rule"]
 
-    duplicate_payload = dict(rule_payload, rule_id="rule-duplicate")
+    duplicate_payload = dict(rule_payload, id="rule-duplicate")
     response = client.post("/risk/rules", json=duplicate_payload)
     assert response.status_code == 409
     assert "already assigned" in response.json()["detail"]
@@ -169,7 +169,7 @@ def test_risk_service_endpoints_flow(
     response = client.post("/risk/rules", json=auto_id_payload)
     assert response.status_code == 201
     generated_rule = response.json()["rule"]
-    assert generated_rule["rule_id"]
+    assert generated_rule["id"]
     assert generated_rule["symbol"] == "MSFT"
 
     response = client.get("/risk/rules")
@@ -208,18 +208,20 @@ def test_risk_service_endpoints_flow(
     assert response.status_code == 200
     events = response.json()["items"]
     assert len(events) == 2
+    assert {event["id"] for event in events}
 
     response = client.get(
-        f"/risk/rules/{created_rule['rule_id']}/events",
+        f"/risk/rules/{created_rule['id']}/events",
         params={"limit": 10, "action": "close_position"},
     )
     assert response.status_code == 200
     rule_events = response.json()["items"]
     assert len(rule_events) == 1
+    assert rule_events[0]["id"] == created_rule["id"]
     assert rule_events[0]["actions"][0]["action"] == "close_position"
 
     invalid_action = client.get(
-        f"/risk/rules/{created_rule['rule_id']}/events", params={"action": "invalid"}
+        f"/risk/rules/{created_rule['id']}/events", params={"action": "invalid"}
     )
     assert invalid_action.status_code == 422
 
@@ -229,7 +231,8 @@ def test_risk_service_endpoints_flow(
     assert metrics["total_events"] == 2
     assert metrics["actions"]["block_order"] == 1
     assert metrics["actions"]["close_position"] == 1
-    assert metrics["rules"][created_rule["rule_id"]]["events"] == 2
+    assert metrics["rules"][created_rule["id"]]["id"] == created_rule["id"]
+    assert metrics["rules"][created_rule["id"]]["events"] == 2
 
     counts = Counter(channel for channel, _ in publisher.messages)
     assert counts[settings.alerts_channel] == 2
