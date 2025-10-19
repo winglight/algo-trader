@@ -81,12 +81,18 @@ class OrdersClient(Protocol):  # pragma: no cover - typing protocol
 class RulePerformance:
     """Aggregated metrics for a single rule."""
 
-    rule_id: str
+    id: str
     event_count: int = 0
     last_event_at: datetime | None = None
     level_counts: Counter[RiskEventLevel] = field(default_factory=Counter)
     action_counts: Counter[RiskActionType] = field(default_factory=Counter)
     metric_totals: MutableMapping[str, float] = field(default_factory=dict)
+
+    @property
+    def rule_id(self) -> str:
+        """Backward-compatible alias for :attr:`id`."""
+
+        return self.id
 
     def observe(self, event: RiskEvent, *, tracked_metrics: Sequence[str]) -> Mapping[str, float]:
         self.event_count += 1
@@ -141,7 +147,7 @@ class RiskPerformanceTracker:
             rule_stats = self._rule_metrics.setdefault(
                 event.rule_id,
                 RulePerformance(
-                    rule_id=event.rule_id,
+                    id=event.rule_id,
                     metric_totals={key: 0.0 for key in self._tracked_metrics},
                 ),
             )
@@ -317,7 +323,7 @@ class RiskService:
             timeframe = self._normalize_timeframe(timeframe)
             key = (symbol, timeframe)
             bucket = targets.setdefault(key, set())
-            bucket.add(rule.rule_id)
+            bucket.add(rule.id)
         return targets
 
     def _resolve_throttles(self, symbol: str, timeframe: str | None) -> Mapping[str, float | None]:
@@ -519,7 +525,7 @@ class RiskService:
                         and existing.db_id is not None
                         and existing.db_id != rule.db_id
                     ):
-                        raise RiskRuleConflictError(rule.symbol, existing.rule_id)
+                        raise RiskRuleConflictError(rule.symbol, existing.id)
             stored = rule
             if self._repository is not None:
                 try:
@@ -530,9 +536,9 @@ class RiskService:
                     for existing in self.engine.list_rules():
                         if existing.symbol == rule.symbol:
                             raise RiskRuleConflictError(
-                                rule.symbol, existing.rule_id
+                                rule.symbol, existing.id
                             ) from exc
-                    raise RiskRuleConflictError(rule.symbol, rule.rule_id) from exc
+                    raise RiskRuleConflictError(rule.symbol, rule.id) from exc
             self.engine.upsert_rule(stored)
             await self._sync_market_data_subscriptions_locked()
             return stored
@@ -598,7 +604,7 @@ class RiskService:
             LOGGER.info(
                 "Deactivated risk rules after flat positions | symbols=%s rule_ids=%s",
                 sorted(symbol_set),
-                [rule.rule_id for rule in disabled],
+                [rule.id for rule in disabled],
             )
 
         return tuple(disabled)
@@ -606,7 +612,7 @@ class RiskService:
     async def evaluate_position(self, context: PositionRiskContext) -> Sequence[RiskEvent]:
         async with self._lock:
             matched_rules = [
-                rule.rule_id
+                rule.id
                 for rule in self.engine.list_rules()
                 if rule.enabled and rule.matches(context.symbol)
             ]
@@ -668,6 +674,7 @@ class RiskService:
 
     def _serialize_event(self, event: RiskEvent) -> Mapping[str, object]:
         return {
+            "id": event.id,
             "rule_id": event.rule_id,
             "symbol": event.symbol,
             "message": event.message,
@@ -823,7 +830,7 @@ class RiskService:
             cleaned = cleaned.strip()
             if cleaned:
                 return f"{cleaned.title()} Risk Rule"
-        return f"Risk Rule {rule.rule_id}"
+        return f"Risk Rule {rule.id}"
 
     async def _process_order_queue(self, client: OrdersClient) -> None:
         for _ in range(len(self._order_queue)):

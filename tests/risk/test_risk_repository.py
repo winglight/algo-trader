@@ -18,7 +18,7 @@ async def test_upsert_and_get_rule() -> None:
     repository, engine = await _create_risk_repository()
     try:
         rule = RiskRule(
-            rule_id="rule-1",
+            id="rule-1",
             symbol="AAPL",
             position_limit=PositionLimit(max_net=5, max_long=10),
             loss_limit=LossLimit(max_unrealized=500.0),
@@ -35,7 +35,7 @@ async def test_upsert_and_get_rule() -> None:
 
         stored = await repository.upsert_rule(rule)
         assert stored.symbol == "AAPL"
-        assert stored.rule_id == str(stored.db_id)
+        assert stored.id == str(stored.db_id)
         assert stored.position_limit is not None
         assert stored.position_limit.max_net == 5
         assert stored.loss_limit is not None
@@ -59,7 +59,7 @@ async def test_upsert_and_get_rule() -> None:
         assert fetched.db_id == stored.db_id
 
         updated_rule = RiskRule(
-            rule_id=rule.rule_id,
+            id=rule.id,
             symbol=rule.symbol,
             enabled=rule.enabled,
             position_limit=rule.position_limit,
@@ -95,7 +95,7 @@ async def test_upsert_and_get_rule() -> None:
 
 
 def test_risk_rule_payload_roundtrip_preserves_db_id() -> None:
-    rule = RiskRule(rule_id="persisted", symbol="ES", db_id=123)
+    rule = RiskRule(id="persisted", symbol="ES", db_id=123)
 
     payload = RiskRulePayload.from_domain(rule)
     assert payload.db_id == 123
@@ -112,7 +112,7 @@ async def test_list_and_delete_rules() -> None:
         for idx in range(3):
             stored = await repository.upsert_rule(
                 RiskRule(
-                    rule_id=f"rule-{idx}",
+                    id=f"rule-{idx}",
                     symbol=None,
                     position_limit=PositionLimit(max_net=idx + 1),
                     enabled=bool(idx % 2),

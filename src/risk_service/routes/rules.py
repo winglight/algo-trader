@@ -68,7 +68,7 @@ async def list_rule_events(
                 detail="Invalid action filter",
             ) from exc
     events = await service.list_recent_events_for_rule(
-        rule.rule_id, limit=limit, action=action_filter
+        rule.id, limit=limit, action=action_filter
     )
     return {"items": [RiskEventModel.from_domain(event) for event in events]}
 

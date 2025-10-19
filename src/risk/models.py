@@ -65,7 +65,7 @@ class AtrTrailingConfig:
 class RiskRule:
     """Declarative risk constraint applied to one or multiple symbols."""
 
-    rule_id: str
+    id: str
     symbol: str | None
     enabled: bool = True
     position_limit: PositionLimit | None = None
@@ -85,6 +85,12 @@ class RiskRule:
 
     def matches(self, symbol: str) -> bool:
         return self.symbol in (None, symbol)
+
+    @property
+    def rule_id(self) -> str:
+        """Backward-compatible alias for :attr:`id`."""
+
+        return self.id
 
 
 class RiskEventLevel(str, Enum):
@@ -126,3 +132,9 @@ class RiskEvent:
     created_at: datetime
     metrics: Mapping[str, float | int | str | None] | None = None
     actions: Sequence[RiskAction] = ()
+
+    @property
+    def id(self) -> str:
+        """Stable identifier derived from the rule and creation time."""
+
+        return f"{self.rule_id}:{self.created_at.isoformat()}"

@@ -162,7 +162,7 @@ class RiskRulePayload(BaseModel):
             or (self.symbol or str(uuid4()))
         )
         return RiskRule(
-            rule_id=str(identifier),
+            id=str(identifier),
             symbol=self.symbol,
             enabled=self.enabled,
             position_limit=self.position_limit.to_domain() if self.position_limit else None,
@@ -184,7 +184,7 @@ class RiskRulePayload(BaseModel):
     @classmethod
     def from_domain(cls, rule: RiskRule) -> "RiskRulePayload":
         return cls(
-            rule_id=rule.rule_id,
+            rule_id=rule.id,
             symbol=rule.symbol,
             enabled=rule.enabled,
             position_limit=PositionLimitModel.from_domain(rule.position_limit),
