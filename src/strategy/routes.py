@@ -192,6 +192,7 @@ def _serialize_strategy_config(config: StrategyConfigModel) -> dict[str, Any]:
 def _serialize_strategy_record(record: StrategyRecord) -> dict[str, Any]:
     payload = _serialize_strategy_config(record.to_config())
     payload.setdefault("id", record.id)
+    payload.setdefault("db_id", record.db_id)
     payload.update(
         {
             "created_at": _isoformat(record.created_at),
@@ -265,14 +266,29 @@ def _resolve_parameter_definitions(
     return _normalise_parameter_definitions(entries)
 
 
+def _coerce_optional_int(value: Any) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, int):
+        return value
+    text = str(value).strip()
+    if not text:
+        return None
+    with suppress(TypeError, ValueError):
+        return int(text)
+    return None
+
+
 def _serialize_risk_settings(
     settings: StrategyRiskSettingsModel | None,
 ) -> dict[str, Any] | None:
     if settings is None:
         return None
+    identifier = _coerce_optional_int(settings.id) or _coerce_optional_int(settings.db_id)
+    strategy_identifier = _coerce_optional_int(settings.strategy_id)
     return {
-        "id": settings.id,
-        "strategy_id": settings.strategy_id,
+        "id": identifier,
+        "strategy_id": strategy_identifier,
         "max_position": settings.max_position,
         "forbid_pyramiding": settings.forbid_pyramiding,
         "loss_threshold": settings.loss_threshold,
@@ -280,7 +296,6 @@ def _serialize_risk_settings(
         "notify_on_breach": settings.notify_on_breach,
         "created_at": _isoformat(settings.created_at),
         "updated_at": _isoformat(settings.updated_at),
-        "db_id": settings.db_id,
     }
 
 

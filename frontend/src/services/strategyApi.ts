@@ -189,7 +189,8 @@ export interface StrategyRuntimePayload {
 }
 
 export interface StrategyRiskSettingsPayload {
-  strategy_id?: string | null;
+  id?: number | string | null;
+  strategy_id?: number | string | null;
   max_position?: number | string | null;
   forbid_pyramiding?: boolean | null;
   loss_threshold?: number | string | null;
@@ -1158,7 +1159,11 @@ const mapRiskSettingsRecord = (
   strategyId: string,
   payload?: StrategyRiskSettingsPayload | null
 ): StrategyRiskSettings => {
+  const recordId = toNumber(payload?.id);
+  const strategyRecordId = toNumber(payload?.strategy_id);
   return {
+    id: recordId,
+    strategyRecordId,
     strategyId,
     maxPosition: toNumber(payload?.max_position),
     forbidPyramiding: toBoolean(payload?.forbid_pyramiding, false),
