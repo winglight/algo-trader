@@ -437,9 +437,15 @@ const mapHorizonMetrics = (value: unknown): Record<string, OptimizerMetricSet> =
   }
   const result: Record<string, OptimizerMetricSet> = {};
   for (const [horizon, entry] of Object.entries(value as Record<string, unknown>)) {
-    if (typeof horizon === 'string' && horizon.trim()) {
-      result[horizon] = mapMetricSet(entry, 0);
+    if (typeof horizon !== 'string' || !horizon.trim()) {
+      continue;
     }
+    const record = normalizeRecord(entry);
+    const sharpeRatio = toNumber(record.sharpe_ratio ?? record.sharpeRatio, 0);
+    const maxDrawdown = toNumber(record.max_drawdown ?? record.maxDrawdown, 0);
+    const totalReturn = toNumber(record.total_return ?? record.totalReturn, 0);
+    const score = toNumber(record.score, 0);
+    result[horizon] = { sharpeRatio, maxDrawdown, totalReturn, score };
   }
   return result;
 };
