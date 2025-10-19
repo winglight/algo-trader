@@ -434,25 +434,63 @@ const mapMetricSet = (value: unknown, fallbackScore: number): OptimizerMetricSet
   const record = normalizeRecord(value ?? {});
   const sharpeRatio = toNumber(record.sharpe_ratio ?? record.sharpeRatio, 0);
   const maxDrawdown = toNumber(record.max_drawdown ?? record.maxDrawdown, 0);
-  const totalReturn = toNumber(record.total_return ?? record.totalReturn, 0);
+  const totalReturn = toNumber(
+    record.total_return ?? record.totalReturn ?? record.average_return ?? record.return ?? 0,
+    0
+  );
   const score = toNumber(record.score, fallbackScore);
   return { sharpeRatio, maxDrawdown, totalReturn, score };
+};
+
+const looksLikeHorizonEntry = (value: unknown): boolean => {
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+  const record = value as Record<string, unknown>;
+  return (
+    Object.prototype.hasOwnProperty.call(record, 'sharpe_ratio') ||
+    Object.prototype.hasOwnProperty.call(record, 'sharpeRatio') ||
+    Object.prototype.hasOwnProperty.call(record, 'total_return') ||
+    Object.prototype.hasOwnProperty.call(record, 'totalReturn') ||
+    Object.prototype.hasOwnProperty.call(record, 'average_return') ||
+    Object.prototype.hasOwnProperty.call(record, 'max_drawdown') ||
+    Object.prototype.hasOwnProperty.call(record, 'maxDrawdown')
+  );
+};
+
+const resolveHorizonSource = (record: Record<string, unknown>): Record<string, unknown> | null => {
+  const candidateKeys = ['horizon_statistics', 'horizons', 'horizon_metrics'] as const;
+  for (const key of candidateKeys) {
+    const candidate = record[key];
+    if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+      return candidate as Record<string, unknown>;
+    }
+  }
+  const filteredEntries = Object.entries(record).filter(([, entry]) => looksLikeHorizonEntry(entry));
+  if (filteredEntries.length === 0) {
+    return null;
+  }
+  return Object.fromEntries(filteredEntries);
 };
 
 const mapHorizonMetrics = (value: unknown): Record<string, OptimizerMetricSet> => {
   if (!value || typeof value !== 'object') {
     return {};
   }
+  const source = resolveHorizonSource(value as Record<string, unknown>);
+  if (!source) {
+    return {};
+  }
   const result: Record<string, OptimizerMetricSet> = {};
-  for (const [horizon, entry] of Object.entries(value as Record<string, unknown>)) {
-    if (typeof horizon !== 'string' || !horizon.trim()) {
+  for (const [horizon, entry] of Object.entries(source)) {
+    if (typeof horizon !== 'string' || !horizon.trim() || !looksLikeHorizonEntry(entry)) {
       continue;
     }
     const record = normalizeRecord(entry ?? {});
     const sharpeRatio = toNumber(record.sharpe_ratio ?? record.sharpeRatio, 0);
     const maxDrawdown = toNumber(record.max_drawdown ?? record.maxDrawdown, 0);
     const totalReturn = toNumber(
-      record.total_return ?? record.totalReturn ?? record.average_return ?? 0,
+      record.total_return ?? record.totalReturn ?? record.average_return ?? record.return ?? 0,
       0
     );
     const score = toNumber(record.score, 0);
@@ -473,7 +511,12 @@ const mapCombinationEntry = (entry: unknown, fallbackIndex: number): OptimizerCo
   const metricRecord = normalizeRecord(record.metrics ?? {});
   const score = toNumber(metricRecord.score ?? record.score, 0);
   const metrics = mapMetricSet({ ...metricRecord, score }, score);
-  const horizons = mapHorizonMetrics(metricRecord.horizons ?? metricRecord.horizon_metrics);
+  const horizons = mapHorizonMetrics(
+    metricRecord.horizon_statistics ??
+      metricRecord.horizons ??
+      metricRecord.horizon_metrics ??
+      metricRecord
+  );
   return {
     index,
     feature,
@@ -620,7 +663,9 @@ const mapResult = (payload: OptimizerJobResultPayload | null | undefined): Optim
   }
   const bestParameters = normalizeRecord(payload.best_parameters ?? {});
   const metrics = normalizeRecord(payload.metrics ?? {});
-  const horizonMetrics = mapHorizonMetrics(metrics.horizons ?? metrics.horizon_metrics);
+  const horizonMetrics = mapHorizonMetrics(
+    metrics.horizon_statistics ?? metrics.horizons ?? metrics.horizon_metrics ?? metrics
+  );
   if (Object.keys(horizonMetrics).length > 0) {
     metrics.horizons = horizonMetrics;
   }
