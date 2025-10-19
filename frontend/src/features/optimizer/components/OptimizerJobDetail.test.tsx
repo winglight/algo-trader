@@ -5,6 +5,7 @@ import type { OptimizerJobItem } from '@features/optimizer/types';
 
 const job: OptimizerJobItem = {
   id: 'job-1',
+  legacyJobId: 'job-legacy-1',
   planId: 'plan-1',
   strategyId: 'mean-reversion',
   objective: 'sharpe',

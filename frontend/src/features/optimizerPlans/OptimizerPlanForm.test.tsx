@@ -7,6 +7,7 @@ import type { OptimizerPlan } from './types';
 
 const plan: OptimizerPlan = {
   id: 'plan-1',
+  legacyId: 'legacy-plan-1',
   name: '计划A',
   symbol: 'ESM4',
   algorithm: 'grid',

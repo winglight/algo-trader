@@ -37,6 +37,7 @@ const assert: Assertion = (condition, message) => {
 
 const plan: OptimizerPlan = {
   id: 'plan-1',
+  legacyId: 'legacy-plan-1',
   name: '测试计划',
   symbol: 'ESM4',
   algorithm: 'grid',

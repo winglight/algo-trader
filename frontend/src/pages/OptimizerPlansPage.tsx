@@ -83,7 +83,7 @@ function OptimizerPlansPage() {
           },
           {
             label: '计划对比',
-            variant: 'secondary',
+            variant: 'outline',
             onClick: () => navigate('/optimizer/compare')
           }
         ]}
