@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from typing import Any, Mapping
+from uuid import uuid4
 
 from ..database import BaseRepository
 from .models import (
@@ -108,7 +109,12 @@ def _deserialize_parameter_space(raw: Any) -> OptimizerParameterSpace:
     return OptimizerParameterSpace.from_raw(payload)
 
 
-def _deserialize_result(raw: Any, *, job_id: str) -> OptimizerJobResult | None:
+def _deserialize_result(
+    raw: Any,
+    *,
+    job_id: str,
+    legacy_job_id: str | None,
+) -> OptimizerJobResult | None:
     if raw in (None, "", b""):
         return None
     if isinstance(raw, Mapping):
@@ -134,7 +140,8 @@ def _deserialize_result(raw: Any, *, job_id: str) -> OptimizerJobResult | None:
     completed_at_raw = payload.get("completed_at")
     completed_at = _deserialize_datetime(completed_at_raw)
     return OptimizerJobResult(
-        job_id=job_id,
+        id=str(job_id),
+        legacy_job_id=legacy_job_id,
         best_parameters=dict(best_parameters),
         metrics=dict(metrics),
         samples=samples_int,
@@ -146,6 +153,7 @@ class OptimizerJobRepository(BaseRepository):
     """Data access helper for optimizer job persistence."""
 
     async def create(self, record: OptimizerJobEntity) -> OptimizerJobEntity:
+        legacy_job_id = record.legacy_job_id or str(uuid4())
         sql = (
             "INSERT INTO optimizer_jobs (job_id, plan_id, objective, status, progress, "
             "metadata, parameter_space, result_payload, error, created_at, updated_at) "
@@ -154,7 +162,7 @@ class OptimizerJobRepository(BaseRepository):
         await self.execute(
             sql,
             [
-                record.job_id,
+                legacy_job_id,
                 record.plan_id,
                 record.objective,
                 record.status.value,
@@ -167,50 +175,82 @@ class OptimizerJobRepository(BaseRepository):
                 _serialize_datetime(record.updated_at),
             ],
         )
-        refreshed = await self.get(record.job_id)
+        refreshed = await self.get(legacy_job_id)
         if refreshed is None:  # pragma: no cover - defensive
-            raise RuntimeError(f"Optimizer job {record.job_id} was not persisted")
+            raise RuntimeError(f"Optimizer job {legacy_job_id} was not persisted")
         return refreshed
 
     async def update(self, record: OptimizerJobEntity) -> OptimizerJobEntity:
-        sql = (
-            "UPDATE optimizer_jobs SET "
-            "plan_id = ?, "
-            "objective = ?, "
-            "status = ?, "
-            "progress = ?, "
-            "metadata = ?, "
-            "parameter_space = ?, "
-            "result_payload = ?, "
-            "error = ?, "
-            "updated_at = ? "
-            "WHERE job_id = ?"
-        )
-        await self.execute(
-            sql,
-            [
-                record.plan_id,
-                record.objective,
-                record.status.value,
-                float(record.progress),
-                _serialize_metadata(record.metadata),
-                _serialize_parameter_space(record.parameter_space),
-                _serialize_result(record.result),
-                record.error,
-                _serialize_datetime(record.updated_at),
-                record.job_id,
-            ],
-        )
-        refreshed = await self.get(record.job_id)
+        parameters = [
+            record.plan_id,
+            record.objective,
+            record.status.value,
+            float(record.progress),
+            _serialize_metadata(record.metadata),
+            _serialize_parameter_space(record.parameter_space),
+            _serialize_result(record.result),
+            record.error,
+            _serialize_datetime(record.updated_at),
+        ]
+        target_identifier: str | None = None
+        try:
+            target_identifier = str(int(record.id)) if record.id is not None else None
+        except (TypeError, ValueError):
+            target_identifier = None
+
+        if target_identifier is not None:
+            sql = (
+                "UPDATE optimizer_jobs SET "
+                "plan_id = ?, "
+                "objective = ?, "
+                "status = ?, "
+                "progress = ?, "
+                "metadata = ?, "
+                "parameter_space = ?, "
+                "result_payload = ?, "
+                "error = ?, "
+                "updated_at = ? "
+                "WHERE id = ?"
+            )
+            await self.execute(sql, [*parameters, int(target_identifier)])
+            refreshed = await self.get(target_identifier)
+        elif record.legacy_job_id is not None:
+            sql = (
+                "UPDATE optimizer_jobs SET "
+                "plan_id = ?, "
+                "objective = ?, "
+                "status = ?, "
+                "progress = ?, "
+                "metadata = ?, "
+                "parameter_space = ?, "
+                "result_payload = ?, "
+                "error = ?, "
+                "updated_at = ? "
+                "WHERE job_id = ?"
+            )
+            await self.execute(sql, [*parameters, record.legacy_job_id])
+            refreshed = await self.get(record.legacy_job_id)
+        else:  # pragma: no cover - invalid state guard
+            raise ValueError("Optimizer job missing identifier for update")
         if refreshed is None:  # pragma: no cover - defensive
-            raise RuntimeError(f"Optimizer job {record.job_id} missing after update")
+            raise RuntimeError("Optimizer job missing after update")
         refreshed.created_at = record.created_at
-        if record.db_id is not None and refreshed.db_id is None:
-            refreshed.db_id = record.db_id
         return refreshed
 
     async def get(self, job_id: str) -> OptimizerJobEntity | None:
-        row = await self.fetch_one("SELECT * FROM optimizer_jobs WHERE job_id = ?", (job_id,))
+        row: Mapping[str, Any] | None = None
+        try:
+            identifier = int(job_id)
+        except (TypeError, ValueError):
+            identifier = None
+        if identifier is not None:
+            row = await self.fetch_one(
+                "SELECT * FROM optimizer_jobs WHERE id = ?", (identifier,)
+            )
+        if row is None:
+            row = await self.fetch_one(
+                "SELECT * FROM optimizer_jobs WHERE job_id = ?", (job_id,)
+            )
         if row is None:
             return None
         return self._from_row(row)
@@ -233,11 +273,10 @@ class OptimizerJobRepository(BaseRepository):
             progress = float(progress_raw)
         except (TypeError, ValueError):
             progress = 0.0
-        db_id_raw = row_map.get("id")
-        try:
-            db_id = int(db_id_raw)
-        except (TypeError, ValueError):
-            db_id = None
+        identifier_raw = row_map.get("id")
+        legacy_job_id_raw = row_map.get("job_id")
+        identifier_value = str(identifier_raw) if identifier_raw is not None else None
+        legacy_job_id = str(legacy_job_id_raw) if legacy_job_id_raw is not None else None
         metadata = _deserialize_metadata(row_map.get("metadata"))
         strategy_raw = row_map.get("strategy_id")
         if not strategy_raw:
@@ -245,8 +284,9 @@ class OptimizerJobRepository(BaseRepository):
         else:
             strategy_candidate = strategy_raw
         strategy_id = str(strategy_candidate or "unknown-strategy")
+        job_identifier = identifier_value or legacy_job_id or ""
         entity = OptimizerJobEntity(
-            job_id=str(row_map.get("job_id")),
+            id=identifier_value,
             plan_id=str(row_map.get("plan_id")),
             strategy_id=strategy_id,
             objective=str(row_map.get("objective")),
@@ -256,8 +296,12 @@ class OptimizerJobRepository(BaseRepository):
             progress=progress,
             created_at=_deserialize_datetime(row_map.get("created_at")),
             updated_at=_deserialize_datetime(row_map.get("updated_at")),
-            result=_deserialize_result(row_map.get("result_payload"), job_id=str(row_map.get("job_id"))),
+            result=_deserialize_result(
+                row_map.get("result_payload"),
+                job_id=job_identifier,
+                legacy_job_id=legacy_job_id,
+            ),
             error=row_map.get("error") or None,
-            db_id=db_id,
+            legacy_job_id=legacy_job_id,
         )
         return entity
