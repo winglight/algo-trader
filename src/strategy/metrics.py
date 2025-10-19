@@ -31,6 +31,14 @@ class FillEvent:
     pnl: float
     order_id: str | None = None
     metadata: Mapping[str, Any] | None = None
+    strategy_slug: str | None = None
+    strategy_name: str | None = None
+
+    def __post_init__(self) -> None:
+        name = self.strategy_name or self.strategy_slug
+        if name is not None:
+            object.__setattr__(self, "strategy_name", name)
+            object.__setattr__(self, "strategy_slug", name)
 
     def as_dict(self) -> Dict[str, Any]:
         payload = {
@@ -45,7 +53,21 @@ class FillEvent:
             payload["order_id"] = self.order_id
         if self.metadata:
             payload["metadata"] = dict(self.metadata)
+        if self.strategy_name:
+            payload["strategy_name"] = self.strategy_name
+            payload.setdefault("strategy_slug", self.strategy_name)
         return payload
+
+
+def _normalise_strategy_key(strategy_id: int | str) -> str:
+    if isinstance(strategy_id, int):
+        return f"id:{strategy_id}"
+    text = str(strategy_id).strip()
+    if not text:
+        raise ValueError("strategy identifier required")
+    if text.isdigit():
+        return f"id:{int(text)}"
+    return f"name:{text}"
 
 
 class StrategyMetricsStore:
@@ -554,7 +576,7 @@ class StrategyMetricsScheduler:
         self._interval = interval_seconds
         self._tasks: Dict[str, asyncio.Task[None]] = {}
         self._stop_signals: Dict[str, asyncio.Event] = {}
-        self._identities: Dict[str, tuple[int | str, str | None]] = {}
+        self._identities: Dict[str, int | str] = {}
         self._id_lookup: Dict[int, str] = {}
 
     def _task_key(self, strategy_id: int | str) -> str:
@@ -584,7 +606,12 @@ class StrategyMetricsScheduler:
             return
         stop_event = asyncio.Event()
         self._stop_signals[key] = stop_event
-        self._identities[key] = (strategy_id)
+        normalised_identifier = strategy_id
+        if isinstance(strategy_id, str) and strategy_id.isdigit():
+            normalised_identifier = int(strategy_id)
+        self._identities[key] = strategy_id
+        if isinstance(normalised_identifier, int):
+            self._id_lookup[normalised_identifier] = key
         task = asyncio.create_task(
             self._refresh_loop(strategy_id, stop_event)
         )
@@ -607,10 +634,12 @@ class StrategyMetricsScheduler:
         if identity is not None:
             if isinstance(identity, int):
                 self._id_lookup.pop(identity, None)
+            elif isinstance(identity, str) and identity.isdigit():
+                self._id_lookup.pop(int(identity), None)
 
     async def shutdown(self) -> None:
-        for key, (strategy_id) in list(self._identities.items()):
-            await self.stop_realtime_metrics(strategy_id)
+        for key, strategy_identifier in list(self._identities.items()):
+            await self.stop_realtime_metrics(strategy_identifier)
 
     async def _refresh_loop(
         self, strategy_id: int | str, stop_event: asyncio.Event
