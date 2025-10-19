@@ -54,6 +54,7 @@ def test_dom_subscription_strategy_records_dom_snapshots():
 
     async def scenario():
         strategy = DOMSubscriptionStrategy(name="TestDOM", symbol="ES")
+        strategy.identifier = 101
         strategy.set_dependencies(
             pubsub=pubsub,
             event_dispatcher=event_dispatcher,
@@ -63,14 +64,14 @@ def test_dom_subscription_strategy_records_dom_snapshots():
         assert strategy.start() is True
         await asyncio.sleep(0)
         await asyncio.sleep(0)
-        snapshot = telemetry.snapshot("TestDOM")
+        snapshot = telemetry.snapshot(101)
         assert snapshot["summary"]["processed_count"] == 1
         assert snapshot["summary"]["is_receiving_data"] is True
         assert captured_events
         assert pubsub.listened_channels == ["market.dom"]
 
         assert strategy.stop() is True
-        stopped_snapshot = telemetry.snapshot("TestDOM")
+        stopped_snapshot = telemetry.snapshot(101)
         assert stopped_snapshot["summary"]["is_receiving_data"] is False
 
     asyncio.run(scenario())
@@ -102,6 +103,7 @@ def test_dom_structure_strategy_emits_telemetry(monkeypatch):
     async def scenario():
         dom_service = _FakeDomService()
         strategy = DomStructureStrategy(name="Struct", symbol="ES")
+        strategy.identifier = 202
         captured_events: list[tuple[str, dict[str, object]]] = []
 
         async def event_dispatcher(name, payload):
@@ -147,7 +149,7 @@ def test_dom_structure_strategy_emits_telemetry(monkeypatch):
 
         await strategy._on_dom_snapshot(snapshot)
 
-        telemetry_snapshot = telemetry.snapshot("Struct")
+        telemetry_snapshot = telemetry.snapshot(202)
         assert telemetry_snapshot["summary"]["processed_count"] == 1
         assert telemetry_snapshot["summary"]["threshold_hits"] == 1
         assert telemetry_snapshot["summary"]["buy_signals"] == 1
@@ -194,6 +196,7 @@ def test_dom_structure_strategy_dispatches_runner_orders(monkeypatch):
     async def scenario():
         dom_service = _FakeDomService()
         strategy = DomStructureStrategy(name="Struct", symbol="ES")
+        strategy.identifier = 303
         strategy.set_dependencies(dom_service=dom_service, runtime_telemetry=telemetry)
 
         manager = StrategyManager()
