@@ -11,6 +11,7 @@ const assert = (condition: unknown, message: string): void => {
 
 const baseJob: OptimizerJobItem = {
   id: 'job-1',
+  legacyJobId: 'job-legacy-1',
   planId: 'plan-1',
   strategyId: 'mean-reversion',
   objective: 'sharpe',

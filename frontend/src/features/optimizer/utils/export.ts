@@ -58,7 +58,12 @@ export const combinationsToCsv = (combinations: OptimizerCombinationResult[]): s
     const horizonValues = horizonKeys.flatMap((horizon) => {
       const metrics = combo.metrics.horizons[horizon];
       return metrics
-        ? [metrics.sharpeRatio, metrics.maxDrawdown, metrics.totalReturn, metrics.score]
+        ? [
+            String(metrics.sharpeRatio),
+            String(metrics.maxDrawdown),
+            String(metrics.totalReturn),
+            String(metrics.score)
+          ]
         : ['', '', '', ''];
     });
     const values: unknown[] = [

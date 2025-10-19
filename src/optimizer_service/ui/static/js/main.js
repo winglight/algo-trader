@@ -176,6 +176,52 @@ const HtmlUtils = {
     },
 };
 
+const resolvePlanIdentifiers = (plan) => {
+    if (!plan || typeof plan !== 'object') {
+        return { id: 'plan-unknown', legacyId: null };
+    }
+    const candidates = [plan.id, plan.legacy_plan_id, plan.plan_id];
+    let canonical = 'plan-unknown';
+    for (const candidate of candidates) {
+        if (typeof candidate === 'string' && candidate.trim()) {
+            canonical = candidate.trim();
+            break;
+        }
+    }
+    let legacyId = null;
+    const legacyCandidates = [plan.legacy_plan_id, plan.plan_id];
+    for (const candidate of legacyCandidates) {
+        if (typeof candidate === 'string' && candidate.trim()) {
+            legacyId = candidate.trim();
+            break;
+        }
+    }
+    return { id: canonical, legacyId };
+};
+
+const normalizePlanRecord = (plan) => {
+    if (!plan || typeof plan !== 'object') {
+        return null;
+    }
+    const copy = { ...plan };
+    const { id, legacyId } = resolvePlanIdentifiers(copy);
+    copy.id = id;
+    if (!copy.legacy_plan_id && legacyId) {
+        copy.legacy_plan_id = legacyId;
+    }
+    copy.legacyId = legacyId;
+    return copy;
+};
+
+const normalizePlanList = (plans) => {
+    if (!Array.isArray(plans)) {
+        return [];
+    }
+    return plans
+        .map((plan) => normalizePlanRecord(plan))
+        .filter((plan) => plan && typeof plan.id === 'string');
+};
+
 class OptimizerApp {
     constructor(root) {
         this.root = root;
@@ -198,6 +244,19 @@ class OptimizerApp {
             domCoverageLoading: false,
             domCoverageError: null,
         };
+    }
+
+    findPlanByIdentifier(planId) {
+        if (!planId) return null;
+        return (
+            this.state.plans.find((item) => {
+                return (
+                    item.id === planId
+                    || item.legacy_plan_id === planId
+                    || item.legacyId === planId
+                );
+            }) || null
+        );
     }
 
     formatMetricName(metric) {
@@ -555,7 +614,7 @@ class OptimizerApp {
             const res = await fetch('/optimize/plans');
             if (!res.ok) throw new Error('Failed to load plans');
             const data = await res.json();
-            this.state.plans = data.plans ?? [];
+            this.state.plans = normalizePlanList(data.plans);
         } catch (err) {
             console.error(err);
             this.state.plans = [];
@@ -662,7 +721,7 @@ class OptimizerApp {
                     await this.openReportModal(planId);
                     return;
                 case 'edit': {
-                    const plan = this.state.plans.find((item) => item.id === planId);
+                    const plan = this.findPlanByIdentifier(planId);
                     if (!plan) return;
                     if (plan.is_active) {
                         alert('请先停止计划，再进行编辑');
@@ -683,7 +742,7 @@ class OptimizerApp {
     }
 
     async duplicatePlan(planId) {
-        const plan = this.state.plans.find((item) => item.id === planId);
+        const plan = this.findPlanByIdentifier(planId);
         if (!plan) {
             throw new Error('plan_not_found');
         }
@@ -714,7 +773,7 @@ class OptimizerApp {
 
     async openReportModal(planId) {
         try {
-            const plan = this.state.plans.find((item) => item.id === planId);
+            const plan = this.findPlanByIdentifier(planId);
             const planTitle = plan?.name
                 ? `${this.escapeHtml(String(plan.name))} - 计划报告`
                 : '计划报告';

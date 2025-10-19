@@ -51,9 +51,25 @@ const mergeJob = (
 ) => {
   const index = state.jobs.findIndex((item) => item.id === job.id);
   if (index === -1) {
-    state.jobs.push(job);
+    state.jobs.push({ ...job, legacyJobId: job.legacyJobId ?? null });
   } else {
-    state.jobs[index] = replace ? job : { ...state.jobs[index], ...job };
+    const existing = state.jobs[index];
+    if (replace) {
+      state.jobs[index] = {
+        ...job,
+        legacyJobId: job.legacyJobId ?? existing.legacyJobId ?? null
+      };
+    } else {
+      state.jobs[index] = {
+        ...existing,
+        ...job,
+        legacyJobId: job.legacyJobId ?? existing.legacyJobId,
+        metadata: job.metadata ?? existing.metadata,
+        parameterSpace: job.parameterSpace ?? existing.parameterSpace,
+        result: job.result ?? existing.result,
+        error: job.error ?? existing.error
+      };
+    }
   }
   sortJobs(state.jobs);
   if (!state.selectedJobId) {
@@ -80,6 +96,7 @@ const updateJob = (
   if (index === -1) {
     const created: OptimizerJobItem = {
       id: payload.id,
+      legacyJobId: payload.changes.legacyJobId ?? null,
       planId: payload.changes.planId ?? payload.id,
       strategyId: 'unknown-strategy',
       objective: 'sharpe',
@@ -104,6 +121,7 @@ const updateJob = (
     ...existing,
     ...payload.changes,
     planId: payload.changes.planId ?? existing.planId,
+    legacyJobId: payload.changes.legacyJobId ?? existing.legacyJobId,
     metadata: payload.changes.metadata ?? existing.metadata,
     parameterSpace: payload.changes.parameterSpace ?? existing.parameterSpace,
     result: payload.changes.result ?? existing.result,
@@ -161,13 +179,14 @@ const optimizerSlice = createSlice({
         mergeJob(state, action.payload, { replace: true });
       })
       .addCase(loadOptimizerJobResult.fulfilled, (state, action) => {
-        const { jobId, planId, status, result, error } = action.payload;
+        const { jobId, legacyJobId, planId, status, result, error } = action.payload;
         updateJob(state, {
           id: jobId,
           changes: {
             planId,
             status,
             result,
+            legacyJobId,
             error: error ?? null,
             updatedAt: new Date().toISOString()
           }
