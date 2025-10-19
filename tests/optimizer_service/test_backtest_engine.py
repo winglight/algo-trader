@@ -57,7 +57,10 @@ async def test_grid_search_engine_selects_best_combo(dataset: BacktestDataset) -
     assert result.metrics["evaluations"][0]["metrics"]["evaluation_mode"] == "vectorized"
     horizon_stats = result.metrics["horizon_statistics"]
     assert set(horizon_stats) == {"5m", "10m", "30m", "1h", "2h"}
-    assert "hit_rate" in result.metrics["combinations"][0]["metrics"]["horizon_statistics"]["5m"]
+    first_horizon = result.metrics["combinations"][0]["metrics"]["horizon_statistics"]["5m"]
+    assert "hit_rate" in first_horizon
+    assert "sharpe_ratio" in first_horizon
+    assert "max_drawdown" in first_horizon
     assert "return" in result.metrics["rankings"]["horizon"]["5m"]
 
 
