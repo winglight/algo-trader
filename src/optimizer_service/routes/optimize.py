@@ -21,6 +21,8 @@ from ..schemas import (
     OptimizerMetadataResponse,
     OptimizerParameterGroupEntry,
     OptimizerParameterGroupCombination,
+    OptimizerParameterGroupMetrics,
+    OptimizerParameterGroupRankings,
     OptimizerParameterGroupsResponse,
     OptimizerPlanListResponse,
     OptimizerPlanModel,
@@ -263,7 +265,7 @@ async def list_parameter_groups(request: Request) -> OptimizerParameterGroupsRes
 
     store = _get_plan_store(request)
     plans = await store.list_plans()
-    horizon_groups: dict[str, list[OptimizerParameterGroupEntry]] = {}
+    horizon_groups: dict[str, list[dict[str, Any]]] = {}
 
     for plan in plans:
         reports = await store.list_reports(plan.id)
@@ -292,20 +294,53 @@ async def list_parameter_groups(request: Request) -> OptimizerParameterGroupsRes
                 combinations, "max_drawdown", horizon, reverse=False, use_absolute=True
             )
 
-            entry = OptimizerParameterGroupEntry(
-                plan_id=plan.id,
-                plan_name=plan.name,
-                horizon=horizon,
-                top_by_sharpe=top_by_sharpe,
-                top_by_return=top_by_return,
-                top_by_drawdown=top_by_drawdown,
+            metrics = _derive_group_metrics(top_by_sharpe, top_by_return, top_by_drawdown)
+            entry_payload = {
+                "plan_id": plan.id,
+                "plan_name": plan.name,
+                "symbol": plan.symbol or "",
+                "horizon": horizon,
+                "top_by_sharpe": top_by_sharpe,
+                "top_by_return": top_by_return,
+                "top_by_drawdown": top_by_drawdown,
+                "metrics": metrics,
+                "rankings": _initial_group_rankings(),
+            }
+            horizon_groups.setdefault(horizon, []).append(entry_payload)
+
+    serialised_groups: dict[str, list[OptimizerParameterGroupEntry]] = {}
+    for horizon, entries in horizon_groups.items():
+        _assign_group_rankings(entries, "sharpe_ratio", reverse=True)
+        _assign_group_rankings(entries, "total_return", reverse=True)
+        _assign_group_rankings(entries, "max_drawdown", reverse=False, use_absolute=True)
+
+        entries.sort(key=lambda item: ((item["plan_name"] or ""), item["plan_id"]))
+
+        serialised_groups[horizon] = [
+            OptimizerParameterGroupEntry(
+                plan_id=entry["plan_id"],
+                plan_name=entry["plan_name"],
+                symbol=entry["symbol"],
+                horizon=entry["horizon"],
+                top_by_sharpe=entry["top_by_sharpe"],
+                top_by_return=entry["top_by_return"],
+                top_by_drawdown=entry["top_by_drawdown"],
+                metrics=OptimizerParameterGroupMetrics(
+                    sharpe_ratio=entry["metrics"].get("sharpe_ratio"),
+                    total_return=entry["metrics"].get("total_return"),
+                    max_drawdown=entry["metrics"].get("max_drawdown"),
+                    score=entry["metrics"].get("score"),
+                ),
+                rankings=OptimizerParameterGroupRankings(
+                    sharpe_ratio=entry["rankings"].get("sharpe_ratio"),
+                    total_return=entry["rankings"].get("total_return"),
+                    max_drawdown=entry["rankings"].get("max_drawdown"),
+                ),
             )
-            horizon_groups.setdefault(horizon, []).append(entry)
+            for entry in entries
+        ]
 
-    for entries in horizon_groups.values():
-        entries.sort(key=lambda item: (item.plan_name or "", item.plan_id))
-
-    return OptimizerParameterGroupsResponse(groups=horizon_groups)
+    return OptimizerParameterGroupsResponse(groups=serialised_groups)
 
 
 def _extract_combinations(report: Mapping[str, Any]) -> list[Mapping[str, Any]]:
@@ -393,9 +428,86 @@ def _build_group_combination(
         horizon_average_return=_as_float(_get_mapping_value(horizon_map, "average_return")),
         horizon_total_return=_as_float(_get_mapping_value(horizon_map, "total_return")),
         horizon_hit_rate=_as_float(_get_mapping_value(horizon_map, "hit_rate")),
+        score=_as_float(metrics_map.get("score")),
     )
 
 
+def _derive_group_metrics(
+    top_by_sharpe: OptimizerParameterGroupCombination | None,
+    top_by_return: OptimizerParameterGroupCombination | None,
+    top_by_drawdown: OptimizerParameterGroupCombination | None,
+) -> dict[str, float | None]:
+    def _normalise(value: float | int | None) -> float | None:
+        if value is None:
+            return None
+        numeric = float(value)
+        if math.isnan(numeric) or math.isinf(numeric):
+            return None
+        return numeric
+
+    def _resolve_total_return(
+        combo: OptimizerParameterGroupCombination | None,
+    ) -> float | None:
+        if combo is None:
+            return None
+        return _normalise(
+            combo.horizon_total_return if combo.horizon_total_return is not None else combo.total_return
+        )
+
+    def _resolve_score(
+        *combos: OptimizerParameterGroupCombination | None,
+    ) -> float | None:
+        for candidate in combos:
+            if candidate is None:
+                continue
+            if candidate.score is not None:
+                resolved = _normalise(candidate.score)
+                if resolved is not None:
+                    return resolved
+        return None
+
+    metrics = {
+        "sharpe_ratio": _normalise(top_by_sharpe.sharpe) if top_by_sharpe else None,
+        "total_return": _resolve_total_return(top_by_return),
+        "max_drawdown": _normalise(top_by_drawdown.max_drawdown) if top_by_drawdown else None,
+        "score": _resolve_score(top_by_sharpe, top_by_return, top_by_drawdown),
+    }
+    return metrics
+
+
+def _initial_group_rankings() -> dict[str, int | None]:
+    return {"sharpe_ratio": None, "total_return": None, "max_drawdown": None}
+
+
+def _assign_group_rankings(
+    entries: list[dict[str, Any]],
+    metric_key: str,
+    *,
+    reverse: bool,
+    use_absolute: bool = False,
+) -> None:
+    ranked: list[tuple[int, float]] = []
+    for index, entry in enumerate(entries):
+        metrics = entry.get("metrics", {})
+        value = metrics.get(metric_key)
+        if value is None:
+            continue
+        numeric = float(value)
+        if math.isnan(numeric) or math.isinf(numeric):
+            continue
+        comparable = abs(numeric) if use_absolute else numeric
+        ranked.append((index, comparable))
+
+    ranked.sort(key=lambda item: item[1], reverse=reverse)
+
+    last_value: float | None = None
+    current_rank = 0
+    for position, (index, value) in enumerate(ranked):
+        if last_value is None or not math.isclose(value, last_value, rel_tol=1e-9, abs_tol=1e-12):
+            current_rank = position + 1
+            last_value = value
+        entry_rankings = entries[index].setdefault("rankings", _initial_group_rankings())
+        entry_rankings[metric_key] = current_rank
 def _get_mapping_value(mapping: Any, key: str) -> Any:
     if isinstance(mapping, Mapping):
         return mapping.get(key)

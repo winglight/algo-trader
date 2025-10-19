@@ -118,6 +118,7 @@ void (async () => {
     assert(view.getByText('优化计划横向对比') !== undefined, '页面应渲染标题');
     assert(view.getByText('计划一号') !== undefined, '页面应展示返回的数据中的计划名称');
     assert(view.getByText('Sharpe 1') !== undefined, '页面应显示排名信息');
+    assert(view.getByText('ESM4') !== undefined, '页面应展示标的符号');
 
     const horizonHeading = view.getByRole('heading', { level: 2, name: '1D' });
     const horizonSection = horizonHeading.closest('section');
@@ -128,6 +129,11 @@ void (async () => {
       const firstDataRow = rows[1] ?? null;
       return firstDataRow?.textContent ?? '';
     };
+
+    assert(
+      resolveFirstRowText().includes('24.00%'),
+      '应当展示解析后的收益率指标'
+    );
 
     assert(
       resolveFirstRowText().includes('计划一号'),
