@@ -238,8 +238,36 @@ class OptimizerJobPayload(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    job_id: str = Field(..., description="Unique identifier for the optimizer job")
-    plan_id: str = Field(..., description="Identifier of the plan associated with the job")
+    @model_validator(mode="before")
+    @classmethod
+    def _canonicalise(cls, values: Any) -> Any:
+        if isinstance(values, Mapping):
+            data = dict(values)
+            identifier = data.get("id") or data.get("job_id")
+            if identifier:
+                data.setdefault("id", identifier)
+            plan_identifier = data.get("optimizer_plan_id") or data.get("plan_id")
+            if plan_identifier:
+                data.setdefault("optimizer_plan_id", plan_identifier)
+            legacy = data.get("legacy_job_id") or data.get("job_id")
+            if legacy:
+                data.setdefault("legacy_job_id", legacy)
+            return data
+        return values
+
+    id: str = Field(..., description="Canonical identifier for the optimizer job")
+    job_id: str | None = Field(
+        None, description="Legacy identifier retained for backwards compatibility"
+    )
+    legacy_job_id: str | None = Field(
+        None, description="Legacy alias for the optimizer job identifier"
+    )
+    optimizer_plan_id: str | None = Field(
+        None, description="Canonical identifier of the plan associated with the job"
+    )
+    plan_id: str | None = Field(
+        None, description="Legacy plan identifier associated with the job"
+    )
     strategy_id: str | None = Field(
         None, description="Strategy identifier referenced by the job, when available"
     )
@@ -280,8 +308,30 @@ class OptimizerJobListResponse(BaseModel):
 class OptimizerJobResultResponse(BaseModel):
     """Result payload returned for completed jobs."""
 
-    job_id: str = Field(..., description="Identifier of the job that produced the result")
-    plan_id: str = Field(..., description="Identifier of the plan associated with the job")
+    @model_validator(mode="before")
+    @classmethod
+    def _canonicalise(cls, values: Any) -> Any:
+        if isinstance(values, Mapping):
+            data = dict(values)
+            identifier = data.get("id") or data.get("job_id")
+            if identifier:
+                data.setdefault("id", identifier)
+            plan_identifier = data.get("optimizer_plan_id") or data.get("plan_id")
+            if plan_identifier:
+                data.setdefault("optimizer_plan_id", plan_identifier)
+            return data
+        return values
+
+    id: str = Field(..., description="Canonical identifier of the optimizer job")
+    job_id: str | None = Field(
+        None, description="Legacy identifier retained for backwards compatibility"
+    )
+    plan_id: str | None = Field(
+        None, description="Legacy plan identifier associated with the job"
+    )
+    optimizer_plan_id: str | None = Field(
+        None, description="Canonical optimizer plan identifier"
+    )
     status: str = Field(..., description="Latest status of the job")
     result: OptimizerJobResultPayload = Field(
         ..., description="Result data returned by the optimizer service"
