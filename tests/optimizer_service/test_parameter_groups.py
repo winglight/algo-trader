@@ -127,6 +127,7 @@ async def test_parameter_groups_aggregate_horizon_metrics() -> None:
 
     assert entry.plan_id == plan.id
     assert entry.plan_name == plan.name
+    assert entry.symbol == plan.symbol
     assert entry.horizon == "5m"
 
     assert entry.top_by_sharpe is not None
@@ -143,5 +144,15 @@ async def test_parameter_groups_aggregate_horizon_metrics() -> None:
     assert entry.top_by_drawdown.combination_index == 2
     assert entry.top_by_drawdown.max_drawdown == pytest.approx(-0.03)
 
+    assert entry.metrics.sharpe_ratio == pytest.approx(1.25)
+    assert entry.metrics.total_return == pytest.approx(0.18)
+    assert entry.metrics.max_drawdown == pytest.approx(-0.03)
+    assert entry.rankings.sharpe_ratio == 1
+    assert entry.rankings.total_return == 1
+    assert entry.rankings.max_drawdown == 1
+
     payload = response.model_dump(by_alias=True)
     assert payload["groups"]["5m"][0]["topBySharpe"]["combinationIndex"] == 1
+    assert payload["groups"]["5m"][0]["symbol"] == plan.symbol
+    assert payload["groups"]["5m"][0]["metrics"]["totalReturn"] == pytest.approx(0.18)
+    assert payload["groups"]["5m"][0]["rankings"]["maxDrawdown"] == 1
