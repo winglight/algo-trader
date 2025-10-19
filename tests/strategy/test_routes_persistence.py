@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 
 from src.database.engine import create_async_engine, create_session_factory
 from src.database.settings import DatabaseSettings
+from src.strategy.registry import StrategyConfigModel
 from src.strategy.resources import StrategyServiceResources
 from src.strategy.repository import (
     STRATEGIES_SCHEMA,
@@ -60,12 +61,16 @@ def test_strategy_routes_persist_configuration() -> None:
         "file_path": "strategies/custom/dom_persisted.py",
     }
 
+    def _fetch_config() -> StrategyConfigModel:
+        record = asyncio.run(repository.get_record_by_slug(strategy_id))
+        assert record is not None
+        return record.to_config()
+
     with client:
         created = client.post("/strategies", json=create_payload)
         assert created.status_code == 201
 
-        stored = asyncio.run(repository.get(strategy_id))
-        assert stored is not None
+        stored = _fetch_config()
         assert stored.parameters["pressure_threshold"] == 120.0
         assert stored.parameters["symbol"] == "MNQ"
         assert stored.file_path == "strategies/custom/dom_persisted.py"
@@ -81,8 +86,7 @@ def test_strategy_routes_persist_configuration() -> None:
         updated = client.put(f"/strategies/{strategy_id}", json=update_payload)
         assert updated.status_code == 200
 
-        stored_after_full_update = asyncio.run(repository.get(strategy_id))
-        assert stored_after_full_update is not None
+        stored_after_full_update = _fetch_config()
         assert stored_after_full_update.parameters["pressure_threshold"] == 150.0
         assert stored_after_full_update.parameters["symbol"] == "ES"
         assert stored_after_full_update.file_path == "strategies/custom/dom_persisted_updated.py"
@@ -93,8 +97,7 @@ def test_strategy_routes_persist_configuration() -> None:
         )
         assert update.status_code == 200
 
-        stored_after_update = asyncio.run(repository.get(strategy_id))
-        assert stored_after_update is not None
+        stored_after_update = _fetch_config()
         assert stored_after_update.parameters["order_quantity"] == 5.0
 
         detail = client.get(f"/strategies/{strategy_id}")
@@ -139,8 +142,7 @@ def test_strategy_routes_persist_configuration() -> None:
         )
         assert schedule.status_code == 200
 
-        stored_after_schedule = asyncio.run(repository.get(strategy_id))
-        assert stored_after_schedule is not None
+        stored_after_schedule = _fetch_config()
         assert stored_after_schedule.schedule is not None
         assert stored_after_schedule.schedule.skip_weekends is False
         assert stored_after_schedule.schedule.windows[0].start == "09:00:00"
@@ -164,8 +166,7 @@ def test_strategy_routes_persist_configuration() -> None:
         assert summary_body["strategy_origin"] == "external"
         assert summary_body["last_triggered_at"] == "2024-05-01T09:30:00+00:00"
 
-        stored_after_summary = asyncio.run(repository.get(strategy_id))
-        assert stored_after_summary is not None
+        stored_after_summary = _fetch_config()
         assert stored_after_summary.primary_symbol == "NQZ4"
         assert stored_after_summary.data_source == "dxfeed"
         assert stored_after_summary.trigger_count == 8
@@ -202,7 +203,7 @@ def test_strategy_routes_persist_configuration() -> None:
 
         delete = client.delete(f"/strategies/{strategy_id}")
         assert delete.status_code == 200
-        assert asyncio.run(repository.get(strategy_id)) is None
+        assert asyncio.run(repository.get_record_by_slug(strategy_id)) is None
 
     asyncio.run(runner.shutdown())
     asyncio.run(resources.metrics_scheduler.shutdown())
