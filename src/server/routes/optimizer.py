@@ -52,6 +52,10 @@ class OptimizerJobSubmissionRequest(BaseModel):
         None,
         description="Optional optimizer plan identifier to persist with the job",
     )
+    id: str | None = Field(
+        None,
+        description="Canonical optimizer job identifier when the caller provides one",
+    )
     job_id: str | None = Field(
         None,
         description="Optional client-specified identifier to use downstream",
@@ -64,6 +68,7 @@ class OptimizerJobSubmissionRequest(BaseModel):
             "objective": self.objective,
             "metadata": dict(self.metadata),
             "plan_id": self.plan_id,
+            "id": self.id,
             "job_id": self.job_id,
         }
 

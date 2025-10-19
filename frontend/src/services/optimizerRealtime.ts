@@ -312,7 +312,7 @@ export class OptimizerRealtimeClient {
   }
 
   private applyProgress(payload: OptimizerEventPayload) {
-    const jobId = toStringOrUndefined(payload.job_id);
+    const jobId = toStringOrUndefined(payload.id) ?? toStringOrUndefined(payload.job_id);
     if (!jobId) {
       return;
     }
@@ -332,7 +332,7 @@ export class OptimizerRealtimeClient {
   }
 
   private applyResult(payload: OptimizerEventPayload) {
-    const jobId = toStringOrUndefined(payload.job_id);
+    const jobId = toStringOrUndefined(payload.id) ?? toStringOrUndefined(payload.job_id);
     if (!jobId) {
       return;
     }

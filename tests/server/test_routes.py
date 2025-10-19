@@ -1036,6 +1036,7 @@ def strategy_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
 @pytest.fixture()
 def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
     job_payload = {
+        "id": "demo-job",
         "job_id": "demo-job",
         "plan_id": "plan-1",
         "strategy_id": "mean-reversion",
@@ -1054,6 +1055,7 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
         },
     }
     result_payload = {
+        "id": "demo-job",
         "job_id": "demo-job",
         "plan_id": "plan-1",
         "status": "completed",
@@ -1138,6 +1140,14 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
             return httpx.Response(200, json={"accepted": True, "status": "stopping"})
         if request.url.path == "/optimize/metadata" and request.method == "GET":
             return httpx.Response(200, json=metadata_payload)
+        if request.url.path == "/openapi.json" and request.method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "info": {"title": "Optimizer", "version": "1.0"},
+                    "paths": {},
+                },
+            )
         if request.url.path == "/optimize/dom/coverage" and request.method == "GET":
             symbol = request.url.params.get("symbol")
             if symbol == "FAIL":
@@ -1228,7 +1238,15 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
         "http://optimizer-service",
         transport=transport,
     )
-    settings = AppSettings(optimizer_service_url="http://optimizer-service")
+    settings = AppSettings(
+        optimizer_service_url="http://optimizer-service",
+        service_docs=(
+            ServiceDocConfig(
+                name="optimizer",
+                url="http://optimizer-service/openapi.json",
+            ),
+        ),
+    )
     resources = AppResources(optimizer_client=client)
     application = create_app(settings=settings, resources=resources)
     with TestClient(application) as test_client:
@@ -1757,6 +1775,7 @@ def test_optimizer_proxy_routes(
     )
     assert submission.status_code == 202
     job_payload = submission.json()["job"]
+    assert job_payload["id"] == "demo-job"
     assert job_payload["job_id"] == "demo-job"
     assert job_payload["plan_id"] == "plan-1"
     assert job_payload["status"] == "completed"

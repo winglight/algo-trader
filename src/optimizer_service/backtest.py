@@ -575,6 +575,7 @@ class GridSearchBacktestEngine:
         metrics.setdefault("horizon_statistics", best_run.metrics.get("horizon_statistics", {}))
 
         return OptimizerJobResult(
+            id=task.id,
             job_id=task.job_id,
             best_parameters=dict(best_run.parameters),
             metrics=metrics,

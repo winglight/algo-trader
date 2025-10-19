@@ -18,7 +18,8 @@ __all__ = [
 
 OPTIMIZER_PLANS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS optimizer_plans (
-    id INTEGER PRIMARY KEY AUTO_INCREMENT,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    plan_id VARCHAR(191) NOT NULL UNIQUE,
     name VARCHAR(255) NOT NULL,
     symbol VARCHAR(32) NOT NULL,
     algorithm VARCHAR(64) NOT NULL,
@@ -149,7 +150,16 @@ class OptimizerPlanRepository(BaseRepository):
                 columns = await self.fetch_all("PRAGMA table_info(optimizer_plans)")
             except Exception:  # noqa: BLE001
                 columns = []
-            if any(column.get("name") == "strategy" for column in columns):
+            column_names = {str(column.get("name")) for column in columns}
+            if "plan_id" not in column_names:
+                try:
+                    await self.execute("ALTER TABLE optimizer_plans ADD COLUMN plan_id VARCHAR(191)")
+                    await self.execute(
+                        "UPDATE optimizer_plans SET plan_id = CAST(id AS TEXT) WHERE plan_id IS NULL"
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+            if "strategy" in column_names:
                 try:
                     await self.execute("ALTER TABLE optimizer_plans DROP COLUMN strategy")
                 except Exception:  # noqa: BLE001

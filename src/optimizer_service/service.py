@@ -86,6 +86,7 @@ class SimpleOptimizerEngine:
             "objective": task.objective,
         }
         return OptimizerJobResult(
+            id=task.id,
             job_id=task.job_id,
             best_parameters=best_parameters,
             metrics=metrics,
@@ -113,6 +114,7 @@ class OptimizerService:
         self._repository = repository
         self._generator = generator or StrategyGenerator.from_settings(self.settings)
         self._jobs: dict[str, OptimizerJobEntity] = {}
+        self._legacy_index: dict[str, str] = {}
         self._lock = asyncio.Lock()
         self._job_result_handlers: list[
             Callable[[OptimizerJobSnapshot, Mapping[str, object] | None], Awaitable[None]]
@@ -132,27 +134,34 @@ class OptimizerService:
     async def startup(self) -> None:
         if self._repository is None:
             return
+        if hasattr(self._repository, "backfill_optimizer_plan_ids"):
+            await self._repository.backfill_optimizer_plan_ids()
         records = await self._repository.list_jobs()
         to_resubmit: list[OptimizerJobEntity] = []
         now = datetime.now(timezone.utc)
         async with self._lock:
             self._jobs = {}
+            self._legacy_index = {}
             for record in records:
                 if record.status in {OptimizerJobStatus.PENDING, OptimizerJobStatus.RUNNING}:
                     record.status = OptimizerJobStatus.PENDING
                     record.progress = 0.0
                     record.updated_at = now
                     to_resubmit.append(record)
-                self._jobs[record.job_id] = record
+                self._jobs[record.id] = record
+                if record.job_id:
+                    self._legacy_index[str(record.job_id)] = record.id
         for record in to_resubmit:
             task_payload = record.to_task_definition().to_payload()
-            await self._queue.enqueue(task_payload, message_id=record.job_id)
+            await self._queue.enqueue(task_payload, message_id=record.id)
             if self._repository is not None:
                 updated = await self._repository.update(record)
             else:
                 updated = record
             async with self._lock:
-                self._jobs[updated.job_id] = updated
+                self._jobs[updated.id] = updated
+                if updated.job_id:
+                    self._legacy_index[str(updated.job_id)] = updated.id
             await self._publish_progress(updated)
 
     async def shutdown(self) -> None:
@@ -161,7 +170,8 @@ class OptimizerService:
     async def submit_job(self, request: OptimizerJobRequest) -> OptimizerJobSnapshot:
         """Persist and enqueue a new optimizer job."""
 
-        job_id = request.job_id or str(uuid4())
+        canonical_id = request.id or request.job_id or str(uuid4())
+        legacy_job_id = request.job_id or canonical_id
         parameter_space = request.parameter_space.copy()
         metadata = dict(request.metadata)
         strategy_id = request.strategy_id
@@ -185,10 +195,17 @@ class OptimizerService:
             raise ValueError("plan_id is required to submit optimizer jobs")
         metadata.setdefault("plan_id", plan_identifier)
         async with self._lock:
-            if job_id in self._jobs:
-                raise ValueError(f"job {job_id} already exists")
+            if self._resolve_record_locked(canonical_id) is not None:
+                raise ValueError(f"job {canonical_id} already exists")
+            if (
+                legacy_job_id is not None
+                and str(legacy_job_id) != str(canonical_id)
+                and self._resolve_record_locked(str(legacy_job_id)) is not None
+            ):
+                raise ValueError(f"job {legacy_job_id} already exists")
             record = OptimizerJobEntity(
-                job_id=job_id,
+                id=str(canonical_id),
+                job_id=str(legacy_job_id) if legacy_job_id is not None else None,
                 plan_id=str(plan_identifier),
                 strategy_id=request.strategy_id,
                 objective=request.objective,
@@ -201,10 +218,13 @@ class OptimizerService:
             )
             if self._repository is not None:
                 record = await self._repository.create(record)
-            self._jobs[job_id] = record
+                canonical_id = record.id
+            self._jobs[record.id] = record
+            if record.job_id:
+                self._legacy_index[str(record.job_id)] = record.id
             task_payload = record.to_task_definition().to_payload()
 
-        await self._queue.enqueue(task_payload)
+        await self._queue.enqueue(task_payload, message_id=canonical_id)
         await self._publish_progress(record)
         return record.snapshot()
 
@@ -218,7 +238,7 @@ class OptimizerService:
 
     async def get_job(self, job_id: str) -> OptimizerJobSnapshot | None:
         async with self._lock:
-            record = self._jobs.get(job_id)
+            record = self._resolve_record_locked(job_id)
             if record is None:
                 return None
             return record.snapshot()
@@ -240,24 +260,26 @@ class OptimizerService:
 
         task = OptimizerTaskDefinition.from_payload(message.payload)
         async with self._lock:
-            record = self._jobs.get(task.job_id)
+            record = self._resolve_record_locked(task.id)
             if record is None:
-                LOGGER.warning("Received task for unknown job %s", task.job_id)
+                LOGGER.warning("Received task for unknown job %s", task.id)
                 return
             record.status = OptimizerJobStatus.RUNNING
             record.progress = 0.1
             record.updated_at = datetime.now(timezone.utc)
             if self._repository is not None:
                 record = await self._repository.update(record)
-                self._jobs[record.job_id] = record
+                self._jobs[record.id] = record
+                if record.job_id:
+                    self._legacy_index[str(record.job_id)] = record.id
 
         await self._publish_progress(record)
 
         try:
-            reporter = _ServiceProgressReporter(self, task.job_id)
+            reporter = _ServiceProgressReporter(self, task.id)
             result = await self._engine.evaluate(task, reporter)
         except Exception as exc:  # pragma: no cover - exceptions propagated for nack
-            await self._mark_failed(task.job_id, str(exc))
+            await self._mark_failed(task.id, str(exc))
             raise
 
         await self._mark_completed(result)
@@ -275,9 +297,11 @@ class OptimizerService:
 
     async def _mark_completed(self, result: OptimizerJobResult) -> None:
         async with self._lock:
-            record = self._jobs.get(result.job_id)
+            record = self._resolve_record_locked(result.id) or (
+                self._resolve_record_locked(result.job_id) if result.job_id else None
+            )
             if record is None:
-                LOGGER.warning("Result received for unknown job %s", result.job_id)
+                LOGGER.warning("Result received for unknown job %s", result.id)
                 return
             record.status = OptimizerJobStatus.COMPLETED
             record.progress = 1.0
@@ -289,7 +313,9 @@ class OptimizerService:
             record.metadata = metadata
             if self._repository is not None:
                 record = await self._repository.update(record)
-                self._jobs[record.job_id] = record
+                self._jobs[record.id] = record
+            if record.job_id:
+                self._legacy_index[str(record.job_id)] = record.id
             snapshot = record.snapshot()
 
         await self._publish_progress(record)
@@ -303,7 +329,7 @@ class OptimizerService:
 
     async def _mark_failed(self, job_id: str, error: str) -> None:
         async with self._lock:
-            record = self._jobs.get(job_id)
+            record = self._resolve_record_locked(job_id)
             if record is None:
                 LOGGER.warning("Failure recorded for unknown job %s", job_id)
                 return
@@ -313,7 +339,9 @@ class OptimizerService:
             record.updated_at = datetime.now(timezone.utc)
             if self._repository is not None:
                 record = await self._repository.update(record)
-                self._jobs[record.job_id] = record
+                self._jobs[record.id] = record
+            if record.job_id:
+                self._legacy_index[str(record.job_id)] = record.id
             snapshot = record.snapshot()
 
         await self._publish_progress(record)
@@ -334,7 +362,7 @@ class OptimizerService:
         progress_value = max(0.0, min(float(progress), 1.0))
         repository = self._repository
         async with self._lock:
-            record = self._jobs.get(job_id)
+            record = self._resolve_record_locked(job_id)
             if record is None:
                 LOGGER.warning("Progress update for unknown job %s", job_id)
                 return
@@ -352,13 +380,33 @@ class OptimizerService:
         else:
             updated = record_ref
         async with self._lock:
-            self._jobs[job_id] = updated
+            self._jobs[updated.id] = updated
+            if updated.job_id:
+                self._legacy_index[str(updated.job_id)] = updated.id
         await self._publish_progress(updated)
+
+    def _resolve_record_locked(self, identifier: str | None) -> OptimizerJobEntity | None:
+        if identifier is None:
+            return None
+        record = self._jobs.get(identifier)
+        if record is not None:
+            return record
+        canonical = self._legacy_index.get(identifier)
+        if canonical is not None:
+            record = self._jobs.get(canonical)
+            if record is not None:
+                return record
+        for candidate in self._jobs.values():
+            if candidate.job_id == identifier:
+                self._legacy_index[str(identifier)] = candidate.id
+                return candidate
+        return None
 
     async def _publish_progress(self, record: OptimizerJobEntity) -> None:
         if not self.settings.publish_progress or self._publisher is None:
             return
         payload: Mapping[str, object] = {
+            "id": record.id,
             "job_id": record.job_id,
             "status": record.status.value,
             "progress": record.progress,
@@ -371,12 +419,13 @@ class OptimizerService:
         try:
             await self._publisher.publish(self.settings.progress_channel, payload)
         except Exception:  # pragma: no cover - logging only
-            LOGGER.exception("Failed to publish optimizer progress for %s", record.job_id)
+            LOGGER.exception("Failed to publish optimizer progress for %s", record.id)
 
     async def _publish_result(self, snapshot: OptimizerJobSnapshot) -> None:
         if not self.settings.publish_results or self._publisher is None:
             return
         payload: MutableMapping[str, object] = {
+            "id": snapshot.id,
             "job_id": snapshot.job_id,
             "status": snapshot.status.value,
             "progress": snapshot.progress,
@@ -397,7 +446,7 @@ class OptimizerService:
         try:
             await self._publisher.publish(self.settings.result_channel, payload)
         except Exception:  # pragma: no cover - logging only
-            LOGGER.exception("Failed to publish optimizer result for %s", snapshot.job_id)
+            LOGGER.exception("Failed to publish optimizer result for %s", snapshot.id)
 
     async def _notify_job_result(
         self,
@@ -410,7 +459,7 @@ class OptimizerService:
             try:
                 await handler(snapshot, last_progress)
             except Exception:  # pragma: no cover - logging only
-                LOGGER.exception("Job result handler failed for %s", snapshot.job_id)
+                LOGGER.exception("Job result handler failed for %s", snapshot.id)
 
 
 class OptimizerWorkerHandle:

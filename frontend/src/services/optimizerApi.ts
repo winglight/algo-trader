@@ -24,6 +24,7 @@ export interface OptimizerParameterSpacePayload {
 }
 
 export interface OptimizerJobPayload {
+  id?: string | null;
   job_id?: string;
   plan_id?: string | null;
   strategy_id?: string | null;
@@ -54,6 +55,7 @@ export interface OptimizerJobResponse {
 }
 
 export interface OptimizerJobResultResponsePayload {
+  id?: string | null;
   job_id?: string;
   plan_id?: string | null;
   status?: string;
@@ -674,7 +676,8 @@ const resolveStrategyId = (
 };
 
 const mapJobPayload = (payload: OptimizerJobPayload): OptimizerJobItem => {
-  const jobId = typeof payload.job_id === 'string' && payload.job_id ? payload.job_id : 'unknown-job';
+  const canonicalId = normalizeString(payload.id) ?? normalizeString(payload.job_id);
+  const jobId = canonicalId ?? 'unknown-job';
   const objective = typeof payload.objective === 'string' && payload.objective ? payload.objective : 'sharpe';
   const progress = Math.max(0, Math.min(1, toNumber(payload.progress, 0)));
   const createdAt = typeof payload.created_at === 'string' && payload.created_at
@@ -988,8 +991,9 @@ export const getOptimizerJobResult = async (
   const status = toStatus(response.status);
   const result = mapResult(response.result ?? null);
   const planId = resolvePlanId(response.plan_id, {}, jobId);
+  const responseId = normalizeString(response.id) ?? normalizeString(response.job_id);
   return {
-    jobId: typeof response.job_id === 'string' && response.job_id ? response.job_id : jobId,
+    jobId: responseId ?? jobId,
     planId,
     status,
     result,

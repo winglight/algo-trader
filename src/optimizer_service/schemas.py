@@ -141,6 +141,7 @@ class OptimizerJobSubmission(BaseModel):
     objective: str = Field(default="sharpe", description="Optimisation objective key")
     metadata: Mapping[str, Any] = Field(default_factory=dict)
     plan_id: str | None = Field(None, description="Optional optimizer plan identifier")
+    id: str | None = Field(None, description="Canonical identifier for the optimizer job")
     job_id: str | None = Field(None, description="Optional client-supplied job identifier")
 
     def to_request(self) -> OptimizerJobRequest:
@@ -150,6 +151,7 @@ class OptimizerJobSubmission(BaseModel):
             objective=self.objective,
             metadata=dict(self.metadata),
             plan_id=self.plan_id,
+            id=self.id,
             job_id=self.job_id,
         )
 
@@ -175,8 +177,11 @@ class OptimizerJobResultModel(BaseModel):
 class OptimizerJobModel(BaseModel):
     """Serializer for optimizer job snapshots."""
 
-    job_id: str
-    plan_id: str = Field(..., description="Identifier of the plan associated with the job")
+    id: str
+    job_id: str | None = Field(None, description="Legacy job identifier when provided")
+    plan_id: str | None = Field(
+        None, description="Identifier of the plan associated with the job"
+    )
     strategy_id: str
     objective: str
     status: OptimizerJobStatus
@@ -196,6 +201,7 @@ class OptimizerJobModel(BaseModel):
             else None
         )
         return cls(
+            id=snapshot.id,
             job_id=snapshot.job_id,
             plan_id=snapshot.plan_id,
             strategy_id=snapshot.strategy_id,
@@ -222,8 +228,9 @@ class OptimizerJobListResponse(BaseModel):
 
 
 class OptimizerJobResultResponse(BaseModel):
-    job_id: str
-    plan_id: str
+    id: str
+    job_id: str | None = None
+    plan_id: str | None = None
     status: OptimizerJobStatus
     result: OptimizerJobResultModel
     error: str | None = None
@@ -233,6 +240,7 @@ class OptimizerJobResultResponse(BaseModel):
         if snapshot.result is None:
             raise ValueError("Snapshot does not contain a result")
         return cls(
+            id=snapshot.id,
             job_id=snapshot.job_id,
             plan_id=snapshot.plan_id,
             status=snapshot.status,

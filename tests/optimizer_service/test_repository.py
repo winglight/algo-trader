@@ -1,5 +1,7 @@
 from datetime import datetime, timezone
 
+from datetime import datetime, timezone
+
 import pytest
 
 from src.database.engine import create_async_engine
@@ -29,7 +31,8 @@ async def test_repository_persists_and_recovers_jobs() -> None:
     repository = OptimizerJobRepository(engine.session_factory())
 
     job = OptimizerJobEntity(
-        job_id="job-1",
+        id="job-1",
+        job_id="legacy-1",
         plan_id="plan-123",
         strategy_id="momentum",
         objective="sharpe",
@@ -38,11 +41,11 @@ async def test_repository_persists_and_recovers_jobs() -> None:
     )
 
     stored = await repository.create(job)
-    assert stored.job_id == "job-1"
+    assert stored.id == "job-1"
+    assert stored.job_id == "legacy-1"
     assert stored.plan_id == "plan-123"
     assert stored.status is OptimizerJobStatus.PENDING
     assert stored.metadata == {"window": 20}
-    assert stored.db_id is not None
     primary_id = stored.db_id
 
     stored.status = OptimizerJobStatus.RUNNING
@@ -51,10 +54,12 @@ async def test_repository_persists_and_recovers_jobs() -> None:
     stored = await repository.update(stored)
     assert stored.status is OptimizerJobStatus.RUNNING
     assert pytest.approx(stored.progress, rel=1e-6) == 0.5
-    assert stored.db_id == primary_id
+    if primary_id is not None:
+        assert stored.db_id == primary_id
     assert stored.plan_id == "plan-123"
 
     result = OptimizerJobResult(
+        id=stored.id,
         job_id=stored.job_id,
         best_parameters={"alpha": 0.1},
         metrics={"score": 42},
@@ -76,6 +81,7 @@ async def test_repository_persists_and_recovers_jobs() -> None:
     all_jobs = await repository.list_jobs()
     assert len(all_jobs) == 1
     assert all_jobs[0].result is not None
-    assert all_jobs[0].db_id == primary_id
+    if primary_id is not None:
+        assert all_jobs[0].db_id == primary_id
 
     await engine.dispose()

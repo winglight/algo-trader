@@ -238,8 +238,13 @@ class OptimizerJobPayload(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    job_id: str = Field(..., description="Unique identifier for the optimizer job")
-    plan_id: str = Field(..., description="Identifier of the plan associated with the job")
+    id: str = Field(..., description="Canonical identifier for the optimizer job")
+    job_id: str | None = Field(
+        None, description="Legacy identifier for the optimizer job when supplied"
+    )
+    plan_id: str | None = Field(
+        None, description="Identifier of the plan associated with the job"
+    )
     strategy_id: str | None = Field(
         None, description="Strategy identifier referenced by the job, when available"
     )
@@ -280,8 +285,13 @@ class OptimizerJobListResponse(BaseModel):
 class OptimizerJobResultResponse(BaseModel):
     """Result payload returned for completed jobs."""
 
-    job_id: str = Field(..., description="Identifier of the job that produced the result")
-    plan_id: str = Field(..., description="Identifier of the plan associated with the job")
+    id: str = Field(..., description="Canonical identifier of the job that produced the result")
+    job_id: str | None = Field(
+        None, description="Legacy identifier of the job that produced the result"
+    )
+    plan_id: str | None = Field(
+        None, description="Identifier of the plan associated with the job"
+    )
     status: str = Field(..., description="Latest status of the job")
     result: OptimizerJobResultPayload = Field(
         ..., description="Result data returned by the optimizer service"

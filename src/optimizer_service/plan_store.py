@@ -346,9 +346,9 @@ class OptimizerPlanStore:
         else:
             payload = None
         await self.complete_task(
-            snapshot.job_id,
+            snapshot.id,
             state=snapshot.status.value,
-            job_id=snapshot.job_id,
+            job_id=snapshot.id,
             result=payload,
             message=snapshot.error,
             last_progress=last_progress,
