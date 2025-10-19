@@ -2631,6 +2631,8 @@ def test_notification_crud_and_listing(app: TestClient) -> None:
     assert created.status_code == 201
     payload = created.json()
     notification_id = payload["id"]
+    assert isinstance(notification_id, str)
+    assert notification_id
     assert payload["message"] == "Order filled"
     assert payload["read"] is False
 

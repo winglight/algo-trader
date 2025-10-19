@@ -71,6 +71,13 @@ class NotificationSettingsResponse(NotificationSettingsPayload):
     )
 
 
+def _normalize_identifier(value: Any) -> str | None:
+    if value in (None, "", b""):
+        return None
+    text = str(value).strip()
+    return text or None
+
+
 def _get_manager(request: Request) -> NotificationManager:
     manager = getattr(request.app.state, "notifications", None)
     if manager is None:
@@ -133,7 +140,10 @@ async def create_notification(request: Request, payload: NotificationCreate) -> 
 )
 async def acknowledge_notification(request: Request, notification_id: str) -> dict[str, Any]:
     manager = _get_manager(request)
-    notification = await manager.acknowledge(notification_id)
+    identifier = _normalize_identifier(notification_id)
+    if identifier is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid notification identifier")
+    notification = await manager.acknowledge(identifier)
     if notification is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found")
     return notification.to_dict()
@@ -142,7 +152,12 @@ async def acknowledge_notification(request: Request, notification_id: str) -> di
 @router.post("/ack", summary="Acknowledge multiple notifications")
 async def acknowledge_many(request: Request, payload: NotificationAckMany) -> dict[str, Any]:
     manager = _get_manager(request)
-    updated = await manager.acknowledge_many(payload.ids)
+    identifiers = [
+        identifier
+        for identifier in (_normalize_identifier(value) for value in payload.ids)
+        if identifier is not None
+    ]
+    updated = await manager.acknowledge_many(identifiers)
     return {"updated": updated}
 
 
@@ -160,7 +175,10 @@ async def acknowledge_all(request: Request) -> dict[str, Any]:
 )
 async def delete_notification(request: Request, notification_id: str) -> Response:
     manager = _get_manager(request)
-    removed = await manager.remove(notification_id)
+    identifier = _normalize_identifier(notification_id)
+    if identifier is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid notification identifier")
+    removed = await manager.remove(identifier)
     if not removed:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found")
     return Response(status_code=status.HTTP_204_NO_CONTENT)

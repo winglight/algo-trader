@@ -2,7 +2,7 @@ import type { NotificationItem } from '@features/dashboard/types';
 import { resolveRequestUrl } from './config.js';
 
 export interface NotificationRecordPayload {
-  id?: string;
+  id?: string | number | null;
   message?: string;
   level?: string;
   category?: string;
@@ -95,6 +95,22 @@ const generateId = (): string => {
   return `notification-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 };
 
+const coerceIdentifier = (value: unknown): string => {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed.length > 0) {
+      return trimmed;
+    }
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return Math.trunc(value).toString();
+  }
+  if (typeof value === 'bigint') {
+    return value.toString();
+  }
+  return generateId();
+};
+
 const extractString = (value: unknown): string | null => {
   if (typeof value === 'string') {
     const trimmed = value.trim();
@@ -127,7 +143,7 @@ export const mapNotificationRecord = (payload: NotificationRecordPayload): Notif
     extractString((payload as Record<string, unknown>).error);
 
   return {
-    id: payload.id ?? generateId(),
+    id: coerceIdentifier(payload.id),
     severity: normalizeSeverity(payload.level),
     title: payload.title ?? payload.category ?? '系统通知',
     message: payload.message ?? '—',
