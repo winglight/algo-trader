@@ -739,7 +739,7 @@ class StrategyServiceResources:
                 side=side.upper(),
                 pnl=pnl,
                 metadata=metadata or None,
-                strategy_slug=strategy.name,
+                strategy_name=strategy.name,
             )
             await self.performance_service.update_on_fill(strategy_identifier, fill)
 
