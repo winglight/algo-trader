@@ -10,6 +10,8 @@ from datetime import datetime, timedelta, timezone
 import math
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Sequence, Tuple
 
+from .types import normalize_strategy_identifier
+
 __all__ = [
     "FillEvent",
     "StrategyMetricsStore",
@@ -17,6 +19,14 @@ __all__ = [
     "StrategyPerformanceService",
     "StrategyMetricsScheduler",
 ]
+
+
+def _normalise_strategy_key(strategy_id: int | str) -> str:
+    identifier = normalize_strategy_identifier(strategy_id)
+    if identifier is None:
+        text = str(strategy_id).strip()
+        return text or "unknown"
+    return str(identifier)
 
 
 @dataclass(slots=True)
@@ -554,8 +564,8 @@ class StrategyMetricsScheduler:
         self._interval = interval_seconds
         self._tasks: Dict[str, asyncio.Task[None]] = {}
         self._stop_signals: Dict[str, asyncio.Event] = {}
-        self._identities: Dict[str, tuple[int | str, str | None]] = {}
-        self._id_lookup: Dict[int, str] = {}
+        self._identities: Dict[str, int | str] = {}
+        self._id_lookup: Dict[str, str] = {}
 
     def _task_key(self, strategy_id: int | str) -> str:
         if isinstance(strategy_id, int):
@@ -568,9 +578,14 @@ class StrategyMetricsScheduler:
                 return _normalise_strategy_key(text)
         raise ValueError("strategy identifier required")
 
-    def _resolve_key(self, strategy_id: int) -> str | None:
-        if isinstance(strategy_id, int) and strategy_id in self._id_lookup:
-            return self._id_lookup[strategy_id]
+    def _resolve_key(self, strategy_id: int | str) -> str | None:
+        lookup_key: str | None = None
+        if isinstance(strategy_id, int):
+            lookup_key = str(strategy_id)
+        elif isinstance(strategy_id, str) and strategy_id.isdigit():
+            lookup_key = strategy_id
+        if lookup_key is not None and lookup_key in self._id_lookup:
+            return self._id_lookup[lookup_key]
         key = _normalise_strategy_key(strategy_id)
         if key in self._tasks:
             return key
@@ -584,7 +599,11 @@ class StrategyMetricsScheduler:
             return
         stop_event = asyncio.Event()
         self._stop_signals[key] = stop_event
-        self._identities[key] = (strategy_id)
+        self._identities[key] = strategy_id
+        if isinstance(strategy_id, int):
+            self._id_lookup[str(strategy_id)] = key
+        elif isinstance(strategy_id, str) and strategy_id.isdigit():
+            self._id_lookup[strategy_id] = key
         task = asyncio.create_task(
             self._refresh_loop(strategy_id, stop_event)
         )
@@ -606,10 +625,12 @@ class StrategyMetricsScheduler:
         identity = self._identities.pop(key, None)
         if identity is not None:
             if isinstance(identity, int):
+                self._id_lookup.pop(str(identity), None)
+            elif isinstance(identity, str) and identity.isdigit():
                 self._id_lookup.pop(identity, None)
 
     async def shutdown(self) -> None:
-        for key, (strategy_id) in list(self._identities.items()):
+        for key, strategy_id in list(self._identities.items()):
             await self.stop_realtime_metrics(strategy_id)
 
     async def _refresh_loop(

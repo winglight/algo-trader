@@ -346,6 +346,20 @@ def _get_resources(request: Request) -> StrategyServiceResources | None:
     return getattr(request.app.state, "strategy_resources", None)
 
 
+def _resolve_strategy_name_from_record(
+    request: Request, record: StrategyRecord
+) -> str:
+    resources = _get_resources(request)
+    if resources is not None:
+        resolved = resources.get_strategy_name(record.id)
+        if resolved:
+            return resolved
+    title = getattr(record, "title", None)
+    if isinstance(title, str) and title.strip():
+        return title
+    return str(record.id)
+
+
 def _resolve_registry(request: Request) -> StrategyRegistry:
     resources = _get_resources(request)
     if resources is not None:
@@ -498,6 +512,7 @@ async def _persist_registered_strategy(
     *,
     auto_start: bool,
     ignore_schedule: bool,
+    resources: StrategyServiceResources | None = None,
 ) -> dict[str, Any]:
     persisted_config = config.model_copy(
         update={
@@ -516,12 +531,15 @@ async def _persist_registered_strategy(
         if record is not None:
             persisted_config = record.to_config()
             record_id = record.id
+            if resources is not None and record_id is not None:
+                resources._record_strategy_identity(strategy.name, record_id)
+    elif resources is not None and persisted_config.id is not None:
+        resources._record_strategy_identity(strategy.name, persisted_config.id)
 
     if auto_start:
         await runner.start_strategy(strategy.name, ignore_schedule=ignore_schedule)
         await scheduler.start_realtime_metrics(
-            record_id if record_id is not None else strategy.name,
-            slug=strategy.name,
+            record_id if record_id is not None else strategy.name
         )
 
     runtime_strategy = manager.get(strategy.name)
@@ -588,6 +606,8 @@ async def list_strategy_files(request: Request) -> dict[str, Any]:
 async def list_strategies(request: Request) -> dict[str, Any]:
     manager = _get_manager(request)
     repository = _get_repository(request)
+    resources = _get_resources(request)
+    resources = _get_resources(request)
     if repository is None:
         raise HTTPException(
             status.HTTP_500_INTERNAL_SERVER_ERROR, "Strategy repository unavailable"
@@ -598,25 +618,34 @@ async def list_strategies(request: Request) -> dict[str, Any]:
         return {"strategies": []}
 
     records = await repository.list()
-    records_by_slug: dict[str, StrategyRecord] = {record.slug: record for record in records}
+    records_by_name = {record.title: record for record in records}
+    records_by_id = {str(record.id): record for record in records}
+    resources = _get_resources(request)
 
     strategies: list[dict[str, Any]] = []
     for description in descriptions:
-        slug = description.get("name")
-        if not isinstance(slug, str) or not slug:
+        strategy_name = description.get("name")
+        if not isinstance(strategy_name, str) or not strategy_name:
             continue
 
-        record = records_by_slug.get(slug)
+        record = records_by_name.get(strategy_name)
+        if record is None and resources is not None:
+            identifier = resources.get_strategy_db_id(strategy_name)
+            if identifier is not None:
+                record = records_by_id.get(str(identifier))
+                if record is None:
+                    record = await _get_persisted_record(repository, identifier)
         if record is None:
-            record = await _get_persisted_record(repository, slug)
+            record = await _get_persisted_record(repository, strategy_name)
         if record is None:
             raise HTTPException(
                 status.HTTP_500_INTERNAL_SERVER_ERROR,
-                f"Persisted record for strategy '{slug}' unavailable",
+                f"Persisted record for strategy '{strategy_name}' unavailable",
             )
 
         payload = _serialize_strategy_record(record)
         payload.update(description)
+        payload["name"] = _resolve_strategy_name_from_record(request, record)
         strategies.append(payload)
 
     return {"strategies": strategies}
@@ -631,10 +660,10 @@ async def get_strategy_detail(strategy_id: int, request: Request) -> dict[str, A
     registry = _resolve_registry(request)
 
     record = await _require_strategy_record(repository, strategy_id)
-    slug = record.strategy_type
+    strategy_name = _resolve_strategy_name_from_record(request, record)
     strategy: BaseStrategy | None
     try:
-        strategy = manager.get(slug)
+        strategy = manager.get(strategy_name)
     except StrategyRegistrationError:
         strategy = None
 
@@ -657,7 +686,7 @@ async def get_strategy_detail(strategy_id: int, request: Request) -> dict[str, A
     if "refreshed_at" not in runtime_payload:
         runtime_payload["refreshed_at"] = _current_time_iso(performance)
     runtime_payload.setdefault("id", record.id)
-    runtime_payload.setdefault("name", slug)
+    runtime_payload.setdefault("name", strategy_name)
 
     risk_settings = None
     if risk_repository is not None and record is not None:
@@ -670,7 +699,7 @@ async def get_strategy_detail(strategy_id: int, request: Request) -> dict[str, A
 
     runtime_detail = {
         "id": record.id,
-        "name": slug,
+        "name": strategy_name,
         "status": runtime_status,
         "snapshot": runtime_payload,
         "trigger_count": config_model.trigger_count,
@@ -678,7 +707,7 @@ async def get_strategy_detail(strategy_id: int, request: Request) -> dict[str, A
     }
 
     return {
-        "strategy": _describe_runtime_strategy(strategy, slug, record.id),
+        "strategy": _describe_runtime_strategy(strategy, strategy_name, record.id),
         "config": config_payload,
         "runtime": runtime_detail,
         "risk": _serialize_risk_settings(risk_settings),
@@ -692,6 +721,9 @@ async def create_strategy(request: Request, payload: StrategyCreatePayload) -> d
     runner = _get_runner(request)
     scheduler = _get_scheduler(request)
     repository = _get_repository(request)
+    resources = _get_resources(request)
+    resources = _get_resources(request)
+    resources = _get_resources(request)
 
     config = payload.to_config()
     try:
@@ -720,6 +752,7 @@ async def create_strategy(request: Request, payload: StrategyCreatePayload) -> d
         config,
         auto_start=payload.auto_start,
         ignore_schedule=payload.ignore_schedule,
+        resources=resources,
     )
 
 
@@ -732,11 +765,12 @@ async def update_strategy(
     runner = _get_runner(request)
     scheduler = _get_scheduler(request)
     repository = _get_repository(request)
+    resources = _get_resources(request)
 
     record = await _require_strategy_record(repository, strategy_id)
-    slug = record.strategy_type
+    strategy_name = _resolve_strategy_name_from_record(request, record)
     try:
-        manager.get(slug)
+        manager.get(strategy_name)
     except StrategyRegistrationError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
@@ -754,7 +788,7 @@ async def update_strategy(
     )
 
     target_name = strategy.name
-    if target_name != slug:
+    if target_name != strategy_name:
         try:
             existing = manager.get(target_name)
         except StrategyRegistrationError:
@@ -766,17 +800,17 @@ async def update_strategy(
             )
 
     try:
-        await runner.stop_strategy(slug)
+        await runner.stop_strategy(strategy_name)
     except StrategyRegistrationError:
         pass
 
     try:
-        await scheduler.stop_realtime_metrics(record.id, slug=slug)
+        await scheduler.stop_realtime_metrics(record.id)
     except StrategyRegistrationError:
         pass
 
-    manager.unregister(slug)
-    runner.unregister_config(slug)
+    manager.unregister(strategy_name)
+    runner.unregister_config(strategy_name)
     if repository is not None:
         # ensure the persisted record retains the existing identifier
         config.id = record.id
@@ -795,6 +829,7 @@ async def update_strategy(
         config,
         auto_start=payload.auto_start,
         ignore_schedule=payload.ignore_schedule,
+        resources=resources,
     )
 
 
@@ -806,16 +841,16 @@ async def start_strategy(
     repository = _get_repository(request)
 
     record = await _require_strategy_record(repository, strategy_id)
-    slug = record.strategy_type
+    strategy_name = _resolve_strategy_name_from_record(request, record)
     try:
-        strategy = manager.get(slug)
+        strategy = manager.get(strategy_name)
     except StrategyRegistrationError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
     runner = _get_runner(request)
-    await runner.start(strategy, ignore_schedule=ignore_schedule)
+    await runner.start_strategy(strategy_name, ignore_schedule=ignore_schedule)
 
-    return {"message": f"Strategy '{slug}' started successfully"}
+    return {"message": f"Strategy '{strategy_name}' started successfully"}
 
 
 @router.post("/{strategy_id:int}/stop", summary="Stop a running strategy")
@@ -824,16 +859,16 @@ async def stop_strategy(strategy_id: int, request: Request) -> dict[str, Any]:
     repository = _get_repository(request)
 
     record = await _require_strategy_record(repository, strategy_id)
-    slug = record.strategy_type
+    strategy_name = _resolve_strategy_name_from_record(request, record)
     try:
-        strategy = manager.get(slug)
+        strategy = manager.get(strategy_name)
     except StrategyRegistrationError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
     runner = _get_runner(request)
-    await runner.stop_strategy(slug)
+    await runner.stop_strategy(strategy_name)
 
-    return {"message": f"Strategy '{slug}' stopped successfully"}
+    return {"message": f"Strategy '{strategy_name}' stopped successfully"}
 
 
 @router.delete("/{strategy_id:int}", summary="Delete a strategy")
@@ -842,26 +877,26 @@ async def delete_strategy(strategy_id: int, request: Request) -> dict[str, Any]:
     repository = _get_repository(request)
 
     record = await _require_strategy_record(repository, strategy_id)
-    slug = record.strategy_type
+    strategy_name = _resolve_strategy_name_from_record(request, record)
 
     # Stop the strategy if it's running
     try:
-        strategy = manager.get(slug)
+        strategy = manager.get(strategy_name)
         runner = _get_runner(request)
-        await runner.stop_strategy(slug)
+        await runner.stop_strategy(strategy_name)
     except StrategyRegistrationError:
         # Strategy not running, continue with deletion
         pass
 
     # Remove from manager
     with suppress(StrategyRegistrationError):
-        manager.unregister(slug)
+        manager.unregister(strategy_name)
 
     # Delete from database
     if repository:
         await repository.delete(strategy_id)
 
-    return {"message": f"Strategy '{slug}' deleted successfully"}
+    return {"message": f"Strategy '{strategy_name}' deleted successfully"}
 
 
 @router.post("/{strategy_id:int}/parameters", summary="Update strategy parameters")
@@ -872,13 +907,13 @@ async def update_parameters(
     repository = _get_repository(request)
 
     record = await _require_strategy_record(repository, strategy_id)
-    slug = record.strategy_type
+    strategy_name = _resolve_strategy_name_from_record(request, record)
     try:
-        strategy = manager.get(slug)
+        strategy = manager.get(strategy_name)
     except StrategyRegistrationError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
-    applied = manager.apply_parameters(slug, payload.parameters)
+    applied = manager.apply_parameters(strategy_name, payload.parameters)
 
     # Persist parameter updates to database
     if repository:
@@ -891,7 +926,7 @@ async def update_parameters(
         await repository.save(config)
 
     return {
-        "message": f"Parameters updated for strategy '{slug}'",
+        "message": f"Parameters updated for strategy '{strategy_name}'",
         "parameters": applied,
     }
 
@@ -904,20 +939,32 @@ async def update_schedule(
     repository = _get_repository(request)
 
     record = await _require_strategy_record(repository, strategy_id)
-    slug = record.strategy_type
+    strategy_name = _resolve_strategy_name_from_record(request, record)
     try:
-        strategy = manager.get(slug)
+        manager.get(strategy_name)
     except StrategyRegistrationError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
-    if payload.skip_weekends is not None:
-        strategy.schedule.skip_weekends = payload.skip_weekends
+    windows = None
     if payload.windows is not None:
-        strategy.schedule.windows = payload.windows
+        windows = [window.as_tuple() for window in payload.windows]
+
+    manager.update_schedule(
+        strategy_name,
+        windows=windows,
+        skip_weekends=payload.skip_weekends,
+    )
+    updated = manager.get(strategy_name)
+    schedule_model = _snapshot_schedule(updated)
+
+    if repository:
+        config = record.to_config()
+        config.schedule = schedule_model
+        await repository.save(config)
 
     return {
-        "message": f"Schedule updated for strategy '{slug}'",
-        "schedule": _serialize_schedule_model(strategy.schedule),
+        "message": f"Schedule updated for strategy '{strategy_name}'",
+        "schedule": _serialize_schedule_model(schedule_model),
     }
 
 
@@ -928,7 +975,7 @@ async def update_strategy_summary(
     repository = _get_repository(request)
 
     record = await _require_strategy_record(repository, strategy_id)
-    slug = record.strategy_type
+    strategy_name = _resolve_strategy_name_from_record(request, record)
 
     # Update the record in the database
     config = record.to_config()
@@ -944,15 +991,33 @@ async def update_strategy_summary(
     if payload.strategy_origin is not None:
         config.strategy_origin = payload.strategy_origin
 
+    serialized_summary: dict[str, Any] = {
+        "primary_symbol": config.primary_symbol,
+        "data_source": config.data_source,
+        "trigger_count": config.trigger_count,
+        "last_triggered_at": _isoformat(config.last_triggered_at),
+        "strategy_origin": config.strategy_origin,
+    }
+
     if repository:
         updated_record = await repository.save(config)
+        serialized_config = _serialize_strategy_config(updated_record.to_config())
+        summary_payload = serialized_summary | {
+            "primary_symbol": serialized_config.get("primary_symbol"),
+            "data_source": serialized_config.get("data_source"),
+            "trigger_count": serialized_config.get("trigger_count"),
+            "last_triggered_at": serialized_config.get("last_triggered_at"),
+            "strategy_origin": serialized_config.get("strategy_origin"),
+        }
         return {
-            "message": f"Summary updated for strategy '{slug}'",
-            "config": _serialize_strategy_config(updated_record.to_config()),
+            "message": f"Summary updated for strategy '{strategy_name}'",
+            "summary": summary_payload,
+            "config": serialized_config,
         }
     else:
         return {
-            "message": f"Summary metadata updated for strategy '{slug}' (in-memory only)",
+            "message": f"Summary metadata updated for strategy '{strategy_name}' (in-memory only)",
+            "summary": serialized_summary,
         }
 
 
@@ -964,39 +1029,62 @@ async def get_strategy_runtime(
     repository = _get_repository(request)
 
     record = await _require_strategy_record(repository, strategy_id)
-    slug = record.strategy_type
+    strategy_name = _resolve_strategy_name_from_record(request, record)
 
     try:
-        strategy = manager.get(slug)
+        strategy = manager.get(strategy_name)
     except StrategyRegistrationError:
         strategy = None
 
-    runtime_data = _describe_runtime_strategy(strategy, slug, strategy_id)
+    runtime_data = _describe_runtime_strategy(strategy, strategy_name, strategy_id)
     if runtime_data is None:
         raise HTTPException(
             status.HTTP_404_NOT_FOUND,
-            detail=f"Strategy '{slug}' is not currently running",
+            detail=f"Strategy '{strategy_name}' is not currently running",
         )
+
+    runtime_data.setdefault("trigger_count", record.trigger_count)
 
     telemetry_service = _get_runtime_telemetry(request)
     if telemetry_service:
         try:
-            telemetry_data = telemetry_service.snapshot(slug)
+            telemetry_data = telemetry_service.snapshot(strategy_name)
             if telemetry_data:
                 # Add refreshed_at timestamp for backward compatibility
                 from datetime import datetime, timezone
+
                 telemetry_data["refreshed_at"] = datetime.now(timezone.utc).isoformat()
                 runtime_data.setdefault("telemetry", {}).update(telemetry_data)
         except Exception:
             # Telemetry fetch failed, but we can still return the runtime data
             pass
 
+    if "telemetry" not in runtime_data:
+        performance = _get_performance(request)
+        snapshot_payload = await performance.get_runtime_snapshot(record.id) or {}
+        if "summary" not in snapshot_payload:
+            realtime = await performance.get_realtime_metrics(record.id)
+            if realtime is not None:
+                snapshot_payload["summary"] = dict(realtime)
+        if "summary" not in snapshot_payload:
+            snapshot_payload["summary"] = {
+                "trigger_count": record.trigger_count,
+                "primary_symbol": record.primary_symbol,
+                "data_source": record.data_source,
+                "last_triggered_at": _isoformat(record.last_triggered_at),
+            }
+        if snapshot_payload:
+            runtime_data["telemetry"] = snapshot_payload
+
     result = {
         "strategy_id": strategy_id,
-        "slug": slug,
+        "slug": strategy_name,
         "runtime": runtime_data,
     }
-    
+
+    if runtime_data and "trigger_count" in runtime_data:
+        result["trigger_count"] = runtime_data["trigger_count"]
+
     # Add id and name fields to root level for backward compatibility
     if runtime_data and "id" in runtime_data:
         result["id"] = runtime_data["id"]
@@ -1022,17 +1110,22 @@ async def get_performance(
     performance = _get_performance(request)
 
     record = await _require_strategy_record(repository, strategy_id)
-    slug = record.strategy_type
+    strategy_name = _resolve_strategy_name_from_record(request, record)
 
-    # Use the available methods from StrategyPerformanceService
-    summary = await performance.summarize(slug, period)
-    orders = await performance.list_orders(slug, period, page=page, page_size=page_size)
+    summary = await performance.summarize(strategy_name, period)
+    orders = await performance.list_orders(
+        strategy_name, period, page=page, page_size=page_size
+    )
+    charts = await performance.get_visual_metrics(strategy_name, period)
+    calendar = await performance.get_pnl_calendar(strategy_name, period)
 
     return {
         "strategy_id": strategy_id,
-        "slug": slug,
+        "slug": strategy_name,
         "summary": summary,
         "orders": orders,
+        "charts": charts,
+        "calendar": calendar,
         "period": period,
         "page": page,
         "page_size": page_size,
@@ -1044,10 +1137,9 @@ async def get_realtime_metrics(strategy_id: int, request: Request) -> dict[str, 
     repository = _get_repository(request)
 
     record = await _require_strategy_record(repository, strategy_id)
-    slug = record.strategy_type
+    strategy_name = _resolve_strategy_name_from_record(request, record)
 
-    # Implementation would fetch real-time metrics for the strategy
-    return {"strategy_id": strategy_id, "slug": slug, "metrics": {}}
+    return {"strategy_id": strategy_id, "slug": strategy_name, "metrics": {}}
 
 
 @router.get("/{strategy_id:int}/risk-settings", summary="Fetch strategy risk controls")
@@ -1093,7 +1185,7 @@ async def get_strategy_candles(
     resources = _get_resources(request)
 
     record = await _require_strategy_record(repository, strategy_id)
-    slug = record.strategy_type
+    strategy_name = _resolve_strategy_name_from_record(request, record)
 
     if not resources:
         raise HTTPException(
@@ -1102,10 +1194,10 @@ async def get_strategy_candles(
         )
 
     candles = await resources.get_strategy_candles(
-        slug, interval=interval, include_dom=dom, include_trend=trend
+        strategy_name, interval=interval, include_dom=dom, include_trend=trend
     )
 
-    return {"strategy_id": strategy_id, "slug": slug, "candles": candles}
+    return {"strategy_id": strategy_id, "slug": strategy_name, "candles": candles}
 
 
 def include_routes(app) -> None:

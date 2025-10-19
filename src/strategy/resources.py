@@ -323,7 +323,7 @@ class StrategyServiceResources:
     _strategy_db_ids: dict[str, StrategyIdentifier] = field(
         default_factory=dict, init=False, repr=False
     )
-    _strategy_slugs: dict[StrategyIdentifier, str] = field(
+    _strategy_names_by_id: dict[str, str] = field(
         default_factory=dict, init=False, repr=False
     )
 
@@ -451,17 +451,19 @@ class StrategyServiceResources:
 
     def _build_strategy_metadata(self, strategy: BaseStrategy) -> Mapping[str, Any]:
         metadata: dict[str, Any] = {}
-        identifier = getattr(strategy, "identifier", None)
-        slug = getattr(strategy, "name", None)
+        raw_identifier = getattr(strategy, "identifier", None)
+        identifier = normalize_strategy_identifier(raw_identifier)
+        strategy_name = getattr(strategy, "name", None)
+        description = getattr(strategy, "description", None)
+
         if identifier is not None:
             metadata["strategy_id"] = identifier
-        elif slug:
-            metadata["strategy_id"] = slug
-        if slug:
-            metadata["strategy_slug"] = slug
-        description = getattr(strategy, "description", None)
-        if description:
-            metadata["strategy_name"] = description
+        elif strategy_name:
+            metadata["strategy_id"] = strategy_name
+
+        display_name = description or strategy_name
+        if display_name:
+            metadata["strategy_name"] = display_name
         return metadata
 
     def set_market_data_dependencies(
@@ -527,9 +529,26 @@ class StrategyServiceResources:
         for record in records:
             if record is None:
                 continue
-            slug = self.get_strategy_slug(record.strategy_id)
-            configs.append(_record_to_risk_config(record, slug=slug))
+            name = self.get_strategy_name(record.strategy_id)
+            configs.append(_record_to_risk_config(record, strategy_name=name))
         self.risk_manager.configure_strategies(configs)
+
+    async def get_strategy_candles(
+        self,
+        strategy_id: StrategyIdentifier,
+        *,
+        interval: str = "5m",
+        include_dom: bool = False,
+        include_trend: bool = False,
+    ) -> Mapping[str, Any]:
+        if self.performance_service is None:
+            raise RuntimeError("Performance service unavailable")
+        return await self.performance_service.get_candles(
+            strategy_id,
+            interval=interval,
+            include_dom=include_dom,
+            include_trend=include_trend,
+        )
 
     def get_strategy_config(self, strategy_id: str) -> StrategyConfigModel | None:
         return self._strategy_configs.get(strategy_id)
@@ -537,7 +556,7 @@ class StrategyServiceResources:
     def get_strategy_db_id(self, strategy_id: str) -> StrategyIdentifier | None:
         return self._strategy_db_ids.get(strategy_id)
 
-    def get_strategy_slug(
+    def get_strategy_name(
         self, identifier: StrategyIdentifier | None
     ) -> str | None:
         if identifier is None:
@@ -545,27 +564,35 @@ class StrategyServiceResources:
         normalised = normalize_strategy_identifier(identifier)
         if normalised is None:
             return None
-        if normalised in self._strategy_slugs:
-            return self._strategy_slugs[normalised]
+        key = self._identity_key(normalised)
+        if key in self._strategy_names_by_id:
+            return self._strategy_names_by_id[key]
         text = str(normalised).strip()
         return text or None
 
     def _record_strategy_identity(
-        self, slug: str, identifier: StrategyIdentifier | None
+        self, strategy_name: str, identifier: StrategyIdentifier | None
     ) -> None:
-        if not slug:
+        if not strategy_name:
             return
         normalised = normalize_strategy_identifier(identifier)
         if normalised is None:
             return
-        self._strategy_db_ids[slug] = normalised
-        self._strategy_slugs[normalised] = slug
+        key = self._identity_key(normalised)
+        self._strategy_db_ids[strategy_name] = normalised
+        self._strategy_names_by_id[key] = strategy_name
         try:
-            strategy = self.manager.get(slug)
+            strategy = self.manager.get(strategy_name)
         except StrategyRegistrationError:
             strategy = None
         if strategy is not None:
             strategy.identifier = normalised
+
+    @staticmethod
+    def _identity_key(identifier: StrategyIdentifier) -> str:
+        if isinstance(identifier, int):
+            return str(identifier)
+        return str(identifier).strip()
 
     def _strategy_metadata_payload(self, strategy_id: str) -> Mapping[str, str]:
         metadata: dict[str, str] = {}
@@ -731,6 +758,8 @@ class StrategyServiceResources:
                 if key not in {"side", "quantity", "price", "pnl"}
             }
 
+            fill_metadata = dict(metadata) if metadata else {}
+            fill_metadata.setdefault("strategy_name", strategy.name)
             fill = FillEvent(
                 strategy_id=strategy_identifier,
                 timestamp=timestamp,
@@ -738,8 +767,7 @@ class StrategyServiceResources:
                 price=price,
                 side=side.upper(),
                 pnl=pnl,
-                metadata=metadata or None,
-                strategy_slug=strategy.name,
+                metadata=fill_metadata or None,
             )
             await self.performance_service.update_on_fill(strategy_identifier, fill)
 
@@ -774,7 +802,7 @@ class StrategyServiceResources:
 
 
 def _record_to_risk_config(
-    record: StrategyRiskSettingsRecord, *, slug: str | None = None
+    record: StrategyRiskSettingsRecord, *, strategy_name: str | None = None
 ) -> StrategyRiskConfig:
     max_position = (
         float(record.max_position)
@@ -793,7 +821,7 @@ def _record_to_risk_config(
             stop_timeout = float(record.loss_duration_minutes) * 60.0
         except (TypeError, ValueError):  # pragma: no cover - defensive
             stop_timeout = None
-    strategy_identifier = slug or str(record.strategy_id)
+    strategy_identifier = strategy_name or str(record.strategy_id)
     return StrategyRiskConfig(
         strategy_id=strategy_identifier,
         max_position=max_position,

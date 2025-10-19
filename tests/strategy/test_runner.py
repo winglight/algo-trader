@@ -41,14 +41,16 @@ def test_strategy_runner_start_stop_and_dispatch():
     runner = StrategyRunner(manager, order_handler=order_handler)
     manager.set_shared_dependencies(event_dispatcher=runner.dispatch_market_event)
 
+    strategy_name = strategy.name
+
     async def scenario():
-        await runner.start_strategy("dom", ignore_schedule=True)
-        await runner.dispatch_market_event("dom", {"bid_volume": 400, "ask_volume": 10})
+        await runner.start_strategy(strategy_name, ignore_schedule=True)
+        await runner.dispatch_market_event(strategy_name, {"bid_volume": 400, "ask_volume": 10})
         await asyncio.sleep(0.1)
-        await runner.stop_strategy("dom")
+        await runner.stop_strategy(strategy_name)
         await runner.shutdown()
 
     asyncio.run(scenario())
     assert received, "expected generated orders"
-    assert received[0][0] == "dom"
+    assert received[0][0] == strategy_name
     assert received[0][1][0]["side"] == "BUY"

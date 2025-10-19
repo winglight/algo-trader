@@ -46,6 +46,7 @@ def test_strategy_routes_persist_configuration() -> None:
     app.state.strategy_metrics_scheduler = resources.metrics_scheduler
     app.state.strategy_repository = repository
     app.state.strategy_risk_repository = risk_repository
+    app.state.strategy_resources = resources
 
     client = TestClient(app)
     create_payload = {
@@ -118,7 +119,7 @@ def test_strategy_routes_persist_configuration() -> None:
 
         empty_risk = client.get(f"/strategies/{record_id}/risk-settings")
         assert empty_risk.status_code == 200
-        assert empty_risk.json()["risk_settings"] is None
+        assert empty_risk.json() == {}
 
         risk_payload = {
             "max_position": 10,
@@ -132,7 +133,7 @@ def test_strategy_routes_persist_configuration() -> None:
             f"/strategies/{record_id}/risk-settings", json=risk_payload
         )
         assert saved_risk.status_code == 200
-        saved_risk_payload = saved_risk.json()["risk_settings"]
+        saved_risk_payload = saved_risk.json()
         assert isinstance(saved_risk_payload["id"], int)
         assert saved_risk_payload["strategy_id"] == persisted_id
         assert saved_risk_payload["max_position"] == 10
@@ -140,7 +141,7 @@ def test_strategy_routes_persist_configuration() -> None:
 
         fetched_risk = client.get(f"/strategies/{record_id}/risk-settings")
         assert fetched_risk.status_code == 200
-        fetched_payload = fetched_risk.json()["risk_settings"]
+        fetched_payload = fetched_risk.json()
         assert fetched_payload["strategy_id"] == persisted_id
         assert fetched_payload["loss_duration_minutes"] == 20
 
@@ -154,7 +155,7 @@ def test_strategy_routes_persist_configuration() -> None:
         )
         assert schedule.status_code == 200
 
-        stored_after_schedule = _fetch_config()
+        stored_after_schedule = _fetch_config(record_id)
         persisted_id = stored_after_schedule.id
         assert stored_after_schedule.schedule is not None
         assert stored_after_schedule.schedule.skip_weekends is False
@@ -179,7 +180,7 @@ def test_strategy_routes_persist_configuration() -> None:
         assert summary_body["strategy_origin"] == "external"
         assert summary_body["last_triggered_at"] == "2024-05-01T09:30:00+00:00"
 
-        stored_after_summary = _fetch_config()
+        stored_after_summary = _fetch_config(record_id)
         persisted_id = stored_after_summary.id
         assert stored_after_summary.primary_symbol == "NQZ4"
         assert stored_after_summary.data_source == "dxfeed"

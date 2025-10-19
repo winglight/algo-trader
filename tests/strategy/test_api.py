@@ -221,7 +221,7 @@ def test_strategy_runtime_endpoint_prefers_dom_telemetry(strategy_settings_facto
         assert created.status_code == 201
         created_strategy = created.json()["strategy"]
         persisted_id = created_strategy["id"]
-        slug = created_strategy["name"]
+        strategy_name = created_strategy["name"]
 
         created_detail = client.get(f"/strategies/{persisted_id}")
         assert created_detail.status_code == 200
@@ -229,24 +229,24 @@ def test_strategy_runtime_endpoint_prefers_dom_telemetry(strategy_settings_facto
         assert isinstance(created_config["id"], int)
 
         telemetry.start_session(
-            slug,
+            strategy_name,
             subscription_id="ES",
             symbol="ES",
         )
         telemetry.record_dom_snapshot(
-            slug,
+            strategy_name,
             timestamp=datetime(2024, 1, 1, 12, 0, tzinfo=timezone.utc),
             subscription_id="ES",
             symbol="ES",
         )
-        telemetry.record_threshold_hit(slug)
-        telemetry.record_signal(slug, "BUY")
+        telemetry.record_threshold_hit(strategy_name)
+        telemetry.record_signal(strategy_name, "BUY")
 
         response = client.get(f"/strategies/{persisted_id}/runtime")
         assert response.status_code == 200
         payload = response.json()
         assert payload["id"] == persisted_id
-        assert payload["name"] == slug
+        assert payload["name"] == strategy_name
         summary = payload["snapshot"]["summary"]
         assert summary["processed_count"] == 1
         assert summary["threshold_hits"] == 1
