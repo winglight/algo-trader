@@ -7,6 +7,7 @@ export interface OptimizerPlanParameters {
 
 export interface OptimizerPlan {
   id: string;
+  legacyId: string | null;
   name: string;
   symbol: string;
   algorithm: string;

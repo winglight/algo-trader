@@ -45,6 +45,7 @@ const createStore = (token: string | null = null) =>
 
 const plan: OptimizerPlan = {
   id: 'plan-1',
+  legacyId: 'legacy-plan-1',
   name: '计划A',
   symbol: 'ESM4',
   algorithm: 'grid',
@@ -109,11 +110,13 @@ const html = renderToString(
   </Provider>
 );
 
+const normalizedHtml = html.replace(/<!-- -->/g, '');
+
 assert(html.includes('导出 CSV'), '计划详情应提供 CSV 导出按钮');
 assert(html.includes('最近执行记录'), '计划详情应展示历史记录区域');
 assert(html.includes('查看报告/执行记录'), '计划详情应提供报告模态入口按钮');
 assert(html.includes('区间统计'), '计划详情应展示区间统计信息');
-assert(html.includes('算法：grid'), '计划详情应展示算法信息');
+assert(normalizedHtml.includes('算法：grid'), '计划详情应展示算法信息');
 assert(html.includes('1d'), '计划详情应展示分时段指标');
 
 await (async () => {
