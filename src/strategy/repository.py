@@ -459,31 +459,17 @@ class StrategyRepository(BaseRepository):
                 updated_at,
             ]
         )
-        where_clauses: list[str] = []
-        where_parameters: list[Any] = []
-        if config.id is not None:
-            where_clauses.append("id = ?")
-            where_parameters.append(int(config.id))
-        if slug:
-            where_clauses.append("slug = ?")
-            where_parameters.append(slug)
-        if not where_clauses:
-            raise ValueError("Strategy configuration requires an identifier to persist")
-        update_sql = (
-            "UPDATE strategies SET " + ", ".join(assignments) + " WHERE " + " OR ".join(where_clauses)
-        )
-        try:
-            result = await self.execute(update_sql, parameters + where_parameters)
-        except Exception as exc:  # pragma: no cover - legacy column support
-            message = str(exc).lower()
-            if "no such column" in message and "slug" in message:
-                legacy_assignments = assignments[1:]
-                legacy_parameters = parameters[1:] + [slug]
-                legacy_sql = "UPDATE strategies SET " + ", ".join(legacy_assignments) + " WHERE strategy_id = ?"
-                result = await self.execute(legacy_sql, legacy_parameters)
-            else:
-                raise
-        if result.rowcount == 0:
+
+        identifier = await self._resolve_identifier(config.id)
+        if identifier is None and slug:
+            identifier = await self._resolve_identifier(slug)
+
+        update_result = None
+        if identifier is not None:
+            update_sql = "UPDATE strategies SET " + ", ".join(assignments) + " WHERE id = ?"
+            update_result = await self.execute(update_sql, parameters + [int(identifier)])
+
+        if update_result is None or update_result.rowcount == 0:
             created_at = _serialize_datetime(now)
             columns = [
                 "slug",
@@ -536,6 +522,8 @@ class StrategyRepository(BaseRepository):
                 + placeholders
                 + ")"
             )
+            inserted_id: int | None = None
+            legacy_insert_performed = False
             try:
                 await self.execute(insert_sql, values)
             except Exception as exc:  # pragma: no cover - legacy column support
@@ -584,18 +572,35 @@ class StrategyRepository(BaseRepository):
                             updated_at,
                         ]
                     )
-                    placeholders = ", ".join(["?"] * len(legacy_columns))
+                    legacy_placeholders = ", ".join(["?"] * len(legacy_columns))
                     legacy_insert = (
                         "INSERT INTO strategies ("
                         + ", ".join(legacy_columns)
                         + ") VALUES ("
-                        + placeholders
+                        + legacy_placeholders
                         + ")"
                     )
                     await self.execute(legacy_insert, legacy_values)
+                    legacy_insert_performed = True
                 else:
                     raise
-        record = await self.get_record(slug)
+            row = await self.fetch_one("SELECT last_insert_rowid() AS id")
+            if row is not None:
+                inserted_id = _coerce_optional_int(row.get("id"))
+                if inserted_id is None:
+                    inserted_id = _coerce_optional_int(row.get("last_insert_rowid()"))
+            identifier = inserted_id if inserted_id is not None else identifier
+            if identifier is None and legacy_insert_performed:
+                identifier = await self._resolve_identifier(slug)
+
+        if identifier is None and slug:
+            resolved = await self._resolve_identifier(slug)
+            if resolved is not None:
+                identifier = resolved
+        if identifier is not None:
+            record = await self.get_record(identifier)
+        else:
+            record = await self.get_record_by_slug(slug)
         if record is None:  # pragma: no cover - defensive
             raise RuntimeError(f"Strategy {slug} was not persisted")
         return record
@@ -607,32 +612,32 @@ class StrategyRepository(BaseRepository):
         return record.to_config()
 
     async def get_record(self, strategy_id: int | str) -> StrategyRecord | None:
-        attempts: list[tuple[str, tuple[Any, ...]]] = []
-        if isinstance(strategy_id, int):
-            attempts.append(("SELECT * FROM strategies WHERE id = ?", (strategy_id,)))
-            slug = None
-        else:
-            slug = (str(strategy_id).strip() or None)
-            numeric: int | None = None
-            if slug is not None and slug.isdigit():
-                numeric = int(slug)
-                attempts.append(("SELECT * FROM strategies WHERE id = ?", (numeric,)))
-        if slug:
-            attempts.append(("SELECT * FROM strategies WHERE slug = ?", (slug,)))
-            attempts.append(("SELECT * FROM strategies WHERE strategy_id = ?", (slug,)))
-        for sql, params in attempts:
-            try:
-                row = await self.fetch_one(sql, params)
-            except Exception as exc:  # pragma: no cover - legacy column support
-                message = str(exc).lower()
-                if "no such column" in message and any(
-                    name in sql.lower() for name in ("slug", "strategy_id")
-                ):
-                    continue
+        identifier = await self._resolve_identifier(strategy_id)
+        if identifier is None:
+            return None
+        row = await self.fetch_one("SELECT * FROM strategies WHERE id = ?", (int(identifier),))
+        if row is None:
+            return None
+        return self._row_to_record(row)
+
+    async def get_record_by_slug(self, slug: str) -> StrategyRecord | None:
+        slug = (slug or "").strip()
+        if not slug:
+            return None
+        try:
+            row = await self.fetch_one("SELECT * FROM strategies WHERE slug = ?", (slug,))
+        except Exception as exc:  # pragma: no cover - legacy column support
+            message = str(exc).lower()
+            if "no such column" in message and "slug" in message:
+                row = await self.fetch_one(
+                    "SELECT * FROM strategies WHERE strategy_id = ?",
+                    (slug,),
+                )
+            else:
                 raise
-            if row is not None:
-                return self._row_to_record(row)
-        return None
+        if row is None:
+            return None
+        return self._row_to_record(row)
 
     async def list(self) -> list[StrategyRecord]:
         rows = await self.fetch_all(
@@ -641,29 +646,50 @@ class StrategyRepository(BaseRepository):
         return [self._row_to_record(row) for row in rows]
 
     async def delete(self, strategy_id: int | str) -> bool:
-        slug = None
-        identifier = strategy_id
-        if isinstance(identifier, int):
-            queries = [("DELETE FROM strategies WHERE id = ?", (identifier,))]
-        else:
-            slug = str(identifier).strip()
-            queries = [("DELETE FROM strategies WHERE slug = ?", (slug,))]
-            if slug.isdigit():
-                queries.insert(0, ("DELETE FROM strategies WHERE id = ?", (int(slug),)))
-        queries.append(("DELETE FROM strategies WHERE strategy_id = ?", (slug or identifier,)))
-        for sql, params in queries:
-            try:
-                result = await self.execute(sql, params)
-            except Exception as exc:  # pragma: no cover - legacy column support
-                message = str(exc).lower()
-                if "no such column" in message and any(
-                    name in sql.lower() for name in ("slug", "strategy_id")
-                ):
-                    continue
+        identifier = await self._resolve_identifier(strategy_id)
+        if identifier is None:
+            return False
+        result = await self.execute("DELETE FROM strategies WHERE id = ?", (int(identifier),))
+        return bool(result.rowcount)
+
+    async def _resolve_identifier(self, strategy_id: int | str | None) -> int | None:
+        if strategy_id is None:
+            return None
+        if isinstance(strategy_id, int):
+            return strategy_id
+        text = str(strategy_id).strip()
+        if not text:
+            return None
+        if text.isdigit():
+            return int(text)
+        try:
+            row = await self.fetch_one(
+                "SELECT id FROM strategies WHERE slug = ?",
+                (text,),
+            )
+        except Exception as exc:  # pragma: no cover - legacy column support
+            message = str(exc).lower()
+            if "no such column" in message and "slug" in message:
+                row = await self.fetch_one(
+                    "SELECT id FROM strategies WHERE strategy_id = ?",
+                    (text,),
+                )
+            else:
                 raise
-            if result.rowcount:
-                return True
-        return False
+        if row is None:
+            try:
+                row = await self.fetch_one(
+                    "SELECT id FROM strategies WHERE strategy_id = ?",
+                    (text,),
+                )
+            except Exception:
+                row = None
+        if row is None:
+            return None
+        identifier = _coerce_optional_int(row.get("id"))
+        if identifier is None:
+            identifier = _coerce_optional_int(row.get("strategy_id"))
+        return identifier
 
     @staticmethod
     def _row_to_record(row: Any) -> StrategyRecord:
@@ -766,7 +792,9 @@ class StrategyRiskSettingsRepository(BaseRepository):
         loss_duration = _coerce_optional_int(settings.loss_duration_minutes)
         forbid = int(bool(settings.forbid_pyramiding))
         notify = int(bool(settings.notify_on_breach))
-        strategy_fk = int(settings.strategy_id)
+        strategy_fk = self._coerce_strategy_id(settings.strategy_id)
+        if strategy_fk is None:
+            raise ValueError("Strategy risk settings require an integer strategy identifier")
         assignments = [
             "max_position = ?",
             "forbid_pyramiding = ?",
@@ -783,18 +811,18 @@ class StrategyRiskSettingsRepository(BaseRepository):
             notify,
             updated_at,
         ]
-        where_clauses: list[str] = []
         where_params: list[Any] = []
+        clauses: list[str] = []
         if settings.id is not None:
-            where_clauses.append("id = ?")
+            clauses.append("id = ?")
             where_params.append(int(settings.id))
-        where_clauses.append("strategy_id = ?")
+        clauses.append("strategy_id = ?")
         where_params.append(strategy_fk)
         update_sql = (
             "UPDATE strategy_risk_settings SET "
             + ", ".join(assignments)
             + " WHERE "
-            + " OR ".join(where_clauses)
+            + " OR ".join(clauses)
         )
         result = await self.execute(update_sql, parameters + where_params)
         if result.rowcount == 0:
@@ -833,30 +861,16 @@ class StrategyRiskSettingsRepository(BaseRepository):
 
     async def get_record(self, strategy_id: int | str) -> StrategyRiskSettingsRecord | None:
         await self._ensure_schema()
-        attempts: list[tuple[str, tuple[Any, ...]]] = []
-        if isinstance(strategy_id, int):
-            attempts.append(("SELECT * FROM strategy_risk_settings WHERE id = ?", (strategy_id,)))
-            fk = strategy_id
-        else:
-            text = str(strategy_id).strip()
-            fk = None
-            if text.isdigit():
-                fk = int(text)
-                attempts.append(("SELECT * FROM strategy_risk_settings WHERE id = ?", (fk,)))
-            attempts.append(("SELECT * FROM strategy_risk_settings WHERE strategy_id = ?", (text,)))
-        if isinstance(fk, int):
-            attempts.append(("SELECT * FROM strategy_risk_settings WHERE strategy_id = ?", (fk,)))
-        for sql, params in attempts:
-            try:
-                row = await self.fetch_one(sql, params)
-            except Exception as exc:  # pragma: no cover - legacy column support
-                message = str(exc).lower()
-                if "datatype mismatch" in message and isinstance(params[0], str):
-                    continue
-                raise
-            if row is not None:
-                return self._row_to_record(row)
-        return None
+        strategy_fk = self._coerce_strategy_id(strategy_id)
+        if strategy_fk is None:
+            return None
+        row = await self.fetch_one(
+            "SELECT * FROM strategy_risk_settings WHERE strategy_id = ?",
+            (strategy_fk,),
+        )
+        if row is None:
+            return None
+        return self._row_to_record(row)
 
     async def list(self) -> list[StrategyRiskSettingsRecord]:
         await self._ensure_schema()
@@ -865,28 +879,14 @@ class StrategyRiskSettingsRepository(BaseRepository):
 
     async def delete(self, strategy_id: int | str) -> bool:
         await self._ensure_schema()
-        attempts: list[tuple[str, tuple[Any, ...]]] = []
-        if isinstance(strategy_id, int):
-            attempts.append(("DELETE FROM strategy_risk_settings WHERE id = ?", (strategy_id,)))
-            attempts.append(("DELETE FROM strategy_risk_settings WHERE strategy_id = ?", (strategy_id,)))
-        else:
-            text = str(strategy_id).strip()
-            if text.isdigit():
-                numeric = int(text)
-                attempts.append(("DELETE FROM strategy_risk_settings WHERE id = ?", (numeric,)))
-                attempts.append(("DELETE FROM strategy_risk_settings WHERE strategy_id = ?", (numeric,)))
-            attempts.append(("DELETE FROM strategy_risk_settings WHERE strategy_id = ?", (text,)))
-        for sql, params in attempts:
-            try:
-                result = await self.execute(sql, params)
-            except Exception as exc:  # pragma: no cover - legacy compatibility
-                message = str(exc).lower()
-                if "datatype mismatch" in message and isinstance(params[0], str):
-                    continue
-                raise
-            if result.rowcount:
-                return True
-        return False
+        strategy_fk = self._coerce_strategy_id(strategy_id)
+        if strategy_fk is None:
+            return False
+        result = await self.execute(
+            "DELETE FROM strategy_risk_settings WHERE strategy_id = ?",
+            (strategy_fk,),
+        )
+        return bool(result.rowcount)
 
     @staticmethod
     def _row_to_record(row: Any) -> StrategyRiskSettingsRecord:
@@ -928,3 +928,20 @@ class StrategyRiskSettingsRepository(BaseRepository):
             updated_at=updated_at,
             db_id=identifier,
         )
+
+    @staticmethod
+    def _coerce_strategy_id(strategy_id: int | str | None) -> int | None:
+        if strategy_id is None:
+            return None
+        if isinstance(strategy_id, int):
+            return strategy_id
+        text = str(strategy_id).strip()
+        if not text:
+            return None
+        try:
+            return int(text)
+        except (TypeError, ValueError):
+            try:
+                return int(float(text))
+            except (TypeError, ValueError):
+                return None

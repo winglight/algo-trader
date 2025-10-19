@@ -299,9 +299,15 @@ class MarketDataSubscriptionBootstrapper:
             subscription_id = record.subscription_id
 
         async def _stop() -> _T:
-            return await self._client.stop_subscription(
-                subscription_id, owner_id=owner_id
-            )
+            try:
+                return await self._client.stop_subscription(
+                    subscription_id, owner_id=owner_id
+                )
+            except TypeError as exc:  # pragma: no cover - legacy clients without owner kwarg
+                message = str(exc)
+                if "owner_id" not in message:
+                    raise
+                return await self._client.stop_subscription(subscription_id)
 
         try:
             success, _, attempts, error = await self._execute_with_retry(_stop)

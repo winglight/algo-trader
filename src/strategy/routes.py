@@ -372,6 +372,14 @@ def _get_risk_repository(
     return repository
 
 
+async def _get_persisted_record(
+    repository: StrategyRepository | None, strategy_id: str
+) -> StrategyRecord | None:
+    if repository is None:
+        return None
+    return await repository.get_record_by_slug(strategy_id)
+
+
 def _get_settings(request: Request):
     settings = getattr(request.app.state, "strategy_settings", None)
     if settings is None:
@@ -529,7 +537,7 @@ async def get_strategy_detail(strategy_id: str, request: Request) -> dict[str, A
     risk_repository = _get_risk_repository(request)
     registry = _resolve_registry(request)
 
-    record = await repository.get_record(strategy_id) if repository is not None else None
+    record = await _get_persisted_record(repository, strategy_id)
     strategy: BaseStrategy | None
     try:
         strategy = manager.get(strategy_id)
@@ -568,8 +576,8 @@ async def get_strategy_detail(strategy_id: str, request: Request) -> dict[str, A
         runtime_payload["refreshed_at"] = _current_time_iso(performance)
 
     risk_settings = None
-    if risk_repository is not None:
-        risk_settings = await risk_repository.get(strategy_id)
+    if risk_repository is not None and record is not None:
+        risk_settings = await risk_repository.get(record.id)
 
     runtime_status = {
         "active": strategy.active if strategy is not None else False,
@@ -682,7 +690,9 @@ async def update_strategy(
     manager.unregister(strategy_id)
     runner.unregister_config(strategy_id)
     if repository is not None:
-        await repository.delete(strategy_id)
+        existing_record = await _get_persisted_record(repository, strategy_id)
+        if existing_record is not None:
+            await repository.delete(existing_record.id)
 
     try:
         manager.register(strategy, auto_start=False)
@@ -746,7 +756,9 @@ async def delete_strategy(strategy_id: str, request: Request) -> dict[str, Any]:
 
     runner.unregister_config(strategy_id)
     if repository is not None:
-        await repository.delete(strategy_id)
+        record = await _get_persisted_record(repository, strategy_id)
+        if record is not None:
+            await repository.delete(record.id)
     return {"status": "deleted"}
 
 
@@ -761,8 +773,9 @@ async def update_parameters(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     repository = _get_repository(request)
     if repository is not None:
-        stored = await repository.get(strategy_id)
-        if stored is not None:
+        record = await _get_persisted_record(repository, strategy_id)
+        if record is not None:
+            stored = record.to_config()
             strategy = manager.get(strategy_id)
             updated_config = stored.model_copy(
                 update={
@@ -791,8 +804,9 @@ async def update_schedule(
     repository = _get_repository(request)
     strategy = manager.get(strategy_id)
     if repository is not None:
-        stored = await repository.get(strategy_id)
-        if stored is not None:
+        record = await _get_persisted_record(repository, strategy_id)
+        if record is not None:
+            stored = record.to_config()
             updated_config = stored.model_copy(
                 update={
                     "parameters": _snapshot_parameters(strategy),
@@ -814,10 +828,11 @@ async def update_strategy_summary(
             status.HTTP_500_INTERNAL_SERVER_ERROR,
             "Strategy repository unavailable",
         )
-    stored = await repository.get(strategy_id)
-    if stored is None:
+    record = await _get_persisted_record(repository, strategy_id)
+    if record is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Strategy not found")
 
+    stored = record.to_config()
     updates: dict[str, Any] = {}
     if payload.primary_symbol is not None:
         primary = payload.primary_symbol.strip() if isinstance(payload.primary_symbol, str) else payload.primary_symbol
@@ -873,7 +888,7 @@ async def get_strategy_runtime(
     performance = _get_performance(request)
     telemetry = _get_runtime_telemetry(request)
 
-    record = await repository.get_record(strategy_id) if repository is not None else None
+    record = await _get_persisted_record(repository, strategy_id)
     try:
         strategy = manager.get(strategy_id)
     except StrategyRegistrationError:
@@ -968,7 +983,16 @@ async def get_strategy_risk_settings(
     strategy_id: str, request: Request
 ) -> dict[str, Any]:
     repository = _get_risk_repository(request, required=True)
-    settings = await repository.get(strategy_id)
+    strategy_repository = _get_repository(request)
+    if strategy_repository is None:
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            "Strategy repository unavailable",
+        )
+    record = await _get_persisted_record(strategy_repository, strategy_id)
+    if record is None:
+        return {"risk_settings": None}
+    settings = await repository.get(record.id)
     return {"risk_settings": _serialize_risk_settings(settings)}
 
 
@@ -977,7 +1001,16 @@ async def save_strategy_risk_settings(
     strategy_id: str, request: Request, payload: StrategyRiskSettingsPayload
 ) -> dict[str, Any]:
     repository = _get_risk_repository(request, required=True)
-    model = payload.to_model(strategy_id)
+    strategy_repository = _get_repository(request)
+    if strategy_repository is None:
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            "Strategy repository unavailable",
+        )
+    record = await _get_persisted_record(strategy_repository, strategy_id)
+    if record is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Strategy not found")
+    model = payload.to_model(record.id)
     record = await repository.save(model)
     return {"risk_settings": _serialize_risk_settings(record.to_model())}
 
