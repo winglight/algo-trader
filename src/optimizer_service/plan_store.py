@@ -19,7 +19,6 @@ __all__ = [
 class OptimizerPlan:
     """Represents a scheduled optimisation plan."""
 
-    id: str
     name: str
     symbol: str
     algorithm: str
@@ -34,6 +33,7 @@ class OptimizerPlan:
     updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     is_active: bool = False
     last_run_at: datetime | None = None
+    id: str = ""
 
     def to_payload(self) -> dict[str, Any]:
         return {
@@ -127,7 +127,6 @@ class OptimizerPlanStore:
             return self._require_plan(plan_id)
 
     async def create_plan(self, payload: dict[str, Any]) -> OptimizerPlan:
-        plan_id = str(uuid4())
         now = datetime.now(UTC)
         if "frequency_minutes" in payload:
             frequency_minutes = self._normalise_int(payload.get("frequency_minutes"))
@@ -135,7 +134,7 @@ class OptimizerPlanStore:
             frequency_minutes = 1440
 
         candidate = OptimizerPlan(
-            id=plan_id,
+            id="",
             name=str(payload.get("name") or "未命名计划"),
             symbol=str(payload.get("symbol") or "").upper(),
             algorithm=str(payload.get("algorithm") or "grid"),
@@ -346,9 +345,9 @@ class OptimizerPlanStore:
         else:
             payload = None
         await self.complete_task(
-            snapshot.job_id,
+            snapshot.id,
             state=snapshot.status.value,
-            job_id=snapshot.job_id,
+            job_id=snapshot.id,
             result=payload,
             message=snapshot.error,
             last_progress=last_progress,
