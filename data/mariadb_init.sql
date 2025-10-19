@@ -82,7 +82,6 @@ CREATE INDEX idx_risk_rules_enabled ON risk_rules (enabled);
 CREATE TABLE IF NOT EXISTS optimizer_plans (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     name VARCHAR(255) NOT NULL,
-    strategy VARCHAR(128) NOT NULL,
     symbol VARCHAR(32) NOT NULL,
     algorithm VARCHAR(64) NOT NULL,
     base_metrics JSON NULL,
