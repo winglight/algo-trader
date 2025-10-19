@@ -63,8 +63,9 @@ async def test_strategy_repository_persistence_roundtrip(anyio_backend: str) -> 
     assert record.last_triggered_at == last_triggered
     assert record.id == record.db_id
 
-    fetched = await repository.get("alpha")
-    assert fetched is not None
+    fetched_record = await repository.get_record(record.id)
+    assert fetched_record is not None
+    fetched = fetched_record.to_config()
     assert fetched.id == record.id
     assert fetched.schedule is not None
     assert fetched.schedule.windows[0].start == "09:30:00"
@@ -86,8 +87,9 @@ async def test_strategy_repository_persistence_roundtrip(anyio_backend: str) -> 
     )
     await repository.save(updated)
 
-    refreshed = await repository.get("alpha")
-    assert refreshed is not None
+    refreshed_record = await repository.get_record(record.id)
+    assert refreshed_record is not None
+    refreshed = refreshed_record.to_config()
     assert refreshed.enabled is False
     assert refreshed.parameters["order_quantity"] == 3.0
     assert refreshed.strategy_origin == "internal"
@@ -101,9 +103,9 @@ async def test_strategy_repository_persistence_roundtrip(anyio_backend: str) -> 
     assert len(records) == 1
     assert records[0].id == record.id
 
-    removed = await repository.delete("alpha")
+    removed = await repository.delete(record.id)
     assert removed is True
-    assert await repository.get("alpha") is None
+    assert await repository.get(record.id) is None
 
     await engine.dispose()
 
