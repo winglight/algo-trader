@@ -48,6 +48,9 @@ _MARKET_DATA_API_BASELINE: Mapping[str, object] = {
     "service_registry_url": None,
     "service_registry_key": "services:registry",
     "service_registry_heartbeat": 30.0,
+    "service_registry_restart_mode": None,
+    "service_registry_docker_container": None,
+    "service_registry_docker_host": None,
 }
 
 
@@ -91,6 +94,9 @@ _MARKET_DATA_SERVICE_BASELINE: Mapping[str, object] = {
     "default_index_currency": "USD",
     "price_normalization_rules": {},
     "persistence": _MARKET_DATA_PERSISTENCE_BASELINE,
+    "service_registry_restart_mode": None,
+    "service_registry_docker_container": None,
+    "service_registry_docker_host": None,
 }
 
 
@@ -153,6 +159,9 @@ def _load_market_data_env_defaults() -> Mapping[str, str]:
         "MARKET_DATA_SERVICE_REGISTRY_URL": "",
         "MARKET_DATA_SERVICE_REGISTRY_KEY": "services:registry",
         "MARKET_DATA_SERVICE_REGISTRY_HEARTBEAT": "30.0",
+        "MARKET_DATA_SERVICE_REGISTRY_RESTART_MODE": "",
+        "MARKET_DATA_SERVICE_REGISTRY_DOCKER_CONTAINER": "",
+        "MARKET_DATA_SERVICE_REGISTRY_DOCKER_HOST": "",
         "MARKET_DATA_PRICE_NORMALIZATION_RULES": "",
     }
 
@@ -267,6 +276,27 @@ def _resolve_market_data_api_settings(
         env.get("MARKET_DATA_SERVICE_REGISTRY_HEARTBEAT"),
         default=float(defaults["service_registry_heartbeat"]),
     )
+    service_registry_restart_mode = (
+        env.get(
+            "MARKET_DATA_SERVICE_REGISTRY_RESTART_MODE",
+            defaults.get("service_registry_restart_mode") or "",
+        )
+        or None
+    )
+    service_registry_docker_container = (
+        env.get(
+            "MARKET_DATA_SERVICE_REGISTRY_DOCKER_CONTAINER",
+            defaults.get("service_registry_docker_container") or "",
+        )
+        or None
+    )
+    service_registry_docker_host = (
+        env.get(
+            "MARKET_DATA_SERVICE_REGISTRY_DOCKER_HOST",
+            defaults.get("service_registry_docker_host") or "",
+        )
+        or None
+    )
 
     return {
         "app_name": app_name,
@@ -289,6 +319,9 @@ def _resolve_market_data_api_settings(
         "service_registry_url": service_registry_url,
         "service_registry_key": service_registry_key,
         "service_registry_heartbeat": service_registry_heartbeat,
+        "service_registry_restart_mode": service_registry_restart_mode,
+        "service_registry_docker_container": service_registry_docker_container,
+        "service_registry_docker_host": service_registry_docker_host,
     }
 
 
@@ -448,6 +481,28 @@ def _resolve_market_data_service_settings(
         env, defaults=persistence_defaults
     )
 
+    service_registry_restart_mode = (
+        env.get(
+            "MARKET_DATA_SERVICE_REGISTRY_RESTART_MODE",
+            defaults.get("service_registry_restart_mode") or "",
+        )
+        or None
+    )
+    service_registry_docker_container = (
+        env.get(
+            "MARKET_DATA_SERVICE_REGISTRY_DOCKER_CONTAINER",
+            defaults.get("service_registry_docker_container") or "",
+        )
+        or None
+    )
+    service_registry_docker_host = (
+        env.get(
+            "MARKET_DATA_SERVICE_REGISTRY_DOCKER_HOST",
+            defaults.get("service_registry_docker_host") or "",
+        )
+        or None
+    )
+
     return {
         "redis_dom_channel": redis_dom_channel,
         "redis_ticker_channel": redis_ticker_channel,
@@ -473,6 +528,9 @@ def _resolve_market_data_service_settings(
         "default_index_currency": default_index_currency,
         "price_normalization_rules": price_normalization_rules,
         "persistence": persistence,
+        "service_registry_restart_mode": service_registry_restart_mode,
+        "service_registry_docker_container": service_registry_docker_container,
+        "service_registry_docker_host": service_registry_docker_host,
     }
 
 
@@ -617,6 +675,21 @@ class MarketDataApiSettings:
     service_registry_heartbeat: float = field(
         default_factory=lambda: float(
             _market_data_api_defaults()["service_registry_heartbeat"]
+        )
+    )
+    service_registry_restart_mode: str | None = field(
+        default_factory=lambda: _market_data_api_defaults().get(
+            "service_registry_restart_mode"
+        )
+    )
+    service_registry_docker_container: str | None = field(
+        default_factory=lambda: _market_data_api_defaults().get(
+            "service_registry_docker_container"
+        )
+    )
+    service_registry_docker_host: str | None = field(
+        default_factory=lambda: _market_data_api_defaults().get(
+            "service_registry_docker_host"
         )
     )
 
@@ -776,6 +849,21 @@ class MarketDataServiceSettings:
     persistence: MarketDataPersistenceSettings = field(
         default_factory=lambda: MarketDataPersistenceSettings(
             **_market_data_service_defaults()["persistence"]
+        )
+    )
+    service_registry_restart_mode: str | None = field(
+        default_factory=lambda: _market_data_service_defaults().get(
+            "service_registry_restart_mode"
+        )
+    )
+    service_registry_docker_container: str | None = field(
+        default_factory=lambda: _market_data_service_defaults().get(
+            "service_registry_docker_container"
+        )
+    )
+    service_registry_docker_host: str | None = field(
+        default_factory=lambda: _market_data_service_defaults().get(
+            "service_registry_docker_host"
         )
     )
 

@@ -46,6 +46,9 @@ class AccountServiceSettings:
     service_registry_url: str | None = None
     service_registry_key: str = "services:registry"
     service_registry_heartbeat: float = 30.0
+    service_registry_restart_mode: str | None = None
+    service_registry_docker_container: str | None = None
+    service_registry_docker_host: str | None = None
     price_normalization_rules: Mapping[str, float] = field(
         default_factory=lambda: dict(DEFAULT_PRICE_NORMALIZATION_RULES)
     )
@@ -110,6 +113,9 @@ def load_account_example_defaults() -> dict[str, str]:
         "ACCOUNT_SERVICE_REGISTRY_URL": defaults.service_registry_url,
         "ACCOUNT_SERVICE_REGISTRY_KEY": defaults.service_registry_key,
         "ACCOUNT_SERVICE_REGISTRY_HEARTBEAT": defaults.service_registry_heartbeat,
+        "ACCOUNT_SERVICE_REGISTRY_RESTART_MODE": defaults.service_registry_restart_mode,
+        "ACCOUNT_SERVICE_REGISTRY_DOCKER_CONTAINER": defaults.service_registry_docker_container,
+        "ACCOUNT_SERVICE_REGISTRY_DOCKER_HOST": defaults.service_registry_docker_host,
     }
 
     if defaults.price_normalization_rules:
@@ -223,6 +229,18 @@ def load_account_settings(env: Mapping[str, object] | None = None) -> AccountSer
             str(defaults.service_registry_heartbeat),
         )
     )
+    service_registry_restart_mode = env_map.get(
+        "ACCOUNT_SERVICE_REGISTRY_RESTART_MODE",
+        defaults.service_registry_restart_mode or "",
+    ) or None
+    service_registry_docker_container = env_map.get(
+        "ACCOUNT_SERVICE_REGISTRY_DOCKER_CONTAINER",
+        defaults.service_registry_docker_container or "",
+    ) or None
+    service_registry_docker_host = env_map.get(
+        "ACCOUNT_SERVICE_REGISTRY_DOCKER_HOST",
+        defaults.service_registry_docker_host or "",
+    ) or None
 
     price_normalization_rules = _parse_price_normalization_rules(
         env_map.get("ACCOUNT_PRICE_NORMALIZATION_RULES"),
@@ -255,6 +273,9 @@ def load_account_settings(env: Mapping[str, object] | None = None) -> AccountSer
         service_registry_url=service_registry_url,
         service_registry_key=service_registry_key,
         service_registry_heartbeat=service_registry_heartbeat,
+        service_registry_restart_mode=service_registry_restart_mode,
+        service_registry_docker_container=service_registry_docker_container,
+        service_registry_docker_host=service_registry_docker_host,
         price_normalization_rules=price_normalization_rules,
     )
 

@@ -51,6 +51,9 @@ class OrdersServiceSettings:
     service_registry_url: str | None = None
     service_registry_key: str = "services:registry"
     service_registry_heartbeat: float = 30.0
+    service_registry_restart_mode: str | None = None
+    service_registry_docker_container: str | None = None
+    service_registry_docker_host: str | None = None
 
 
 def _coerce_bool(value: str | None, *, default: bool) -> bool:
@@ -99,6 +102,9 @@ def _load_orders_env_defaults() -> Mapping[str, str]:
         "ORDERS_SERVICE_REGISTRY_URL": defaults.service_registry_url,
         "ORDERS_SERVICE_REGISTRY_KEY": defaults.service_registry_key,
         "ORDERS_SERVICE_REGISTRY_HEARTBEAT": defaults.service_registry_heartbeat,
+        "ORDERS_SERVICE_REGISTRY_RESTART_MODE": defaults.service_registry_restart_mode,
+        "ORDERS_SERVICE_REGISTRY_DOCKER_CONTAINER": defaults.service_registry_docker_container,
+        "ORDERS_SERVICE_REGISTRY_DOCKER_HOST": defaults.service_registry_docker_host,
     }
 
     return {key: _stringify_env_value(value) for key, value in baseline.items()}
@@ -220,5 +226,26 @@ def load_orders_settings(
                 "ORDERS_SERVICE_REGISTRY_HEARTBEAT",
                 str(defaults.service_registry_heartbeat),
             )
+        ),
+        service_registry_restart_mode=(
+            env_map.get(
+                "ORDERS_SERVICE_REGISTRY_RESTART_MODE",
+                defaults.service_registry_restart_mode or "",
+            )
+            or None
+        ),
+        service_registry_docker_container=(
+            env_map.get(
+                "ORDERS_SERVICE_REGISTRY_DOCKER_CONTAINER",
+                defaults.service_registry_docker_container or "",
+            )
+            or None
+        ),
+        service_registry_docker_host=(
+            env_map.get(
+                "ORDERS_SERVICE_REGISTRY_DOCKER_HOST",
+                defaults.service_registry_docker_host or "",
+            )
+            or None
         ),
     )

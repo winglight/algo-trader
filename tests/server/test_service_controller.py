@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 from server.services import (
+    ManagedServiceConfig,
     RestartResult,
     ServiceController,
     ServiceDefinition,
@@ -34,6 +35,23 @@ class _DummyAsyncClient:
     async def post(self, url: str) -> _DummyResponse:
         self.calls.append(url)
         return self._response
+
+
+def test_service_definition_uses_restart_metadata() -> None:
+    config = ManagedServiceConfig(
+        name="market-data",
+        metadata={
+            "restart_mode": "docker",
+            "docker_container": "market-data-service",
+            "docker_host": "tcp://docker.internal:2375",
+        },
+    )
+
+    definition = ServiceDefinition.from_config(config)
+
+    assert definition.restart_mode == "docker"
+    assert definition.docker_container == "market-data-service"
+    assert definition.docker_host == "tcp://docker.internal:2375"
 
 
 @pytest.mark.asyncio

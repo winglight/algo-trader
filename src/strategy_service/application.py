@@ -116,11 +116,20 @@ def _build_registration_metadata(settings: StrategyServiceSettings) -> dict[str,
         redis=redis_config,
         extras={"dependencies": dependencies},
     )
+    extra_metadata: dict[str, str] = {}
+    if settings.service_registry_restart_mode:
+        extra_metadata["restart_mode"] = settings.service_registry_restart_mode
+    if settings.service_registry_docker_container:
+        extra_metadata["docker_container"] = settings.service_registry_docker_container
+    if settings.service_registry_docker_host:
+        extra_metadata["docker_host"] = settings.service_registry_docker_host
+
     return build_service_metadata(
         version=settings.version,
         docs_url=settings.docs_url,
         openapi_url=settings.openapi_url,
         config=config_metadata,
+        extra_metadata=extra_metadata or None,
     )
 
 
