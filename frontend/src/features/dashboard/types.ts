@@ -262,6 +262,7 @@ export interface StrategyCandlesSnapshot {
 
 export interface StrategyItem {
   id: string;
+  slug: string;
   name: string;
   symbol: string;
   status: StrategyStatus;
@@ -341,6 +342,7 @@ export interface StrategyRuntimeDetail {
 
 export interface StrategyDetailSummary {
   id: string;
+  slug: string;
   name: string;
   description?: string | null;
   strategyType?: string | null;
