@@ -7,7 +7,11 @@ from fastapi.testclient import TestClient
 from src.database.engine import create_async_engine, create_session_factory
 from src.database.settings import DatabaseSettings
 from src.strategy.registry import StrategyConfigModel
-from src.strategy.repository import STRATEGIES_SCHEMA, StrategyRepository
+from src.strategy.repository import (
+    STRATEGIES_SCHEMA,
+    STRATEGY_RISK_SETTINGS_SCHEMA,
+    StrategyRepository,
+)
 from src.strategy.resources import StrategyServiceResources
 from src.strategy.routes import include_routes
 from src.strategy_service.config import StrategyServiceSettings
@@ -26,7 +30,19 @@ class _StubPubSub:
 
 
 def _create_app(settings: StrategyServiceSettings) -> tuple[TestClient, StrategyServiceResources, FastAPI]:
-    resources = StrategyServiceResources()
+    db_settings = DatabaseSettings(dsn="sqlite+memory://")
+    engine = create_async_engine(db_settings)
+    session_factory = create_session_factory(engine)
+
+    async def _prepare() -> None:
+        async with session_factory() as session:
+            await session.execute(STRATEGIES_SCHEMA)
+            await session.execute(STRATEGY_RISK_SETTINGS_SCHEMA)
+
+    asyncio.run(_prepare())
+
+    repository = StrategyRepository(session_factory)
+    resources = StrategyServiceResources(repository=repository)
     resources.initialise(settings)
     resources.set_market_data_dependencies(pubsub=_StubPubSub())
     app = FastAPI()
@@ -39,9 +55,12 @@ def _create_app(settings: StrategyServiceSettings) -> tuple[TestClient, Strategy
     app.state.strategy_runner = runner
     app.state.strategy_performance = resources.performance_service
     app.state.strategy_metrics_scheduler = resources.metrics_scheduler
+    app.state.strategy_repository = repository
+    app.state.strategy_risk_repository = resources.risk_repository
     app.state.strategy_settings = settings
     app.state.strategy_resources = resources
     app.state.strategy_runtime_telemetry = resources.runtime_telemetry
+    app.state.strategy_engine = engine
 
     client = TestClient(app)
     return client, resources, app
@@ -82,6 +101,9 @@ def test_strategy_routes_crud_flow(strategy_settings_factory):
         detail_initial = client.get("/strategies/strat1")
         assert detail_initial.status_code == 200
         config_initial = detail_initial.json()["config"]
+        assert isinstance(config_initial["id"], int)
+        persisted_id = config_initial["id"]
+
         parameters_initial = config_initial["parameter_definitions"]
         assert isinstance(parameters_initial, list) and parameters_initial
         parameter_map = {entry["name"]: entry for entry in parameters_initial}
@@ -96,7 +118,9 @@ def test_strategy_routes_crud_flow(strategy_settings_factory):
 
         detail_updated = client.get("/strategies/strat1")
         assert detail_updated.status_code == 200
-        parameters_updated = detail_updated.json()["config"]["parameter_definitions"]
+        config_updated = detail_updated.json()["config"]
+        assert config_updated["id"] == persisted_id
+        parameters_updated = config_updated["parameter_definitions"]
         updated_map = {entry["name"]: entry for entry in parameters_updated}
         assert updated_map["cooldown_seconds"]["value"] == 30.0
 
@@ -109,6 +133,7 @@ def test_strategy_routes_crud_flow(strategy_settings_factory):
 
     asyncio.run(runner.shutdown())
     asyncio.run(resources.metrics_scheduler.shutdown())
+    asyncio.run(app.state.strategy_engine.dispose())
 
 
 def test_strategy_detail_includes_parameter_definitions_for_persisted_record(
@@ -157,12 +182,14 @@ def test_strategy_detail_includes_parameter_definitions_for_persisted_record(
             "order_quantity": 2.0,
         },
     )
-    asyncio.run(repository.save(persisted_config))
+    persisted_record = asyncio.run(repository.save(persisted_config))
+    assert isinstance(persisted_record.id, int)
 
     with client:
         detail = client.get("/strategies/persisted-only")
         assert detail.status_code == 200
         payload = detail.json()
+        assert payload["config"]["id"] == persisted_record.id
         parameter_definitions = payload["config"].get("parameter_definitions")
         assert isinstance(parameter_definitions, list) and parameter_definitions
         param_map = {entry["name"]: entry for entry in parameter_definitions}
@@ -171,6 +198,7 @@ def test_strategy_detail_includes_parameter_definitions_for_persisted_record(
 
     asyncio.run(runner.shutdown())
     asyncio.run(resources.metrics_scheduler.shutdown())
+    asyncio.run(engine.dispose())
 
 
 def test_strategy_runtime_endpoint_prefers_dom_telemetry(strategy_settings_factory):
@@ -192,6 +220,11 @@ def test_strategy_runtime_endpoint_prefers_dom_telemetry(strategy_settings_facto
         }
         created = client.post("/strategies", json=create_payload)
         assert created.status_code == 201
+
+        created_detail = client.get("/strategies/telemetry-test")
+        assert created_detail.status_code == 200
+        created_config = created_detail.json()["config"]
+        assert isinstance(created_config["id"], int)
 
         telemetry.start_session(
             "telemetry-test",
