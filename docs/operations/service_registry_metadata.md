@@ -65,6 +65,20 @@ well-known channels. The prefix may be an empty string when the service does not
 Consumers can use the Redis channel map to subscribe to the correct streams and the REST
 base URL to construct HTTP clients without hard-coding service addresses.
 
+### Restart Metadata
+
+Services may optionally publish restart hints alongside the standard payload. Operators
+can use these keys to automate restarts or surface richer diagnostics:
+
+- `restart_mode` – Declares how the process should be restarted (`docker`, `command`,
+  `auto`, etc.).
+- `docker_container` – Identifies the container that should receive Docker restart
+  commands when `restart_mode` resolves to Docker.
+- `docker_host` – Specifies the Docker API host or socket that exposes the container.
+
+All restart keys are optional. Service definitions and discovery helpers gracefully
+ignore them when they are absent.
+
 ## Shared Environment Defaults
 
 Environment generation scripts can optionally resolve shared settings from the service

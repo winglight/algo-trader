@@ -47,6 +47,9 @@ def test_start_and_stop_without_heartbeat() -> None:
         port=8001,
         metadata={
             "version": "1.2.3",
+            "restart_mode": "docker",
+            "docker_container": "account-service",
+            "docker_host": "unix:///var/run/docker.sock",
             "config": {
                 "rest": {"base_url": "http://0.0.0.0:8001"},
                 "redis": {
@@ -76,6 +79,9 @@ def test_start_and_stop_without_heartbeat() -> None:
         assert payload["metadata"]["config"]["redis"]["channel_prefix"] == "accounts."
         assert payload["metadata"]["config"]["redis"]["channels"]["account"] == "account.snapshots"
         assert payload["metadata"]["config"]["redis"]["channels"]["positions"] == "account.positions"
+        assert payload["metadata"]["restart_mode"] == "docker"
+        assert payload["metadata"]["docker_container"] == "account-service"
+        assert payload["metadata"]["docker_host"] == "unix:///var/run/docker.sock"
         assert "updated_at" in payload
         assert registrar._task is None
 

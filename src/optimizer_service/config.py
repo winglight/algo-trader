@@ -56,6 +56,9 @@ class OptimizerServiceSettings:
     service_registry_url: str | None = None
     service_registry_key: str = "services:registry"
     service_registry_heartbeat: float = 30.0
+    service_registry_restart_mode: str | None = None
+    service_registry_docker_container: str | None = None
+    service_registry_docker_host: str | None = None
     market_data_root: str = "data/market-data"
     market_data_dom_subdirectory: str = "dom"
     market_data_min_points: int = 10
@@ -154,6 +157,11 @@ def load_optimizer_example_defaults() -> dict[str, str]:
         "OPTIMIZER_SERVICE_REGISTRY_URL": defaults.service_registry_url,
         "OPTIMIZER_SERVICE_REGISTRY_KEY": defaults.service_registry_key,
         "OPTIMIZER_SERVICE_REGISTRY_HEARTBEAT": defaults.service_registry_heartbeat,
+        "OPTIMIZER_SERVICE_REGISTRY_RESTART_MODE": defaults.service_registry_restart_mode,
+        "OPTIMIZER_SERVICE_REGISTRY_DOCKER_CONTAINER": (
+            defaults.service_registry_docker_container
+        ),
+        "OPTIMIZER_SERVICE_REGISTRY_DOCKER_HOST": defaults.service_registry_docker_host,
         "OPTIMIZER_MARKET_DATA_ROOT": defaults.market_data_root,
         "OPTIMIZER_MARKET_DATA_DOM_SUBDIR": defaults.market_data_dom_subdirectory,
         "OPTIMIZER_MARKET_DATA_MIN_POINTS": defaults.market_data_min_points,
@@ -358,6 +366,27 @@ def load_optimizer_service_settings(
         service_registry_heartbeat=_coerce_float(
             env_map.get("OPTIMIZER_SERVICE_REGISTRY_HEARTBEAT"),
             default=defaults.service_registry_heartbeat,
+        ),
+        service_registry_restart_mode=(
+            env_map.get(
+                "OPTIMIZER_SERVICE_REGISTRY_RESTART_MODE",
+                defaults.service_registry_restart_mode or "",
+            )
+            or None
+        ),
+        service_registry_docker_container=(
+            env_map.get(
+                "OPTIMIZER_SERVICE_REGISTRY_DOCKER_CONTAINER",
+                defaults.service_registry_docker_container or "",
+            )
+            or None
+        ),
+        service_registry_docker_host=(
+            env_map.get(
+                "OPTIMIZER_SERVICE_REGISTRY_DOCKER_HOST",
+                defaults.service_registry_docker_host or "",
+            )
+            or None
         ),
         market_data_root=market_data_root,
         market_data_dom_subdirectory=market_data_dom_subdirectory,
