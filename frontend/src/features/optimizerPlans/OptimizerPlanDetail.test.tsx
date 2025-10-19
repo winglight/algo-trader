@@ -119,8 +119,12 @@ assert(html.includes('区间统计'), '计划详情应展示区间统计信息')
 assert(normalizedHtml.includes('算法：grid'), '计划详情应展示算法信息');
 assert(html.includes('1d'), '计划详情应展示分时段指标');
 assert(
-  normalizedHtml.includes('夏普 1.2000 · 回撤 0.0800 · 收益 0.1800'),
-  '计划详情应渲染分时段指标的实际数值'
+  html.includes('aria-label="1d 夏普排序"'),
+  '计划详情应为分时段指标提供排序交互'
+);
+assert(
+  normalizedHtml.includes('0.1800'),
+  '计划详情应渲染分时段收益的实际数值'
 );
 
 await (async () => {
@@ -219,6 +223,148 @@ await (async () => {
   assert(view.queryByRole('button', { name: '停止' }) == null, '缺少 onStop 时不应渲染停止按钮');
 
   view.unmount();
+  await cleanup();
+})();
+
+await (async () => {
+  const complexReport: OptimizerPlanReport = {
+    ...report,
+    combinations: [
+      {
+        index: 1,
+        feature: 'base',
+        parameters: { lookback: 5 },
+        metrics: {
+          sharpeRatio: 1.2,
+          maxDrawdown: 0.2,
+          totalReturn: 0.3,
+          score: 88,
+          horizons: {
+            '5m': {
+              sharpeRatio: 0.4,
+              maxDrawdown: 0.05,
+              totalReturn: 0.12,
+              score: 90
+            },
+            '1h': {
+              sharpeRatio: 0.35,
+              maxDrawdown: 0.06,
+              totalReturn: 0.11,
+              score: 87
+            }
+          }
+        }
+      },
+      {
+        index: 2,
+        feature: 'ema',
+        parameters: { lookback: 10 },
+        metrics: {
+          sharpeRatio: 1.1,
+          maxDrawdown: 0.15,
+          totalReturn: 0.25,
+          score: 92,
+          horizons: {
+            '5m': {
+              sharpeRatio: 0.6,
+              maxDrawdown: 0.04,
+              totalReturn: 0.13,
+              score: 94
+            },
+            '1h': {
+              sharpeRatio: 0.3,
+              maxDrawdown: 0.07,
+              totalReturn: 0.09,
+              score: 86
+            }
+          }
+        }
+      }
+    ]
+  };
+
+  ensureDocument();
+
+  const store = createStore();
+  const user = userEvent.setup({ document: window.document });
+
+  const view = render(
+    <Provider store={store}>
+      <OptimizerPlanDetail
+        plan={plan}
+        reports={[complexReport]}
+        reportsStatus="succeeded"
+        runStatus="idle"
+        stopTaskStatus="idle"
+        onRun={() => undefined}
+        onEdit={() => undefined}
+        onDelete={() => undefined}
+      />
+    </Provider>
+  );
+
+  const tables = Array.from(view.container.querySelectorAll('table'));
+  const combinationTable = tables[tables.length - 1] as HTMLTableElement | undefined;
+  assert(combinationTable != null, '应渲染组合结果表格');
+
+  const headerRows = combinationTable.querySelectorAll('thead tr');
+  assert(headerRows.length === 2, '组合结果表头应包含双行结构');
+
+  const firstRowHeaders = Array.from(headerRows[0].querySelectorAll('th')).map((th) =>
+    th.textContent?.replace(/\s+/g, ' ').trim()
+  );
+  assert(firstRowHeaders.includes('5m'), '第一行表头应包含 5m 分组标题');
+  assert(firstRowHeaders.includes('1h'), '第一行表头应包含 1h 分组标题');
+
+  const secondRowHeaders = headerRows[1].querySelectorAll('th');
+  assert(secondRowHeaders.length === 6, '第二行表头应按分时段指标拆分三列');
+
+  const bodyRows = combinationTable.querySelectorAll('tbody tr');
+  assert(bodyRows.length === 2, '组合结果应渲染所有组合行');
+
+  const firstRowCells = Array.from(bodyRows[0].querySelectorAll('td')).map((cell) =>
+    cell.textContent?.trim()
+  );
+  const horizonCells = firstRowCells.slice(-6);
+  const horizonOrder = Array.from(headerRows[0].querySelectorAll('th'))
+    .filter((cell) => (cell as HTMLTableCellElement).colSpan === 3)
+    .map((cell) => cell.textContent?.trim() ?? '');
+
+  horizonOrder.forEach((horizon, index) => {
+    const start = index * 3;
+    const slice = horizonCells.slice(start, start + 3);
+    const expected =
+      horizon === '5m'
+        ? ['0.4000', '0.0500', '0.1200']
+        : ['0.3500', '0.0600', '0.1100'];
+    assert(
+      slice.join(',') === expected.join(','),
+      '分时段指标应按顺序展示夏普、回撤、收益数值'
+    );
+  });
+
+  const horizonSharpeButton = view.getByRole('button', { name: '5m 夏普排序' });
+  const overallReturnButton = view.getByRole('button', { name: /总收益率/ });
+
+  const getFirstRowIndex = () => {
+    const rows = combinationTable.querySelectorAll('tbody tr');
+    return rows[0]?.querySelector('td')?.textContent?.trim() ?? null;
+  };
+
+  assert(getFirstRowIndex() === '1', '初始状态应按原始顺序展示组合');
+
+  await user.click(horizonSharpeButton);
+  assert(getFirstRowIndex() === '2', '点击分时段夏普应按降序排序');
+
+  await user.click(horizonSharpeButton);
+  assert(getFirstRowIndex() === '1', '再次点击分时段夏普应切换为升序');
+
+  await user.click(overallReturnButton);
+  assert(getFirstRowIndex() === '1', '点击总体收益应按降序排序');
+
+  await user.click(overallReturnButton);
+  assert(getFirstRowIndex() === '2', '再次点击总体收益应切换为升序');
+
   await cleanup();
 })();
 
