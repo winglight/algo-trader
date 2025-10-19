@@ -30,6 +30,7 @@ import {
   type StrategyStopParams,
   type StrategyRecordPayload,
   type StrategyMutationPayload,
+  type StrategyMutationWarningPayload,
   getStrategyDetailSnapshot,
   getStrategyRuntimeSnapshot,
   updateStrategySummary,
@@ -45,6 +46,7 @@ import {
   deleteStrategyRequest,
   type StrategyDeleteParams
 } from '@services/strategyApi';
+import { addToast } from '@store/slices/toastSlice';
 
 const normalizeStrategyId = (value: string | number): string =>
   typeof value === 'string' ? value : String(value);
@@ -211,6 +213,29 @@ const mapRecordToItem = (record: StrategyRecordPayload): StrategyItem => {
   return mapStrategyRecord(record);
 };
 
+const notifyStrategyWarnings = (
+  dispatch: (action: unknown) => unknown,
+  warnings?: StrategyMutationWarningPayload[] | null
+): void => {
+  if (!warnings?.length) {
+    return;
+  }
+  warnings.forEach((warning) => {
+    const code = warning.code?.trim() ?? 'auto_start_failed';
+    let message = warning.message?.trim() || '策略已保存，但未能立即启动';
+    if (code === 'auto_start_weekend_blocked') {
+      message = '周末不能执行策略';
+    }
+    dispatch(
+      addToast({
+        message,
+        variant: 'info',
+        preventDuplicates: true
+      })
+    );
+  });
+};
+
 export interface SaveStrategyArgs {
   id?: string;
   name: string;
@@ -290,8 +315,9 @@ export const createStrategy = createAsyncThunk<
   if (!token) {
     throw new Error('缺少访问令牌，无法创建策略');
   }
-  const record = await createStrategyRequest(token, toMutationPayload(payload));
-  return mapRecordToItem(record);
+  const response = await createStrategyRequest(token, toMutationPayload(payload));
+  notifyStrategyWarnings(thunkAPI.dispatch, response.warnings ?? null);
+  return mapRecordToItem(response.strategy);
 });
 
 export const updateStrategy = createAsyncThunk<
@@ -306,9 +332,10 @@ export const updateStrategy = createAsyncThunk<
   if (!payload.id) {
     throw new Error('缺少策略 ID，无法更新策略');
   }
-  const record = await updateStrategyRequest(token, {
+  const response = await updateStrategyRequest(token, {
     strategyId: payload.id,
     payload: toMutationPayload(payload)
   });
-  return mapRecordToItem(record);
+  notifyStrategyWarnings(thunkAPI.dispatch, response.warnings ?? null);
+  return mapRecordToItem(response.strategy);
 });
