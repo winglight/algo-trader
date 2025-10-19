@@ -230,10 +230,10 @@ export class StrategyRealtimeClient {
       ? state.strategies.items.find((item) => item.id === incomingId)
       : undefined;
     const existingBySlug = slug
-      ? state.strategies.items.find((item) => item.slug === slug)
+      ? state.strategies.items.find((item) => item.id === slug)
       : undefined;
     const existingByLegacy = legacyId
-      ? state.strategies.items.find((item) => item.id === legacyId || item.slug === legacyId)
+      ? state.strategies.items.find((item) => item.id === legacyId)
       : undefined;
     const existing = existingByIncomingId ?? existingBySlug ?? existingByLegacy;
     const id = incomingId ?? existing?.id ?? legacyId ?? slug;
@@ -272,11 +272,11 @@ export class StrategyRealtimeClient {
       })) ?? null;
     const parameters = Array.isArray(payload.parameters) ? payload.parameters : fallbackParameters;
 
-    const derivedSlug = slug ?? existing?.slug ?? id;
+    const derivedSlug = slug ?? existing?.id ?? id;
 
     const record: StrategyRecordPayload = {
       id: incomingId ?? existing?.id ?? id,
-      strategy_id: legacyId ?? existing?.slug ?? null,
+      strategy_id: legacyId ?? existing?.id ?? null,
       name: derivedSlug,
       title:
         typeof payload.title === 'string' && payload.title.trim()
@@ -368,7 +368,7 @@ export class StrategyRealtimeClient {
       ? state.strategies.items.find((item) => item.id === incomingId)
       : undefined;
     const existingByLegacy = legacyId
-      ? state.strategies.items.find((item) => item.id === legacyId || item.slug === legacyId)
+      ? state.strategies.items.find((item) => item.id === legacyId)
       : undefined;
     const existing = existingByIncomingId ?? existingByLegacy;
     const id = incomingId ?? existing?.id ?? legacyId;

@@ -977,13 +977,10 @@ const mapStrategyDetailSummary = (
   const triggerCount = toNumber(payload.trigger_count);
   const recordId =
     toIdentifier(payload.id, payload.strategy_id, payload.name) ?? 'unknown-strategy';
-  const slug =
-    toIdentifier(payload.name, payload.strategy_id, recordId) ?? recordId;
   const summary: StrategyDetailSummary = {
     id: recordId,
-    slug,
     name:
-      typeof payload.title === 'string' && payload.title.trim() ? payload.title.trim() : slug,
+      typeof payload.title === 'string' && payload.title.trim() ? payload.title.trim() : recordId,
     description: typeof payload.description === 'string' ? payload.description : null,
     strategyType: typeof payload.strategy_type === 'string' ? payload.strategy_type : null,
     primarySymbol,
@@ -1215,7 +1212,6 @@ export const mapStrategyRecord = (payload: StrategyRecordPayload): StrategyItem 
     : null;
   const metricsSnapshot = mapMetricsSnapshot(payload);
   const identifier = toIdentifier(payload.id, payload.strategy_id, payload.name) ?? 'unknown-strategy';
-  const slug = toIdentifier(payload.name, payload.strategy_id, identifier) ?? identifier;
   const title =
     typeof payload.title === 'string' && payload.title.trim()
       ? payload.title.trim()
@@ -1223,8 +1219,7 @@ export const mapStrategyRecord = (payload: StrategyRecordPayload): StrategyItem 
 
   return {
     id: identifier,
-    slug,
-    name: title ?? slug,
+    name: title ?? identifier,
     symbol: extractSymbol(payload),
     status: toStrategyStatus(payload),
     mode: toStrategyMode(payload),
@@ -1811,7 +1806,6 @@ export const getStrategyDetailSnapshot = async (
     const record = mapStrategyRecord(payload.strategy as unknown as StrategyRecordPayload);
     detail = {
       id: record.id,
-      slug: record.slug,
       name: record.name,
       description: record.description ?? null,
       strategyType: record.templateId ?? null,
@@ -1836,7 +1830,6 @@ export const getStrategyDetailSnapshot = async (
     const fallbackId = toIdentifier(strategyId) ?? 'unknown-strategy';
     detail = {
       id: fallbackId,
-      slug: fallbackId,
       name: fallbackId,
       description: null,
       strategyType: null,
@@ -1879,7 +1872,6 @@ export const updateStrategySummary = async (
   const fallbackId = toIdentifier(params.strategyId) ?? 'unknown-strategy';
   return {
     id: fallbackId,
-    slug: fallbackId,
     name: fallbackId,
     description: null,
     strategyType: null,

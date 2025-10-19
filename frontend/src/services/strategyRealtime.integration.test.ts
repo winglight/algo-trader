@@ -44,7 +44,6 @@ interface RecordedAction {
 
 const createStrategyItem = (overrides: Partial<StrategyItem> & { id: string }): StrategyItem => ({
   id: overrides.id,
-  slug: overrides.slug ?? overrides.id,
   name: overrides.name ?? overrides.id,
   symbol: overrides.symbol ?? '--',
   status: overrides.status ?? 'stopped',
@@ -75,7 +74,6 @@ const createBaseRootState = (): RootState =>
       items: [
         createStrategyItem({
           id: 'alpha-id',
-          slug: 'alpha',
           name: 'Alpha',
           status: 'running',
           mode: 'live',
