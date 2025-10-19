@@ -35,7 +35,6 @@ logger = logging.getLogger(__name__)
 NOTIFICATIONS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS notifications (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    notification_id VARCHAR(64) NOT NULL UNIQUE,
     message TEXT NOT NULL,
     level VARCHAR(32) NOT NULL DEFAULT 'info',
     category VARCHAR(64) NOT NULL DEFAULT 'general',
@@ -53,7 +52,6 @@ CREATE TABLE IF NOT EXISTS notifications (
 class Notification:
     """Represents a notification item delivered to frontend clients."""
 
-    id: str
     message: str
     level: str = "info"
     category: str = "general"
@@ -64,13 +62,13 @@ class Notification:
     read: bool = False
     read_at: datetime | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
-    db_id: int | None = None
+    id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the notification for API responses."""
 
         payload = {
-            "id": self.id,
+            "id": str(self.id) if self.id is not None else None,
             "message": self.message,
             "level": self.level,
             "category": self.category,
@@ -79,7 +77,6 @@ class Notification:
             "read": self.read,
             "read_at": self.read_at.isoformat() if self.read_at else None,
             "metadata": dict(self.metadata),
-            "db_id": self.db_id,
         }
         return payload
 
@@ -132,7 +129,7 @@ def _coerce_optional_int(value: Any) -> int | None:
     if value in (None, "", b""):
         return None
     try:
-        return int(value)
+        return int(str(value))
     except (TypeError, ValueError):
         return None
 
@@ -146,13 +143,12 @@ class NotificationRepository(BaseRepository):
         created_at = notification.created_at
         created_str = _serialize_datetime(created_at)
         read_at_str = _serialize_datetime(notification.read_at)
-        await self.execute(
+        result = await self.execute(
             (
-                "INSERT INTO notifications (notification_id, message, level, category, title, metadata, "
-                "is_read, read_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                "INSERT INTO notifications (message, level, category, title, metadata, "
+                "is_read, read_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
             ),
             [
-                notification.id,
                 notification.message,
                 notification.level,
                 notification.category,
@@ -164,15 +160,44 @@ class NotificationRepository(BaseRepository):
                 created_str,
             ],
         )
-        refreshed = await self.get(notification.id)
-        if refreshed is None:  # pragma: no cover - defensive
-            raise RuntimeError(f"Notification {notification.id} was not persisted")
-        return refreshed
-
-    async def get(self, notification_id: str) -> Notification | None:
+        inserted_id = _coerce_optional_int(getattr(result, "lastrowid", None))
+        if inserted_id is None:
+            primary = getattr(result, "inserted_primary_key", None)
+            if primary:
+                inserted_id = _coerce_optional_int(primary[0])
+        if inserted_id is not None:
+            refreshed = await self.get(inserted_id)
+            if refreshed is None:  # pragma: no cover - defensive
+                raise RuntimeError("Notification was not persisted")
+            return refreshed
         row = await self.fetch_one(
-            "SELECT * FROM notifications WHERE notification_id = ?",
-            (notification_id,),
+            (
+                "SELECT * FROM notifications "
+                "WHERE message = ? AND level = ? AND category = ? "
+                "AND COALESCE(title, '') = COALESCE(?, '') "
+                "AND metadata = ? AND created_at = ? "
+                "ORDER BY id DESC LIMIT 1"
+            ),
+            [
+                notification.message,
+                notification.level,
+                notification.category,
+                notification.title,
+                _serialize_metadata(notification.metadata),
+                created_str,
+            ],
+        )
+        if row is None:  # pragma: no cover - defensive fallback
+            raise RuntimeError("Unable to determine notification identifier")
+        return self._row_to_notification(row)
+
+    async def get(self, notification_id: str | int) -> Notification | None:
+        identifier = _coerce_optional_int(notification_id)
+        if identifier is None:
+            return None
+        row = await self.fetch_one(
+            "SELECT * FROM notifications WHERE id = ?",
+            (identifier,),
         )
         if row is None:
             return None
@@ -210,34 +235,42 @@ class NotificationRepository(BaseRepository):
         return int(total or 0), int(unread or 0)
 
     async def acknowledge(
-        self, notification_id: str, *, read_at: datetime | None = None
+        self, notification_id: str | int, *, read_at: datetime | None = None
     ) -> Notification | None:
+        identifier = _coerce_optional_int(notification_id)
+        if identifier is None:
+            return None
         timestamp = _serialize_datetime(read_at or datetime.now(timezone.utc))
         result = await self.execute(
             (
                 "UPDATE notifications SET is_read = 1, read_at = ?, updated_at = ? "
-                "WHERE notification_id = ?"
+                "WHERE id = ?"
             ),
-            (timestamp, timestamp, notification_id),
+            (timestamp, timestamp, identifier),
         )
         if result.rowcount == 0:
             return None
-        return await self.get(notification_id)
+        return await self.get(identifier)
 
     async def acknowledge_many(
-        self, notification_ids: Sequence[str], *, read_at: datetime | None = None
+        self, notification_ids: Sequence[str | int], *, read_at: datetime | None = None
     ) -> int:
-        ids = [identifier for identifier in notification_ids if identifier]
-        if not ids:
+        normalized = [
+            _coerce_optional_int(identifier)
+            for identifier in notification_ids
+            if identifier not in (None, "", b"")
+        ]
+        normalized = [identifier for identifier in normalized if identifier is not None]
+        if not normalized:
             return 0
         timestamp = _serialize_datetime(read_at or datetime.now(timezone.utc))
-        placeholders = ", ".join(["?"] * len(ids))
+        placeholders = ", ".join(["?"] * len(normalized))
         result = await self.execute(
             (
                 "UPDATE notifications SET is_read = 1, read_at = ?, updated_at = ? "
-                "WHERE notification_id IN (" + placeholders + ") AND is_read = 0"
+                "WHERE id IN (" + placeholders + ") AND is_read = 0"
             ),
-            [timestamp, timestamp, *ids],
+            [timestamp, timestamp, *normalized],
         )
         return result.rowcount
 
@@ -249,10 +282,13 @@ class NotificationRepository(BaseRepository):
         )
         return result.rowcount
 
-    async def remove(self, notification_id: str) -> bool:
+    async def remove(self, notification_id: str | int) -> bool:
+        identifier = _coerce_optional_int(notification_id)
+        if identifier is None:
+            return False
         result = await self.execute(
-            "DELETE FROM notifications WHERE notification_id = ?",
-            (notification_id,),
+            "DELETE FROM notifications WHERE id = ?",
+            (identifier,),
         )
         return result.rowcount > 0
 
@@ -282,7 +318,6 @@ class NotificationRepository(BaseRepository):
         created_at = _deserialize_datetime(data.get("created_at")) or datetime.now(timezone.utc)
         read_at = _deserialize_datetime(data.get("read_at"))
         return Notification(
-            id=str(data.get("notification_id")),
             message=str(data.get("message", "")),
             level=str(data.get("level", "info")),
             category=str(data.get("category", "general")),
@@ -291,7 +326,7 @@ class NotificationRepository(BaseRepository):
             read=bool(data.get("is_read", 0)),
             read_at=read_at,
             metadata=_deserialize_metadata(data.get("metadata")),
-            db_id=_coerce_optional_int(data.get("id")),
+            id=str(data.get("id")) if data.get("id") is not None else None,
         )
 
 
@@ -325,7 +360,6 @@ class NotificationManager:
 
         await self._ensure_loaded()
         notification = Notification(
-            id=uuid4().hex,
             message=message,
             level=level,
             category=category,
@@ -334,6 +368,10 @@ class NotificationManager:
         )
         if self._repository is not None:
             notification = await self._repository.create(notification)
+        else:
+            notification.id = uuid4().hex
+        if notification.id is None:  # pragma: no cover - defensive
+            raise RuntimeError("Notification identifier missing after creation")
         async with self._lock:
             self._notifications.appendleft(notification)
             while len(self._notifications) > self._max_size:
@@ -392,7 +430,11 @@ class NotificationManager:
     async def acknowledge_many(self, notification_ids: Iterable[str]) -> int:
         """Mark multiple notifications as read."""
 
-        ids = {notification_id for notification_id in notification_ids if notification_id}
+        ids = {
+            str(notification_id).strip()
+            for notification_id in notification_ids
+            if str(notification_id).strip()
+        }
         if not ids:
             return 0
         count = 0
