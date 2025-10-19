@@ -486,10 +486,11 @@ def create_app(
             for strategy_id in loaded:
                 if repository is None:
                     continue
-                config = await repository.get(strategy_id)
-                if config is None:
+                record = await repository.get_record_by_slug(strategy_id)
+                if record is None:
                     continue
-                runner.register_config(strategy_id, config.model_dump())
+                config = record.to_config()
+                runner.register_config(record.slug, config.model_dump())
             if loaded:
                 try:
                     resources.manager.synchronize()
