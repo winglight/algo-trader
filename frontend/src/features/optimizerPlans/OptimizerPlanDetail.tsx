@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { OptimizerPlan, OptimizerPlanReport } from './types';
-import type { OptimizerMetricSet } from '@features/optimizer/types';
 import type { RequestStatus } from '@store/slices/optimizerSlice';
 import { downloadCombinationsAsCsv, downloadCombinationsAsJson } from '@features/optimizer/utils/export';
 import { useAppSelector } from '@store/hooks';
@@ -84,26 +83,23 @@ const formatStatBigInt = (value: bigint | null): string => {
   return text.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 };
 
-const renderHorizonSummary = (horizons: Record<string, OptimizerMetricSet>) => {
-  const entries = Object.entries(horizons);
-  if (entries.length === 0) {
-    return <span className={styles.muted}>—</span>;
-  }
-  return (
-    <ul className={styles.horizonList}>
-      {entries.map(([horizon, metrics]) => (
-        <li key={horizon}>
-          <span className={styles.horizonLabel}>{horizon}</span>
-          <span className={styles.horizonValues}>
-            夏普 {metrics.sharpeRatio.toFixed(4)} · 回撤 {metrics.maxDrawdown.toFixed(4)} · 收益 {metrics.totalReturn.toFixed(4)}
-          </span>
-        </li>
-      ))}
-    </ul>
-  );
+type MetricSortKey = 'sharpeRatio' | 'maxDrawdown' | 'totalReturn';
+
+type CombinationSortState =
+  | { type: 'overall'; key: MetricSortKey; direction: 'asc' | 'desc' }
+  | { type: 'horizon'; horizon: string; metric: MetricSortKey; direction: 'asc' | 'desc' };
+
+type CombinationSortCandidate =
+  | { type: 'overall'; key: MetricSortKey }
+  | { type: 'horizon'; horizon: string; metric: MetricSortKey };
+
+const HORIZON_METRIC_LABELS: Record<MetricSortKey, string> = {
+  sharpeRatio: '夏普',
+  maxDrawdown: '回撤',
+  totalReturn: '收益'
 };
 
-type CombinationSortKey = 'sharpeRatio' | 'maxDrawdown' | 'totalReturn';
+const HORIZON_METRIC_ORDER: MetricSortKey[] = ['sharpeRatio', 'maxDrawdown', 'totalReturn'];
 
 function OptimizerPlanDetail({
   plan,
@@ -123,12 +119,20 @@ function OptimizerPlanDetail({
   const token = useAppSelector((state) => state.auth?.token ?? null);
   const latestReport = reports[0] ?? null;
   const combinations = useMemo(() => latestReport?.combinations ?? [], [latestReport]);
+  const horizonKeys = useMemo(() => {
+    const keys = new Set<string>();
+    combinations.forEach((combo) => {
+      const horizons = combo.metrics.horizons ?? {};
+      Object.keys(horizons).forEach((key) => keys.add(key));
+    });
+    return Array.from(keys).sort((a, b) => a.localeCompare(b, 'en', { numeric: true, sensitivity: 'base' }));
+  }, [combinations]);
   const baseParameters = plan ? formatBaseParameters(plan.parameters.base) : [];
   const featureParameters = plan ? formatFeatureParameters(plan.parameters.features) : [];
   const isActive = plan?.isActive === true;
   const [isMetricsExpanded, setIsMetricsExpanded] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
-  const [sortConfig, setSortConfig] = useState<{ key: CombinationSortKey; direction: 'asc' | 'desc' } | null>(null);
+  const [sortState, setSortState] = useState<CombinationSortState | null>(null);
 
   const {
     stats: rangeStats,
@@ -165,7 +169,7 @@ function OptimizerPlanDetail({
 
   useEffect(() => {
     setCurrentPage(1);
-    setSortConfig(null);
+    setSortState(null);
   }, [plan?.id]);
 
   const latestReportId = latestReport?.taskId ?? null;
@@ -250,31 +254,61 @@ function OptimizerPlanDetail({
     downloadCombinationsAsCsv(combinations, `${plan.id}-combinations.csv`);
   };
 
-  const handleSort = (key: CombinationSortKey) => {
+  const handleSort = (candidate: CombinationSortCandidate) => {
     setCurrentPage(1);
-    setSortConfig((previous) => {
-      if (previous?.key === key) {
-        return { key, direction: previous.direction === 'asc' ? 'desc' : 'asc' };
+    setSortState((previous) => {
+      if (!previous) {
+        if (candidate.type === 'overall') {
+          return { ...candidate, direction: 'desc' };
+        }
+        return { ...candidate, direction: 'desc' };
       }
-      return { key, direction: 'desc' };
+      const isSame =
+        previous.type === candidate.type &&
+        (candidate.type === 'overall'
+          ? previous.type === 'overall' && previous.key === candidate.key
+          : previous.type === 'horizon' &&
+            previous.horizon === candidate.horizon &&
+            previous.metric === candidate.metric);
+      if (isSame) {
+        return { ...previous, direction: previous.direction === 'asc' ? 'desc' : 'asc' };
+      }
+      if (candidate.type === 'overall') {
+        return { ...candidate, direction: 'desc' };
+      }
+      return { ...candidate, direction: 'desc' };
     });
   };
 
   const sortedCombinations = useMemo(() => {
-    if (!sortConfig) {
+    if (!sortState) {
       return combinations;
     }
     const sorted = [...combinations];
     sorted.sort((a, b) => {
-      const aValue = a.metrics[sortConfig.key];
-      const bValue = b.metrics[sortConfig.key];
-      if (aValue === bValue) {
+      const getValue = (combo: typeof a) => {
+        if (sortState.type === 'overall') {
+          return combo.metrics[sortState.key];
+        }
+        const metrics = combo.metrics.horizons?.[sortState.horizon];
+        const value = metrics ? metrics[sortState.metric] : null;
+        return typeof value === 'number' ? value : null;
+      };
+      const aValue = getValue(a);
+      const bValue = getValue(b);
+      if (aValue == null && bValue == null) {
         return 0;
       }
-      return sortConfig.direction === 'asc' ? aValue - bValue : bValue - aValue;
+      if (aValue == null) {
+        return 1;
+      }
+      if (bValue == null) {
+        return -1;
+      }
+      return sortState.direction === 'asc' ? aValue - bValue : bValue - aValue;
     });
     return sorted;
-  }, [combinations, sortConfig]);
+  }, [combinations, sortState]);
 
   const totalPages = sortedCombinations.length > 0 ? Math.ceil(sortedCombinations.length / PAGE_SIZE) : 0;
   const pageStartIndex = (currentPage - 1) * PAGE_SIZE;
@@ -295,13 +329,29 @@ function OptimizerPlanDetail({
     }
   }, [sortedCombinations, totalPages, currentPage]);
 
-  const renderSortIndicator = (key: CombinationSortKey) => {
-    if (sortConfig?.key !== key) {
+  const isActiveSort = (candidate: CombinationSortCandidate) => {
+    if (!sortState) {
+      return false;
+    }
+    if (candidate.type !== sortState.type) {
+      return false;
+    }
+    if (candidate.type === 'overall' && sortState.type === 'overall') {
+      return candidate.key === sortState.key;
+    }
+    if (candidate.type === 'horizon' && sortState.type === 'horizon') {
+      return candidate.horizon === sortState.horizon && candidate.metric === sortState.metric;
+    }
+    return false;
+  };
+
+  const renderSortIndicator = (candidate: CombinationSortCandidate) => {
+    if (!isActiveSort(candidate) || !sortState) {
       return <span className={styles.sortIndicator} aria-hidden>↕</span>;
     }
     return (
       <span className={styles.sortIndicator} aria-hidden>
-        {sortConfig.direction === 'asc' ? '↑' : '↓'}
+        {sortState.direction === 'asc' ? '↑' : '↓'}
       </span>
     );
   };
@@ -605,52 +655,114 @@ function OptimizerPlanDetail({
                 <table className={styles.combinationTable}>
                   <thead>
                     <tr>
-                      <th>序号</th>
-                      <th>特征</th>
-                      <th>
+                      <th
+                        rowSpan={horizonKeys.length > 0 ? 2 : 1}
+                        className={`${styles.headerCell} ${styles.indexColumn}`}
+                      >
+                        序号
+                      </th>
+                      <th
+                        rowSpan={horizonKeys.length > 0 ? 2 : 1}
+                        className={`${styles.headerCell} ${styles.featureColumn}`}
+                      >
+                        特征
+                      </th>
+                      <th rowSpan={horizonKeys.length > 0 ? 2 : 1} className={styles.headerCell}>
                         <button
                           type="button"
                           className={styles.sortableHeader}
-                          onClick={() => handleSort('sharpeRatio')}
+                          onClick={() => handleSort({ type: 'overall', key: 'sharpeRatio' })}
+                          aria-label="总体 夏普比率排序"
                         >
                           夏普比率
-                          {renderSortIndicator('sharpeRatio')}
+                          {renderSortIndicator({ type: 'overall', key: 'sharpeRatio' })}
                         </button>
                       </th>
-                      <th>
+                      <th rowSpan={horizonKeys.length > 0 ? 2 : 1} className={styles.headerCell}>
                         <button
                           type="button"
                           className={styles.sortableHeader}
-                          onClick={() => handleSort('maxDrawdown')}
+                          onClick={() => handleSort({ type: 'overall', key: 'maxDrawdown' })}
+                          aria-label="总体 最大回撤排序"
                         >
                           最大回撤
-                          {renderSortIndicator('maxDrawdown')}
+                          {renderSortIndicator({ type: 'overall', key: 'maxDrawdown' })}
                         </button>
                       </th>
-                      <th>
+                      <th rowSpan={horizonKeys.length > 0 ? 2 : 1} className={styles.headerCell}>
                         <button
                           type="button"
                           className={styles.sortableHeader}
-                          onClick={() => handleSort('totalReturn')}
+                          onClick={() => handleSort({ type: 'overall', key: 'totalReturn' })}
+                          aria-label="总体 总收益率排序"
                         >
                           总收益率
-                          {renderSortIndicator('totalReturn')}
+                          {renderSortIndicator({ type: 'overall', key: 'totalReturn' })}
                         </button>
                       </th>
-                      <th>评分</th>
-                      <th>分时段指标</th>
+                      <th
+                        rowSpan={horizonKeys.length > 0 ? 2 : 1}
+                        className={`${styles.headerCell} ${styles.scoreColumn}`}
+                      >
+                        评分
+                      </th>
+                      {horizonKeys.map((horizon) => (
+                        <th key={`group-${horizon}`} className={styles.horizonGroupHeader} colSpan={3}>
+                          {horizon}
+                        </th>
+                      ))}
                     </tr>
+                    {horizonKeys.length > 0 ? (
+                      <tr>
+                        {horizonKeys.flatMap((horizon) =>
+                          HORIZON_METRIC_ORDER.map((metric) => (
+                            <th key={`${horizon}-${metric}`} className={styles.headerCell}>
+                              <button
+                                type="button"
+                                className={`${styles.sortableHeader} ${styles.horizonHeaderButton}`}
+                                onClick={() => handleSort({ type: 'horizon', horizon, metric })}
+                                aria-label={`${horizon} ${HORIZON_METRIC_LABELS[metric]}排序`}
+                              >
+                                {HORIZON_METRIC_LABELS[metric]}
+                                {renderSortIndicator({ type: 'horizon', horizon, metric })}
+                              </button>
+                            </th>
+                          ))
+                        )}
+                      </tr>
+                    ) : null}
                   </thead>
                   <tbody>
                     {paginatedCombinations.map((combo) => (
                       <tr key={combo.index}>
-                        <td>{combo.index}</td>
-                        <td>{combo.feature ?? 'base'}</td>
-                        <td>{combo.metrics.sharpeRatio.toFixed(4)}</td>
-                        <td>{combo.metrics.maxDrawdown.toFixed(4)}</td>
-                        <td>{combo.metrics.totalReturn.toFixed(4)}</td>
-                        <td>{combo.metrics.score.toFixed(4)}</td>
-                        <td>{renderHorizonSummary(combo.metrics.horizons)}</td>
+                        <td className={`${styles.dataCell} ${styles.indexColumn}`}>{combo.index}</td>
+                        <td className={`${styles.dataCell} ${styles.featureColumn}`}>{combo.feature ?? 'base'}</td>
+                        <td className={`${styles.dataCell} ${styles.numericCell}`}>
+                          {combo.metrics.sharpeRatio.toFixed(4)}
+                        </td>
+                        <td className={`${styles.dataCell} ${styles.numericCell}`}>
+                          {combo.metrics.maxDrawdown.toFixed(4)}
+                        </td>
+                        <td className={`${styles.dataCell} ${styles.numericCell}`}>
+                          {combo.metrics.totalReturn.toFixed(4)}
+                        </td>
+                        <td className={`${styles.dataCell} ${styles.numericCell}`}>
+                          {combo.metrics.score.toFixed(4)}
+                        </td>
+                        {horizonKeys.flatMap((horizon) => {
+                          const metrics = combo.metrics.horizons?.[horizon];
+                          return HORIZON_METRIC_ORDER.map((metric) => {
+                            const value = metrics ? metrics[metric] : null;
+                            return (
+                              <td
+                                key={`${combo.index}-${horizon}-${metric}`}
+                                className={`${styles.dataCell} ${styles.numericCell}`}
+                              >
+                                {typeof value === 'number' ? value.toFixed(4) : '—'}
+                              </td>
+                            );
+                          });
+                        })}
                       </tr>
                     ))}
                   </tbody>
