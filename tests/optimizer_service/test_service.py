@@ -119,6 +119,7 @@ async def test_submit_job_enqueues_task() -> None:
 
     message = await service.queue.dequeue()
     assert message.payload["id"] == snapshot.id
+    assert message.payload["job_id"] == snapshot.id
     assert message.payload["plan_id"] == "plan-basic"
     assert message.payload["metadata"]["plan_id"] == "plan-basic"
     await service.queue.ack(message.id)

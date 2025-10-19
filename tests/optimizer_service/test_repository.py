@@ -40,12 +40,23 @@ async def test_repository_persists_and_recovers_jobs() -> None:
 
     stored = await repository.create(job)
     assert stored.id is not None
+    # Canonical identifiers are now numeric auto-incrementing values.
+    assert int(str(stored.id)) >= 1
     assert stored.legacy_job_id == "job-1"
     assert stored.plan_id == "plan-123"
     assert stored.status is OptimizerJobStatus.PENDING
     assert stored.metadata == {"window": 20}
     assert stored.id is not None
     primary_id = stored.id
+
+    reloaded_by_id = await repository.get(primary_id)
+    assert reloaded_by_id is not None
+    assert reloaded_by_id.id == primary_id
+    assert reloaded_by_id.legacy_job_id == "job-1"
+
+    reloaded_by_legacy = await repository.get("job-1")
+    assert reloaded_by_legacy is not None
+    assert reloaded_by_legacy.id == primary_id
 
     stored.status = OptimizerJobStatus.RUNNING
     stored.progress = 0.5
