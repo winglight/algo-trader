@@ -313,6 +313,8 @@ def _vectorized_simulation(
                     horizon: {
                         "average_return": zeros,
                         "hit_rate": zeros,
+                        "sharpe_ratio": zeros,
+                        "max_drawdown": zeros,
                         "total_return": zeros,
                     }
                 }
@@ -328,7 +330,8 @@ def _vectorized_simulation(
         signed_returns = np.where(horizon_mask, signals * horizon_vector, 0.0)
         horizon_trade_mask = trade_mask & horizon_mask
         horizon_trade_counts = horizon_trade_mask.sum(axis=1)
-        horizon_total_return = np.prod(1.0 + signed_returns, axis=1) - 1.0
+        horizon_returns = np.where(horizon_mask, signed_returns, 0.0)
+        horizon_total_return = np.prod(1.0 + horizon_returns, axis=1) - 1.0
         horizon_average = np.divide(
             np.sum(signed_returns, axis=1),
             np.maximum(horizon_trade_counts, 1),
@@ -341,11 +344,41 @@ def _vectorized_simulation(
             out=np.zeros_like(horizon_trade_counts, dtype=float),
             where=horizon_trade_counts > 0,
         )
+        horizon_variance = np.divide(
+            np.sum(
+                np.where(
+                    horizon_trade_mask,
+                    (signed_returns - horizon_average[:, None]) ** 2,
+                    0.0,
+                ),
+                axis=1,
+            ),
+            np.maximum(horizon_trade_counts, 1),
+            out=np.zeros_like(horizon_trade_counts, dtype=float),
+        )
+        horizon_std = np.sqrt(horizon_variance)
+        horizon_sharpe = np.divide(
+            horizon_average,
+            horizon_std,
+            out=np.zeros_like(horizon_average),
+            where=horizon_std > 0,
+        ) * math.sqrt(252.0)
+        horizon_equity_curve = np.cumprod(1.0 + horizon_returns, axis=1)
+        horizon_equity_curve = np.concatenate(
+            [np.ones((horizon_equity_curve.shape[0], 1)), horizon_equity_curve], axis=1
+        )
+        horizon_peaks = np.maximum.accumulate(horizon_equity_curve, axis=1)
+        horizon_drawdowns = np.where(
+            horizon_peaks > 0, (horizon_peaks - horizon_equity_curve) / horizon_peaks, 0.0
+        )
+        horizon_max_drawdown = horizon_drawdowns.max(axis=1)
         horizon_statistics.append(
             {
                 horizon: {
                     "average_return": horizon_average,
                     "hit_rate": horizon_hit_rate,
+                    "sharpe_ratio": horizon_sharpe,
+                    "max_drawdown": horizon_max_drawdown,
                     "total_return": horizon_total_return,
                 }
             }
@@ -372,6 +405,8 @@ def _vectorized_simulation(
             horizon_payload[horizon_name] = {
                 "average_return": float(stats["average_return"][idx]),
                 "hit_rate": float(stats["hit_rate"][idx]),
+                "sharpe_ratio": float(stats["sharpe_ratio"][idx]),
+                "max_drawdown": float(stats["max_drawdown"][idx]),
                 "total_return": float(stats["total_return"][idx]),
             }
         metrics["horizon_statistics"] = horizon_payload
