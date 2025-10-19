@@ -12,7 +12,7 @@ from src.ib import (
     FutureOrderRequest,
     StockOrderRequest,
 )
-from src.ib.client import AccountSummaryItem, PositionItem
+from src.ib.client import AccountSummaryItem, PositionItem, _build_realtime_price
 from src.ib.market_data import (
     DOMLevel,
     HistoricalTickBidAsk,
@@ -98,6 +98,38 @@ class DummyWrapper:
     def register(self, req_id: int, ticker: DummyTicker, tick_type: str) -> None:
         self.reqId2Ticker[req_id] = ticker
         self.ticker2ReqId.setdefault(tick_type, {})[ticker] = req_id
+
+
+def test_build_realtime_price_filters_invalid_values() -> None:
+    ticker = SimpleNamespace(
+        contract=SimpleNamespace(symbol="AAPL"),
+        bid=-1,
+        ask="-1",
+        last=float("nan"),
+        lastSize="-1",
+        close=-1,
+        bidSize="-1",
+        askSize=-1,
+        open="4100.5",
+        high=4105,
+        low=-2,
+        volume=float("inf"),
+    )
+
+    result = _build_realtime_price(ticker)
+
+    assert result.symbol == "AAPL"
+    assert result.bid is None
+    assert result.ask is None
+    assert result.last is None
+    assert result.last_size is None
+    assert result.close is None
+    assert result.bid_size is None
+    assert result.ask_size is None
+    assert result.open == pytest.approx(4100.5)
+    assert result.high == pytest.approx(4105.0)
+    assert result.low is None
+    assert result.volume is None
 
 
 class FakeIB:

@@ -117,6 +117,13 @@ const toNumber = (value: NullableNumber): number | null => {
   return null;
 };
 
+const sanitizePrice = (value: number | null): number | null => {
+  if (value === null) {
+    return null;
+  }
+  return value < 0 ? null : value;
+};
+
 const toDepthEntries = (levels?: DepthPayloadLevel[]): DepthEntry[] => {
   if (!Array.isArray(levels)) {
     return [];
@@ -284,34 +291,39 @@ export const normalizeTickerPayload = (
     return null;
   }
   const resolvedSymbol = payloadSymbol ?? targetSymbol ?? '';
-  const bid =
+  const bid = sanitizePrice(
     toNumber(payload.bid) ??
-    toNumber(payload.bid_price) ??
-    toNumber(payload.bidPrice);
-  const ask =
+      toNumber(payload.bid_price) ??
+      toNumber(payload.bidPrice)
+  );
+  const ask = sanitizePrice(
     toNumber(payload.ask) ??
-    toNumber(payload.ask_price) ??
-    toNumber(payload.askPrice);
-  const last =
+      toNumber(payload.ask_price) ??
+      toNumber(payload.askPrice)
+  );
+  const last = sanitizePrice(
     toNumber(payload.last) ??
-    toNumber(payload.last_price) ??
-    toNumber(payload.lastPrice) ??
-    toNumber(payload.trade_price) ??
-    toNumber(payload.price) ??
-    toNumber(payload.mark) ??
-    toNumber(payload.mark_price) ??
-    toNumber(payload.markPrice);
-  const close =
+      toNumber(payload.last_price) ??
+      toNumber(payload.lastPrice) ??
+      toNumber(payload.trade_price) ??
+      toNumber(payload.price) ??
+      toNumber(payload.mark) ??
+      toNumber(payload.mark_price) ??
+      toNumber(payload.markPrice)
+  );
+  const close = sanitizePrice(
     toNumber(payload.close) ??
-    toNumber(payload.close_price) ??
-    toNumber(payload.closePrice);
+      toNumber(payload.close_price) ??
+      toNumber(payload.closePrice)
+  );
   const change = last !== null && close !== null ? last - close : null;
   const changePercent = change !== null && close ? (change / close) * 100 : null;
-  const midPrice =
+  const midPrice = sanitizePrice(
     toNumber(payload.mid_price) ??
-    toNumber(payload.midPrice) ??
-    toNumber(payload.mid) ??
-    (bid !== null && ask !== null ? Number(((bid + ask) / 2).toFixed(6)) : null);
+      toNumber(payload.midPrice) ??
+      toNumber(payload.mid) ??
+      (bid !== null && ask !== null ? Number(((bid + ask) / 2).toFixed(6)) : null)
+  );
   const spread =
     toNumber(payload.spread) ??
     toNumber(payload.bid_ask_spread) ??
