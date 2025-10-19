@@ -110,6 +110,7 @@ def test_optimizer_application_endpoints() -> None:
         assert response.status_code == 202
         job = response.json()["job"]
         job_id = job["id"]
+        assert job.get("job_id", job_id) == job_id
         assert job["plan_id"] == "app-plan"
 
         deadline = time.time() + 2.0
@@ -126,6 +127,7 @@ def test_optimizer_application_endpoints() -> None:
             raise AssertionError("job did not complete in time")
 
         assert completed_payload is not None
+        assert completed_payload.get("job_id", job_id) == job_id
         assert completed_payload["plan_id"] == "app-plan"
         assert completed_payload["result"]["samples"] == 6
 
@@ -133,10 +135,12 @@ def test_optimizer_application_endpoints() -> None:
         assert listing.status_code == 200
         items = listing.json()["items"]
         assert any(item["id"] == job_id for item in items)
+        assert any(item.get("job_id", job_id) == job_id for item in items)
 
         result_response = client.get(f"/optimizer/tasks/{job_id}/result")
         assert result_response.status_code == 200
         result_data = result_response.json()
+        assert result_data.get("job_id", job_id) == job_id
         assert result_data["result"]["metrics"]["score"] == 6
         assert result_data["plan_id"] == "app-plan"
 
