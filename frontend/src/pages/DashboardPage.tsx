@@ -32,6 +32,7 @@ import {
   fetchOptimizerDomCoverageBatch,
   fetchOptimizerDomSymbols
 } from '@services/optimizerApi';
+import { isOptimizerIntegrationEnabled } from '@services/config';
 import { RiskRealtimeClient } from '@services/riskRealtime';
 import NotificationsRealtimeClient from '@services/notificationsRealtime';
 import { StrategyRealtimeClient } from '@services/strategyRealtime';
@@ -109,6 +110,16 @@ const useDashboardMarketCoverage = ({
 
   const loadCoverage = useCallback(async () => {
     if (!token) {
+      if (isMountedRef.current) {
+        setAssets([]);
+        setStatus('idle');
+        setError(null);
+        setLastUpdated(null);
+      }
+      return;
+    }
+
+    if (!isOptimizerIntegrationEnabled()) {
       if (isMountedRef.current) {
         setAssets([]);
         setStatus('idle');
