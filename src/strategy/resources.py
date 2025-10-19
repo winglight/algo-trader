@@ -323,9 +323,6 @@ class StrategyServiceResources:
     _strategy_db_ids: dict[str, StrategyIdentifier] = field(
         default_factory=dict, init=False, repr=False
     )
-    _strategy_slugs: dict[StrategyIdentifier, str] = field(
-        default_factory=dict, init=False, repr=False
-    )
 
     def initialise(self, settings: "StrategyServiceSettings | None" = None) -> None:
         if settings is not None:
@@ -452,13 +449,12 @@ class StrategyServiceResources:
     def _build_strategy_metadata(self, strategy: BaseStrategy) -> Mapping[str, Any]:
         metadata: dict[str, Any] = {}
         identifier = getattr(strategy, "identifier", None)
-        slug = getattr(strategy, "name", None)
         if identifier is not None:
             metadata["strategy_id"] = identifier
-        elif slug:
-            metadata["strategy_id"] = slug
-        if slug:
-            metadata["strategy_slug"] = slug
+        else:
+            slug = getattr(strategy, "name", None)
+            if slug:
+                metadata["strategy_id"] = slug
         description = getattr(strategy, "description", None)
         if description:
             metadata["strategy_name"] = description
@@ -527,8 +523,7 @@ class StrategyServiceResources:
         for record in records:
             if record is None:
                 continue
-            slug = self.get_strategy_slug(record.strategy_id)
-            configs.append(_record_to_risk_config(record, slug=slug))
+            configs.append(_record_to_risk_config(record))
         self.risk_manager.configure_strategies(configs)
 
     def get_strategy_config(self, strategy_id: str) -> StrategyConfigModel | None:
@@ -537,19 +532,6 @@ class StrategyServiceResources:
     def get_strategy_db_id(self, strategy_id: str) -> StrategyIdentifier | None:
         return self._strategy_db_ids.get(strategy_id)
 
-    def get_strategy_slug(
-        self, identifier: StrategyIdentifier | None
-    ) -> str | None:
-        if identifier is None:
-            return None
-        normalised = normalize_strategy_identifier(identifier)
-        if normalised is None:
-            return None
-        if normalised in self._strategy_slugs:
-            return self._strategy_slugs[normalised]
-        text = str(normalised).strip()
-        return text or None
-
     def _record_strategy_identity(
         self, slug: str, identifier: StrategyIdentifier | None
     ) -> None:
@@ -557,9 +539,9 @@ class StrategyServiceResources:
             return
         normalised = normalize_strategy_identifier(identifier)
         if normalised is None:
+            self._strategy_db_ids.pop(slug, None)
             return
         self._strategy_db_ids[slug] = normalised
-        self._strategy_slugs[normalised] = slug
         try:
             strategy = self.manager.get(slug)
         except StrategyRegistrationError:
@@ -774,7 +756,7 @@ class StrategyServiceResources:
 
 
 def _record_to_risk_config(
-    record: StrategyRiskSettingsRecord, *, slug: str | None = None
+    record: StrategyRiskSettingsRecord,
 ) -> StrategyRiskConfig:
     max_position = (
         float(record.max_position)
@@ -793,7 +775,8 @@ def _record_to_risk_config(
             stop_timeout = float(record.loss_duration_minutes) * 60.0
         except (TypeError, ValueError):  # pragma: no cover - defensive
             stop_timeout = None
-    strategy_identifier = slug or str(record.strategy_id)
+    identifier = normalize_strategy_identifier(record.strategy_id)
+    strategy_identifier = str(identifier) if identifier is not None else str(record.strategy_id)
     return StrategyRiskConfig(
         strategy_id=strategy_identifier,
         max_position=max_position,

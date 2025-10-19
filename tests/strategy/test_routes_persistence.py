@@ -46,6 +46,7 @@ def test_strategy_routes_persist_configuration() -> None:
     app.state.strategy_metrics_scheduler = resources.metrics_scheduler
     app.state.strategy_repository = repository
     app.state.strategy_risk_repository = risk_repository
+    app.state.strategy_resources = resources
 
     client = TestClient(app)
     create_payload = {
@@ -154,7 +155,7 @@ def test_strategy_routes_persist_configuration() -> None:
         )
         assert schedule.status_code == 200
 
-        stored_after_schedule = _fetch_config()
+        stored_after_schedule = _fetch_config(record_id)
         persisted_id = stored_after_schedule.id
         assert stored_after_schedule.schedule is not None
         assert stored_after_schedule.schedule.skip_weekends is False
@@ -179,7 +180,7 @@ def test_strategy_routes_persist_configuration() -> None:
         assert summary_body["strategy_origin"] == "external"
         assert summary_body["last_triggered_at"] == "2024-05-01T09:30:00+00:00"
 
-        stored_after_summary = _fetch_config()
+        stored_after_summary = _fetch_config(record_id)
         persisted_id = stored_after_summary.id
         assert stored_after_summary.primary_symbol == "NQZ4"
         assert stored_after_summary.data_source == "dxfeed"
