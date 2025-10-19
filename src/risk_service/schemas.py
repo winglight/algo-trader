@@ -8,7 +8,7 @@ from dataclasses import asdict
 from typing import Any, Callable, Mapping, Sequence
 from uuid import uuid4
 
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 from ..orders.models import OrderSide
 from ..risk.engine import OrderEvaluationContext, PositionRiskContext, RiskDecision
@@ -122,7 +122,14 @@ class AtrTrailingConfigModel(BaseModel):
 
 
 class RiskRulePayload(BaseModel):
-    rule_id: str | None = None
+    model_config = ConfigDict(populate_by_name=True)
+
+    uid: str | None = Field(
+        None,
+        validation_alias=AliasChoices("rule_uid", "rule_id"),
+        serialization_alias="rule_uid",
+        description="Unique identifier for the rule",
+    )
     symbol: str | None = Field(None, description="Symbol this rule applies to; null for global rules")
     enabled: bool = True
     position_limit: PositionLimitModel | None = None
@@ -157,12 +164,12 @@ class RiskRulePayload(BaseModel):
 
     def to_domain(self) -> RiskRule:
         identifier = (
-            self.rule_id
+            self.uid
             or (str(self.db_id) if self.db_id is not None else None)
             or (self.symbol or str(uuid4()))
         )
         return RiskRule(
-            rule_id=str(identifier),
+            uid=str(identifier),
             symbol=self.symbol,
             enabled=self.enabled,
             position_limit=self.position_limit.to_domain() if self.position_limit else None,
@@ -184,7 +191,7 @@ class RiskRulePayload(BaseModel):
     @classmethod
     def from_domain(cls, rule: RiskRule) -> "RiskRulePayload":
         return cls(
-            rule_id=rule.rule_id,
+            uid=rule.uid,
             symbol=rule.symbol,
             enabled=rule.enabled,
             position_limit=PositionLimitModel.from_domain(rule.position_limit),
@@ -211,8 +218,10 @@ class RiskRuleResponse(BaseModel):
 class RiskRuleCreatePayload(RiskRulePayload):
     """Schema used when creating a new rule via the REST API."""
 
-    rule_id: str | None = Field(
+    uid: str | None = Field(
         None,
+        validation_alias=AliasChoices("rule_uid", "rule_id"),
+        serialization_alias="rule_uid",
         description="Optional identifier supplied by the client; generated when omitted",
     )
 
@@ -220,10 +229,10 @@ class RiskRuleCreatePayload(RiskRulePayload):
         """Convert the payload to a domain model, generating an id when absent."""
 
         generator = id_factory or (lambda: uuid4().hex)
-        rule_id = self.rule_id or generator()
+        uid = self.uid or generator()
 
         base_payload = RiskRulePayload.model_validate(
-            {**self.model_dump(), "rule_id": rule_id}
+            {**self.model_dump(), "rule_uid": uid}
         )
         return base_payload.to_domain()
 
@@ -267,7 +276,11 @@ class RiskActionModel(BaseModel):
 
 
 class RiskEventModel(BaseModel):
-    rule_id: str
+    model_config = ConfigDict(populate_by_name=True)
+
+    rule_uid: str = Field(
+        ..., validation_alias=AliasChoices("rule_uid", "rule_id"), serialization_alias="rule_uid"
+    )
     symbol: str
     message: str
     level: RiskEventLevel
@@ -278,7 +291,7 @@ class RiskEventModel(BaseModel):
     @classmethod
     def from_domain(cls, event: RiskEvent) -> "RiskEventModel":
         return cls(
-            rule_id=event.rule_id,
+            rule_uid=event.rule_uid,
             symbol=event.symbol,
             message=event.message,
             level=event.level,
