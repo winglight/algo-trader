@@ -22,7 +22,7 @@ from src.risk_service.state import PriceState
 def test_order_blocked_by_position_limit() -> None:
     engine = RiskEngine()
     rule = RiskRule(
-        rule_id="position-limit",
+        uid="position-limit",
         symbol="ES",
         position_limit=PositionLimit(max_net=5, max_long=5),
     )
@@ -39,7 +39,7 @@ def test_order_blocked_by_position_limit() -> None:
     assert not decision.permitted
     assert decision.events
     event = decision.events[0]
-    assert event.rule_id == "position-limit"
+    assert event.uid == "position-limit"
     assert event.actions[0].action is RiskActionType.BLOCK_ORDER
     assert "exceeds" in event.message
 
@@ -47,7 +47,7 @@ def test_order_blocked_by_position_limit() -> None:
 def test_position_loss_limit_triggers_close() -> None:
     engine = RiskEngine()
     rule = RiskRule(
-        rule_id="loss-limit",
+        uid="loss-limit",
         symbol="NQ",
         loss_limit=LossLimit(max_unrealized=250.0),
     )
@@ -62,7 +62,7 @@ def test_position_loss_limit_triggers_close() -> None:
     events = engine.evaluate_position(context)
     assert events
     event = events[0]
-    assert event.rule_id == "loss-limit"
+    assert event.uid == "loss-limit"
     assert event.level is RiskEventLevel.CRITICAL
     assert event.actions[0].action is RiskActionType.CLOSE_POSITION
     assert event.metrics["unrealized_pnl"] == pytest.approx(-250.0)
@@ -71,7 +71,7 @@ def test_position_loss_limit_triggers_close() -> None:
 def test_stop_loss_prefers_live_bid_over_stale_close() -> None:
     engine = RiskEngine()
     rule = RiskRule(
-        rule_id="stop-loss-bid",
+        uid="stop-loss-bid",
         symbol="ES",
         stop_loss_price=95.0,
     )
@@ -98,7 +98,7 @@ def test_stop_loss_prefers_live_bid_over_stale_close() -> None:
     events = engine.evaluate_position(context)
     assert events
     event = events[0]
-    assert event.rule_id == "stop-loss-bid"
+    assert event.uid == "stop-loss-bid"
     assert event.actions[0].action is RiskActionType.CLOSE_POSITION
     assert "stop-loss price" in event.message
 
@@ -107,7 +107,7 @@ def test_trailing_stop_generates_event_after_retrace() -> None:
     settings = RiskEngineSettings(trailing_cooldown_seconds=0)
     engine = RiskEngine(settings=settings)
     rule = RiskRule(
-        rule_id="trail",
+        uid="trail",
         symbol="CL",
         trailing_stop=TrailingStopConfig(price_distance=3.0),
         loss_limit=LossLimit(max_unrealized=500.0),
@@ -138,7 +138,7 @@ def test_trailing_stop_generates_event_after_retrace() -> None:
     events = engine.evaluate_position(retrace)
     assert events
     event = events[0]
-    assert event.rule_id == "trail"
+    assert event.uid == "trail"
     assert event.actions[0].action is RiskActionType.CLOSE_POSITION
     assert "crossed trailing stop" in event.message
     assert event.metrics is not None
@@ -148,7 +148,7 @@ def test_trailing_stop_generates_event_after_retrace() -> None:
 def test_trailing_rule_emits_loss_limit_close() -> None:
     engine = RiskEngine()
     rule = RiskRule(
-        rule_id="trail-loss",
+        uid="trail-loss",
         symbol="CL",
         trailing_stop=TrailingStopConfig(price_distance=4.0),
         loss_limit=LossLimit(max_unrealized=150.0),
@@ -165,7 +165,7 @@ def test_trailing_rule_emits_loss_limit_close() -> None:
     events = engine.evaluate_position(context)
     assert events
     event = events[0]
-    assert event.rule_id == "trail-loss"
+    assert event.uid == "trail-loss"
     assert event.actions[0].action is RiskActionType.CLOSE_POSITION
     assert "breaches limit" in event.message
 
@@ -174,7 +174,7 @@ def test_trailing_stop_percent_tracks_profit_for_longs() -> None:
     settings = RiskEngineSettings(trailing_cooldown_seconds=0)
     engine = RiskEngine(settings=settings)
     rule = RiskRule(
-        rule_id="trail-percent",
+        uid="trail-percent",
         symbol="ES",
         trailing_stop=TrailingStopConfig(percent=0.25),
         loss_limit=LossLimit(max_unrealized=1000.0),
@@ -215,7 +215,7 @@ def test_trailing_stop_percent_tracks_profit_for_longs() -> None:
     events = engine.evaluate_position(deep_pullback)
     assert events
     event = events[0]
-    assert event.rule_id == "trail-percent"
+    assert event.uid == "trail-percent"
     assert event.actions[0].action is RiskActionType.CLOSE_POSITION
     assert "crossed trailing stop" in event.message
     assert event.metrics is not None
@@ -226,7 +226,7 @@ def test_trailing_state_tracks_long_stop_and_profit_levels() -> None:
     settings = RiskEngineSettings(trailing_cooldown_seconds=0)
     engine = RiskEngine(settings=settings)
     rule = RiskRule(
-        rule_id="trail-long-state",
+        uid="trail-long-state",
         symbol="GC",
         stop_loss_offset=5.0,
         take_profit_offset=10.0,
@@ -243,7 +243,7 @@ def test_trailing_state_tracks_long_stop_and_profit_levels() -> None:
         market_price=100.0,
     )
     engine.evaluate_position(baseline)
-    state = engine._state[rule.rule_id]
+    state = engine._state[rule.uid]
     assert state.stop_floor == pytest.approx(95.0)
     assert state.trailing_stop_price == pytest.approx(95.0)
     assert state.trailing_take_profit_price == pytest.approx(110.0)
@@ -286,7 +286,7 @@ def test_trailing_state_tracks_short_stop_and_profit_levels() -> None:
     settings = RiskEngineSettings(trailing_cooldown_seconds=0)
     engine = RiskEngine(settings=settings)
     rule = RiskRule(
-        rule_id="trail-short-state",
+        uid="trail-short-state",
         symbol="SI",
         stop_loss_offset=4.0,
         take_profit_offset=9.0,
@@ -303,7 +303,7 @@ def test_trailing_state_tracks_short_stop_and_profit_levels() -> None:
         market_price=100.0,
     )
     engine.evaluate_position(baseline)
-    state = engine._state[rule.rule_id]
+    state = engine._state[rule.uid]
     assert state.stop_ceiling == pytest.approx(104.0)
     assert state.trailing_stop_price == pytest.approx(104.0)
     assert state.trailing_take_profit_price == pytest.approx(91.0)
@@ -335,7 +335,7 @@ def test_trailing_state_tracks_short_stop_and_profit_levels() -> None:
 def test_trailing_stop_ignores_missing_thresholds() -> None:
     engine = RiskEngine()
     rule = RiskRule(
-        rule_id="trail-missing",
+        uid="trail-missing",
         symbol="ZS",
         trailing_stop=TrailingStopConfig(percent=0.0),
         loss_limit=LossLimit(max_unrealized=500.0),
@@ -350,7 +350,7 @@ def test_trailing_stop_ignores_missing_thresholds() -> None:
         market_price=101.0,
     )
     assert engine.evaluate_position(context) == ()
-    state = engine._state[rule.rule_id]
+    state = engine._state[rule.uid]
     assert state.trailing_stop_price is None
     assert state.trailing_take_profit_price is None
 
@@ -358,7 +358,7 @@ def test_trailing_stop_ignores_missing_thresholds() -> None:
 def test_trailing_rule_without_loss_limit_logs_warning(caplog: pytest.LogCaptureFixture) -> None:
     engine = RiskEngine()
     rule = RiskRule(
-        rule_id="trail-misconfig",
+        uid="trail-misconfig",
         symbol="CL",
         trailing_stop=TrailingStopConfig(price_distance=2.0),
     )
@@ -381,7 +381,7 @@ def test_trailing_rule_respects_static_offsets() -> None:
     settings = RiskEngineSettings(trailing_cooldown_seconds=0)
     engine = RiskEngine(settings=settings)
     rule = RiskRule(
-        rule_id="hybrid",
+        uid="hybrid",
         symbol="MNQ",
         stop_loss_offset=20.0,
         take_profit_offset=40.0,
@@ -408,7 +408,7 @@ def test_trailing_rule_respects_static_offsets() -> None:
     events = engine.evaluate_position(retrace)
     assert events
     event = events[0]
-    assert event.rule_id == "hybrid"
+    assert event.uid == "hybrid"
     assert event.actions[0].action is RiskActionType.CLOSE_POSITION
     assert "stop" in event.message.lower()
 
@@ -417,7 +417,7 @@ def test_atr_trailing_long_generates_close_event() -> None:
     settings = RiskEngineSettings(trailing_cooldown_seconds=0)
     engine = RiskEngine(settings=settings)
     rule = RiskRule(
-        rule_id="atr-long",
+        uid="atr-long",
         symbol="CL",
         rule_type="atr_trailing",
         trailing_stop=TrailingStopConfig(atr_multiplier=2.0),
@@ -452,7 +452,7 @@ def test_atr_trailing_long_generates_close_event() -> None:
     events = engine.evaluate_position(retrace)
     assert events
     event = events[0]
-    assert event.rule_id == "atr-long"
+    assert event.uid == "atr-long"
     assert event.actions[0].action is RiskActionType.CLOSE_POSITION
     assert event.metrics is not None
     assert event.metrics.get("atr_multiplier") == pytest.approx(2.0)
@@ -462,7 +462,7 @@ def test_atr_trailing_short_generates_close_event() -> None:
     settings = RiskEngineSettings(trailing_cooldown_seconds=0)
     engine = RiskEngine(settings=settings)
     rule = RiskRule(
-        rule_id="atr-short",
+        uid="atr-short",
         symbol="ES",
         rule_type="atr_trailing",
         trailing_stop=TrailingStopConfig(atr_multiplier=1.5),
@@ -497,7 +497,7 @@ def test_atr_trailing_short_generates_close_event() -> None:
     events = engine.evaluate_position(rebound)
     assert events
     event = events[0]
-    assert event.rule_id == "atr-short"
+    assert event.uid == "atr-short"
     assert event.actions[0].action is RiskActionType.CLOSE_POSITION
     assert event.metrics is not None
     assert event.metrics.get("atr_threshold") == pytest.approx(4.5)
@@ -507,7 +507,7 @@ def test_atr_trailing_falls_back_to_distance_without_atr() -> None:
     settings = RiskEngineSettings(trailing_cooldown_seconds=0)
     engine = RiskEngine(settings=settings)
     rule = RiskRule(
-        rule_id="atr-fallback",
+        uid="atr-fallback",
         symbol="NQ",
         rule_type="atr_trailing",
         trailing_stop=TrailingStopConfig(price_distance=3.0, atr_multiplier=2.0),
@@ -542,7 +542,7 @@ def test_atr_trailing_falls_back_to_distance_without_atr() -> None:
 def test_take_profit_uses_warning_level() -> None:
     engine = RiskEngine()
     rule = RiskRule(
-        rule_id="tp",
+        uid="tp",
         symbol="ES",
         take_profit_offset=5.0,
     )
@@ -565,7 +565,7 @@ def test_take_profit_uses_warning_level() -> None:
 def test_absolute_stop_loss_triggers_for_longs() -> None:
     engine = RiskEngine()
     rule = RiskRule(
-        rule_id="abs-stop-long",
+        uid="abs-stop-long",
         symbol="ES",
         stop_loss_price=98.0,
     )
@@ -587,7 +587,7 @@ def test_absolute_stop_loss_triggers_for_longs() -> None:
 def test_absolute_stop_loss_triggers_for_shorts() -> None:
     engine = RiskEngine()
     rule = RiskRule(
-        rule_id="abs-stop-short",
+        uid="abs-stop-short",
         symbol="ES",
         stop_loss_price=105.0,
     )
@@ -609,7 +609,7 @@ def test_absolute_stop_loss_triggers_for_shorts() -> None:
 def test_absolute_take_profit_triggers_warning_for_longs() -> None:
     engine = RiskEngine()
     rule = RiskRule(
-        rule_id="abs-tp-long",
+        uid="abs-tp-long",
         symbol="ES",
         take_profit_price=110.0,
     )
@@ -632,7 +632,7 @@ def test_absolute_take_profit_triggers_warning_for_longs() -> None:
 def test_absolute_take_profit_triggers_warning_for_shorts() -> None:
     engine = RiskEngine()
     rule = RiskRule(
-        rule_id="abs-tp-short",
+        uid="abs-tp-short",
         symbol="ES",
         take_profit_price=90.0,
     )
@@ -655,7 +655,7 @@ def test_absolute_take_profit_triggers_warning_for_shorts() -> None:
 def test_time_span_limit_triggers_close_for_longs() -> None:
     engine = RiskEngine()
     rule = RiskRule(
-        rule_id="time-long",
+        uid="time-long",
         symbol="ES",
         max_time_span=5,
     )
@@ -669,7 +669,7 @@ def test_time_span_limit_triggers_close_for_longs() -> None:
     )
     engine.evaluate_position(context)
 
-    state = engine._state[rule.rule_id]
+    state = engine._state[rule.uid]
     state.last_position_timestamp = datetime.now(timezone.utc) - timedelta(minutes=6)
     state.last_position_quantity = context.quantity
 
@@ -683,7 +683,7 @@ def test_time_span_limit_triggers_close_for_longs() -> None:
 def test_time_span_limit_triggers_close_for_shorts() -> None:
     engine = RiskEngine()
     rule = RiskRule(
-        rule_id="time-short",
+        uid="time-short",
         symbol="NQ",
         max_time_span=10,
     )
@@ -697,7 +697,7 @@ def test_time_span_limit_triggers_close_for_shorts() -> None:
     )
     engine.evaluate_position(context)
 
-    state = engine._state[rule.rule_id]
+    state = engine._state[rule.uid]
     state.last_position_timestamp = datetime.now(timezone.utc) - timedelta(minutes=15)
     state.last_position_quantity = context.quantity
 

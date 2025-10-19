@@ -196,7 +196,7 @@ def test_best_price_prefers_last_trade_for_static_take_profit() -> None:
     assert best == pytest.approx(101.0)
 
     engine = RiskEngine()
-    rule = RiskRule(rule_id="tp-last", symbol="ES", take_profit_price=100.0)
+    rule = RiskRule(uid="tp-last", symbol="ES", take_profit_price=100.0)
     engine.upsert_rule(rule)
 
     context = PositionRiskContext(
