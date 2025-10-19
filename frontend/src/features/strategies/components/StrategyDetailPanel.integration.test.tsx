@@ -66,6 +66,7 @@ const dependenciesFactory = () => {
 (async () => {
   const baseStrategy: StrategyItem = {
     id: 'alpha',
+    slug: 'alpha',
     name: 'Alpha',
     symbol: 'BTCUSDT',
     status: 'running',
@@ -175,6 +176,7 @@ const dependenciesFactory = () => {
 
   const detail: StrategyDetailSummary = {
     id: 'alpha',
+    slug: 'alpha',
     name: 'Alpha',
     description: 'Momentum strategy',
     strategyType: 'momentum',

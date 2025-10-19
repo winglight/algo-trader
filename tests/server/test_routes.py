@@ -830,6 +830,7 @@ def strategy_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
     }
 
     strategy_payload = {
+        "id": 101,
         "name": "mean-reversion",
         "description": "Mean reversion demo",
         "enabled": True,
@@ -876,6 +877,8 @@ def strategy_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
     metrics_payload = {"metrics": {"pnl": 12.5, "exposure": 100000.0}}
 
     summary_payload = {
+        "id": 101,
+        "name": "mean-reversion",
         "strategy_id": "mean-reversion",
         "strategy_type": "mean-reversion",
         "title": "Mean Reversion",
@@ -896,7 +899,7 @@ def strategy_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
     }
 
     runtime_payload = {
-        "strategy_id": "mean-reversion",
+        "strategy_id": 101,
         "status": {"active": False, "enabled": True},
         "snapshot": {
             "summary": {"pnl": 12.5},
@@ -966,61 +969,61 @@ def strategy_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
             assert body["symbol"] == "MNQ"
             assert body["instrument"] == "MNQ"
             return httpx.Response(201, json={"strategy": strategy_payload})
-        if request.url.path == "/strategies/mean-reversion" and request.method == "GET":
+        if request.url.path == "/strategies/101" and request.method == "GET":
             return httpx.Response(200, json=detail_payload)
-        if request.url.path == "/strategies/mean-reversion" and request.method == "PUT":
+        if request.url.path == "/strategies/101" and request.method == "PUT":
             body = entry.get("json", {})
             assert body["strategy_id"] == "mean-reversion"
             assert body["symbol"] == "ES"
             assert body["instrument"] == "ES"
             return httpx.Response(200, json={"strategy": updated_strategy_payload})
-        if request.url.path == "/strategies/mean-reversion/start":
+        if request.url.path == "/strategies/101/start":
             assert entry["params"].get("ignore_schedule") == "true"
             return httpx.Response(200, json={"strategy": {**strategy_payload, "active": True}})
-        if request.url.path == "/strategies/mean-reversion/stop":
+        if request.url.path == "/strategies/101/stop":
             return httpx.Response(200, json={"strategy": strategy_payload})
-        if request.url.path == "/strategies/mean-reversion/parameters":
+        if request.url.path == "/strategies/101/parameters":
             body = entry.get("json", {})
             assert body["parameters"] == {"threshold": 0.7}
             return httpx.Response(200, json={"parameters": body["parameters"]})
-        if request.url.path == "/strategies/mean-reversion/schedule":
+        if request.url.path == "/strategies/101/schedule":
             body = entry.get("json", {})
             assert body["skip_weekends"] is False
             assert body["windows"] == [{"start": "10:00", "end": "15:00"}]
             return httpx.Response(200, json={"strategy": updated_strategy_payload})
-        if request.url.path == "/strategies/mean-reversion/summary":
+        if request.url.path == "/strategies/101/summary":
             body = entry.get("json", {})
             if "primary_symbol" in body:
                 summary_payload["primary_symbol"] = body["primary_symbol"]
             if "data_source" in body:
                 summary_payload["data_source"] = body["data_source"]
             return httpx.Response(200, json={"summary": summary_payload})
-        if request.url.path == "/strategies/mean-reversion/runtime":
+        if request.url.path == "/strategies/101/runtime":
             params = entry["params"]
             if params.get("refresh") == "true":
                 runtime_payload["snapshot"]["refreshed_at"] = "2024-05-01T10:01:00+00:00"
             return httpx.Response(200, json=runtime_payload)
-        if request.url.path == "/strategies/mean-reversion/performance":
+        if request.url.path == "/strategies/101/performance":
             params = entry["params"]
             assert params["period"] == "week"
             assert params["page"] == "2"
             assert params["page_size"] == "10"
             return httpx.Response(200, json=performance_payload)
-        if request.url.path == "/strategies/mean-reversion/metrics":
+        if request.url.path == "/strategies/101/metrics":
             return httpx.Response(200, json=metrics_payload)
-        if request.url.path == "/strategies/mean-reversion/risk-settings" and request.method == "GET":
+        if request.url.path == "/strategies/101/risk-settings" and request.method == "GET":
             return httpx.Response(200, json=risk_payload)
-        if request.url.path == "/strategies/mean-reversion/risk-settings" and request.method == "POST":
+        if request.url.path == "/strategies/101/risk-settings" and request.method == "POST":
             body = entry.get("json", {})
             risk_payload["risk_settings"].update(body)
             return httpx.Response(200, json=risk_payload)
-        if request.url.path == "/strategies/mean-reversion/candles":
+        if request.url.path == "/strategies/101/candles":
             params = entry["params"]
             assert params["interval"] == "5m"
             assert params.get("dom") == "true"
             assert params.get("trend") == "true"
             return httpx.Response(200, json=candles_payload)
-        if request.url.path == "/strategies/mean-reversion" and request.method == "DELETE":
+        if request.url.path == "/strategies/101" and request.method == "DELETE":
             return httpx.Response(200, json={"status": "deleted"})
         raise AssertionError(f"unexpected request path: {request.url.path}")
 
@@ -1585,7 +1588,7 @@ def test_strategy_proxy_routes(
     assert strategies.status_code == 200
     assert strategies.json()["strategies"][0]["name"] == "mean-reversion"
 
-    detail_response = client.get("/strategy/mean-reversion", headers=headers)
+    detail_response = client.get("/strategy/101", headers=headers)
     assert detail_response.status_code == 200
     assert detail_response.json()["config"]["primary_symbol"] == "MNQ"
 
@@ -1612,7 +1615,7 @@ def test_strategy_proxy_routes(
     assert create_response.status_code == 201
 
     update_response = client.put(
-        "/strategy/mean-reversion",
+        "/strategy/101",
         json={
             "strategy_id": "mean-reversion",
             "strategy_type": "mean-reversion",
@@ -1635,7 +1638,7 @@ def test_strategy_proxy_routes(
     assert update_response.json()["strategy"]["symbol"] == "ES"
 
     summary_response = client.post(
-        "/strategy/mean-reversion/summary",
+        "/strategy/101/summary",
         json={"primary_symbol": "ES", "data_source": "market-data"},
         headers=headers,
     )
@@ -1643,7 +1646,7 @@ def test_strategy_proxy_routes(
     assert summary_response.json()["summary"]["primary_symbol"] == "ES"
 
     start_response = client.post(
-        "/strategy/mean-reversion/start",
+        "/strategy/101/start",
         params={"ignore_schedule": True},
         headers=headers,
     )
@@ -1651,7 +1654,7 @@ def test_strategy_proxy_routes(
     assert start_response.json()["strategy"]["active"] is True
 
     params_response = client.post(
-        "/strategy/mean-reversion/parameters",
+        "/strategy/101/parameters",
         json={"parameters": {"threshold": 0.7}},
         headers=headers,
     )
@@ -1659,7 +1662,7 @@ def test_strategy_proxy_routes(
     assert params_response.json()["parameters"]["threshold"] == 0.7
 
     schedule_response = client.post(
-        "/strategy/mean-reversion/schedule",
+        "/strategy/101/schedule",
         json={
             "skip_weekends": False,
             "windows": [{"start": "10:00", "end": "15:00"}],
@@ -1670,7 +1673,7 @@ def test_strategy_proxy_routes(
     assert schedule_response.json()["strategy"]["skip_weekends"] is False
 
     runtime_response = client.get(
-        "/strategy/mean-reversion/runtime",
+        "/strategy/101/runtime",
         params={"refresh": True},
         headers=headers,
     )
@@ -1678,7 +1681,7 @@ def test_strategy_proxy_routes(
     assert runtime_response.json()["status"]["enabled"] is True
 
     performance = client.get(
-        "/strategy/mean-reversion/performance",
+        "/strategy/101/performance",
         params={"period": "week", "page": 2, "page_size": 10},
         headers=headers,
     )
@@ -1688,14 +1691,14 @@ def test_strategy_proxy_routes(
     assert payload["orders"]["page"] == 2
 
     metrics = client.get(
-        "/strategy/mean-reversion/metrics",
+        "/strategy/101/metrics",
         headers=headers,
     )
     assert metrics.status_code == 200
     assert metrics.json()["metrics"]["pnl"] == 12.5
 
     risk_detail = client.get(
-        "/strategy/mean-reversion/risk-settings",
+        "/strategy/101/risk-settings",
         headers=headers,
     )
     assert risk_detail.status_code == 200
@@ -1705,7 +1708,7 @@ def test_strategy_proxy_routes(
     assert detail_risk_payload["max_position"] == 2
 
     risk_update = client.post(
-        "/strategy/mean-reversion/risk-settings",
+        "/strategy/101/risk-settings",
         json={"max_position": 3, "loss_threshold": 3000.0},
         headers=headers,
     )
@@ -1716,7 +1719,7 @@ def test_strategy_proxy_routes(
     assert update_risk_payload["max_position"] == 3
 
     candles = client.get(
-        "/strategy/mean-reversion/candles",
+        "/strategy/101/candles",
         params={"interval": "5m", "dom": "true", "trend": "true"},
         headers=headers,
     )
@@ -1724,13 +1727,13 @@ def test_strategy_proxy_routes(
     assert candles.json()["candles"][0]["open"] == 100.0
 
     stop_response = client.post(
-        "/strategy/mean-reversion/stop",
+        "/strategy/101/stop",
         headers=headers,
     )
     assert stop_response.status_code == 200
 
     delete_response = client.delete(
-        "/strategy/mean-reversion",
+        "/strategy/101",
         headers=headers,
     )
     assert delete_response.status_code == 200
@@ -1740,12 +1743,12 @@ def test_strategy_proxy_routes(
     assert legacy_listing.status_code == 200
     assert legacy_listing.json()["strategies"][0]["name"] == "mean-reversion"
 
-    legacy_detail = client.get("/strategies/mean-reversion", headers=headers)
+    legacy_detail = client.get("/strategies/101", headers=headers)
     assert legacy_detail.status_code == 200
     assert legacy_detail.json()["config"]["primary_symbol"] == "ES"
 
     legacy_risk = client.get(
-        "/strategies/mean-reversion/risk-settings", headers=headers
+        "/strategies/101/risk-settings", headers=headers
     )
     assert legacy_risk.status_code == 200
     legacy_risk_payload = legacy_risk.json()["risk_settings"]
@@ -1754,7 +1757,7 @@ def test_strategy_proxy_routes(
     assert legacy_risk_payload["max_position"] == 3
 
     legacy_candles = client.get(
-        "/strategies/mean-reversion/candles",
+        "/strategies/101/candles",
         params={"interval": "5m", "dom": "true", "trend": "true"},
         headers=headers,
     )
