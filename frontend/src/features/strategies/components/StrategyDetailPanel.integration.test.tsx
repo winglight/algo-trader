@@ -244,6 +244,8 @@ const dependenciesFactory = () => {
   };
 
   const riskSettings: StrategyRiskSettings = {
+    id: 17,
+    strategyRecordId: 3,
     strategyId: 'alpha',
     maxPosition: 3,
     forbidPyramiding: false,
