@@ -106,14 +106,6 @@ const normalizeIdentifier = (
   return null;
 };
 
-const normalizeSlug = (value: unknown): string | null => {
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    return trimmed || null;
-  }
-  return null;
-};
-
 const DEFAULT_POLL_INTERVAL = 20000;
 
 const timerHost: Pick<typeof globalThis, 'setInterval' | 'clearInterval'> =
@@ -224,19 +216,24 @@ export class StrategyRealtimeClient {
     }
     const incomingId = normalizeIdentifier(payload.id);
     const legacyId = normalizeIdentifier(payload.strategy_id);
-    const slug = normalizeSlug(payload.name);
+    const explicitName =
+      typeof payload.name === 'string' && payload.name.trim()
+        ? payload.name.trim()
+        : null;
     const state = this.stateProvider();
     const existingByIncomingId = incomingId
       ? state.strategies.items.find((item) => item.id === incomingId)
       : undefined;
-    const existingBySlug = slug
-      ? state.strategies.items.find((item) => item.id === slug)
-      : undefined;
     const existingByLegacy = legacyId
       ? state.strategies.items.find((item) => item.id === legacyId)
       : undefined;
-    const existing = existingByIncomingId ?? existingBySlug ?? existingByLegacy;
-    const id = incomingId ?? existing?.id ?? legacyId ?? slug;
+    const existingByName = explicitName
+      ? state.strategies.items.find(
+          (item) => item.id === explicitName || item.name === explicitName
+        )
+      : undefined;
+    const existing = existingByIncomingId ?? existingByLegacy ?? existingByName;
+    const id = incomingId ?? legacyId ?? existing?.id ?? explicitName;
     if (!id) {
       return;
     }
@@ -272,16 +269,14 @@ export class StrategyRealtimeClient {
       })) ?? null;
     const parameters = Array.isArray(payload.parameters) ? payload.parameters : fallbackParameters;
 
-    const derivedSlug = slug ?? existing?.id ?? id;
-
     const record: StrategyRecordPayload = {
-      id: incomingId ?? existing?.id ?? id,
-      strategy_id: legacyId ?? existing?.id ?? null,
-      name: derivedSlug,
+      id: incomingId ?? legacyId ?? id,
+      strategy_id: legacyId ?? null,
+      name: explicitName ?? existing?.name ?? id,
       title:
         typeof payload.title === 'string' && payload.title.trim()
           ? payload.title.trim()
-          : existing?.name ?? slug ?? derivedSlug,
+          : existing?.name ?? explicitName ?? id,
       description:
         typeof payload.description === 'string'
           ? payload.description

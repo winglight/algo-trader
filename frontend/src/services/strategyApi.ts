@@ -1212,6 +1212,8 @@ export const mapStrategyRecord = (payload: StrategyRecordPayload): StrategyItem 
     : null;
   const metricsSnapshot = mapMetricsSnapshot(payload);
   const identifier = toIdentifier(payload.id, payload.strategy_id, payload.name) ?? 'unknown-strategy';
+  const normalizedName =
+    typeof payload.name === 'string' && payload.name.trim() ? payload.name.trim() : null;
   const title =
     typeof payload.title === 'string' && payload.title.trim()
       ? payload.title.trim()
@@ -1219,7 +1221,7 @@ export const mapStrategyRecord = (payload: StrategyRecordPayload): StrategyItem 
 
   return {
     id: identifier,
-    name: title ?? identifier,
+    name: title ?? normalizedName ?? identifier,
     symbol: extractSymbol(payload),
     status: toStrategyStatus(payload),
     mode: toStrategyMode(payload),
