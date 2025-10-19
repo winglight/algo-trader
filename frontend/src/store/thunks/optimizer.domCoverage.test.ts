@@ -41,7 +41,9 @@ const createState = (jobs: Array<{ id: string; symbol?: string }>, token = 'toke
       domCoverageStatus: 'idle',
       domCoverageError: undefined,
       domCoverageJobId: null,
-      domCoverageSymbol: null
+      domCoverageSymbol: null,
+      jobDeletionStatus: {},
+      jobDeletionError: {}
     } as RootState['optimizer'],
     optimizerPlans: {
       plans: [],
