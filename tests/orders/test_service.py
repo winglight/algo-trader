@@ -118,6 +118,7 @@ async def _create_repository() -> tuple[object, OrderRepository]:
             CREATE TABLE orders (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 ib_order_id TEXT,
+                client_order_id TEXT,
                 symbol TEXT NOT NULL,
                 action TEXT,
                 side TEXT,
@@ -636,6 +637,69 @@ async def test_cancel_order_without_external_identifier_updates_locally(
     stored = await repository.get_by_id(record.id)
     assert stored is not None
     assert stored.status is OrderStatus.CANCELLED
+
+    await service.shutdown()
+    await engine.dispose()
+
+
+async def test_cancel_order_by_identifier_uses_ib_order_id(orders_settings_factory):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    ib_client = DummyIBClient()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=lambda: ib_client,
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    record = await repository.create(
+        OrderRecord(
+            symbol="AAPL",
+            side=OrderSide.SELL,
+            quantity=1.0,
+            order_type=OrderType.LIMIT,
+            limit_price=150.0,
+            status=OrderStatus.SUBMITTED,
+            ib_order_id="5001",
+        )
+    )
+
+    cancelled = await service.cancel_order_by_identifier(ib_order_id="5001", reason="manual")
+    assert cancelled.status is OrderStatus.CANCELLED
+    assert 5001 in ib_client.cancelled
+
+    await service.shutdown()
+    await engine.dispose()
+
+
+async def test_cancel_order_by_identifier_uses_client_order_id(orders_settings_factory):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    ib_client = DummyIBClient()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=lambda: ib_client,
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    record = await repository.create(
+        OrderRecord(
+            symbol="MSFT",
+            side=OrderSide.BUY,
+            quantity=2.0,
+            order_type=OrderType.MARKET,
+            status=OrderStatus.SUBMITTED,
+            client_order_id="6001",
+        )
+    )
+
+    cancelled = await service.cancel_order_by_identifier(client_order_id="6001", reason="manual")
+    assert cancelled.status is OrderStatus.CANCELLED
+    assert 6001 in ib_client.cancelled
 
     await service.shutdown()
     await engine.dispose()

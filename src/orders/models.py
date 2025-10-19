@@ -240,6 +240,20 @@ class OrderRecord(BaseModel):
         payload["is_deleted"] = bool(payload["is_deleted"])
         return payload
 
+    def identifier_candidates(self) -> tuple[str, ...]:
+        """Return available identifiers for matching persisted orders."""
+
+        values: list[str] = []
+        if self.id is not None:
+            values.append(str(self.id))
+        for candidate in (self.ib_order_id, self.client_order_id):
+            if candidate in (None, ""):
+                continue
+            text = str(candidate).strip()
+            if text and text not in values:
+                values.append(text)
+        return tuple(values)
+
     def to_insert_columns(self) -> tuple[list[str], list[Any]]:
         columns: list[str] = []
         values: list[Any] = []

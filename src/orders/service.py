@@ -314,10 +314,48 @@ class OrderExecutionService:
     async def cancel_order(self, order_id: int, *, reason: str | None = None) -> OrderRecord:
         """Cancel a persisted order by its identifier."""
 
-        order = await self._repository.get_by_id(order_id)
-        if order is None or order.is_deleted:
-            raise OrderNotFoundError(f"order {order_id} not found")
-        return await self._cancel_record(order, reason)
+        return await self.cancel_order_by_identifier(id=order_id, reason=reason)
+
+    async def cancel_order_by_identifier(
+        self,
+        *,
+        id: int | None = None,
+        ib_order_id: str | int | None = None,
+        client_order_id: str | None = None,
+        reason: str | None = None,
+    ) -> OrderRecord:
+        """Cancel an order using any known identifier."""
+
+        if id is not None:
+            try:
+                normalised_id = int(id)
+            except (TypeError, ValueError) as exc:
+                raise OrderExecutionError("invalid order identifier: id") from exc
+        else:
+            normalised_id = None
+        normalised_ib = self._normalise_identifier(ib_order_id)
+        normalised_client = self._normalise_identifier(client_order_id)
+
+        record = await self._repository.get_by_identifiers(
+            id=normalised_id,
+            ib_order_id=normalised_ib,
+            client_order_id=normalised_client,
+        )
+        if record is None or record.is_deleted:
+            identifiers = {
+                key: value
+                for key, value in (
+                    ("id", normalised_id),
+                    ("ib_order_id", normalised_ib),
+                    ("client_order_id", normalised_client),
+                )
+                if value is not None
+            }
+            joined = ", ".join(f"{key}={value}" for key, value in identifiers.items())
+            raise OrderNotFoundError(
+                f"order not found for identifiers: {joined or 'none provided'}"
+            )
+        return await self._cancel_record(record, reason)
 
     async def cancel_all_orders(self, *, reason: str | None = None) -> BulkCancelResult:
         """Cancel all active orders and report the outcome."""
@@ -384,18 +422,16 @@ class OrderExecutionService:
         if order is None:
             if _skip_cache:
                 LOGGER.debug(
-                    "Discarding unmatched trade update during replay: ib_order_id=%s order_id=%s client_order_id=%s",
+                    "Discarding unmatched trade update during replay: ib_order_id=%s client_order_id=%s",
                     update.ib_order_id,
-                    update.order_id,
                     update.client_order_id,
                 )
                 return None
 
             cached = await self._cache_trade_update(update)
             LOGGER.debug(
-                "Buffered trade update awaiting matching order: ib_order_id=%s order_id=%s client_order_id=%s cached=%s",
+                "Buffered trade update awaiting matching order: ib_order_id=%s client_order_id=%s cached=%s",
                 update.ib_order_id,
-                update.order_id,
                 update.client_order_id,
                 cached,
             )
@@ -453,9 +489,22 @@ class OrderExecutionService:
         if order.id is None:
             raise OrderExecutionError("order is missing a primary key identifier")
 
+        current = await self._repository.get_by_id(order.id)
+        if current is not None:
+            order = current
+
         event_time = datetime.now(timezone.utc)
         ib_order_id = str(result.order_id) if result.order_id else None
+        original_status = order.status
         status = self._coerce_status(result.status) or OrderStatus.SUBMITTED
+        terminal_statuses = {
+            OrderStatus.REJECTED,
+            OrderStatus.CANCELLED,
+            OrderStatus.API_CANCELLED,
+            OrderStatus.FILLED,
+        }
+        if original_status in terminal_statuses:
+            status = original_status
         if status is OrderStatus.PENDING_SUBMIT:
             status = OrderStatus.SUBMITTED
 
@@ -499,9 +548,37 @@ class OrderExecutionService:
         if submission.client_order_id and submission.client_order_id != order.client_order_id:
             updates["client_order_id"] = submission.client_order_id
         if filled is not None:
-            updates["filled_quantity"] = filled
+            existing_filled = order.filled_quantity
+            try:
+                existing_filled_value = (
+                    float(existing_filled) if existing_filled is not None else None
+                )
+            except (TypeError, ValueError):
+                existing_filled_value = None
+            if existing_filled_value is not None and filled < existing_filled_value:
+                updates["filled_quantity"] = existing_filled_value
+            else:
+                updates["filled_quantity"] = filled
+        elif order.filled_quantity is not None:
+            updates["filled_quantity"] = order.filled_quantity
+
         if remaining is not None:
-            updates["remaining_quantity"] = remaining
+            existing_remaining = order.remaining_quantity
+            try:
+                existing_remaining_value = (
+                    float(existing_remaining) if existing_remaining is not None else None
+                )
+            except (TypeError, ValueError):
+                existing_remaining_value = None
+            if (
+                existing_remaining_value is not None
+                and remaining > existing_remaining_value
+            ):
+                updates["remaining_quantity"] = existing_remaining_value
+            else:
+                updates["remaining_quantity"] = remaining
+        elif order.remaining_quantity is not None:
+            updates["remaining_quantity"] = order.remaining_quantity
         if avg_fill_price is not None:
             updates["avg_fill_price"] = avg_fill_price
             updates["fill_price"] = avg_fill_price
@@ -780,7 +857,12 @@ class OrderExecutionService:
             )
         event_time = datetime.now(timezone.utc)
 
-        identifier = order.ib_order_id or order.client_order_id
+        identifier = None
+        for candidate in order.identifier_candidates():
+            if order.id is not None and candidate == str(order.id):
+                continue
+            identifier = candidate
+            break
         if identifier is not None:
             client = await self._ensure_ib_client()
             try:

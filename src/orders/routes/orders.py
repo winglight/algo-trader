@@ -8,7 +8,7 @@ from typing import Any
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 
 from ..models import OrderQuery, OrderSide, OrderSource, OrderStatus, OrderType
 from ..repository import OrderRepository
@@ -80,6 +80,19 @@ class OrderSubmissionPayload(BaseModel):
 
 class CancelAllPayload(BaseModel):
     reason: str | None = None
+
+
+class CancelOrderPayload(BaseModel):
+    id: int | None = None
+    ib_order_id: str | None = None
+    client_order_id: str | None = None
+    reason: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_identifier(cls, values: "CancelOrderPayload") -> "CancelOrderPayload":
+        if not any((values.id, values.ib_order_id, values.client_order_id)):
+            raise ValueError("at least one identifier must be provided")
+        return values
 
 
 def _get_service(request: Request) -> OrderExecutionService:
@@ -198,6 +211,30 @@ async def cancel_order(
     service = _get_service(request)
     try:
         record = await service.cancel_order(order_id, reason=reason)
+    except OrderNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except OrderExecutionError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return {"order": record.as_dict()}
+
+
+@router.post(
+    "/orders/cancel",
+    summary="Cancel an order using any identifier",
+)
+async def cancel_order_with_payload(
+    request: Request, payload: CancelOrderPayload
+) -> dict[str, Any]:
+    service = _get_service(request)
+    try:
+        record = await service.cancel_order_by_identifier(
+            id=payload.id,
+            ib_order_id=payload.ib_order_id,
+            client_order_id=payload.client_order_id,
+            reason=payload.reason,
+        )
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except OrderNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except OrderExecutionError as exc:
