@@ -201,6 +201,38 @@ def test_strategy_detail_includes_parameter_definitions_for_persisted_record(
     asyncio.run(engine.dispose())
 
 
+def test_create_strategy_warns_when_auto_start_blocked_by_weekend(strategy_settings_factory):
+    settings = strategy_settings_factory({"publish_status_events": False})
+    client, resources, app = _create_app(settings)
+    runner = app.state.strategy_runner
+    manager = app.state.strategy_manager
+    original_clock = getattr(manager, "_clock", datetime.now)
+
+    try:
+        with client:
+            manager._clock = lambda: datetime(2024, 3, 16, 10, 0, 0, tzinfo=timezone.utc)
+            create_payload = {
+                "strategy_type": "test_dom_1",
+                "title": "DOM Strategy",
+                "enabled": True,
+                "parameters": {"trend_threshold": 0.8},
+                "auto_start": True,
+            }
+            created = client.post("/strategies", json=create_payload)
+            assert created.status_code == 201
+            payload = created.json()
+            assert payload["strategy"]["name"] == "DOM Strategy"
+            warnings = payload.get("warnings")
+            assert warnings, "Expected auto-start warnings to be returned"
+            assert warnings[0]["code"] == "auto_start_weekend_blocked"
+            assert warnings[0]["message"] == "周末不能执行策略"
+    finally:
+        manager._clock = original_clock
+        asyncio.run(runner.shutdown())
+        asyncio.run(resources.metrics_scheduler.shutdown())
+        asyncio.run(app.state.strategy_engine.dispose())
+
+
 def test_strategy_runtime_endpoint_prefers_dom_telemetry(strategy_settings_factory):
     settings = strategy_settings_factory({"publish_status_events": False})
     client, resources, app = _create_app(settings)
