@@ -1,5 +1,7 @@
 import { JSDOM } from 'jsdom';
 import React from 'react';
+import { Provider } from 'react-redux';
+import { configureStore } from '@reduxjs/toolkit';
 import { act, cleanup, render } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
@@ -9,6 +11,7 @@ import type {
   ManagedServiceStatusEntry,
   ManagedServiceStatusResult
 } from '../../services/systemApi';
+import toastReducer from '@store/slices/toastSlice';
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
 
@@ -108,6 +111,13 @@ const flushPromises = async () => {
   await Promise.resolve();
   await Promise.resolve();
 };
+
+const createStore = () =>
+  configureStore({
+    reducer: {
+      toast: toastReducer
+    }
+  });
 
 const createStatusEntry = (overrides: Partial<ManagedServiceStatusEntry> = {}): ManagedServiceStatusEntry => ({
   name: '风控引擎',
@@ -235,7 +245,13 @@ const createStatusResult = (entryOverrides: Partial<ManagedServiceStatusEntry> =
   const user = userEvent.setup({ document: window.document });
   const container = window.document.createElement('div');
   window.document.body.appendChild(container);
-  const view = render(<ServiceStatusPanel />, { container });
+  const store = createStore();
+  const view = render(
+    <Provider store={store}>
+      <ServiceStatusPanel />
+    </Provider>,
+    { container }
+  );
 
   await act(async () => {
     await flushPromises();
