@@ -67,22 +67,22 @@ async def risk_service(
 @pytest.mark.anyio("asyncio")
 async def test_risk_service_rule_crud(risk_service: RiskService) -> None:
     rule = RiskRule(
-        rule_id="max-position",
+        id="max-position",
         symbol=None,
         position_limit=PositionLimit(max_net=10),
         loss_limit=LossLimit(max_unrealized=1000),
     )
 
     stored_rule = await risk_service.upsert_rule(rule)
-    stored = await risk_service.get_rule(stored_rule.rule_id)
+    stored = await risk_service.get_rule(stored_rule.id)
     assert stored is not None
     assert stored.position_limit.max_net == 10
 
     rules = await risk_service.list_rules()
     assert any(r.db_id == stored_rule.db_id for r in rules)
 
-    await risk_service.remove_rule(stored_rule.rule_id)
-    assert await risk_service.get_rule(stored_rule.rule_id) is None
+    await risk_service.remove_rule(stored_rule.id)
+    assert await risk_service.get_rule(stored_rule.id) is None
 
 
 @pytest.mark.anyio("asyncio")
@@ -98,7 +98,7 @@ async def test_risk_service_evaluation_records_events(
     await service.startup()
     await service.upsert_rule(
         RiskRule(
-            rule_id="limit",
+            id="limit",
             symbol="AAPL",
             position_limit=PositionLimit(max_net=5),
         )
