@@ -101,7 +101,6 @@ class OptimizerPlanMutationRequest(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     name: str | None = Field(None, description="Display name of the plan")
-    strategy: str | None = Field(None, description="Strategy identifier to optimise")
     symbol: str | None = Field(None, description="Primary trading symbol")
     algorithm: str | None = Field(None, description="Optimisation algorithm")
     base_metrics: list[str] | None = Field(None, description="Base metrics to evaluate")
