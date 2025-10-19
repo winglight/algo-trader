@@ -115,6 +115,8 @@ const runtimeSnapshot: StrategyRuntimeDetail = {
 };
 
 const riskSnapshot: StrategyRiskSettings = {
+  id: 55,
+  strategyRecordId: 12,
   strategyId: 'alpha',
   maxPosition: 4,
   forbidPyramiding: true,
@@ -166,6 +168,8 @@ const summaryUpdate: StrategyDetailSummary = {
 };
 
 const savedRisk: StrategyRiskSettings = {
+  id: 56,
+  strategyRecordId: 12,
   strategyId: 'alpha',
   maxPosition: 2,
   forbidPyramiding: false,

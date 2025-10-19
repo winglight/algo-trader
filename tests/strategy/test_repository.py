@@ -264,7 +264,7 @@ def test_serialize_strategy_record_exposes_db_id() -> None:
     assert payload["db_id"] == 77
 
 
-def test_serialize_risk_settings_includes_db_id() -> None:
+def test_serialize_risk_settings_returns_integer_identifiers() -> None:
     timestamp = datetime(2024, 2, 2, tzinfo=timezone.utc)
     settings = StrategyRiskSettingsModel(
         id=11,
@@ -282,4 +282,5 @@ def test_serialize_risk_settings_includes_db_id() -> None:
     payload = _serialize_risk_settings(settings)
     assert payload is not None
     assert payload["id"] == 11
-    assert payload["db_id"] == 11
+    assert payload["strategy_id"] == 3
+    assert "db_id" not in payload

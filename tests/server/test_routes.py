@@ -908,7 +908,8 @@ def strategy_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
 
     risk_payload = {
         "risk_settings": {
-            "strategy_id": "mean-reversion",
+            "id": 77,
+            "strategy_id": 101,
             "max_position": 2,
             "forbid_pyramiding": False,
             "loss_threshold": 2500.0,
@@ -1698,7 +1699,10 @@ def test_strategy_proxy_routes(
         headers=headers,
     )
     assert risk_detail.status_code == 200
-    assert risk_detail.json()["risk_settings"]["max_position"] == 2
+    detail_risk_payload = risk_detail.json()["risk_settings"]
+    assert detail_risk_payload["id"] == 77
+    assert detail_risk_payload["strategy_id"] == 101
+    assert detail_risk_payload["max_position"] == 2
 
     risk_update = client.post(
         "/strategy/mean-reversion/risk-settings",
@@ -1706,7 +1710,10 @@ def test_strategy_proxy_routes(
         headers=headers,
     )
     assert risk_update.status_code == 200
-    assert risk_update.json()["risk_settings"]["max_position"] == 3
+    update_risk_payload = risk_update.json()["risk_settings"]
+    assert update_risk_payload["id"] == 77
+    assert update_risk_payload["strategy_id"] == 101
+    assert update_risk_payload["max_position"] == 3
 
     candles = client.get(
         "/strategy/mean-reversion/candles",
@@ -1741,7 +1748,10 @@ def test_strategy_proxy_routes(
         "/strategies/mean-reversion/risk-settings", headers=headers
     )
     assert legacy_risk.status_code == 200
-    assert legacy_risk.json()["risk_settings"]["max_position"] == 3
+    legacy_risk_payload = legacy_risk.json()["risk_settings"]
+    assert legacy_risk_payload["id"] == 77
+    assert legacy_risk_payload["strategy_id"] == 101
+    assert legacy_risk_payload["max_position"] == 3
 
     legacy_candles = client.get(
         "/strategies/mean-reversion/candles",

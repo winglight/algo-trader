@@ -128,12 +128,16 @@ def test_strategy_routes_persist_configuration() -> None:
         )
         assert saved_risk.status_code == 200
         saved_risk_payload = saved_risk.json()["risk_settings"]
+        assert isinstance(saved_risk_payload["id"], int)
+        assert saved_risk_payload["strategy_id"] == stored_after_update.id
         assert saved_risk_payload["max_position"] == 10
         assert saved_risk_payload["forbid_pyramiding"] is True
 
         fetched_risk = client.get(f"/strategies/{strategy_id}/risk-settings")
         assert fetched_risk.status_code == 200
-        assert fetched_risk.json()["risk_settings"]["loss_duration_minutes"] == 20
+        fetched_payload = fetched_risk.json()["risk_settings"]
+        assert fetched_payload["strategy_id"] == stored_after_update.id
+        assert fetched_payload["loss_duration_minutes"] == 20
 
         schedule_payload = {
             "skip_weekends": False,
