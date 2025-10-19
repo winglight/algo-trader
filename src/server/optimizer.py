@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any, Mapping, Sequence
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 __all__ = [
     "OptimizerDomCoveragePayload",
@@ -238,7 +238,11 @@ class OptimizerJobPayload(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    job_id: str = Field(..., description="Unique identifier for the optimizer job")
+    id: str = Field(..., description="Canonical identifier for the optimizer job")
+    legacy_job_id: str | None = Field(
+        None,
+        description="Legacy identifier previously exposed as job_id",
+    )
     plan_id: str = Field(..., description="Identifier of the plan associated with the job")
     strategy_id: str | None = Field(
         None, description="Strategy identifier referenced by the job, when available"
@@ -261,6 +265,40 @@ class OptimizerJobPayload(BaseModel):
     )
     error: str | None = Field(None, description="Error message when the job failed")
 
+    @model_validator(mode="before")
+    @classmethod
+    def _normalise_identifiers(cls, value: Any) -> Any:
+        if isinstance(value, cls):  # pragma: no cover - defensive
+            return value
+        if not isinstance(value, Mapping):
+            return value
+        data = dict(value)
+        job_id = data.pop("job_id", None)
+        identifier = data.get("id")
+        legacy = data.get("legacy_job_id")
+        if identifier is None and isinstance(job_id, str):
+            data["id"] = job_id
+        if legacy is None and isinstance(job_id, str):
+            data["legacy_job_id"] = job_id
+        return data
+
+    @model_serializer(mode="wrap")
+    def _serialise_with_legacy(self, handler: Any) -> Any:
+        payload = handler(self)
+        legacy_identifier = payload.get("legacy_job_id")
+        canonical_identifier = payload.get("id")
+        if legacy_identifier is not None:
+            payload.setdefault("job_id", legacy_identifier)
+        elif canonical_identifier is not None:
+            payload.setdefault("job_id", canonical_identifier)
+        return payload
+
+    @property
+    def job_id(self) -> str:
+        """Return the preferred identifier for backwards compatibility."""
+
+        return self.legacy_job_id or self.id
+
 
 class OptimizerJobResponse(BaseModel):
     """Envelope returned for single job queries."""
@@ -280,13 +318,53 @@ class OptimizerJobListResponse(BaseModel):
 class OptimizerJobResultResponse(BaseModel):
     """Result payload returned for completed jobs."""
 
-    job_id: str = Field(..., description="Identifier of the job that produced the result")
+    model_config = ConfigDict(extra="ignore")
+
+    id: str = Field(..., description="Canonical identifier of the optimizer job")
+    legacy_job_id: str | None = Field(
+        None,
+        description="Legacy identifier previously exposed as job_id",
+    )
     plan_id: str = Field(..., description="Identifier of the plan associated with the job")
     status: str = Field(..., description="Latest status of the job")
     result: OptimizerJobResultPayload = Field(
         ..., description="Result data returned by the optimizer service"
     )
     error: str | None = Field(None, description="Optional failure description")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalise_identifiers(cls, value: Any) -> Any:
+        if isinstance(value, cls):  # pragma: no cover - defensive
+            return value
+        if not isinstance(value, Mapping):
+            return value
+        data = dict(value)
+        job_id = data.pop("job_id", None)
+        identifier = data.get("id")
+        legacy = data.get("legacy_job_id")
+        if identifier is None and isinstance(job_id, str):
+            data["id"] = job_id
+        if legacy is None and isinstance(job_id, str):
+            data["legacy_job_id"] = job_id
+        return data
+
+    @model_serializer(mode="wrap")
+    def _serialise_with_legacy(self, handler: Any) -> Any:
+        payload = handler(self)
+        legacy_identifier = payload.get("legacy_job_id")
+        canonical_identifier = payload.get("id")
+        if legacy_identifier is not None:
+            payload.setdefault("job_id", legacy_identifier)
+        elif canonical_identifier is not None:
+            payload.setdefault("job_id", canonical_identifier)
+        return payload
+
+    @property
+    def job_id(self) -> str:
+        """Return the preferred identifier for backwards compatibility."""
+
+        return self.legacy_job_id or self.id
 
 
 class OptimizerTaskStopResponse(BaseModel):
