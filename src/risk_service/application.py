@@ -117,11 +117,11 @@ def _build_market_data_throttles(
 
 
 def _rule_metadata_factory(
-    symbol: str, timeframe: str | None, rule_ids: frozenset[str]
+    symbol: str, timeframe: str | None, rule_uids: frozenset[str]
 ) -> Mapping[str, str]:
     return {
         "origin": "risk-rules",
-        "rule_count": str(len(rule_ids)),
+        "rule_count": str(len(rule_uids)),
         "symbol": symbol,
         "timeframe": timeframe or "",
     }

@@ -96,7 +96,7 @@ async def test_risk_service_recovers_after_market_data_outage(anyio_backend) -> 
         state_store=RiskStateStore(),
         market_data_helper=bootstrapper,
         repository=StubRiskRepository(
-            [RiskRule(rule_id="risk-1", symbol="ES", atr_params={"timeframe": "1m"})]
+            [RiskRule(uid="risk-1", symbol="ES", atr_params={"timeframe": "1m"})]
         ),
     )
     settings = RiskServiceSettings(
