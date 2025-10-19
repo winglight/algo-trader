@@ -140,10 +140,6 @@ class OptimizerJobSubmission(BaseModel):
     )
     objective: str = Field(default="sharpe", description="Optimisation objective key")
     metadata: Mapping[str, Any] = Field(default_factory=dict)
-    id: str | None = Field(None, description="Optional canonical identifier for the job")
-    optimizer_plan_id: str | None = Field(
-        None, description="Optional canonical optimizer plan identifier"
-    )
     plan_id: str | None = Field(None, description="Optional optimizer plan identifier")
     job_id: str | None = Field(None, description="Optional client-supplied job identifier")
 
@@ -153,8 +149,6 @@ class OptimizerJobSubmission(BaseModel):
             parameter_space=self.parameter_space.to_domain(),
             objective=self.objective,
             metadata=dict(self.metadata),
-            id=self.id,
-            optimizer_plan_id=self.optimizer_plan_id,
             plan_id=self.plan_id,
             job_id=self.job_id,
         )
@@ -183,12 +177,7 @@ class OptimizerJobModel(BaseModel):
 
     id: str
     legacy_job_id: str | None = None
-    optimizer_plan_id: str | None = Field(
-        None, description="Canonical optimizer plan identifier associated with the job"
-    )
-    plan_id: str | None = Field(
-        None, description="Legacy identifier of the plan associated with the job"
-    )
+    plan_id: str = Field(..., description="Identifier of the plan associated with the job")
     strategy_id: str
     objective: str
     status: OptimizerJobStatus
@@ -210,7 +199,6 @@ class OptimizerJobModel(BaseModel):
         return cls(
             id=snapshot.id,
             legacy_job_id=snapshot.legacy_job_id,
-            optimizer_plan_id=snapshot.optimizer_plan_id,
             plan_id=snapshot.plan_id,
             strategy_id=snapshot.strategy_id,
             objective=snapshot.objective,
@@ -237,8 +225,7 @@ class OptimizerJobListResponse(BaseModel):
 
 class OptimizerJobResultResponse(BaseModel):
     id: str
-    optimizer_plan_id: str | None = None
-    plan_id: str | None = None
+    plan_id: str
     status: OptimizerJobStatus
     result: OptimizerJobResultModel
     error: str | None = None
@@ -249,7 +236,6 @@ class OptimizerJobResultResponse(BaseModel):
             raise ValueError("Snapshot does not contain a result")
         return cls(
             id=snapshot.id,
-            optimizer_plan_id=snapshot.optimizer_plan_id,
             plan_id=snapshot.plan_id,
             status=snapshot.status,
             result=OptimizerJobResultModel.from_domain(snapshot.result),
@@ -401,7 +387,6 @@ class OptimizerPlanDataRangeResponse(BaseModel):
 class OptimizerPlanReportModel(BaseModel):
     task_id: str
     state: str
-    optimizer_job_id: str | None = None
     job_id: str | None = None
     created_at: datetime
     completed_at: datetime | None
@@ -414,7 +399,6 @@ class OptimizerPlanReportModel(BaseModel):
         return cls(
             task_id=report.task_id,
             state=report.state,
-            optimizer_job_id=report.optimizer_job_id,
             job_id=report.job_id,
             created_at=report.created_at,
             completed_at=report.completed_at,

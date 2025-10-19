@@ -576,7 +576,6 @@ def _build_job_request_from_plan(plan: OptimizerPlan) -> OptimizerJobRequest:
     if isinstance(raw_metadata, Mapping):
         metadata.update(raw_metadata)
     metadata.setdefault("plan_id", plan.id)
-    metadata.setdefault("optimizer_plan_id", plan.id)
     metadata.setdefault("plan", {"id": plan.id, "name": plan.name})
     metadata.setdefault("strategy", strategy_id)
     metadata.setdefault("symbol", plan.symbol)
@@ -598,7 +597,6 @@ def _build_job_request_from_plan(plan: OptimizerPlan) -> OptimizerJobRequest:
         parameter_space=parameter_space,
         objective=objective,
         metadata=metadata,
-        optimizer_plan_id=plan.id,
         plan_id=plan.id,
     )
 
