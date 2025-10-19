@@ -8,7 +8,7 @@ from typing import Any
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 
 from ..orders import (
     OrderListResponse,
@@ -68,8 +68,16 @@ class OrderResponse(BaseModel):
 class CancelOrderRequest(BaseModel):
     """Payload accepted by the bulk cancel alias endpoint."""
 
-    order_id: int
+    id: int | None = None
+    ib_order_id: str | None = None
+    client_order_id: str | None = None
     reason: str | None = None
+
+    @model_validator(mode="after")
+    def _ensure_identifier(cls, values: "CancelOrderRequest") -> "CancelOrderRequest":
+        if not any((values.id, values.ib_order_id, values.client_order_id)):
+            raise ValueError("at least one identifier must be provided")
+        return values
 
 
 class CancelAllRequest(BaseModel):
@@ -463,12 +471,22 @@ async def cancel_order_alias(
     payload: CancelOrderRequest,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> OrderResponse:
-    return await cancel_order(
-        payload.order_id,
-        request,
-        user,
-        reason=payload.reason,
-    )
+    client = _get_orders_client(request)
+    try:
+        record = await client.cancel_order_by_identifier(
+            id=payload.id,
+            ib_order_id=payload.ib_order_id,
+            client_order_id=payload.client_order_id,
+            reason=payload.reason,
+        )
+    except OrderServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except OrderServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    return OrderResponse(order=record)
 
 
 @router.post(

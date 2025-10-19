@@ -1235,11 +1235,6 @@ def _trade_to_update(trade: Any, source: str, fill: Any | None = None) -> TradeU
     if client_ref not in (None, ""):
         client_order_id = str(client_ref)
 
-    perm_id = _safe_get(order, "permId") or _safe_get(order, "orderId")
-    order_identifier: str | None = None
-    if perm_id not in (None, ""):
-        order_identifier = str(perm_id)
-
     update = TradeUpdate(
         ib_order_id=ib_order_id,
         status=_safe_get(status, "status"),
@@ -1256,7 +1251,6 @@ def _trade_to_update(trade: Any, source: str, fill: Any | None = None) -> TradeU
         event_time=datetime.now(timezone.utc),
         message=None,
         client_order_id=client_order_id,
-        order_id=order_identifier,
     )
 
     message: dict[str, Any] = {
@@ -1266,6 +1260,10 @@ def _trade_to_update(trade: Any, source: str, fill: Any | None = None) -> TradeU
         "contract": _contract_to_dict(contract),
         "commissionReport": _commission_report_to_dict(commission_report),
     }
+
+    perm_id = _safe_get(order, "permId") or _safe_get(order, "orderId")
+    if perm_id not in (None, ""):
+        message["order_identifier"] = str(perm_id)
 
     rejection: dict[str, Any] = {}
     rejection_reasons: list[str] = []

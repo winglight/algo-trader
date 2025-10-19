@@ -3204,6 +3204,8 @@ def test_orders_proxy_routes() -> None:
             return httpx.Response(200, json=listing_payload)
         if request.method == "POST" and request.url.path == "/orders":
             return httpx.Response(201, json={"order": order_record})
+        if request.method == "POST" and request.url.path == "/orders/cancel":
+            return httpx.Response(200, json={"order": order_record})
         if request.method == "DELETE" and request.url.path == "/orders/1":
             return httpx.Response(200, json={"order": order_record})
         if request.method == "POST" and request.url.path == "/orders/cancel_all":
@@ -3260,7 +3262,7 @@ def test_orders_proxy_routes() -> None:
 
         cancel_alias = client.post(
             "/orders/cancel",
-            json={"order_id": 1, "reason": "duplicate"},
+            json={"id": 1, "reason": "duplicate"},
             headers=headers,
         )
         assert cancel_alias.status_code == 200

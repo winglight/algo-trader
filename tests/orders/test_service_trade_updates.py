@@ -26,7 +26,7 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
-async def test_trade_updates_buffer_until_ib_identifier_is_known(
+async def test_trade_updates_apply_with_client_identifier(
     orders_settings_factory,
 ):
     engine, repository = await _create_repository()
@@ -69,13 +69,15 @@ async def test_trade_updates_buffer_until_ib_identifier_is_known(
     )
 
     result = await service.handle_trade_update(early_update)
-    assert result is None
+    assert result is not None
+    assert result.filled_quantity == pytest.approx(5.0)
+    assert result.remaining_quantity == pytest.approx(5.0)
+    assert result.commission == pytest.approx(1.25)
+    assert result.pnl == pytest.approx(2.75)
 
     cache_key = str(early_update.ib_order_id)
-    # Access protected cache for verification within the test.
     async with service._pending_updates_lock:
-        assert cache_key in service._pending_updates
-        assert early_update in service._pending_updates[cache_key]
+        assert cache_key not in service._pending_updates
 
     order_result = OrderResult(
         order_id=3210,
@@ -106,9 +108,6 @@ async def test_trade_updates_buffer_until_ib_identifier_is_known(
     assert final_order.rejection_reason is None
 
     # Access protected cache for verification within the test.
-    async with service._pending_updates_lock:
-        assert cache_key not in service._pending_updates
-
     fill_channel = service._channel(settings.redis_fill_channel)
     fill_messages = [
         message
@@ -117,6 +116,83 @@ async def test_trade_updates_buffer_until_ib_identifier_is_known(
     ]
     assert fill_messages
     assert fill_messages[-1]["fill_delta"] == pytest.approx(5.0)
+
+    await service.shutdown()
+    await engine.dispose()
+
+
+async def test_trade_updates_buffer_with_only_ib_identifier(orders_settings_factory):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=None,
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    submission = OrderSubmission(
+        symbol="MSFT",
+        side=OrderSide.SELL,
+        quantity=4,
+        order_type=OrderType.MARKET,
+    )
+    now = datetime.now(timezone.utc)
+
+    pending_order = await service._create_pending_record(
+        submission,
+        command_id="cmd-ib-only",
+        sec_type="STK",
+        exchange="SMART",
+        tif="DAY",
+        now=now,
+    )
+
+    early_update = TradeUpdate(
+        ib_order_id=4321,
+        status="Filled",
+        filled=4.0,
+        remaining=0.0,
+        commission=2.0,
+        realized_pnl=6.5,
+        event_time=now,
+    )
+
+    result = await service.handle_trade_update(early_update)
+    assert result is None
+
+    cache_key = str(early_update.ib_order_id)
+    async with service._pending_updates_lock:
+        assert cache_key in service._pending_updates
+        assert early_update in service._pending_updates[cache_key]
+
+    order_result = OrderResult(
+        order_id=4321,
+        status="Submitted",
+        filled=0.0,
+        remaining=4.0,
+        avg_fill_price=None,
+        contract={"exchange": "SMART"},
+    )
+
+    final_order = await service._finalise_submission(
+        pending_order,
+        submission,
+        order_result,
+        sec_type="STK",
+        exchange="SMART",
+        tif="DAY",
+    )
+
+    assert final_order.ib_order_id == "4321"
+    assert final_order.filled_quantity == pytest.approx(4.0)
+    assert final_order.remaining_quantity == pytest.approx(0.0)
+    assert final_order.commission == pytest.approx(2.0)
+    assert final_order.pnl == pytest.approx(6.5)
+
+    async with service._pending_updates_lock:
+        assert cache_key not in service._pending_updates
 
     await service.shutdown()
     await engine.dispose()
@@ -168,7 +244,10 @@ async def test_rejected_order_updates_persist_rejection_reason_and_pnl(
     )
 
     result = await service.handle_trade_update(buffered_update)
-    assert result is None
+    assert result is not None
+    assert result.rejection_reason == "insufficient margin"
+    assert result.commission == pytest.approx(4.5)
+    assert result.pnl == pytest.approx(-10.5)
 
     order_result = OrderResult(
         order_id=9876,
