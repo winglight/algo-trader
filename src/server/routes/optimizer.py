@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..optimizer import (
     OptimizerDomCoveragePayload,
@@ -33,7 +33,7 @@ compat_router = APIRouter(prefix="/api", tags=["optimizer"], include_in_schema=F
 class OptimizerJobSubmissionRequest(BaseModel):
     """Payload accepted when submitting optimizer jobs through the proxy."""
 
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
 
     strategy_id: str = Field(..., description="Strategy identifier to optimise")
     parameter_space: OptimizerParameterSpacePayload = Field(
@@ -52,20 +52,47 @@ class OptimizerJobSubmissionRequest(BaseModel):
         None,
         description="Optional optimizer plan identifier to persist with the job",
     )
+    id: str | None = Field(
+        None,
+        description=(
+            "Optional client-specified identifier recognised by the downstream service"
+        ),
+    )
     job_id: str | None = Field(
         None,
-        description="Optional client-specified identifier to use downstream",
+        alias="job_id",
+        description="(deprecated) Legacy client-specified identifier",
     )
 
+    @model_validator(mode="before")
+    @classmethod
+    def _normalise_identifier(cls, value: Any) -> Any:
+        if isinstance(value, cls):  # pragma: no cover - defensive
+            return value
+        if not isinstance(value, dict):
+            return value
+        data = dict(value)
+        identifier = data.get("id")
+        legacy_identifier = data.get("job_id")
+        if identifier is None and isinstance(legacy_identifier, str):
+            data["id"] = legacy_identifier
+        elif isinstance(identifier, str) and "job_id" not in data:
+            data["job_id"] = identifier
+        return data
+
     def to_payload(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "strategy_id": self.strategy_id,
             "parameter_space": self.parameter_space.to_serializable(),
             "objective": self.objective,
             "metadata": dict(self.metadata),
-            "plan_id": self.plan_id,
-            "job_id": self.job_id,
         }
+        if self.plan_id is not None:
+            payload["plan_id"] = self.plan_id
+        job_identifier = self.id or self.job_id
+        if job_identifier:
+            payload["job_id"] = job_identifier
+        return payload
 
 
 class OptimizerPlanMutationRequest(BaseModel):
