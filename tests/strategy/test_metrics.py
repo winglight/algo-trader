@@ -2,7 +2,6 @@ import asyncio
 from datetime import datetime, timedelta
 
 import asyncio
-from datetime import datetime, timedelta
 
 from src.strategy.metrics import (
     FillEvent,
@@ -23,12 +22,12 @@ def test_performance_service_summary_and_listing():
 
     async def scenario():
         strategy_pk = 101
-        slug = "strat"
+        strategy_name = "strat"
         await service.update_on_fill(
             strategy_pk,
-                FillEvent(
-                    strategy_id=strategy_pk,
-                    strategy_name=slug,
+            FillEvent(
+                strategy_id=strategy_pk,
+                strategy_name=strategy_name,
                 timestamp=base_time - timedelta(minutes=10),
                 quantity=1,
                 price=100,
@@ -39,9 +38,9 @@ def test_performance_service_summary_and_listing():
         )
         await service.update_on_fill(
             strategy_pk,
-                FillEvent(
-                    strategy_id=strategy_pk,
-                    strategy_name=slug,
+            FillEvent(
+                strategy_id=strategy_pk,
+                strategy_name=strategy_name,
                 timestamp=base_time - timedelta(minutes=5),
                 quantity=1,
                 price=95,
@@ -89,12 +88,12 @@ def test_metrics_scheduler_refreshes_realtime_metrics():
 
     async def scenario():
         strategy_pk = 202
-        slug = "strat"
+        strategy_name = "strat"
         await service.update_on_fill(
             strategy_pk,
-                FillEvent(
-                    strategy_id=strategy_pk,
-                    strategy_name=slug,
+            FillEvent(
+                strategy_id=strategy_pk,
+                strategy_name=strategy_name,
                 timestamp=base_time,
                 quantity=1,
                 price=101,
