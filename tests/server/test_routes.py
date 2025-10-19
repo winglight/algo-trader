@@ -1100,7 +1100,6 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
     plan_state: dict[str, Any] = {
         "id": "plan-1",
         "name": "Plan Alpha",
-        "strategy": "mean-reversion",
         "symbol": "ESM4",
         "algorithm": "grid",
         "base_metrics": ["sharpe"],
@@ -1179,7 +1178,6 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
             plan_state.update(
                 {
                     "name": payload.get("name", plan_state["name"]),
-                    "strategy": payload.get("strategy", plan_state["strategy"]),
                     "symbol": payload.get("symbol", plan_state["symbol"]),
                     "algorithm": payload.get("algorithm", plan_state["algorithm"]),
                     "base_metrics": payload.get("base_metrics", plan_state["base_metrics"]),
@@ -1883,7 +1881,6 @@ def test_optimizer_proxy_routes(
         "/optimizer/plans",
         json={
             "name": "Plan Beta",
-            "strategy": "mean-reversion",
             "symbol": "ESM4",
             "frequency_minutes": 30,
         },
