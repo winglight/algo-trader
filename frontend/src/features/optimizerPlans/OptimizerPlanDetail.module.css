@@ -322,6 +322,11 @@
   font-size: 13px;
 }
 
+.combinationTable {
+  table-layout: fixed;
+  min-width: 760px;
+}
+
 .reportsTable th,
 .reportsTable td,
 .combinationTable th,
@@ -329,6 +334,52 @@
   padding: 8px 10px;
   border-bottom: 1px solid rgba(148, 163, 184, 0.2);
   text-align: left;
+  vertical-align: middle;
+}
+
+.combinationTable thead th {
+  background-color: rgba(226, 232, 240, 0.35);
+  font-weight: 600;
+  text-align: center;
+  color: var(--color-text-secondary);
+}
+
+.headerCell {
+  position: relative;
+  white-space: nowrap;
+}
+
+.horizonGroupHeader {
+  background-color: rgba(148, 163, 184, 0.15);
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.horizonHeaderButton {
+  justify-content: center;
+  width: 100%;
+}
+
+.dataCell {
+  background-color: #ffffff;
+}
+
+.numericCell {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.indexColumn {
+  width: 80px;
+}
+
+.featureColumn {
+  width: 140px;
+}
+
+.scoreColumn {
+  width: 100px;
 }
 
 .sortableHeader {
