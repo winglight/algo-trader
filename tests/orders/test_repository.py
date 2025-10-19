@@ -29,6 +29,7 @@ async def _setup_repository():
             CREATE TABLE orders (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 ib_order_id TEXT,
+                client_order_id TEXT,
                 symbol TEXT NOT NULL,
                 action TEXT,
                 side TEXT,
@@ -93,6 +94,41 @@ def test_create_and_fetch_order():
         assert fetched is not None
         assert fetched.id == created.id
         assert fetched.status is OrderStatus.SUBMITTED
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_get_by_identifiers_finds_matches():
+    async def scenario():
+        engine, repository = await _setup_repository()
+
+        created = await repository.create(
+            OrderRecord(
+                symbol="MSFT",
+                side=OrderSide.SELL,
+                quantity=5,
+                order_type=OrderType.MARKET,
+                status=OrderStatus.SUBMITTED,
+                ib_order_id="9001",
+                client_order_id="client-9001",
+            )
+        )
+
+        assert created.id is not None
+
+        by_id = await repository.get_by_identifiers(id=created.id)
+        assert by_id is not None
+        assert by_id.id == created.id
+
+        by_ib = await repository.get_by_identifiers(ib_order_id="9001")
+        assert by_ib is not None
+        assert by_ib.id == created.id
+
+        by_client = await repository.get_by_identifiers(client_order_id="client-9001")
+        assert by_client is not None
+        assert by_client.id == created.id
 
         await engine.dispose()
 

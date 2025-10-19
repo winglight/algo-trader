@@ -83,6 +83,7 @@ ORDERS_SCHEMA_SQL = """
 CREATE TABLE orders (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ib_order_id TEXT,
+    client_order_id TEXT,
     symbol TEXT NOT NULL,
     action TEXT,
     side TEXT,
@@ -204,7 +205,30 @@ def test_orders_application_endpoints(orders_settings_factory) -> None:
         assert result["cancelled"] == 1
         assert result["failed"] == []
 
-    assert len(ib_client.cancelled) == 2
+        third = client.post(
+            "/orders",
+            json={
+                "symbol": "TSLA",
+                "side": OrderSide.BUY.value,
+                "quantity": 1,
+                "order_type": OrderType.LIMIT.value,
+                "client_order_id": "7001",
+            },
+        )
+        assert third.status_code == 201
+
+        alias_cancel = client.post(
+            "/orders/cancel",
+            json={
+                "client_order_id": "7001",
+                "reason": "alias",
+            },
+        )
+        assert alias_cancel.status_code == 200
+        alias_payload = alias_cancel.json()["order"]
+        assert alias_payload["status"] == OrderStatus.CANCELLED.value
+
+    assert len(ib_client.cancelled) == 3
     asyncio.run(engine.dispose())
 
 
@@ -275,7 +299,7 @@ def test_cancel_missing_order_returns_404(orders_settings_factory) -> None:
     with client:
         response = client.delete("/orders/999")
         assert response.status_code == 404
-        assert "order 999 not found" in response.json()["detail"]
+        assert response.json()["detail"] == "order not found for identifiers: id=999"
 
     asyncio.run(engine.dispose())
 
