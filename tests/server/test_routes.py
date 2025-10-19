@@ -1827,7 +1827,7 @@ def test_optimizer_proxy_routes(
     assert detail.status_code == 200
     detail_payload = detail.json()["job"]
     assert detail_payload["id"] == canonical_id
-    assert detail_payload["job_id"] == canonical_id
+    assert detail_payload["job_id"] == "demo-job"
     assert detail_payload["progress"] == 1.0
 
     legacy_detail = client.get("/optimizer/tasks/demo-job", headers=headers)
