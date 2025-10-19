@@ -1,6 +1,6 @@
 import React from 'react';
 import { JSDOM } from 'jsdom';
-import { cleanup, render, fireEvent, within } from '@testing-library/react';
+import { cleanup, render, fireEvent, within, waitFor } from '@testing-library/react';
 import { Provider } from 'react-redux';
 import { configureStore } from '@reduxjs/toolkit';
 import { MemoryRouter } from 'react-router-dom';
@@ -96,13 +96,37 @@ const mockParameterGroups = [
   }
 ];
 
+const mockParameterGroupPayloads = mockParameterGroups.map((group) => ({
+  plan_id: group.planId,
+  plan_name: group.planName,
+  symbol: group.symbol,
+  horizon: group.horizon,
+  metrics: {
+    sharpe_ratio: group.metrics.sharpeRatio,
+    total_return: group.metrics.totalReturn,
+    max_drawdown: group.metrics.maxDrawdown,
+    score: group.metrics.score
+  },
+  rankings: {
+    sharpe_ratio: group.rankings.sharpeRatio,
+    total_return: group.rankings.totalReturn,
+    max_drawdown: group.rankings.maxDrawdown
+  }
+}));
+
 void (async () => {
-  // Mock the service function
-  Object.defineProperty(optimizerService, 'listOptimizerParameterGroups', {
-    value: async () => mockParameterGroups,
-    writable: true,
-    configurable: true
-  });
+  const originalFetch = globalThis.fetch;
+  const typedGlobal = globalThis as typeof globalThis & { fetch: typeof fetch };
+  typedGlobal.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : '';
+    if (url.includes('/optimize/parameter-groups')) {
+      return new Response(JSON.stringify({ groups: mockParameterGroupPayloads }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+    throw new Error(`未处理的请求: ${url}`);
+  }) as typeof fetch;
 
   try {
     const view = render(
@@ -115,40 +139,38 @@ void (async () => {
 
     await waitForUpdate();
 
-    assert(view.getByText('优化计划横向对比') !== undefined, '页面应渲染标题');
-    assert(view.getByText('计划一号') !== undefined, '页面应展示返回的数据中的计划名称');
-    assert(view.getByText('Sharpe 1') !== undefined, '页面应显示排名信息');
-    assert(view.getByText('ESM4') !== undefined, '页面应展示标的符号');
+    assert(view.getByText('参数组横评') !== undefined, '页面应渲染标题');
+    await waitFor(() => {
+      assert(view.getByText('计划一号') !== undefined, '页面应展示返回的数据中的计划名称');
+    });
+    await waitFor(() => {
+      assert(view.getByText('ESM4') !== undefined, '页面应展示标的符号');
+    });
 
     const horizonHeading = view.getByRole('heading', { level: 2, name: '1D' });
     const horizonSection = horizonHeading.closest('section');
     assert(horizonSection !== null, '应当找到对应周期的表格区块');
 
-    const resolveFirstRowText = () => {
-      const rows = within(horizonSection as HTMLElement).getAllByRole('row');
-      const firstDataRow = rows[1] ?? null;
-      return firstDataRow?.textContent ?? '';
+    const resolveFirstCardText = () => {
+      const cards = within(horizonSection as HTMLElement).getAllByTestId('plan-aggregate-card');
+      const firstCard = cards[0] ?? null;
+      return firstCard?.textContent ?? '';
     };
 
-    assert(
-      resolveFirstRowText().includes('24.00%'),
-      '应当展示解析后的收益率指标'
-    );
+    assert(resolveFirstCardText().includes('均值 24.00%'), '应当展示收益率均值指标');
 
-    assert(
-      resolveFirstRowText().includes('计划一号'),
-      '默认应按照夏普比率排序，将计划一号置于首行'
-    );
+    assert(resolveFirstCardText().includes('计划一号'), '默认应按照夏普比率均值排序，将计划一号置于首卡');
 
     const drawdownButton = within(horizonSection as HTMLElement).getByRole('button', { name: '最大回撤' });
     fireEvent.click(drawdownButton);
     await waitForUpdate();
 
     assert(
-      resolveFirstRowText().includes('计划二号'),
-      '切换最大回撤排序后应将回撤更小的计划置于首行'
+      resolveFirstCardText().includes('计划二号'),
+      '切换最大回撤排序后应将回撤更小的计划置于首位'
     );
   } finally {
+    typedGlobal.fetch = originalFetch;
     await cleanup();
   }
 })();
