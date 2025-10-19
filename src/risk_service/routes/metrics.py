@@ -42,14 +42,14 @@ async def metrics_summary(request: Request) -> RiskPerformanceSummary:
         "last_event_at": snapshot.last_event_at,
         "tracked_metrics": snapshot.tracked_metrics,
         "rules": {
-            rule_uid: {
+            rule_id: {
                 "events": metrics.event_count,
                 "last_event_at": metrics.last_event_at,
                 "levels": {level.value: count for level, count in metrics.level_counts.items()},
                 "actions": {action.value: count for action, count in metrics.action_counts.items()},
                 "metrics": dict(metrics.metric_totals),
             }
-            for rule_uid, metrics in snapshot.rule_metrics.items()
+            for rule_id, metrics in snapshot.rule_metrics.items()
         },
     }
     health_metrics = service.service_health_metrics()
