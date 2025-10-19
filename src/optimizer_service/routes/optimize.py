@@ -541,7 +541,7 @@ async def run_plan(plan_id: str, request: Request) -> OptimizerPlanRunResponse:
         snapshot = await service.submit_job(job_request)
         report = await store.run_plan(
             plan_id,
-            job_id=snapshot.job_id,
+            job_id=snapshot.id,
             parameter_space=job_request.parameter_space,
         )
     except KeyError as exc:

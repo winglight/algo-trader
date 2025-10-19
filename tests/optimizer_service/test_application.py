@@ -60,7 +60,8 @@ class ImmediateEngine(OptimizerEngine):
         if reporter is not None:
             await reporter.report(0.5, {"evaluations": combos})
         return OptimizerJobResult(
-            job_id=task.job_id,
+            id=task.id,
+            legacy_job_id=task.legacy_job_id,
             best_parameters=dict(task.parameter_space.first_parameters()),
             metrics={"score": combos, "objective": task.objective},
             samples=combos,
@@ -108,7 +109,7 @@ def test_optimizer_application_endpoints() -> None:
         response = client.post("/optimizer/tasks", json=payload)
         assert response.status_code == 202
         job = response.json()["job"]
-        job_id = job["job_id"]
+        job_id = job["id"]
         assert job["plan_id"] == "app-plan"
 
         deadline = time.time() + 2.0
@@ -131,7 +132,7 @@ def test_optimizer_application_endpoints() -> None:
         listing = client.get("/optimizer/tasks")
         assert listing.status_code == 200
         items = listing.json()["items"]
-        assert any(item["job_id"] == job_id for item in items)
+        assert any(item["id"] == job_id for item in items)
 
         result_response = client.get(f"/optimizer/tasks/{job_id}/result")
         assert result_response.status_code == 200
