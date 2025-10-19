@@ -8,6 +8,7 @@ import logging
 from typing import Any, Callable, Dict, Iterable, List, Mapping, MutableMapping, Optional, Sequence
 
 from .schedule import StrategyRuntimeConfig, StrategySchedule, TimeWindow
+from .types import StrategyIdentifier
 
 __all__ = [
     "StrategyError",
@@ -34,6 +35,7 @@ class BaseStrategy:
     runtime_config: StrategyRuntimeConfig | None = None
     enabled: bool = True
     active: bool = False
+    identifier: StrategyIdentifier | None = None
     strategy_manager: "StrategyManager" | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
