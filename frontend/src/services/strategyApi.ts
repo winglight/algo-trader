@@ -110,6 +110,16 @@ export interface StrategyListResponse {
   strategies: StrategyRecordPayload[];
 }
 
+export interface StrategyMutationWarningPayload {
+  code: string;
+  message: string;
+}
+
+export interface StrategyMutationResponse {
+  strategy: StrategyRecordPayload;
+  warnings?: StrategyMutationWarningPayload[] | null;
+}
+
 export interface StrategyOrderPayload {
   order_id?: string | null;
   strategy_id?: string | null;
@@ -1769,21 +1779,21 @@ export const getStrategyCandlesSnapshot = async (
 export const createStrategyRequest = async (
   token: string,
   payload: StrategyMutationPayload
-): Promise<StrategyRecordPayload> => {
+): Promise<StrategyMutationResponse> => {
   const body = toStrategyMutationBody(payload);
-  const response = await requestJson<{ strategy: StrategyRecordPayload }>('/strategy', token, {
+  const response = await requestJson<StrategyMutationResponse>('/strategy', token, {
     method: 'POST',
     body: JSON.stringify(body)
   });
-  return response.strategy;
+  return response;
 };
 
 export const updateStrategyRequest = async (
   token: string,
   params: { strategyId: string; payload: StrategyMutationPayload }
-): Promise<StrategyRecordPayload> => {
+): Promise<StrategyMutationResponse> => {
   const body = toStrategyMutationBody(params.payload);
-  const response = await requestJson<{ strategy: StrategyRecordPayload }>(
+  const response = await requestJson<StrategyMutationResponse>(
     `/strategy/${params.strategyId}`,
     token,
     {
@@ -1791,7 +1801,7 @@ export const updateStrategyRequest = async (
       body: JSON.stringify(body)
     }
   );
-  return response.strategy;
+  return response;
 };
 
 export const getStrategyDetailSnapshot = async (
