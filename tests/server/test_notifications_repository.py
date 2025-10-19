@@ -24,13 +24,15 @@ async def test_notification_repository_crud_flow(anyio_backend: str) -> None:
 
     first = await manager.push("Alpha alert", level="info")
     second = await manager.push("Beta warning", level="warning")
-    assert first.db_id is not None and second.db_id is not None
-    assert first.to_dict()["db_id"] == first.db_id
+    assert first.id is not None and first.id.isdigit()
+    assert second.id is not None and second.id.isdigit()
+    payload = first.to_dict()
+    assert payload["id"] == first.id
 
     cold_start_manager = NotificationManager(repository=repository, max_size=5)
     persisted = await cold_start_manager.list()
     assert {item.id for item in persisted} == {second.id, first.id}
-    assert all(item.db_id is not None for item in persisted)
+    assert all(item.id is not None and item.id.isdigit() for item in persisted)
 
     total, unread = await manager.stats()
     assert total == 2
