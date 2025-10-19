@@ -38,7 +38,7 @@ interface WebSocketEnvelope {
 }
 
 interface RiskEventPayload {
-  rule_id: string;
+  rule_uid: string;
   symbol: string;
   message: string;
   level: string;
@@ -57,8 +57,8 @@ const DEFAULT_POLL_INTERVAL = 20000;
 const DEFAULT_EVENTS_LIMIT = 30;
 
 const toRiskEvent = (payload: RiskEventPayload): RiskEventItem => ({
-  id: `${payload.rule_id}:${payload.created_at}`,
-  ruleId: payload.rule_id,
+  id: `${payload.rule_uid}:${payload.created_at}`,
+  ruleId: payload.rule_uid,
   symbol: payload.symbol,
   level: payload.level,
   message: payload.message,
