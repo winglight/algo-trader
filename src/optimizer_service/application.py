@@ -14,6 +14,13 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from ..app_logging.environment import build_logging_config
 from ..app_logging.setup import setup_logging
+from ..common.service_config import (
+    ServiceConfigMetadata,
+    ServiceRedisConfig,
+    ServiceRestConfig,
+    build_service_metadata,
+    resolve_service_base_url,
+)
 from ..database.engine import AsyncEngine, create_async_engine
 from ..database.settings import DatabaseSettings
 from ..queue_manager.queue import TaskQueue
@@ -65,12 +72,42 @@ def _build_database_factory_from_env(env: Mapping[str, str]) -> Callable[[], Asy
 
 
 def _build_registration_metadata(settings: OptimizerServiceSettings) -> dict[str, str]:
-    metadata: dict[str, str] = {"version": settings.version}
-    if settings.docs_url:
-        metadata["docs_url"] = settings.docs_url
-    if settings.openapi_url:
-        metadata["openapi_url"] = settings.openapi_url
-    return metadata
+    rest_config = ServiceRestConfig(
+        base_url=resolve_service_base_url(
+            settings.service_registry_url,
+            settings.service_registry_scheme,
+            settings.service_registry_host,
+            settings.service_registry_port,
+        )
+    )
+    redis_channels = {
+        key: value
+        for key, value in {
+            "progress": settings.progress_channel,
+            "results": settings.result_channel,
+        }.items()
+        if value
+    }
+    redis_config = None
+    if redis_channels:
+        redis_config = ServiceRedisConfig(channels=redis_channels)
+
+    config_metadata = ServiceConfigMetadata(rest=rest_config, redis=redis_config)
+    extra_metadata: dict[str, str] = {}
+    if settings.service_registry_restart_mode:
+        extra_metadata["restart_mode"] = settings.service_registry_restart_mode
+    if settings.service_registry_docker_container:
+        extra_metadata["docker_container"] = settings.service_registry_docker_container
+    if settings.service_registry_docker_host:
+        extra_metadata["docker_host"] = settings.service_registry_docker_host
+
+    return build_service_metadata(
+        version=settings.version,
+        docs_url=settings.docs_url,
+        openapi_url=settings.openapi_url,
+        config=config_metadata,
+        extra_metadata=extra_metadata or None,
+    )
 
 
 def create_app(
