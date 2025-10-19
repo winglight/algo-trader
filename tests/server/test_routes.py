@@ -47,7 +47,7 @@ from server.market_data import (
     MarketDataSubscriptionStopRequest,
 )
 from server.orders import OrderServiceClient
-from server.optimizer import OptimizerServiceClient
+from server.optimizer import OptimizerServiceClient, OptimizerServiceResponseError
 from server.pricing import PriceNormalizer
 from server.risk import RiskServiceClient
 from server.strategy import StrategyServiceClient
@@ -1169,6 +1169,39 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
             if symbol == "MISSING":
                 return httpx.Response(404, json={"detail": "symbol not found"})
             return httpx.Response(200, json=data_range_payload)
+        if request.url.path == "/optimize/parameter-groups" and request.method == "GET":
+            payload = {
+                "groups": {
+                    "1h": [
+                        {
+                            "planId": plan_state["id"],
+                            "planName": plan_state["name"],
+                            "symbol": plan_state["symbol"],
+                            "horizon": "1h",
+                            "topBySharpe": {
+                                "combinationIndex": 1,
+                                "parameters": {"lookback": 5},
+                                "sharpe": 1.5,
+                                "totalReturn": 0.2,
+                                "maxDrawdown": -0.1,
+                                "horizonSharpeRatio": 1.4,
+                            },
+                            "metrics": {
+                                "sharpeRatio": 1.5,
+                                "totalReturn": 0.2,
+                                "maxDrawdown": -0.1,
+                                "score": 92.0,
+                            },
+                            "rankings": {
+                                "sharpeRatio": 1,
+                                "totalReturn": 2,
+                                "maxDrawdown": 3,
+                            },
+                        }
+                    ]
+                }
+            }
+            return httpx.Response(200, json=payload)
         if request.url.path == "/optimize/plans" and request.method == "GET":
             if plan_deleted["value"]:
                 return httpx.Response(200, json={"plans": []})
@@ -1911,6 +1944,17 @@ def test_optimizer_proxy_routes(
     assert data_range.json()["start_date"] == "2024-06-01"
     assert data_range.json()["end_date"] == "2024-06-14"
 
+    parameter_groups = client.get(
+        "/optimizer/parameter-groups",
+        headers=headers,
+    )
+    assert parameter_groups.status_code == 200
+    groups_payload = parameter_groups.json()
+    assert "1h" in groups_payload["groups"]
+    group_entry = groups_payload["groups"]["1h"][0]
+    assert group_entry["planId"] == plan_id
+    assert group_entry["rankings"]["sharpeRatio"] == 1
+
     plan_start = client.post(f"/optimizer/plans/{plan_id}/start", headers=headers)
     assert plan_start.status_code == 200
     assert plan_start.json()["plan"]["is_active"] is True
@@ -1936,6 +1980,10 @@ def test_optimizer_proxy_routes(
     after_delete = client.get("/optimizer/plans", headers=headers)
     assert after_delete.status_code == 200
     assert after_delete.json()["plans"] == []
+
+    compat_groups = client.get("/api/parameter-groups", headers=headers)
+    assert compat_groups.status_code == 200
+    assert compat_groups.json() == groups_payload
 
     compat_listing = client.get("/api/optimizer/tasks", headers=headers)
     assert compat_listing.status_code == 200
@@ -2000,6 +2048,14 @@ def test_optimizer_proxy_routes(
         if entry["path"] == "/optimize/metadata" and entry["method"] == "GET"
     )
     assert metadata_entry["params"] == {}
+
+    parameter_group_entries = [
+        entry
+        for entry in captured
+        if entry["path"] == "/optimize/parameter-groups" and entry["method"] == "GET"
+    ]
+    assert len(parameter_group_entries) >= 2
+    assert parameter_group_entries[0]["params"] == {}
 
     range_entry = next(
         entry
@@ -2106,6 +2162,29 @@ def test_optimizer_plan_data_range_not_found(
     )
     assert missing.status_code == 404
     assert missing.json()["detail"] == "symbol not found"
+
+
+def test_optimizer_parameter_groups_downstream_error(
+    optimizer_app: tuple[TestClient, list[dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _ = optimizer_app
+    token = _login_token(client)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    async def _raise_error(self: OptimizerServiceClient) -> None:
+        raise OptimizerServiceResponseError(502, "downstream error")
+
+    monkeypatch.setattr(
+        OptimizerServiceClient,
+        "list_parameter_groups",
+        _raise_error,
+    )
+
+    response = client.get("/optimizer/parameter-groups", headers=headers)
+
+    assert response.status_code == 502
+    assert response.json()["detail"] == "downstream error"
 
 
 def test_system_logs_returns_paginated_entries(

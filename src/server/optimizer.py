@@ -11,6 +11,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_valid
 
 __all__ = [
     "OptimizerDomCoveragePayload",
+    "OptimizerParameterGroupCombination",
+    "OptimizerParameterGroupEntry",
+    "OptimizerParameterGroupMetrics",
+    "OptimizerParameterGroupRankings",
+    "OptimizerParameterGroupsResponse",
     "OptimizerMetadataResponse",
     "OptimizerJobPayload",
     "OptimizerJobListResponse",
@@ -403,6 +408,80 @@ class OptimizerMetadataResponse(BaseModel):
     )
 
 
+class OptimizerParameterGroupCombination(BaseModel):
+    """Summary of a single parameter combination for comparison tables."""
+
+    combination_index: int | None = Field(default=None, alias="combinationIndex")
+    feature: str | None = None
+    parameters: Mapping[str, Any] = Field(default_factory=dict)
+    sharpe: float | None = Field(default=None, alias="sharpe")
+    total_return: float | None = Field(default=None, alias="totalReturn")
+    max_drawdown: float | None = Field(default=None, alias="maxDrawdown")
+    horizon_average_return: float | None = Field(
+        default=None, alias="horizonAverageReturn"
+    )
+    horizon_total_return: float | None = Field(default=None, alias="horizonTotalReturn")
+    horizon_hit_rate: float | None = Field(default=None, alias="horizonHitRate")
+    horizon_sharpe_ratio: float | None = Field(default=None, alias="horizonSharpeRatio")
+    horizon_max_drawdown: float | None = Field(default=None, alias="horizonMaxDrawdown")
+    score: float | None = Field(default=None, alias="score")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class OptimizerParameterGroupMetrics(BaseModel):
+    """Aggregated performance metrics for a plan/horizon pair."""
+
+    sharpe_ratio: float | None = Field(default=None, alias="sharpeRatio")
+    total_return: float | None = Field(default=None, alias="totalReturn")
+    max_drawdown: float | None = Field(default=None, alias="maxDrawdown")
+    score: float | None = Field(default=None, alias="score")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class OptimizerParameterGroupRankings(BaseModel):
+    """Rankings of a plan relative to others for key metrics."""
+
+    sharpe_ratio: int | None = Field(default=None, alias="sharpeRatio")
+    total_return: int | None = Field(default=None, alias="totalReturn")
+    max_drawdown: int | None = Field(default=None, alias="maxDrawdown")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class OptimizerParameterGroupEntry(BaseModel):
+    """Aggregated optimiser results for a plan at a specific horizon."""
+
+    plan_id: str = Field(alias="planId")
+    plan_name: str = Field(alias="planName")
+    symbol: str
+    horizon: str
+    top_by_sharpe: OptimizerParameterGroupCombination | None = Field(
+        default=None, alias="topBySharpe"
+    )
+    top_by_return: OptimizerParameterGroupCombination | None = Field(
+        default=None, alias="topByReturn"
+    )
+    top_by_drawdown: OptimizerParameterGroupCombination | None = Field(
+        default=None, alias="topByDrawdown"
+    )
+    metrics: OptimizerParameterGroupMetrics = Field(
+        default_factory=OptimizerParameterGroupMetrics
+    )
+    rankings: OptimizerParameterGroupRankings = Field(
+        default_factory=OptimizerParameterGroupRankings
+    )
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class OptimizerParameterGroupsResponse(BaseModel):
+    """Response payload containing optimiser comparison groups."""
+
+    groups: dict[str, list[OptimizerParameterGroupEntry]] = Field(default_factory=dict)
+
+
 class OptimizerPlanPayload(BaseModel):
     """Representation of optimisation plan metadata."""
 
@@ -712,6 +791,12 @@ class OptimizerServiceClient:
             params={"symbol": symbol},
         )
         return OptimizerPlanDataRangePayload.model_validate(response)
+
+    async def list_parameter_groups(self) -> OptimizerParameterGroupsResponse:
+        """Fetch optimiser parameter comparison groups from the downstream service."""
+
+        response = await self._request("GET", "/optimize/parameter-groups")
+        return OptimizerParameterGroupsResponse.model_validate(response)
 
     async def _ensure_client(self) -> httpx.AsyncClient:
         if self._client is None:
