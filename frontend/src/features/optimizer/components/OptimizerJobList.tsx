@@ -17,6 +17,9 @@ interface OptimizerJobListProps {
   onReloadDomCoverage?: () => void;
   onSelect: (jobId: string) => void;
   showDomCoverage?: boolean;
+  onDelete?: (jobId: string) => void;
+  deletionStatus?: Record<string, RequestStatus>;
+  deletionError?: Record<string, string | undefined>;
 }
 
 const statusClassName: Record<OptimizerJobItem['status'], string> = {
@@ -128,7 +131,10 @@ function OptimizerJobList({
   domCoverageError,
   onReloadDomCoverage,
   onSelect,
-  showDomCoverage = true
+  showDomCoverage = true,
+  onDelete,
+  deletionStatus = {},
+  deletionError = {}
 }: OptimizerJobListProps) {
   const latestCoverage = domCoverage[0] ?? null;
   const coverageSummary = coverageStatusSummary(domCoverageStatus, latestCoverage, domCoverageError);
@@ -205,17 +211,53 @@ function OptimizerJobList({
           jobs.map((job) => {
             const isSelected = job.id === selectedId;
             const statusClass = statusClassName[job.status] ?? styles.statusPending;
+            const currentDeletionStatus = deletionStatus[job.id];
+            const currentDeletionError = deletionError[job.id];
+            const isDeleting = currentDeletionStatus === 'loading';
+            const deleteFailed = currentDeletionStatus === 'failed';
             return (
-              <button
+              <div
                 key={job.id}
-                type="button"
+                role="button"
+                tabIndex={0}
+                aria-pressed={isSelected}
                 className={`${styles.item} ${isSelected ? styles.selected : ''}`}
                 onClick={() => onSelect(job.id)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    onSelect(job.id);
+                  }
+                }}
               >
                 <div className={styles.rowHeader}>
-                  <span className={styles.jobId}>{job.id}</span>
-                  <span className={`${styles.status} ${statusClass}`}>{statusLabel[job.status]}</span>
+                  <div className={styles.rowHeaderMain}>
+                    <span className={styles.jobId}>{job.id}</span>
+                    <span className={`${styles.status} ${statusClass}`}>{statusLabel[job.status]}</span>
+                  </div>
+                  {onDelete ? (
+                    <div className={styles.rowHeaderActions}>
+                      <button
+                        type="button"
+                        className={`${styles.deleteButton} ${isDeleting ? styles.deleteButtonBusy : ''}`}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          if (!isDeleting) {
+                            onDelete(job.id);
+                          }
+                        }}
+                        disabled={isDeleting}
+                      >
+                        {isDeleting ? '删除中...' : '删除任务'}
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
+                {deleteFailed ? (
+                  <div className={styles.deleteError} role="status">
+                    删除失败：{currentDeletionError ?? '请稍后重试'}
+                  </div>
+                ) : null}
                 <div className={styles.metaRow}>
                   <span>策略：{job.strategyId}</span>
                   <span className={styles.separator}>·</span>
@@ -233,7 +275,7 @@ function OptimizerJobList({
                   <span className={styles.progressLabel}>{formatProgress(job.progress)}</span>
                 </div>
                 <div className={styles.footerRow}>最近更新：{formatTimestamp(job.updatedAt)}</div>
-              </button>
+              </div>
             );
           })
         )}

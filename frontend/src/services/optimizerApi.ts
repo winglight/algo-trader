@@ -226,6 +226,11 @@ export interface StopOptimizerTaskResponsePayload {
   status?: string | null;
 }
 
+export interface DeleteOptimizerTaskResponsePayload {
+  deleted?: boolean | string | null;
+  status?: string | null;
+}
+
 export interface GenerateOptimizerStrategyParams {
   strategyName: string;
   planId?: string | null;
@@ -1392,6 +1397,23 @@ export const stopOptimizerTask = async (token: string, taskId: string): Promise<
     return status;
   }
   return true;
+};
+
+export const deleteOptimizerTask = async (token: string, taskId: string): Promise<boolean> => {
+  const response = await requestJson<DeleteOptimizerTaskResponsePayload>(
+    `/optimizer/tasks/${encodeURIComponent(taskId)}`,
+    token,
+    { method: 'DELETE' }
+  );
+  const deleted = toBoolean(response.deleted);
+  if (deleted !== null) {
+    return deleted;
+  }
+  const status = toBoolean(response.status);
+  if (status !== null) {
+    return status;
+  }
+  throw new OptimizerApiError('优化器服务未确认任务删除状态');
 };
 
 export const generateOptimizerStrategy = async (

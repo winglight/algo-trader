@@ -6,6 +6,7 @@ import type {
   OptimizerJobStatus
 } from '@features/optimizer/types';
 import {
+  deleteOptimizerJobThunk,
   loadOptimizerDomCoverage,
   loadOptimizerJobResult,
   loadOptimizerJobs,
@@ -25,6 +26,8 @@ interface OptimizerState {
   domCoverageError?: string;
   domCoverageJobId?: string | null;
   domCoverageSymbol?: string | null;
+  jobDeletionStatus: Record<string, RequestStatus>;
+  jobDeletionError: Record<string, string | undefined>;
 }
 
 const initialState: OptimizerState = {
@@ -35,7 +38,9 @@ const initialState: OptimizerState = {
   domCoverage: [],
   domCoverageStatus: 'idle',
   domCoverageJobId: null,
-  domCoverageSymbol: null
+  domCoverageSymbol: null,
+  jobDeletionStatus: {},
+  jobDeletionError: {}
 };
 
 const sortJobs = (jobs: OptimizerJobItem[]): void => {
@@ -80,6 +85,13 @@ const mergeJob = (
 const applyJobList = (state: OptimizerState, jobs: OptimizerJobItem[]) => {
   state.jobs = [...jobs];
   sortJobs(state.jobs);
+  const jobIdSet = new Set(state.jobs.map((job) => job.id));
+  state.jobDeletionStatus = Object.fromEntries(
+    Object.entries(state.jobDeletionStatus).filter(([jobId]) => jobIdSet.has(jobId))
+  );
+  state.jobDeletionError = Object.fromEntries(
+    Object.entries(state.jobDeletionError).filter(([jobId]) => jobIdSet.has(jobId))
+  );
   if (state.selectedJobId && !state.jobs.some((job) => job.id === state.selectedJobId)) {
     state.selectedJobId = state.jobs[0]?.id ?? null;
   }
@@ -208,6 +220,34 @@ const optimizerSlice = createSlice({
         state.domCoverageError = action.error.message;
         state.domCoverage = [];
         state.domCoverageJobId = action.meta.arg.jobId;
+      })
+      .addCase(deleteOptimizerJobThunk.pending, (state, action) => {
+        const jobId = action.meta.arg.jobId;
+        state.jobDeletionStatus[jobId] = 'loading';
+        state.jobDeletionError[jobId] = undefined;
+      })
+      .addCase(deleteOptimizerJobThunk.fulfilled, (state, action) => {
+        const jobId = action.payload.jobId;
+        state.jobDeletionStatus[jobId] = 'succeeded';
+        state.jobDeletionError[jobId] = undefined;
+        state.jobs = state.jobs.filter((job) => job.id !== jobId);
+        if (state.selectedJobId === jobId) {
+          state.selectedJobId = state.jobs[0]?.id ?? null;
+        }
+        if (state.domCoverageJobId === jobId) {
+          state.domCoverage = [];
+          state.domCoverageStatus = 'idle';
+          state.domCoverageError = undefined;
+          state.domCoverageJobId = null;
+          state.domCoverageSymbol = null;
+        }
+        delete state.jobDeletionStatus[jobId];
+        delete state.jobDeletionError[jobId];
+      })
+      .addCase(deleteOptimizerJobThunk.rejected, (state, action) => {
+        const jobId = action.meta.arg.jobId;
+        state.jobDeletionStatus[jobId] = 'failed';
+        state.jobDeletionError[jobId] = action.error.message;
       });
   }
 });
