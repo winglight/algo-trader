@@ -86,16 +86,11 @@ class StrategyRecord:
         if self.db_id is None:
             object.__setattr__(self, "db_id", self.id)
 
-    @property
-    def strategy_id(self) -> str:
-        """Backward compatible alias for the strategy id."""
 
-        return str(self.id)
 
     def to_config(self) -> StrategyConfigModel:
         return StrategyConfigModel(
             id=self.id,
-            strategy_id=str(self.id),
             strategy_type=self.strategy_type,
             strategy_origin=self.strategy_origin,
             title=self.title,
@@ -503,21 +498,31 @@ class StrategyRepository(BaseRepository):
                     updated_at,
                 ]
             )
+            
+            # Execute INSERT statement
+            placeholders = ", ".join(["?"] * len(columns))
+            insert_sql = f"INSERT INTO strategies ({', '.join(columns)}) VALUES ({placeholders})"
+            insert_result = await self.execute(insert_sql, values)
+            identifier = insert_result.lastrowid
 
+        # Get the final record
+        record = None
         if identifier is not None:
             record = await self.get_record(identifier)
         if record is None:  # pragma: no cover - defensive
-            raise RuntimeError(f"Strategy {slug} was not persisted")
+            strategy_title = config.title or "Unknown"
+            raise RuntimeError(f"Strategy '{strategy_title}' was not persisted")
         return record
 
-    async def get(self, strategy_id: int | str) -> StrategyConfigModel | None:
-        record = await self.get_record(strategy_id)
+    async def get(self, record_id: int) -> StrategyConfigModel | None:
+        record = await self.get_record(record_id)
         if record is None:
             return None
         return record.to_config()
 
-    async def get_record(self, strategy_id: int | str) -> StrategyRecord | None:
-        row = await self.fetch_one("SELECT * FROM strategies WHERE id = ?", (int(strategy_id),))
+    async def get_record(self, record_id: int) -> StrategyRecord | None:
+        row = await self.fetch_one("SELECT * FROM strategies WHERE id = ?", (record_id,))
+        
         if row is None:
             return None
         return self._row_to_record(row)
@@ -528,8 +533,8 @@ class StrategyRepository(BaseRepository):
         )
         return [self._row_to_record(row) for row in rows]
 
-    async def delete(self, strategy_id: int | str) -> bool:
-        result = await self.execute("DELETE FROM strategies WHERE id = ?", (int(strategy_id),))
+    async def delete(self, record_id: int) -> bool:
+        result = await self.execute("DELETE FROM strategies WHERE id = ?", (record_id,))
         return bool(result.rowcount)
 
     @staticmethod

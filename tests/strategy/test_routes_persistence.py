@@ -48,10 +48,7 @@ def test_strategy_routes_persist_configuration() -> None:
     app.state.strategy_risk_repository = risk_repository
 
     client = TestClient(app)
-    strategy_id = "strat-persist"
-
     create_payload = {
-        "strategy_id": strategy_id,
         "strategy_type": "dom_momentum",
         "title": "DOM Persisted",
         "symbol": "MNQ",
@@ -61,8 +58,8 @@ def test_strategy_routes_persist_configuration() -> None:
         "file_path": "strategies/custom/dom_persisted.py",
     }
 
-    def _fetch_config() -> StrategyConfigModel:
-        record = asyncio.run(repository.get_record_by_slug(strategy_id))
+    def _fetch_config(record_id: int) -> StrategyConfigModel:
+        record = asyncio.run(repository.get_record(record_id))
         assert record is not None
         config = record.to_config()
         assert isinstance(config.id, int)
@@ -72,10 +69,11 @@ def test_strategy_routes_persist_configuration() -> None:
     with client:
         created = client.post("/strategies", json=create_payload)
         assert created.status_code == 201
+        created_payload = created.json()
+        record_id = created_payload["strategy"]["id"]
 
-        stored = _fetch_config()
+        stored = _fetch_config(record_id)
         assert isinstance(stored.id, int)
-        record_id = stored.id
         assert stored.parameters["pressure_threshold"] == 120.0
         assert stored.parameters["symbol"] == "MNQ"
         assert stored.file_path == "strategies/custom/dom_persisted.py"
@@ -91,7 +89,7 @@ def test_strategy_routes_persist_configuration() -> None:
         updated = client.put(f"/strategies/{record_id}", json=update_payload)
         assert updated.status_code == 200
 
-        stored_after_full_update = _fetch_config()
+        stored_after_full_update = _fetch_config(record_id)
         persisted_id = stored_after_full_update.id
         assert stored_after_full_update.parameters["pressure_threshold"] == 150.0
         assert stored_after_full_update.parameters["symbol"] == "ES"
@@ -103,7 +101,7 @@ def test_strategy_routes_persist_configuration() -> None:
         )
         assert update.status_code == 200
 
-        stored_after_update = _fetch_config()
+        stored_after_update = _fetch_config(record_id)
         persisted_id = stored_after_update.id
         assert stored_after_update.parameters["order_quantity"] == 5.0
 
@@ -111,7 +109,7 @@ def test_strategy_routes_persist_configuration() -> None:
         assert detail.status_code == 200
         detail_payload = detail.json()
         config_payload = detail_payload["config"]
-        assert config_payload["name"] == strategy_id
+        assert config_payload["name"] == "DOM Persisted"
         assert isinstance(config_payload["id"], int)
         assert config_payload["id"] == persisted_id
         assert detail_payload["runtime"]["trigger_count"] == stored_after_update.trigger_count
@@ -220,7 +218,7 @@ def test_strategy_routes_persist_configuration() -> None:
 
         delete = client.delete(f"/strategies/{record_id}")
         assert delete.status_code == 200
-        assert asyncio.run(repository.get_record_by_slug(strategy_id)) is None
+        assert asyncio.run(repository.get_record(record_id)) is None
 
     asyncio.run(runner.shutdown())
     asyncio.run(resources.metrics_scheduler.shutdown())
