@@ -708,7 +708,7 @@ async def test_market_data_client_handles_no_data_snapshots() -> None:
 @pytest.fixture()
 def risk_app() -> Iterator[TestClient]:
     rule_payload = {
-        "rule_uid": "1",
+        "rule_id": "1",
         "symbol": "MNQ",
         "enabled": True,
         "position_limit": {"max_net": 10},
@@ -721,7 +721,7 @@ def risk_app() -> Iterator[TestClient]:
     }
 
     event_payload = {
-        "rule_uid": "1",
+        "rule_id": "1",
         "symbol": "MNQ",
         "message": "position limit exceeded",
         "level": "critical",
@@ -743,14 +743,14 @@ def risk_app() -> Iterator[TestClient]:
             return httpx.Response(200, json={"items": [rule_payload]})
         if request.url.path == "/risk/rules" and request.method == "POST":
             body = json.loads(request.content.decode())
-            if "rule_uid" not in body:
-                body["rule_uid"] = rule_payload["rule_uid"]
+            if "rule_id" not in body:
+                body["rule_id"] = rule_payload["rule_id"]
             return httpx.Response(201, json={"rule": {**rule_payload, **body}})
         if request.url.path == "/risk/rules/1" and request.method == "GET":
             return httpx.Response(200, json={"rule": rule_payload})
         if request.url.path == "/risk/rules/1" and request.method == "PUT":
             payload = json.loads(request.content.decode())
-            assert payload["rule_uid"] == "1"
+            assert payload["rule_id"] == "1"
             return httpx.Response(200, json={"rule": payload})
         if request.url.path == "/risk/rules/1" and request.method == "DELETE":
             return httpx.Response(status_code=204)
@@ -1433,7 +1433,7 @@ def test_risk_proxy_routes(risk_app: TestClient) -> None:
     list_response = risk_app.get("/risk/rules", headers=headers)
     assert list_response.status_code == 200
     list_payload = list_response.json()["items"][0]
-    assert list_payload["rule_uid"] == "1"
+    assert list_payload["rule_id"] == "1"
     assert list_payload["symbol"] == "MNQ"
     assert list_payload["stop_loss_price"] == pytest.approx(12250.0)
     assert list_payload["take_profit_price"] == pytest.approx(12750.0)
@@ -1469,7 +1469,7 @@ def test_risk_proxy_routes(risk_app: TestClient) -> None:
     assert create_without_id.status_code == 201
 
     update_payload = {
-        "rule_uid": "1",
+        "rule_id": "1",
         "symbol": "MNQ",
         "enabled": False,
         "position_limit": {"max_net": 5},

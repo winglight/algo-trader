@@ -112,14 +112,14 @@ class RiskEngine:
     def list_rules(self) -> Sequence[RiskRule]:
         return tuple(self._rules.values())
 
-    def get_rule(self, rule_uid: str) -> RiskRule | None:
+    def get_rule(self, rule_id: str) -> RiskRule | None:
         """Return a rule by its identifier if present."""
 
-        return self._rules.get(rule_uid)
+        return self._rules.get(rule_id)
 
     def upsert_rule(self, rule: RiskRule) -> None:
-        self._rules[rule.uid] = rule
-        self._state.setdefault(rule.uid, _RuleState())
+        self._rules[rule.rule_id] = rule
+        self._state.setdefault(rule.rule_id, _RuleState())
 
     def replace_rules(self, rules: Sequence[RiskRule]) -> None:
         """Replace the managed rule set with ``rules`` and reset state."""
@@ -127,16 +127,16 @@ class RiskEngine:
         new_rules: dict[str, RiskRule] = {}
         new_state: dict[str, _RuleState] = {}
         for rule in rules:
-            new_rules[rule.uid] = rule
-            state = self._state.get(rule.uid, _RuleState())
+            new_rules[rule.rule_id] = rule
+            state = self._state.get(rule.rule_id, _RuleState())
             state.reset()
-            new_state[rule.uid] = state
+            new_state[rule.rule_id] = state
         self._rules = new_rules
         self._state = new_state
 
-    def remove_rule(self, rule_uid: str) -> None:
-        self._rules.pop(rule_uid, None)
-        self._state.pop(rule_uid, None)
+    def remove_rule(self, rule_id: str) -> None:
+        self._rules.pop(rule_id, None)
+        self._state.pop(rule_id, None)
 
     def evaluate_order(self, context: OrderEvaluationContext) -> RiskDecision:
         events: list[RiskEvent] = []
@@ -210,7 +210,7 @@ class RiskEngine:
             "projected_position": self._project_position(context),
         }
         return RiskEvent(
-            rule_uid=rule.uid,
+            rule_id=rule.rule_id,
             symbol=context.symbol,
             message=message,
             level=self.settings.violation_event_level,
@@ -222,7 +222,7 @@ class RiskEngine:
     def _check_position_rule(
         self, rule: RiskRule, context: PositionRiskContext
     ) -> Sequence[RiskEvent]:
-        state = self._state.setdefault(rule.uid, _RuleState())
+        state = self._state.setdefault(rule.rule_id, _RuleState())
         now = datetime.now(timezone.utc)
         quantity = context.quantity
         events: list[RiskEvent] = []
@@ -293,7 +293,7 @@ class RiskEngine:
             if not state.missing_loss_limit_warned:
                 logger.warning(
                     "Trailing risk rule %s is missing a positive loss_limit; trailing stop disabled",
-                    rule.uid,
+                    rule.rule_id,
                 )
                 state.missing_loss_limit_warned = True
         else:
@@ -422,7 +422,7 @@ class RiskEngine:
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug(
                 "Static exits evaluation | rule=%s symbol=%s price=%s avg_cost=%s quantity=%s",
-                rule.uid,
+                rule.rule_id,
                 context.symbol,
                 price,
                 context.avg_cost,
@@ -445,7 +445,7 @@ class RiskEngine:
                 triggered = price <= threshold + tolerance
                 logger.debug(
                     "Static stop-loss check | rule=%s symbol=%s side=long price=%s threshold=%s comparator='<=', candidates=%s triggered=%s",
-                    rule.uid,
+                    rule.rule_id,
                     context.symbol,
                     price,
                     threshold,
@@ -476,7 +476,7 @@ class RiskEngine:
                 triggered = price >= threshold - tolerance
                 logger.debug(
                     "Static take-profit check | rule=%s symbol=%s side=long price=%s threshold=%s comparator='>=', candidates=%s triggered=%s",
-                    rule.uid,
+                    rule.rule_id,
                     context.symbol,
                     price,
                     threshold,
@@ -509,7 +509,7 @@ class RiskEngine:
                 triggered = price >= threshold - tolerance
                 logger.debug(
                     "Static stop-loss check | rule=%s symbol=%s side=short price=%s threshold=%s comparator='>=', candidates=%s triggered=%s",
-                    rule.uid,
+                    rule.rule_id,
                     context.symbol,
                     price,
                     threshold,
@@ -540,7 +540,7 @@ class RiskEngine:
                 triggered = price <= threshold + tolerance
                 logger.debug(
                     "Static take-profit check | rule=%s symbol=%s side=short price=%s threshold=%s comparator='<=', candidates=%s triggered=%s",
-                    rule.uid,
+                    rule.rule_id,
                     context.symbol,
                     price,
                     threshold,
@@ -611,7 +611,7 @@ class RiskEngine:
             )
             logger.debug(
                 "Trailing threshold resolved | rule=%s symbol=%s side=long price=%s loss_threshold=%s profit_threshold=%s percent_candidate=%s",
-                rule.uid,
+                rule.rule_id,
                 context.symbol,
                 price,
                 loss_threshold,
@@ -675,7 +675,7 @@ class RiskEngine:
             triggered = stop_crossed or stop_near
             logger.debug(
                 "Trailing stop evaluation | rule=%s symbol=%s side=long price=%s comparator='<=', stop_price=%s candidate_stop=%s floor=%s triggered=%s stop_crossed=%s stop_near=%s",
-                rule.uid,
+                rule.rule_id,
                 context.symbol,
                 price,
                 stop_price,
@@ -729,7 +729,7 @@ class RiskEngine:
             )
             logger.debug(
                 "Trailing threshold resolved | rule=%s symbol=%s side=short price=%s loss_threshold=%s profit_threshold=%s percent_candidate=%s",
-                rule.uid,
+                rule.rule_id,
                 context.symbol,
                 price,
                 loss_threshold,
@@ -793,7 +793,7 @@ class RiskEngine:
             triggered = stop_crossed or stop_near
             logger.debug(
                 "Trailing stop evaluation | rule=%s symbol=%s side=short price=%s comparator='>=', stop_price=%s candidate_stop=%s ceiling=%s triggered=%s stop_crossed=%s stop_near=%s",
-                rule.uid,
+                rule.rule_id,
                 context.symbol,
                 price,
                 stop_price,
@@ -857,7 +857,7 @@ class RiskEngine:
             triggered = price <= stop_price + tolerance
             logger.debug(
                 "ATR trailing stop check | rule=%s symbol=%s side=long price=%s threshold_price=%s comparator='<=', threshold=%s triggered=%s",
-                rule.uid,
+                rule.rule_id,
                 context.symbol,
                 price,
                 stop_price,
@@ -892,7 +892,7 @@ class RiskEngine:
             triggered = price >= stop_price - tolerance
             logger.debug(
                 "ATR trailing stop check | rule=%s symbol=%s side=short price=%s threshold_price=%s comparator='>=', threshold=%s triggered=%s",
-                rule.uid,
+                rule.rule_id,
                 context.symbol,
                 price,
                 stop_price,
@@ -974,7 +974,7 @@ class RiskEngine:
                 if math.isfinite(value) and value > 0:
                     logger.debug(
                         "Resolved ATR multiplier from trailing config | rule=%s multiplier=%s",
-                        rule.uid,
+                        rule.rule_id,
                         value,
                     )
                     return value
@@ -999,20 +999,20 @@ class RiskEngine:
             if logger.isEnabledFor(logging.DEBUG):
                 logger.debug(
                     "Resolved ATR multiplier | rule=%s source=%s -> None",
-                    rule.uid,
+                    rule.rule_id,
                     params,
                 )
             return None
         if not math.isfinite(candidate) or candidate <= 0:
             logger.debug(
                 "Resolved ATR multiplier rejected | rule=%s value=%s",
-                rule.uid,
+                rule.rule_id,
                 candidate,
             )
             return None
         logger.debug(
             "Resolved ATR multiplier | rule=%s value=%s",
-            rule.uid,
+            rule.rule_id,
             candidate,
         )
         return candidate
@@ -1059,7 +1059,7 @@ class RiskEngine:
             "excess": excess,
         }
         return RiskEvent(
-            rule_uid=rule.uid,
+            rule_id=rule.rule_id,
             symbol=context.symbol,
             message=message,
             level=self.settings.warning_event_level,
@@ -1098,7 +1098,7 @@ class RiskEngine:
                     continue
                 metrics[key] = value
         return RiskEvent(
-            rule_uid=rule.uid,
+            rule_id=rule.rule_id,
             symbol=context.symbol,
             message=message,
             level=level or self.settings.violation_event_level,

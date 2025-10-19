@@ -53,7 +53,7 @@
 
 ```json
 {
-    "rule_uid": "ES_ATR",
+  "rule_id": "ES_ATR",
   "symbol": "ES",
   "rule_type": "atr_trailing",
   "trailing_stop": {
