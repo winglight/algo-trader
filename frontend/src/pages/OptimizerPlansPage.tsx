@@ -82,7 +82,7 @@ function OptimizerPlansPage() {
             onClick: () => navigate('/optimizer/plans/new')
           },
           {
-            label: '计划对比',
+            label: '参数组横评',
             variant: 'outline',
             onClick: () => navigate('/optimizer/compare')
           }
