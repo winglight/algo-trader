@@ -1039,7 +1039,7 @@ def strategy_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
 @pytest.fixture()
 def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
     job_payload = {
-        "id": "job-123",
+        "id": "101",
         "legacy_job_id": "demo-job",
         "plan_id": "plan-1",
         "strategy_id": "mean-reversion",
@@ -1792,13 +1792,15 @@ def test_optimizer_proxy_routes(
             "objective": "sharpe",
             "metadata": {"requested_by": "qa", "plan_id": "plan-1"},
             "plan_id": "plan-1",
-            "id": "job-123",
+            "id": "101",
         },
         headers=headers,
     )
     assert submission.status_code == 202
     job_payload = submission.json()["job"]
-    assert job_payload["id"] == "job-123"
+    canonical_id = job_payload["id"]
+    assert canonical_id == "101"
+    assert canonical_id.isdigit()
     assert job_payload["legacy_job_id"] == "demo-job"
     assert job_payload["job_id"] == "demo-job"
     assert job_payload["plan_id"] == "plan-1"
@@ -1812,27 +1814,35 @@ def test_optimizer_proxy_routes(
 
     listing = client.get("/optimizer/tasks", headers=headers)
     assert listing.status_code == 200
-    assert listing.json()["items"]
+    listing_items = listing.json()["items"]
+    assert listing_items
+    assert listing_items[0]["id"] == canonical_id
+    assert listing_items[0]["legacy_job_id"] == "demo-job"
+    assert listing_items[0]["job_id"] == "demo-job"
 
-    detail = client.get("/optimizer/tasks/job-123", headers=headers)
+    detail = client.get(f"/optimizer/tasks/{canonical_id}", headers=headers)
     assert detail.status_code == 200
-    assert detail.json()["job"]["progress"] == 1.0
+    detail_payload = detail.json()["job"]
+    assert detail_payload["id"] == canonical_id
+    assert detail_payload["job_id"] == canonical_id
+    assert detail_payload["progress"] == 1.0
 
     legacy_detail = client.get("/optimizer/tasks/demo-job", headers=headers)
     assert legacy_detail.status_code == 200
-    assert legacy_detail.json()["job"]["id"] == "job-123"
+    assert legacy_detail.json()["job"]["id"] == canonical_id
 
-    result = client.get("/optimizer/tasks/job-123/result", headers=headers)
+    result = client.get(f"/optimizer/tasks/{canonical_id}/result", headers=headers)
     assert result.status_code == 200
     result_payload = result.json()
-    assert result_payload["id"] == "job-123"
+    assert result_payload["id"] == canonical_id
+    assert result_payload["id"].isdigit()
     assert result_payload["legacy_job_id"] == "demo-job"
     assert result_payload["job_id"] == "demo-job"
     assert result_payload["result"]["best_parameters"]["lookback"] == 5
     assert result_payload["plan_id"] == "plan-1"
 
     stop_response = client.post(
-        "/optimizer/tasks/job-123/stop",
+        f"/optimizer/tasks/{canonical_id}/stop",
         headers=headers,
     )
     assert stop_response.status_code == 200
@@ -1925,7 +1935,9 @@ def test_optimizer_proxy_routes(
     compat_items = compat_listing.json().get("items", [])
     assert compat_items and compat_items[0]["plan_id"] == "plan-1"
     assert compat_items[0]["job_id"] == "demo-job"
-    assert compat_items[0]["id"] == "job-123"
+    assert compat_items[0]["legacy_job_id"] == "demo-job"
+    assert compat_items[0]["id"] == canonical_id
+    assert compat_items[0]["id"].isdigit()
 
     compat_metadata = client.get("/api/optimizer/metadata", headers=headers)
     assert compat_metadata.status_code == 200
@@ -1944,7 +1956,7 @@ def test_optimizer_proxy_routes(
     assert submit_entry["json"]["parameter_space"] == {"base": {"lookback": [5, 10]}, "features": {}}
     assert submit_entry["json"]["plan_id"] == "plan-1"
     assert submit_entry["json"]["metadata"]["plan_id"] == "plan-1"
-    assert submit_entry["json"]["job_id"] == "job-123"
+    assert submit_entry["json"]["job_id"] == "101"
 
     coverage_entry = next(
         entry
@@ -1971,7 +1983,7 @@ def test_optimizer_proxy_routes(
     stop_entry = next(
         entry
         for entry in captured
-        if entry["path"] == "/optimizer/tasks/job-123/stop" and entry["method"] == "POST"
+        if entry["path"] == f"/optimizer/tasks/{job_payload['id']}/stop" and entry["method"] == "POST"
     )
     assert stop_entry["path"].endswith("/stop")
 
