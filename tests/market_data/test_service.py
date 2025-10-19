@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from datetime import date, datetime, timedelta, timezone
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -15,6 +16,7 @@ from src.market_data import (
     RealTimeDataUnavailableError,
 )
 from src.market_data.service import _infer_future_expiry, _format_ib_timestamp
+from src.ib.client import _build_realtime_price
 from src.ib.market_data import DOMLevel, DOMSnapshot, HistoricalBar, RealTimePrice
 
 
@@ -525,6 +527,96 @@ async def test_market_data_service_publishes_depth_and_price(
     latest_price = await service.get_latest_price(price_id)
     assert latest_dom == dom_payload
     assert latest_price == price_payload
+
+    await service.shutdown()
+
+
+@pytest.mark.anyio
+async def test_price_tick_sentinel_values_are_dropped(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {
+            "MARKET_DATA_DOM_THROTTLE_SECONDS": 0.0,
+            "MARKET_DATA_PRICE_THROTTLE_SECONDS": 0.0,
+            "MARKET_DATA_AUTO_RESTART": False,
+        }
+    )
+    publisher = RecordingPublisher()
+    fake_ib = FakeIBClient()
+    service = MarketDataService(
+        settings,
+        ib_client_factory=lambda: fake_ib,
+        publisher=publisher,
+    )
+
+    subscription = MarketDataSubscription(
+        symbol="AAPL",
+        sec_type="STK",
+        exchange="NASDAQ",
+        currency="USD",
+        contract="AAPL-CONTRACT",
+        enable_dom=False,
+        enable_ticker=True,
+    )
+
+    result = await service.upsert_subscription(subscription)
+    sub_id = result.subscription_id
+
+    await fake_ib.wait_for_price("AAPL-CONTRACT")
+
+    raw_ticker = SimpleNamespace(
+        contract=SimpleNamespace(symbol="AAPL"),
+        bid=-1,
+        ask=-1,
+        last=-1,
+        lastSize=-1,
+        close=-1,
+        bidSize=-1,
+        askSize=-1,
+        open=-1,
+        high=-1,
+        low=-1,
+        volume=-1,
+    )
+    price_tick = _build_realtime_price(raw_ticker)
+
+    assert price_tick.bid is None
+    assert price_tick.ask is None
+    assert price_tick.last is None
+    assert price_tick.last_size is None
+    assert price_tick.close is None
+    assert price_tick.bid_size is None
+    assert price_tick.ask_size is None
+    assert price_tick.open is None
+    assert price_tick.high is None
+    assert price_tick.low is None
+    assert price_tick.volume is None
+
+    await fake_ib.push_price("AAPL-CONTRACT", price_tick)
+
+    await asyncio.sleep(0.05)
+
+    assert len(publisher.messages) == 1
+    channel, payload = publisher.messages[0]
+    expected_channel = f"{settings.redis_channel_prefix}{settings.redis_ticker_channel}"
+    assert channel == expected_channel
+    assert payload["subscription_id"] == sub_id
+    assert payload["symbol"] == "AAPL"
+    assert payload["bid"] is None
+    assert payload["ask"] is None
+    assert payload["last"] is None
+    assert payload["last_size"] is None
+    assert payload["close"] is None
+    assert payload["bid_size"] is None
+    assert payload["ask_size"] is None
+    assert payload["open"] is None
+    assert payload["high"] is None
+    assert payload["low"] is None
+    assert payload["volume"] is None
+
+    latest_price = await service.get_latest_price(sub_id)
+    assert latest_price == payload
 
     await service.shutdown()
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import sys
 import logging
 import time
@@ -1562,6 +1563,17 @@ def _optional_float(value: Any) -> float | None:
         return None
 
 
+def _optional_price(value: Any) -> float | None:
+    result = _optional_float(value)
+    if result is None:
+        return None
+    if not math.isfinite(result):
+        return None
+    if result < 0:
+        return None
+    return result
+
+
 def _optional_int(value: Any) -> int | None:
     if value is None:
         return None
@@ -1865,18 +1877,18 @@ def _build_realtime_price(ticker: Any) -> RealTimePrice:
     symbol = getattr(contract, "symbol", None) if contract else None
     return RealTimePrice(
         symbol=symbol or "",
-        bid=_optional_float(getattr(ticker, "bid", None)),
-        ask=_optional_float(getattr(ticker, "ask", None)),
-        last=_optional_float(getattr(ticker, "last", None)),
-        last_size=_optional_float(getattr(ticker, "lastSize", None)),
-        close=_optional_float(getattr(ticker, "close", None)),
+        bid=_optional_price(getattr(ticker, "bid", None)),
+        ask=_optional_price(getattr(ticker, "ask", None)),
+        last=_optional_price(getattr(ticker, "last", None)),
+        last_size=_optional_price(getattr(ticker, "lastSize", None)),
+        close=_optional_price(getattr(ticker, "close", None)),
         timestamp=datetime.now(timezone.utc),
-        bid_size=_optional_float(getattr(ticker, "bidSize", None)),
-        ask_size=_optional_float(getattr(ticker, "askSize", None)),
-        open=_optional_float(getattr(ticker, "open", None)),
-        high=_optional_float(getattr(ticker, "high", None)),
-        low=_optional_float(getattr(ticker, "low", None)),
-        volume=_optional_float(getattr(ticker, "volume", None)),
+        bid_size=_optional_price(getattr(ticker, "bidSize", None)),
+        ask_size=_optional_price(getattr(ticker, "askSize", None)),
+        open=_optional_price(getattr(ticker, "open", None)),
+        high=_optional_price(getattr(ticker, "high", None)),
+        low=_optional_price(getattr(ticker, "low", None)),
+        volume=_optional_price(getattr(ticker, "volume", None)),
     )
 
 
