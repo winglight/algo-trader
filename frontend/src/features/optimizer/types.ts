@@ -49,6 +49,7 @@ export interface OptimizerJobResultSnapshot {
 
 export interface OptimizerJobItem {
   id: string;
+  legacyJobId: string | null;
   planId: string;
   strategyId: string;
   objective: string;
