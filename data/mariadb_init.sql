@@ -123,7 +123,6 @@ CREATE TABLE IF NOT EXISTS optimizer_plans (
 
 CREATE TABLE IF NOT EXISTS notifications (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    notification_id VARCHAR(64) NOT NULL,
     message TEXT NOT NULL,
     level VARCHAR(32) NOT NULL DEFAULT 'info',
     category VARCHAR(64) NOT NULL DEFAULT 'general',
@@ -132,8 +131,7 @@ CREATE TABLE IF NOT EXISTS notifications (
     is_read TINYINT(1) NOT NULL DEFAULT 0,
     read_at DATETIME NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    CONSTRAINT uq_notifications_notification_id UNIQUE KEY (notification_id)
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 );
 
 CREATE INDEX idx_notifications_created_at ON notifications (created_at);
