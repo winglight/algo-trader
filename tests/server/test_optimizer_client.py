@@ -4,6 +4,7 @@ from pydantic import ValidationError
 
 from server.optimizer import (
     OptimizerMetadataResponse,
+    OptimizerParameterGroupsResponse,
     OptimizerPlanDataRangePayload,
     OptimizerServiceClient,
     OptimizerServiceResponseError,
@@ -97,3 +98,77 @@ async def test_optimizer_client_get_plan_data_range_not_found() -> None:
         await client.aclose()
 
     assert excinfo.value.status_code == 404
+
+
+@pytest.mark.anyio
+async def test_optimizer_client_list_parameter_groups_validates_response() -> None:
+    payload = {
+        "groups": {
+            "1h": [
+                {
+                    "planId": "plan-1",
+                    "planName": "Plan Alpha",
+                    "symbol": "ES",
+                    "horizon": "1h",
+                    "topBySharpe": {
+                        "combinationIndex": 1,
+                        "parameters": {"alpha": 0.1},
+                        "sharpe": 1.2,
+                        "totalReturn": 0.35,
+                        "maxDrawdown": -0.05,
+                        "horizonSharpeRatio": 1.15,
+                    },
+                    "metrics": {
+                        "sharpeRatio": 1.2,
+                        "totalReturn": 0.35,
+                        "maxDrawdown": -0.05,
+                        "score": 82.5,
+                    },
+                    "rankings": {
+                        "sharpeRatio": 1,
+                        "totalReturn": 2,
+                        "maxDrawdown": 3,
+                    },
+                }
+            ]
+        }
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/optimize/parameter-groups"
+        return httpx.Response(200, json=payload)
+
+    client = OptimizerServiceClient(
+        "http://optimizer-service",
+        transport=httpx.MockTransport(handler),
+    )
+
+    try:
+        response = await client.list_parameter_groups()
+    finally:
+        await client.aclose()
+
+    assert isinstance(response, OptimizerParameterGroupsResponse)
+    assert "1h" in response.groups
+    entry = response.groups["1h"][0]
+    assert entry.plan_id == "plan-1"
+    assert entry.metrics.sharpe_ratio == pytest.approx(1.2)
+    assert entry.rankings.max_drawdown == 3
+
+
+@pytest.mark.anyio
+async def test_optimizer_client_list_parameter_groups_invalid_payload_raises() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/optimize/parameter-groups"
+        return httpx.Response(200, json={"groups": ["invalid"]})
+
+    client = OptimizerServiceClient(
+        "http://optimizer-service",
+        transport=httpx.MockTransport(handler),
+    )
+
+    try:
+        with pytest.raises(ValidationError):
+            await client.list_parameter_groups()
+    finally:
+        await client.aclose()
