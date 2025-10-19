@@ -71,6 +71,7 @@ def test_strategy_routes_persist_configuration() -> None:
         assert created.status_code == 201
 
         stored = _fetch_config()
+        assert isinstance(stored.id, int)
         assert stored.parameters["pressure_threshold"] == 120.0
         assert stored.parameters["symbol"] == "MNQ"
         assert stored.file_path == "strategies/custom/dom_persisted.py"
@@ -103,7 +104,9 @@ def test_strategy_routes_persist_configuration() -> None:
         detail = client.get(f"/strategies/{strategy_id}")
         assert detail.status_code == 200
         detail_payload = detail.json()
-        assert detail_payload["config"]["strategy_id"] == strategy_id
+        config_payload = detail_payload["config"]
+        assert config_payload["name"] == strategy_id
+        assert isinstance(config_payload["id"], int)
         assert detail_payload["runtime"]["trigger_count"] == stored_after_update.trigger_count
         assert detail_payload["risk"] is None
         assert detail_payload["config"]["file_path"] == "strategies/custom/dom_persisted_updated.py"
