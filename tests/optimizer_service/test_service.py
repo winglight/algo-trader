@@ -363,3 +363,112 @@ async def test_service_startup_restores_plan_identifier() -> None:
     assert reloaded.plan_id == "plan-xyz"
 
     await engine.dispose()
+
+
+@pytest.mark.anyio("asyncio")
+async def test_delete_job_removes_snapshot_and_plan_report() -> None:
+    db_settings = DatabaseSettings(dsn="sqlite+memory://")
+    engine = create_async_engine(db_settings)
+
+    async with engine.begin() as session:
+        await session.execute(OPTIMIZER_JOBS_SCHEMA)
+
+    repository = OptimizerJobRepository(engine.session_factory())
+    plan_repository = InMemoryPlanRepository()
+    plan_store = OptimizerPlanStore(plan_repository)
+    await plan_store.startup()
+
+    plan = await plan_store.create_plan({"name": "Plan", "symbol": "ES", "algorithm": "grid"})
+
+    settings = OptimizerServiceSettings()
+    service = OptimizerService(
+        settings=settings,
+        repository=repository,
+        plan_store=plan_store,
+    )
+
+    request = OptimizerJobRequest(
+        strategy_id="mean-reversion",
+        parameter_space=OptimizerParameterSpace(base={"alpha": [0.1]}, features={}),
+        metadata={"plan_id": plan.id},
+        plan_id=plan.id,
+    )
+
+    snapshot = await service.submit_job(request)
+    await plan_store.run_plan(plan.id, job_id=snapshot.id, parameter_space=request.parameter_space)
+
+    deleted = await service.delete_job(snapshot.id)
+    assert deleted is True
+    assert await service.get_job(snapshot.id) is None
+    assert await repository.get(snapshot.id) is None
+
+    reports = await plan_store.list_reports(plan.id)
+    assert reports[0].state == "deleted"
+
+    await engine.dispose()
+
+
+@pytest.mark.anyio("asyncio")
+async def test_delete_job_supports_legacy_identifier() -> None:
+    db_settings = DatabaseSettings(dsn="sqlite+memory://")
+    engine = create_async_engine(db_settings)
+
+    async with engine.begin() as session:
+        await session.execute(OPTIMIZER_JOBS_SCHEMA)
+
+    repository = OptimizerJobRepository(engine.session_factory())
+    plan_repository = InMemoryPlanRepository()
+    plan_store = OptimizerPlanStore(plan_repository)
+    await plan_store.startup()
+
+    plan = await plan_store.create_plan({"name": "Plan", "symbol": "ES", "algorithm": "grid"})
+
+    service = OptimizerService(
+        settings=OptimizerServiceSettings(),
+        repository=repository,
+        plan_store=plan_store,
+    )
+
+    request = OptimizerJobRequest(
+        strategy_id="mean-reversion",
+        parameter_space=OptimizerParameterSpace(base={"alpha": [0.1]}, features={}),
+        metadata={"plan_id": plan.id},
+        plan_id=plan.id,
+        job_id="legacy-123",
+    )
+
+    snapshot = await service.submit_job(request)
+    await plan_store.run_plan(plan.id, job_id=snapshot.id, parameter_space=request.parameter_space)
+
+    deleted = await service.delete_job("legacy-123")
+    assert deleted is True
+    assert await repository.get(snapshot.id) is None
+
+    await engine.dispose()
+
+
+@pytest.mark.anyio("asyncio")
+async def test_delete_job_running_job_is_rejected() -> None:
+    service = OptimizerService(settings=OptimizerServiceSettings())
+
+    request = OptimizerJobRequest(
+        strategy_id="mean-reversion",
+        parameter_space=OptimizerParameterSpace(base={"alpha": [0.1]}, features={}),
+        metadata={"plan_id": "plan-running"},
+        plan_id="plan-running",
+    )
+
+    snapshot = await service.submit_job(request)
+
+    async with service._lock:  # type: ignore[attr-defined]
+        record = service._jobs[snapshot.id]  # type: ignore[attr-defined]
+        record.status = OptimizerJobStatus.RUNNING
+
+    with pytest.raises(ValueError, match="currently running"):
+        await service.delete_job(snapshot.id)
+
+
+@pytest.mark.anyio("asyncio")
+async def test_delete_job_missing_identifier_returns_false() -> None:
+    service = OptimizerService(settings=OptimizerServiceSettings())
+    assert await service.delete_job("unknown") is False
