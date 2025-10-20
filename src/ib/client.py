@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import logging
 import math
 import sys
-import logging
+import threading
 import time
 from collections import deque
 from contextlib import suppress
@@ -14,6 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, Mapping, TypeVar
 
+from concurrent.futures import ThreadPoolExecutor
 from ib_async import IB, Order
 
 from .config import IBGatewaySettings
@@ -34,6 +36,9 @@ from ..orders.trade_update import TradeUpdate
 
 T = TypeVar("T")
 CallRunner = Callable[[Callable[[IB], T], IB], Awaitable[T]]
+
+
+_EXECUTOR_THREAD_STATE = threading.local()
 
 
 def _coerce_ib_datetime(value: datetime | str | None) -> str:
@@ -95,6 +100,11 @@ class IBAsyncClient:
         self._call_runner = call_runner
         self._ib: IB | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._sync_executor: ThreadPoolExecutor | None = ThreadPoolExecutor(
+            max_workers=1,
+            thread_name_prefix="ib-async-client",
+        )
+        self._executor_loop: asyncio.AbstractEventLoop | None = None
         self._connect_lock = asyncio.Lock()
         self._connected = asyncio.Event()
         self._client_id = settings.client_id
@@ -195,7 +205,7 @@ class IBAsyncClient:
                         with suppress(Exception):
                             error_event -= error_handler  # type: ignore[operator]
                     with suppress(Exception):
-                        await asyncio.to_thread(ib.disconnect)
+                        await self._run_in_sync_executor(lambda client: client.disconnect(), ib)
 
                     if self._should_retry_with_client_id_fallback(error_records, exc):
                         if auto_offset <= _AUTO_CLIENT_ID_RETRY_LIMIT:
@@ -256,23 +266,23 @@ class IBAsyncClient:
     async def disconnect(self) -> None:
         """Disconnect from the gateway."""
 
+        ib: IB | None = None
         async with self._connect_lock:
-            if not self._connected.is_set():
-                return
-
-            ib = self._ib
-            self._ib = None
-            self._connected.clear()
+            if self._connected.is_set():
+                ib = self._ib
+                self._ib = None
+                self._connected.clear()
 
         if ib is not None:
             self._remove_order_listeners(ib)
-            await asyncio.to_thread(ib.disconnect)
+            await self._run_in_sync_executor(lambda client: client.disconnect(), ib)
             LOGGER.debug(
                 "Disconnected from IB gateway: host=%s port=%s client_id=%s",
                 self._settings.host,
                 self._settings.port,
                 self._client_id,
             )
+        await self._shutdown_sync_executor()
 
     async def reconnect(self) -> None:
         LOGGER.debug(
@@ -1036,9 +1046,7 @@ class IBAsyncClient:
                     if callable(wait_async):
                         await wait_async()
                     elif callable(wait_sync):
-                        await asyncio.to_thread(
-                            _run_with_new_event_loop, lambda _: wait_sync(), ib
-                        )
+                        await self._run_in_sync_executor(lambda _: wait_sync(), ib)
                     else:
                         break
                 except Exception:  # pragma: no cover - defensive wait guard
@@ -1269,6 +1277,39 @@ class IBAsyncClient:
     async def _run_with_ib_async(self, func: Callable[[IB], Awaitable[T]]) -> T:
         return await self._execute_with_reconnect_async(func)
 
+    def _ensure_sync_executor(self) -> ThreadPoolExecutor:
+        executor = self._sync_executor
+        if executor is None:
+            executor = ThreadPoolExecutor(
+                max_workers=1,
+                thread_name_prefix="ib-async-client",
+            )
+            self._sync_executor = executor
+        return executor
+
+    async def _run_in_sync_executor(self, func: Callable[[IB], T], ib: IB) -> T:
+        loop = asyncio.get_running_loop()
+        executor = self._ensure_sync_executor()
+        return await loop.run_in_executor(
+            executor,
+            _run_ib_call_in_executor,
+            func,
+            ib,
+            self,
+        )
+
+    async def _shutdown_sync_executor(self) -> None:
+        executor = self._sync_executor
+        if executor is None:
+            return
+        loop = asyncio.get_running_loop()
+        try:
+            await loop.run_in_executor(executor, _shutdown_executor_loop, self)
+        finally:
+            executor.shutdown(wait=True)
+            self._sync_executor = None
+            self._executor_loop = None
+
     async def _execute_with_reconnect_sync(self, func: Callable[[IB], T]) -> T:
         last_exc: Exception | None = None
         for attempt in range(2):
@@ -1278,19 +1319,7 @@ class IBAsyncClient:
             try:
                 if self._call_runner is not None:
                     return await self._call_runner(func, ib)
-                # Execute blocking ib_async calls in a background thread so that any
-                # nested event loops (``IB._run``) do not interfere with the currently
-                # running asyncio loop. The synchronous ``ib_async`` helpers expect an
-                # event loop to be present in the executing thread. ``asyncio.to_thread``
-                # runs the callable in a worker thread that lacks a loop by default,
-                # which leads to ``RuntimeError: There is no current event loop`` when
-                # ``ib_async.util.run`` internally calls ``asyncio.ensure_future``.
-                #
-                # To keep the behaviour thread-safe we spin up a dedicated event loop
-                # for the worker thread, invoke the callable, and then tear the loop
-                # down again. This mirrors the expectations of the ``ib_async`` sync
-                # APIs without blocking the main asyncio loop.
-                return await asyncio.to_thread(_run_with_new_event_loop, func, ib)
+                return await self._run_in_sync_executor(func, ib)
             except ConnectionError as exc:
                 last_exc = exc
                 LOGGER.warning(
@@ -1723,23 +1752,44 @@ def _hashable_marker(value: Any) -> Any:
         return value
 
 
-def _run_with_new_event_loop(func: Callable[[IB], T], ib: IB) -> T:
-    loop = asyncio.new_event_loop()
+def _run_ib_call_in_executor(
+    func: Callable[[IB], T], ib: IB, client: "IBAsyncClient"
+) -> T:
+    loop = getattr(_EXECUTOR_THREAD_STATE, "loop", None)
+    if loop is None or loop.is_closed():
+        loop = asyncio.new_event_loop()
+        _EXECUTOR_THREAD_STATE.loop = loop
+        client._executor_loop = loop
+    asyncio.set_event_loop(loop)
     try:
-        asyncio.set_event_loop(loop)
         return func(ib)
     finally:
-        try:
-            if sys.version_info >= (3, 7):
-                # Best-effort cleanup for asynchronous generators that might
-                # have been scheduled by ``ib_async`` helpers.
-                loop.run_until_complete(loop.shutdown_asyncgens())
-        except RuntimeError:
-            # The loop may already be closed or not running; ignore cleanup
-            # failures so the original result bubbles up unchanged.
-            pass
+        asyncio.set_event_loop(None)
+
+
+def _shutdown_executor_loop(client: "IBAsyncClient") -> None:
+    loop = getattr(_EXECUTOR_THREAD_STATE, "loop", None)
+    if loop is None:
+        loop = client._executor_loop
+    if loop is None:
+        return
+    if loop.is_closed():
+        _EXECUTOR_THREAD_STATE.loop = None
+        if client._executor_loop is loop:
+            client._executor_loop = None
+        return
+    try:
+        asyncio.set_event_loop(loop)
+        if sys.version_info >= (3, 7):
+            loop.run_until_complete(loop.shutdown_asyncgens())
+    except RuntimeError:
+        pass
+    finally:
         asyncio.set_event_loop(None)
         loop.close()
+    _EXECUTOR_THREAD_STATE.loop = None
+    if client._executor_loop is loop:
+        client._executor_loop = None
 
 
 def _safe_get(obj: Any, attr: str) -> Any:
