@@ -1,6 +1,6 @@
 import asyncio
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 import pytest
 
@@ -72,20 +72,24 @@ class FakeConnectionManager:
 
 
 @dataclass
-@dataclass
 class FakeContract:
     symbol: str
     exchange: str = ""
+    primaryExchange: Optional[str] = None
 
 
 class FakeContracts:
-    def get_future_contract(self, symbol: str, exchange: str = "CME") -> FakeContract:
-        return FakeContract(symbol=symbol, exchange=exchange)
+    def __init__(self) -> None:
+        self.stock_requests: list[tuple[str, str]] = []
 
-    def get_stock_contract(self, symbol: str) -> FakeContract:
-        # Stocks default to SMART routing in production, so mirror that here to
-        # cover smart-depth auto-detection.
-        return FakeContract(symbol=symbol, exchange="SMART")
+    def get_future_contract(self, symbol: str, exchange: str = "CME") -> FakeContract:
+        return FakeContract(symbol=symbol, exchange=exchange, primaryExchange=exchange)
+
+    def get_stock_contract(self, symbol: str, *, exchange: str | None = None) -> FakeContract:
+        chosen_exchange = (exchange or "SMART").upper()
+        self.stock_requests.append((symbol, chosen_exchange))
+        primary = chosen_exchange if chosen_exchange != "SMART" else "NASDAQ"
+        return FakeContract(symbol=symbol, exchange=chosen_exchange, primaryExchange=primary)
 
     INDEX_FUTURE_SYMBOLS = {"ES", "NQ"}
 
@@ -126,22 +130,23 @@ async def _run_subscribe_forwards_updates(monkeypatch: pytest.MonkeyPatch) -> No
     assert update.metadata == {}
 
 
-def test_subscribe_detects_smart_depth_from_contract(
+def test_subscribe_uses_primary_exchange_when_smart_contract(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    asyncio.run(_run_subscribe_detects_smart_depth_from_contract(monkeypatch))
+    asyncio.run(_run_subscribe_uses_primary_exchange_when_smart_contract(monkeypatch))
 
 
-async def _run_subscribe_detects_smart_depth_from_contract(
+async def _run_subscribe_uses_primary_exchange_when_smart_contract(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ib = FakeIB()
     manager = FakeConnectionManager(ib)
     subscriber = DepthSubscriber(manager)
+    contracts = FakeContracts()
     monkeypatch.setattr(
         DepthSubscriber,
         "_resolve_ibkr_client",
-        staticmethod(lambda: FakeContracts()),
+        staticmethod(lambda: contracts),
     )
 
     await subscriber.subscribe("AAPL", lambda update: None)
@@ -149,7 +154,34 @@ async def _run_subscribe_detects_smart_depth_from_contract(
     assert len(ib.requests) == 1
     contract, _, is_smart_depth, _ = ib.requests[0]
     assert isinstance(contract, FakeContract)
-    assert is_smart_depth is True
+    assert contract.exchange == "NASDAQ"
+    assert is_smart_depth is False
+
+
+def test_subscribe_uses_metadata_exchange(monkeypatch: pytest.MonkeyPatch) -> None:
+    asyncio.run(_run_subscribe_uses_metadata_exchange(monkeypatch))
+
+
+async def _run_subscribe_uses_metadata_exchange(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ib = FakeIB()
+    manager = FakeConnectionManager(ib)
+    subscriber = DepthSubscriber(manager)
+    contracts = FakeContracts()
+    monkeypatch.setattr(
+        DepthSubscriber,
+        "_resolve_ibkr_client",
+        staticmethod(lambda: contracts),
+    )
+
+    metadata = {"exchange": "island"}
+    await subscriber.subscribe("AAPL", lambda update: None, metadata=metadata)
+
+    assert contracts.stock_requests[0] == ("AAPL", "ISLAND")
+    contract, _, is_smart_depth, _ = ib.requests[0]
+    assert contract.exchange == "ISLAND"
+    assert is_smart_depth is False
 
 
 def test_subscribe_respects_metadata_override(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -162,10 +194,11 @@ async def _run_subscribe_respects_metadata_override(
     ib = FakeIB()
     manager = FakeConnectionManager(ib)
     subscriber = DepthSubscriber(manager)
+    contracts = FakeContracts()
     monkeypatch.setattr(
         DepthSubscriber,
         "_resolve_ibkr_client",
-        staticmethod(lambda: FakeContracts()),
+        staticmethod(lambda: contracts),
     )
 
     await subscriber.subscribe("ES", lambda update: None, metadata={"is_smart_depth": True})
