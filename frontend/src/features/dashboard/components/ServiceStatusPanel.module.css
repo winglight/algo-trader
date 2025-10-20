@@ -60,7 +60,7 @@
   text-align: left;
   font: inherit;
   transition: background 0.2s ease;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   overflow: hidden;
 }
 
@@ -78,8 +78,15 @@
   background: rgba(59, 130, 246, 0.12);
 }
 
+.serviceRowTitle {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
 .serviceRowName {
-  flex: 0 1 220px;
   min-width: 0;
   font-size: 0.92rem;
   font-weight: 600;
@@ -87,6 +94,16 @@
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.serviceRowMetrics {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex: 1 1 320px;
+  min-width: 0;
+  justify-content: flex-end;
+  flex-wrap: wrap;
 }
 
 .serviceRowMetric {
@@ -97,8 +114,7 @@
 }
 
 .serviceRowMetadata {
-  margin-left: auto;
-  flex: 1 1 auto;
+  flex: 1 1 180px;
   min-width: 0;
   font-size: 0.74rem;
   color: var(--color-text-tertiary);
@@ -161,6 +177,23 @@
   justify-content: space-between;
   gap: 0.75rem;
   flex-wrap: wrap;
+}
+
+.serviceDetailTitle {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.serviceDetailName {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .restartButton {
@@ -264,7 +297,17 @@
     gap: 0.6rem;
   }
 
-  .serviceRowName {
-    flex-basis: 180px;
+  .serviceRowTitle {
+    flex-basis: 100%;
+  }
+
+  .serviceRowMetrics {
+    justify-content: flex-start;
+    gap: 0.55rem;
+  }
+
+  .serviceRowMetadata {
+    flex-basis: 100%;
+    text-align: left;
   }
 }

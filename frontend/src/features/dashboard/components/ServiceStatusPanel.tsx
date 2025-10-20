@@ -346,27 +346,34 @@ function ServiceStatusPanel() {
                   aria-expanded={isExpanded}
                   aria-controls={detailId}
                 >
-                  <span className={styles.serviceRowName}>{service.name}</span>
-                  <span className={clsx(styles.statusBadge, serviceStatusClassMap[service.status])}>
-                    {serviceStatusLabelMap[service.status]}
-                  </span>
-                  <span className={styles.serviceRowMetric}>响应 {formatLatency(service.latencyMs)}</span>
-                  <span className={styles.serviceRowMetric}>HTTP {service.statusCode ?? '—'}</span>
-                  <span className={styles.serviceRowMetric}>检测 {formatRelativeTime(service.lastChecked)}</span>
-                  {metadataPreviewText ? (
-                    <span className={styles.serviceRowMetadata} title={metadataEntries
-                      .map(([key, value]) => `${key}: ${String(value)}`)
-                      .join(' · ')}>
-                      {metadataPreviewText}
+                  <div className={styles.serviceRowTitle}>
+                    <span className={styles.serviceRowName}>{service.name}</span>
+                    <span className={clsx(styles.statusBadge, serviceStatusClassMap[service.status])}>
+                      {serviceStatusLabelMap[service.status]}
                     </span>
-                  ) : null}
+                  </div>
+                  <div className={styles.serviceRowMetrics}>
+                    <span className={styles.serviceRowMetric}>响应 {formatLatency(service.latencyMs)}</span>
+                    <span className={styles.serviceRowMetric}>HTTP {service.statusCode ?? '—'}</span>
+                    <span className={styles.serviceRowMetric}>检测 {formatRelativeTime(service.lastChecked)}</span>
+                    {metadataPreviewText ? (
+                      <span className={styles.serviceRowMetadata} title={metadataEntries
+                        .map(([key, value]) => `${key}: ${String(value)}`)
+                        .join(' · ')}>
+                        {metadataPreviewText}
+                      </span>
+                    ) : null}
+                  </div>
                 </button>
                 {isExpanded ? (
                   <div id={detailId} className={styles.serviceDetails}>
                     <div className={styles.serviceDetailHeader}>
-                      <span className={clsx(styles.statusBadge, serviceStatusClassMap[service.status])}>
-                        {serviceStatusLabelMap[service.status]}
-                      </span>
+                      <div className={styles.serviceDetailTitle}>
+                        <span className={styles.serviceDetailName}>{service.name}</span>
+                        <span className={clsx(styles.statusBadge, serviceStatusClassMap[service.status])}>
+                          {serviceStatusLabelMap[service.status]}
+                        </span>
+                      </div>
                       <button
                         type="button"
                         className={restartButtonClass}
