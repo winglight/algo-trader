@@ -345,7 +345,7 @@ await (async () => {
     internal['lastActivityAt'] = Date.now() - 29000;
     internal['lastSubscribedSymbol'] = 'ES';
     internal['lastSubscribedTimeframe'] = '1m';
-    internal['lastSubscribedTopics'] = ['market.ticker'];
+    internal['lastSubscribedTopics'] = ['market.ticker-ES'];
 
     const heartbeat = client as unknown as { checkHeartbeat: () => Promise<void> };
     await heartbeat.checkHeartbeat();
@@ -555,7 +555,7 @@ void (async () => {
   try {
     await ackHandler.handleSubscribeAck({
       action: 'subscribe',
-      topics: ['market.ticker'],
+      topics: ['market.ticker-ES'],
       symbol: 'ES',
       timeframe: '1m',
       error: '订阅拒绝'
@@ -623,6 +623,12 @@ void (async () => {
   try {
     client.refreshSubscription();
     assert(sendPayloads.length === 1, 'refreshSubscription should send initial subscribe payload');
+    const firstPayload = sendPayloads[0] as Record<string, unknown>;
+    assertDeepEqual(
+      firstPayload['topics'],
+      ['market.dom-ES', 'market.depth-ES', 'market.ticker-ES', 'market.bar-ES'],
+      'subscription payload should include symbol-specific topics'
+    );
     const requestEvents = events.filter((event) => event.type === 'market.realtime.subscribe.requested');
     assert(requestEvents.length === 1, 'subscription request should emit telemetry event exactly once');
     const firstEvent = requestEvents[0];
@@ -721,7 +727,7 @@ await (async () => {
     internal['lastActivityAt'] = Date.now() - 60000;
     internal['lastSubscribedSymbol'] = 'ES';
     internal['lastSubscribedTimeframe'] = '1m';
-    internal['lastSubscribedTopics'] = ['market.ticker'];
+    internal['lastSubscribedTopics'] = ['market.ticker-ES'];
 
     const heartbeat = client as unknown as { checkHeartbeat: () => Promise<void> };
     await heartbeat.checkHeartbeat();
@@ -818,7 +824,7 @@ await (async () => {
     Date.now = () => 1600;
     await ackHandler.handleSubscribeAck({
       action: 'subscribe',
-      topics: ['market.ticker'],
+      topics: ['market.ticker-ES'],
       symbol: 'ES',
       timeframe: '1m',
       ok: true
@@ -835,8 +841,121 @@ await (async () => {
   assert(ackEvent.symbol === 'ES', 'ACK telemetry should include symbol context');
   assert(ackEvent.timeframe === '1m', 'ACK telemetry should include timeframe context');
   assert(ackEvent.latencyMs === 600, 'ACK telemetry should record subscribe latency');
+  const readyAction = dispatched.find((action) => action.type === 'market/setMarketSubscriptionReady');
+  if (!readyAction) {
+    throw new Error('subscription ACK should dispatch readiness update');
+  }
+  assertDeepEqual(
+    readyAction.payload?.topics,
+    ['market.ticker-ES'],
+    'subscription readiness payload should include server-confirmed topics'
+  );
+  assertDeepEqual(
+    internal['lastSubscribedTopics'],
+    ['market.ticker-ES'],
+    'client should retain server-confirmed topic list after ACK'
+  );
   const requestEvents = events.filter((event) => event.type === 'market.realtime.subscribe.requested');
   assert(requestEvents.length === 1, 'subscription request telemetry should only fire once before ACK');
+})();
+
+(() => {
+  const dispatched: AnyAction[] = [];
+  const dispatch: AppDispatch = ((action: Parameters<AppDispatch>[0]) => {
+    if (typeof action === 'function') {
+      throw new Error('Thunk actions are not supported in this test harness');
+    }
+    dispatched.push(action as AnyAction);
+    return action;
+  }) as AppDispatch;
+
+  const client = new MarketRealtimeClient({
+    dispatch,
+    tokenProvider: () => 'token',
+    symbolProvider: () => 'ES',
+    timeframeProvider: () => '1m'
+  });
+
+  const internal = client as unknown as Record<string, unknown>;
+  internal['lastSubscribedSymbol'] = 'ES';
+
+  const handler = client as unknown as { handleEvent: (payload: unknown) => void };
+  handler.handleEvent({
+    event: 'market.ticker-NQ',
+    payload: {
+      symbol: 'NQ',
+      bid: 15100.25,
+      ask: 15100.5,
+      last: 15100.25,
+      close: 15090.25,
+      timestamp: '2024-05-01T12:34:56Z'
+    }
+  });
+
+  const toastAction = dispatched.find((action) => action.type === 'toast/addToast');
+  if (!toastAction) {
+    throw new Error('mismatched event should dispatch toast notification');
+  }
+  assert(
+    toastAction.payload?.preventDuplicates === true,
+    'toast notification should enable duplicate prevention'
+  );
+  assert(toastAction.payload?.variant === 'error', 'toast notification should use error variant');
+  assert(
+    typeof toastAction.payload?.message === 'string' && toastAction.payload.message.includes('NQ'),
+    'toast message should reference observed symbol'
+  );
+  assert(
+    !dispatched.some((action) => action.type === 'market/setTickerSnapshot'),
+    'mismatched event should not dispatch ticker updates'
+  );
+})();
+
+(() => {
+  const dispatched: AnyAction[] = [];
+  const dispatch: AppDispatch = ((action: Parameters<AppDispatch>[0]) => {
+    if (typeof action === 'function') {
+      throw new Error('Thunk actions are not supported in this test harness');
+    }
+    dispatched.push(action as AnyAction);
+    return action;
+  }) as AppDispatch;
+
+  const client = new MarketRealtimeClient({
+    dispatch,
+    tokenProvider: () => 'token',
+    symbolProvider: () => 'ES',
+    timeframeProvider: () => '1m'
+  });
+
+  const internal = client as unknown as Record<string, unknown>;
+  internal['lastSubscribedSymbol'] = 'ES';
+
+  const handler = client as unknown as { handleEvent: (payload: unknown) => void };
+  handler.handleEvent({
+    event: 'market.ticker-ES',
+    payload: {
+      symbol: 'ES',
+      bid: 4300.25,
+      ask: 4300.5,
+      last: 4300.25,
+      close: 4298.75,
+      timestamp: '2024-05-01T12:35:56Z'
+    }
+  });
+
+  const tickerAction = dispatched.find((action) => action.type === 'market/setTickerSnapshot');
+  if (!tickerAction) {
+    throw new Error('matching event should dispatch ticker snapshot');
+  }
+  assert(
+    tickerAction.payload?.symbol === 'ES',
+    'ticker snapshot payload should preserve symbol context'
+  );
+  assert(
+    !dispatched.some((action) => action.type === 'toast/addToast'),
+    'matching event should not emit toast notification'
+  );
 })();
 
 console.log('marketRealtime normalization helpers tests passed');
