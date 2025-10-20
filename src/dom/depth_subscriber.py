@@ -6,6 +6,7 @@ import asyncio
 import atexit
 import logging
 import traceback
+from copy import copy
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -224,19 +225,75 @@ class DepthSubscriber:
                 LOGGER.error("Contract build failed for %s: %s", symbol, exc)
                 self._set_last_error(f"Contract build failed for {symbol}", 500)
                 return None
+
             metadata_flag = metadata.get("is_smart_depth")
+            is_smart_depth_override: bool | None
             if metadata_flag is None:
-                exchange = getattr(contract, "exchange", "")
-                is_smart_depth = isinstance(exchange, str) and exchange.upper() == "SMART"
+                is_smart_depth_override = None
             else:
-                is_smart_depth = bool(metadata_flag)
+                is_smart_depth_override = bool(metadata_flag)
+
+            exchange = getattr(contract, "exchange", "")
+            exchange_normalized = self._normalize_exchange(exchange)
+            target_exchange: str | None = None
+            if exchange_normalized == "SMART":
+                target_exchange = self._extract_metadata_exchange(metadata)
+                if not target_exchange:
+                    target_exchange = self._normalize_exchange(
+                        getattr(contract, "primaryExchange", "")
+                    )
+                if target_exchange == "SMART":
+                    target_exchange = None
+
+            contract_for_request = contract
+            is_smart_depth: bool
+
+            if is_smart_depth_override is not None:
+                is_smart_depth = is_smart_depth_override
+            else:
+                is_smart_depth = exchange_normalized == "SMART" and target_exchange is None
+
+            if not is_smart_depth and target_exchange:
+                try:
+                    contract_for_request = copy(contract)
+                    setattr(contract_for_request, "exchange", target_exchange)
+                except Exception:  # pragma: no cover - defensive guard
+                    LOGGER.debug(
+                        "Failed to rewrite SMART exchange for %s", symbol,
+                        exc_info=True,
+                    )
+                    contract_for_request = contract
+                    if is_smart_depth_override is None:
+                        is_smart_depth = True
+                else:
+                    LOGGER.info(
+                        "Switching SMART depth contract for %s from %s to %s",
+                        symbol,
+                        exchange or "",
+                        target_exchange,
+                    )
+                    LOGGER.debug(
+                        "Depth request contract rewritten from %s to %s",
+                        exchange or "",
+                        target_exchange,
+                    )
+
+            if (
+                is_smart_depth_override is False
+                and exchange_normalized == "SMART"
+                and not target_exchange
+            ):
+                LOGGER.debug(
+                    "SMART exchange retained for %s because no concrete venue was found",
+                    symbol,
+                )
 
             ticker = ib.reqMktDepth(
-                contract,
+                contract_for_request,
                 numRows=depth_levels,
                 isSmartDepth=is_smart_depth,
             )
-            return ticker, contract
+            return ticker, contract_for_request
 
         result = await asyncio.to_thread(
             self._connection_manager.run_in_connection_thread,
@@ -357,13 +414,46 @@ class DepthSubscriber:
         symbol: str,
         metadata: Mapping[str, Any],
     ) -> Any:
-        symbol_upper = symbol.upper()
+        symbol_upper = (symbol or "").upper()
         if metadata.get("contract_type") == "future":
             exchange = metadata.get("exchange", "CME")
             return ibkr_client.get_future_contract(symbol_upper, exchange=exchange)
         if symbol_upper in getattr(ibkr_client, "INDEX_FUTURE_SYMBOLS", set()):
             return ibkr_client.get_future_contract(symbol_upper, exchange="CME")
+        stock_exchange = DepthSubscriber._extract_metadata_exchange(metadata)
+        if stock_exchange:
+            return ibkr_client.get_stock_contract(symbol_upper, exchange=stock_exchange)
         return ibkr_client.get_stock_contract(symbol_upper)
+
+    @staticmethod
+    def _normalize_exchange(value: Any) -> str:
+        if isinstance(value, str):
+            cleaned = value.strip().upper()
+            return cleaned
+        if value is None:
+            return ""
+        cleaned = str(value).strip().upper()
+        return cleaned
+
+    @staticmethod
+    def _extract_metadata_exchange(metadata: Mapping[str, Any]) -> str | None:
+        keys = (
+            "exchange",
+            "primary_exchange",
+            "primaryExchange",
+            "ib_exchange",
+            "ibExchange",
+            "ib_primary_exchange",
+            "ibPrimaryExchange",
+        )
+        for key in keys:
+            value = metadata.get(key)
+            if value is None:
+                continue
+            normalized = DepthSubscriber._normalize_exchange(value)
+            if normalized:
+                return normalized
+        return None
 
     @staticmethod
     def _resolve_ibkr_client() -> Any:
