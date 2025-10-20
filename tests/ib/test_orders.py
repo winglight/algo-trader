@@ -2,7 +2,7 @@ from datetime import date
 
 import pytest
 
-from src.ib.orders import FutureOrderRequest, _nearest_future_expiry
+from src.ib.orders import FutureOrderRequest, StockOrderRequest, _nearest_future_expiry
 
 
 def test_nearest_future_expiry_returns_current_quarter_before_expiry():
@@ -70,3 +70,20 @@ def test_future_order_request_requires_limit_price_for_limit_orders(monkeypatch)
 
     with pytest.raises(ValueError, match="Limit price must be provided"):
         request.build()
+
+
+def test_stock_order_request_sets_primary_exchange() -> None:
+    request = StockOrderRequest(
+        symbol="AAPL",
+        side="BUY",
+        quantity=10,
+        order_type="MKT",
+        exchange="smart",
+        primary_exchange="nasdaq",
+    )
+
+    contract, order = request.build()
+
+    assert contract.exchange == "SMART"
+    assert contract.primaryExchange == "NASDAQ"
+    assert order.orderType == "MKT"
