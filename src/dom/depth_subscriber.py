@@ -45,6 +45,7 @@ class _DepthStream:
     contract: Any
     ticker: Any
     callbacks: list[Callable[[DomDepthUpdate], Awaitable[None] | None]]
+    is_smart_depth: bool
     req_id: int | None = None
 
 
@@ -137,7 +138,9 @@ class DepthSubscriber:
             LOGGER.warning("Cancelling prior stream for symbol %s due to restart", symbol)
             await self._cancel_depth_stream(symbol, prior_stream)
 
-        ticker, contract = await self._start_depth_stream(symbol, depth_levels, metadata)
+        ticker, contract, is_smart_depth = await self._start_depth_stream(
+            symbol, depth_levels, metadata
+        )
 
         def _on_update(*_: Any) -> None:
             bids = self._convert_depth(getattr(ticker, "domBids", ()))
@@ -166,6 +169,7 @@ class DepthSubscriber:
                 contract=contract,
                 ticker=ticker,
                 callbacks=callbacks,
+                is_smart_depth=is_smart_depth,
             )
         LOGGER.info("Started depth stream for %s", symbol)
 
@@ -209,8 +213,8 @@ class DepthSubscriber:
         symbol: str,
         depth_levels: int,
         metadata: Mapping[str, Any],
-    ) -> tuple[Any, Any]:
-        def _subscribe() -> tuple[Any, Any] | None:
+    ) -> tuple[Any, Any, bool]:
+        def _subscribe() -> tuple[Any, Any, bool] | None:
             ib = self._connection_manager.get_ib_instance()
             if ib is None:
                 return None
@@ -293,7 +297,7 @@ class DepthSubscriber:
                 numRows=depth_levels,
                 isSmartDepth=is_smart_depth,
             )
-            return ticker, contract_for_request
+            return ticker, contract_for_request, is_smart_depth
 
         result = await asyncio.to_thread(
             self._connection_manager.run_in_connection_thread,
@@ -307,8 +311,8 @@ class DepthSubscriber:
             LOGGER.error(message)
             raise DepthSubscriptionError(message)
 
-        ticker, contract = result
-        return ticker, contract
+        ticker, contract, is_smart_depth = result
+        return ticker, contract, is_smart_depth
 
     async def _cancel_depth_stream(self, symbol: str, stream: _DepthStream) -> None:
         """Cancel a depth stream and clean up resources."""
@@ -333,7 +337,22 @@ class DepthSubscriber:
                     symbol,
                     stream.req_id,
                 )
-                result = ib.cancelMktDepth(stream.req_id)
+                client = getattr(ib, "client", None)
+                _sentinel = object()
+                result: Any = _sentinel
+                if client is not None:
+                    cancel_with_id = getattr(client, "cancelMktDepth", None)
+                    if cancel_with_id is not None:
+                        result = cancel_with_id(stream.req_id, stream.is_smart_depth)
+                if result is _sentinel:
+                    cancel = getattr(ib, "cancelMktDepth", None)
+                    if cancel is None:
+                        LOGGER.warning(
+                            "IB API missing cancelMktDepth when cancelling depth for %s",
+                            symbol,
+                        )
+                        return
+                    result = cancel(stream.req_id, isSmartDepth=stream.is_smart_depth)
                 if asyncio.iscoroutine(result):
                     await result
             elif stream.ticker is not None:
@@ -343,7 +362,7 @@ class DepthSubscriber:
                     stream.ticker,
                 )
                 cancel_target = stream.contract if stream.contract is not None else stream.ticker
-                result = ib.cancelMktDepth(cancel_target)
+                result = ib.cancelMktDepth(cancel_target, isSmartDepth=stream.is_smart_depth)
                 if asyncio.iscoroutine(result):
                     await result
             else:
