@@ -327,12 +327,17 @@ class StrategyServiceClient:
             f"/strategies/{self._encode_id(strategy_id)}/start",
             params=params,
         )
-        record = payload.get("strategy") if isinstance(payload, Mapping) else None
-        if not isinstance(record, Mapping):
+        record = self._parse_strategy_record(payload)
+        if record is not None:
+            return record
+
+        detail_payload = await self.get_strategy_detail(strategy_id)
+        record = self._parse_strategy_record(detail_payload)
+        if record is None:
             raise StrategyServiceResponseError(
                 502, "Strategy service returned an unexpected payload"
             )
-        return StrategyRecordPayload.model_validate(record)
+        return record
 
     async def stop_strategy(
         self, strategy_id: StrategyIdentifier
@@ -340,12 +345,17 @@ class StrategyServiceClient:
         payload = await self._request(
             "POST", f"/strategies/{self._encode_id(strategy_id)}/stop"
         )
-        record = payload.get("strategy") if isinstance(payload, Mapping) else None
-        if not isinstance(record, Mapping):
+        record = self._parse_strategy_record(payload)
+        if record is not None:
+            return record
+
+        detail_payload = await self.get_strategy_detail(strategy_id)
+        record = self._parse_strategy_record(detail_payload)
+        if record is None:
             raise StrategyServiceResponseError(
                 502, "Strategy service returned an unexpected payload"
             )
-        return StrategyRecordPayload.model_validate(record)
+        return record
 
     async def delete_strategy(
         self, strategy_id: StrategyIdentifier
@@ -491,6 +501,14 @@ class StrategyServiceClient:
                 502, "Strategy service returned an unexpected payload"
             )
         return payload
+
+    @staticmethod
+    def _parse_strategy_record(payload: Any) -> StrategyRecordPayload | None:
+        if isinstance(payload, Mapping):
+            record = payload.get("strategy")
+            if isinstance(record, Mapping):
+                return StrategyRecordPayload.model_validate(record)
+        return None
 
     async def _ensure_client(self) -> httpx.AsyncClient:
         if self._client is None:
