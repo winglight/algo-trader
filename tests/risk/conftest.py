@@ -123,6 +123,7 @@ _FIELD_TO_ENV_KEY = {
     "market_data_channel_prefix": "MARKET_DATA_REDIS_CHANNEL_PREFIX",
     "market_data_dom_channel": "MARKET_DATA_REDIS_DOM_CHANNEL",
     "market_data_ticker_channel": "MARKET_DATA_REDIS_TICKER_CHANNEL",
+    "market_data_ticker_pattern_enabled": "RISK_MARKET_DATA_TICKER_PATTERN_ENABLED",
     "market_data_bar_channel": "MARKET_DATA_REDIS_BAR_CHANNEL",
     "market_data_rest_base_url": "RISK_MARKET_DATA_BASE_URL",
     "market_data_rest_timeout": "RISK_MARKET_DATA_TIMEOUT",
