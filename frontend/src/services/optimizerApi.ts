@@ -12,7 +12,8 @@ import type {
 } from '@features/optimizer/types';
 import type {
   OptimizerPlan,
-  OptimizerPlanCombinationSummaryItem,
+  OptimizerPlanCombinationAggregate,
+  OptimizerPlanCombinationAggregateEntry,
   OptimizerPlanParameters,
   OptimizerPlanReport,
   OptimizerPlanRunResult
@@ -217,35 +218,32 @@ export interface OptimizerPlanReportListResponsePayload {
   reports?: OptimizerPlanReportPayload[] | null;
 }
 
-export interface OptimizerPlanCombinationSummaryPayload {
-  plan_id?: string | null;
-  plan?: { id?: string | null; plan_id?: string | null } | null;
-  task_id?: string | null;
-  job_id?: string | null;
-  rank?: number | string | null;
-  index?: number | string | null;
+export interface OptimizerPlanCombinationEntryPayload {
+  taskId?: string | null;
+  jobId?: string | null;
+  combinationIndex?: number | string | null;
   feature?: string | null;
-  created_at?: string | null;
-  completed_at?: string | null;
-  metrics?: Record<string, unknown> | null;
+  completedAt?: string | null;
   score?: number | string | null;
-  sharpe_ratio?: number | string | null;
-  sharpeRatio?: number | string | null;
-  total_return?: number | string | null;
-  totalReturn?: number | string | null;
-  max_drawdown?: number | string | null;
-  maxDrawdown?: number | string | null;
-  horizon?: string | null;
-  horizons?: Record<string, unknown> | null;
-  horizon_metrics?: Record<string, unknown> | null;
-  horizon_statistics?: Record<string, unknown> | null;
-  parameters?: unknown;
-  parameters_json?: unknown;
-  parameter_json?: unknown;
+  metrics?: Record<string, unknown> | null;
+  summary?: Record<string, unknown> | null;
+  horizons?: Record<string, Record<string, unknown>> | null;
+  horizonColumns?: Record<string, unknown> | null;
+  parametersJson?: string | null;
+  parameters?: Record<string, unknown> | null;
 }
 
-export interface OptimizerPlanCombinationSummaryResponsePayload {
-  items?: OptimizerPlanCombinationSummaryPayload[] | null;
+export interface OptimizerPlanCombinationListResponsePayload {
+  planId?: string | null;
+  total?: number | string | null;
+  offset?: number | string | null;
+  limit?: number | string | null;
+  sortBy?: string | null;
+  sortOrder?: string | null;
+  metrics?: unknown;
+  summaryFields?: unknown;
+  horizonFields?: unknown;
+  entries?: OptimizerPlanCombinationEntryPayload[] | null;
 }
 
 export interface OptimizerPlanRunResponsePayload {
@@ -1073,92 +1071,159 @@ const stringifyParameters = (parameters: Record<string, unknown>): string => {
   }
 };
 
-const coerceRankValue = (value: unknown, fallback: number): number => {
-  const numeric = Math.max(1, Math.trunc(toNumber(value, fallback)));
-  return Number.isFinite(numeric) && numeric > 0 ? numeric : fallback;
+const coerceOptionalInteger = (value: unknown): number | null => {
+  const numeric = Math.trunc(toNumber(value, Number.NaN));
+  return Number.isFinite(numeric) ? numeric : null;
 };
 
-const mapPlanCombinationSummaryItem = (
-  payload: OptimizerPlanCombinationSummaryPayload,
-  fallbackRank: number
-): OptimizerPlanCombinationSummaryItem => {
-  const planCandidate = payload.plan_id ?? extractPlanIdentifier(payload.plan);
-  const planId = normalizeString(planCandidate) ?? 'unknown-plan';
-  const taskId = normalizeString(payload.task_id) ?? 'unknown-task';
-  const jobId = normalizeString(payload.job_id) ?? null;
-  const rank = coerceRankValue(payload.rank ?? payload.index, fallbackRank);
-  const feature = normalizeString(payload.feature);
-  const createdAt = normalizeTimestamp(payload.created_at);
-  const completedAt = normalizeTimestamp(payload.completed_at);
-  const metricRecord = normalizeRecord(payload.metrics ?? {});
-  if (payload.score != null && metricRecord.score == null) {
-    metricRecord.score = payload.score;
+const coerceOptionalNumber = (value: unknown): number | null => {
+  if (value === null || value === undefined) {
+    return null;
   }
-  if (payload.sharpe_ratio != null && metricRecord.sharpe_ratio == null) {
-    metricRecord.sharpe_ratio = payload.sharpe_ratio;
+  const numeric = toNumber(value, Number.NaN);
+  return Number.isFinite(numeric) ? numeric : null;
+};
+
+const numericPattern = /^[-+]?\d*(?:\.\d+)?$/;
+
+const mapCombinationFieldValue = (value: unknown): number | string | null => {
+  if (value === null || value === undefined) {
+    return null;
   }
-  if (payload.sharpeRatio != null && metricRecord.sharpe_ratio == null) {
-    metricRecord.sharpe_ratio = payload.sharpeRatio;
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value;
   }
-  if (payload.total_return != null && metricRecord.total_return == null) {
-    metricRecord.total_return = payload.total_return;
-  }
-  if (payload.totalReturn != null && metricRecord.total_return == null) {
-    metricRecord.total_return = payload.totalReturn;
-  }
-  if (payload.max_drawdown != null && metricRecord.max_drawdown == null) {
-    metricRecord.max_drawdown = payload.max_drawdown;
-  }
-  if (payload.maxDrawdown != null && metricRecord.max_drawdown == null) {
-    metricRecord.max_drawdown = payload.maxDrawdown;
-  }
-  const scoreFallback = toNumber(metricRecord.score ?? payload.score, 0);
-  const metrics = {
-    ...mapMetricSet(metricRecord, scoreFallback),
-  } as OptimizerMetricSet & { horizons?: Record<string, OptimizerMetricSet> };
-  const horizonSource =
-    payload.horizons ??
-    payload.horizon_metrics ??
-    payload.horizon_statistics ??
-    metricRecord.horizons ??
-    metricRecord.horizon_metrics ??
-    metricRecord.horizon_statistics ??
-    null;
-  const horizonMetrics = mapHorizonMetrics(horizonSource);
-  if (typeof payload.horizon === 'string' && payload.horizon.trim()) {
-    const horizonKey = payload.horizon.trim();
-    if (!Object.prototype.hasOwnProperty.call(horizonMetrics, horizonKey)) {
-      horizonMetrics[horizonKey] = mapMetricSet(metricRecord, scoreFallback);
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) {
+      return null;
     }
+    if (numericPattern.test(trimmed)) {
+      const parsed = Number.parseFloat(trimmed);
+      if (Number.isFinite(parsed)) {
+        return parsed;
+      }
+    }
+    return trimmed;
   }
-  if (Object.keys(horizonMetrics).length > 0) {
-    metrics.horizons = horizonMetrics;
+  if (typeof value === 'boolean') {
+    return value ? 1 : 0;
   }
+  return String(value);
+};
+
+const mapCombinationFieldRecord = (
+  value: Record<string, unknown> | null | undefined
+): Record<string, number | string | null> => {
+  if (!value || typeof value !== 'object') {
+    return {};
+  }
+  const result: Record<string, number | string | null> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (typeof key !== 'string' || !key) {
+      continue;
+    }
+    result[key] = mapCombinationFieldValue(entry);
+  }
+  return result;
+};
+
+const mapCombinationHorizonRecord = (
+  value: Record<string, Record<string, unknown>> | null | undefined
+): Record<string, Record<string, number | string | null>> => {
+  if (!value || typeof value !== 'object') {
+    return {};
+  }
+  const result: Record<string, Record<string, number | string | null>> = {};
+  for (const [horizon, metrics] of Object.entries(value)) {
+    if (typeof horizon !== 'string' || !horizon) {
+      continue;
+    }
+    result[horizon] = mapCombinationFieldRecord(metrics ?? {});
+  }
+  return result;
+};
+
+const mapPlanCombinationEntry = (
+  payload: OptimizerPlanCombinationEntryPayload
+): OptimizerPlanCombinationAggregateEntry => {
+  const taskId = normalizeString(payload.taskId) ?? 'unknown-task';
+  const jobId = normalizeString(payload.jobId);
+  const combinationIndex = coerceOptionalInteger(payload.combinationIndex);
+  const feature = normalizeString(payload.feature);
+  const completedAt = normalizeTimestamp(payload.completedAt);
+  const score = coerceOptionalNumber(payload.score);
+  const metrics = mapCombinationFieldRecord(payload.metrics ?? {});
+  const summary = mapCombinationFieldRecord(payload.summary ?? {});
+  const horizons = mapCombinationHorizonRecord(payload.horizons ?? {});
   const parameters = parseCombinationParameters(
-    payload.parameters ?? payload.parameters_json ?? payload.parameter_json ?? {}
+    payload.parameters ?? payload.parametersJson ?? {}
   );
-  const parametersJson = stringifyParameters(parameters);
   return {
-    planId,
     taskId,
     jobId,
-    rank,
+    combinationIndex,
     feature,
-    createdAt,
     completedAt,
+    score,
     metrics,
+    summary,
+    horizons,
     parameters,
-    parametersJson,
   };
 };
 
-const mapPlanCombinationSummaryList = (
-  items: OptimizerPlanCombinationSummaryPayload[] | null | undefined
-): OptimizerPlanCombinationSummaryItem[] => {
-  if (!Array.isArray(items)) {
+const mapCombinationEntries = (
+  entries: OptimizerPlanCombinationEntryPayload[] | null | undefined
+): OptimizerPlanCombinationAggregateEntry[] => {
+  if (!Array.isArray(entries)) {
     return [];
   }
-  return items.map((item, index) => mapPlanCombinationSummaryItem(item ?? {}, index + 1));
+  return entries.map((entry) => mapPlanCombinationEntry(entry ?? {}));
+};
+
+const mapHorizonFieldMap = (value: unknown): Record<string, string[]> => {
+  if (!value || typeof value !== 'object') {
+    return {};
+  }
+  const result: Record<string, string[]> = {};
+  for (const [horizon, fields] of Object.entries(value)) {
+    if (typeof horizon !== 'string' || !horizon) {
+      continue;
+    }
+    const normalizedFields = normalizeStringArray(fields);
+    if (normalizedFields.length > 0) {
+      result[horizon] = normalizedFields;
+    }
+  }
+  return result;
+};
+
+const mapPlanCombinationAggregate = (
+  payload: OptimizerPlanCombinationListResponsePayload
+): OptimizerPlanCombinationAggregate => {
+  const planId = normalizeString(payload.planId) ?? 'unknown-plan';
+  const total = Math.max(0, Math.trunc(toNumber(payload.total, 0)));
+  const offset = Math.max(0, Math.trunc(toNumber(payload.offset, 0)));
+  const limit = Math.max(1, Math.trunc(toNumber(payload.limit, 1)));
+  const sortBy = normalizeString(payload.sortBy) ?? 'score';
+  const sortOrder = normalizeString(payload.sortOrder) === 'asc' ? 'asc' : 'desc';
+  const metrics = normalizeStringArray(payload.metrics ?? []);
+  const summaryFields = normalizeStringArray(payload.summaryFields ?? []);
+  const horizonFields = mapHorizonFieldMap(payload.horizonFields ?? {});
+  const entries = mapCombinationEntries(payload.entries ?? []);
+  return {
+    planId,
+    total,
+    offset,
+    limit,
+    sortBy,
+    sortOrder,
+    metrics,
+    summaryFields,
+    horizonFields,
+    entries,
+  };
 };
 
 const mapGroupRankings = (value: unknown): OptimizerParameterGroupRankings => {
@@ -1554,15 +1619,15 @@ export const listOptimizerPlanReports = async (
   return reports.map((item) => mapPlanReportPayload(item ?? {}));
 };
 
-export const listOptimizerPlanCombinationSummary = async (
+export const listOptimizerPlanCombinations = async (
   token: string,
   planId: string
-): Promise<OptimizerPlanCombinationSummaryItem[]> => {
-  const response = await requestJson<OptimizerPlanCombinationSummaryResponsePayload>(
-    `/optimizer/plans/${encodeURIComponent(planId)}/combinations/summary`,
+): Promise<OptimizerPlanCombinationAggregate> => {
+  const response = await requestJson<OptimizerPlanCombinationListResponsePayload>(
+    `/optimizer/plans/${encodeURIComponent(planId)}/combinations`,
     token
   );
-  return mapPlanCombinationSummaryList(response.items ?? []);
+  return mapPlanCombinationAggregate(response);
 };
 
 const toBoolean = (value: unknown): boolean | null => {

@@ -8,7 +8,7 @@ import { renderToString } from 'react-dom/server';
 import OptimizerPlanDetail from './OptimizerPlanDetail';
 import type {
   OptimizerPlan,
-  OptimizerPlanCombinationSummaryItem,
+  OptimizerPlanCombinationAggregate,
   OptimizerPlanReport
 } from './types';
 
@@ -97,7 +97,85 @@ const report: OptimizerPlanReport = {
   ]
 };
 
-const combinationSummary: OptimizerPlanCombinationSummaryItem[] = [
+interface LegacyCombinationSummaryItem {
+  planId: string;
+  taskId: string;
+  jobId: string | null;
+  rank: number;
+  feature: string | null;
+  createdAt: string | null;
+  completedAt: string | null;
+  metrics: {
+    sharpeRatio: number;
+    maxDrawdown: number;
+    totalReturn: number;
+    score: number;
+    horizons?: Record<string, Record<string, number>>;
+  };
+  parameters: Record<string, unknown>;
+}
+
+const toSnakeCase = (value: string): string => {
+  return value
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/[\s-]+/g, '_')
+    .toLowerCase();
+};
+
+const buildAggregates = (
+  items: LegacyCombinationSummaryItem[],
+  planIdFallback: string
+): OptimizerPlanCombinationAggregate => {
+  const planId = items[0]?.planId ?? planIdFallback;
+  const horizonFields: Record<string, Set<string>> = {};
+  const entries = items.map((item) => {
+    const convertedHorizons: Record<string, Record<string, number>> = {};
+    const horizons = item.metrics.horizons ?? {};
+    for (const [horizon, metrics] of Object.entries(horizons)) {
+      const normalized: Record<string, number> = {};
+      for (const [key, value] of Object.entries(metrics)) {
+        normalized[toSnakeCase(key)] = value;
+      }
+      horizonFields[horizon] = horizonFields[horizon] ?? new Set<string>();
+      Object.keys(normalized).forEach((key) => horizonFields[horizon].add(key));
+      convertedHorizons[horizon] = normalized;
+    }
+    return {
+      taskId: item.taskId,
+      jobId: item.jobId,
+      combinationIndex: item.rank,
+      feature: item.feature,
+      completedAt: item.completedAt,
+      score: item.metrics.score,
+      metrics: {
+        sharpeRatio: item.metrics.sharpeRatio,
+        maxDrawdown: item.metrics.maxDrawdown,
+        totalReturn: item.metrics.totalReturn,
+        score: item.metrics.score
+      },
+      summary: {},
+      horizons: convertedHorizons,
+      parameters: item.parameters
+    };
+  });
+  const normalizedHorizonFields = Object.fromEntries(
+    Object.entries(horizonFields).map(([horizon, fields]) => [horizon, Array.from(fields)])
+  );
+  return {
+    planId,
+    total: items.length,
+    offset: 0,
+    limit: 50,
+    sortBy: 'score',
+    sortOrder: 'desc',
+    metrics: ['sharpeRatio', 'maxDrawdown', 'totalReturn', 'score'],
+    summaryFields: [],
+    horizonFields: normalizedHorizonFields,
+    entries
+  };
+};
+
+const legacySummary: LegacyCombinationSummaryItem[] = [
   {
     planId: 'plan-1',
     taskId: 'task-1',
@@ -120,10 +198,11 @@ const combinationSummary: OptimizerPlanCombinationSummaryItem[] = [
         }
       }
     },
-    parameters: { lookback: 5 },
-    parametersJson: JSON.stringify({ lookback: 5 }, null, 2)
+    parameters: { lookback: 5 }
   }
 ];
+
+const combinationAggregates = buildAggregates(legacySummary, plan.id);
 
 const html = renderToString(
   <Provider store={createStore()}>
@@ -133,9 +212,9 @@ const html = renderToString(
       reportsStatus="succeeded"
       runStatus="idle"
       stopTaskStatus="idle"
-      combinationSummary={combinationSummary}
-      combinationSummaryStatus="succeeded"
-      combinationSummaryError={undefined}
+      combinationAggregates={combinationAggregates}
+      combinationAggregatesStatus="succeeded"
+      combinationAggregatesError={undefined}
       onRun={() => undefined}
       onEdit={() => undefined}
       onStart={() => undefined}
@@ -154,7 +233,7 @@ assert(html.includes('区间统计'), '计划详情应展示区间统计信息')
 assert(normalizedHtml.includes('算法：grid'), '计划详情应展示算法信息');
 assert(html.includes('1d'), '计划详情应展示分时段指标');
 assert(
-  html.includes('aria-label="1d 夏普排序"'),
+  html.includes('aria-label="1d 夏普比率排序"'),
   '计划详情应为分时段指标提供排序交互'
 );
 assert(
@@ -168,13 +247,13 @@ await (async () => {
     reportsStatus: 'succeeded' as const,
     runStatus: 'idle' as const,
     stopTaskStatus: 'idle' as const,
-    combinationSummary,
-    combinationSummaryStatus: 'succeeded' as const,
-    combinationSummaryError: undefined,
+    combinationAggregates,
+    combinationAggregatesStatus: 'succeeded' as const,
+    combinationAggregatesError: undefined,
     onRun: () => undefined,
     onEdit: () => undefined,
     onDelete: () => undefined,
-    onRefreshCombinationSummary: () => undefined
+    onRefreshCombinationAggregates: () => undefined
   } satisfies Partial<React.ComponentProps<typeof OptimizerPlanDetail>>;
 
   const startCalls: number[] = [];
@@ -322,20 +401,34 @@ await (async () => {
     ]
   };
 
-  const complexSummary: OptimizerPlanCombinationSummaryItem[] = complexReport.combinations.map(
-    (combo) => ({
-      planId: plan.id,
-      taskId: complexReport.taskId,
-      jobId: 'job-complex',
-      rank: combo.index,
-      feature: combo.feature,
-      createdAt: complexReport.createdAt,
-      completedAt: complexReport.completedAt,
-      metrics: combo.metrics,
-      parameters: combo.parameters,
-      parametersJson: JSON.stringify(combo.parameters, null, 2)
-    })
-  );
+  const complexSummary: LegacyCombinationSummaryItem[] = complexReport.combinations.map((combo) => ({
+    planId: plan.id,
+    taskId: complexReport.taskId,
+    jobId: 'job-complex',
+    rank: combo.index,
+    feature: combo.feature,
+    createdAt: complexReport.createdAt,
+    completedAt: complexReport.completedAt,
+    metrics: {
+      sharpeRatio: combo.metrics.sharpeRatio,
+      maxDrawdown: combo.metrics.maxDrawdown,
+      totalReturn: combo.metrics.totalReturn,
+      score: combo.metrics.score,
+      horizons: Object.fromEntries(
+        Object.entries(combo.metrics.horizons ?? {}).map(([horizon, metrics]) => [
+          horizon,
+          {
+            sharpeRatio: metrics.sharpeRatio,
+            maxDrawdown: metrics.maxDrawdown,
+            totalReturn: metrics.totalReturn,
+            score: metrics.score
+          }
+        ])
+      )
+    },
+    parameters: combo.parameters
+  }));
+  const complexAggregates = buildAggregates(complexSummary, plan.id);
 
   ensureDocument();
 
@@ -350,10 +443,10 @@ await (async () => {
         reportsStatus="succeeded"
         runStatus="idle"
         stopTaskStatus="idle"
-        combinationSummary={complexSummary}
-        combinationSummaryStatus="succeeded"
-        combinationSummaryError={undefined}
-        onRefreshCombinationSummary={() => undefined}
+        combinationAggregates={complexAggregates}
+        combinationAggregatesStatus="succeeded"
+        combinationAggregatesError={undefined}
+        onRefreshCombinationAggregates={() => undefined}
         onRun={() => undefined}
         onEdit={() => undefined}
         onDelete={() => undefined}
@@ -375,7 +468,14 @@ await (async () => {
   assert(firstRowHeaders.includes('1h'), '第一行表头应包含 1h 分组标题');
 
   const secondRowHeaders = headerRows[1].querySelectorAll('th');
-  assert(secondRowHeaders.length === 6, '第二行表头应按分时段指标拆分三列');
+  const expectedColumnCount = Object.values(complexAggregates.horizonFields).reduce(
+    (total, fields) => total + fields.length,
+    0
+  );
+  assert(
+    secondRowHeaders.length === expectedColumnCount,
+    '第二行表头应按分时段指标拆分所有列'
+  );
 
   const bodyRows = combinationTable.querySelectorAll('tbody tr');
   assert(bodyRows.length === 2, '组合结果应渲染所有组合行');
@@ -384,30 +484,35 @@ await (async () => {
     cell.textContent?.trim()
   );
   const horizonOrder = Array.from(headerRows[0].querySelectorAll('th'))
-    .filter((cell) => (cell as HTMLTableCellElement).colSpan === 3)
+    .filter((cell) => (cell as HTMLTableCellElement).colSpan && (cell as HTMLTableCellElement).colSpan > 1)
     .map((cell) => cell.textContent?.trim() ?? '');
-  const horizonColumnOffset = 8;
-  const metricsPerHorizon = 3;
+  const baseColumnOffset = 4 + complexAggregates.metrics.length + complexAggregates.summaryFields.length;
+  const metricsPerHorizon = complexAggregates.horizonFields[horizonOrder[0] ?? '']?.length ?? 0;
   const horizonCells = firstRowCells.slice(
-    horizonColumnOffset,
-    horizonColumnOffset + horizonOrder.length * metricsPerHorizon
+    baseColumnOffset,
+    baseColumnOffset + horizonOrder.length * metricsPerHorizon
   );
 
   horizonOrder.forEach((horizon, index) => {
-    const start = index * 3;
-    const slice = horizonCells.slice(start, start + 3);
-    const expected =
-      horizon === '5m'
-        ? ['0.4000', '0.0500', '0.1200']
-        : ['0.3500', '0.0600', '0.1100'];
+    const start = index * metricsPerHorizon;
+    const slice = horizonCells.slice(start, start + metricsPerHorizon);
+    const expectedFields = complexAggregates.horizonFields[horizon] ?? [];
+    const expected = expectedFields.map((field) => {
+      const metrics = complexAggregates.entries[0]?.horizons[horizon] ?? {};
+      const value = metrics[field] ?? null;
+      if (typeof value === 'number') {
+        return Number.isInteger(value) ? value.toString() : value.toFixed(4);
+      }
+      return '—';
+    });
     assert(
       slice.join(',') === expected.join(','),
-      '分时段指标应按顺序展示夏普、回撤、收益数值'
+      '分时段指标应按顺序展示对应数值'
     );
   });
 
-  const horizonSharpeButton = view.getByRole('button', { name: '5m 夏普排序' });
-  const overallReturnButton = view.getByRole('button', { name: /总收益率/ });
+  const horizonSharpeButton = view.getByRole('button', { name: '5m 夏普比率排序' });
+  const overallReturnButton = view.getByRole('button', { name: '总体 总收益率排序' });
 
   const getFirstRowIndex = () => {
     const rows = combinationTable.querySelectorAll('tbody tr');
@@ -455,10 +560,10 @@ await (async () => {
           reportsStatus="succeeded"
           runStatus="idle"
           stopTaskStatus="idle"
-          combinationSummary={[]}
-          combinationSummaryStatus="succeeded"
-          combinationSummaryError={undefined}
-          onRefreshCombinationSummary={() => undefined}
+          combinationAggregates={buildAggregates([], plan.id)}
+          combinationAggregatesStatus="succeeded"
+          combinationAggregatesError={undefined}
+          onRefreshCombinationAggregates={() => undefined}
           onRun={() => {
             onRunCalls.push(Date.now());
           }}
@@ -495,9 +600,9 @@ await (async () => {
           reportsStatus="succeeded"
           runStatus="idle"
           stopTaskStatus="loading"
-          combinationSummary={[]}
-          combinationSummaryStatus="loading"
-          combinationSummaryError={undefined}
+          combinationAggregates={buildAggregates([], plan.id)}
+          combinationAggregatesStatus="loading"
+          combinationAggregatesError={undefined}
         />
       </Provider>
     );
