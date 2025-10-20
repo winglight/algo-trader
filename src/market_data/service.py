@@ -195,6 +195,29 @@ def _infer_security_type(
 
     return "STK"
 
+
+def _detect_dom_unsupported(exc: BaseException) -> str | None:
+    markers = (
+        "Error 10092",
+        "Error 10089",
+        "deep market data is not supported",
+    )
+    seen_ids: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen_ids:
+        message = str(current)
+        for marker in markers:
+            if marker.lower() in message.lower():
+                return message
+        seen_ids.add(id(current))
+        if current.__cause__ is not None:
+            current = current.__cause__
+        elif current.__context__ is not None:
+            current = current.__context__
+        else:
+            current = None
+    return None
+
 _CONTRACT_MONTH_CODES: dict[str, int] = {
     "F": 1,
     "G": 2,
@@ -493,28 +516,6 @@ class _SubscriptionHandle:
 
     async def _run_dom_stream(self) -> None:
         depth = self.config.depth_rows or self.service.settings.default_depth_rows
-
-        def _detect_dom_unsupported(exc: BaseException) -> str | None:
-            markers = (
-                "Error 10092",
-                "Error 10089",
-                "deep market data is not supported",
-            )
-            seen_ids: set[int] = set()
-            current: BaseException | None = exc
-            while current is not None and id(current) not in seen_ids:
-                message = str(current)
-                for marker in markers:
-                    if marker.lower() in message.lower():
-                        return message
-                seen_ids.add(id(current))
-                if current.__cause__ is not None:
-                    current = current.__cause__
-                elif current.__context__ is not None:
-                    current = current.__context__
-                else:
-                    current = None
-            return None
 
         try:
             while True:
@@ -1604,25 +1605,56 @@ class MarketDataService:
             snapshot_config.depth_rows = depth_rows
         contract = await self._resolve_contract(snapshot_config)
         client = await self._ensure_ib_client()
-        async with aclosing(
-            client.stream_market_depth(
-                contract,
-                depth=snapshot_config.depth_rows or self.settings.default_depth_rows,
-            )
-        ) as stream:
-            try:
-                snapshot = await stream.__anext__()
-            except StopAsyncIteration:
-                snapshot = None
-            except Exception as exc:
-                LOGGER.exception(
-                    "Failed to fetch DOM snapshot for symbol lookup: %s",
-                    snapshot_config.subscription_id,
+        try:
+            async with aclosing(
+                client.stream_market_depth(
+                    contract,
+                    depth=snapshot_config.depth_rows
+                    or self.settings.default_depth_rows,
                 )
-                raise RealTimeDataUnavailableError(
-                    f"Failed to fetch DOM snapshot from IB for {snapshot_config.symbol}",
-                    reason="ib_request_failed",
-                ) from exc
+            ) as stream:
+                try:
+                    snapshot = await stream.__anext__()
+                except StopAsyncIteration:
+                    snapshot = None
+        except IBMarketDataError as exc:
+            unsupported_detail = _detect_dom_unsupported(exc)
+            if unsupported_detail:
+                LOGGER.warning(
+                    "Depth snapshot unsupported for %s (%s): %s",
+                    snapshot_config.subscription_id,
+                    snapshot_config.symbol,
+                    unsupported_detail,
+                )
+                placeholder = self._build_placeholder_snapshot(
+                    snapshot_config,
+                    kind="dom",
+                    reason="ib_dom_unsupported",
+                )
+                async with self._state_lock:
+                    self._latest_dom[snapshot_config.subscription_id] = dict(
+                        placeholder
+                    )
+                if not is_active:
+                    await self._store_passive_config(snapshot_config)
+                return placeholder
+            LOGGER.exception(
+                "Failed to fetch DOM snapshot for symbol lookup: %s",
+                snapshot_config.subscription_id,
+            )
+            raise RealTimeDataUnavailableError(
+                f"Failed to fetch DOM snapshot from IB for {snapshot_config.symbol}",
+                reason="ib_request_failed",
+            ) from exc
+        except Exception as exc:
+            LOGGER.exception(
+                "Failed to fetch DOM snapshot for symbol lookup: %s",
+                snapshot_config.subscription_id,
+            )
+            raise RealTimeDataUnavailableError(
+                f"Failed to fetch DOM snapshot from IB for {snapshot_config.symbol}",
+                reason="ib_request_failed",
+            ) from exc
 
         if snapshot is None:
             placeholder = self._build_placeholder_snapshot(
