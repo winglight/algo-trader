@@ -1,10 +1,15 @@
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
-import type { OptimizerPlan, OptimizerPlanReport } from '@features/optimizerPlans/types';
+import type {
+  OptimizerPlan,
+  OptimizerPlanCombinationSummaryItem,
+  OptimizerPlanReport
+} from '@features/optimizerPlans/types';
 import type { RequestStatus } from './optimizerSlice';
 import {
   createOptimizerPlanThunk,
   deleteOptimizerPlanThunk,
   loadOptimizerPlanReports,
+  loadOptimizerPlanCombinationSummary,
   loadOptimizerPlans,
   runOptimizerPlanThunk,
   startOptimizerPlanThunk,
@@ -27,6 +32,9 @@ interface OptimizerPlansState {
   reports: Record<string, OptimizerPlanReport[]>;
   reportsStatus: RequestStatus;
   reportsError?: string;
+  combinationSummary: Record<string, OptimizerPlanCombinationSummaryItem[]>;
+  combinationSummaryStatus: Record<string, RequestStatus>;
+  combinationSummaryError: Record<string, string | undefined>;
 }
 
 const sortPlans = (plans: OptimizerPlan[]): void => {
@@ -41,7 +49,10 @@ const initialState: OptimizerPlansState = {
   runStatus: 'idle',
   stopTaskStatus: 'idle',
   reports: {},
-  reportsStatus: 'idle'
+  reportsStatus: 'idle',
+  combinationSummary: {},
+  combinationSummaryStatus: {},
+  combinationSummaryError: {}
 };
 
 const optimizerPlansSlice = createSlice({
@@ -113,6 +124,9 @@ const optimizerPlansSlice = createSlice({
         state.mutationStatus = 'succeeded';
         state.plans = state.plans.filter((plan) => plan.id !== action.payload);
         delete state.reports[action.payload];
+        delete state.combinationSummary[action.payload];
+        delete state.combinationSummaryStatus[action.payload];
+        delete state.combinationSummaryError[action.payload];
         if (state.selectedPlanId === action.payload) {
           state.selectedPlanId = state.plans[0]?.id ?? null;
         }
@@ -190,6 +204,20 @@ const optimizerPlansSlice = createSlice({
       .addCase(loadOptimizerPlanReports.rejected, (state, action) => {
         state.reportsStatus = 'failed';
         state.reportsError = action.error.message;
+      })
+      .addCase(loadOptimizerPlanCombinationSummary.pending, (state, action) => {
+        const planId = action.meta.arg.planId;
+        state.combinationSummaryStatus[planId] = 'loading';
+        state.combinationSummaryError[planId] = undefined;
+      })
+      .addCase(loadOptimizerPlanCombinationSummary.fulfilled, (state, action) => {
+        state.combinationSummaryStatus[action.payload.planId] = 'succeeded';
+        state.combinationSummary[action.payload.planId] = [...action.payload.items];
+      })
+      .addCase(loadOptimizerPlanCombinationSummary.rejected, (state, action) => {
+        const planId = action.meta.arg.planId;
+        state.combinationSummaryStatus[planId] = 'failed';
+        state.combinationSummaryError[planId] = action.error.message;
       });
   }
 });

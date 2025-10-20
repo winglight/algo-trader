@@ -12,6 +12,7 @@ import { useAppDispatch, useAppSelector } from '@store/hooks';
 import {
   loadOptimizerPlans,
   loadOptimizerPlanReports,
+  loadOptimizerPlanCombinationSummary,
   runOptimizerPlanThunk,
   startOptimizerPlanThunk,
   stopOptimizerPlanThunk,
@@ -42,6 +43,15 @@ function OptimizerPlanDetailPage() {
   const reportsStatus = useAppSelector((state) => state.optimizerPlans.reportsStatus);
   const runStatus = useAppSelector((state) => state.optimizerPlans.runStatus);
   const stopTaskStatus = useAppSelector((state) => state.optimizerPlans.stopTaskStatus);
+  const combinationSummary = useAppSelector((state) =>
+    planId ? state.optimizerPlans.combinationSummary[planId] ?? [] : []
+  );
+  const combinationSummaryStatus = useAppSelector((state) =>
+    planId ? state.optimizerPlans.combinationSummaryStatus[planId] ?? 'idle' : 'idle'
+  );
+  const combinationSummaryError = useAppSelector((state) =>
+    planId ? state.optimizerPlans.combinationSummaryError[planId] : undefined
+  );
   const jobs = useAppSelector((state) => state.optimizer.jobs);
   const fallbackMode = useAppSelector((state) => state.optimizer.fallbackMode);
   const domCoverage = useAppSelector((state) => state.optimizer.domCoverage);
@@ -89,6 +99,12 @@ function OptimizerPlanDetailPage() {
   }, [dispatch, planId]);
 
   useEffect(() => {
+    if (planId) {
+      void dispatch(loadOptimizerPlanCombinationSummary({ planId }));
+    }
+  }, [dispatch, planId]);
+
+  useEffect(() => {
     if (planJobs.length === 0) {
       if (selectedJobId) {
         dispatch(selectOptimizerJob(null));
@@ -108,6 +124,23 @@ function OptimizerPlanDetailPage() {
   }, [reloadDomCoverage, selectedJobIdForEffect, selectedJobUpdatedAt]);
 
   const plan = plans.find((item) => item.id === planId) ?? null;
+  const combinationRefreshKey = useMemo(
+    () =>
+      reports
+        .map((report) => `${report.taskId}:${report.completedAt ?? ''}:${report.state}`)
+        .join('|'),
+    [reports]
+  );
+
+  useEffect(() => {
+    if (!planId || reports.length === 0) {
+      return;
+    }
+    if (!reports.some((report) => report.completedAt)) {
+      return;
+    }
+    void dispatch(loadOptimizerPlanCombinationSummary({ planId }));
+  }, [dispatch, planId, combinationRefreshKey, reports.length]);
 
   if (!planId) {
     return <RouteError status={400} message="缺少计划 ID" />;
@@ -155,7 +188,11 @@ function OptimizerPlanDetailPage() {
         reportsStatus={reportsStatus}
         runStatus={runStatus}
         stopTaskStatus={stopTaskStatus}
+        combinationSummary={combinationSummary}
+        combinationSummaryStatus={combinationSummaryStatus}
+        combinationSummaryError={combinationSummaryError}
         onRefreshReports={() => dispatch(loadOptimizerPlanReports({ planId }))}
+        onRefreshCombinationSummary={() => dispatch(loadOptimizerPlanCombinationSummary({ planId }))}
         onViewReports={() => setReportsModalOpen(true)}
         onRun={() => dispatch(runOptimizerPlanThunk({ planId }))}
         onStopTask={(taskId) => {

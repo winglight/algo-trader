@@ -64,6 +64,9 @@ const createState = (overrides?: Partial<RootState['optimizerPlans']>): RootStat
       reports: {},
       reportsStatus: 'idle',
       reportsError: undefined,
+      combinationSummary: {},
+      combinationSummaryStatus: {},
+      combinationSummaryError: {},
       ...(overrides ?? {})
     } as RootState['optimizerPlans'],
     optimizer: {} as RootState['optimizer'],
