@@ -43,7 +43,7 @@ class FakeTicker:
 
 class FakeIB:
     def __init__(self) -> None:
-        self.cancelled: list[Any] = []
+        self.cancelled: list[tuple[Any, bool]] = []
         self.requests: list[tuple[Any, int, bool, FakeTicker]] = []
 
     def reqMktDepth(self, contract: Any, numRows: int, isSmartDepth: bool) -> FakeTicker:
@@ -52,8 +52,7 @@ class FakeIB:
         return ticker
 
     def cancelMktDepth(self, contract: Any, isSmartDepth: bool = False) -> None:
-        assert isSmartDepth is False
-        self.cancelled.append(contract)
+        self.cancelled.append((contract, isSmartDepth))
 
 
 class FakeConnectionManager:
@@ -229,9 +228,41 @@ async def _run_unsubscribe_cancels_stream(monkeypatch: pytest.MonkeyPatch) -> No
     await subscriber.unsubscribe("AAPL")
 
     assert len(ib.cancelled) == 1
-    cancel_arg = ib.cancelled[0]
+    cancel_arg, cancel_smart = ib.cancelled[0]
     assert cancel_arg == ib.requests[0][0]
+    assert cancel_smart is False
     assert subscriber.active_symbols() == ()
+
+
+def test_unsubscribe_respects_smart_depth_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asyncio.run(_run_unsubscribe_respects_smart_depth_flag(monkeypatch))
+
+
+async def _run_unsubscribe_respects_smart_depth_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ib = FakeIB()
+    manager = FakeConnectionManager(ib)
+    subscriber = DepthSubscriber(manager)
+    monkeypatch.setattr(
+        DepthSubscriber,
+        "_resolve_ibkr_client",
+        staticmethod(lambda: FakeContracts()),
+    )
+
+    await subscriber.subscribe(
+        "AAPL",
+        lambda update: None,
+        metadata={"is_smart_depth": True},
+    )
+    await subscriber.unsubscribe("AAPL")
+
+    assert len(ib.cancelled) == 1
+    cancel_arg, cancel_smart = ib.cancelled[0]
+    assert cancel_arg == ib.requests[0][0]
+    assert cancel_smart is True
 
 
 def test_error_when_connection_missing(monkeypatch: pytest.MonkeyPatch) -> None:
