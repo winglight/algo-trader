@@ -9,7 +9,11 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Mapping
 
 from .market_data import MarketDataServiceClient, MarketDataServiceError
-from .market_subscriptions import MarketSubscriptionCoordinator, SubscriptionDetails
+from .market_subscriptions import (
+    MarketSubscriptionCoordinator,
+    SubscriptionDetails,
+    parse_market_topic,
+)
 from .websocket import WebSocketHub
 
 LOGGER = logging.getLogger(__name__)
@@ -39,6 +43,7 @@ class _StreamHandle:
     enable_ticker: bool
     enable_bars: bool
     topic_counts: Counter[str] = field(default_factory=Counter)
+    topic_map: dict[str, str] = field(default_factory=dict)
     last_dom: Mapping[str, Any] | None = None
     last_depth: Mapping[str, Any] | None = None
     last_ticker: Mapping[str, Any] | None = None
@@ -92,7 +97,9 @@ class MarketSubscriptionStreamManager:
     ) -> None:
         """Ensure a polling task exists for the subscription."""
 
-        topics = {topic for topic in details.topics}
+        topics = set(details.topics or [])
+        if not topics and details.topic_map:
+            topics.update(details.topic_map.keys())
         record = details.record
         handle: _StreamHandle | None
         async with self._lock:
@@ -127,6 +134,9 @@ class MarketSubscriptionStreamManager:
                 diagnostics = self._diagnostics.get(record.subscription_id)
                 if diagnostics is not None:
                     diagnostics.current_interval = handle.current_interval
+
+            if details.topic_map:
+                handle.topic_map.update(details.topic_map)
 
             # Update topic reference counts for the client
             key = (client_id, record.subscription_id)
@@ -245,10 +255,10 @@ class MarketSubscriptionStreamManager:
         loop = asyncio.get_running_loop()
         try:
             while not handle.stop_event.is_set():
-                active_topics, symbol, timeframe, fetch_dom, fetch_ticker, fetch_bar = (
+                topic_groups, symbol, timeframe, fetch_dom, fetch_ticker, fetch_bar = (
                     await self._snapshot_stream_requirements(handle.subscription_id)
                 )
-                if active_topics is None:
+                if topic_groups is None:
                     return
                 updates: list[tuple[str, Mapping[str, Any]]] = []
                 snapshots: dict[str, Mapping[str, Any]] = {}
@@ -260,8 +270,10 @@ class MarketSubscriptionStreamManager:
                             handle.subscription_id
                         )
                         dom_payload = dom_snapshot.model_dump()
-                        updates.append(("market.dom", dom_payload))
-                        updates.append(("market.depth", dom_payload))
+                        if topic_groups.get("market.dom"):
+                            updates.append(("market.dom", dom_payload))
+                        if topic_groups.get("market.depth"):
+                            updates.append(("market.depth", dom_payload))
                         snapshots["dom"] = dom_payload
                     if fetch_ticker:
                         ticker_snapshot = await self._client.fetch_latest_ticker(
@@ -297,7 +309,7 @@ class MarketSubscriptionStreamManager:
                         handle.subscription_id,
                         updates,
                         snapshots,
-                        active_topics,
+                        topic_groups,
                         symbol,
                         timeframe,
                     )
@@ -324,7 +336,7 @@ class MarketSubscriptionStreamManager:
     async def _snapshot_stream_requirements(
         self, subscription_id: str
     ) -> tuple[
-        set[str] | None,
+        dict[str, set[str]] | None,
         str,
         str | None,
         bool,
@@ -338,15 +350,20 @@ class MarketSubscriptionStreamManager:
             active_topics = {
                 topic for topic, count in handle.topic_counts.items() if count > 0
             }
-            if not active_topics:
-                return (active_topics, handle.symbol, handle.timeframe, False, False, False)
+            topic_groups: dict[str, set[str]] = {}
+            for topic in active_topics:
+                base = handle.topic_map.get(topic)
+                if base is None:
+                    parsed = parse_market_topic(topic)
+                    base = parsed.base if parsed is not None else topic
+                topic_groups.setdefault(base, set()).add(topic)
             fetch_dom = handle.enable_dom and any(
-                topic in active_topics for topic in ("market.dom", "market.depth")
+                base in topic_groups for base in ("market.dom", "market.depth")
             )
-            fetch_ticker = handle.enable_ticker and "market.ticker" in active_topics
-            fetch_bar = handle.enable_bars and "market.bar" in active_topics
+            fetch_ticker = handle.enable_ticker and "market.ticker" in topic_groups
+            fetch_bar = handle.enable_bars and "market.bar" in topic_groups
             return (
-                active_topics,
+                topic_groups,
                 handle.symbol,
                 handle.timeframe,
                 fetch_dom,
@@ -359,7 +376,7 @@ class MarketSubscriptionStreamManager:
         subscription_id: str,
         updates: list[tuple[str, Mapping[str, Any]]],
         snapshots: Mapping[str, Mapping[str, Any]],
-        active_topics: set[str],
+        topic_groups: Mapping[str, set[str]],
         symbol: str,
         timeframe: str | None,
     ) -> bool:
@@ -378,24 +395,30 @@ class MarketSubscriptionStreamManager:
                     else:
                         if handle.last_depth == payload:
                             continue
-                    if event in active_topics:
-                        broadcasts.append((event, payload))
+                    targets = topic_groups.get(event)
                     if event == "market.dom":
                         handle.last_dom = dict(payload)
                     else:
                         handle.last_depth = dict(payload)
+                    if targets:
+                        for target in targets:
+                            broadcasts.append((target, payload))
                 elif event == "market.ticker":
                     if handle.last_ticker == payload:
                         continue
                     handle.last_ticker = dict(payload)
-                    if event in active_topics:
-                        broadcasts.append((event, payload))
+                    targets = topic_groups.get(event)
+                    if targets:
+                        for target in targets:
+                            broadcasts.append((target, payload))
                 elif event == "market.bar":
                     if handle.last_bar == payload:
                         continue
                     handle.last_bar = dict(payload)
-                    if event in active_topics:
-                        broadcasts.append((event, payload))
+                    targets = topic_groups.get(event)
+                    if targets:
+                        for target in targets:
+                            broadcasts.append((target, payload))
 
         if not broadcasts:
             return False
@@ -405,7 +428,11 @@ class MarketSubscriptionStreamManager:
 
         for event, payload in broadcasts:
             enriched = dict(payload)
-            enriched.setdefault("symbol", symbol)
+            parsed_event = parse_market_topic(event)
+            if parsed_event and parsed_event.symbol:
+                enriched.setdefault("symbol", parsed_event.symbol)
+            else:
+                enriched.setdefault("symbol", symbol)
             if timeframe is not None:
                 enriched.setdefault("timeframe", timeframe)
             await self._hub.broadcast(event, enriched)

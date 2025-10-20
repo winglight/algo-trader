@@ -88,26 +88,36 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
         "client-a",
         symbol="ES",
         timeframe="1m",
-        topics=["market.ticker"],
+        topics=["market.ticker-ES"],
     )
     assert first is not None
     assert first.record.subscription_id == "ES"
     assert first.record.enable_ticker is True
     assert first.record.enable_bars is False
     assert first.snapshots["ticker"]["last"] == pytest.approx(100.5)
+    assert first.topics == {"market.ticker-ES"}
+    assert first.topic_map == {"market.ticker-ES": "market.ticker"}
+    ack_first = _build_subscription_ack(first)
+    assert ack_first["topics"] == ["market.ticker-ES"]
+    ticker_snapshot = ack_first["snapshots"]["market.ticker-ES"]
+    assert ticker_snapshot["symbol"] == "ES"
 
     second = await coordinator.subscribe(
         "client-b",
         symbol="ES",
         timeframe="1m",
-        topics=["market.bar"],
+        topics=["market.bar-ES"],
     )
     assert second is not None
     assert second.record.enable_bars is True
     assert second.record.ref_count >= 2
     assert second.record.owners == {"ws:client-a": 1, "ws:client-b": 1}
+    assert second.topic_map == {"market.bar-ES": "market.bar"}
+    ack_second = _build_subscription_ack(second)
+    assert ack_second["topics"] == ["market.bar-ES"]
+    assert ack_second["snapshots"]["market.bar-ES"]["symbol"] == "ES"
 
-    await coordinator.unsubscribe("client-a", ["market.ticker"])
+    await coordinator.unsubscribe("client-a", ["market.ticker-ES"])
     assert calls["stop"] == 1
     assert second.record.owners == {"ws:client-b": 1}
 
@@ -227,12 +237,28 @@ async def test_coordinator_fetches_snapshots_when_missing() -> None:
         "client-x",
         symbol="MNQ",
         timeframe="2m",
-        topics=["market.dom", "market.ticker", "market.bar"],
+        topics=["market.dom-MNQ", "market.ticker-MNQ", "market.bar-MNQ"],
     )
     assert details is not None
     assert details.snapshots["dom"]["symbol"] == "MNQ"
     assert details.snapshots["ticker"]["last"] == pytest.approx(20500.0)
     assert details.snapshots["bars"]["close"] == pytest.approx(20505.0)
+    assert details.topics == {
+        "market.dom-MNQ",
+        "market.ticker-MNQ",
+        "market.bar-MNQ",
+    }
+    ack_details = _build_subscription_ack(details)
+    assert sorted(ack_details["topics"]) == [
+        "market.bar-MNQ",
+        "market.dom-MNQ",
+        "market.ticker-MNQ",
+    ]
+    assert {
+        "market.bar-MNQ",
+        "market.dom-MNQ",
+        "market.ticker-MNQ",
+    } <= set(ack_details["snapshots"].keys())
 
     await coordinator.release_client("client-x")
     assert calls["stop"] == 1
@@ -247,6 +273,7 @@ def test_topics_require_symbol() -> None:
     coordinator = MarketSubscriptionCoordinator(cast(MarketDataServiceClient, object()))
 
     assert coordinator.topics_require_symbol(["market.ticker"]) is True
+    assert coordinator.topics_require_symbol(["market.ticker-ES"]) is True
     assert coordinator.topics_require_symbol(["orders.status"]) is False
     assert coordinator.topics_require_symbol(["orders.status", "market.dom"]) is True
 
@@ -274,7 +301,7 @@ async def test_coordinator_rejects_unknown_symbol() -> None:
             "client-z",
             symbol="INVALID",
             timeframe="1m",
-            topics=["market.ticker"],
+            topics=["market.ticker-INVALID"],
         )
 
     error = excinfo.value
@@ -334,7 +361,7 @@ async def test_coordinator_allows_subscription_when_templates_unavailable() -> N
         "client-y",
         symbol="ES",
         timeframe="1m",
-        topics=["market.ticker"],
+        topics=["market.ticker-ES"],
     )
 
     assert details is not None
