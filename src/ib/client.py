@@ -429,6 +429,20 @@ class IBAsyncClient:
             for trade in trades or []:
                 status = getattr(trade, "orderStatus", None)
                 order = getattr(trade, "order", None)
+                commission_report = getattr(trade, "commissionReport", None)
+                commission = _optional_float(_safe_get(status, "commission"))
+                realized_pnl = _optional_float(_safe_get(status, "realizedPNL"))
+                unrealized_pnl = _optional_float(_safe_get(status, "unrealizedPNL"))
+                commission = _add_optional_numbers(
+                    commission, _optional_float(_safe_get(commission_report, "commission"))
+                )
+                realized_pnl = _add_optional_numbers(
+                    realized_pnl, _optional_float(_safe_get(commission_report, "realizedPNL"))
+                )
+                unrealized_pnl = _add_optional_numbers(
+                    unrealized_pnl,
+                    _optional_float(_safe_get(commission_report, "unrealizedPNL")),
+                )
                 updates.append(
                     TradeUpdate(
                         ib_order_id=_safe_get(order, "orderId") or _safe_get(status, "orderId"),
@@ -437,12 +451,16 @@ class IBAsyncClient:
                         remaining=_optional_float(getattr(status, "remaining", None)),
                         avg_fill_price=_optional_float(getattr(status, "avgFillPrice", None)),
                         last_fill_price=_optional_float(getattr(status, "lastFillPrice", None)),
+                        commission=commission,
+                        realized_pnl=realized_pnl,
+                        unrealized_pnl=unrealized_pnl,
                         event_time=datetime.now(timezone.utc),
                         message={
                             "source": "poll.open_orders",
                             "status": _order_status_to_dict(status),
                             "order": _order_to_dict(order),
                             "contract": _contract_to_dict(getattr(trade, "contract", None)),
+                            "commissionReport": _commission_report_to_dict(commission_report),
                         },
                     )
                 )
@@ -475,6 +493,9 @@ class IBAsyncClient:
             for entry in executions or []:
                 contract = getattr(entry, "contract", None)
                 execution = getattr(entry, "execution", entry)
+                commission_report = getattr(entry, "commissionReport", None) or _safe_get(
+                    execution, "commissionReport"
+                )
                 order_id = _safe_get(execution, "orderId")
                 if order_id is None:
                     continue
@@ -482,6 +503,19 @@ class IBAsyncClient:
                 last_quantity = _optional_float(_safe_get(execution, "shares"))
                 avg_price = _optional_float(_safe_get(execution, "avgPrice"))
                 cum_quantity = _optional_float(_safe_get(execution, "cumQty"))
+                commission = _optional_float(_safe_get(execution, "commission"))
+                realized_pnl = _optional_float(_safe_get(execution, "realizedPNL"))
+                unrealized_pnl = _optional_float(_safe_get(execution, "unrealizedPNL"))
+                commission = _add_optional_numbers(
+                    commission, _optional_float(_safe_get(commission_report, "commission"))
+                )
+                realized_pnl = _add_optional_numbers(
+                    realized_pnl, _optional_float(_safe_get(commission_report, "realizedPNL"))
+                )
+                unrealized_pnl = _add_optional_numbers(
+                    unrealized_pnl,
+                    _optional_float(_safe_get(commission_report, "unrealizedPNL")),
+                )
                 exec_time = _safe_get(execution, "time")
                 event_time = None
                 if exec_time:
@@ -495,6 +529,9 @@ class IBAsyncClient:
                         avg_fill_price=avg_price,
                         last_fill_price=last_price,
                         last_fill_quantity=last_quantity,
+                        commission=commission,
+                        realized_pnl=realized_pnl,
+                        unrealized_pnl=unrealized_pnl,
                         event_time=event_time or datetime.now(timezone.utc),
                         message={
                             "source": "poll.executions",
@@ -505,6 +542,7 @@ class IBAsyncClient:
                                 "client_id": _safe_get(execution, "clientId"),
                                 "last_liquidity": _safe_get(execution, "lastLiquidity"),
                             },
+                            "commissionReport": _commission_report_to_dict(commission_report),
                         },
                     )
                 )
