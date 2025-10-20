@@ -27,6 +27,10 @@ def _truncate_payload(payload: str, *, max_length: int = 100) -> str:
     return payload[: max_length - 3] + "..."
 
 
+def _is_pattern_channel(channel: str) -> bool:
+    return any(token in channel for token in ("*", "?"))
+
+
 class PubSubChannel:
     """Redis publish/subscribe utilities built on top of ``redis.asyncio``."""
 
@@ -82,13 +86,18 @@ class PubSubChannel:
 
         client = await self._manager.get_client()
         pubsub = client.pubsub()
-        await pubsub.subscribe(channel)
-        LOGGER.debug("Subscribed to channel %s", channel)
+        if _is_pattern_channel(channel):
+            await pubsub.psubscribe(channel)
+            LOGGER.debug("Subscribed to pattern channel %s", channel)
+        else:
+            await pubsub.subscribe(channel)
+            LOGGER.debug("Subscribed to channel %s", channel)
         return pubsub
 
     async def listen(self, channel: str) -> AsyncIterator[Any]:
         """Yield decoded messages received from the channel."""
 
+        is_pattern = _is_pattern_channel(channel)
         pubsub = await self.subscribe(channel)
 
         async def _generator() -> AsyncIterator[Any]:
@@ -105,12 +114,28 @@ class PubSubChannel:
                 while True:
                     try:
                         async for message in listener:
-                            if message.get("type") != "message":
+                            message_type = message.get("type")
+                            if message_type == "message":
+                                source_channel = message.get("channel", channel)
+                            elif message_type == "pmessage":
+                                source_channel = message.get("channel", channel)
+                            else:
                                 continue
-                            data = self._decoder(message.get("data"))
-                            LOGGER.debug(
-                                "Received message on %s: %s", channel, data
-                            )
+                            raw_data = message.get("data")
+                            if raw_data is None:
+                                continue
+                            data = self._decoder(raw_data)
+                            if is_pattern and source_channel != channel:
+                                LOGGER.debug(
+                                    "Received message on %s via pattern %s: %s",
+                                    source_channel,
+                                    channel,
+                                    data,
+                                )
+                            else:
+                                LOGGER.debug(
+                                    "Received message on %s: %s", source_channel, data
+                                )
                             yield data
                         break
                     except asyncio.CancelledError:  # pragma: no cover - cooperative cancel
@@ -125,12 +150,17 @@ class PubSubChannel:
                         await asyncio.sleep(0)
                         continue
             finally:
-                await self._safe_unsubscribe(pubsub, channel)
+                await self._safe_unsubscribe(pubsub, channel, pattern=is_pattern)
         return _generator()
 
-    async def _safe_unsubscribe(self, pubsub: Any, channel: str) -> None:
+    async def _safe_unsubscribe(
+        self, pubsub: Any, channel: str, *, pattern: bool
+    ) -> None:
         try:
-            await pubsub.unsubscribe(channel)
+            if pattern:
+                await pubsub.punsubscribe(channel)
+            else:
+                await pubsub.unsubscribe(channel)
         except Exception:  # pragma: no cover - defensive cleanup
             LOGGER.exception("Failed to unsubscribe from channel %s", channel)
         try:
