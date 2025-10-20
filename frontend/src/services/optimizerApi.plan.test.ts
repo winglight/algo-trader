@@ -1,5 +1,9 @@
-import type { OptimizerPlanPayload } from './optimizerApi';
-import { mapOptimizerPlanPayload, serializePlanMutation } from './optimizerApi';
+import type { OptimizerJobResultPayload, OptimizerPlanPayload } from './optimizerApi';
+import {
+  mapOptimizerJobResultPayload,
+  mapOptimizerPlanPayload,
+  serializePlanMutation
+} from './optimizerApi';
 
 type Payload = ReturnType<typeof serializePlanMutation>;
 
@@ -48,4 +52,87 @@ if (mappedPlan.symbol !== 'BTCUSDT') {
 
 if (mappedPlan.legacyId !== 'legacy-plan-1') {
   throw new Error('映射后的计划应保留 legacy 标识符');
+}
+
+const jobResultPayload: OptimizerJobResultPayload = {
+  best_parameters: { window: 5 },
+  metrics: {
+    horizon_statistics: {
+      '5m': {
+        sharpe_ratio: '0.42',
+        max_drawdown: '0.05',
+        total_return: '0.12',
+        hit_rate: 0.66
+      },
+      '1h': {
+        sharpe_ratio: 0.38,
+        max_drawdown: 0.08,
+        average_return: 0.11
+      }
+    },
+    combinations: [
+      {
+        index: 3,
+        feature: 'ema',
+        metrics: {
+          score: 91,
+          sharpe_ratio: 0.6,
+          max_drawdown: 0.07,
+          total_return: 0.18,
+          horizon_statistics: {
+            '5m': {
+              sharpe_ratio: 0.7,
+              max_drawdown: 0.04,
+              total_return: 0.2
+            },
+            '1h': {
+              sharpe_ratio: 0.31,
+              max_drawdown: 0.09,
+              average_return: 0.09
+            }
+          }
+        }
+      }
+    ]
+  },
+  samples: '12',
+  completed_at: '2024-03-01T00:00:00Z'
+};
+
+const mappedJobResult = mapOptimizerJobResultPayload(jobResultPayload);
+
+if (!mappedJobResult) {
+  throw new Error('任务结果应成功映射');
+}
+
+const metricsHorizons = mappedJobResult.metrics.horizons as
+  | Record<string, unknown>
+  | undefined;
+
+if (!metricsHorizons) {
+  throw new Error('映射后的结果应将 horizon_statistics 写回 metrics.horizons');
+}
+
+if (metricsHorizons !== mappedJobResult.horizonMetrics) {
+  throw new Error('horizonMetrics 应与 metrics.horizons 保持同步');
+}
+
+if (!Object.prototype.hasOwnProperty.call(mappedJobResult.horizonMetrics, '5m')) {
+  throw new Error('horizonMetrics 应包含统计生成的分时键');
+}
+
+const horizon5m = mappedJobResult.horizonMetrics['5m'];
+
+if (Math.abs(horizon5m.totalReturn - 0.12) > 1e-6 || Math.abs(horizon5m.sharpeRatio - 0.42) > 1e-6) {
+  throw new Error('应正确解析主结果的 horizon_statistics 数值');
+}
+
+const combinationHorizon = mappedJobResult.combinations[0]?.metrics.horizons['1h'];
+
+if (!combinationHorizon) {
+  throw new Error('组合指标应包含从 horizon_statistics 转换的分时数据');
+}
+
+if (Math.abs(combinationHorizon.totalReturn - 0.09) > 1e-6) {
+  throw new Error('分时收益应支持 average_return 回退');
 }

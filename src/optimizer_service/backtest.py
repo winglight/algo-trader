@@ -7,6 +7,7 @@ import math
 import statistics
 from dataclasses import dataclass
 from datetime import date, datetime
+from collections.abc import Mapping as ABCMapping, Sequence as ABCSequence
 from typing import Iterable, Mapping, MutableMapping, Sequence, TYPE_CHECKING
 
 import numpy as np
@@ -84,7 +85,7 @@ class _StrategySimulator:
 class _MeanReversionSimulator(_StrategySimulator):
     def run(self, dataset: BacktestDataset, parameters: Mapping[str, object]) -> BacktestRun:
         window = max(2, int(parameters.get("window", 5)))
-        threshold = float(parameters.get("threshold", 0.01))
+        threshold = _resolve_threshold(parameters, default=0.01)
         return _simulate_signals(
             dataset, parameters, window, threshold, mean_reversion=True
         )
@@ -98,7 +99,7 @@ class _MeanReversionSimulator(_StrategySimulator):
 class _MomentumSimulator(_StrategySimulator):
     def run(self, dataset: BacktestDataset, parameters: Mapping[str, object]) -> BacktestRun:
         window = max(2, int(parameters.get("window", 10)))
-        threshold = float(parameters.get("threshold", 0.0))
+        threshold = _resolve_threshold(parameters, default=0.0)
         return _simulate_signals(
             dataset, parameters, window, threshold, mean_reversion=False
         )
@@ -122,6 +123,59 @@ class _VectorSignalSimulator(_StrategySimulator):
         self, dataset: BacktestDataset, parameters: Iterable[Mapping[str, object]]
     ) -> Sequence[BacktestRun]:
         return self._delegate.run_many(dataset, parameters)
+
+
+def _extract_numeric_threshold_values(value: object) -> list[float]:
+    values: list[float] = []
+    if value is None:
+        return values
+    if isinstance(value, (int, float)):
+        number = float(value)
+        if math.isfinite(number):
+            values.append(number)
+        return values
+    if isinstance(value, str):
+        try:
+            number = float(value.strip())
+        except (TypeError, ValueError):
+            return values
+        if math.isfinite(number):
+            values.append(number)
+        return values
+    if isinstance(value, ABCMapping):
+        for item in value.values():
+            values.extend(_extract_numeric_threshold_values(item))
+        return values
+    if isinstance(value, ABCSequence):
+        for item in value:
+            values.extend(_extract_numeric_threshold_values(item))
+        return values
+    return values
+
+
+def _resolve_threshold(parameters: Mapping[str, object], *, default: float) -> float:
+    candidate_fields = (
+        "long_thresholds",
+        "long_threshold",
+        "short_thresholds",
+        "short_threshold",
+    )
+    candidates: list[float] = []
+    for field in candidate_fields:
+        if field in parameters:
+            candidates.extend(_extract_numeric_threshold_values(parameters.get(field)))
+    magnitudes = [abs(value) for value in candidates if math.isfinite(value)]
+    if magnitudes:
+        resolved = max(magnitudes)
+        if math.isfinite(resolved):
+            return float(resolved)
+
+    fallback_candidates = _extract_numeric_threshold_values(parameters.get("threshold"))
+    for candidate in fallback_candidates:
+        if math.isfinite(candidate):
+            return float(candidate)
+
+    return float(default)
 
 
 def _simulate_signals(
@@ -191,7 +245,12 @@ def _vectorized_simulation(
         dtype=int,
     )
     thresholds = np.array(
-        [float(combo.get("threshold", 0.01 if mean_reversion else 0.0)) for combo in combos],
+        [
+            _resolve_threshold(
+                combo, default=0.01 if mean_reversion else 0.0
+            )
+            for combo in combos
+        ],
         dtype=float,
     )
 
@@ -589,6 +648,7 @@ class GridSearchBacktestEngine:
                     "sharpe_ratio": float(run.metrics.get("sharpe_ratio", 0.0)),
                     "max_drawdown": float(run.metrics.get("max_drawdown", 0.0)),
                     "total_return": float(run.metrics.get("total_return", 0.0)),
+                    "threshold": float(run.metrics.get("threshold", 0.0)),
                     "horizon_statistics": dict(
                         run.metrics.get("horizon_statistics", {})
                     ),
