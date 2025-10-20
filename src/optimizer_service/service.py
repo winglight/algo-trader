@@ -36,6 +36,7 @@ from .generation import (
 from .repository import OptimizerJobRepository
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    from .plan_store import OptimizerPlanStore
     from .worker import OptimizerWorker
 
 __all__ = ["OptimizerService", "OptimizerEngine"]
@@ -106,6 +107,7 @@ class OptimizerService:
         publisher: Publisher | None = None,
         repository: OptimizerJobRepository | None = None,
         generator: StrategyGenerator | None = None,
+        plan_store: "OptimizerPlanStore | None" = None,
     ) -> None:
         self.settings = settings or OptimizerServiceSettings()
         self._queue = queue or TaskQueue(self.settings.queue_settings)
@@ -118,6 +120,7 @@ class OptimizerService:
         self._job_result_handlers: list[
             Callable[[OptimizerJobSnapshot, Mapping[str, object] | None], Awaitable[None]]
         ] = []
+        self._plan_store = plan_store
 
     @property
     def queue(self) -> TaskQueue:
@@ -129,6 +132,9 @@ class OptimizerService:
     def set_engine(self, engine: OptimizerEngine | None) -> None:
         if engine is not None:
             self._engine = engine
+
+    def set_plan_store(self, plan_store: "OptimizerPlanStore | None") -> None:
+        self._plan_store = plan_store
 
     async def startup(self) -> None:
         if self._repository is None:
@@ -247,6 +253,66 @@ class OptimizerService:
     async def list_jobs(self) -> list[OptimizerJobSnapshot]:
         async with self._lock:
             return [record.snapshot() for record in self._jobs.values()]
+
+    async def delete_job(self, job_id: str) -> bool:
+        identifier = (job_id or "").strip()
+        if not identifier:
+            return False
+
+        repository = self._repository
+        plan_store = self._plan_store
+
+        async with self._lock:
+            record = self._jobs.get(identifier)
+            record_key = identifier if record is not None else None
+            if record is None:
+                for key, candidate in self._jobs.items():
+                    if candidate.id == identifier or candidate.legacy_job_id == identifier:
+                        record = candidate
+                        record_key = key
+                        break
+            if record is None:
+                return False
+            if record.status is OptimizerJobStatus.RUNNING:
+                raise ValueError(f"job {identifier} is currently running")
+            keys_to_remove = {record_key}
+            if record.id:
+                keys_to_remove.add(record.id)
+            if record.legacy_job_id:
+                keys_to_remove.add(record.legacy_job_id)
+            for key in keys_to_remove:
+                if key is not None:
+                    self._jobs.pop(str(key), None)
+
+        deleted = True
+        if repository is not None:
+            if record.id is None:
+                deleted = False
+            else:
+                deleted = await repository.delete(record.id)
+
+        if not deleted:
+            async with self._lock:
+                key = record.id or record.legacy_job_id
+                if key:
+                    self._jobs[str(key)] = record
+            return False
+
+        if plan_store is not None:
+            plan_job_id = record.id or record.legacy_job_id
+            if plan_job_id:
+                try:
+                    await plan_store.complete_task(
+                        str(plan_job_id),
+                        state="deleted",
+                        job_id=str(plan_job_id),
+                    )
+                except Exception:  # pragma: no cover - logging only
+                    LOGGER.exception(
+                        "Failed to update plan store for deleted job %s", plan_job_id
+                    )
+
+        return True
 
 
     async def generate_strategy(

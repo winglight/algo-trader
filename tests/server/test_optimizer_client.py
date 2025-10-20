@@ -172,3 +172,40 @@ async def test_optimizer_client_list_parameter_groups_invalid_payload_raises() -
             await client.list_parameter_groups()
     finally:
         await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_optimizer_client_delete_job_returns_boolean() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "DELETE"
+        assert request.url.path == "/optimizer/tasks/job-1"
+        return httpx.Response(200, json={"deleted": True, "status": "deleted"})
+
+    client = OptimizerServiceClient(
+        "http://optimizer-service",
+        transport=httpx.MockTransport(handler),
+    )
+
+    try:
+        deleted = await client.delete_job("job-1")
+    finally:
+        await client.aclose()
+
+    assert deleted is True
+
+
+@pytest.mark.anyio
+async def test_optimizer_client_delete_job_invalid_payload_raises() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"deleted": "maybe"})
+
+    client = OptimizerServiceClient(
+        "http://optimizer-service",
+        transport=httpx.MockTransport(handler),
+    )
+
+    try:
+        with pytest.raises(OptimizerServiceResponseError):
+            await client.delete_job("job-2")
+    finally:
+        await client.aclose()

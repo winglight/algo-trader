@@ -501,6 +501,28 @@ async def get_optimizer_job(
     return OptimizerJobResponse(job=job)
 
 
+@router.delete(
+    "/tasks/{job_id}",
+    summary="Delete an optimizer job",
+)
+async def delete_optimizer_job(
+    job_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, bool]:
+    client = _get_optimizer_client(request)
+    try:
+        deleted = await client.delete_job(job_id)
+    except OptimizerServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except OptimizerServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    return {"deleted": deleted}
+
+
 @router.get(
     "/tasks/{job_id}/result",
     response_model=OptimizerJobResultResponse,

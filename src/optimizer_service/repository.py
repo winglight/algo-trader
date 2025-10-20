@@ -246,6 +246,26 @@ class OptimizerJobRepository(BaseRepository):
         )
         return [self._from_row(row) for row in rows]
 
+    async def delete(self, job_id: int | str) -> bool:
+        """Remove a persisted optimizer job by its primary key."""
+
+        try:
+            identifier = int(job_id)
+        except (TypeError, ValueError):
+            try:
+                identifier = int(str(job_id).strip())
+            except (TypeError, ValueError):
+                return False
+        result = await self.execute(
+            "DELETE FROM optimizer_jobs WHERE id = ?",
+            (identifier,),
+        )
+        try:
+            rowcount = int(getattr(result, "rowcount", 0))
+        except (TypeError, ValueError):
+            rowcount = 0
+        return rowcount > 0
+
     def _from_row(self, row: Mapping[str, Any]) -> OptimizerJobEntity:
         row_map = dict(row)
         status_raw = row_map.get("status")

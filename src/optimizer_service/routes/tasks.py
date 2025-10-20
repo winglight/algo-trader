@@ -10,6 +10,7 @@ from ..schemas import (
     OptimizerJobResponse,
     OptimizerJobResultResponse,
     OptimizerJobSubmission,
+    OptimizerTaskDeleteResponse,
 )
 
 __all__ = ["router"]
@@ -71,3 +72,15 @@ async def get_job_result(job_id: str, request: Request) -> OptimizerJobResultRes
     if snapshot.result is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Result not available yet")
     return OptimizerJobResultResponse.from_snapshot(snapshot)
+
+
+@router.delete("/tasks/{job_id}", response_model=OptimizerTaskDeleteResponse)
+async def delete_job(job_id: str, request: Request) -> OptimizerTaskDeleteResponse:
+    service = _get_service(request)
+    try:
+        deleted = await service.delete_job(job_id)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    if not deleted:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Optimizer job not found")
+    return OptimizerTaskDeleteResponse(deleted=True, status="deleted")
