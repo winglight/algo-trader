@@ -11,7 +11,7 @@ import { useAppDispatch, useAppSelector } from '@store/hooks';
 import {
   loadOptimizerPlans,
   loadOptimizerPlanReports,
-  loadOptimizerPlanCombinationSummary,
+  loadOptimizerPlanCombinationAggregates,
   runOptimizerPlanThunk,
   startOptimizerPlanThunk,
   stopOptimizerPlanThunk,
@@ -35,12 +35,14 @@ function OptimizerPlansPage() {
   const reportsStatus = useAppSelector((state) => state.optimizerPlans.reportsStatus);
   const runStatus = useAppSelector((state) => state.optimizerPlans.runStatus);
   const stopTaskStatus = useAppSelector((state) => state.optimizerPlans.stopTaskStatus);
-  const combinationSummaryMap = useAppSelector((state) => state.optimizerPlans.combinationSummary);
-  const combinationSummaryStatusMap = useAppSelector(
-    (state) => state.optimizerPlans.combinationSummaryStatus
+  const combinationAggregatesMap = useAppSelector(
+    (state) => state.optimizerPlans.combinationAggregates
   );
-  const combinationSummaryErrorMap = useAppSelector(
-    (state) => state.optimizerPlans.combinationSummaryError
+  const combinationAggregatesStatusMap = useAppSelector(
+    (state) => state.optimizerPlans.combinationAggregatesStatus
+  );
+  const combinationAggregatesErrorMap = useAppSelector(
+    (state) => state.optimizerPlans.combinationAggregatesError
   );
   const [reportsModalOpen, setReportsModalOpen] = useState(false);
 
@@ -52,11 +54,13 @@ function OptimizerPlansPage() {
 
   const selectedPlan = plans.find((plan) => plan.id === selectedId) ?? null;
   const reports = selectedId ? reportsMap[selectedId] ?? [] : [];
-  const combinationSummary = selectedId ? combinationSummaryMap[selectedId] ?? [] : [];
-  const combinationSummaryStatus = selectedId
-    ? combinationSummaryStatusMap[selectedId] ?? 'idle'
+  const combinationAggregates = selectedId ? combinationAggregatesMap[selectedId] ?? null : null;
+  const combinationAggregatesStatus = selectedId
+    ? combinationAggregatesStatusMap[selectedId] ?? 'idle'
     : 'idle';
-  const combinationSummaryError = selectedId ? combinationSummaryErrorMap[selectedId] : undefined;
+  const combinationAggregatesError = selectedId
+    ? combinationAggregatesErrorMap[selectedId]
+    : undefined;
 
   useEffect(() => {
     setReportsModalOpen(false);
@@ -67,13 +71,13 @@ function OptimizerPlansPage() {
       return;
     }
     await dispatch(loadOptimizerPlanReports({ planId: selectedId }));
-    await dispatch(loadOptimizerPlanCombinationSummary({ planId: selectedId }));
+    await dispatch(loadOptimizerPlanCombinationAggregates({ planId: selectedId }));
   }, [dispatch, selectedId]);
 
   useEffect(() => {
     if (selectedId) {
       void dispatch(loadOptimizerPlanReports({ planId: selectedId }));
-      void dispatch(loadOptimizerPlanCombinationSummary({ planId: selectedId }));
+      void dispatch(loadOptimizerPlanCombinationAggregates({ planId: selectedId }));
     }
   }, [dispatch, selectedId]);
 
@@ -117,14 +121,14 @@ function OptimizerPlansPage() {
           reportsStatus={reportsStatus}
           runStatus={runStatus}
           stopTaskStatus={stopTaskStatus}
-          combinationSummary={combinationSummary}
-          combinationSummaryStatus={combinationSummaryStatus}
-          combinationSummaryError={combinationSummaryError}
+          combinationAggregates={combinationAggregates}
+          combinationAggregatesStatus={combinationAggregatesStatus}
+          combinationAggregatesError={combinationAggregatesError}
           onRefreshReports={selectedId ? () => { void handleRefreshReports(); } : undefined}
-          onRefreshCombinationSummary={
+          onRefreshCombinationAggregates={
             selectedId
               ? () => {
-                  void dispatch(loadOptimizerPlanCombinationSummary({ planId: selectedId }));
+                  void dispatch(loadOptimizerPlanCombinationAggregates({ planId: selectedId }));
                 }
               : undefined
           }
