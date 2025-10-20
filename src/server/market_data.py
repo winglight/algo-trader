@@ -1205,21 +1205,42 @@ class MarketDataServiceClient:
         if kind != "historical":
             data.setdefault("subscription_id", subscription_id)
 
+        normalized_symbol_hint: str | None
+        if isinstance(symbol_hint, str):
+            normalized_symbol_hint = symbol_hint.strip() or None
+        else:
+            normalized_symbol_hint = None
+
+        normalized_sec_type_hint: str | None
+        if isinstance(sec_type_hint, str):
+            normalized_sec_type_hint = sec_type_hint.strip() or None
+        else:
+            normalized_sec_type_hint = None
+
         symbol = data.get("symbol")
         if not isinstance(symbol, str) or not symbol.strip():
-            symbol = symbol_hint or self._infer_symbol_from_subscription(subscription_id)
+            symbol = (
+                normalized_symbol_hint
+                or self._infer_symbol_from_subscription(subscription_id)
+            )
             if symbol:
                 data["symbol"] = symbol
         else:
             symbol = symbol.strip()
+            if normalized_symbol_hint and symbol != normalized_symbol_hint:
+                symbol = normalized_symbol_hint
+                data["symbol"] = symbol
 
         sec_type = data.get("sec_type")
         if not isinstance(sec_type, str) or not sec_type.strip():
-            if sec_type_hint:
-                data["sec_type"] = sec_type_hint
-            sec_type = sec_type_hint
+            if normalized_sec_type_hint:
+                data["sec_type"] = normalized_sec_type_hint
+            sec_type = normalized_sec_type_hint
         else:
             sec_type = sec_type.strip()
+            if normalized_sec_type_hint and sec_type != normalized_sec_type_hint:
+                sec_type = normalized_sec_type_hint
+                data["sec_type"] = sec_type
 
         metadata_obj = data.get("metadata")
         if isinstance(metadata_obj, Mapping):
