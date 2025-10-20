@@ -1157,6 +1157,11 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
             f"/optimizer/tasks/{job_payload['legacy_job_id']}/stop",
         } and request.method == "POST":
             return httpx.Response(200, json={"accepted": True, "status": "stopping"})
+        if request.url.path in {
+            f"/optimizer/tasks/{job_payload['id']}",
+            f"/optimizer/tasks/{job_payload['legacy_job_id']}",
+        } and request.method == "DELETE":
+            return httpx.Response(200, json={"deleted": True})
         if request.url.path == "/optimize/metadata" and request.method == "GET":
             return httpx.Response(200, json=metadata_payload)
         if request.url.path == "/optimize/dom/coverage" and request.method == "GET":
@@ -1811,7 +1816,7 @@ def test_strategy_proxy_routes(
     compat_templates = client.get("/api/strategy/templates", headers=headers)
     assert compat_templates.status_code == 200
 
-    assert len(captured) == 23
+    assert len(captured) == 24
     assert captured[0]["path"] == "/strategies/templates"
     assert captured[1]["path"] == "/strategies"
     assert captured[-1]["path"] == "/strategies/templates"
@@ -1892,6 +1897,13 @@ def test_optimizer_proxy_routes(
     stop_payload = stop_response.json()
     assert stop_payload["accepted"] is True
     assert stop_payload["status"] == "stopping"
+
+    delete_response = client.delete(
+        f"/optimizer/tasks/{canonical_id}",
+        headers=headers,
+    )
+    assert delete_response.status_code == 200
+    assert delete_response.json() == {"deleted": True}
 
     coverage = client.get(
         "/optimizer/dom/coverage",

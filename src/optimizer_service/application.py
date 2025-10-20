@@ -241,7 +241,10 @@ def create_app(
             publisher=publisher_obj,
             repository=repository_obj,
             generator=generator_obj,
+            plan_store=plan_store,
         )
+
+        service.set_plan_store(plan_store)
 
         await service.startup()
 
