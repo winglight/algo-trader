@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -3305,6 +3306,31 @@ def test_account_proxy_without_discovery() -> None:
             response.headers["X-Account-Service-Status"]
             == "Account service client is not configured"
         )
+
+
+def test_account_summary_warning_logged_once(app: TestClient, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.WARNING)
+    token = _login_token(app)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    for _ in range(3):
+        response = app.get("/account/summary", headers=headers)
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["account"] == "DEMO"
+        assert payload["currency"] == "USD"
+        assert response.headers["X-Account-Service-Status"] == "Account service client is not configured"
+
+    warning_records = [
+        record
+        for record in caplog.records
+        if record.levelname == "WARNING"
+        and record.message == "Account service discovery warning"
+    ]
+    assert len(warning_records) == 1
+    assert warning_records[0].__dict__.get("account_service.warning") == (
+        "Account service client is not configured"
+    )
 
 
 def test_orders_proxy_routes() -> None:
