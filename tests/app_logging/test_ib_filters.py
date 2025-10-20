@@ -7,6 +7,8 @@ import logging
 import pytest
 
 from src.app_logging.ib_filters import IBError300Filter, IBCancelMktDepthFilter
+from src.app_logging.config import LoggingConfig
+from src.app_logging.setup import setup_logging
 
 
 class TestIBError300Filter:
@@ -157,5 +159,27 @@ class TestIBCancelMktDepthFilter:
         )
         record.numeric_attr = 12345
         record.none_attr = None
-        
+
         assert filter_instance.filter(record)
+
+
+def test_stream_handler_suppresses_cancel_messages(tmp_path, capsys):
+    """Ensure stream handlers also suppress cancelMktDepth messages."""
+
+    logger_name = "ib_async.ib"
+    config = LoggingConfig(
+        module_name=logger_name,
+        log_dir=tmp_path,
+        json_format=False,
+        stream=True,
+    )
+
+    logger = setup_logging(config)
+
+    # Clear any buffered output before emitting the test message.
+    capsys.readouterr()
+
+    logger.error("cancelMktDepth: No reqId found for contract")
+
+    captured = capsys.readouterr()
+    assert "cancelMktDepth" not in captured.err
