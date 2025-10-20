@@ -32,6 +32,8 @@ __all__ = [
     "OptimizerPlanReportListResponse",
     "OptimizerPlanResponse",
     "OptimizerPlanRunResponse",
+    "OptimizerPlanCombinationEntry",
+    "OptimizerPlanCombinationListResponse",
     "OptimizerServiceClient",
     "OptimizerServiceError",
     "OptimizerServiceResponseError",
@@ -579,6 +581,42 @@ class OptimizerPlanRunResponse(BaseModel):
     report: OptimizerPlanReportPayload
 
 
+class OptimizerPlanCombinationEntry(BaseModel):
+    """Representation of a persisted plan combination entry."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    task_id: str = Field(alias="taskId")
+    job_id: str | None = Field(default=None, alias="jobId")
+    combination_index: int | None = Field(default=None, alias="combinationIndex")
+    feature: str | None = None
+    completed_at: datetime | None = Field(default=None, alias="completedAt")
+    score: float | None = Field(default=None, alias="score")
+    metrics: Mapping[str, Any] = Field(default_factory=dict)
+    summary: Mapping[str, Any] = Field(default_factory=dict)
+    horizons: Mapping[str, Mapping[str, Any]] = Field(default_factory=dict)
+    horizon_columns: Mapping[str, Any] = Field(default_factory=dict, alias="horizonColumns")
+    parameters_json: str = Field(default="{}", alias="parametersJson")
+    parameters: Mapping[str, Any] = Field(default_factory=dict)
+
+
+class OptimizerPlanCombinationListResponse(BaseModel):
+    """Envelope returned when listing plan combinations."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    plan_id: str = Field(alias="planId")
+    total: int
+    offset: int
+    limit: int
+    sort_by: str = Field(alias="sortBy")
+    sort_order: str = Field(alias="sortOrder")
+    metrics: Sequence[str] = Field(default_factory=list)
+    summary_fields: Sequence[str] = Field(default_factory=list, alias="summaryFields")
+    horizon_fields: Mapping[str, Sequence[str]] = Field(default_factory=dict, alias="horizonFields")
+    entries: Sequence[OptimizerPlanCombinationEntry] = Field(default_factory=list)
+
+
 class OptimizerServiceError(RuntimeError):
     """Base exception raised for optimizer proxy failures."""
 
@@ -805,6 +843,40 @@ class OptimizerServiceClient:
             "GET", f"/optimize/plans/{plan_id}/reports"
         )
         return OptimizerPlanReportListResponse.model_validate(response)
+
+    async def list_plan_combinations(
+        self,
+        plan_id: str,
+        *,
+        offset: int | None = None,
+        limit: int | None = None,
+        sort: str | None = None,
+        order: str | None = None,
+        sort_by: str | None = None,
+        sort_order: str | None = None,
+    ) -> OptimizerPlanCombinationListResponse:
+        """Fetch persisted plan combinations for ``plan_id``."""
+
+        params: dict[str, Any] = {}
+        if offset is not None:
+            params["offset"] = offset
+        if limit is not None:
+            params["limit"] = limit
+        if sort:
+            params["sort"] = sort
+        if order:
+            params["order"] = order
+        if sort_by:
+            params["sortBy"] = sort_by
+        if sort_order:
+            params["sortOrder"] = sort_order
+
+        response = await self._request(
+            "GET",
+            f"/optimize/plans/{plan_id}/combinations",
+            params=params or None,
+        )
+        return OptimizerPlanCombinationListResponse.model_validate(response)
 
     async def get_plan_data_range(self, symbol: str) -> OptimizerPlanDataRangePayload:
         """Retrieve available market data bounds for ``symbol``."""
