@@ -30,10 +30,11 @@ class FakeUpdateEvent:
 
 
 class FakeTicker:
-    def __init__(self) -> None:
+    def __init__(self, req_id: int | None = None) -> None:
         self.updateEvent = FakeUpdateEvent()
         self.domBids: list[FakeLevel] = []
         self.domAsks: list[FakeLevel] = []
+        self.reqId: int | None = req_id
 
     def push(self, bids: list[tuple[float, float]], asks: list[tuple[float, float]]) -> None:
         self.domBids = [FakeLevel(*bid) for bid in bids]
@@ -41,13 +42,35 @@ class FakeTicker:
         self.updateEvent.fire()
 
 
+class FakeErrorEvent:
+    def __init__(self) -> None:
+        self.handlers: list[Callable[..., None]] = []
+
+    def __iadd__(self, handler: Callable[..., None]):
+        self.handlers.append(handler)
+        return self
+
+    def __isub__(self, handler: Callable[..., None]):
+        if handler in self.handlers:
+            self.handlers.remove(handler)
+        return self
+
+    def emit(self, payload: tuple[Any, ...]) -> None:
+        for handler in list(self.handlers):
+            handler(*payload)
+
+
 class FakeIB:
     def __init__(self) -> None:
         self.cancelled: list[tuple[Any, bool]] = []
         self.requests: list[tuple[Any, int, bool, FakeTicker]] = []
+        self._next_req_id = 1
+        self.errorEvent = FakeErrorEvent()
+        self.client = self
 
     def reqMktDepth(self, contract: Any, numRows: int, isSmartDepth: bool) -> FakeTicker:
-        ticker = FakeTicker()
+        ticker = FakeTicker(self._next_req_id)
+        self._next_req_id += 1
         self.requests.append((contract, numRows, isSmartDepth, ticker))
         return ticker
 
@@ -229,7 +252,7 @@ async def _run_unsubscribe_cancels_stream(monkeypatch: pytest.MonkeyPatch) -> No
 
     assert len(ib.cancelled) == 1
     cancel_arg, cancel_smart = ib.cancelled[0]
-    assert cancel_arg == ib.requests[0][0]
+    assert cancel_arg == ib.requests[0][3].reqId
     assert cancel_smart is False
     assert subscriber.active_symbols() == ()
 
@@ -261,7 +284,7 @@ async def _run_unsubscribe_respects_smart_depth_flag(
 
     assert len(ib.cancelled) == 1
     cancel_arg, cancel_smart = ib.cancelled[0]
-    assert cancel_arg == ib.requests[0][0]
+    assert cancel_arg == ib.requests[0][3].reqId
     assert cancel_smart is True
 
 
@@ -277,4 +300,38 @@ async def _run_error_when_connection_missing(monkeypatch: pytest.MonkeyPatch) ->
 
     with pytest.raises(DepthSubscriptionError):
         await subscriber.subscribe("ES", lambda update: None)
+
+
+def test_subscribe_records_permission_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    asyncio.run(_run_subscribe_records_permission_error(monkeypatch))
+
+
+async def _run_subscribe_records_permission_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ib = FakeIB()
+    manager = FakeConnectionManager(ib)
+    subscriber = DepthSubscriber(manager)
+    monkeypatch.setattr(
+        DepthSubscriber,
+        "_resolve_ibkr_client",
+        staticmethod(lambda: FakeContracts()),
+    )
+
+    await subscriber.subscribe("AAPL", lambda update: None)
+
+    assert subscriber.active_symbols() == ("AAPL",)
+    request_contract, _, _, ticker = ib.requests[0]
+
+    ib.errorEvent.emit((ticker.reqId, 10089, "Permission denied", request_contract))
+    await asyncio.sleep(0.05)
+
+    assert subscriber.active_symbols() == ()
+    message, status = subscriber.get_last_error()
+    assert status == 403
+    assert message is not None and "Error 10089" in message
+    assert len(ib.cancelled) == 1
+    cancel_arg, cancel_smart = ib.cancelled[0]
+    assert cancel_arg == ticker.reqId
+    assert cancel_smart is False
 
