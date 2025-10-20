@@ -28,6 +28,35 @@ router = APIRouter(tags=["account"])
 compat_router = APIRouter(prefix="/api", tags=["account"], include_in_schema=False)
 
 
+def _record_account_service_warning(
+    request: Request,
+    warning: str,
+    message: str,
+) -> None:
+    """Emit an account service warning if it has changed since the last request."""
+
+    state = request.app.state
+    last_warning = getattr(state, "account_service_last_warning", None)
+    if warning == last_warning:
+        return
+    state.account_service_last_warning = warning
+    LOGGER.warning(message, extra={"account_service.warning": warning})
+
+
+def _clear_account_service_warning(request: Request) -> None:
+    """Clear the stored account service warning and log the recovery once."""
+
+    state = request.app.state
+    last_warning = getattr(state, "account_service_last_warning", None)
+    if last_warning is None:
+        return
+    state.account_service_last_warning = None
+    LOGGER.warning(
+        "Account service warning cleared; service is healthy",
+        extra={"account_service.warning": None},
+    )
+
+
 async def _resolve_account_service(
     request: Request,
 ) -> tuple[ServiceDiscovery | None, ServiceInstance | None, str | None]:
@@ -46,6 +75,7 @@ async def _get_account_client(
 ) -> tuple[AccountServiceClient | None, str | None]:
     client = getattr(request.app.state, "account_client", None)
     if client is not None:
+        _clear_account_service_warning(request)
         return client, None
 
     settings = getattr(request.app.state, "settings", None)
@@ -61,13 +91,18 @@ async def _get_account_client(
         )
         client = AccountServiceClient(base_url, timeout=timeout)
         request.app.state.account_client = client
+        _clear_account_service_warning(request)
         return client, None
 
     discovery, instance, warning = await _resolve_account_service(request)
     if instance is None or not getattr(instance, "url", None):
-        if warning:
-            LOGGER.warning("Account service discovery warning", extra={"account_service.warning": warning})
-        return None, warning or "Account service endpoint is not registered"
+        fallback_warning = warning or "Account service endpoint is not registered"
+        _record_account_service_warning(
+            request,
+            fallback_warning,
+            "Account service discovery warning",
+        )
+        return None, fallback_warning
 
     LOGGER.info(
         "Discovered account service instance",
@@ -78,6 +113,14 @@ async def _get_account_client(
     )
     client = AccountServiceClient(instance.url, timeout=timeout)
     request.app.state.account_client = client
+    if warning:
+        _record_account_service_warning(
+            request,
+            warning,
+            "Account service discovery warning",
+        )
+    else:
+        _clear_account_service_warning(request)
     return client, warning
 
 
@@ -151,10 +194,12 @@ async def _subscribe_to_account_updates(
 ) -> AccountSubscriptionStatus:
     client, warning = await _get_account_client(request)
     if client is None:
-        LOGGER.warning(
-            "Account service client unavailable; serving fallback subscription status",
-            extra={"account_service.warning": warning},
-        )
+        if warning:
+            _record_account_service_warning(
+                request,
+                warning,
+                "Account service client unavailable; serving fallback subscription status",
+            )
         _apply_warning(response, warning)
         return _fallback_subscription_status("offline")
     try:
@@ -193,10 +238,12 @@ async def _unsubscribe_from_account_updates(
 ) -> AccountSubscriptionStatus:
     client, warning = await _get_account_client(request)
     if client is None:
-        LOGGER.warning(
-            "Account service client unavailable; serving fallback subscription status",
-            extra={"account_service.warning": warning},
-        )
+        if warning:
+            _record_account_service_warning(
+                request,
+                warning,
+                "Account service client unavailable; serving fallback subscription status",
+            )
         _apply_warning(response, warning)
         return _fallback_subscription_status("offline")
     try:
@@ -236,10 +283,12 @@ async def _fetch_account_summary(
 ) -> AccountSummaryResponse:
     client, warning = await _get_account_client(request)
     if client is None:
-        LOGGER.warning(
-            "Account service client unavailable; serving fallback summary",
-            extra={"account_service.warning": warning},
-        )
+        if warning:
+            _record_account_service_warning(
+                request,
+                warning,
+                "Account service client unavailable; serving fallback summary",
+            )
         _apply_warning(response, warning)
         return _fallback_summary_response()
     try:
@@ -298,10 +347,12 @@ async def _fetch_account_positions(
 ) -> AccountPositionsResponse:
     client, warning = await _get_account_client(request)
     if client is None:
-        LOGGER.warning(
-            "Account service client unavailable; serving fallback positions",
-            extra={"account_service.warning": warning},
-        )
+        if warning:
+            _record_account_service_warning(
+                request,
+                warning,
+                "Account service client unavailable; serving fallback positions",
+            )
         _apply_warning(response, warning)
         return _fallback_positions_response()
     try:
