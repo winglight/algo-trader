@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import math
 import sys
 import logging
@@ -658,11 +659,48 @@ class IBAsyncClient:
         """Yield depth-of-market snapshots as they arrive."""
 
         contract = _require_contract(contract)
+        request_contract = contract
+
+        exchange_value = getattr(contract, "exchange", None)
+        primary_exchange_value = getattr(contract, "primaryExchange", None) or getattr(
+            contract, "primary_exchange", None
+        )
+        normalized_exchange = (
+            str(exchange_value).strip() if exchange_value not in (None, "") else None
+        )
+        normalized_primary = (
+            str(primary_exchange_value).strip()
+            if primary_exchange_value not in (None, "")
+            else None
+        )
+
+        is_smart_depth = False
+        if (normalized_exchange or "").upper() == "SMART":
+            if normalized_primary and normalized_primary.upper() != "SMART":
+                request_contract = copy.copy(contract)
+                setattr(request_contract, "exchange", normalized_primary)
+                normalized_exchange = normalized_primary
+            else:
+                is_smart_depth = True
+
+        final_exchange = getattr(request_contract, "exchange", None)
+        if final_exchange in (None, ""):
+            final_exchange = normalized_primary or normalized_exchange
 
         queue: asyncio.Queue[DOMSnapshot] = asyncio.Queue(self._settings.market_data_queue_size)
         ib = await self.ensure_connected()
         loop = self._loop or asyncio.get_running_loop()
         depth_rows = depth or self._settings.market_data_depth_rows
+
+        LOGGER.debug(
+            "Requesting market depth stream from IB",
+            extra={
+                "contract": _contract_to_dict(request_contract),
+                "depth_rows": depth_rows,
+                "exchange": final_exchange,
+                "isSmartDepth": is_smart_depth,
+            },
+        )
 
         exchanges: tuple[dict[str, Any], ...] = ()
         try:
@@ -674,7 +712,11 @@ class IBAsyncClient:
 
         ticker: Any | None = None
         try:
-            ticker = await self._run_with_ib(lambda client: client.reqMktDepth(contract, numRows=depth_rows))
+            ticker = await self._run_with_ib(
+                lambda client: client.reqMktDepth(
+                    request_contract, numRows=depth_rows, isSmartDepth=is_smart_depth
+                )
+            )
         except Exception as exc:  # pragma: no cover - network failure
             raise IBMarketDataError("Failed to subscribe to market depth") from exc
 
@@ -695,7 +737,7 @@ class IBAsyncClient:
                 *,
                 _cancel_fn: Callable[[Any, Any, Any], None] = _cancel_market_depth,
                 _ticker: Any = ticker,
-                _contract: Any = contract,
+                _contract: Any = request_contract,
             ) -> None:
                 _cancel_fn(client, _ticker, _contract)
 
