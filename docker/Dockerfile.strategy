@@ -8,6 +8,7 @@ WORKDIR /app
 COPY src ./src
 COPY config ./config
 COPY scripts ./scripts
+COPY ./_env_shared.py ./
 
 # Create necessary directories
 RUN mkdir -p /app/config
