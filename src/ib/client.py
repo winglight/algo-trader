@@ -796,7 +796,11 @@ class IBAsyncClient:
                         raise asyncio.CancelledError()
 
                     code, error_message = failure_future.result()
-                    LOGGER.error(
+                    log_method = LOGGER.error
+                    if code in _MARKET_DEPTH_PERMISSION_ERROR_CODES:
+                        log_method = LOGGER.warning
+
+                    log_method(
                         "Market depth subscription failed",
                         extra={
                             "contract": contract_info,
