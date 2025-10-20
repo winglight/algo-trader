@@ -12,7 +12,7 @@ import { useAppDispatch, useAppSelector } from '@store/hooks';
 import {
   loadOptimizerPlans,
   loadOptimizerPlanReports,
-  loadOptimizerPlanCombinationSummary,
+  loadOptimizerPlanCombinationAggregates,
   runOptimizerPlanThunk,
   startOptimizerPlanThunk,
   stopOptimizerPlanThunk,
@@ -43,14 +43,14 @@ function OptimizerPlanDetailPage() {
   const reportsStatus = useAppSelector((state) => state.optimizerPlans.reportsStatus);
   const runStatus = useAppSelector((state) => state.optimizerPlans.runStatus);
   const stopTaskStatus = useAppSelector((state) => state.optimizerPlans.stopTaskStatus);
-  const combinationSummary = useAppSelector((state) =>
-    planId ? state.optimizerPlans.combinationSummary[planId] ?? [] : []
+  const combinationAggregates = useAppSelector((state) =>
+    planId ? state.optimizerPlans.combinationAggregates[planId] ?? null : null
   );
-  const combinationSummaryStatus = useAppSelector((state) =>
-    planId ? state.optimizerPlans.combinationSummaryStatus[planId] ?? 'idle' : 'idle'
+  const combinationAggregatesStatus = useAppSelector((state) =>
+    planId ? state.optimizerPlans.combinationAggregatesStatus[planId] ?? 'idle' : 'idle'
   );
-  const combinationSummaryError = useAppSelector((state) =>
-    planId ? state.optimizerPlans.combinationSummaryError[planId] : undefined
+  const combinationAggregatesError = useAppSelector((state) =>
+    planId ? state.optimizerPlans.combinationAggregatesError[planId] : undefined
   );
   const jobs = useAppSelector((state) => state.optimizer.jobs);
   const fallbackMode = useAppSelector((state) => state.optimizer.fallbackMode);
@@ -100,7 +100,7 @@ function OptimizerPlanDetailPage() {
 
   useEffect(() => {
     if (planId) {
-      void dispatch(loadOptimizerPlanCombinationSummary({ planId }));
+      void dispatch(loadOptimizerPlanCombinationAggregates({ planId }));
     }
   }, [dispatch, planId]);
 
@@ -139,7 +139,7 @@ function OptimizerPlanDetailPage() {
     if (!reports.some((report) => report.completedAt)) {
       return;
     }
-    void dispatch(loadOptimizerPlanCombinationSummary({ planId }));
+    void dispatch(loadOptimizerPlanCombinationAggregates({ planId }));
   }, [dispatch, planId, combinationRefreshKey, reports.length]);
 
   if (!planId) {
@@ -188,11 +188,13 @@ function OptimizerPlanDetailPage() {
         reportsStatus={reportsStatus}
         runStatus={runStatus}
         stopTaskStatus={stopTaskStatus}
-        combinationSummary={combinationSummary}
-        combinationSummaryStatus={combinationSummaryStatus}
-        combinationSummaryError={combinationSummaryError}
+        combinationAggregates={combinationAggregates}
+        combinationAggregatesStatus={combinationAggregatesStatus}
+        combinationAggregatesError={combinationAggregatesError}
         onRefreshReports={() => dispatch(loadOptimizerPlanReports({ planId }))}
-        onRefreshCombinationSummary={() => dispatch(loadOptimizerPlanCombinationSummary({ planId }))}
+        onRefreshCombinationAggregates={() =>
+          dispatch(loadOptimizerPlanCombinationAggregates({ planId }))
+        }
         onViewReports={() => setReportsModalOpen(true)}
         onRun={() => dispatch(runOptimizerPlanThunk({ planId }))}
         onStopTask={(taskId) => {

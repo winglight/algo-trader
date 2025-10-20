@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import type {
   OptimizerPlan,
-  OptimizerPlanCombinationSummaryItem,
+  OptimizerPlanCombinationAggregate,
+  OptimizerPlanCombinationAggregateEntry,
+  OptimizerPlanCombinationFieldValue,
   OptimizerPlanReport
 } from './types';
+import type { OptimizerCombinationResult, OptimizerMetricSet } from '@features/optimizer/types';
 import type { RequestStatus } from '@store/slices/optimizerSlice';
 import { downloadCombinationsAsCsv, downloadCombinationsAsJson } from '@features/optimizer/utils/export';
 import { useAppSelector } from '@store/hooks';
@@ -16,11 +19,11 @@ interface OptimizerPlanDetailProps {
   reportsStatus: RequestStatus;
   runStatus: RequestStatus;
   stopTaskStatus?: RequestStatus;
-  combinationSummary: OptimizerPlanCombinationSummaryItem[];
-  combinationSummaryStatus: RequestStatus;
-  combinationSummaryError?: string;
+  combinationAggregates: OptimizerPlanCombinationAggregate | null;
+  combinationAggregatesStatus: RequestStatus;
+  combinationAggregatesError?: string;
   onRefreshReports?: () => void;
-  onRefreshCombinationSummary?: () => void;
+  onRefreshCombinationAggregates?: () => void;
   onViewReports?: () => void;
   onStart?: () => void;
   onStop?: () => void;
@@ -102,6 +105,118 @@ const resolveReportState = (value: string | null | undefined): string => {
   return value.trim().toLowerCase();
 };
 
+const normalizeFieldKey = (field: string): string => field.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+
+const FIELD_LABEL_MAP: Record<string, string> = {
+  combinationindex: '组合',
+  taskid: '任务',
+  feature: '特征',
+  score: '评分',
+  sharperatio: '夏普比率',
+  totalreturn: '总收益率',
+  maxdrawdown: '最大回撤',
+  hitrate: '命中率',
+  bestsharpe: '最佳夏普',
+  bestmaxdrawdown: '最佳回撤',
+  successfulcombinations: '成功组合数',
+  testedcombinations: '评估组合数',
+  bestscore: '最佳评分',
+  taskbestscore: '任务最佳评分',
+  averagereturn: '平均收益',
+  horizonaveragereturn: '平均收益',
+  horizontotalreturn: '总收益率',
+  horizonhitrate: '命中率',
+  horizonsharperatio: '夏普比率',
+  horizonmaxdrawdown: '最大回撤',
+  horizonscore: '评分',
+  objective: '目标值',
+  completedat: '完成时间'
+};
+
+const formatFieldLabel = (field: string): string => {
+  const normalized = normalizeFieldKey(field);
+  if (FIELD_LABEL_MAP[normalized]) {
+    return FIELD_LABEL_MAP[normalized];
+  }
+  const spaced = field
+    .replace(/[_-]/g, ' ')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .trim();
+  if (spaced) {
+    return spaced;
+  }
+  return field;
+};
+
+const toNumericValue = (value: OptimizerPlanCombinationFieldValue): number | null => {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value;
+  }
+  if (typeof value === 'string') {
+    const parsed = Number.parseFloat(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+};
+
+const formatCombinationValue = (value: OptimizerPlanCombinationFieldValue): string => {
+  if (value === null || value === undefined) {
+    return '—';
+  }
+  if (typeof value === 'number') {
+    if (Number.isInteger(value)) {
+      return value.toString();
+    }
+    return value.toFixed(4);
+  }
+  if (typeof value === 'string') {
+    return value;
+  }
+  return String(value);
+};
+
+const pickMetricValue = (
+  source: Record<string, OptimizerPlanCombinationFieldValue>,
+  candidates: string[],
+  fallback = 0
+): number => {
+  for (const key of candidates) {
+    const numeric = toNumericValue(source[key]);
+    if (numeric !== null) {
+      return numeric;
+    }
+  }
+  return fallback;
+};
+
+const buildMetricSet = (
+  source: Record<string, OptimizerPlanCombinationFieldValue>
+): OptimizerMetricSet => ({
+  sharpeRatio: pickMetricValue(source, ['sharpeRatio', 'sharpe_ratio', 'sharpe']),
+  maxDrawdown: pickMetricValue(source, ['maxDrawdown', 'max_drawdown', 'drawdown']),
+  totalReturn: pickMetricValue(source, ['totalReturn', 'total_return', 'return']),
+  score: pickMetricValue(source, ['score'])
+});
+
+const toExportableCombination = (
+  entry: OptimizerPlanCombinationAggregateEntry
+): OptimizerCombinationResult => {
+  const horizons: Record<string, OptimizerMetricSet> = {};
+  for (const [horizon, metrics] of Object.entries(entry.horizons)) {
+    horizons[horizon] = buildMetricSet(metrics);
+  }
+  const baseMetrics = buildMetricSet(entry.metrics);
+  return {
+    index: entry.combinationIndex ?? 0,
+    feature: entry.feature,
+    parameters: entry.parameters,
+    metrics: {
+      ...baseMetrics,
+      horizons
+    }
+  };
+};
+
 const formatStatNumber = (value: number | null): string => {
   return value != null && Number.isFinite(value) ? value.toLocaleString() : '--';
 };
@@ -114,23 +229,15 @@ const formatStatBigInt = (value: bigint | null): string => {
   return text.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 };
 
-type MetricSortKey = 'sharpeRatio' | 'maxDrawdown' | 'totalReturn';
-
 type CombinationSortState =
-  | { type: 'overall'; key: MetricSortKey; direction: 'asc' | 'desc' }
-  | { type: 'horizon'; horizon: string; metric: MetricSortKey; direction: 'asc' | 'desc' };
+  | { type: 'metric'; field: string; direction: 'asc' | 'desc' }
+  | { type: 'summary'; field: string; direction: 'asc' | 'desc' }
+  | { type: 'horizon'; horizon: string; field: string; direction: 'asc' | 'desc' };
 
 type CombinationSortCandidate =
-  | { type: 'overall'; key: MetricSortKey }
-  | { type: 'horizon'; horizon: string; metric: MetricSortKey };
-
-const HORIZON_METRIC_LABELS: Record<MetricSortKey, string> = {
-  sharpeRatio: '夏普',
-  maxDrawdown: '回撤',
-  totalReturn: '收益'
-};
-
-const HORIZON_METRIC_ORDER: MetricSortKey[] = ['sharpeRatio', 'maxDrawdown', 'totalReturn'];
+  | { type: 'metric'; field: string }
+  | { type: 'summary'; field: string }
+  | { type: 'horizon'; horizon: string; field: string };
 
 function OptimizerPlanDetail({
   plan,
@@ -138,11 +245,11 @@ function OptimizerPlanDetail({
   reportsStatus,
   runStatus,
   stopTaskStatus = 'idle',
-  combinationSummary,
-  combinationSummaryStatus,
-  combinationSummaryError,
+  combinationAggregates,
+  combinationAggregatesStatus,
+  combinationAggregatesError,
   onRefreshReports,
-  onRefreshCombinationSummary,
+  onRefreshCombinationAggregates,
   onViewReports,
   onStart,
   onStop,
@@ -152,14 +259,15 @@ function OptimizerPlanDetail({
   onEdit
 }: OptimizerPlanDetailProps) {
   const token = useAppSelector((state) => state.auth?.token ?? null);
+  const combinationEntries = combinationAggregates?.entries ?? [];
+  const metricFields = combinationAggregates?.metrics ?? [];
+  const summaryFields = combinationAggregates?.summaryFields ?? [];
+  const horizonFieldMap = combinationAggregates?.horizonFields ?? {};
   const horizonKeys = useMemo(() => {
-    const keys = new Set<string>();
-    combinationSummary.forEach((item) => {
-      const horizons = item.metrics.horizons ?? {};
-      Object.keys(horizons).forEach((key) => keys.add(key));
-    });
-    return Array.from(keys).sort((a, b) => a.localeCompare(b, 'en', { numeric: true, sensitivity: 'base' }));
-  }, [combinationSummary]);
+    return Object.keys(horizonFieldMap)
+      .filter((key) => Array.isArray(horizonFieldMap[key]) && horizonFieldMap[key].length > 0)
+      .sort((a, b) => a.localeCompare(b, 'en', { numeric: true, sensitivity: 'base' }));
+  }, [horizonFieldMap]);
   const baseParameters = plan ? formatBaseParameters(plan.parameters.base) : [];
   const featureParameters = plan ? formatFeatureParameters(plan.parameters.features) : [];
   const isActive = plan?.isActive === true;
@@ -209,10 +317,10 @@ function OptimizerPlanDetail({
 
   const combinationRefreshKey = useMemo(
     () =>
-      combinationSummary
-        .map((item) => `${item.taskId}:${item.rank}:${item.completedAt ?? ''}`)
+      combinationEntries
+        .map((item) => `${item.taskId}:${item.combinationIndex ?? ''}:${item.completedAt ?? ''}`)
         .join('|'),
-    [combinationSummary]
+    [combinationEntries]
   );
 
   useEffect(() => {
@@ -285,34 +393,23 @@ function OptimizerPlanDetail({
       ? '执行任务失败'
       : undefined;
 
-  const exportableCombinations = useMemo(() => {
-    return combinationSummary.map((item) => ({
-      index: item.rank,
-      feature: item.feature,
-      parameters: item.parameters,
-      metrics: {
-        sharpeRatio: item.metrics.sharpeRatio,
-        maxDrawdown: item.metrics.maxDrawdown,
-        totalReturn: item.metrics.totalReturn,
-        score: item.metrics.score,
-        horizons: item.metrics.horizons ?? {}
-      }
-    }));
-  }, [combinationSummary]);
+  const exportableCombinations = useMemo<OptimizerCombinationResult[]>(() => {
+    return combinationEntries.map((entry) => toExportableCombination(entry));
+  }, [combinationEntries]);
 
-  const hasCombinationSummary = exportableCombinations.length > 0;
-  const isSummaryLoading = combinationSummaryStatus === 'loading';
-  const isSummaryFailed = combinationSummaryStatus === 'failed';
+  const hasCombinationAggregates = combinationEntries.length > 0;
+  const isSummaryLoading = combinationAggregatesStatus === 'loading';
+  const isSummaryFailed = combinationAggregatesStatus === 'failed';
 
   const handleExportJson = () => {
-    if (!plan || !hasCombinationSummary) {
+    if (!plan || !hasCombinationAggregates) {
       return;
     }
     downloadCombinationsAsJson(exportableCombinations, `${plan.id}-combinations.json`);
   };
 
   const handleExportCsv = () => {
-    if (!plan || !hasCombinationSummary) {
+    if (!plan || !hasCombinationAggregates) {
       return;
     }
     downloadCombinationsAsCsv(exportableCombinations, `${plan.id}-combinations.csv`);
@@ -321,24 +418,16 @@ function OptimizerPlanDetail({
   const handleSort = (candidate: CombinationSortCandidate) => {
     setCurrentPage(1);
     setSortState((previous) => {
-      if (!previous) {
-        if (candidate.type === 'overall') {
-          return { ...candidate, direction: 'desc' };
-        }
-        return { ...candidate, direction: 'desc' };
-      }
-      const isSame =
+      if (
+        previous &&
         previous.type === candidate.type &&
-        (candidate.type === 'overall'
-          ? previous.type === 'overall' && previous.key === candidate.key
-          : previous.type === 'horizon' &&
+        (candidate.type === 'horizon'
+          ? previous.type === 'horizon' &&
             previous.horizon === candidate.horizon &&
-            previous.metric === candidate.metric);
-      if (isSame) {
+            previous.field === candidate.field
+          : previous.type !== 'horizon' && previous.field === candidate.field)
+      ) {
         return { ...previous, direction: previous.direction === 'asc' ? 'desc' : 'asc' };
-      }
-      if (candidate.type === 'overall') {
-        return { ...candidate, direction: 'desc' };
       }
       return { ...candidate, direction: 'desc' };
     });
@@ -346,33 +435,38 @@ function OptimizerPlanDetail({
 
   const sortedCombinations = useMemo(() => {
     if (!sortState) {
-      return combinationSummary;
+      return combinationEntries;
     }
-    const sorted = [...combinationSummary];
+    const sorted = [...combinationEntries];
     sorted.sort((a, b) => {
-      const getValue = (combo: typeof a) => {
-        if (sortState.type === 'overall') {
-          return combo.metrics[sortState.key];
+      const resolveValue = (entry: OptimizerPlanCombinationAggregateEntry): number | null => {
+        if (sortState.type === 'metric') {
+          if (sortState.field === 'score' && typeof entry.score === 'number') {
+            return entry.score;
+          }
+          return toNumericValue(entry.metrics[sortState.field] ?? null);
         }
-        const metrics = combo.metrics.horizons?.[sortState.horizon];
-        const value = metrics ? metrics[sortState.metric] : null;
-        return typeof value === 'number' ? value : null;
+        if (sortState.type === 'summary') {
+          return toNumericValue(entry.summary[sortState.field] ?? null);
+        }
+        const horizonMetrics = entry.horizons[sortState.horizon] ?? {};
+        return toNumericValue(horizonMetrics[sortState.field] ?? null);
       };
-      const aValue = getValue(a);
-      const bValue = getValue(b);
-      if (aValue == null && bValue == null) {
+      const aValue = resolveValue(a);
+      const bValue = resolveValue(b);
+      if (aValue === null && bValue === null) {
         return 0;
       }
-      if (aValue == null) {
+      if (aValue === null) {
         return 1;
       }
-      if (bValue == null) {
+      if (bValue === null) {
         return -1;
       }
       return sortState.direction === 'asc' ? aValue - bValue : bValue - aValue;
     });
     return sorted;
-  }, [combinationSummary, sortState]);
+  }, [combinationEntries, sortState]);
 
   const totalPages = sortedCombinations.length > 0 ? Math.ceil(sortedCombinations.length / PAGE_SIZE) : 0;
   const pageStartIndex = (currentPage - 1) * PAGE_SIZE;
@@ -400,11 +494,11 @@ function OptimizerPlanDetail({
     if (candidate.type !== sortState.type) {
       return false;
     }
-    if (candidate.type === 'overall' && sortState.type === 'overall') {
-      return candidate.key === sortState.key;
-    }
     if (candidate.type === 'horizon' && sortState.type === 'horizon') {
-      return candidate.horizon === sortState.horizon && candidate.metric === sortState.metric;
+      return candidate.horizon === sortState.horizon && candidate.field === sortState.field;
+    }
+    if (candidate.type !== 'horizon' && sortState.type !== 'horizon') {
+      return candidate.field === sortState.field;
     }
     return false;
   };
@@ -732,8 +826,8 @@ function OptimizerPlanDetail({
                 <button
                   type="button"
                   className={styles.actionButton}
-                  onClick={() => onRefreshCombinationSummary?.()}
-                  disabled={isSummaryLoading || !onRefreshCombinationSummary}
+                  onClick={() => onRefreshCombinationAggregates?.()}
+                  disabled={isSummaryLoading || !onRefreshCombinationAggregates}
                 >
                   刷新
                 </button>
@@ -741,7 +835,7 @@ function OptimizerPlanDetail({
                   type="button"
                   className={styles.actionButton}
                   onClick={handleExportJson}
-                  disabled={!hasCombinationSummary}
+                  disabled={!hasCombinationAggregates}
                 >
                   导出 JSON
                 </button>
@@ -749,7 +843,7 @@ function OptimizerPlanDetail({
                   type="button"
                   className={styles.actionButton}
                   onClick={handleExportCsv}
-                  disabled={!hasCombinationSummary}
+                  disabled={!hasCombinationAggregates}
                 >
                   导出 CSV
                 </button>
@@ -758,22 +852,22 @@ function OptimizerPlanDetail({
             {isSummaryFailed ? (
               <div className={styles.errorBox} role="alert">
                 <p className={styles.errorMessage}>
-                  加载组合结果失败：{combinationSummaryError ?? '请稍后重试。'}
+                  加载组合结果失败：{combinationAggregatesError ?? '请稍后重试。'}
                 </p>
-                {onRefreshCombinationSummary ? (
+                {onRefreshCombinationAggregates ? (
                   <button
                     type="button"
                     className={styles.errorAction}
-                    onClick={() => onRefreshCombinationSummary()}
+                    onClick={() => onRefreshCombinationAggregates()}
                     disabled={isSummaryLoading}
                   >
                     重试
                   </button>
                 ) : null}
               </div>
-            ) : isSummaryLoading && !hasCombinationSummary ? (
+            ) : isSummaryLoading && !hasCombinationAggregates ? (
               <p className={styles.placeholder}>组合结果加载中...</p>
-            ) : !hasCombinationSummary ? (
+            ) : !hasCombinationAggregates ? (
               <p className={styles.placeholder}>当前暂无组合评估结果。</p>
             ) : (
               <div className={styles.tableWrapper}>
@@ -784,7 +878,7 @@ function OptimizerPlanDetail({
                         rowSpan={horizonKeys.length > 0 ? 2 : 1}
                         className={`${styles.headerCell} ${styles.indexColumn}`}
                       >
-                        序号
+                        组合
                       </th>
                       <th
                         rowSpan={horizonKeys.length > 0 ? 2 : 1}
@@ -804,50 +898,53 @@ function OptimizerPlanDetail({
                       >
                         特征
                       </th>
-                      <th rowSpan={horizonKeys.length > 0 ? 2 : 1} className={styles.headerCell}>
-                        <button
-                          type="button"
-                          className={styles.sortableHeader}
-                          onClick={() => handleSort({ type: 'overall', key: 'sharpeRatio' })}
-                          aria-label="总体 夏普比率排序"
-                        >
-                          夏普比率
-                          {renderSortIndicator({ type: 'overall', key: 'sharpeRatio' })}
-                        </button>
-                      </th>
-                      <th rowSpan={horizonKeys.length > 0 ? 2 : 1} className={styles.headerCell}>
-                        <button
-                          type="button"
-                          className={styles.sortableHeader}
-                          onClick={() => handleSort({ type: 'overall', key: 'maxDrawdown' })}
-                          aria-label="总体 最大回撤排序"
-                        >
-                          最大回撤
-                          {renderSortIndicator({ type: 'overall', key: 'maxDrawdown' })}
-                        </button>
-                      </th>
-                      <th rowSpan={horizonKeys.length > 0 ? 2 : 1} className={styles.headerCell}>
-                        <button
-                          type="button"
-                          className={styles.sortableHeader}
-                          onClick={() => handleSort({ type: 'overall', key: 'totalReturn' })}
-                          aria-label="总体 总收益率排序"
-                        >
-                          总收益率
-                          {renderSortIndicator({ type: 'overall', key: 'totalReturn' })}
-                        </button>
-                      </th>
-                      <th
-                        rowSpan={horizonKeys.length > 0 ? 2 : 1}
-                        className={`${styles.headerCell} ${styles.scoreColumn}`}
-                      >
-                        评分
-                      </th>
-                      {horizonKeys.map((horizon) => (
-                        <th key={`group-${horizon}`} className={styles.horizonGroupHeader} colSpan={3}>
-                          {horizon}
-                        </th>
-                      ))}
+                      {metricFields.map((field) => {
+                        const className = `${styles.headerCell} ${
+                          field === 'score' ? styles.scoreColumn : ''
+                        }`;
+                        const label = formatFieldLabel(field);
+                        return (
+                          <th key={`metric-${field}`} rowSpan={horizonKeys.length > 0 ? 2 : 1} className={className}>
+                            <button
+                              type="button"
+                              className={styles.sortableHeader}
+                              onClick={() => handleSort({ type: 'metric', field })}
+                              aria-label={`总体 ${label}排序`}
+                            >
+                              {label}
+                              {renderSortIndicator({ type: 'metric', field })}
+                            </button>
+                          </th>
+                        );
+                      })}
+                      {summaryFields.map((field) => {
+                        const label = formatFieldLabel(field);
+                        return (
+                          <th key={`summary-${field}`} rowSpan={horizonKeys.length > 0 ? 2 : 1} className={styles.headerCell}>
+                            <button
+                              type="button"
+                              className={styles.sortableHeader}
+                              onClick={() => handleSort({ type: 'summary', field })}
+                              aria-label={`汇总 ${label}排序`}
+                            >
+                              {label}
+                              {renderSortIndicator({ type: 'summary', field })}
+                            </button>
+                          </th>
+                        );
+                      })}
+                      {horizonKeys.map((horizon) => {
+                        const fields = horizonFieldMap[horizon] ?? [];
+                        return fields.length > 0 ? (
+                          <th
+                            key={`group-${horizon}`}
+                            className={styles.horizonGroupHeader}
+                            colSpan={fields.length}
+                          >
+                            {horizon}
+                          </th>
+                        ) : null;
+                      })}
                       <th
                         rowSpan={horizonKeys.length > 0 ? 2 : 1}
                         className={`${styles.headerCell} ${styles.parametersColumn}`}
@@ -857,28 +954,36 @@ function OptimizerPlanDetail({
                     </tr>
                     {horizonKeys.length > 0 ? (
                       <tr>
-                        {horizonKeys.flatMap((horizon) =>
-                          HORIZON_METRIC_ORDER.map((metric) => (
-                            <th key={`${horizon}-${metric}`} className={styles.headerCell}>
-                              <button
-                                type="button"
-                                className={`${styles.sortableHeader} ${styles.horizonHeaderButton}`}
-                                onClick={() => handleSort({ type: 'horizon', horizon, metric })}
-                                aria-label={`${horizon} ${HORIZON_METRIC_LABELS[metric]}排序`}
-                              >
-                                {HORIZON_METRIC_LABELS[metric]}
-                                {renderSortIndicator({ type: 'horizon', horizon, metric })}
-                              </button>
-                            </th>
-                          ))
-                        )}
+                        {horizonKeys.flatMap((horizon) => {
+                          const fields = horizonFieldMap[horizon] ?? [];
+                          return fields.map((field) => {
+                            const label = formatFieldLabel(field);
+                            return (
+                              <th key={`${horizon}-${field}`} className={styles.headerCell}>
+                                <button
+                                  type="button"
+                                  className={`${styles.sortableHeader} ${styles.horizonHeaderButton}`}
+                                  onClick={() => handleSort({ type: 'horizon', horizon, field })}
+                                  aria-label={`${horizon} ${label}排序`}
+                                >
+                                  {label}
+                                  {renderSortIndicator({ type: 'horizon', horizon, field })}
+                                </button>
+                              </th>
+                            );
+                          });
+                        })}
                       </tr>
                     ) : null}
                   </thead>
                   <tbody>
                     {paginatedCombinations.map((combo) => (
-                      <tr key={`${combo.taskId}-${combo.rank}`}>
-                        <td className={`${styles.dataCell} ${styles.indexColumn}`}>{combo.rank}</td>
+                      <tr
+                        key={`${combo.taskId}-${combo.combinationIndex ?? 'n/a'}-${combo.completedAt ?? 'pending'}`}
+                      >
+                        <td className={`${styles.dataCell} ${styles.indexColumn}`}>
+                          {combo.combinationIndex ?? '—'}
+                        </td>
                         <td className={`${styles.dataCell} ${styles.taskColumn}`}>{combo.taskId}</td>
                         <td className={`${styles.dataCell} ${styles.timestampColumn}`}>
                           {formatTimestamp(combo.completedAt)}
@@ -886,31 +991,39 @@ function OptimizerPlanDetail({
                         <td className={`${styles.dataCell} ${styles.featureColumn}`}>
                           {combo.feature ?? '基础'}
                         </td>
-                        <td className={`${styles.dataCell} ${styles.numericCell}`}>
-                          {combo.metrics.sharpeRatio.toFixed(4)}
-                        </td>
-                        <td className={`${styles.dataCell} ${styles.numericCell}`}>
-                          {combo.metrics.maxDrawdown.toFixed(4)}
-                        </td>
-                        <td className={`${styles.dataCell} ${styles.numericCell}`}>
-                          {combo.metrics.totalReturn.toFixed(4)}
-                        </td>
-                        <td className={`${styles.dataCell} ${styles.numericCell}`}>
-                          {combo.metrics.score.toFixed(4)}
-                        </td>
+                        {metricFields.map((field) => {
+                          const value =
+                            field === 'score' && typeof combo.score === 'number'
+                              ? combo.score
+                              : combo.metrics[field] ?? null;
+                          return (
+                            <td
+                              key={`${combo.taskId}-${combo.combinationIndex ?? 'n/a'}-metric-${field}`}
+                              className={`${styles.dataCell} ${styles.numericCell}`}
+                            >
+                              {formatCombinationValue(value ?? null)}
+                            </td>
+                          );
+                        })}
+                        {summaryFields.map((field) => (
+                          <td
+                            key={`${combo.taskId}-${combo.combinationIndex ?? 'n/a'}-summary-${field}`}
+                            className={`${styles.dataCell} ${styles.numericCell}`}
+                          >
+                            {formatCombinationValue(combo.summary[field] ?? null)}
+                          </td>
+                        ))}
                         {horizonKeys.flatMap((horizon) => {
-                          const metrics = combo.metrics.horizons?.[horizon];
-                          return HORIZON_METRIC_ORDER.map((metric) => {
-                            const value = metrics ? metrics[metric] : null;
-                            return (
-                              <td
-                                key={`${combo.taskId}-${combo.rank}-${horizon}-${metric}`}
-                                className={`${styles.dataCell} ${styles.numericCell}`}
-                              >
-                                {typeof value === 'number' ? value.toFixed(4) : '—'}
-                              </td>
-                            );
-                          });
+                          const fields = horizonFieldMap[horizon] ?? [];
+                          const metrics = combo.horizons[horizon] ?? {};
+                          return fields.map((field) => (
+                            <td
+                              key={`${combo.taskId}-${combo.combinationIndex ?? 'n/a'}-${horizon}-${field}`}
+                              className={`${styles.dataCell} ${styles.numericCell}`}
+                            >
+                              {formatCombinationValue(metrics[field] ?? null)}
+                            </td>
+                          ));
                         })}
                         <td className={`${styles.dataCell} ${styles.parametersColumn}`}>
                           {Object.keys(combo.parameters).length === 0 ? (
