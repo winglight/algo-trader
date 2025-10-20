@@ -862,24 +862,62 @@ class IBAsyncClient:
 
     async def _submit_order(self, contract: Any, order: Any) -> OrderResult:
         try:
-            return await self._run_with_ib(lambda ib: self._place_order(ib, contract, order))
+            return await self._run_with_ib_async(
+                lambda ib: self._place_order_async(ib, contract, order)
+            )
         except ValueError as exc:
             raise IBOrderError(str(exc)) from exc
         except Exception as exc:  # pragma: no cover - runtime failure
             raise IBOrderError("Failed to submit order") from exc
 
-    def _place_order(self, ib: IB, contract: Any, order: Any) -> OrderResult:
-        trade = ib.placeOrder(contract, order)
+    async def _place_order_async(self, ib: IB, contract: Any, order: Any) -> OrderResult:
+        place_order_async = getattr(ib, "placeOrderAsync", None)
+        if callable(place_order_async):
+            trade = await place_order_async(contract, order)
+        else:
+            trade = ib.placeOrder(contract, order)
+
+        order_status_event = None
+        trade_listener: Callable[..., None] | None = None
+        if self._trade_update_handler is not None and trade is not None:
+            order_status_event = getattr(trade, "orderStatusEvent", None)
+
+            if order_status_event is not None:
+
+                def _handle_trade_status(*args: Any) -> None:
+                    candidate = args[0] if args else trade
+                    self._emit_trade_snapshot(candidate, "trade.orderStatusEvent")
+
+                try:
+                    order_status_event += _handle_trade_status  # type: ignore[operator]
+                except Exception:  # pragma: no cover - defensive; event may be immutable
+                    LOGGER.exception("Failed to attach trade orderStatusEvent handler")
+                else:
+                    trade_listener = _handle_trade_status
 
         timeout_seconds = 20.0
         deadline = time.monotonic() + timeout_seconds
         try:
-            while not trade.isDone():
-                ib.waitOnUpdate()
+            while trade is not None and not _is_trade_done(trade):
+                wait_async = getattr(ib, "waitOnUpdateAsync", None)
+                wait_sync = getattr(ib, "waitOnUpdate", None)
+                try:
+                    if callable(wait_async):
+                        await wait_async()
+                    elif callable(wait_sync):
+                        await asyncio.to_thread(wait_sync)
+                    else:
+                        break
+                except Exception:  # pragma: no cover - defensive wait guard
+                    LOGGER.warning("IB trade wait loop interrupted", exc_info=True)
+                    break
+
                 if time.monotonic() >= deadline:
                     break
-        except Exception:  # pragma: no cover - defensive wait guard
-            LOGGER.warning("IB trade wait loop interrupted", exc_info=True)
+        finally:
+            if trade_listener is not None and order_status_event is not None:
+                with suppress(Exception):  # pragma: no cover - defensive detach
+                    order_status_event -= trade_listener  # type: ignore[operator]
 
         status = getattr(trade, "orderStatus", None)
         order_obj = getattr(trade, "order", order)
@@ -1219,6 +1257,27 @@ def _add_optional_numbers(base: float | None, delta: float | None) -> float | No
     if base is None:
         return delta
     return base + delta
+
+
+def _is_trade_done(trade: Any) -> bool:
+    if trade is None:
+        return True
+
+    is_done = getattr(trade, "isDone", None)
+    if callable(is_done):
+        try:
+            return bool(is_done())
+        except Exception:  # pragma: no cover - defensive safeguard
+            return False
+
+    status = getattr(trade, "orderStatus", None)
+    state = getattr(status, "status", None)
+    if isinstance(state, str):
+        lowered = state.lower()
+        if lowered in {"filled", "inactive", "cancelled", "pendingcancel", "pendinginactive"}:
+            return True
+
+    return False
 
 
 def _trade_to_update(trade: Any, source: str, fill: Any | None = None) -> TradeUpdate:

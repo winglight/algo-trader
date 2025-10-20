@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -271,6 +272,9 @@ class FakeIB:
         self.orders.append(trade)
         return trade
 
+    async def waitOnUpdateAsync(self):
+        await asyncio.sleep(0)
+
     async def reqHistoricalTicksAsync(
         self,
         contract,
@@ -294,6 +298,41 @@ class FakeIB:
             )
         )
         return list(self.historical_ticks)
+
+
+class AsyncFakeIB(FakeIB):
+    def __init__(self):
+        super().__init__()
+        self.place_order_async_called = False
+        self._update_event = asyncio.Event()
+
+    async def placeOrderAsync(self, contract, order):
+        trade = super().placeOrder(contract, order)
+        trade.orderStatusEvent = DummyEvent(trade)
+        trade._done = False
+
+        def _is_done() -> bool:
+            return bool(getattr(trade, "_done", False))
+
+        trade.isDone = _is_done  # type: ignore[attr-defined]
+
+        async def _complete() -> None:
+            await asyncio.sleep(0)
+            status = trade.orderStatus
+            status.status = "Filled"
+            status.filled = float(getattr(order, "totalQuantity", 0.0) or 0.0)
+            status.remaining = 0.0
+            trade._done = True
+            self._update_event.set()
+            trade.orderStatusEvent.emit(trade)
+
+        asyncio.create_task(_complete())
+        self.place_order_async_called = True
+        return trade
+
+    async def waitOnUpdateAsync(self):
+        await self._update_event.wait()
+        self._update_event = asyncio.Event()
 
 
 async def instant_runner(func, ib):
@@ -373,6 +412,51 @@ def test_connect_retries_on_client_id_conflict():
         assert client.client_id == 107
 
     asyncio.run(main())
+
+
+def test_submit_order_async_emits_updates_without_cross_loop(caplog):
+    caplog.set_level(logging.WARNING)
+
+    updates: list = []
+    fake_ib_holder: list[AsyncFakeIB] = []
+
+    async def main():
+        settings = IBGatewaySettings()
+        fake_ib = AsyncFakeIB()
+        fake_ib_holder.append(fake_ib)
+        client = IBAsyncClient(settings, ib_factory=lambda: fake_ib)
+
+        async def handler(update):
+            updates.append(update)
+
+        await client.connect()
+        client.set_trade_update_handler(handler)
+
+        contract = SimpleNamespace(symbol="ES", secType="FUT", exchange="CME")
+        order = SimpleNamespace(totalQuantity=1)
+
+        result = await client._submit_order(contract, order)
+
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+
+        await client.disconnect()
+        return result
+
+    result = asyncio.run(main())
+    fake_ib = fake_ib_holder[0]
+
+    assert fake_ib.place_order_async_called
+    assert result.status == "Filled"
+    assert any(
+        getattr(update, "message", {}) and update.message.get("source") == "trade.orderStatusEvent"
+        for update in updates
+    )
+    assert any(
+        getattr(update, "message", {}) and update.message.get("source") == "trade.placeOrder"
+        for update in updates
+    )
+    assert "IB trade wait loop interrupted" not in caplog.text
 
 
 def test_account_summary_and_positions():
