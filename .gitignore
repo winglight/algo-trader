@@ -219,3 +219,4 @@ frontend/vite.config.js
 *.pids
 logs/*
 data/market-data/
+data/optimizer/
