@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import clsx from 'clsx';
 import PanelCard from './PanelCard';
 import styles from './ServiceStatusPanel.module.css';
@@ -15,23 +15,6 @@ import { addToast } from '@store/slices/toastSlice';
 const MIN_AUTO_REFRESH_SECONDS = 5;
 const MANUAL_REFRESH_COOLDOWN_SECONDS = 5;
 
-const cacheStatusLabelMap: Record<string, string> = {
-  ready: '已缓存',
-  refreshing: '刷新中',
-  cold: '未初始化',
-  error: '错误',
-  disabled: '未启用',
-  unknown: '未知'
-};
-
-const cacheStatusClassMap: Record<string, string> = {
-  ready: styles.cacheReady,
-  refreshing: styles.cacheRefreshing,
-  cold: styles.cacheCold,
-  error: styles.cacheError,
-  disabled: styles.cacheDisabled
-};
-
 const serviceStatusLabelMap: Record<ManagedServiceStatusEntry['status'], string> = {
   online: '在线',
   degraded: '性能下降',
@@ -44,24 +27,6 @@ const serviceStatusClassMap: Record<ManagedServiceStatusEntry['status'], string>
   degraded: styles.statusDegraded,
   offline: styles.statusOffline,
   unknown: styles.statusUnknown
-};
-
-const formatTimestamp = (value: string | null): string => {
-  if (!value) {
-    return '尚未更新';
-  }
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    return value;
-  }
-  return new Intl.DateTimeFormat('zh-CN', {
-    hour12: false,
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit'
-  }).format(date);
 };
 
 const formatRelativeTime = (value: string | null): string => {
@@ -127,9 +92,6 @@ const describeRestartResult = (result: ManagedServiceRestartResult | null): stri
 function ServiceStatusPanel() {
   const dispatch = useAppDispatch();
   const [services, setServices] = useState<ManagedServiceStatusEntry[]>([]);
-  const [cacheStatus, setCacheStatus] = useState<string>('unknown');
-  const [cacheError, setCacheError] = useState<string | null>(null);
-  const [lastUpdated, setLastUpdated] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [manualCooldown, setManualCooldown] = useState<number>(0);
@@ -152,9 +114,6 @@ function ServiceStatusPanel() {
     try {
       const result = await fetchManagedServiceStatuses();
       setServices(result.services);
-      setCacheStatus(result.cache.status);
-      setCacheError(result.cache.error ?? null);
-      setLastUpdated(result.cache.lastUpdated);
       setFetchError(null);
 
       const nextSeconds = (() => {
@@ -184,8 +143,6 @@ function ServiceStatusPanel() {
     } catch (error) {
       const message = error instanceof SystemApiError ? error.message : '获取服务状态失败';
       setFetchError(message);
-      setCacheStatus('error');
-      setCacheError(message);
       setNextRefreshTarget(null);
       clearAutoRefresh();
     } finally {
@@ -316,18 +273,6 @@ function ServiceStatusPanel() {
     void loadStatuses();
   }, [loadStatuses, loading, manualCooldown]);
 
-  const summary = useMemo(() => {
-    const total = services.length;
-    const healthy = services.filter((service) => service.healthy).length;
-    const offline = services.filter((service) => service.status === 'offline').length;
-    const degraded = services.filter((service) => service.status === 'degraded').length;
-    return { total, healthy, offline, degraded };
-  }, [services]);
-
-  const displayCacheStatus = loading ? 'refreshing' : cacheStatus;
-  const cacheStatusLabel = cacheStatusLabelMap[displayCacheStatus] ?? cacheStatusLabelMap.unknown;
-  const cacheBadgeClass = cacheStatusClassMap[displayCacheStatus] ?? styles.cacheCold;
-
   return (
     <PanelCard
       title="服务状态"
@@ -340,39 +285,18 @@ function ServiceStatusPanel() {
       ]}
     >
       <div className={styles.panel}>
-        <div className={styles.summary}>
-          <div className={styles.summaryHeader}>
-            <div className={styles.summaryTitle}>缓存状态</div>
-            <span className={clsx(styles.cacheBadge, cacheBadgeClass)}>{cacheStatusLabel}</span>
-          </div>
-          <div className={styles.summaryStats}>
-            <span>
-              <strong>{summary.healthy}</strong> / {summary.total} 正常
-            </span>
-            {summary.degraded > 0 ? <span>降级 {summary.degraded}</span> : null}
-            {summary.offline > 0 ? <span className={styles.summaryAlert}>离线 {summary.offline}</span> : null}
-          </div>
-          <div className={styles.summaryMeta}>
-            <span>
-              <strong>上次更新时间:</strong> {formatTimestamp(lastUpdated)}
-            </span>
-            <span>
-              <strong>下次刷新:</strong> {countdown != null ? `${countdown}s` : '未知'}
-            </span>
-          </div>
-          {cacheError && !loading ? <div className={styles.fetchError}>{cacheError}</div> : null}
-          {fetchError && !loading && fetchError !== cacheError ? (
-            <div className={styles.fetchError}>{fetchError}</div>
+        <div className={styles.list}>
+          {fetchError && !loading ? <div className={styles.fetchError}>{fetchError}</div> : null}
+          {countdown != null ? (
+            <div className={styles.refreshMeta}>下次刷新约 {countdown}s</div>
           ) : null}
           {manualCooldown > 0 ? (
-            <div className={styles.cooldownNotice}>手动刷新冷却中（{manualCooldown}s）</div>
+            <div className={styles.refreshMeta}>手动刷新冷却中（{manualCooldown}s）</div>
           ) : null}
-        </div>
-        <div className={styles.list}>
           {services.length === 0 && !loading && !fetchError ? (
             <div className={styles.empty}>暂无托管服务</div>
           ) : null}
-          {services.map((service) => {
+          {services.map((service, index) => {
             const restartInfo = service.restart;
             const restartState = restartStates[service.name];
             const restartButtonLabel = restartState?.status === 'loading' ? '重启中…' : '重启服务';
@@ -401,94 +325,112 @@ function ServiceStatusPanel() {
             };
             const metadataEntries = Object.entries(service.metadata ?? {});
             const isExpanded = expandedServices[service.name] ?? false;
-            const visibleMetadataEntries = isExpanded ? metadataEntries : metadataEntries.slice(0, 2);
-            const hasHiddenMetadata = metadataEntries.length > visibleMetadataEntries.length;
+            const condensedMetadataEntries = metadataEntries.slice(0, 2);
+            const metadataPreview = condensedMetadataEntries
+              .map(([key, value]) => `${key}: ${String(value)}`)
+              .join(' · ');
+            const hasHiddenMetadata = metadataEntries.length > condensedMetadataEntries.length;
+            const metadataPreviewText = hasHiddenMetadata
+              ? `${metadataPreview}${metadataPreview ? ' · …' : '…'}`
+              : metadataPreview;
+            const detailId = `service-details-${index}`;
             return (
-              <div key={service.name} className={styles.serviceItem}>
-                <div className={styles.serviceHeader}>
-                  <div className={styles.serviceName}>{service.name}</div>
-                  <div className={styles.serviceHeaderActions}>
-                    <button
-                      type="button"
-                      className={restartButtonClass}
-                      onClick={onRestartClick}
-                      disabled={restartState?.status === 'loading'}
-                      title={restartTitle ?? undefined}
-                    >
-                      {restartButtonLabel}
-                    </button>
-                    <span className={clsx(styles.statusBadge, serviceStatusClassMap[service.status])}>
-                      {serviceStatusLabelMap[service.status]}
-                    </span>
-                  </div>
-                </div>
-                <div className={styles.serviceMeta}>
-                  <span>
-                    <strong>响应</strong>
-                    {formatLatency(service.latencyMs)}
+              <div
+                key={service.name}
+                className={clsx(styles.serviceItem, isExpanded && styles.serviceItemExpanded)}
+              >
+                <button
+                  type="button"
+                  className={clsx(styles.serviceRow, isExpanded && styles.serviceRowActive)}
+                  onClick={() => toggleServiceDetails(service.name)}
+                  aria-expanded={isExpanded}
+                  aria-controls={detailId}
+                >
+                  <span className={styles.serviceRowName}>{service.name}</span>
+                  <span className={clsx(styles.statusBadge, serviceStatusClassMap[service.status])}>
+                    {serviceStatusLabelMap[service.status]}
                   </span>
-                  <span>
-                    <strong>HTTP</strong>
-                    {service.statusCode ?? '—'}
-                  </span>
-                  <span>
-                    <strong>检测</strong>
-                    {formatRelativeTime(service.lastChecked)}
-                  </span>
-                  {service.healthUrl ? (
-                    <span>
-                      <strong>接口</strong>
-                      <a href={service.healthUrl} target="_blank" rel="noreferrer">
-                        打开
-                      </a>
+                  <span className={styles.serviceRowMetric}>响应 {formatLatency(service.latencyMs)}</span>
+                  <span className={styles.serviceRowMetric}>HTTP {service.statusCode ?? '—'}</span>
+                  <span className={styles.serviceRowMetric}>检测 {formatRelativeTime(service.lastChecked)}</span>
+                  {metadataPreviewText ? (
+                    <span className={styles.serviceRowMetadata} title={metadataEntries
+                      .map(([key, value]) => `${key}: ${String(value)}`)
+                      .join(' · ')}>
+                      {metadataPreviewText}
                     </span>
                   ) : null}
-                  {service.logPath ? (
-                    <span>
-                      <strong>日志</strong>
-                      {service.logPath}
-                    </span>
-                  ) : null}
-                </div>
-                {service.error ? <div className={styles.serviceError}>{service.error}</div> : null}
-                {visibleMetadataEntries.length > 0 ? (
-                  <div
-                    className={clsx(
-                      styles.metadataList,
-                      !isExpanded && hasHiddenMetadata && styles.metadataListCollapsed
-                    )}
-                  >
-                    {visibleMetadataEntries.map(([key, value]) => (
-                      <span key={key} className={styles.metadataItem}>
-                        <strong>{key}</strong>
-                        {String(value)}
+                </button>
+                {isExpanded ? (
+                  <div id={detailId} className={styles.serviceDetails}>
+                    <div className={styles.serviceDetailHeader}>
+                      <span className={clsx(styles.statusBadge, serviceStatusClassMap[service.status])}>
+                        {serviceStatusLabelMap[service.status]}
                       </span>
-                    ))}
-                    {!isExpanded && hasHiddenMetadata ? (
-                      <span className={styles.metadataEllipsis}>…</span>
+                      <button
+                        type="button"
+                        className={restartButtonClass}
+                        onClick={onRestartClick}
+                        disabled={restartState?.status === 'loading'}
+                        title={restartTitle ?? undefined}
+                      >
+                        {restartButtonLabel}
+                      </button>
+                    </div>
+                    <div className={styles.serviceMeta}>
+                      <span>
+                        <strong>响应</strong>
+                        {formatLatency(service.latencyMs)}
+                      </span>
+                      <span>
+                        <strong>HTTP</strong>
+                        {service.statusCode ?? '—'}
+                      </span>
+                      <span>
+                        <strong>检测</strong>
+                        {formatRelativeTime(service.lastChecked)}
+                      </span>
+                      {service.healthUrl ? (
+                        <span>
+                          <strong>接口</strong>
+                          <a href={service.healthUrl} target="_blank" rel="noreferrer">
+                            打开
+                          </a>
+                        </span>
+                      ) : null}
+                      {service.logPath ? (
+                        <span>
+                          <strong>日志</strong>
+                          {service.logPath}
+                        </span>
+                      ) : null}
+                    </div>
+                    {service.error ? <div className={styles.serviceError}>{service.error}</div> : null}
+                    {metadataEntries.length > 0 ? (
+                      <div className={styles.metadataList}>
+                        {metadataEntries.map(([key, value]) => (
+                          <span key={key} className={styles.metadataItem}>
+                            <strong>{key}</strong>
+                            {String(value)}
+                          </span>
+                        ))}
+                      </div>
                     ) : null}
-                  </div>
-                ) : null}
-                {hasHiddenMetadata ? (
-                  <button
-                    type="button"
-                    className={styles.toggleDetailsButton}
-                    onClick={() => toggleServiceDetails(service.name)}
-                  >
-                    {isExpanded ? '收起详情' : '查看详情'}
-                  </button>
-                ) : null}
-                {restartState && restartState.status !== 'loading' ? (
-                  <div className={styles.restartMessageContainer}>
-                    <span
-                      className={clsx(
-                        styles.restartMessage,
-                        restartState.status === 'success' ? styles.restartSuccess : styles.restartError
-                      )}
-                    >
-                      {restartState.message}
-                      {restartDetail ? ` · ${restartDetail}` : null}
-                    </span>
+                    {restartState && restartState.status !== 'loading' ? (
+                      <div className={styles.restartMessageContainer}>
+                        <span
+                          className={clsx(
+                            styles.restartMessage,
+                            restartState.status === 'success'
+                              ? styles.restartSuccess
+                              : styles.restartError
+                          )}
+                        >
+                          {restartState.message}
+                          {restartDetail ? ` · ${restartDetail}` : null}
+                        </span>
+                      </div>
+                    ) : null}
                   </div>
                 ) : null}
               </div>
