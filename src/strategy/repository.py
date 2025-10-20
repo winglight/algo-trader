@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
 from ..database import BaseRepository
 from .registry import StrategyConfigModel, StrategyScheduleModel, TimeWindowModel
@@ -48,7 +48,7 @@ CREATE TABLE IF NOT EXISTS strategies (
 STRATEGY_RISK_SETTINGS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS strategy_risk_settings (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    strategy_id INTEGER NOT NULL UNIQUE,
+    strategy_ref_id INTEGER NOT NULL UNIQUE,
     max_position INTEGER NULL,
     forbid_pyramiding TINYINT(1) NOT NULL DEFAULT 0,
     loss_threshold DOUBLE NULL,
@@ -56,7 +56,7 @@ CREATE TABLE IF NOT EXISTS strategy_risk_settings (
     notify_on_breach TINYINT(1) NOT NULL DEFAULT 1,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY(strategy_id) REFERENCES strategies(id) ON DELETE CASCADE
+    FOREIGN KEY(strategy_ref_id) REFERENCES strategies(id) ON DELETE CASCADE
 );
 """
 
@@ -113,11 +113,17 @@ class StrategyRecord:
 
 
 class StrategyRiskSettingsModel(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
     id: int | None = Field(
         None,
         description="Database identifier for the persisted risk settings row",
     )
-    strategy_id: int
+    strategy_ref_id: int = Field(
+        ...,
+        validation_alias=AliasChoices("strategy_ref_id", "strategy_id"),
+        description="Foreign key reference to the owning strategy",
+    )
     max_position: int | None = Field(None, description="Maximum concurrent positions")
     forbid_pyramiding: bool = Field(
         False, description="Whether adding to losing positions is disallowed",
@@ -146,11 +152,17 @@ class StrategyRiskSettingsModel(BaseModel):
             self.id = self.db_id
         return self
 
+    @property
+    def strategy_id(self) -> int:
+        """Backward compatible accessor for the strategy foreign key."""
+
+        return self.strategy_ref_id
+
 
 @dataclass(slots=True)
 class StrategyRiskSettingsRecord:
     id: int
-    strategy_id: int
+    strategy_ref_id: int
     max_position: int | None
     forbid_pyramiding: bool
     loss_threshold: float | None
@@ -167,7 +179,7 @@ class StrategyRiskSettingsRecord:
     def to_model(self) -> StrategyRiskSettingsModel:
         return StrategyRiskSettingsModel(
             id=self.id,
-            strategy_id=self.strategy_id,
+            strategy_ref_id=self.strategy_ref_id,
             max_position=self.max_position,
             forbid_pyramiding=self.forbid_pyramiding,
             loss_threshold=self.loss_threshold,
@@ -177,6 +189,12 @@ class StrategyRiskSettingsRecord:
             updated_at=self.updated_at,
             db_id=self.db_id,
         )
+
+    @property
+    def strategy_id(self) -> int:
+        """Backward compatible accessor for the strategy foreign key."""
+
+        return self.strategy_ref_id
 
 
 def _normalize_datetime(value: datetime) -> datetime:
@@ -668,8 +686,8 @@ class StrategyRiskSettingsRepository(BaseRepository):
         loss_duration = _coerce_optional_int(settings.loss_duration_minutes)
         forbid = int(bool(settings.forbid_pyramiding))
         notify = int(bool(settings.notify_on_breach))
-        strategy_fk = self._coerce_strategy_id(settings.strategy_id)
-        if strategy_fk is None:
+        strategy_ref = self._coerce_strategy_ref_id(settings.strategy_ref_id)
+        if strategy_ref is None:
             raise ValueError("Strategy risk settings require an integer strategy identifier")
         assignments = [
             "max_position = ?",
@@ -692,8 +710,8 @@ class StrategyRiskSettingsRepository(BaseRepository):
         if settings.id is not None:
             clauses.append("id = ?")
             where_params.append(int(settings.id))
-        clauses.append("strategy_id = ?")
-        where_params.append(strategy_fk)
+        clauses.append("strategy_ref_id = ?")
+        where_params.append(strategy_ref)
         update_sql = (
             "UPDATE strategy_risk_settings SET "
             + ", ".join(assignments)
@@ -705,13 +723,13 @@ class StrategyRiskSettingsRepository(BaseRepository):
             created_at = _serialize_datetime(now)
             await self.execute(
                 (
-                    "INSERT INTO strategy_risk_settings (strategy_id, max_position, "
+                    "INSERT INTO strategy_risk_settings (strategy_ref_id, max_position, "
                     "forbid_pyramiding, loss_threshold, loss_duration_minutes, "
                     "notify_on_breach, created_at, updated_at) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
                 ),
                 [
-                    strategy_fk,
+                    strategy_ref,
                     max_position,
                     forbid,
                     loss_threshold,
@@ -721,10 +739,10 @@ class StrategyRiskSettingsRepository(BaseRepository):
                     updated_at,
                 ],
             )
-        record = await self.get_record(strategy_fk)
+        record = await self.get_record(strategy_ref)
         if record is None:  # pragma: no cover - defensive
             raise RuntimeError(
-                f"Risk settings for strategy {strategy_fk} were not persisted"
+                f"Risk settings for strategy {strategy_ref} were not persisted"
             )
         return record
 
@@ -737,12 +755,12 @@ class StrategyRiskSettingsRepository(BaseRepository):
 
     async def get_record(self, strategy_id: int | str) -> StrategyRiskSettingsRecord | None:
         await self._ensure_schema()
-        strategy_fk = self._coerce_strategy_id(strategy_id)
-        if strategy_fk is None:
+        strategy_ref = self._coerce_strategy_ref_id(strategy_id)
+        if strategy_ref is None:
             return None
         row = await self.fetch_one(
-            "SELECT * FROM strategy_risk_settings WHERE strategy_id = ?",
-            (strategy_fk,),
+            "SELECT * FROM strategy_risk_settings WHERE strategy_ref_id = ?",
+            (strategy_ref,),
         )
         if row is None:
             return None
@@ -755,12 +773,12 @@ class StrategyRiskSettingsRepository(BaseRepository):
 
     async def delete(self, strategy_id: int | str) -> bool:
         await self._ensure_schema()
-        strategy_fk = self._coerce_strategy_id(strategy_id)
-        if strategy_fk is None:
+        strategy_ref = self._coerce_strategy_ref_id(strategy_id)
+        if strategy_ref is None:
             return False
         result = await self.execute(
-            "DELETE FROM strategy_risk_settings WHERE strategy_id = ?",
-            (strategy_fk,),
+            "DELETE FROM strategy_risk_settings WHERE strategy_ref_id = ?",
+            (strategy_ref,),
         )
         return bool(result.rowcount)
 
@@ -785,7 +803,9 @@ class StrategyRiskSettingsRepository(BaseRepository):
         identifier = _coerce_optional_int(data.get("id"))
         if identifier is None:  # pragma: no cover - legacy rows without numeric id
             identifier = _coerce_int_default(data.get("db_id"), default=0)
-        strategy_fk = _coerce_optional_int(data.get("strategy_id"))
+        strategy_fk = _coerce_optional_int(data.get("strategy_ref_id"))
+        if strategy_fk is None:
+            strategy_fk = _coerce_optional_int(data.get("strategy_id"))
         if strategy_fk is None:
             legacy_identifier = _normalize_optional_str(data.get("strategy_id"))
             if legacy_identifier and legacy_identifier.isdigit():
@@ -794,7 +814,7 @@ class StrategyRiskSettingsRepository(BaseRepository):
                 strategy_fk = 0
         return StrategyRiskSettingsRecord(
             id=int(identifier),
-            strategy_id=int(strategy_fk),
+            strategy_ref_id=int(strategy_fk),
             max_position=max_position,
             forbid_pyramiding=forbid,
             loss_threshold=loss_threshold,
@@ -806,7 +826,7 @@ class StrategyRiskSettingsRepository(BaseRepository):
         )
 
     @staticmethod
-    def _coerce_strategy_id(strategy_id: int | str | None) -> int | None:
+    def _coerce_strategy_ref_id(strategy_id: int | str | None) -> int | None:
         if strategy_id is None:
             return None
         if isinstance(strategy_id, int):

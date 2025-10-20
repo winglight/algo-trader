@@ -181,7 +181,7 @@ async def test_strategy_risk_settings_repository_roundtrip(anyio_backend: str) -
     repository = StrategyRiskSettingsRepository(session_factory)
 
     settings_model = StrategyRiskSettingsModel(
-        strategy_id=strategy_record.id,
+        strategy_ref_id=strategy_record.id,
         max_position=10,
         forbid_pyramiding=True,
         loss_threshold=2500.5,
@@ -192,6 +192,7 @@ async def test_strategy_risk_settings_repository_roundtrip(anyio_backend: str) -
     saved = await repository.save(settings_model)
     assert isinstance(saved.id, int)
     assert saved.id > 0
+    assert saved.strategy_ref_id == strategy_record.id
     assert saved.strategy_id == strategy_record.id
     assert saved.max_position == 10
     assert saved.forbid_pyramiding is True
@@ -210,6 +211,7 @@ async def test_strategy_risk_settings_repository_roundtrip(anyio_backend: str) -
     assert fetched.created_at is not None
     assert fetched.updated_at is not None
     assert fetched.db_id == saved.db_id
+    assert fetched.strategy_ref_id == strategy_record.id
     assert fetched.strategy_id == strategy_record.id
 
     updated_model = settings_model.model_copy(
@@ -269,7 +271,7 @@ def test_serialize_risk_settings_returns_integer_identifiers() -> None:
     timestamp = datetime(2024, 2, 2, tzinfo=timezone.utc)
     settings = StrategyRiskSettingsModel(
         id=11,
-        strategy_id=3,
+        strategy_ref_id=3,
         max_position=5,
         forbid_pyramiding=False,
         loss_threshold=1500.0,
