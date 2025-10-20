@@ -2,15 +2,24 @@
 
 from __future__ import annotations
 
+import json
 import math
 from datetime import datetime
 import os
 from pathlib import Path
 import re
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Iterable, Literal, Mapping, Sequence
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 
+try:  # pragma: no cover - optional dependency guard
+    import pyarrow as pa
+    import pyarrow.dataset as ds
+except ImportError:  # pragma: no cover - pyarrow not installed
+    pa = None  # type: ignore[assignment]
+    ds = None  # type: ignore[assignment]
+
+from .. import combinations_store
 from ..metadata import describe_dom_storage, list_dom_symbols
 from ..models import OptimizerJobRequest, OptimizerParameterSpace
 from ..plan_store import (
@@ -19,6 +28,8 @@ from ..plan_store import (
 )
 from ..schemas import (
     OptimizerMetadataResponse,
+    PlanCombinationEntry,
+    PlanCombinationListResponse,
     OptimizerParameterGroupEntry,
     OptimizerParameterGroupCombination,
     OptimizerParameterGroupMetrics,
@@ -103,6 +114,38 @@ def _resolve_dom_root(request: Request) -> Path:
 
 _ISO_DATE_PATTERN = re.compile(r"20\d{2}-[01]\d-[0-3]\d")
 _COMPACT_DATE_PATTERN = re.compile(r"20\d{6}")
+
+_METRIC_COLUMN_ALIASES = {
+    "metric_sharpe_ratio": "sharpeRatio",
+    "metric_total_return": "totalReturn",
+    "metric_max_drawdown": "maxDrawdown",
+    "metric_hit_rate": "hitRate",
+    "metric_objective": "objective",
+    "metric_score": "score",
+}
+
+_SUMMARY_COLUMN_ALIASES = {
+    "summary_best_sharpe": "bestSharpe",
+    "summary_best_max_drawdown": "bestMaxDrawdown",
+    "summary_successful_combinations": "successfulCombinations",
+    "summary_tested_combinations": "testedCombinations",
+    "summary_best_score": "bestScore",
+    "task_best_score": "taskBestScore",
+}
+
+_SORT_ALIASES = {
+    "score": "metric_score",
+    "sharpe": "metric_sharpe_ratio",
+    "totalReturn": "metric_total_return",
+    "maxDrawdown": "metric_max_drawdown",
+    "hitRate": "metric_hit_rate",
+    "objective": "metric_objective",
+    "completedAt": "completed_at",
+    "bestScore": "summary_best_score",
+    "taskBestScore": "task_best_score",
+}
+
+_DEFAULT_LIMIT = 200
 
 
 def _parse_date_token(token: str) -> datetime | None:
@@ -193,6 +236,151 @@ def _collect_date_bounds(symbol_dir: Path) -> tuple[datetime | None, datetime | 
         return None, None
     ordered = sorted(dates)
     return ordered[0], ordered[-1]
+
+
+def _ensure_pyarrow_available() -> None:
+    if not combinations_store.is_pyarrow_available() or pa is None or ds is None:
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="PyArrow is required to read optimizer plan combinations.",
+        )
+
+
+def _resolve_plan_directory(plan_id: str) -> Path:
+    base_path = combinations_store.OPTIMIZER_DATA_ROOT
+    if not base_path.is_absolute():
+        base_path = Path.cwd() / base_path
+    return base_path / plan_id
+
+
+def _load_plan_table(plan_directory: Path):
+    try:
+        dataset = ds.dataset(plan_directory, format="parquet")
+    except FileNotFoundError:
+        return None
+    except Exception as exc:  # pragma: no cover - defensive fallback
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to initialise dataset for plan combinations: {exc}",
+        ) from exc
+
+    fragments = list(dataset.get_fragments())
+    if not fragments:
+        return None
+
+    try:
+        schema = pa.unify_schemas([fragment.physical_schema for fragment in fragments])
+        dataset = ds.dataset(plan_directory, format="parquet", schema=schema)
+        return dataset.to_table()
+    except Exception as exc:  # pragma: no cover - dataset read failure
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to read plan combinations: {exc}",
+        ) from exc
+
+
+def _resolve_sort_column(sort_by: str, available: set[str]) -> str | None:
+    candidate = _SORT_ALIASES.get(sort_by, sort_by)
+    return candidate if candidate in available else None
+
+
+def _parse_parameters_blob(blob: Any) -> Mapping[str, Any]:
+    if isinstance(blob, str) and blob:
+        try:
+            parsed = json.loads(blob)
+        except json.JSONDecodeError:
+            return {}
+        if isinstance(parsed, Mapping):
+            return parsed
+    return {}
+
+
+def _build_combination_entry(row: Mapping[str, Any]) -> PlanCombinationEntry:
+    task_id_raw = row.get("task_id")
+    task_id = str(task_id_raw) if task_id_raw is not None else ""
+    if not task_id:
+        task_id = "unknown"
+
+    job_id_raw = row.get("job_id")
+    job_id = str(job_id_raw) if job_id_raw not in (None, "") else None
+
+    combination_index = row.get("combination_index")
+    if combination_index is not None:
+        try:
+            combination_index = int(combination_index)
+        except (TypeError, ValueError):
+            combination_index = None
+
+    metrics: dict[str, Any] = {}
+    for column, alias in _METRIC_COLUMN_ALIASES.items():
+        value = row.get(column)
+        if value not in (None, ""):
+            metrics[alias] = value
+
+    summary: dict[str, Any] = {}
+    for column, alias in _SUMMARY_COLUMN_ALIASES.items():
+        value = row.get(column)
+        if value not in (None, ""):
+            summary[alias] = value
+
+    parameters_json = row.get("parameters_json")
+    parameters_text = parameters_json if isinstance(parameters_json, str) else "{}"
+    parameters = _parse_parameters_blob(parameters_text)
+
+    horizons: dict[str, dict[str, Any]] = {}
+    horizon_columns: dict[str, Any] = {}
+    for key, value in row.items():
+        if not isinstance(key, str) or "-" not in key:
+            continue
+        horizon, metric = key.split("-", 1)
+        if not horizon or not metric:
+            continue
+        horizon_columns[key] = value
+        horizons.setdefault(horizon, {})[metric] = value
+
+    score = metrics.get("score")
+    if score is None:
+        fallback = row.get("task_best_score")
+        if fallback not in (None, ""):
+            score = fallback
+
+    completed_at = row.get("completed_at")
+
+    return PlanCombinationEntry(
+        task_id=task_id,
+        job_id=job_id,
+        combination_index=combination_index,
+        feature=row.get("feature"),
+        completed_at=completed_at,
+        score=score,
+        metrics=metrics,
+        summary=summary,
+        horizons=horizons,
+        horizon_columns=horizon_columns,
+        parameters_json=parameters_text,
+        parameters=parameters,
+    )
+
+
+def _empty_plan_combination_response(
+    plan_id: str,
+    offset: int,
+    limit: int,
+    sort_by: str,
+    order: Literal["asc", "desc"],
+) -> PlanCombinationListResponse:
+    return PlanCombinationListResponse(
+        plan_id=plan_id,
+        total=0,
+        offset=offset,
+        limit=limit,
+        sort_by=sort_by,
+        sort_order=order,
+        metrics=[],
+        summary_fields=[],
+        horizon_fields={},
+        entries=[],
+    )
 
 
 @router.get("/metadata", response_model=OptimizerMetadataResponse)
@@ -722,6 +910,87 @@ async def list_plan_reports(plan_id: str, request: Request) -> OptimizerPlanRepo
         OptimizerPlanReportModel.from_domain(report) for report in await store.list_reports(plan_id)
     ]
     return OptimizerPlanReportListResponse(reports=reports)
+
+
+@router.get(
+    "/plans/{plan_id}/combinations",
+    response_model=PlanCombinationListResponse,
+)
+async def list_plan_combinations(
+    plan_id: str,
+    request: Request,
+    offset: int = Query(0, ge=0),
+    limit: int = Query(_DEFAULT_LIMIT, ge=1, le=1000),
+    sort_by: str = Query("score", alias="sort"),
+    order: Literal["asc", "desc"] = Query("desc"),
+) -> PlanCombinationListResponse:
+    sort_override = request.query_params.get("sortBy")
+    if sort_override:
+        sort_by = sort_override
+    order_override = request.query_params.get("sortOrder")
+    if order_override in {"asc", "desc"}:
+        order = order_override  # type: ignore[assignment]
+
+    _ensure_pyarrow_available()
+
+    plan_directory = _resolve_plan_directory(plan_id)
+    if not plan_directory.exists():
+        return _empty_plan_combination_response(plan_id, offset, limit, sort_by, order)
+
+    table = _load_plan_table(plan_directory)
+    if table is None or table.num_rows == 0:
+        return _empty_plan_combination_response(plan_id, offset, limit, sort_by, order)
+
+    available_columns = set(table.column_names)
+    sort_column = _resolve_sort_column(sort_by, available_columns)
+    if sort_column is None:
+        for candidate in ("metric_score", "summary_best_score", "metric_sharpe_ratio", "completed_at"):
+            if candidate in available_columns:
+                sort_column = candidate
+                break
+
+    if sort_column is not None:
+        sort_order = "descending" if order == "desc" else "ascending"
+        try:
+            table = table.sort_by([(sort_column, sort_order)])
+        except Exception:  # pragma: no cover - defensive sort failure
+            pass
+
+    total_rows = table.num_rows
+    if offset >= total_rows:
+        sliced = table.slice(total_rows, 0)
+    else:
+        sliced = table.slice(offset, limit)
+
+    rows = sliced.to_pylist()
+
+    entries: list[PlanCombinationEntry] = []
+    metric_keys: set[str] = set()
+    summary_keys: set[str] = set()
+    horizon_fields: dict[str, set[str]] = {}
+
+    for row in rows:
+        entry = _build_combination_entry(row)
+        entries.append(entry)
+        metric_keys.update(entry.metrics.keys())
+        summary_keys.update(entry.summary.keys())
+        for horizon, metrics in entry.horizons.items():
+            if not metrics:
+                continue
+            horizon_fields.setdefault(horizon, set()).update(metrics.keys())
+
+    return PlanCombinationListResponse(
+        plan_id=plan_id,
+        total=total_rows,
+        offset=offset,
+        limit=limit,
+        sort_by=sort_by,
+        sort_order=order,
+        metrics=sorted(metric_keys),
+        summary_fields=sorted(summary_keys),
+        horizon_fields={horizon: sorted(values) for horizon, values in horizon_fields.items()},
+        entries=entries,
+    )
 
 
 @router.post("/tasks/{task_id}/stop", response_model=OptimizerTaskStopResponse)
