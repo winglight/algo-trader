@@ -16,13 +16,27 @@ def update_dockerfile(dockerfile_path: Path, github_username: str):
     with open(dockerfile_path, 'r') as f:
         content = f.read()
     
-    # Replace the FROM line
-    old_pattern = r'FROM algo-trader-base:latest'
-    new_from = f'FROM ghcr.io/{github_username}/algo-trader/algo-trader-base:latest'
+    # Replace patterns for different scenarios
+    patterns_and_replacements = [
+        # Pattern 1: Replace old local base image reference
+        (r'FROM algo-trader-base:latest', f'FROM ghcr.io/{github_username}/algo-trader/algo-trader-base:latest'),
+        # Pattern 2: Replace YOUR_GITHUB_USERNAME placeholder
+        (r'FROM ghcr\.io/YOUR_GITHUB_USERNAME/algo-trader/algo-trader-base:latest', f'FROM ghcr.io/{github_username}/algo-trader/algo-trader-base:latest'),
+        # Pattern 3: Replace any existing username with the new one (in case of username change)
+        (r'FROM ghcr\.io/[^/]+/algo-trader/algo-trader-base:latest', f'FROM ghcr.io/{github_username}/algo-trader/algo-trader-base:latest'),
+    ]
     
-    updated_content = re.sub(old_pattern, new_from, content)
+    updated_content = content
+    changes_made = False
     
-    if updated_content != content:
+    for pattern, replacement in patterns_and_replacements:
+        new_content = re.sub(pattern, replacement, updated_content)
+        if new_content != updated_content:
+            updated_content = new_content
+            changes_made = True
+            break  # Only apply the first matching pattern
+    
+    if changes_made:
         with open(dockerfile_path, 'w') as f:
             f.write(updated_content)
         print(f"Updated: {dockerfile_path}")
@@ -43,6 +57,7 @@ def main():
     
     # List of service Dockerfiles to update
     service_dockerfiles = [
+        "Dockerfile",  # Main backend service Dockerfile
         "Dockerfile.account",
         "Dockerfile.market_data", 
         "Dockerfile.orders",

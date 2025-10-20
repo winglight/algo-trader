@@ -81,7 +81,6 @@ docker build \
     -f docker/Dockerfile.base \
     -t "$IMAGE_NAME:$TAG" \
     -t "$IMAGE_NAME:latest" \
-    --platform linux/amd64,linux/arm64 \
     .
 
 if [ $? -eq 0 ]; then
