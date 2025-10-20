@@ -43,6 +43,13 @@ class RiskDataMonitor:
             self._settings.market_data_channel_prefix,
             self._settings.market_data_ticker_channel,
         )
+        if (
+            ticker_channel
+            and self._settings.market_data_ticker_pattern_enabled
+            and not any(char in ticker_channel for char in ("*", "?"))
+            and not ticker_channel.endswith("-*")
+        ):
+            ticker_channel = f"{ticker_channel}-*"
         positions_channel = _full_channel(
             self._settings.account_channel_prefix,
             self._settings.account_positions_channel,
@@ -80,12 +87,20 @@ class RiskDataMonitor:
         try:
             async for payload in await self._pubsub.listen(channel):
                 if not isinstance(payload, Mapping):
-                    LOGGER.debug("Ignoring non-mapping price payload: %s", payload)
+                    LOGGER.debug(
+                        "Ignoring non-mapping price payload on %s: %s",
+                        channel,
+                        payload,
+                    )
                     continue
                 try:
                     price = await self._state.update_price(payload)
                 except Exception:  # pragma: no cover - defensive logging
-                    LOGGER.exception("Failed to update price cache for payload: %s", payload)
+                    LOGGER.exception(
+                        "Failed to update price cache from %s for payload: %s",
+                        channel,
+                        payload,
+                    )
                     continue
                 if price is None:
                     continue
