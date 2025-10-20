@@ -1,6 +1,6 @@
 import { createSlice, PayloadAction } from '@reduxjs/toolkit';
 
-export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected';
+export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'offline';
 
 interface ChannelState {
   status: ConnectionStatus;
@@ -65,6 +65,8 @@ const aggregateState = (state: RealtimeState) => {
     state.status = 'connected';
   } else if (channels.some((entry) => entry.status === 'connecting')) {
     state.status = 'connecting';
+  } else if (channels.some((entry) => entry.status === 'offline')) {
+    state.status = 'offline';
   } else {
     state.status = 'disconnected';
   }
