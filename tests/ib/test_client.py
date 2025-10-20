@@ -207,14 +207,15 @@ class FakeIB:
     async def reqHistoricalDataAsync(self, contract, **kwargs):
         return list(self.historical_data)
 
-    def reqMktDepth(self, contract, numRows):
+    def reqMktDepth(self, contract, numRows, *, isSmartDepth=False):
         req_id = None
         if not self.force_missing_depth_req_id:
             req_id = self._allocate_req_id()
         ticker = DummyTicker(contract, req_id=req_id, pending_event=None)
         if req_id is not None:
             self.wrapper.register(req_id, ticker, "mktDepth")
-        self.depth_requests.append((contract, numRows))
+        ticker.isSmartDepth = isSmartDepth
+        self.depth_requests.append((contract, numRows, isSmartDepth))
         self.last_depth_ticker = ticker
         self.depth_event.set()
         self._tickers_by_id[id(contract)] = ticker
@@ -671,14 +672,27 @@ def test_stream_market_depth():
         client = IBAsyncClient(settings, ib_factory=lambda: fake_ib, call_runner=instant_runner)
         await client.connect()
 
-        stream = client.stream_market_depth(SimpleNamespace(symbol="AAPL"), depth=5)
+        contract = SimpleNamespace(
+            symbol="AAPL",
+            exchange="SMART",
+            primaryExchange="NASDAQ",
+        )
+        stream = client.stream_market_depth(contract, depth=5)
         agen = stream.__aiter__()
         task = asyncio.create_task(agen.__anext__())
 
         await fake_ib.depth_event.wait()
         fake_ib.depth_event.clear()
+        assert len(fake_ib.depth_requests) == 1
+        request_contract, request_rows, request_flag = fake_ib.depth_requests[0]
+        assert request_rows == 5
+        assert request_flag is False
+        assert request_contract is not contract
+        assert getattr(request_contract, "exchange", None) == "NASDAQ"
+        assert getattr(request_contract, "primaryExchange", None) == "NASDAQ"
         ticker = fake_ib.last_depth_ticker
         assert ticker is not None
+        assert ticker.isSmartDepth is False
         await asyncio.sleep(0)
         assert fake_ib.depth_exchange_calls == 1
         bids = [SimpleNamespace(price=100.0, size=1.0, marketMaker="MM1", position=0)]
@@ -713,14 +727,21 @@ def test_stream_market_depth_without_req_id():
         client = IBAsyncClient(settings, ib_factory=lambda: fake_ib, call_runner=instant_runner)
         await client.connect()
 
-        stream = client.stream_market_depth(SimpleNamespace(symbol="AAPL"), depth=5)
+        contract = SimpleNamespace(symbol="AAPL", exchange="SMART")
+        stream = client.stream_market_depth(contract, depth=5)
         agen = stream.__aiter__()
         task = asyncio.create_task(agen.__anext__())
 
         await fake_ib.depth_event.wait()
         fake_ib.depth_event.clear()
+        assert len(fake_ib.depth_requests) == 1
+        request_contract, request_rows, request_flag = fake_ib.depth_requests[0]
+        assert request_rows == 5
+        assert request_flag is True
+        assert request_contract is contract
         ticker = fake_ib.last_depth_ticker
         assert ticker is not None
+        assert ticker.isSmartDepth is True
         await asyncio.sleep(0)
         bids = [SimpleNamespace(price=100.0, size=1.0, marketMaker="MM1", position=0)]
         asks = [SimpleNamespace(price=101.0, size=2.0, marketMaker="MM2", position=0)]
