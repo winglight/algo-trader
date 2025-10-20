@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Tuple
+from typing import Any, Iterable, Iterator, Mapping, Tuple
 from urllib.error import URLError
 from urllib.request import Request
 
@@ -31,6 +31,7 @@ from server import (
 )
 from server.discovery import ServiceDiscoveryError, ServiceInstance
 from server.account import (
+    AccountPosition,
     AccountPositionsResponse,
     AccountServiceClient,
     AccountSubscriptionStatus,
@@ -47,7 +48,7 @@ from server.market_data import (
     MarketDataSubscriptionStartRequest,
     MarketDataSubscriptionStopRequest,
 )
-from server.orders import OrderServiceClient
+from server.orders import OrderRecordPayload, OrderServiceClient
 from server.optimizer import OptimizerServiceClient, OptimizerServiceResponseError
 from server.pricing import PriceNormalizer
 from server.risk import RiskServiceClient
@@ -3480,6 +3481,78 @@ def test_orders_proxy_routes() -> None:
         )
         assert compat_listing.status_code == 200
     assert captured[-1]["path"] == "/orders"
+
+
+def test_position_order_uses_primary_exchange() -> None:
+    submitted: list[dict[str, object]] = []
+
+    class _StubOrdersClient:
+        async def submit_order(self, order: Mapping[str, object]) -> OrderRecordPayload:
+            payload = dict(order)
+            submitted.append(payload)
+            now = datetime.now(timezone.utc)
+            return OrderRecordPayload(
+                id=1,
+                symbol=str(payload["symbol"]),
+                side=str(payload.get("side", "")),
+                status="Submitted",
+                quantity=float(payload.get("quantity", 0)),
+                filled_quantity=0.0,
+                account=str(payload.get("account", "DU123")),
+                order_type=str(payload.get("order_type", "MKT")),
+                created_at=now,
+                updated_at=now,
+            )
+
+        async def aclose(self) -> None:  # pragma: no cover - test stub cleanup
+            return None
+
+    class _StubAccountClient:
+        async def fetch_positions(self) -> AccountPositionsResponse:
+            now = datetime.now(timezone.utc)
+            return AccountPositionsResponse(
+                account="DU123",
+                currency="USD",
+                updated_at=now,
+                positions=[
+                    AccountPosition(
+                        account="DU123",
+                        symbol="AAPL",
+                        sec_type="STK",
+                        exchange="NASDAQ",
+                        currency="USD",
+                        position=10,
+                        avg_cost=150.0,
+                    )
+                ],
+                count=1,
+            )
+
+        async def aclose(self) -> None:  # pragma: no cover - test stub cleanup
+            return None
+
+    resources = AppResources(
+        orders_client=_StubOrdersClient(),
+        account_client=_StubAccountClient(),
+    )
+    settings = AppSettings(service_discovery_enabled=False)
+    application = create_app(settings=settings, resources=resources)
+
+    with TestClient(application) as client:
+        token = _login_token(client)
+        headers = {"Authorization": f"Bearer {token}"}
+
+        response = client.post(
+            "/orders/close_position",
+            json={"symbol": "AAPL"},
+            headers=headers,
+        )
+
+    assert response.status_code == 201
+    assert submitted
+    payload = submitted[0]
+    assert payload["exchange"] == "SMART"
+    assert payload["primary_exchange"] == "NASDAQ"
 
 
 def test_normalise_submission_payload_for_futures() -> None:
