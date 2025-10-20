@@ -6,7 +6,7 @@
 echo "开始替换 localhost 配置..."
 
 # 需要处理的文件列表
-files_to_process=".env config/account.env config/orders.env config/market_data.env config/risk.env config/strategy.env config/optimizer.env"
+files_to_process=".env config/account.env config/orders_service.env config/market_data_service.env config/risk_service.env config/strategy_service.env config/optimizer_service.env"
 
 # 执行替换
 for file in $files_to_process; do
