@@ -105,6 +105,20 @@ _INDEX_FUTURE_SYMBOLS: frozenset[str] = frozenset(
     }
 )
 
+_COMMON_STOCK_VENUES: frozenset[str] = frozenset(
+    {
+        "NASDAQ",
+        "NYSE",
+        "ARCA",
+        "BATS",
+        "IEX",
+        "EDGX",
+        "EDGA",
+        "AMEX",
+        "CBOE",
+    }
+)
+
 
 def _normalise_submission_payload(payload: dict[str, Any]) -> dict[str, Any]:
     normalized = dict(payload)
@@ -270,8 +284,20 @@ def _build_order_from_position(
         payload["account"] = position.account
     if position.currency:
         payload["currency"] = position.currency
+    primary_exchange: str | None = None
+    exchange_value: str | None = None
     if position.exchange:
-        payload["exchange"] = position.exchange
+        normalized_exchange = position.exchange.strip().upper()
+        if sec_type == "STK" and normalized_exchange in _COMMON_STOCK_VENUES:
+            primary_exchange = normalized_exchange
+            exchange_value = "SMART"
+        elif normalized_exchange:
+            exchange_value = normalized_exchange
+
+    if exchange_value:
+        payload["exchange"] = exchange_value
+    if primary_exchange:
+        payload["primary_exchange"] = primary_exchange
 
     return payload
 
