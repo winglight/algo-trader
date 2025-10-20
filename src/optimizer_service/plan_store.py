@@ -3,16 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 from uuid import uuid4
+
+from . import combinations_store
 
 __all__ = [
     "OptimizerPlan",
     "OptimizerPlanReport",
     "OptimizerPlanStore",
 ]
+
+
+_LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
@@ -190,7 +196,14 @@ class OptimizerPlanStore:
                 for entry in list(self._job_index.items()):
                     if entry[1] in removed_reports:
                         self._job_index.pop(entry[0], None)
-            return deleted
+        if deleted:
+            try:
+                combinations_store.delete_plan_data(plan_id)
+            except Exception:  # pragma: no cover - defensive logging
+                _LOGGER.exception(
+                    "Failed to remove optimizer data directory for plan %s", plan_id
+                )
+        return deleted
 
     async def set_active(self, plan_id: str, *, active: bool) -> OptimizerPlan:
         async with self._lock:
@@ -323,6 +336,45 @@ class OptimizerPlanStore:
                 )
                 if "objective" in metrics:
                     runtime.setdefault("objective", metrics.get("objective"))
+                completed_at_value = None
+                completed_at_result = (
+                    result.get("completed_at") if isinstance(result, Mapping) else None
+                )
+                if isinstance(completed_at_result, datetime):
+                    completed_at_value = completed_at_result
+                elif report.completed_at is not None:
+                    completed_at_value = report.completed_at
+                if combinations:
+                    if not combinations_store.is_pyarrow_available():
+                        _LOGGER.warning(
+                            "Skipping persistence of optimizer combinations for plan %s task %s: pyarrow is not available.",
+                            report.plan_id,
+                            report.task_id,
+                        )
+                    else:
+                        try:
+                            combinations_store.write_task_combinations(
+                                report.plan_id,
+                                report.task_id,
+                                result,
+                                job_id=report.job_id,
+                                combinations=combinations,
+                                completed_at=completed_at_value,
+                                summary=summary,
+                                score=summary.get("best_score") if summary else None,
+                            )
+                        except Exception:  # pragma: no cover - log unexpected errors
+                            _LOGGER.exception(
+                                "Failed to persist optimizer combinations for plan %s task %s",
+                                report.plan_id,
+                                report.task_id,
+                            )
+                else:
+                    _LOGGER.warning(
+                        "Skipping persistence of optimizer combinations for plan %s task %s: no combinations available in result.",
+                        report.plan_id,
+                        report.task_id,
+                    )
             if message is not None:
                 report.message = message
             report.runtime = runtime
