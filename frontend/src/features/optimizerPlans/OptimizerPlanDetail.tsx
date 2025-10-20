@@ -64,29 +64,6 @@ const formatFeatureParameters = (
   }));
 };
 
-const formatParameterValue = (value: unknown): string => {
-  if (value === null || value === undefined) {
-    return '—';
-  }
-  if (typeof value === 'number') {
-    return Number.isFinite(value) ? value.toString() : '—';
-  }
-  if (typeof value === 'boolean') {
-    return value ? 'true' : 'false';
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => formatParameterValue(item)).join(', ');
-  }
-  if (typeof value === 'object') {
-    try {
-      return JSON.stringify(value);
-    } catch (error) {
-      return String(value);
-    }
-  }
-  return String(value);
-};
-
 const COMPLETED_TASK_STATES = new Set([
   'completed',
   'finished',
@@ -886,18 +863,6 @@ function OptimizerPlanDetail({
                       >
                         任务
                       </th>
-                      <th
-                        rowSpan={horizonKeys.length > 0 ? 2 : 1}
-                        className={`${styles.headerCell} ${styles.timestampColumn}`}
-                      >
-                        完成时间
-                      </th>
-                      <th
-                        rowSpan={horizonKeys.length > 0 ? 2 : 1}
-                        className={`${styles.headerCell} ${styles.featureColumn}`}
-                      >
-                        特征
-                      </th>
                       {metricFields.map((field) => {
                         const className = `${styles.headerCell} ${
                           field === 'score' ? styles.scoreColumn : ''
@@ -945,12 +910,6 @@ function OptimizerPlanDetail({
                           </th>
                         ) : null;
                       })}
-                      <th
-                        rowSpan={horizonKeys.length > 0 ? 2 : 1}
-                        className={`${styles.headerCell} ${styles.parametersColumn}`}
-                      >
-                        参数
-                      </th>
                     </tr>
                     {horizonKeys.length > 0 ? (
                       <tr>
@@ -985,12 +944,6 @@ function OptimizerPlanDetail({
                           {combo.combinationIndex ?? '—'}
                         </td>
                         <td className={`${styles.dataCell} ${styles.taskColumn}`}>{combo.taskId}</td>
-                        <td className={`${styles.dataCell} ${styles.timestampColumn}`}>
-                          {formatTimestamp(combo.completedAt)}
-                        </td>
-                        <td className={`${styles.dataCell} ${styles.featureColumn}`}>
-                          {combo.feature ?? '基础'}
-                        </td>
                         {metricFields.map((field) => {
                           const value =
                             field === 'score' && typeof combo.score === 'number'
@@ -1025,20 +978,6 @@ function OptimizerPlanDetail({
                             </td>
                           ));
                         })}
-                        <td className={`${styles.dataCell} ${styles.parametersColumn}`}>
-                          {Object.keys(combo.parameters).length === 0 ? (
-                            <span className={styles.parameterPlaceholder}>—</span>
-                          ) : (
-                            <div className={styles.parameterList}>
-                              {Object.entries(combo.parameters).map(([key, value]) => (
-                                <div key={key} className={styles.parameterItem}>
-                                  <span className={styles.paramKey}>{key}</span>
-                                  <span className={styles.paramValue}>{formatParameterValue(value)}</span>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                        </td>
                       </tr>
                     ))}
                   </tbody>
