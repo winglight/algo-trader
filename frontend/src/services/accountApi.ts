@@ -43,6 +43,11 @@ export interface AccountPositionsPayload {
   count: number;
 }
 
+export interface AccountSubscriptionStatus {
+  status: string;
+  subscriptions: number;
+}
+
 export class AccountApiError extends Error {
   constructor(message: string) {
     super(message);
@@ -50,7 +55,16 @@ export class AccountApiError extends Error {
   }
 }
 
-const fetchJson = async <T>(path: string, token: string, init?: RequestInit): Promise<T> => {
+export interface FetchJsonResult<T> {
+  data: T;
+  serviceStatus?: string | null;
+}
+
+const fetchJson = async <T>(
+  path: string,
+  token: string,
+  init?: RequestInit
+): Promise<FetchJsonResult<T>> => {
   const headers: HeadersInit = {
     Accept: 'application/json',
     ...(init?.headers ?? {}),
@@ -77,7 +91,10 @@ const fetchJson = async <T>(path: string, token: string, init?: RequestInit): Pr
     throw new AccountApiError('账户服务返回空响应');
   }
   try {
-    return JSON.parse(text) as T;
+    return {
+      data: JSON.parse(text) as T,
+      serviceStatus: response.headers.get('X-Account-Service-Status')
+    };
   } catch (error) {
     throw new AccountApiError('解析账户服务响应失败');
   }
@@ -315,7 +332,8 @@ export const fetchAccountSummary = async (
   }
   const query = searchParams.toString();
   const endpoint = query ? `/account/summary?${query}` : '/account/summary';
-  return fetchJson<AccountSummaryPayload>(endpoint, token, { method: 'GET' });
+  const { data } = await fetchJson<AccountSummaryPayload>(endpoint, token, { method: 'GET' });
+  return data;
 };
 
 export const fetchAccountPositions = async (
@@ -328,13 +346,18 @@ export const fetchAccountPositions = async (
   }
   const query = searchParams.toString();
   const endpoint = query ? `/account/positions?${query}` : '/account/positions';
-  return fetchJson<AccountPositionsPayload>(endpoint, token, { method: 'GET' });
+  const { data } = await fetchJson<AccountPositionsPayload>(endpoint, token, { method: 'GET' });
+  return data;
 };
 
-export const subscribeAccount = async (token: string): Promise<void> => {
-  await fetchJson<Record<string, unknown>>('/account/subscribe', token, { method: 'POST' });
+export const subscribeAccount = async (
+  token: string
+): Promise<FetchJsonResult<AccountSubscriptionStatus>> => {
+  return fetchJson<AccountSubscriptionStatus>('/account/subscribe', token, { method: 'POST' });
 };
 
-export const unsubscribeAccount = async (token: string): Promise<void> => {
-  await fetchJson<Record<string, unknown>>('/account/unsubscribe', token, { method: 'POST' });
+export const unsubscribeAccount = async (
+  token: string
+): Promise<FetchJsonResult<AccountSubscriptionStatus>> => {
+  return fetchJson<AccountSubscriptionStatus>('/account/unsubscribe', token, { method: 'POST' });
 };
