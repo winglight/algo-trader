@@ -9,6 +9,7 @@ from typing import Any, cast
 from src.server.market_data import (
     MarketDataServiceClient,
     MarketDataServiceResponseError,
+    MarketDataSubscriptionStartRequest,
 )
 from src.server.market_subscriptions import MarketSubscriptionCoordinator
 
@@ -338,5 +339,80 @@ async def test_coordinator_allows_subscription_when_templates_unavailable() -> N
 
     await coordinator.release_client("client-y")
     assert calls["stop"] == 1
+
+    await client.aclose()
+
+
+@pytest.mark.anyio()
+async def test_start_subscription_normalizes_mismatched_identifiers() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/market/subscription/start":
+            body = json.loads(request.content.decode())
+            assert body["symbol"] == "AAPL"
+            assert body["sec_type"] == "STK"
+            return httpx.Response(
+                200,
+                json={
+                    "subscription_id": "AAPL",
+                    "status": "created",
+                    "latest_ticker": {
+                        "subscription_id": "AAPL",
+                        "symbol": "MNQ",
+                        "sec_type": "FUT",
+                        "last": 123.45,
+                    },
+                    "latest_bar": {
+                        "subscription_id": "AAPL",
+                        "symbol": "MNQ",
+                        "sec_type": "FUT",
+                        "open": 120.0,
+                        "high": 125.0,
+                        "low": 119.5,
+                        "close": 124.5,
+                        "volume": 1000.0,
+                    },
+                    "historical_bars": [
+                        {
+                            "subscription_id": "AAPL",
+                            "symbol": "MNQ",
+                            "sec_type": "FUT",
+                            "open": 110.0,
+                            "high": 115.0,
+                            "low": 109.5,
+                            "close": 114.5,
+                            "volume": 900.0,
+                        }
+                    ],
+                },
+            )
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    transport = httpx.MockTransport(handler)
+    client = MarketDataServiceClient("http://market", transport=transport)
+
+    response = await client.start_subscription(
+        MarketDataSubscriptionStartRequest(
+            symbol="AAPL",
+            sec_type="STK",
+            enable_dom=False,
+            enable_ticker=True,
+            enable_bars=True,
+        )
+    )
+
+    assert response.latest_ticker is not None
+    assert response.latest_ticker["symbol"] == "AAPL"
+    assert response.latest_ticker["sec_type"] == "STK"
+
+    assert response.latest_bar is not None
+    assert response.latest_bar["symbol"] == "AAPL"
+    assert response.latest_bar["sec_type"] == "STK"
+
+    assert response.historical_bars
+    first_bar = response.historical_bars[0]
+    assert first_bar["symbol"] == "AAPL"
+    assert first_bar["sec_type"] == "STK"
+    assert "subscription_id" not in first_bar
 
     await client.aclose()
