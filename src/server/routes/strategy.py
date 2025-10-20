@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -222,6 +222,31 @@ def _handle_response_error(exc: StrategyServiceResponseError) -> HTTPException:
     return HTTPException(status_code=exc.status_code, detail=exc.detail)
 
 
+async def _execute_strategy_command(
+    request: Request,
+    strategy_id: str,
+    *,
+    action: Literal["start", "stop"],
+    ignore_schedule: bool = False,
+) -> StrategyDetailResponse:
+    client = _get_strategy_client(request)
+    try:
+        if action == "start":
+            record = await client.start_strategy(
+                strategy_id, ignore_schedule=ignore_schedule
+            )
+        else:
+            record = await client.stop_strategy(strategy_id)
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    return StrategyDetailResponse(strategy=record)
+
+
 def _merge_strategy_files(
     primary: StrategyFileList, secondary: StrategyFileList
 ) -> StrategyFileList:
@@ -410,19 +435,12 @@ async def start_strategy(
     ),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyDetailResponse:
-    client = _get_strategy_client(request)
-    try:
-        record = await client.start_strategy(
-            strategy_id, ignore_schedule=ignore_schedule
-        )
-    except StrategyServiceUnavailable as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
-        ) from exc
-    except StrategyServiceResponseError as exc:
-        raise _handle_response_error(exc) from exc
-    return StrategyDetailResponse(strategy=record)
+    return await _execute_strategy_command(
+        request,
+        strategy_id,
+        action="start",
+        ignore_schedule=ignore_schedule,
+    )
 
 
 @router.post(
@@ -435,17 +453,11 @@ async def stop_strategy(
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyDetailResponse:
-    client = _get_strategy_client(request)
-    try:
-        record = await client.stop_strategy(strategy_id)
-    except StrategyServiceUnavailable as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
-        ) from exc
-    except StrategyServiceResponseError as exc:
-        raise _handle_response_error(exc) from exc
-    return StrategyDetailResponse(strategy=record)
+    return await _execute_strategy_command(
+        request,
+        strategy_id,
+        action="stop",
+    )
 
 
 @router.delete(
