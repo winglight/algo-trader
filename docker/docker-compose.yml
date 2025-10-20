@@ -75,7 +75,7 @@ services:
     ports:
       - "8103:8103"
     environment:
-      RISK_SERVICE_REGISTRY_HOST: redis
+      RISK_SERVICE_REGISTRY_URL: http://risk-service:8103
     volumes:
       - ../data:/app/data
       - ../logs:/app/logs
@@ -90,6 +90,8 @@ services:
     container_name: algo-trader-strategy
     ports:
       - "8104:8104"
+    environment:
+      STRATEGY_SERVICE_REGISTRY_URL: http://strategy-service:8104
     volumes:
       - ../data:/app/data
       - ../logs:/app/logs
