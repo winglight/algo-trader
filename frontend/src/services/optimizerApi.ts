@@ -12,6 +12,7 @@ import type {
 } from '@features/optimizer/types';
 import type {
   OptimizerPlan,
+  OptimizerPlanCombinationSummaryItem,
   OptimizerPlanParameters,
   OptimizerPlanReport,
   OptimizerPlanRunResult
@@ -214,6 +215,37 @@ export interface OptimizerPlanReportPayload {
 
 export interface OptimizerPlanReportListResponsePayload {
   reports?: OptimizerPlanReportPayload[] | null;
+}
+
+export interface OptimizerPlanCombinationSummaryPayload {
+  plan_id?: string | null;
+  plan?: { id?: string | null; plan_id?: string | null } | null;
+  task_id?: string | null;
+  job_id?: string | null;
+  rank?: number | string | null;
+  index?: number | string | null;
+  feature?: string | null;
+  created_at?: string | null;
+  completed_at?: string | null;
+  metrics?: Record<string, unknown> | null;
+  score?: number | string | null;
+  sharpe_ratio?: number | string | null;
+  sharpeRatio?: number | string | null;
+  total_return?: number | string | null;
+  totalReturn?: number | string | null;
+  max_drawdown?: number | string | null;
+  maxDrawdown?: number | string | null;
+  horizon?: string | null;
+  horizons?: Record<string, unknown> | null;
+  horizon_metrics?: Record<string, unknown> | null;
+  horizon_statistics?: Record<string, unknown> | null;
+  parameters?: unknown;
+  parameters_json?: unknown;
+  parameter_json?: unknown;
+}
+
+export interface OptimizerPlanCombinationSummaryResponsePayload {
+  items?: OptimizerPlanCombinationSummaryPayload[] | null;
 }
 
 export interface OptimizerPlanRunResponsePayload {
@@ -1015,6 +1047,120 @@ const mapPlanReportPayload = (payload: OptimizerPlanReportPayload): OptimizerPla
   };
 };
 
+const parseCombinationParameters = (value: unknown): Record<string, unknown> => {
+  if (!value) {
+    return {};
+  }
+  if (typeof value === 'string') {
+    try {
+      const parsed = JSON.parse(value);
+      return normalizeRecord(parsed);
+    } catch (error) {
+      return {};
+    }
+  }
+  if (typeof value === 'object' && !Array.isArray(value)) {
+    return normalizeRecord(value);
+  }
+  return {};
+};
+
+const stringifyParameters = (parameters: Record<string, unknown>): string => {
+  try {
+    return JSON.stringify(parameters, null, 2);
+  } catch (error) {
+    return '{}';
+  }
+};
+
+const coerceRankValue = (value: unknown, fallback: number): number => {
+  const numeric = Math.max(1, Math.trunc(toNumber(value, fallback)));
+  return Number.isFinite(numeric) && numeric > 0 ? numeric : fallback;
+};
+
+const mapPlanCombinationSummaryItem = (
+  payload: OptimizerPlanCombinationSummaryPayload,
+  fallbackRank: number
+): OptimizerPlanCombinationSummaryItem => {
+  const planCandidate = payload.plan_id ?? extractPlanIdentifier(payload.plan);
+  const planId = normalizeString(planCandidate) ?? 'unknown-plan';
+  const taskId = normalizeString(payload.task_id) ?? 'unknown-task';
+  const jobId = normalizeString(payload.job_id) ?? null;
+  const rank = coerceRankValue(payload.rank ?? payload.index, fallbackRank);
+  const feature = normalizeString(payload.feature);
+  const createdAt = normalizeTimestamp(payload.created_at);
+  const completedAt = normalizeTimestamp(payload.completed_at);
+  const metricRecord = normalizeRecord(payload.metrics ?? {});
+  if (payload.score != null && metricRecord.score == null) {
+    metricRecord.score = payload.score;
+  }
+  if (payload.sharpe_ratio != null && metricRecord.sharpe_ratio == null) {
+    metricRecord.sharpe_ratio = payload.sharpe_ratio;
+  }
+  if (payload.sharpeRatio != null && metricRecord.sharpe_ratio == null) {
+    metricRecord.sharpe_ratio = payload.sharpeRatio;
+  }
+  if (payload.total_return != null && metricRecord.total_return == null) {
+    metricRecord.total_return = payload.total_return;
+  }
+  if (payload.totalReturn != null && metricRecord.total_return == null) {
+    metricRecord.total_return = payload.totalReturn;
+  }
+  if (payload.max_drawdown != null && metricRecord.max_drawdown == null) {
+    metricRecord.max_drawdown = payload.max_drawdown;
+  }
+  if (payload.maxDrawdown != null && metricRecord.max_drawdown == null) {
+    metricRecord.max_drawdown = payload.maxDrawdown;
+  }
+  const scoreFallback = toNumber(metricRecord.score ?? payload.score, 0);
+  const metrics = {
+    ...mapMetricSet(metricRecord, scoreFallback),
+  } as OptimizerMetricSet & { horizons?: Record<string, OptimizerMetricSet> };
+  const horizonSource =
+    payload.horizons ??
+    payload.horizon_metrics ??
+    payload.horizon_statistics ??
+    metricRecord.horizons ??
+    metricRecord.horizon_metrics ??
+    metricRecord.horizon_statistics ??
+    null;
+  const horizonMetrics = mapHorizonMetrics(horizonSource);
+  if (typeof payload.horizon === 'string' && payload.horizon.trim()) {
+    const horizonKey = payload.horizon.trim();
+    if (!Object.prototype.hasOwnProperty.call(horizonMetrics, horizonKey)) {
+      horizonMetrics[horizonKey] = mapMetricSet(metricRecord, scoreFallback);
+    }
+  }
+  if (Object.keys(horizonMetrics).length > 0) {
+    metrics.horizons = horizonMetrics;
+  }
+  const parameters = parseCombinationParameters(
+    payload.parameters ?? payload.parameters_json ?? payload.parameter_json ?? {}
+  );
+  const parametersJson = stringifyParameters(parameters);
+  return {
+    planId,
+    taskId,
+    jobId,
+    rank,
+    feature,
+    createdAt,
+    completedAt,
+    metrics,
+    parameters,
+    parametersJson,
+  };
+};
+
+const mapPlanCombinationSummaryList = (
+  items: OptimizerPlanCombinationSummaryPayload[] | null | undefined
+): OptimizerPlanCombinationSummaryItem[] => {
+  if (!Array.isArray(items)) {
+    return [];
+  }
+  return items.map((item, index) => mapPlanCombinationSummaryItem(item ?? {}, index + 1));
+};
+
 const mapGroupRankings = (value: unknown): OptimizerParameterGroupRankings => {
   if (!value || typeof value !== 'object') {
     return { sharpeRatio: null, totalReturn: null, maxDrawdown: null };
@@ -1406,6 +1552,17 @@ export const listOptimizerPlanReports = async (
   );
   const reports = Array.isArray(response.reports) ? response.reports : [];
   return reports.map((item) => mapPlanReportPayload(item ?? {}));
+};
+
+export const listOptimizerPlanCombinationSummary = async (
+  token: string,
+  planId: string
+): Promise<OptimizerPlanCombinationSummaryItem[]> => {
+  const response = await requestJson<OptimizerPlanCombinationSummaryResponsePayload>(
+    `/optimizer/plans/${encodeURIComponent(planId)}/combinations/summary`,
+    token
+  );
+  return mapPlanCombinationSummaryList(response.items ?? []);
 };
 
 const toBoolean = (value: unknown): boolean | null => {

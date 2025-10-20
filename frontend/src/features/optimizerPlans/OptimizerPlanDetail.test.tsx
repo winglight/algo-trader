@@ -6,7 +6,11 @@ import { Provider } from 'react-redux';
 import { configureStore } from '@reduxjs/toolkit';
 import { renderToString } from 'react-dom/server';
 import OptimizerPlanDetail from './OptimizerPlanDetail';
-import type { OptimizerPlan, OptimizerPlanReport } from './types';
+import type {
+  OptimizerPlan,
+  OptimizerPlanCombinationSummaryItem,
+  OptimizerPlanReport
+} from './types';
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
 
@@ -93,6 +97,34 @@ const report: OptimizerPlanReport = {
   ]
 };
 
+const combinationSummary: OptimizerPlanCombinationSummaryItem[] = [
+  {
+    planId: 'plan-1',
+    taskId: 'task-1',
+    jobId: 'job-1',
+    rank: 1,
+    feature: 'base',
+    createdAt: '2024-06-14T00:10:00.000Z',
+    completedAt: '2024-06-14T00:15:00.000Z',
+    metrics: {
+      sharpeRatio: 1.5,
+      maxDrawdown: 0.1,
+      totalReturn: 0.2,
+      score: 95,
+      horizons: {
+        '1d': {
+          sharpeRatio: 1.2,
+          maxDrawdown: 0.08,
+          totalReturn: 0.18,
+          score: 90
+        }
+      }
+    },
+    parameters: { lookback: 5 },
+    parametersJson: JSON.stringify({ lookback: 5 }, null, 2)
+  }
+];
+
 const html = renderToString(
   <Provider store={createStore()}>
     <OptimizerPlanDetail
@@ -101,6 +133,9 @@ const html = renderToString(
       reportsStatus="succeeded"
       runStatus="idle"
       stopTaskStatus="idle"
+      combinationSummary={combinationSummary}
+      combinationSummaryStatus="succeeded"
+      combinationSummaryError={undefined}
       onRun={() => undefined}
       onEdit={() => undefined}
       onStart={() => undefined}
@@ -133,9 +168,13 @@ await (async () => {
     reportsStatus: 'succeeded' as const,
     runStatus: 'idle' as const,
     stopTaskStatus: 'idle' as const,
+    combinationSummary,
+    combinationSummaryStatus: 'succeeded' as const,
+    combinationSummaryError: undefined,
     onRun: () => undefined,
     onEdit: () => undefined,
-    onDelete: () => undefined
+    onDelete: () => undefined,
+    onRefreshCombinationSummary: () => undefined
   } satisfies Partial<React.ComponentProps<typeof OptimizerPlanDetail>>;
 
   const startCalls: number[] = [];
@@ -283,6 +322,21 @@ await (async () => {
     ]
   };
 
+  const complexSummary: OptimizerPlanCombinationSummaryItem[] = complexReport.combinations.map(
+    (combo) => ({
+      planId: plan.id,
+      taskId: complexReport.taskId,
+      jobId: 'job-complex',
+      rank: combo.index,
+      feature: combo.feature,
+      createdAt: complexReport.createdAt,
+      completedAt: complexReport.completedAt,
+      metrics: combo.metrics,
+      parameters: combo.parameters,
+      parametersJson: JSON.stringify(combo.parameters, null, 2)
+    })
+  );
+
   ensureDocument();
 
   const store = createStore();
@@ -296,6 +350,10 @@ await (async () => {
         reportsStatus="succeeded"
         runStatus="idle"
         stopTaskStatus="idle"
+        combinationSummary={complexSummary}
+        combinationSummaryStatus="succeeded"
+        combinationSummaryError={undefined}
+        onRefreshCombinationSummary={() => undefined}
         onRun={() => undefined}
         onEdit={() => undefined}
         onDelete={() => undefined}
@@ -325,10 +383,15 @@ await (async () => {
   const firstRowCells = Array.from(bodyRows[0].querySelectorAll('td')).map((cell) =>
     cell.textContent?.trim()
   );
-  const horizonCells = firstRowCells.slice(-6);
   const horizonOrder = Array.from(headerRows[0].querySelectorAll('th'))
     .filter((cell) => (cell as HTMLTableCellElement).colSpan === 3)
     .map((cell) => cell.textContent?.trim() ?? '');
+  const horizonColumnOffset = 8;
+  const metricsPerHorizon = 3;
+  const horizonCells = firstRowCells.slice(
+    horizonColumnOffset,
+    horizonColumnOffset + horizonOrder.length * metricsPerHorizon
+  );
 
   horizonOrder.forEach((horizon, index) => {
     const start = index * 3;
@@ -392,6 +455,10 @@ await (async () => {
           reportsStatus="succeeded"
           runStatus="idle"
           stopTaskStatus="idle"
+          combinationSummary={[]}
+          combinationSummaryStatus="succeeded"
+          combinationSummaryError={undefined}
+          onRefreshCombinationSummary={() => undefined}
           onRun={() => {
             onRunCalls.push(Date.now());
           }}
@@ -428,6 +495,9 @@ await (async () => {
           reportsStatus="succeeded"
           runStatus="idle"
           stopTaskStatus="loading"
+          combinationSummary={[]}
+          combinationSummaryStatus="loading"
+          combinationSummaryError={undefined}
         />
       </Provider>
     );
