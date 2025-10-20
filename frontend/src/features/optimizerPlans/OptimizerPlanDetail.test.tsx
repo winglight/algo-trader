@@ -233,7 +233,7 @@ assert(html.includes('区间统计'), '计划详情应展示区间统计信息')
 assert(normalizedHtml.includes('算法：grid'), '计划详情应展示算法信息');
 assert(html.includes('1d'), '计划详情应展示分时段指标');
 assert(
-  html.includes('aria-label="1d 夏普比率排序"'),
+  html.includes('aria-label="1d S排序"'),
   '计划详情应为分时段指标提供排序交互'
 );
 assert(
@@ -486,7 +486,7 @@ await (async () => {
   const horizonOrder = Array.from(headerRows[0].querySelectorAll('th'))
     .filter((cell) => (cell as HTMLTableCellElement).colSpan && (cell as HTMLTableCellElement).colSpan > 1)
     .map((cell) => cell.textContent?.trim() ?? '');
-  const baseColumnOffset = 4 + complexAggregates.metrics.length + complexAggregates.summaryFields.length;
+  const baseColumnOffset = 2 + complexAggregates.metrics.length + complexAggregates.summaryFields.length;
   const metricsPerHorizon = complexAggregates.horizonFields[horizonOrder[0] ?? '']?.length ?? 0;
   const horizonCells = firstRowCells.slice(
     baseColumnOffset,
@@ -511,8 +511,8 @@ await (async () => {
     );
   });
 
-  const horizonSharpeButton = view.getByRole('button', { name: '5m 夏普比率排序' });
-  const overallReturnButton = view.getByRole('button', { name: '总体 总收益率排序' });
+  const horizonSharpeButton = view.getByRole('button', { name: '5m S排序' });
+  const overallReturnButton = view.getByRole('button', { name: '总体 R排序' });
 
   const getFirstRowIndex = () => {
     const rows = combinationTable.querySelectorAll('tbody tr');
