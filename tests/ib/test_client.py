@@ -336,6 +336,43 @@ class AsyncFakeIB(FakeIB):
         self._update_event = asyncio.Event()
 
 
+class SyncWaitOnlyIB:
+    def __init__(self) -> None:
+        self.loop_was_available = False
+        self.wait_calls = 0
+        self._trade_done = False
+        self._trade = None
+
+    def placeOrder(self, contract, order):
+        status = SimpleNamespace(
+            status="Submitted",
+            filled=0.0,
+            remaining=float(getattr(order, "totalQuantity", 0.0) or 0.0),
+            avgFillPrice=0.0,
+        )
+        trade = SimpleNamespace(contract=contract, order=order, orderStatus=status)
+
+        def _is_done():
+            return self._trade_done
+
+        trade.isDone = _is_done  # type: ignore[attr-defined]
+        self._trade = trade
+        return trade
+
+    def waitOnUpdate(self):
+        loop = asyncio.get_event_loop()
+        self._loop = loop
+        self.loop_was_available = True
+        self.wait_calls += 1
+        self._trade_done = True
+        if self._trade is not None:
+            status = self._trade.orderStatus
+            status.status = "Filled"
+            status.filled = float(status.remaining or 0.0)
+            status.remaining = 0.0
+        return True
+
+
 async def instant_runner(func, ib):
     return func(ib)
 
@@ -458,6 +495,23 @@ def test_submit_order_async_emits_updates_without_cross_loop(caplog):
         for update in updates
     )
     assert "IB trade wait loop interrupted" not in caplog.text
+
+
+def test_place_order_sync_wait_uses_thread_event_loop():
+    async def main():
+        client = IBAsyncClient(IBGatewaySettings())
+        ib = SyncWaitOnlyIB()
+        contract = SimpleNamespace(symbol="ES", secType="FUT", exchange="CME")
+        order = SimpleNamespace(totalQuantity=1)
+        result = await client._place_order_async(ib, contract, order)
+        return result, ib
+
+    result, ib = asyncio.run(main())
+
+    assert ib.wait_calls == 1
+    assert ib.loop_was_available
+    assert result.status == "Filled"
+    assert result.remaining == 0.0
 
 
 def test_account_summary_and_positions():

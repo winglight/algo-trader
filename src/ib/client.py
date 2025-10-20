@@ -947,7 +947,9 @@ class IBAsyncClient:
                     if callable(wait_async):
                         await wait_async()
                     elif callable(wait_sync):
-                        await asyncio.to_thread(wait_sync)
+                        await asyncio.to_thread(
+                            _run_with_new_event_loop, lambda _: wait_sync(), ib
+                        )
                     else:
                         break
                 except Exception:  # pragma: no cover - defensive wait guard
