@@ -15,6 +15,10 @@ export interface OptimizerMetricSet {
 }
 
 export interface OptimizerCombinationMetrics extends OptimizerMetricSet {
+  /**
+   * Per-horizon performance metrics populated from the optimizer payload.
+   * Derived from `horizon_statistics` (and legacy `horizons` / `horizon_metrics`).
+   */
   horizons: Record<string, OptimizerMetricSet>;
 }
 
@@ -43,6 +47,7 @@ export interface OptimizerJobResultSnapshot {
   completedAt: string;
   combinations: OptimizerCombinationResult[];
   rankings: OptimizerResultRankings;
+  /** Convenience alias for `metrics.horizons`. */
   horizonMetrics: Record<string, OptimizerMetricSet>;
   combinationCount: number;
 }

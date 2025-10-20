@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import itertools
-
 import pytest
 
 from src.optimizer_service.backtest import (
@@ -62,6 +60,54 @@ async def test_grid_search_engine_selects_best_combo(dataset: BacktestDataset) -
     assert "sharpe_ratio" in first_horizon
     assert "max_drawdown" in first_horizon
     assert "return" in result.metrics["rankings"]["horizon"]["5m"]
+
+
+@pytest.mark.anyio
+async def test_grid_search_engine_derives_thresholds_from_dom_fields(
+    dataset: BacktestDataset,
+) -> None:
+    engine = GridSearchBacktestEngine({"mean-reversion": dataset})
+    parameter_space = OptimizerParameterSpace(
+        base={"window": [3]},
+        features={
+            "low": {"long_thresholds": [0.02], "short_thresholds": [-0.02]},
+            "high": {"long_thresholds": [0.08], "short_thresholds": [-0.08]},
+        },
+    )
+    task = OptimizerTaskDefinition(
+        id="101-thresholds",
+        legacy_job_id="job-thresholds",
+        strategy_id="mean-reversion",
+        objective="sharpe",
+        metadata={},
+        parameter_space=parameter_space,
+    )
+
+    result = await engine.evaluate(task)
+
+    combinations = result.metrics["combinations"]
+    assert len(combinations) == 2
+    threshold_by_feature = {
+        combo.get("feature"): combo["metrics"].get("threshold", 0.0)
+        for combo in combinations
+    }
+    assert threshold_by_feature["low"] == pytest.approx(0.02)
+    assert threshold_by_feature["high"] == pytest.approx(0.08)
+
+    total_return_by_feature = {
+        combo.get("feature"): combo["metrics"].get("total_return", 0.0)
+        for combo in combinations
+    }
+    assert abs(
+        total_return_by_feature["low"] - total_return_by_feature["high"]
+    ) > 1e-6
+
+    evaluation_thresholds = {
+        entry["parameters"].get("feature"): entry["metrics"].get("threshold", 0.0)
+        for entry in result.metrics["evaluations"]
+    }
+    assert evaluation_thresholds["low"] == pytest.approx(0.02)
+    assert evaluation_thresholds["high"] == pytest.approx(0.08)
 
 
 @pytest.mark.anyio
