@@ -1,11 +1,17 @@
 import { createAsyncThunk } from '@reduxjs/toolkit';
-import type { OptimizerPlan, OptimizerPlanReport, OptimizerPlanRunResult } from '@features/optimizerPlans/types';
+import type {
+  OptimizerPlan,
+  OptimizerPlanCombinationSummaryItem,
+  OptimizerPlanReport,
+  OptimizerPlanRunResult
+} from '@features/optimizerPlans/types';
 import type { RootState } from '@store/index';
 import { addToast } from '@store/slices/toastSlice';
 import {
   createOptimizerPlan,
   deleteOptimizerPlan,
   listOptimizerPlanReports,
+  listOptimizerPlanCombinationSummary,
   listOptimizerPlans,
   runOptimizerPlan,
   startOptimizerPlan,
@@ -24,6 +30,7 @@ export const optimizerPlanServiceAdapters = {
   stopPlan: stopOptimizerPlan,
   runPlan: runOptimizerPlan,
   listReports: listOptimizerPlanReports,
+  listCombinationSummary: listOptimizerPlanCombinationSummary,
   stopTask: stopOptimizerTask
 };
 
@@ -215,4 +222,17 @@ export const loadOptimizerPlanReports = createAsyncThunk<
   }
   const reports = await optimizerPlanServiceAdapters.listReports(token, planId);
   return { planId, reports };
+});
+
+export const loadOptimizerPlanCombinationSummary = createAsyncThunk<
+  { planId: string; items: OptimizerPlanCombinationSummaryItem[] },
+  { planId: string },
+  { state: RootState }
+>('optimizerPlans/loadCombinationSummary', async ({ planId }, thunkAPI) => {
+  const token = thunkAPI.getState().auth.token;
+  if (!token) {
+    throw new Error('缺少访问令牌，无法加载组合汇总数据');
+  }
+  const items = await optimizerPlanServiceAdapters.listCombinationSummary(token, planId);
+  return { planId, items };
 });

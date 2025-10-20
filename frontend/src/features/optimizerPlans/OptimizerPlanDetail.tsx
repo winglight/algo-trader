@@ -1,5 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { OptimizerPlan, OptimizerPlanReport } from './types';
+import type {
+  OptimizerPlan,
+  OptimizerPlanCombinationSummaryItem,
+  OptimizerPlanReport
+} from './types';
 import type { RequestStatus } from '@store/slices/optimizerSlice';
 import { downloadCombinationsAsCsv, downloadCombinationsAsJson } from '@features/optimizer/utils/export';
 import { useAppSelector } from '@store/hooks';
@@ -12,7 +16,11 @@ interface OptimizerPlanDetailProps {
   reportsStatus: RequestStatus;
   runStatus: RequestStatus;
   stopTaskStatus?: RequestStatus;
+  combinationSummary: OptimizerPlanCombinationSummaryItem[];
+  combinationSummaryStatus: RequestStatus;
+  combinationSummaryError?: string;
   onRefreshReports?: () => void;
+  onRefreshCombinationSummary?: () => void;
   onViewReports?: () => void;
   onStart?: () => void;
   onStop?: () => void;
@@ -51,6 +59,29 @@ const formatFeatureParameters = (
     metric,
     entries: Object.entries(payload).map(([key, value]) => [key, typeof value === 'object' ? JSON.stringify(value) : String(value)])
   }));
+};
+
+const formatParameterValue = (value: unknown): string => {
+  if (value === null || value === undefined) {
+    return '—';
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value.toString() : '—';
+  }
+  if (typeof value === 'boolean') {
+    return value ? 'true' : 'false';
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => formatParameterValue(item)).join(', ');
+  }
+  if (typeof value === 'object') {
+    try {
+      return JSON.stringify(value);
+    } catch (error) {
+      return String(value);
+    }
+  }
+  return String(value);
 };
 
 const COMPLETED_TASK_STATES = new Set([
@@ -107,7 +138,11 @@ function OptimizerPlanDetail({
   reportsStatus,
   runStatus,
   stopTaskStatus = 'idle',
+  combinationSummary,
+  combinationSummaryStatus,
+  combinationSummaryError,
   onRefreshReports,
+  onRefreshCombinationSummary,
   onViewReports,
   onStart,
   onStop,
@@ -117,16 +152,14 @@ function OptimizerPlanDetail({
   onEdit
 }: OptimizerPlanDetailProps) {
   const token = useAppSelector((state) => state.auth?.token ?? null);
-  const latestReport = reports[0] ?? null;
-  const combinations = useMemo(() => latestReport?.combinations ?? [], [latestReport]);
   const horizonKeys = useMemo(() => {
     const keys = new Set<string>();
-    combinations.forEach((combo) => {
-      const horizons = combo.metrics.horizons ?? {};
+    combinationSummary.forEach((item) => {
+      const horizons = item.metrics.horizons ?? {};
       Object.keys(horizons).forEach((key) => keys.add(key));
     });
     return Array.from(keys).sort((a, b) => a.localeCompare(b, 'en', { numeric: true, sensitivity: 'base' }));
-  }, [combinations]);
+  }, [combinationSummary]);
   const baseParameters = plan ? formatBaseParameters(plan.parameters.base) : [];
   const featureParameters = plan ? formatFeatureParameters(plan.parameters.features) : [];
   const isActive = plan?.isActive === true;
@@ -174,11 +207,17 @@ function OptimizerPlanDetail({
     setSortState(null);
   }, [plan?.id]);
 
-  const latestReportId = latestReport?.taskId ?? null;
+  const combinationRefreshKey = useMemo(
+    () =>
+      combinationSummary
+        .map((item) => `${item.taskId}:${item.rank}:${item.completedAt ?? ''}`)
+        .join('|'),
+    [combinationSummary]
+  );
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [latestReportId]);
+  }, [combinationRefreshKey]);
 
   const handleToggleMetrics = () => {
     setIsMetricsExpanded((previous) => !previous);
@@ -246,18 +285,37 @@ function OptimizerPlanDetail({
       ? '执行任务失败'
       : undefined;
 
+  const exportableCombinations = useMemo(() => {
+    return combinationSummary.map((item) => ({
+      index: item.rank,
+      feature: item.feature,
+      parameters: item.parameters,
+      metrics: {
+        sharpeRatio: item.metrics.sharpeRatio,
+        maxDrawdown: item.metrics.maxDrawdown,
+        totalReturn: item.metrics.totalReturn,
+        score: item.metrics.score,
+        horizons: item.metrics.horizons ?? {}
+      }
+    }));
+  }, [combinationSummary]);
+
+  const hasCombinationSummary = exportableCombinations.length > 0;
+  const isSummaryLoading = combinationSummaryStatus === 'loading';
+  const isSummaryFailed = combinationSummaryStatus === 'failed';
+
   const handleExportJson = () => {
-    if (!plan || combinations.length === 0) {
+    if (!plan || !hasCombinationSummary) {
       return;
     }
-    downloadCombinationsAsJson(combinations, `${plan.id}-combinations.json`);
+    downloadCombinationsAsJson(exportableCombinations, `${plan.id}-combinations.json`);
   };
 
   const handleExportCsv = () => {
-    if (!plan || combinations.length === 0) {
+    if (!plan || !hasCombinationSummary) {
       return;
     }
-    downloadCombinationsAsCsv(combinations, `${plan.id}-combinations.csv`);
+    downloadCombinationsAsCsv(exportableCombinations, `${plan.id}-combinations.csv`);
   };
 
   const handleSort = (candidate: CombinationSortCandidate) => {
@@ -288,9 +346,9 @@ function OptimizerPlanDetail({
 
   const sortedCombinations = useMemo(() => {
     if (!sortState) {
-      return combinations;
+      return combinationSummary;
     }
-    const sorted = [...combinations];
+    const sorted = [...combinationSummary];
     sorted.sort((a, b) => {
       const getValue = (combo: typeof a) => {
         if (sortState.type === 'overall') {
@@ -314,7 +372,7 @@ function OptimizerPlanDetail({
       return sortState.direction === 'asc' ? aValue - bValue : bValue - aValue;
     });
     return sorted;
-  }, [combinations, sortState]);
+  }, [combinationSummary, sortState]);
 
   const totalPages = sortedCombinations.length > 0 ? Math.ceil(sortedCombinations.length / PAGE_SIZE) : 0;
   const pageStartIndex = (currentPage - 1) * PAGE_SIZE;
@@ -671,15 +729,51 @@ function OptimizerPlanDetail({
             <div className={styles.sectionHeader}>
               <h3 className={styles.sectionTitle}>组合结果</h3>
               <div className={styles.sectionActions}>
-                <button type="button" className={styles.actionButton} onClick={handleExportJson} disabled={combinations.length === 0}>
+                <button
+                  type="button"
+                  className={styles.actionButton}
+                  onClick={() => onRefreshCombinationSummary?.()}
+                  disabled={isSummaryLoading || !onRefreshCombinationSummary}
+                >
+                  刷新
+                </button>
+                <button
+                  type="button"
+                  className={styles.actionButton}
+                  onClick={handleExportJson}
+                  disabled={!hasCombinationSummary}
+                >
                   导出 JSON
                 </button>
-                <button type="button" className={styles.actionButton} onClick={handleExportCsv} disabled={combinations.length === 0}>
+                <button
+                  type="button"
+                  className={styles.actionButton}
+                  onClick={handleExportCsv}
+                  disabled={!hasCombinationSummary}
+                >
                   导出 CSV
                 </button>
               </div>
             </div>
-            {combinations.length === 0 ? (
+            {isSummaryFailed ? (
+              <div className={styles.errorBox} role="alert">
+                <p className={styles.errorMessage}>
+                  加载组合结果失败：{combinationSummaryError ?? '请稍后重试。'}
+                </p>
+                {onRefreshCombinationSummary ? (
+                  <button
+                    type="button"
+                    className={styles.errorAction}
+                    onClick={() => onRefreshCombinationSummary()}
+                    disabled={isSummaryLoading}
+                  >
+                    重试
+                  </button>
+                ) : null}
+              </div>
+            ) : isSummaryLoading && !hasCombinationSummary ? (
+              <p className={styles.placeholder}>组合结果加载中...</p>
+            ) : !hasCombinationSummary ? (
               <p className={styles.placeholder}>当前暂无组合评估结果。</p>
             ) : (
               <div className={styles.tableWrapper}>
@@ -691,6 +785,18 @@ function OptimizerPlanDetail({
                         className={`${styles.headerCell} ${styles.indexColumn}`}
                       >
                         序号
+                      </th>
+                      <th
+                        rowSpan={horizonKeys.length > 0 ? 2 : 1}
+                        className={`${styles.headerCell} ${styles.taskColumn}`}
+                      >
+                        任务
+                      </th>
+                      <th
+                        rowSpan={horizonKeys.length > 0 ? 2 : 1}
+                        className={`${styles.headerCell} ${styles.timestampColumn}`}
+                      >
+                        完成时间
                       </th>
                       <th
                         rowSpan={horizonKeys.length > 0 ? 2 : 1}
@@ -742,6 +848,12 @@ function OptimizerPlanDetail({
                           {horizon}
                         </th>
                       ))}
+                      <th
+                        rowSpan={horizonKeys.length > 0 ? 2 : 1}
+                        className={`${styles.headerCell} ${styles.parametersColumn}`}
+                      >
+                        参数
+                      </th>
                     </tr>
                     {horizonKeys.length > 0 ? (
                       <tr>
@@ -765,9 +877,15 @@ function OptimizerPlanDetail({
                   </thead>
                   <tbody>
                     {paginatedCombinations.map((combo) => (
-                      <tr key={combo.index}>
-                        <td className={`${styles.dataCell} ${styles.indexColumn}`}>{combo.index}</td>
-                        <td className={`${styles.dataCell} ${styles.featureColumn}`}>{combo.feature ?? 'base'}</td>
+                      <tr key={`${combo.taskId}-${combo.rank}`}>
+                        <td className={`${styles.dataCell} ${styles.indexColumn}`}>{combo.rank}</td>
+                        <td className={`${styles.dataCell} ${styles.taskColumn}`}>{combo.taskId}</td>
+                        <td className={`${styles.dataCell} ${styles.timestampColumn}`}>
+                          {formatTimestamp(combo.completedAt)}
+                        </td>
+                        <td className={`${styles.dataCell} ${styles.featureColumn}`}>
+                          {combo.feature ?? '基础'}
+                        </td>
                         <td className={`${styles.dataCell} ${styles.numericCell}`}>
                           {combo.metrics.sharpeRatio.toFixed(4)}
                         </td>
@@ -786,7 +904,7 @@ function OptimizerPlanDetail({
                             const value = metrics ? metrics[metric] : null;
                             return (
                               <td
-                                key={`${combo.index}-${horizon}-${metric}`}
+                                key={`${combo.taskId}-${combo.rank}-${horizon}-${metric}`}
                                 className={`${styles.dataCell} ${styles.numericCell}`}
                               >
                                 {typeof value === 'number' ? value.toFixed(4) : '—'}
@@ -794,6 +912,20 @@ function OptimizerPlanDetail({
                             );
                           });
                         })}
+                        <td className={`${styles.dataCell} ${styles.parametersColumn}`}>
+                          {Object.keys(combo.parameters).length === 0 ? (
+                            <span className={styles.parameterPlaceholder}>—</span>
+                          ) : (
+                            <div className={styles.parameterList}>
+                              {Object.entries(combo.parameters).map(([key, value]) => (
+                                <div key={key} className={styles.parameterItem}>
+                                  <span className={styles.paramKey}>{key}</span>
+                                  <span className={styles.paramValue}>{formatParameterValue(value)}</span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </td>
                       </tr>
                     ))}
                   </tbody>

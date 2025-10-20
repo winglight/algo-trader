@@ -58,7 +58,10 @@ const createState = (jobs: Array<{ id: string; symbol?: string }>, token = 'toke
       stopTaskError: undefined,
       reports: {},
       reportsStatus: 'idle',
-      reportsError: undefined
+      reportsError: undefined,
+      combinationSummary: {},
+      combinationSummaryStatus: {},
+      combinationSummaryError: {}
     } as RootState['optimizerPlans'],
     // The remaining slices are not accessed in this test; use type assertion to satisfy RootState
     account: {} as RootState['account'],
