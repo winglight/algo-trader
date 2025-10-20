@@ -158,7 +158,7 @@ class StrategyRiskSettingsPayload(BaseModel):
         if payload.get("notify_on_breach") is None:
             payload["notify_on_breach"] = True
         identifier = int(strategy_id)
-        return StrategyRiskSettingsModel(strategy_id=identifier, **payload)
+        return StrategyRiskSettingsModel(strategy_ref_id=identifier, **payload)
 
 
 def _isoformat(value: datetime | None) -> str | None:
@@ -306,7 +306,7 @@ def _serialize_risk_settings(
     if settings is None:
         return None
     identifier = _coerce_optional_int(settings.id) or _coerce_optional_int(settings.db_id)
-    strategy_identifier = _coerce_optional_int(settings.strategy_id)
+    strategy_identifier = _coerce_optional_int(settings.strategy_ref_id)
     return {
         "id": identifier,
         "strategy_id": strategy_identifier,

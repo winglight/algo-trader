@@ -775,8 +775,10 @@ def _record_to_risk_config(
             stop_timeout = float(record.loss_duration_minutes) * 60.0
         except (TypeError, ValueError):  # pragma: no cover - defensive
             stop_timeout = None
-    identifier = normalize_strategy_identifier(record.strategy_id)
-    strategy_identifier = str(identifier) if identifier is not None else str(record.strategy_id)
+    identifier = normalize_strategy_identifier(record.strategy_ref_id)
+    strategy_identifier = (
+        str(identifier) if identifier is not None else str(record.strategy_ref_id)
+    )
     return StrategyRiskConfig(
         strategy_id=strategy_identifier,
         max_position=max_position,
