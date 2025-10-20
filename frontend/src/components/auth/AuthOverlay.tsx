@@ -2,7 +2,13 @@ import { useEffect, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import { initializeDashboard } from '@store/thunks/initializeDashboard';
-import { loadStoredSession, loginWithCredentials, persistAccessToken } from '@store/thunks/auth';
+import {
+  loadStoredSession,
+  loginWithCredentials,
+  persistAccessToken,
+  readAutoLoginPreference,
+  readStoredCredentials,
+} from '@store/thunks/auth';
 import { closeLoginDialog, openLoginDialog } from '@store/slices/authSlice';
 import LoginDialog from './LoginDialog';
 
@@ -17,6 +23,7 @@ function AuthOverlay() {
   const skipAuthOverlay = shouldSkipAuthOverlay();
   const location = useLocation();
   const isOptimizerRoute = location.pathname.startsWith('/optimizer');
+  const autoLoginAttemptedRef = useRef(false);
 
   useEffect(() => {
     if (skipAuthOverlay) {
@@ -35,6 +42,31 @@ function AuthOverlay() {
   }, [dispatch, skipAuthOverlay, isOptimizerRoute]);
 
   const previousTokenRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!showLoginDialog) {
+      autoLoginAttemptedRef.current = false;
+      return;
+    }
+
+    if (status === 'loading' || autoLoginAttemptedRef.current) {
+      return;
+    }
+
+    const autoLoginEnabled = readAutoLoginPreference();
+    if (!autoLoginEnabled) {
+      return;
+    }
+
+    const storedCredentials = readStoredCredentials();
+    if (!storedCredentials) {
+      return;
+    }
+
+    autoLoginAttemptedRef.current = true;
+    // Automatically retry login when the dialog opens and the user opted-in previously.
+    void dispatch(loginWithCredentials({ ...storedCredentials, autoLogin: true }));
+  }, [dispatch, showLoginDialog, status]);
 
   useEffect(() => {
     const previousToken = previousTokenRef.current;
