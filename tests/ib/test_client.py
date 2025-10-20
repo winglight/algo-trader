@@ -176,6 +176,7 @@ class FakeIB:
         self.force_missing_depth_req_id = False
         self.force_missing_market_req_id = False
         self.errorEvent = DummyEvent()
+        self.commissionReportEvent = DummyEvent()
 
     def _allocate_req_id(self) -> int:
         req_id = self._next_req_id
@@ -999,6 +1000,65 @@ def test_trade_payload_generates_enriched_update():
     assert message["fill"]["commissionReport"]["commission"] == pytest.approx(0.1)
     assert message["rejection"]["advancedError"] == "Advanced failure"
     assert message["rejection"]["log"]["message"] == "Rejected: margin"
+
+
+def test_commission_report_event_emits_update():
+    client = IBAsyncClient(IBGatewaySettings())
+    updates: list[TradeUpdate] = []
+    client._dispatch_trade_update = updates.append  # type: ignore[assignment]
+
+    status = SimpleNamespace(orderId="1002", status="Filled")
+    order = SimpleNamespace(orderId="1002", orderRef="ref-1")
+    contract = SimpleNamespace(conId=5, symbol="ES", secType="FUT", currency="USD")
+    commission_report = SimpleNamespace(
+        commission=0.75,
+        realizedPNL=1.5,
+        unrealizedPNL=-0.25,
+        currency="USD",
+    )
+    trade = SimpleNamespace(
+        orderStatus=status,
+        order=order,
+        contract=contract,
+        commissionReport=commission_report,
+    )
+
+    client._on_commission_report_event(trade)
+
+    assert updates, "Commission report did not dispatch an update"
+    update = updates[-1]
+    assert update.ib_order_id == 1002
+    assert update.commission == pytest.approx(0.75)
+    assert update.realized_pnl == pytest.approx(1.5)
+    assert update.unrealized_pnl == pytest.approx(-0.25)
+    assert update.client_order_id == "ref-1"
+    assert update.message and update.message["commissionReport"]["commission"] == pytest.approx(0.75)
+
+
+def test_commission_report_event_ignores_missing_values():
+    client = IBAsyncClient(IBGatewaySettings())
+    updates: list[TradeUpdate] = []
+    client._dispatch_trade_update = updates.append  # type: ignore[assignment]
+
+    status = SimpleNamespace(orderId="1003", status="Submitted")
+    order = SimpleNamespace(orderId="1003")
+    contract = SimpleNamespace(conId=6, symbol="NQ", secType="FUT", currency="USD")
+    commission_report = SimpleNamespace(commission=None, realizedPNL=None, unrealizedPNL=None)
+    trade = SimpleNamespace(
+        orderStatus=status,
+        order=order,
+        contract=contract,
+        commissionReport=commission_report,
+    )
+
+    client._on_commission_report_event(trade)
+
+    assert updates, "Commission report without values should still dispatch"
+    update = updates[-1]
+    assert update.ib_order_id == 1003
+    assert update.commission is None
+    assert update.realized_pnl is None
+    assert update.unrealized_pnl is None
 
 
 def test_order_status_tuple_path_still_emits_update():
