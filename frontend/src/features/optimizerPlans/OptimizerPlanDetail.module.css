@@ -344,7 +344,7 @@
 
 .combinationTable {
   table-layout: fixed;
-  min-width: 760px;
+  min-width: 980px;
 }
 
 .reportsTable th,
@@ -390,6 +390,22 @@
   font-variant-numeric: tabular-nums;
 }
 
+.parameterList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.parameterItem {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.parameterPlaceholder {
+  color: var(--color-text-tertiary);
+}
+
 .indexColumn {
   width: 80px;
 }
@@ -398,8 +414,21 @@
   width: 140px;
 }
 
+.taskColumn {
+  width: 160px;
+  word-break: break-all;
+}
+
+.timestampColumn {
+  width: 200px;
+}
+
 .scoreColumn {
   width: 100px;
+}
+
+.parametersColumn {
+  width: 260px;
 }
 
 .sortableHeader {
@@ -474,4 +503,34 @@
 .paginationStatus {
   font-size: 12px;
   color: var(--color-text-secondary);
+}
+
+.errorBox {
+  padding: 16px;
+  border-radius: 8px;
+  background-color: rgba(239, 68, 68, 0.12);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.errorMessage {
+  margin: 0;
+  font-size: 13px;
+  color: #b91c1c;
+}
+
+.errorAction {
+  padding: 6px 12px;
+  border: 1px solid #ef4444;
+  border-radius: 6px;
+  background-color: #ef4444;
+  color: #ffffff;
+  cursor: pointer;
+}
+
+.errorAction:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
 }

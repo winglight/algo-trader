@@ -11,6 +11,7 @@ import { useAppDispatch, useAppSelector } from '@store/hooks';
 import {
   loadOptimizerPlans,
   loadOptimizerPlanReports,
+  loadOptimizerPlanCombinationSummary,
   runOptimizerPlanThunk,
   startOptimizerPlanThunk,
   stopOptimizerPlanThunk,
@@ -34,6 +35,13 @@ function OptimizerPlansPage() {
   const reportsStatus = useAppSelector((state) => state.optimizerPlans.reportsStatus);
   const runStatus = useAppSelector((state) => state.optimizerPlans.runStatus);
   const stopTaskStatus = useAppSelector((state) => state.optimizerPlans.stopTaskStatus);
+  const combinationSummaryMap = useAppSelector((state) => state.optimizerPlans.combinationSummary);
+  const combinationSummaryStatusMap = useAppSelector(
+    (state) => state.optimizerPlans.combinationSummaryStatus
+  );
+  const combinationSummaryErrorMap = useAppSelector(
+    (state) => state.optimizerPlans.combinationSummaryError
+  );
   const [reportsModalOpen, setReportsModalOpen] = useState(false);
 
   useEffect(() => {
@@ -44,6 +52,11 @@ function OptimizerPlansPage() {
 
   const selectedPlan = plans.find((plan) => plan.id === selectedId) ?? null;
   const reports = selectedId ? reportsMap[selectedId] ?? [] : [];
+  const combinationSummary = selectedId ? combinationSummaryMap[selectedId] ?? [] : [];
+  const combinationSummaryStatus = selectedId
+    ? combinationSummaryStatusMap[selectedId] ?? 'idle'
+    : 'idle';
+  const combinationSummaryError = selectedId ? combinationSummaryErrorMap[selectedId] : undefined;
 
   useEffect(() => {
     setReportsModalOpen(false);
@@ -54,11 +67,13 @@ function OptimizerPlansPage() {
       return;
     }
     await dispatch(loadOptimizerPlanReports({ planId: selectedId }));
+    await dispatch(loadOptimizerPlanCombinationSummary({ planId: selectedId }));
   }, [dispatch, selectedId]);
 
   useEffect(() => {
     if (selectedId) {
       void dispatch(loadOptimizerPlanReports({ planId: selectedId }));
+      void dispatch(loadOptimizerPlanCombinationSummary({ planId: selectedId }));
     }
   }, [dispatch, selectedId]);
 
@@ -102,7 +117,17 @@ function OptimizerPlansPage() {
           reportsStatus={reportsStatus}
           runStatus={runStatus}
           stopTaskStatus={stopTaskStatus}
+          combinationSummary={combinationSummary}
+          combinationSummaryStatus={combinationSummaryStatus}
+          combinationSummaryError={combinationSummaryError}
           onRefreshReports={selectedId ? () => { void handleRefreshReports(); } : undefined}
+          onRefreshCombinationSummary={
+            selectedId
+              ? () => {
+                  void dispatch(loadOptimizerPlanCombinationSummary({ planId: selectedId }));
+                }
+              : undefined
+          }
           onViewReports={selectedId ? () => setReportsModalOpen(true) : undefined}
           onRun={selectedId ? () => dispatch(runOptimizerPlanThunk({ planId: selectedId })) : undefined}
           onStopTask={
