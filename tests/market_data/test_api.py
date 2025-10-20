@@ -754,6 +754,51 @@ def test_latest_routes_return_placeholder_on_no_data(
     assert payload["symbol"] == "ES"
 
 
+def test_dom_latest_returns_placeholder_on_dom_unsupported(
+    tmp_path, market_data_api_settings_factory
+) -> None:
+    stub_service = StubMarketDataService()
+
+    async def _unsupported(*args, **kwargs):
+        return {
+            "subscription_id": "ES",
+            "symbol": "ES",
+            "sec_type": "FUT",
+            "exchange": "CME",
+            "status": "no_data",
+            "reason": "ib_dom_unsupported",
+            "timestamp": None,
+            "depth": 5,
+            "bids": [],
+            "asks": [],
+        }
+
+    stub_service.get_latest_dom_by_symbol = _unsupported  # type: ignore[assignment]
+
+    settings = market_data_api_settings_factory({"MARKET_DATA_APP_DEBUG": True})
+    client, _ = _create_application(
+        tmp_path, service=stub_service, settings=settings
+    )
+
+    with client:
+        response = client.get(
+            "/market/dom/latest",
+            params={
+                "symbol": "ES",
+                "sec_type": "FUT",
+                "exchange": "CME",
+            },
+        )
+
+    assert response.status_code == status.HTTP_200_OK
+    payload = response.json()
+    assert payload["status"] == "no_data"
+    assert payload["reason"] == "ib_dom_unsupported"
+    assert payload["symbol"] == "ES"
+    assert payload["bids"] == []
+    assert payload["asks"] == []
+
+
 @pytest.mark.anyio()
 async def test_upsert_subscription_adds_new_owner_without_restart(
     monkeypatch, market_data_service_settings_factory
