@@ -10,6 +10,7 @@ from src.ib import (
     IBGatewaySettings,
     IBConnectionError,
     IBOrderError,
+    IBMarketDataError,
     FutureOrderRequest,
     StockOrderRequest,
 )
@@ -174,6 +175,7 @@ class FakeIB:
         self.wrapper = DummyWrapper()
         self.force_missing_depth_req_id = False
         self.force_missing_market_req_id = False
+        self.errorEvent = DummyEvent()
 
     def _allocate_req_id(self) -> int:
         req_id = self._next_req_id
@@ -803,6 +805,39 @@ def test_stream_market_depth_without_req_id():
 
         await asyncio.wait_for(task, 0.2)
         await agen.aclose()
+        assert len(fake_ib.cancel_depth) == 1
+        cancel_arg = fake_ib.cancel_depth[0]
+        assert cancel_arg is fake_ib.depth_requests[0][0]
+
+    asyncio.run(main())
+
+
+def test_stream_market_depth_permission_error_triggers_cleanup():
+    async def main():
+        settings = IBGatewaySettings(market_data_queue_size=2)
+        fake_ib = FakeIB()
+        client = IBAsyncClient(settings, ib_factory=lambda: fake_ib, call_runner=instant_runner)
+        await client.connect()
+
+        contract = SimpleNamespace(symbol="AAPL", exchange="SMART", primaryExchange="NASDAQ")
+        stream = client.stream_market_depth(contract, depth=5)
+        agen = stream.__aiter__()
+        task = asyncio.create_task(agen.__anext__())
+
+        await fake_ib.depth_event.wait()
+        fake_ib.depth_event.clear()
+        ticker = fake_ib.last_depth_ticker
+        assert ticker is not None
+        assert ticker.reqId is not None
+
+        fake_ib.errorEvent.emit((ticker.reqId, 10089, "Insufficient market depth permissions", None))
+
+        with pytest.raises(IBMarketDataError) as exc:
+            await asyncio.wait_for(task, 0.2)
+
+        assert "Error 10089" in str(exc.value)
+        await asyncio.sleep(0)
+
         assert len(fake_ib.cancel_depth) == 1
         cancel_arg = fake_ib.cancel_depth[0]
         assert cancel_arg is fake_ib.depth_requests[0][0]
