@@ -551,6 +551,10 @@ class _SubscriptionHandle:
                             self.config.dom_channel_name(self.service.settings),
                             placeholder,
                         )
+                        await self.service._disable_dom_capability(
+                            self.config.subscription_id
+                        )
+                        self.config.enable_dom = False
                         break
                     LOGGER.exception(
                         "Depth stream failed for %s", self.config.subscription_id
@@ -986,6 +990,15 @@ class MarketDataService:
             if record is not None:
                 return record.config, False
         return None, False
+
+    async def _disable_dom_capability(self, subscription_id: str) -> None:
+        async with self._subscriptions_lock:
+            handle = self._subscriptions.get(subscription_id)
+            if handle is not None:
+                handle.config.enable_dom = False
+            record = self._passive_configs.get(subscription_id)
+            if record is not None:
+                record.config.enable_dom = False
 
     async def get_latest_bar_by_symbol(
         self,
@@ -1635,6 +1648,8 @@ class MarketDataService:
                     self._latest_dom[snapshot_config.subscription_id] = dict(
                         placeholder
                     )
+                snapshot_config.enable_dom = False
+                await self._disable_dom_capability(snapshot_config.subscription_id)
                 if not is_active:
                     await self._store_passive_config(snapshot_config)
                 return placeholder

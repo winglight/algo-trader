@@ -632,6 +632,54 @@ async def test_dom_stream_publishes_placeholder_when_depth_unsupported(
 
 
 @pytest.mark.anyio
+async def test_dom_permission_failure_disables_dom_and_prevents_restart(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {
+            "MARKET_DATA_AUTO_RESTART": True,
+            "MARKET_DATA_RESTART_DELAY_SECONDS": 0.01,
+        }
+    )
+    fake_ib = UnsupportedDepthIBClient()
+    service = MarketDataService(
+        settings,
+        ib_client_factory=lambda: fake_ib,
+    )
+
+    subscription = MarketDataSubscription(
+        symbol="ES",
+        sec_type="FUT",
+        exchange="CME",
+        currency="USD",
+        contract="ES-CONTRACT",
+        enable_ticker=False,
+    )
+
+    try:
+        await service.upsert_subscription(subscription)
+        await asyncio.sleep(0.05)
+
+        assert len(fake_ib.stream_market_depth_calls) == 1
+
+        active_configs = await service.list_active()
+        assert active_configs == [subscription]
+        assert not active_configs[0].enable_dom
+        assert subscription.enable_dom is False
+
+        call_count = len(fake_ib.stream_market_depth_calls)
+        result = await service.upsert_subscription(subscription)
+        assert result.subscription_id == subscription.subscription_id
+        assert not result.created_new_stream
+
+        await asyncio.sleep(0.05)
+
+        assert len(fake_ib.stream_market_depth_calls) == call_count
+    finally:
+        await service.shutdown()
+
+
+@pytest.mark.anyio
 async def test_price_tick_sentinel_values_are_dropped(
     market_data_service_settings_factory,
 ) -> None:
