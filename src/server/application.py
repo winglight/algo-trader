@@ -73,7 +73,11 @@ from .notification_settings import (
 )
 from .market_data import BackfillManager, MarketDataCatalog, MarketDataServiceClient
 from .market_stream import MarketSubscriptionStreamManager
-from .market_subscriptions import MarketSubscriptionCoordinator
+from .market_subscriptions import (
+    MarketSubscriptionCoordinator,
+    MARKET_SYMBOL_TOPICS,
+    parse_market_topic,
+)
 from .backfill_worker import MarketDataBackfillWorker
 from .resources import AppResources
 from .docs_ui import configure_docs_ui
@@ -645,11 +649,32 @@ def create_app(
                 for mapping in settings.websocket_channel_mappings
                 if mapping.source and mapping.target
             }
+            prefix = settings.websocket_channel_prefix or ""
+            channel_patterns: set[str] = set()
+            for channel in settings.websocket_channels:
+                if not channel:
+                    continue
+                if "*" in channel:
+                    channel_patterns.add(channel)
+                    continue
+                trimmed = (
+                    channel[len(prefix) :]
+                    if prefix and channel.startswith(prefix)
+                    else channel
+                )
+                parsed = parse_market_topic(trimmed)
+                base_topic = parsed.base if parsed is not None else trimmed
+                if base_topic in MARKET_SYMBOL_TOPICS:
+                    channel_patterns.add(channel)
+                    channel_patterns.add(f"{channel}-*")
+                else:
+                    channel_patterns.add(channel)
+            patterns = tuple(sorted(channel_patterns))
             redis_forward_task = asyncio.create_task(
                 forward_redis_events(
                     resources.redis_manager,
                     app.state.websocket_hub,
-                    settings.websocket_channels,
+                    patterns,
                     stop_event=redis_forward_stop,
                     channel_prefix=settings.websocket_channel_prefix,
                     channel_mappings=channel_mappings or None,
