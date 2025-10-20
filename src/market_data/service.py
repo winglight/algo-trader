@@ -2136,6 +2136,12 @@ class MarketDataService:
         if self._publisher is None:
             return
         try:
+            LOGGER.debug(
+                "Publishing %s payload to %s (symbol=%s)",
+                payload.get("subscription_id"),
+                channel,
+                payload.get("symbol"),
+            )
             await self._publisher.publish(channel, payload)
         except Exception:  # pragma: no cover - runtime publish failure
             LOGGER.exception("Failed to publish market data payload to %s", channel)

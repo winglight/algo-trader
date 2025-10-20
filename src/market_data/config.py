@@ -868,10 +868,11 @@ class MarketDataServiceSettings:
     )
 
     def channel_name(self, base: str) -> str:
-        prefix = self.redis_channel_prefix
+        base_token = (base or "").strip()
+        prefix = (self.redis_channel_prefix or "").strip()
         if not prefix:
-            return base
-        return f"{prefix}{base}"
+            return base_token
+        return f"{prefix}{base_token}"
 
 
 @dataclass(slots=True)
@@ -919,17 +920,33 @@ class MarketDataSubscription:
     def subscription_id(self) -> str:
         return self.symbol.upper()
 
+    def _channel_name(
+        self, settings: MarketDataServiceSettings, base: str | None
+    ) -> str:
+        base_token = (base or "").strip()
+        resolved = settings.channel_name(base_token or "")
+        channel = resolved.strip()
+        subscription_suffix = self.subscription_id.strip().upper()
+        if not subscription_suffix:
+            return channel
+        suffix_token = f"-{subscription_suffix}"
+        if not channel:
+            return subscription_suffix
+        if channel.upper().endswith(suffix_token.upper()):
+            return channel
+        return f"{channel}{suffix_token}"
+
     def dom_channel_name(self, settings: MarketDataServiceSettings) -> str:
         base = self.dom_channel or settings.redis_dom_channel
-        return settings.channel_name(base)
+        return self._channel_name(settings, base)
 
     def ticker_channel_name(self, settings: MarketDataServiceSettings) -> str:
         base = self.ticker_channel or settings.redis_ticker_channel
-        return settings.channel_name(base)
+        return self._channel_name(settings, base)
 
     def bar_channel_name(self, settings: MarketDataServiceSettings) -> str:
         base = self.bar_channel or settings.redis_bar_channel
-        return settings.channel_name(base)
+        return self._channel_name(settings, base)
 
     def dom_throttle(self, settings: MarketDataServiceSettings) -> float:
         return self.dom_throttle_seconds if self.dom_throttle_seconds is not None else settings.dom_throttle_seconds
