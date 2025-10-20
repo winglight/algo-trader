@@ -43,6 +43,7 @@ __all__ = [
     "OptimizerParameterGroupsResponse",
     "OptimizerStrategyCreation",
     "OptimizerTaskStopResponse",
+    "OptimizerTaskDeleteResponse",
 ]
 
 
@@ -487,6 +488,13 @@ class OptimizerParameterGroupsResponse(BaseModel):
 
 class OptimizerTaskStopResponse(BaseModel):
     accepted: bool
+
+
+class OptimizerTaskDeleteResponse(BaseModel):
+    """Response payload returned when deleting an optimizer task."""
+
+    deleted: bool
+    status: str | None = Field(default=None, description="Human readable deletion state")
 
 
 class OptimizerStrategyCreation(BaseModel):

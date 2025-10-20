@@ -93,3 +93,35 @@ async def test_repository_persists_and_recovers_jobs() -> None:
     assert all_jobs[0].metadata["legacy_job_id"] == "job-1"
 
     await engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_repository_delete_removes_job() -> None:
+    settings = DatabaseSettings(dsn="sqlite+memory://")
+    engine = create_async_engine(settings)
+
+    async with engine.begin() as session:
+        await session.execute(OPTIMIZER_JOBS_SCHEMA)
+
+    repository = OptimizerJobRepository(engine.session_factory())
+
+    job = OptimizerJobEntity(
+        id=None,
+        plan_id="plan-456",
+        strategy_id="momentum",
+        objective="sharpe",
+        parameter_space=OptimizerParameterSpace(base={"alpha": [0.1]}, features={}),
+        metadata={"note": "delete-me"},
+    )
+
+    stored = await repository.create(job)
+    assert stored.id is not None
+
+    deleted = await repository.delete(stored.id)
+    assert deleted is True
+    assert await repository.get(stored.id) is None
+
+    deleted_again = await repository.delete(stored.id)
+    assert deleted_again is False
+
+    await engine.dispose()

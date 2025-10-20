@@ -147,7 +147,16 @@ class OptimizerPlanRepository(BaseRepository):
         async with self._schema_lock:
             if self._schema_checked:
                 return
-            await self.execute(OPTIMIZER_PLANS_SCHEMA)
+            try:
+                await self.execute(OPTIMIZER_PLANS_SCHEMA)
+            except Exception as exc:  # noqa: BLE001
+                if "AUTO_INCREMENT" in str(exc).upper():
+                    fallback_schema = OPTIMIZER_PLANS_SCHEMA.replace(
+                        "AUTO_INCREMENT", "AUTOINCREMENT"
+                    )
+                    await self.execute(fallback_schema)
+                else:
+                    raise
             try:
                 columns = await self.fetch_all("PRAGMA table_info(optimizer_plans)")
             except Exception:  # noqa: BLE001
