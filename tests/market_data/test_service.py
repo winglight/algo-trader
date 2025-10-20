@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import date, datetime, timedelta, timezone
 
 from types import SimpleNamespace
@@ -163,9 +164,13 @@ class FakeIBClient:
 
 
 class UnsupportedDepthIBClient:
-    def __init__(self) -> None:
+    def __init__(self, error_message: str | None = None) -> None:
         self.connected = False
         self.stream_market_depth_calls: list[tuple[object, int | None]] = []
+        self._error_message = (
+            error_message
+            or "Error 10092: deep market data is not supported"
+        )
 
     async def connect(self) -> None:
         self.connected = True
@@ -175,7 +180,7 @@ class UnsupportedDepthIBClient:
 
     async def stream_market_depth(self, contract: object, *, depth: int | None = None):
         self.stream_market_depth_calls.append((contract, depth))
-        cause = RuntimeError("Error 10092: deep market data is not supported")
+        cause = RuntimeError(self._error_message)
         raise IBMarketDataError("Failed to subscribe to market depth") from cause
         if False:  # pragma: no cover - satisfy async generator constraints
             yield None
@@ -550,8 +555,17 @@ async def test_market_data_service_publishes_depth_and_price(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    "error_message",
+    [
+        "Error 10092: deep market data is not supported",
+        "error 10089: market data entitlement missing",
+    ],
+)
 async def test_dom_stream_publishes_placeholder_when_depth_unsupported(
     market_data_service_settings_factory,
+    error_message,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     settings = market_data_service_settings_factory(
         {
@@ -562,12 +576,14 @@ async def test_dom_stream_publishes_placeholder_when_depth_unsupported(
         }
     )
     publisher = RecordingPublisher()
-    fake_ib = UnsupportedDepthIBClient()
+    fake_ib = UnsupportedDepthIBClient(error_message)
     service = MarketDataService(
         settings,
         ib_client_factory=lambda: fake_ib,
         publisher=publisher,
     )
+
+    caplog.set_level(logging.WARNING, logger="src.market_data.service")
 
     subscription = MarketDataSubscription(
         symbol="ES",
@@ -602,6 +618,12 @@ async def test_dom_stream_publishes_placeholder_when_depth_unsupported(
     await asyncio.sleep(0.05)
 
     assert len(fake_ib.stream_market_depth_calls) == 1
+
+    assert any(
+        "Depth stream unsupported" in record.message
+        and ("10092" in record.message or "10089" in record.message)
+        for record in caplog.records
+    )
 
     latest_dom = await service.get_latest_dom(sub_id)
     assert latest_dom == payload
