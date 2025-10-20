@@ -44,6 +44,7 @@ class _DepthStream:
     contract: Any
     ticker: Any
     callbacks: list[Callable[[DomDepthUpdate], Awaitable[None] | None]]
+    req_id: int | None = None
 
 
 class DepthSubscriptionError(RuntimeError):
@@ -99,6 +100,9 @@ class DepthSubscriber:
             self._loop = asyncio.get_running_loop()
 
         metadata = dict(metadata or {})
+        # ``metadata["is_smart_depth"]`` allows callers to explicitly control
+        # whether SMART depth routing should be enabled. When unspecified we
+        # auto-detect based on the contract's exchange attribute.
         depth_levels = self._sanitize_depth_levels(depth_levels)
         self._set_last_error(None, 200)
 
@@ -220,7 +224,18 @@ class DepthSubscriber:
                 LOGGER.error("Contract build failed for %s: %s", symbol, exc)
                 self._set_last_error(f"Contract build failed for {symbol}", 500)
                 return None
-            ticker = ib.reqMktDepth(contract, numRows=depth_levels, isSmartDepth=False)
+            metadata_flag = metadata.get("is_smart_depth")
+            if metadata_flag is None:
+                exchange = getattr(contract, "exchange", "")
+                is_smart_depth = isinstance(exchange, str) and exchange.upper() == "SMART"
+            else:
+                is_smart_depth = bool(metadata_flag)
+
+            ticker = ib.reqMktDepth(
+                contract,
+                numRows=depth_levels,
+                isSmartDepth=is_smart_depth,
+            )
             return ticker, contract
 
         result = await asyncio.to_thread(
@@ -248,23 +263,40 @@ class DepthSubscriber:
             stream.req_id,
             "".join(traceback.format_stack())
         )
-        
+
         try:
+            ib = self._connection_manager.get_ib_instance()
+            if ib is None:
+                LOGGER.warning("IB instance unavailable when cancelling depth for %s", symbol)
+                return
+
             if stream.req_id is not None:
-                LOGGER.info("Cancelling market depth for symbol %s with reqId %s", symbol, stream.req_id)
-                await self.ib.cancelMktDepth(stream.req_id)
+                LOGGER.info(
+                    "Cancelling market depth for symbol %s with reqId %s",
+                    symbol,
+                    stream.req_id,
+                )
+                result = ib.cancelMktDepth(stream.req_id)
+                if asyncio.iscoroutine(result):
+                    await result
             elif stream.ticker is not None:
-                LOGGER.info("Cancelling market depth for symbol %s with ticker %s", symbol, stream.ticker)
-                await self.ib.cancelMktDepth(stream.ticker)
+                LOGGER.info(
+                    "Cancelling market depth for symbol %s with ticker %s",
+                    symbol,
+                    stream.ticker,
+                )
+                cancel_target = stream.contract if stream.contract is not None else stream.ticker
+                result = ib.cancelMktDepth(cancel_target)
+                if asyncio.iscoroutine(result):
+                    await result
             else:
-                LOGGER.warning("No reqId or ticker available for cancelling depth stream for symbol %s", symbol)
+                LOGGER.warning(
+                    "No reqId or ticker available for cancelling depth stream for symbol %s",
+                    symbol,
+                )
         except Exception as e:
             LOGGER.error("Error cancelling depth stream for symbol %s: %s", symbol, e)
-        
-        # Clean up the stream
-        if stream.ticker is not None:
-            stream.ticker.updateEvent -= stream.callback
-        
+
         LOGGER.info("Depth stream cancelled for symbol %s", symbol)
 
     def _get_callbacks(
