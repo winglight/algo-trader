@@ -783,6 +783,9 @@ async def test_sync_with_broker_polls_and_updates(orders_settings_factory):
         filled=1.0,
         remaining=0.0,
         avg_fill_price=175.25,
+        commission=4.5,
+        realized_pnl=12.25,
+        unrealized_pnl=-1.5,
         event_time=datetime.now(timezone.utc),
     )
 
@@ -795,6 +798,10 @@ async def test_sync_with_broker_polls_and_updates(orders_settings_factory):
     assert refreshed is not None
     assert refreshed.status is OrderStatus.FILLED
     assert refreshed.avg_fill_price == 175.25
+    assert refreshed.commission == 4.5
+    assert refreshed.realized_pnl == 12.25
+    assert refreshed.unrealized_pnl == -1.5
+    assert refreshed.pnl == pytest.approx(10.75)
 
     await service.shutdown()
     await engine.dispose()
