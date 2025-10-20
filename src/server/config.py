@@ -142,6 +142,7 @@ class AppSettings:
     orders_request_timeout: float = 5.0
     market_data_service_url: str | None = None
     market_data_request_timeout: float = 20.0
+    enable_market_data_polling: bool | None = None
     market_data_poll_interval: float = 2.0
     market_data_poll_interval_min: float = 1.0
     market_data_poll_interval_max: float = 12.0
@@ -655,6 +656,17 @@ def load_app_settings(
         env.get("MARKET_DATA_SERVICE_TIMEOUT"),
         defaults.market_data_request_timeout,
     )
+    market_data_poll_enabled_raw = env.get("MARKET_DATA_POLL_ENABLED")
+    if market_data_poll_enabled_raw is None:
+        enable_market_data_polling = defaults.enable_market_data_polling
+    else:
+        enable_market_data_polling = _coerce_bool(
+            market_data_poll_enabled_raw,
+            defaults.enable_market_data_polling
+            if defaults.enable_market_data_polling is not None
+            else True,
+        )
+
     market_data_poll_interval = _coerce_float(
         env.get("MARKET_DATA_POLL_INTERVAL"),
         defaults.market_data_poll_interval,
@@ -822,6 +834,7 @@ def load_app_settings(
         orders_request_timeout=orders_request_timeout,
         market_data_service_url=market_data_service_url,
         market_data_request_timeout=market_data_request_timeout,
+        enable_market_data_polling=enable_market_data_polling,
         market_data_poll_interval=market_data_poll_interval,
         market_data_poll_interval_min=market_data_poll_interval_min,
         market_data_poll_interval_max=market_data_poll_interval_max,

@@ -1038,23 +1038,36 @@ def create_app(
             resources.market_subscription_coordinator = subscription_coordinator
         app.state.market_subscription_coordinator = subscription_coordinator
 
+        redis_forwarding_available = resources.redis_manager is not None
+        poll_enabled = settings.enable_market_data_polling
+        if poll_enabled is None:
+            poll_enabled = not redis_forwarding_available
+            settings = replace(settings, enable_market_data_polling=poll_enabled)
+            app.state.settings = settings
+
+        should_start_polling = (not redis_forwarding_available) or poll_enabled
+
         stream_manager = resources.market_stream_manager
-        if (
-            stream_manager is None
-            and subscription_coordinator is not None
-            and market_data_client is not None
-        ):
-            stream_manager = MarketSubscriptionStreamManager(
-                hub,
-                subscription_coordinator,
-                market_data_client,
-                poll_interval=settings.market_data_poll_interval,
-                min_poll_interval=settings.market_data_poll_interval_min,
-                max_poll_interval=settings.market_data_poll_interval_max,
-                throttle_backoff=settings.market_data_poll_backoff,
-                throttle_recovery=settings.market_data_poll_recovery,
-            )
-            resources.market_stream_manager = stream_manager
+        if should_start_polling:
+            if (
+                stream_manager is None
+                and subscription_coordinator is not None
+                and market_data_client is not None
+            ):
+                stream_manager = MarketSubscriptionStreamManager(
+                    hub,
+                    subscription_coordinator,
+                    market_data_client,
+                    poll_interval=settings.market_data_poll_interval,
+                    min_poll_interval=settings.market_data_poll_interval_min,
+                    max_poll_interval=settings.market_data_poll_interval_max,
+                    throttle_backoff=settings.market_data_poll_backoff,
+                    throttle_recovery=settings.market_data_poll_recovery,
+                )
+                resources.market_stream_manager = stream_manager
+        else:
+            stream_manager = None
+            resources.market_stream_manager = None
         app.state.market_stream_manager = stream_manager
 
         backfill_worker = resources.backfill_worker
