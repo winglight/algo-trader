@@ -40,15 +40,30 @@ export interface OptimizerPlanRunResult {
   report: OptimizerPlanReport;
 }
 
-export interface OptimizerPlanCombinationSummaryItem {
-  planId: string;
+export type OptimizerPlanCombinationFieldValue = number | string | null;
+
+export interface OptimizerPlanCombinationAggregateEntry {
   taskId: string;
   jobId: string | null;
-  rank: number;
+  combinationIndex: number | null;
   feature: string | null;
-  createdAt: string | null;
   completedAt: string | null;
-  metrics: OptimizerMetricSet & { horizons?: Record<string, OptimizerMetricSet> };
+  score: number | null;
+  metrics: Record<string, OptimizerPlanCombinationFieldValue>;
+  summary: Record<string, OptimizerPlanCombinationFieldValue>;
+  horizons: Record<string, Record<string, OptimizerPlanCombinationFieldValue>>;
   parameters: Record<string, unknown>;
-  parametersJson: string;
+}
+
+export interface OptimizerPlanCombinationAggregate {
+  planId: string;
+  total: number;
+  offset: number;
+  limit: number;
+  sortBy: string;
+  sortOrder: 'asc' | 'desc';
+  metrics: string[];
+  summaryFields: string[];
+  horizonFields: Record<string, string[]>;
+  entries: OptimizerPlanCombinationAggregateEntry[];
 }
