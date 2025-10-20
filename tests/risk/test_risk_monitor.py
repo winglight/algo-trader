@@ -14,20 +14,55 @@ from tests.risk.conftest import DummyPublisher
 
 class FakePubSubChannel:
     def __init__(self) -> None:
-        self._queues: dict[str, asyncio.Queue[Any]] = defaultdict(asyncio.Queue)
+        self._channels: dict[str, list[asyncio.Queue[Any]]] = defaultdict(list)
+        self._patterns: dict[str, list[asyncio.Queue[Any]]] = defaultdict(list)
 
     async def listen(self, channel: str):  # pragma: no cover - exercised in tests
-        queue = self._queues[channel]
+        queue: asyncio.Queue[Any] = asyncio.Queue()
+        if any(token in channel for token in ("*", "?")):
+            self._patterns[channel].append(queue)
+            containers = self._patterns[channel]
+        else:
+            self._channels[channel].append(queue)
+            containers = self._channels[channel]
 
         async def iterator():
-            while True:
-                item = await queue.get()
-                yield item
+            try:
+                while True:
+                    item = await queue.get()
+                    yield item
+            finally:
+                try:
+                    containers.remove(queue)
+                except ValueError:  # pragma: no cover - defensive cleanup
+                    pass
 
         return iterator()
 
     async def publish(self, channel: str, message: Any) -> None:
-        await self._queues[channel].put(message)
+        for queue in list(self._channels.get(channel, [])):
+            await queue.put(message)
+        for pattern, queues in list(self._patterns.items()):
+            if not queues:
+                continue
+            if not _matches_pattern(channel, pattern):
+                continue
+            for queue in list(queues):
+                await queue.put(message)
+
+
+def _matches_pattern(channel: str, pattern: str) -> bool:
+    if "*" not in pattern and "?" not in pattern:
+        return channel == pattern
+    from fnmatch import fnmatch
+
+    return fnmatch(channel, pattern)
+
+
+def _ticker_symbol_channel(settings, symbol: str) -> str:
+    return (
+        f"{settings.market_data_channel_prefix}{settings.market_data_ticker_channel}-{symbol}"
+    )
 
 
 @pytest.mark.anyio
@@ -55,16 +90,15 @@ async def test_monitor_triggers_loss_events(
     pubsub = FakePubSubChannel()
     monitor = RiskDataMonitor(settings, service, pubsub, state_store)
     await monitor.start()
+    await asyncio.sleep(0)
 
-    market_ticker_channel = (
-        f"{settings.market_data_channel_prefix}{settings.market_data_ticker_channel}"
-    )
+    market_ticker_symbol_channel = _ticker_symbol_channel(settings, "ES")
     account_positions_channel = (
         f"{settings.account_channel_prefix}{settings.account_positions_channel}"
     )
 
     await pubsub.publish(
-        market_ticker_channel,
+        market_ticker_symbol_channel,
         {
             "symbol": "ES",
             "mid_price": 110.0,
@@ -91,7 +125,7 @@ async def test_monitor_triggers_loss_events(
     assert not dummy_publisher.messages
 
     await pubsub.publish(
-        market_ticker_channel,
+        market_ticker_symbol_channel,
         {
             "symbol": "ES",
             "mid_price": 95.0,
@@ -133,16 +167,15 @@ async def test_monitor_normalizes_missing_scale(
     pubsub = FakePubSubChannel()
     monitor = RiskDataMonitor(settings, service, pubsub, state_store)
     await monitor.start()
+    await asyncio.sleep(0)
 
-    market_ticker_channel = (
-        f"{settings.market_data_channel_prefix}{settings.market_data_ticker_channel}"
-    )
+    market_ticker_symbol_channel = _ticker_symbol_channel(settings, "MNQ")
     account_positions_channel = (
         f"{settings.account_channel_prefix}{settings.account_positions_channel}"
     )
 
     await pubsub.publish(
-        market_ticker_channel,
+        market_ticker_symbol_channel,
         {
             "symbol": "MNQ",
             "sec_type": "FUT",
@@ -169,7 +202,7 @@ async def test_monitor_normalizes_missing_scale(
     await asyncio.sleep(0.05)
 
     await pubsub.publish(
-        market_ticker_channel,
+        market_ticker_symbol_channel,
         {
             "symbol": "MNQ",
             "sec_type": "FUT",
@@ -222,6 +255,7 @@ async def test_monitor_disables_rules_for_flat_positions(
     pubsub = FakePubSubChannel()
     monitor = RiskDataMonitor(settings, service, pubsub, state_store)
     await monitor.start()
+    await asyncio.sleep(0)
 
     account_positions_channel = (
         f"{settings.account_channel_prefix}{settings.account_positions_channel}"
