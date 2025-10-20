@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -18,6 +18,7 @@ from ..optimizer import (
     OptimizerPlanReportListResponse,
     OptimizerPlanResponse,
     OptimizerPlanRunResponse,
+    OptimizerPlanCombinationListResponse,
     OptimizerTaskStopResponse,
     OptimizerServiceClient,
     OptimizerServiceResponseError,
@@ -448,6 +449,45 @@ async def list_optimizer_plan_reports(
     client = _get_optimizer_client(request)
     try:
         return await client.list_plan_reports(plan_id)
+    except OptimizerServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except OptimizerServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get(
+    "/plans/{plan_id}/combinations",
+    response_model=OptimizerPlanCombinationListResponse,
+    summary="List persisted plan combinations",
+)
+async def list_optimizer_plan_combinations(
+    plan_id: str,
+    request: Request,
+    offset: int = Query(0, ge=0),
+    limit: int = Query(200, ge=1, le=1000),
+    sort: str = Query("score"),
+    order: Literal["asc", "desc"] = Query("desc"),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> OptimizerPlanCombinationListResponse:
+    sort_override = request.query_params.get("sortBy")
+    order_override = request.query_params.get("sortOrder")
+    sort_param = sort_override or sort
+    order_param = order_override if order_override in {"asc", "desc"} else order
+
+    client = _get_optimizer_client(request)
+    try:
+        return await client.list_plan_combinations(
+            plan_id,
+            offset=offset,
+            limit=limit,
+            sort=sort_param,
+            order=order_param,
+            sort_by=sort_override,
+            sort_order=order_override if order_override in {"asc", "desc"} else None,
+        )
     except OptimizerServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

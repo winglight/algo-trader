@@ -35,6 +35,8 @@ __all__ = [
     "OptimizerPlanReportModel",
     "OptimizerPlanReportListResponse",
     "OptimizerPlanRunResponse",
+    "PlanCombinationEntry",
+    "PlanCombinationListResponse",
     "OptimizerParameterSpaceModel",
     "OptimizerParameterGroupCombination",
     "OptimizerParameterGroupEntry",
@@ -418,6 +420,42 @@ class OptimizerPlanReportListResponse(BaseModel):
 class OptimizerPlanRunResponse(BaseModel):
     plan: OptimizerPlanModel
     report: OptimizerPlanReportModel
+
+
+class PlanCombinationEntry(BaseModel):
+    """Aggregated combination record reconstructed from persisted Parquet rows."""
+
+    task_id: str = Field(alias="taskId")
+    job_id: str | None = Field(default=None, alias="jobId")
+    combination_index: int | None = Field(default=None, alias="combinationIndex")
+    feature: str | None = None
+    completed_at: datetime | None = Field(default=None, alias="completedAt")
+    score: float | None = Field(default=None, alias="score")
+    metrics: Mapping[str, Any] = Field(default_factory=dict)
+    summary: Mapping[str, Any] = Field(default_factory=dict)
+    horizons: Mapping[str, Mapping[str, Any]] = Field(default_factory=dict)
+    horizon_columns: Mapping[str, Any] = Field(default_factory=dict, alias="horizonColumns")
+    parameters_json: str = Field(default="{}", alias="parametersJson")
+    parameters: Mapping[str, Any] = Field(default_factory=dict)
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class PlanCombinationListResponse(BaseModel):
+    """Response payload for plan combination listing."""
+
+    plan_id: str = Field(alias="planId")
+    total: int
+    offset: int
+    limit: int
+    sort_by: str = Field(alias="sortBy")
+    sort_order: Literal["asc", "desc"] = Field(alias="sortOrder")
+    metrics: Sequence[str] = Field(default_factory=list)
+    summary_fields: Sequence[str] = Field(default_factory=list, alias="summaryFields")
+    horizon_fields: Mapping[str, Sequence[str]] = Field(default_factory=dict, alias="horizonFields")
+    entries: Sequence[PlanCombinationEntry] = Field(default_factory=list)
+
+    model_config = ConfigDict(populate_by_name=True)
 
 
 class OptimizerParameterGroupCombination(BaseModel):
