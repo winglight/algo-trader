@@ -495,7 +495,11 @@ class _SubscriptionHandle:
         depth = self.config.depth_rows or self.service.settings.default_depth_rows
 
         def _detect_dom_unsupported(exc: BaseException) -> str | None:
-            markers = ("Error 10092", "deep market data is not supported")
+            markers = (
+                "Error 10092",
+                "Error 10089",
+                "deep market data is not supported",
+            )
             seen_ids: set[int] = set()
             current: BaseException | None = exc
             while current is not None and id(current) not in seen_ids:
