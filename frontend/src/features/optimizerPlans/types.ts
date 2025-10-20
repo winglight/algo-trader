@@ -1,4 +1,4 @@
-import type { OptimizerCombinationResult } from '@features/optimizer/types';
+import type { OptimizerCombinationResult, OptimizerMetricSet } from '@features/optimizer/types';
 
 export interface OptimizerPlanParameters {
   base: Record<string, unknown>;
@@ -38,4 +38,17 @@ export interface OptimizerPlanReport {
 export interface OptimizerPlanRunResult {
   plan: OptimizerPlan;
   report: OptimizerPlanReport;
+}
+
+export interface OptimizerPlanCombinationSummaryItem {
+  planId: string;
+  taskId: string;
+  jobId: string | null;
+  rank: number;
+  feature: string | null;
+  createdAt: string | null;
+  completedAt: string | null;
+  metrics: OptimizerMetricSet & { horizons?: Record<string, OptimizerMetricSet> };
+  parameters: Record<string, unknown>;
+  parametersJson: string;
 }
