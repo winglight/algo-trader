@@ -9,6 +9,7 @@ from typing import Any, cast
 from src.server.market_data import (
     MarketDataServiceClient,
     MarketDataServiceResponseError,
+    MarketDataSubscriptionStartRequest,
 )
 from src.server.market_subscriptions import (
     MarketSubscriptionCoordinator,
@@ -347,46 +348,76 @@ async def test_coordinator_allows_subscription_when_templates_unavailable() -> N
     await client.aclose()
 
 
-def test_subscription_ack_overwrites_snapshot_identity_fields() -> None:
-    record = SubscriptionRecord(
-        subscription_id="sub-123",
-        symbol="AAPL",
-        timeframe="1m",
-        enable_dom=False,
-        enable_ticker=True,
-        enable_bars=False,
-        sec_type="STK",
-        exchange="NASDAQ",
-        currency="USD",
-        local_symbol=None,
-        metadata={"source": "record"},
+@pytest.mark.anyio()
+async def test_start_subscription_normalizes_mismatched_identifiers() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/market/subscription/start":
+            body = json.loads(request.content.decode())
+            assert body["symbol"] == "AAPL"
+            assert body["sec_type"] == "STK"
+            return httpx.Response(
+                200,
+                json={
+                    "subscription_id": "AAPL",
+                    "status": "created",
+                    "latest_ticker": {
+                        "subscription_id": "AAPL",
+                        "symbol": "MNQ",
+                        "sec_type": "FUT",
+                        "last": 123.45,
+                    },
+                    "latest_bar": {
+                        "subscription_id": "AAPL",
+                        "symbol": "MNQ",
+                        "sec_type": "FUT",
+                        "open": 120.0,
+                        "high": 125.0,
+                        "low": 119.5,
+                        "close": 124.5,
+                        "volume": 1000.0,
+                    },
+                    "historical_bars": [
+                        {
+                            "subscription_id": "AAPL",
+                            "symbol": "MNQ",
+                            "sec_type": "FUT",
+                            "open": 110.0,
+                            "high": 115.0,
+                            "low": 109.5,
+                            "close": 114.5,
+                            "volume": 900.0,
+                        }
+                    ],
+                },
+            )
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    transport = httpx.MockTransport(handler)
+    client = MarketDataServiceClient("http://market", transport=transport)
+
+    response = await client.start_subscription(
+        MarketDataSubscriptionStartRequest(
+            symbol="AAPL",
+            sec_type="STK",
+            enable_dom=False,
+            enable_ticker=True,
+            enable_bars=True,
+        )
     )
-    snapshots = {
-        "ticker": {
-            "symbol": "MNQ",
-            "sec_type": "FUT",
-            "subscription_id": "different",
-            "timeframe": "5m",
-            "last": 200.0,
-            "metadata": {"source": "snapshot"},
-        }
-    }
-    details = SubscriptionDetails(
-        record=record,
-        topics={"market.ticker"},
-        snapshots=snapshots,
-    )
 
-    ack = _build_subscription_ack(details)
+    assert response.latest_ticker is not None
+    assert response.latest_ticker["symbol"] == "AAPL"
+    assert response.latest_ticker["sec_type"] == "STK"
 
-    assert ack["symbol"] == "AAPL"
-    assert ack["subscription_id"] == "sub-123"
-    assert ack["timeframe"] == "1m"
+    assert response.latest_bar is not None
+    assert response.latest_bar["symbol"] == "AAPL"
+    assert response.latest_bar["sec_type"] == "STK"
 
-    ticker_snapshot = ack["snapshots"]["market.ticker"]
-    assert ticker_snapshot["symbol"] == "AAPL"
-    assert ticker_snapshot["sec_type"] == "STK"
-    assert ticker_snapshot["subscription_id"] == "sub-123"
-    assert ticker_snapshot["timeframe"] == "1m"
-    # Metadata should combine snapshot and record metadata with record taking precedence.
-    assert ticker_snapshot["metadata"]["source"] == "record"
+    assert response.historical_bars
+    first_bar = response.historical_bars[0]
+    assert first_bar["symbol"] == "AAPL"
+    assert first_bar["sec_type"] == "STK"
+    assert "subscription_id" not in first_bar
+
+    await client.aclose()
