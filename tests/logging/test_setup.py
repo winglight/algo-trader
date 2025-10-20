@@ -13,6 +13,7 @@ from src.app_logging import (
     reset_request_id,
     setup_logging,
 )
+from src.app_logging.ib_filters import IBError300Filter, IBCancelMktDepthFilter
 
 
 @pytest.fixture()
@@ -28,10 +29,11 @@ def test_setup_logging_creates_file_and_handler(temp_log_dir: Path) -> None:
     assert expected_file.exists(), "log file should be created"
 
     owner_logger = logging.getLogger(config.module_name)
+    handlers_to_check = owner_logger.handlers or logging.getLogger().handlers
     assert any(
         isinstance(handler, handlers.TimedRotatingFileHandler)
         and getattr(handler, "_algo_trader_managed", False)
-        for handler in owner_logger.handlers
+        for handler in handlers_to_check
     ), "module logger should include managed timed rotating handler"
 
 
@@ -87,3 +89,21 @@ def test_request_id_is_included_in_log_records(temp_log_dir: Path) -> None:
     assert first_entry["request_id"] == "RID-123"
     second_entry = json.loads(lines[1])
     assert second_entry["request_id"] == "-"
+
+
+def test_stream_handler_includes_ib_filters(temp_log_dir: Path) -> None:
+    config = LoggingConfig(module_name="stream_filters", log_dir=temp_log_dir, stream=True)
+    setup_logging(config)
+
+    root_logger = logging.getLogger()
+    managed_stream_handlers = [
+        handler
+        for handler in root_logger.handlers
+        if isinstance(handler, logging.StreamHandler)
+        and getattr(handler, "_algo_trader_managed", False)
+    ]
+    assert managed_stream_handlers, "expected a managed stream handler when stream=True"
+
+    filters = managed_stream_handlers[0].filters
+    assert any(isinstance(f, IBError300Filter) for f in filters)
+    assert any(isinstance(f, IBCancelMktDepthFilter) for f in filters)

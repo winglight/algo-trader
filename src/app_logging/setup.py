@@ -134,6 +134,7 @@ def setup_logging(config: LoggingConfig) -> logging.Logger:
         stream_handler.setLevel(level)
         stream_handler.addFilter(request_id_filter)
         stream_handler.addFilter(ib_filter)
+        stream_handler.addFilter(ib_cancel_filter)
         stream_handler.setFormatter(formatter)
         stream_handler._algo_trader_managed = True  # type: ignore[attr-defined]
         root_logger.addHandler(stream_handler)
