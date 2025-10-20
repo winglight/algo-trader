@@ -10,7 +10,12 @@ from src.server.market_data import (
     MarketDataServiceClient,
     MarketDataServiceResponseError,
 )
-from src.server.market_subscriptions import MarketSubscriptionCoordinator
+from src.server.market_subscriptions import (
+    MarketSubscriptionCoordinator,
+    SubscriptionDetails,
+    SubscriptionRecord,
+)
+from src.server.routes.websocket import _build_subscription_ack
 
 
 @pytest.mark.anyio()
@@ -340,3 +345,48 @@ async def test_coordinator_allows_subscription_when_templates_unavailable() -> N
     assert calls["stop"] == 1
 
     await client.aclose()
+
+
+def test_subscription_ack_overwrites_snapshot_identity_fields() -> None:
+    record = SubscriptionRecord(
+        subscription_id="sub-123",
+        symbol="AAPL",
+        timeframe="1m",
+        enable_dom=False,
+        enable_ticker=True,
+        enable_bars=False,
+        sec_type="STK",
+        exchange="NASDAQ",
+        currency="USD",
+        local_symbol=None,
+        metadata={"source": "record"},
+    )
+    snapshots = {
+        "ticker": {
+            "symbol": "MNQ",
+            "sec_type": "FUT",
+            "subscription_id": "different",
+            "timeframe": "5m",
+            "last": 200.0,
+            "metadata": {"source": "snapshot"},
+        }
+    }
+    details = SubscriptionDetails(
+        record=record,
+        topics={"market.ticker"},
+        snapshots=snapshots,
+    )
+
+    ack = _build_subscription_ack(details)
+
+    assert ack["symbol"] == "AAPL"
+    assert ack["subscription_id"] == "sub-123"
+    assert ack["timeframe"] == "1m"
+
+    ticker_snapshot = ack["snapshots"]["market.ticker"]
+    assert ticker_snapshot["symbol"] == "AAPL"
+    assert ticker_snapshot["sec_type"] == "STK"
+    assert ticker_snapshot["subscription_id"] == "sub-123"
+    assert ticker_snapshot["timeframe"] == "1m"
+    # Metadata should combine snapshot and record metadata with record taking precedence.
+    assert ticker_snapshot["metadata"]["source"] == "record"
