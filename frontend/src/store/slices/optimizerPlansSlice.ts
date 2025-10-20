@@ -1,7 +1,7 @@
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
 import type {
   OptimizerPlan,
-  OptimizerPlanCombinationSummaryItem,
+  OptimizerPlanCombinationAggregate,
   OptimizerPlanReport
 } from '@features/optimizerPlans/types';
 import type { RequestStatus } from './optimizerSlice';
@@ -9,7 +9,7 @@ import {
   createOptimizerPlanThunk,
   deleteOptimizerPlanThunk,
   loadOptimizerPlanReports,
-  loadOptimizerPlanCombinationSummary,
+  loadOptimizerPlanCombinationAggregates,
   loadOptimizerPlans,
   runOptimizerPlanThunk,
   startOptimizerPlanThunk,
@@ -32,9 +32,9 @@ interface OptimizerPlansState {
   reports: Record<string, OptimizerPlanReport[]>;
   reportsStatus: RequestStatus;
   reportsError?: string;
-  combinationSummary: Record<string, OptimizerPlanCombinationSummaryItem[]>;
-  combinationSummaryStatus: Record<string, RequestStatus>;
-  combinationSummaryError: Record<string, string | undefined>;
+  combinationAggregates: Record<string, OptimizerPlanCombinationAggregate>;
+  combinationAggregatesStatus: Record<string, RequestStatus>;
+  combinationAggregatesError: Record<string, string | undefined>;
 }
 
 const sortPlans = (plans: OptimizerPlan[]): void => {
@@ -50,9 +50,9 @@ const initialState: OptimizerPlansState = {
   stopTaskStatus: 'idle',
   reports: {},
   reportsStatus: 'idle',
-  combinationSummary: {},
-  combinationSummaryStatus: {},
-  combinationSummaryError: {}
+  combinationAggregates: {},
+  combinationAggregatesStatus: {},
+  combinationAggregatesError: {}
 };
 
 const optimizerPlansSlice = createSlice({
@@ -124,9 +124,9 @@ const optimizerPlansSlice = createSlice({
         state.mutationStatus = 'succeeded';
         state.plans = state.plans.filter((plan) => plan.id !== action.payload);
         delete state.reports[action.payload];
-        delete state.combinationSummary[action.payload];
-        delete state.combinationSummaryStatus[action.payload];
-        delete state.combinationSummaryError[action.payload];
+        delete state.combinationAggregates[action.payload];
+        delete state.combinationAggregatesStatus[action.payload];
+        delete state.combinationAggregatesError[action.payload];
         if (state.selectedPlanId === action.payload) {
           state.selectedPlanId = state.plans[0]?.id ?? null;
         }
@@ -205,19 +205,19 @@ const optimizerPlansSlice = createSlice({
         state.reportsStatus = 'failed';
         state.reportsError = action.error.message;
       })
-      .addCase(loadOptimizerPlanCombinationSummary.pending, (state, action) => {
+      .addCase(loadOptimizerPlanCombinationAggregates.pending, (state, action) => {
         const planId = action.meta.arg.planId;
-        state.combinationSummaryStatus[planId] = 'loading';
-        state.combinationSummaryError[planId] = undefined;
+        state.combinationAggregatesStatus[planId] = 'loading';
+        state.combinationAggregatesError[planId] = undefined;
       })
-      .addCase(loadOptimizerPlanCombinationSummary.fulfilled, (state, action) => {
-        state.combinationSummaryStatus[action.payload.planId] = 'succeeded';
-        state.combinationSummary[action.payload.planId] = [...action.payload.items];
+      .addCase(loadOptimizerPlanCombinationAggregates.fulfilled, (state, action) => {
+        state.combinationAggregatesStatus[action.payload.planId] = 'succeeded';
+        state.combinationAggregates[action.payload.planId] = action.payload.data;
       })
-      .addCase(loadOptimizerPlanCombinationSummary.rejected, (state, action) => {
+      .addCase(loadOptimizerPlanCombinationAggregates.rejected, (state, action) => {
         const planId = action.meta.arg.planId;
-        state.combinationSummaryStatus[planId] = 'failed';
-        state.combinationSummaryError[planId] = action.error.message;
+        state.combinationAggregatesStatus[planId] = 'failed';
+        state.combinationAggregatesError[planId] = action.error.message;
       });
   }
 });
