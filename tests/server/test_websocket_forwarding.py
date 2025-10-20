@@ -37,11 +37,16 @@ class FakePubSub:
     def __init__(self) -> None:
         self.messages: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
         self.subscribed: list[str] = []
+        self.psubscribed: list[str] = []
         self.unsubscribed: list[str] = []
+        self.punsubscribed: list[str] = []
         self.closed = False
 
     async def subscribe(self, *channels: str) -> None:  # pragma: no cover - trivial
         self.subscribed.extend(channels)
+
+    async def psubscribe(self, *patterns: str) -> None:  # pragma: no cover - trivial
+        self.psubscribed.extend(patterns)
 
     async def get_message(self, *, ignore_subscribe_messages: bool, timeout: float) -> dict[str, Any] | None:
         del ignore_subscribe_messages
@@ -53,6 +58,9 @@ class FakePubSub:
 
     async def unsubscribe(self, *channels: str) -> None:  # pragma: no cover - trivial
         self.unsubscribed.extend(channels)
+
+    async def punsubscribe(self, *patterns: str) -> None:  # pragma: no cover - trivial
+        self.punsubscribed.extend(patterns)
 
     async def close(self) -> None:  # pragma: no cover - trivial
         self.closed = True
@@ -81,7 +89,7 @@ async def test_forward_redis_events_maps_and_broadcasts(anyio_backend: str) -> N
     hub = WebSocketHub()
     client = DummyWebSocket()
     await hub.register_client("client-1", client)
-    await hub.subscribe("client-1", ["market.dom"])
+    await hub.subscribe("client-1", ["market.dom-ES"])
 
     pubsub = FakePubSub()
     redis = FakeRedis(pubsub)
@@ -92,7 +100,7 @@ async def test_forward_redis_events_maps_and_broadcasts(anyio_backend: str) -> N
         forward_redis_events(
             manager,
             hub,
-            ["stream.market.depth"],
+            ["stream.market.depth-*"],
             stop_event=stop_event,
             channel_prefix="stream.",
             channel_mappings={"market.depth": "market.dom"},
@@ -120,15 +128,17 @@ async def test_forward_redis_events_maps_and_broadcasts(anyio_backend: str) -> N
     }
     await pubsub.messages.put(
         {
-            "channel": b"stream.market.depth",
+            "channel": b"stream.market.depth-ES",
+            "pattern": b"stream.market.depth-*",
             "data": json.dumps(payload).encode("utf-8"),
         }
     )
 
     message = await client.next_message()
     assert message["type"] == "event"
-    assert message["event"] == "market.dom"
+    assert message["event"] == "market.dom-ES"
     forwarded_payload = message["payload"]
+    assert forwarded_payload["symbol"] == "ES"
     assert "price_scale" not in forwarded_payload
     assert "price_scale_source" not in forwarded_payload
     assert "price_scale" not in forwarded_payload.get("metadata", {})
@@ -137,7 +147,7 @@ async def test_forward_redis_events_maps_and_broadcasts(anyio_backend: str) -> N
     stop_event.set()
     await asyncio.wait_for(task, 1.0)
 
-    assert pubsub.unsubscribed == ["stream.market.depth"]
+    assert pubsub.punsubscribed == ["stream.market.depth-*"]
     assert pubsub.closed is True
 
 
@@ -149,7 +159,7 @@ async def test_forward_redis_events_strips_explicit_price_scale(anyio_backend: s
     hub = WebSocketHub()
     client = DummyWebSocket()
     await hub.register_client("client-2", client)
-    await hub.subscribe("client-2", ["market.ticker"])
+    await hub.subscribe("client-2", ["market.ticker-MNQ"])
 
     pubsub = FakePubSub()
     redis = FakeRedis(pubsub)
@@ -160,7 +170,7 @@ async def test_forward_redis_events_strips_explicit_price_scale(anyio_backend: s
         forward_redis_events(
             manager,
             hub,
-            ["stream.market.ticker"],
+            ["stream.market.ticker-*"],
             stop_event=stop_event,
             channel_prefix="stream.",
             listen_timeout=0.05,
@@ -183,15 +193,17 @@ async def test_forward_redis_events_strips_explicit_price_scale(anyio_backend: s
 
     await pubsub.messages.put(
         {
-            "channel": b"stream.market.ticker",
+            "channel": b"stream.market.ticker-MNQ",
+            "pattern": b"stream.market.ticker-*",
             "data": json.dumps(payload).encode("utf-8"),
         }
     )
 
     message = await client.next_message()
     assert message["type"] == "event"
-    assert message["event"] == "market.ticker"
+    assert message["event"] == "market.ticker-MNQ"
     forwarded = message["payload"]
+    assert forwarded["symbol"] == "MNQ"
 
     assert forwarded["bid"] == pytest.approx(20100.0)
     assert forwarded["ask"] == pytest.approx(20100.5)
