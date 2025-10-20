@@ -12,6 +12,7 @@
 2. **配置确认**
    - `DashboardPage` 默认启用 WebSocket-only 模式，HTTP fallback 配置项已移除。
    - 浏览器端 `window.__APP_MARKET_METRICS__` 若需要接入监控，应由运维在部署时注入。未注入时，前端自带事件监听器仍会本地保留日志。
+   - 后端默认依赖 Redis 转发行情事件；仅当 Redis 不可用或需要临时回退到轮询模式时，才在服务端设置 `MARKET_DATA_POLL_ENABLED=1` 以启用 `MarketSubscriptionStreamManager` 轮询任务。部署脚本需同时确认相关实例的 Redis 连接是否稳定。
 3. **监控准备**
    - 在日志或监控系统中创建新的事件采集通道，消费 `market.realtime.*` 事件。
    - 更新看板，增加以下指标：
@@ -48,6 +49,7 @@
 1. **快速回滚**
    - 前端：回滚至上一版本构建包（仍保留 HTTP fallback 代码）。
    - 配置：若存在 `window.__APP_MARKET_METRICS__` 自定义逻辑，可保留但需兼容旧事件（不会影响 fallback 版本）。
+   - 后端：如 Redis 转发持续异常，可通过 `MARKET_DATA_POLL_ENABLED=1` 临时启用轮询，待问题解决后务必恢复为默认关闭以避免重复推送。
 2. **数据验证**
    - 回滚后确认 Dashboard 可以正常回落到旧逻辑，并在监控中确认 `market.realtime.*` 事件减少。
 
