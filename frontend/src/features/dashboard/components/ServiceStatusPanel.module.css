@@ -119,6 +119,7 @@
   letter-spacing: 0.02em;
   border: 1px solid transparent;
   text-transform: uppercase;
+  white-space: nowrap;
 }
 
 .statusOnline {
