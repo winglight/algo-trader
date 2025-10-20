@@ -10,7 +10,9 @@ import {
   subscribeAccount,
   unsubscribeAccount,
   type AccountSummaryPayload,
-  type AccountPositionsPayload
+  type AccountPositionsPayload,
+  type AccountSubscriptionStatus,
+  type FetchJsonResult
 } from './accountApi';
 import {
   isAuthenticationFailureCloseEvent,
@@ -35,6 +37,22 @@ interface WebSocketEventPayload {
 
 const DEFAULT_POLL_INTERVAL = 15000;
 
+export interface AccountRealtimeDependencies {
+  subscribeAccount: typeof subscribeAccount;
+  unsubscribeAccount: typeof unsubscribeAccount;
+  fetchAccountSummary: typeof fetchAccountSummary;
+  fetchAccountPositions: typeof fetchAccountPositions;
+  subscribeWebSocket: typeof subscribeWebSocket;
+}
+
+export const accountRealtimeDependencies: AccountRealtimeDependencies = {
+  subscribeAccount,
+  unsubscribeAccount,
+  fetchAccountSummary,
+  fetchAccountPositions,
+  subscribeWebSocket
+};
+
 export class AccountRealtimeClient {
   private readonly dispatch: AppDispatch;
   private readonly tokenProvider: () => string | null;
@@ -44,6 +62,8 @@ export class AccountRealtimeClient {
   private started = false;
   private subscribed = false;
   private pollingPromise: Promise<void> | null = null;
+  private offline = false;
+  private retryTimer: number | null = null;
 
   constructor(options: AccountRealtimeClientOptions) {
     this.dispatch = options.dispatch;
@@ -56,31 +76,40 @@ export class AccountRealtimeClient {
       return;
     }
     this.started = true;
-    await this.ensureSubscription();
-    this.openSocket();
+    await this.refreshConnection();
   }
 
   async disconnect() {
     this.started = false;
+    this.clearRetryTimer();
     this.stopPolling();
     this.socketHandle?.dispose();
     this.socketHandle = null;
+    this.offline = false;
     await this.releaseSubscription();
   }
 
-  private async ensureSubscription() {
+  private async ensureSubscription(): Promise<boolean> {
     if (this.subscribed) {
-      return;
+      return true;
     }
     const token = this.tokenProvider();
     if (!token) {
-      return;
+      return false;
     }
     try {
-      await subscribeAccount(token);
+      const result = await accountRealtimeDependencies.subscribeAccount(token);
+      if (this.isOfflineResponse(result)) {
+        this.handleOffline();
+        return false;
+      }
+      this.offline = false;
       this.subscribed = true;
+      this.clearRetryTimer();
+      return true;
     } catch (error) {
       console.warn('Failed to subscribe account updates:', error);
+      return false;
     }
   }
 
@@ -94,7 +123,7 @@ export class AccountRealtimeClient {
       return;
     }
     try {
-      await unsubscribeAccount(token);
+      await accountRealtimeDependencies.unsubscribeAccount(token);
     } catch (error) {
       console.warn('Failed to unsubscribe account updates:', error);
     } finally {
@@ -102,8 +131,69 @@ export class AccountRealtimeClient {
     }
   }
 
+  private async refreshConnection() {
+    const subscribed = await this.ensureSubscription();
+    if (!this.started) {
+      return;
+    }
+    if (subscribed) {
+      this.openSocket();
+    }
+  }
+
+  private clearRetryTimer() {
+    if (this.retryTimer) {
+      window.clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
+  }
+
+  private scheduleRetry() {
+    if (this.retryTimer || !this.started) {
+      return;
+    }
+    this.retryTimer = window.setTimeout(() => {
+      this.retryTimer = null;
+      if (!this.started) {
+        return;
+      }
+      void this.refreshConnection();
+    }, this.pollIntervalMs);
+  }
+
+  private handleOffline() {
+    this.subscribed = false;
+    if (!this.offline) {
+      this.offline = true;
+      this.dispatch(setConnectionStatus({ channel: 'account', status: 'offline' }));
+      this.stopPolling();
+      this.socketHandle?.dispose();
+      this.socketHandle = null;
+    }
+    this.scheduleRetry();
+  }
+
+  private isOfflineResponse(
+    result: FetchJsonResult<AccountSubscriptionStatus>
+  ): boolean {
+    const status = result?.data?.status;
+    if (typeof status === 'string' && status.toLowerCase() === 'offline') {
+      return true;
+    }
+    const warning = result?.serviceStatus;
+    if (typeof warning !== 'string') {
+      return false;
+    }
+    const normalized = warning.toLowerCase();
+    return normalized.includes('offline') || normalized.includes('unavailable');
+  }
+
   private openSocket() {
     const token = this.tokenProvider();
+    if (this.offline) {
+      this.dispatch(setConnectionStatus({ channel: 'account', status: 'offline' }));
+      return;
+    }
     if (!token) {
       this.dispatch(setConnectionStatus({ channel: 'account', status: 'disconnected' }));
       this.startPolling();
@@ -111,7 +201,7 @@ export class AccountRealtimeClient {
     }
     this.dispatch(setConnectionStatus({ channel: 'account', status: 'connecting' }));
     this.socketHandle?.dispose();
-    this.socketHandle = subscribeWebSocket({
+    this.socketHandle = accountRealtimeDependencies.subscribeWebSocket({
       name: 'ws',
       tokenProvider: this.tokenProvider,
       onOpen: () => {
@@ -139,7 +229,7 @@ export class AccountRealtimeClient {
   }
 
   private startPolling() {
-    if (this.pollTimer || !this.started) {
+    if (this.pollTimer || !this.started || this.offline) {
       return;
     }
     this.pollTimer = window.setInterval(() => {
@@ -159,14 +249,17 @@ export class AccountRealtimeClient {
   }
 
   private async pollOnce() {
+    if (this.offline) {
+      return;
+    }
     const token = this.tokenProvider();
     if (!token) {
       return;
     }
     try {
       const [summary, positions] = await Promise.all([
-        fetchAccountSummary(token, { refresh: true }),
-        fetchAccountPositions(token, { refresh: true })
+        accountRealtimeDependencies.fetchAccountSummary(token, { refresh: true }),
+        accountRealtimeDependencies.fetchAccountPositions(token, { refresh: true })
       ]);
       this.dispatch(setAccountSummary(mapAccountSummary(summary)));
       this.dispatch(setPositions(mapAccountPositions(positions)));
