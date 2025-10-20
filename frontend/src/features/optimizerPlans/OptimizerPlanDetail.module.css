@@ -390,28 +390,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-.parameterList {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.parameterItem {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.parameterPlaceholder {
-  color: var(--color-text-tertiary);
-}
-
 .indexColumn {
   width: 80px;
-}
-
-.featureColumn {
-  width: 140px;
 }
 
 .taskColumn {
@@ -419,16 +399,8 @@
   word-break: break-all;
 }
 
-.timestampColumn {
-  width: 200px;
-}
-
 .scoreColumn {
   width: 100px;
-}
-
-.parametersColumn {
-  width: 260px;
 }
 
 .sortableHeader {
