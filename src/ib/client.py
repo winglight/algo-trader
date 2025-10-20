@@ -77,6 +77,8 @@ LOGGER = logging.getLogger(__name__)
 CLIENT_ID_CONFLICT_CODES = {326}
 _AUTO_CLIENT_ID_RETRY_LIMIT = 4
 
+_MARKET_DEPTH_PERMISSION_ERROR_CODES = {10089}
+
 
 class IBAsyncClient:
     """High level convenience wrapper around :class:`ib_async.IB`."""
@@ -691,11 +693,12 @@ class IBAsyncClient:
         ib = await self.ensure_connected()
         loop = self._loop or asyncio.get_running_loop()
         depth_rows = depth or self._settings.market_data_depth_rows
+        contract_info = _contract_to_dict(request_contract)
 
         LOGGER.debug(
             "Requesting market depth stream from IB",
             extra={
-                "contract": _contract_to_dict(request_contract),
+                "contract": contract_info,
                 "depth_rows": depth_rows,
                 "exchange": final_exchange,
                 "isSmartDepth": is_smart_depth,
@@ -726,11 +729,97 @@ class IBAsyncClient:
 
         ticker.updateEvent += handle  # type: ignore[attr-defined]
 
+        error_event = getattr(ib, "errorEvent", None)
+        error_handler: Callable[..., None] | None = None
+        failure_future: asyncio.Future[tuple[int | None, str]] | None = None
+        target_req_id = getattr(ticker, "reqId", None)
+
+        if error_event is not None:
+            future: asyncio.Future[tuple[int | None, str]] = loop.create_future()
+
+            def _handle_error(req_id: Any, code: Any, message: Any, misc: Any) -> None:
+                if future.done():
+                    return
+
+                try:
+                    code_int = int(code) if code is not None else None
+                except Exception:
+                    code_int = None
+
+                if code_int not in _MARKET_DEPTH_PERMISSION_ERROR_CODES:
+                    return
+
+                req_match = target_req_id is None
+                if target_req_id is not None:
+                    try:
+                        req_match = int(req_id) == target_req_id
+                    except Exception:
+                        req_match = False
+
+                if not req_match:
+                    return
+
+                future.set_result((code_int, str(message)))
+
+            try:
+                error_event += _handle_error  # type: ignore[operator]
+            except Exception:  # pragma: no cover - defensive; errorEvent may be immutable
+                error_handler = None
+            else:
+                error_handler = _handle_error
+                failure_future = future
+
         try:
             while True:
-                yield await queue.get()
+                if failure_future is None:
+                    yield await queue.get()
+                    continue
+
+                queue_task = asyncio.create_task(queue.get())
+                try:
+                    done, _ = await asyncio.wait(
+                        {queue_task, failure_future},
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                except asyncio.CancelledError:
+                    queue_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await queue_task
+                    raise
+
+                if failure_future in done:
+                    queue_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await queue_task
+
+                    if failure_future.cancelled():  # pragma: no cover - defensive cleanup path
+                        raise asyncio.CancelledError()
+
+                    code, error_message = failure_future.result()
+                    LOGGER.error(
+                        "Market depth subscription failed",
+                        extra={
+                            "contract": contract_info,
+                            "req_id": target_req_id,
+                            "error_code": code,
+                            "error_message": error_message,
+                        },
+                    )
+                    error_code_display = code if code is not None else "unknown"
+                    raise IBMarketDataError(
+                        f"Market depth subscription failed: Error {error_code_display}: {error_message}"
+                    )
+
+                yield queue_task.result()
         finally:
             ticker.updateEvent -= handle  # type: ignore[attr-defined]
+
+            if error_handler is not None and error_event is not None:
+                with suppress(Exception):
+                    error_event -= error_handler  # type: ignore[operator]
+
+            if failure_future is not None and not failure_future.done():
+                failure_future.cancel()
 
             def _cancel_depth(
                 client: Any,
