@@ -27,7 +27,7 @@ services:
     ports:
       - "8100:8100"
     environment:
-      ACCOUNT_SERVICE_REGISTRY_HOST: redis
+      ACCOUNT_SERVICE_REGISTRY_HOST: account-service
     volumes:
       - ../data:/app/data
       - ../logs:/app/logs
@@ -43,7 +43,7 @@ services:
     ports:
       - "8101:8101"
     environment:
-      ORDERS_SERVICE_REGISTRY_HOST: redis
+      ORDERS_SERVICE_REGISTRY_HOST: orders-service
     volumes:
       - ../data:/app/data
       - ../logs:/app/logs
@@ -59,7 +59,7 @@ services:
     ports:
       - "8102:8102"
     environment:
-      MARKET_DATA_SERVICE_REGISTRY_HOST: redis
+      MARKET_DATA_SERVICE_REGISTRY_HOST: market-data-service
     volumes:
       - ../data:/app/data
       - ../logs:/app/logs
@@ -75,7 +75,7 @@ services:
     ports:
       - "8103:8103"
     environment:
-      RISK_SERVICE_REGISTRY_URL: http://risk-service:8103
+      RISK_SERVICE_REGISTRY_HOST: risk-service
     volumes:
       - ../data:/app/data
       - ../logs:/app/logs
@@ -91,7 +91,7 @@ services:
     ports:
       - "8104:8104"
     environment:
-      STRATEGY_SERVICE_REGISTRY_URL: http://strategy-service:8104
+      STRATEGY_SERVICE_REGISTRY_HOST: strategy-service
     volumes:
       - ../data:/app/data
       - ../logs:/app/logs
@@ -110,7 +110,7 @@ services:
     ports:
       - "8105:8105"
     environment:
-      OPTIMIZER_SERVICE_REGISTRY_HOST: redis
+      OPTIMIZER_SERVICE_REGISTRY_HOST: optimizer-service
     volumes:
       - ../data:/app/data
       - ../logs:/app/logs
@@ -131,29 +131,6 @@ services:
     depends_on:
       backend:
         condition: service_started
-
-
-
-  # IB Gateway (optional - not built or started by default)
-  ib-gateway:
-    image: ghcr.io/gnzsnz/ib-gateway:latest
-    container_name: algo-trader-ib-gateway
-    ports:
-      - "4002:4002"
-      - "5900:5900"
-    environment:
-      TWS_USERID: ${IB_USERNAME:-}
-      TWS_PASSWORD: ${IB_PASSWORD:-}
-      TRADING_MODE: paper
-      VNC_SERVER_PASSWORD: ${VNC_PASSWORD:-password}
-    volumes:
-      - ib_gateway_data:/opt/ibc
-    profiles:
-      - ib-gateway
-    restart: unless-stopped
-
-volumes:
-  ib_gateway_data:
 
 networks:
   default:
