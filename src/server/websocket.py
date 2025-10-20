@@ -18,6 +18,7 @@ from fastapi.websockets import WebSocket
 from starlette.websockets import WebSocketState
 
 from .security import InvalidTokenError, parse_authorization_header, verify_token
+from .market_subscriptions import MARKET_SYMBOL_TOPICS, parse_market_topic
 
 LOGGER = logging.getLogger(__name__)
 
@@ -32,33 +33,47 @@ class WebSocketHub:
         self._metadata: MutableMapping[str, dict[str, Any]] = {}
         self._subscriptions: MutableMapping[str, set[str]] = defaultdict(set)
         self._lock = asyncio.Lock()
-        self._allowed_topics = self._normalize_allowed_topics(allowed_topics)
+        allowed_exact, allowed_bases = self._normalize_allowed_topics(allowed_topics)
+        self._allowed_topics = allowed_exact
+        self._allowed_topic_bases = allowed_bases
 
     @staticmethod
     def _normalize_allowed_topics(
         topics: Iterable[str] | None,
-    ) -> frozenset[str] | None:
+    ) -> tuple[frozenset[str] | None, frozenset[str] | None]:
         if topics is None:
-            return None
+            return None, None
         normalized: set[str] = set()
+        base_topics: set[str] = set()
         for topic in topics:
             if not isinstance(topic, str):
                 continue
             candidate = topic.strip()
-            if candidate:
-                normalized.add(candidate)
-        return frozenset(normalized)
+            if not candidate:
+                continue
+            normalized.add(candidate)
+            parsed = parse_market_topic(candidate)
+            if (
+                parsed is not None
+                and parsed.symbol is None
+                and parsed.base in MARKET_SYMBOL_TOPICS
+            ):
+                base_topics.add(parsed.base)
+        return frozenset(normalized), (frozenset(base_topics) if base_topics else None)
 
     def set_allowed_topics(self, topics: Iterable[str] | None) -> None:
         """Update the collection of topics clients are allowed to subscribe to."""
 
-        self._allowed_topics = self._normalize_allowed_topics(topics)
+        allowed_exact, allowed_bases = self._normalize_allowed_topics(topics)
+        self._allowed_topics = allowed_exact
+        self._allowed_topic_bases = allowed_bases
 
     def _filter_topics(self, topics: Any) -> tuple[list[str], list[str]]:
         normalized = _normalize_topics(topics)
         if not normalized:
             return [], []
         allowed = self._allowed_topics
+        allowed_bases = self._allowed_topic_bases
         if allowed is None:
             return normalized, []
         valid: list[str] = []
@@ -66,8 +81,13 @@ class WebSocketHub:
         for topic in normalized:
             if topic in allowed:
                 valid.append(topic)
-            else:
-                rejected.append(topic)
+                continue
+            if allowed_bases:
+                parsed = parse_market_topic(topic)
+                if parsed is not None and parsed.base in allowed_bases:
+                    valid.append(topic)
+                    continue
+            rejected.append(topic)
         return valid, rejected
 
     async def register_client(
@@ -360,8 +380,8 @@ async def forward_redis_events(
         return
 
     pubsub = redis.pubsub()
-    await pubsub.subscribe(*channels)
-    LOGGER.info("Forwarding Redis events for channels: %s", ", ".join(channels))
+    await pubsub.psubscribe(*channels)
+    LOGGER.info("Forwarding Redis events for channel patterns: %s", ", ".join(channels))
 
     try:
         while stop_event is None or not stop_event.is_set():
@@ -381,6 +401,7 @@ async def forward_redis_events(
                 continue
 
             channel_raw = message.get("channel")
+            pattern_raw = message.get("pattern")
             data_raw = message.get("data")
             raw_event_type = _decode_channel(channel_raw)
             event_type = raw_event_type
@@ -396,17 +417,20 @@ async def forward_redis_events(
             payload = _decode_payload(data_raw)
             for target in targets:
                 LOGGER.info(
-                    "Forwarding Redis event %s to WebSocket topic %s", raw_event_type, target
+                    "Forwarding Redis event %s (pattern %s) to WebSocket topic %s",
+                    raw_event_type,
+                    _decode_channel(pattern_raw),
+                    target,
                 )
                 normalized_payload = _ensure_market_payload_normalized(target, payload)
                 LOGGER.debug("Redis payload for %s: %s", target, normalized_payload)
                 await hub.broadcast(target, normalized_payload)
     finally:
         try:
-            await pubsub.unsubscribe(*channels)
+            await pubsub.punsubscribe(*channels)
         finally:
             await pubsub.close()
-        LOGGER.info("Stopped forwarding Redis events for channels: %s", ", ".join(channels))
+        LOGGER.info("Stopped forwarding Redis events for channel patterns: %s", ", ".join(channels))
 
 
 def _decode_channel(channel: Any) -> str:
@@ -426,15 +450,27 @@ def _decode_payload(data: Any) -> Any:
 
 
 def _ensure_market_payload_normalized(event_type: str, payload: Any) -> Any:
-    if event_type not in {"market.ticker", "market.dom", "market.depth", "market.bar"}:
+    parsed_event = parse_market_topic(event_type)
+    base_event = parsed_event.base if parsed_event is not None else event_type
+    if base_event not in {"market.ticker", "market.dom", "market.depth", "market.bar"}:
         return payload
     if not isinstance(payload, Mapping):
         return payload
-    if event_type == "market.ticker":
-        return _normalize_ticker_payload(payload)
-    if event_type in {"market.dom", "market.depth"}:
-        return _normalize_dom_payload(payload)
-    return _normalize_bar_payload(payload)
+    if base_event == "market.ticker":
+        normalized = _normalize_ticker_payload(payload)
+    elif base_event in {"market.dom", "market.depth"}:
+        normalized = _normalize_dom_payload(payload)
+    else:
+        normalized = _normalize_bar_payload(payload)
+    if (
+        parsed_event is not None
+        and parsed_event.symbol
+        and isinstance(normalized, Mapping)
+    ):
+        result = dict(normalized)
+        result["symbol"] = parsed_event.symbol
+        return result
+    return normalized
 
 
 def _clean_metadata(metadata: Any) -> dict[str, Any] | None:
@@ -709,25 +745,40 @@ def _resolve_event_targets(
     raw_event_type: str,
     channel_mappings: Mapping[str, Any] | None,
 ) -> tuple[str, ...]:
+    parsed_event = parse_market_topic(event_type)
+    base_event = parsed_event.base if parsed_event is not None else event_type
+    symbol_suffix = ""
+    if parsed_event is not None and parsed_event.symbol:
+        symbol_suffix = f"-{parsed_event.symbol}"
+
     if channel_mappings:
-        mapping = channel_mappings.get(event_type)
-        if mapping is None and raw_event_type != event_type:
-            mapping = channel_mappings.get(raw_event_type)
-        if mapping is not None:
+        for key in (event_type, base_event, raw_event_type):
+            mapping = channel_mappings.get(key)
+            if mapping is None:
+                continue
+            candidates: Iterable[str]
             if isinstance(mapping, str):
-                candidate = mapping.strip()
-                if candidate:
-                    return (candidate,)
+                candidates = (mapping,)
             elif isinstance(mapping, Iterable):
-                targets: list[str] = []
-                for item in mapping:
-                    if not isinstance(item, str):
-                        continue
-                    candidate = item.strip()
-                    if candidate:
-                        targets.append(candidate)
-                if targets:
-                    return tuple(targets)
+                candidates = mapping
+            else:
+                continue
+            targets: list[str] = []
+            for item in candidates:
+                if not isinstance(item, str):
+                    continue
+                candidate = item.strip()
+                if not candidate:
+                    continue
+                parsed_target = parse_market_topic(candidate)
+                if symbol_suffix and (
+                    parsed_target is None or parsed_target.symbol is None
+                ):
+                    targets.append(f"{candidate}{symbol_suffix}")
+                else:
+                    targets.append(candidate)
+            if targets:
+                return tuple(targets)
     return (event_type,)
 
 
