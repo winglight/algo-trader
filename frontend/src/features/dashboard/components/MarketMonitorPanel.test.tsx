@@ -126,7 +126,7 @@ const baseMetadata: MarketSubscriptionMetadata = {
   id: null,
   symbol: 'ES',
   timeframe: '1m',
-  topics: ['market.dom', 'market.ticker']
+  topics: ['market.dom-ES', 'market.ticker-ES']
 };
 
 const baseSubscription: MarketSubscriptionState = {
@@ -276,7 +276,7 @@ const renderPanel = (
     {
       status: 'ready',
       error: null,
-      metadata: { id: 'sub-live', symbol: 'ES', timeframe: '1m', topics: ['market.ticker'] }
+    metadata: { id: 'sub-live', symbol: 'ES', timeframe: '1m', topics: ['market.ticker-ES'] }
     },
     null,
     {
@@ -306,7 +306,7 @@ const renderPanel = (
   const markup = renderPanel('failed', {
     status: 'failed',
     error: '网络错误',
-    metadata: { id: null, symbol: 'ES', timeframe: '1m', topics: ['market.ticker'] }
+    metadata: { id: null, symbol: 'ES', timeframe: '1m', topics: ['market.ticker-ES'] }
   });
   assert(
     markup.includes('行情 WebSocket 连接失败'),
@@ -323,7 +323,7 @@ const renderPanel = (
   const markup = renderPanel('connected', {
     status: 'ready',
     error: null,
-    metadata: { id: 'sub-123', symbol: 'ES', timeframe: '1m', topics: ['market.dom'] }
+    metadata: { id: 'sub-123', symbol: 'ES', timeframe: '1m', topics: ['market.dom-ES'] }
   });
   assert(markup.includes('实时订阅已激活'), 'ready status should indicate active subscription');
   assert(markup.includes('sub-123'), 'ready status should include subscription identifier');
