@@ -491,9 +491,8 @@ async def test_market_data_service_publishes_depth_and_price(
 
     assert len(publisher.messages) == 2
     dom_channel, dom_payload = publisher.messages[0]
-    expected_dom_channel = (
-        f"{settings.redis_channel_prefix}{settings.redis_dom_channel}"
-    )
+    expected_dom_channel = dom_subscription.dom_channel_name(settings)
+    assert expected_dom_channel.endswith(f"-{dom_id}")
     assert dom_channel == expected_dom_channel
     assert dom_payload["subscription_id"] == dom_id
     assert dom_payload["symbol"] == "ES"
@@ -508,9 +507,8 @@ async def test_market_data_service_publishes_depth_and_price(
     assert dom_payload["metadata"]["price_scale"] == pytest.approx(1.0)
 
     price_channel, price_payload = publisher.messages[1]
-    expected_price_channel = (
-        f"{settings.redis_channel_prefix}{settings.redis_ticker_channel}"
-    )
+    expected_price_channel = price_subscription.ticker_channel_name(settings)
+    assert expected_price_channel.endswith(f"-{price_id}")
     assert price_channel == expected_price_channel
     assert price_payload["subscription_id"] == price_id
     assert price_payload["symbol"] == "AAPL"
@@ -599,7 +597,8 @@ async def test_price_tick_sentinel_values_are_dropped(
 
     assert len(publisher.messages) == 1
     channel, payload = publisher.messages[0]
-    expected_channel = f"{settings.redis_channel_prefix}{settings.redis_ticker_channel}"
+    expected_channel = subscription.ticker_channel_name(settings)
+    assert expected_channel.endswith(f"-{sub_id}")
     assert channel == expected_channel
     assert payload["subscription_id"] == sub_id
     assert payload["symbol"] == "AAPL"
@@ -690,11 +689,11 @@ async def test_price_normalization_rules_scale_payloads(
 
     assert len(publisher.messages) == 2
 
-    expected_dom_channel = (
-        f"{settings.redis_channel_prefix}{settings.redis_dom_channel}"
-    )
-    expected_ticker_channel = (
-        f"{settings.redis_channel_prefix}{settings.redis_ticker_channel}"
+    expected_dom_channel = subscription.dom_channel_name(settings)
+    assert expected_dom_channel.endswith(f"-{subscription.subscription_id}")
+    expected_ticker_channel = subscription.ticker_channel_name(settings)
+    assert expected_ticker_channel.endswith(
+        f"-{subscription.subscription_id}"
     )
     dom_payload = next(
         payload for channel, payload in publisher.messages if channel == expected_dom_channel
@@ -873,9 +872,8 @@ async def test_market_data_service_streams_bars(
 
     assert len(publisher.messages) >= 2
     snapshot_channel, snapshot_payload = publisher.messages[0]
-    expected_bar_channel = (
-        f"{settings.redis_channel_prefix}{settings.redis_bar_channel}"
-    )
+    expected_bar_channel = subscription.bar_channel_name(settings)
+    assert expected_bar_channel.endswith(f"-{subscription.subscription_id}")
     assert snapshot_channel == expected_bar_channel
     assert snapshot_payload["is_snapshot"] is True
     assert len(snapshot_payload["bars"]) == 2
