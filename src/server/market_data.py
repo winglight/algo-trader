@@ -1288,10 +1288,34 @@ class MarketDataServiceClient:
                 "Market data service request failed",
                 retryable=True,
             ) from exc
-        except httpx.RequestError as exc:
+        except httpx.InvalidURL as exc:
+            LOGGER.error(
+                "Market data request failed due to invalid URL for %s %s: %s",
+                method.upper(),
+                path,
+                exc,
+            )
             raise MarketDataServiceUnavailable(
                 "Market data service request failed",
                 retryable=False,
+            ) from exc
+        except httpx.RequestError as exc:
+            retryable = isinstance(
+                exc,
+                (
+                    httpx.ConnectError,
+                    httpx.RemoteProtocolError,
+                    httpx.NetworkError,
+                    httpx.TransportError,
+                ),
+            )
+            log = LOGGER.warning if retryable else LOGGER.error
+            log(
+                "Market data request error for %s %s: %s", method.upper(), path, exc
+            )
+            raise MarketDataServiceUnavailable(
+                "Market data service request failed",
+                retryable=retryable,
             ) from exc
 
         if response.status_code >= 400:
