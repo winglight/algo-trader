@@ -983,9 +983,11 @@ def strategy_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
             return httpx.Response(200, json={"strategy": updated_strategy_payload})
         if request.url.path == "/strategies/101/start":
             assert entry["params"].get("ignore_schedule") == "true"
-            return httpx.Response(200, json={"strategy": {**strategy_payload, "active": True}})
+            strategy_payload["active"] = True
+            return httpx.Response(200, json={"message": "strategy start requested"})
         if request.url.path == "/strategies/101/stop":
-            return httpx.Response(200, json={"strategy": strategy_payload})
+            strategy_payload["active"] = False
+            return httpx.Response(200, json={"message": "strategy stop requested"})
         if request.url.path == "/strategies/101/parameters":
             body = entry.get("json", {})
             assert body["parameters"] == {"threshold": 0.7}
@@ -1776,6 +1778,7 @@ def test_strategy_proxy_routes(
         headers=headers,
     )
     assert stop_response.status_code == 200
+    assert stop_response.json()["strategy"]["active"] is False
 
     delete_response = client.delete(
         "/strategy/101",
@@ -1816,7 +1819,7 @@ def test_strategy_proxy_routes(
     compat_templates = client.get("/api/strategy/templates", headers=headers)
     assert compat_templates.status_code == 200
 
-    assert len(captured) == 24
+    assert len(captured) == 25
     assert captured[0]["path"] == "/strategies/templates"
     assert captured[1]["path"] == "/strategies"
     assert captured[-1]["path"] == "/strategies/templates"
