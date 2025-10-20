@@ -6,6 +6,7 @@ import asyncio
 import atexit
 import logging
 import traceback
+from contextlib import suppress
 from copy import copy
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -19,6 +20,9 @@ LOGGER = logging.getLogger(__name__)
 
 _SUBSCRIBE_TIMEOUT_SEC = 15.0
 _CANCEL_TIMEOUT_SEC = 5.0
+
+
+_PERMISSION_ERROR_CODES = {10089}
 
 
 class ConnectionManagerProtocol(Protocol):
@@ -47,6 +51,9 @@ class _DepthStream:
     callbacks: list[Callable[[DomDepthUpdate], Awaitable[None] | None]]
     is_smart_depth: bool
     req_id: int | None = None
+    error_event: Any | None = None
+    error_handler: Callable[..., None] | None = None
+    failure_task: asyncio.Task[None] | None = None
 
 
 class DepthSubscriptionError(RuntimeError):
@@ -135,8 +142,11 @@ class DepthSubscriber:
                 callbacks = [callback]
 
         if prior_stream is not None:
+            self._detach_error_handler(prior_stream)
+            await self._cancel_failure_task(prior_stream)
             LOGGER.warning("Cancelling prior stream for symbol %s due to restart", symbol)
             await self._cancel_depth_stream(symbol, prior_stream)
+            self._clear_update_event(prior_stream)
 
         ticker, contract, is_smart_depth = await self._start_depth_stream(
             symbol, depth_levels, metadata
@@ -163,14 +173,19 @@ class DepthSubscriber:
             LOGGER.error(message)
             raise DepthSubscriptionError(message) from exc
 
+        stream = _DepthStream(
+            symbol=symbol,
+            contract=contract,
+            ticker=ticker,
+            callbacks=callbacks,
+            is_smart_depth=is_smart_depth,
+            req_id=self._extract_req_id(ticker),
+        )
+
+        self._install_permission_error_handler(symbol, stream)
+
         with self._streams_lock:
-            self._streams[symbol] = _DepthStream(
-                symbol=symbol,
-                contract=contract,
-                ticker=ticker,
-                callbacks=callbacks,
-                is_smart_depth=is_smart_depth,
-            )
+            self._streams[symbol] = stream
         LOGGER.info("Started depth stream for %s", symbol)
 
     async def unsubscribe(self, symbol: str) -> None:
@@ -189,11 +204,10 @@ class DepthSubscriber:
             LOGGER.debug("No active depth stream for %s", symbol)
             return
 
+        self._detach_error_handler(stream)
+        await self._cancel_failure_task(stream)
         await self._cancel_depth_stream(symbol, stream)
-        try:
-            stream.ticker.updateEvent.clear()
-        except Exception:  # pragma: no cover - depends on IB API behaviour
-            pass
+        self._clear_update_event(stream)
         LOGGER.info("Stopped depth stream for %s", symbol)
 
     def active_symbols(self) -> tuple[str, ...]:
@@ -316,7 +330,7 @@ class DepthSubscriber:
 
     async def _cancel_depth_stream(self, symbol: str, stream: _DepthStream) -> None:
         """Cancel a depth stream and clean up resources."""
-        
+
         # 添加详细日志来追踪取消操作的调用栈
         LOGGER.warning(
             "Cancelling depth stream for symbol %s, reqId %s. Call stack:\n%s",
@@ -374,6 +388,146 @@ class DepthSubscriber:
             LOGGER.error("Error cancelling depth stream for symbol %s: %s", symbol, e)
 
         LOGGER.info("Depth stream cancelled for symbol %s", symbol)
+
+    def _detach_error_handler(self, stream: _DepthStream) -> None:
+        if stream.error_event is None or stream.error_handler is None:
+            return
+
+        with suppress(Exception):
+            stream.error_event -= stream.error_handler  # type: ignore[operator]
+        stream.error_event = None
+        stream.error_handler = None
+
+    async def _cancel_failure_task(self, stream: _DepthStream) -> None:
+        task = stream.failure_task
+        if task is None:
+            return
+
+        stream.failure_task = None
+
+        if task.done():
+            with suppress(Exception):
+                task.result()
+            return
+
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+    def _install_permission_error_handler(
+        self, symbol: str, stream: _DepthStream
+    ) -> None:
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+
+        ib = self._connection_manager.get_ib_instance()
+        if ib is None:
+            return
+
+        error_event = getattr(ib, "errorEvent", None)
+        if error_event is None:
+            return
+
+        target_req_id = stream.req_id
+        target_contract = stream.contract
+
+        def _handle_error(req_id: Any, code: Any, message: Any, misc: Any) -> None:
+            try:
+                code_int = int(code) if code is not None else None
+            except Exception:
+                code_int = None
+
+            if code_int not in _PERMISSION_ERROR_CODES:
+                return
+
+            req_match = target_req_id is None
+            try:
+                req_id_int = int(req_id)
+            except Exception:
+                req_id_int = None
+
+            if target_req_id is not None and req_id_int == target_req_id:
+                req_match = True
+            elif not req_match and target_contract is not None and misc is not None:
+                req_match = misc is target_contract or misc == target_contract
+
+            if not req_match:
+                return
+
+            def _schedule_failure() -> None:
+                current_loop = self._loop
+                if current_loop is None or current_loop.is_closed():
+                    return
+                existing = stream.failure_task
+                if existing is not None and not existing.done():
+                    return
+
+                task = current_loop.create_task(
+                    self._handle_stream_failure(symbol, stream, code_int or 0, str(message))
+                )
+                stream.failure_task = task
+
+                def _finalize(_task: asyncio.Task[None]) -> None:
+                    if stream.failure_task is _task:
+                        stream.failure_task = None
+
+                task.add_done_callback(_finalize)
+
+            loop.call_soon_threadsafe(_schedule_failure)
+
+        try:
+            error_event += _handle_error  # type: ignore[operator]
+        except Exception:  # pragma: no cover - defensive; depends on IB API behaviour
+            LOGGER.debug(
+                "Failed to attach permission error handler for %s", symbol, exc_info=True
+            )
+            return
+
+        stream.error_event = error_event
+        stream.error_handler = _handle_error
+
+    async def _handle_stream_failure(
+        self, symbol: str, stream: _DepthStream, code: int, message: str
+    ) -> None:
+        LOGGER.error(
+            "Depth stream for %s failed due to permission error %s: %s",
+            symbol,
+            code,
+            message,
+        )
+        error_message = (
+            f"Depth subscription failed for {symbol}: Error {code}: {message}"
+        )
+        status = 403 if code in _PERMISSION_ERROR_CODES else 409
+        self._set_last_error(error_message, status)
+        self._detach_error_handler(stream)
+
+        with self._streams_lock:
+            if self._streams.get(symbol) is stream:
+                self._streams.pop(symbol, None)
+
+        await self._cancel_depth_stream(symbol, stream)
+        self._clear_update_event(stream)
+
+    @staticmethod
+    def _clear_update_event(stream: _DepthStream) -> None:
+        try:
+            stream.ticker.updateEvent.clear()
+        except Exception:  # pragma: no cover - depends on IB API behaviour
+            pass
+
+    @staticmethod
+    def _extract_req_id(ticker: Any) -> int | None:
+        try:
+            value = getattr(ticker, "reqId")
+        except Exception:
+            return None
+
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return None
 
     def _get_callbacks(
         self, symbol: str
