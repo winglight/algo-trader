@@ -812,7 +812,9 @@ def test_stream_market_depth_without_req_id():
     asyncio.run(main())
 
 
-def test_stream_market_depth_permission_error_triggers_cleanup():
+def test_stream_market_depth_permission_error_triggers_cleanup(caplog):
+    caplog.set_level(logging.DEBUG)
+
     async def main():
         settings = IBGatewaySettings(market_data_queue_size=2)
         fake_ib = FakeIB()
@@ -843,6 +845,17 @@ def test_stream_market_depth_permission_error_triggers_cleanup():
         assert cancel_arg is fake_ib.depth_requests[0][0]
 
     asyncio.run(main())
+
+    warning_records = [
+        record
+        for record in caplog.records
+        if record.levelno == logging.WARNING and record.message == "Market depth subscription failed"
+    ]
+    assert warning_records, "Expected warning log for market depth permission error"
+    assert not any(
+        record.levelno == logging.ERROR and record.message == "Market depth subscription failed"
+        for record in caplog.records
+    )
 
 
 def test_stream_tick_by_tick_data():
