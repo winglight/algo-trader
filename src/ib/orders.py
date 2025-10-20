@@ -54,11 +54,11 @@ class StockOrderRequest:
     def build(self) -> Tuple[Stock, Order]:
         """Create the :class:`Stock` contract and :class:`Order`."""
 
-        exchange = self.exchange.upper()
-        currency = self.currency.upper()
+        exchange = (self.exchange or "SMART").strip().upper() or "SMART"
+        currency = (self.currency or "USD").strip().upper() or "USD"
         kwargs: dict[str, str] = {}
         if self.primary_exchange:
-            kwargs["primaryExchange"] = self.primary_exchange.upper()
+            kwargs["primaryExchange"] = self.primary_exchange.strip().upper()
         if self.local_symbol:
             kwargs["localSymbol"] = self.local_symbol.upper()
         if self.trading_class:
