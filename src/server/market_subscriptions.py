@@ -233,6 +233,7 @@ class MarketSubscriptionCoordinator:
             return None
 
         normalized_topics = set(topic_map.values())
+        canonical_topics = set(topic_map.keys())
 
         await self.ensure_symbol_supported(symbol)
 
@@ -337,7 +338,7 @@ class MarketSubscriptionCoordinator:
                     self._store_template(record.symbol, record)
                 record.owners[owner_id] = owner_count + 1
 
-            self._register_client_topics(client_id, key, normalized_topics)
+            self._register_client_topics(client_id, key, canonical_topics)
             record.ref_count += self._register_client_key(client_id, key)
 
             if update_response is not None:
@@ -413,27 +414,27 @@ class MarketSubscriptionCoordinator:
     async def unsubscribe(self, client_id: str, topics: Iterable[str]) -> list[str]:
         """Release subscriptions when the client unsubscribes from topics."""
 
-        topic_map = _extract_relevant_topic_map(topics)
-        if not topic_map:
+        requested_topic_map = _extract_relevant_topic_map(topics)
+        if not requested_topic_map:
             return []
 
-        normalized_topics = set(topic_map.values())
+        canonical_topics = set(requested_topic_map.keys())
 
         owner_id = self._owner_id(client_id)
         to_release: list[tuple[str, str]] = []
         async with self._lock:
-            topic_map = self._client_topics.get(client_id)
-            if not topic_map:
+            client_topics = self._client_topics.get(client_id)
+            if not client_topics:
                 return []
 
             impacted_keys: set[SubscriptionKey] = set()
-            for topic in normalized_topics:
-                keys = topic_map.pop(topic, None)
+            for topic in canonical_topics:
+                keys = client_topics.pop(topic, None)
                 if not keys:
                     continue
                 impacted_keys.update(keys)
 
-            if not topic_map:
+            if not client_topics:
                 self._client_topics.pop(client_id, None)
 
             client_keys = self._client_keys.get(client_id)
@@ -444,7 +445,7 @@ class MarketSubscriptionCoordinator:
                 if key not in client_keys:
                     continue
                 still_has_topic = any(
-                    key in keys for keys in topic_map.values()
+                    key in keys for keys in client_topics.values()
                 )
                 if still_has_topic:
                     continue

@@ -147,6 +147,77 @@ async def test_coordinator_reuses_and_stops_subscriptions() -> None:
 
 
 @pytest.mark.anyio()
+async def test_unsubscribe_retains_other_symbol_topics() -> None:
+    calls: dict[str, int] = defaultdict(int)
+    stopped: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/market/subscription":
+            calls["list"] += 1
+            return httpx.Response(200, json=[])
+        if path == "/market/subscription/start":
+            calls["start"] += 1
+            payload = json.loads(request.content.decode())
+            symbol = payload["symbol"]
+            subscription_id = f"sub-{symbol}"
+            response: dict[str, Any] = {
+                "subscription_id": subscription_id,
+                "status": "created",
+                "historical_bars": [],
+                "latest_dom": None,
+                "latest_ticker": {
+                    "subscription_id": subscription_id,
+                    "symbol": symbol,
+                    "timestamp": "2024-01-01T00:00:00+00:00",
+                    "last": 100.0,
+                },
+                "latest_bar": None,
+            }
+            return httpx.Response(200, json=response)
+        if path == "/market/subscription/stop":
+            calls["stop"] += 1
+            payload = json.loads(request.content.decode())
+            stopped.append(payload["subscription_id"])
+            return httpx.Response(202, json={"subscription_id": payload["subscription_id"]})
+        raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+    transport = httpx.MockTransport(handler)
+    client = MarketDataServiceClient("http://market", transport=transport)
+    coordinator = MarketSubscriptionCoordinator(client)
+
+    first = await coordinator.subscribe(
+        "client-a",
+        symbol="ES",
+        timeframe=None,
+        topics=["market.ticker-ES"],
+    )
+    assert first is not None
+
+    second = await coordinator.subscribe(
+        "client-a",
+        symbol="MES",
+        timeframe=None,
+        topics=["market.ticker-MES"],
+    )
+    assert second is not None
+
+    released = await coordinator.unsubscribe("client-a", ["market.ticker-MES"])
+    assert released == [second.record.subscription_id]
+    assert calls["stop"] == 1
+    remaining_topics = coordinator._client_topics.get("client-a", {})
+    assert "market.ticker-ES" in remaining_topics
+    assert "market.ticker-MES" not in remaining_topics
+
+    released_again = await coordinator.unsubscribe("client-a", ["market.ticker-ES"])
+    assert released_again == [first.record.subscription_id]
+    assert calls["stop"] == 2
+    assert stopped == [second.record.subscription_id, first.record.subscription_id]
+
+    await client.aclose()
+
+
+@pytest.mark.anyio()
 async def test_coordinator_fetches_snapshots_when_missing() -> None:
     calls: dict[str, int] = defaultdict(int)
 
