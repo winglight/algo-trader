@@ -23,6 +23,7 @@ __all__ = [
     "OptimizerJobResultPayload",
     "OptimizerJobResultResponse",
     "OptimizerTaskStopResponse",
+    "OptimizerTaskDeleteResponse",
     "OptimizerParameterSpacePayload",
     "OptimizerPlanPayload",
     "OptimizerPlanListResponse",
@@ -385,6 +386,16 @@ class OptimizerTaskStopResponse(BaseModel):
     )
 
 
+class OptimizerTaskDeleteResponse(BaseModel):
+    """Response payload describing the outcome of a delete request."""
+
+    deleted: bool = Field(..., description="Whether the job was deleted downstream")
+    status: str | None = Field(
+        None,
+        description="Optional downstream status associated with the deletion",
+    )
+
+
 class OptimizerMetadataResponse(BaseModel):
     """Describes available metrics, algorithms and defaults for optimisation."""
 
@@ -658,6 +669,19 @@ class OptimizerServiceClient:
                 "Optimizer service returned an unexpected payload",
             )
         return OptimizerTaskStopResponse.model_validate(response)
+
+    async def delete_job(self, job_id: str) -> bool:
+        """Delete an optimizer job by identifier."""
+
+        response = await self._request("DELETE", f"/optimizer/tasks/{job_id}")
+        if isinstance(response, Mapping):
+            deleted = response.get("deleted")
+            if isinstance(deleted, bool):
+                return deleted
+        raise OptimizerServiceResponseError(
+            502,
+            "Optimizer service returned an unexpected payload",
+        )
 
     async def get_dom_coverage(
         self, symbol: str, *, limit: int | None = None

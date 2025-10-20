@@ -75,7 +75,9 @@ def _create_test_client() -> tuple[TestClient, DummyPublisher, ImmediateEngine, 
     async def setup_schema() -> None:
         async with engine.begin() as session:
             await session.execute(OPTIMIZER_JOBS_SCHEMA)
-            await session.execute(OPTIMIZER_PLANS_SCHEMA)
+            await session.execute(
+                OPTIMIZER_PLANS_SCHEMA.replace("AUTO_INCREMENT", "AUTOINCREMENT")
+            )
 
     asyncio.run(setup_schema())
 
@@ -143,6 +145,13 @@ def test_optimizer_application_endpoints() -> None:
         assert result_data.get("job_id", job_id) == job_id
         assert result_data["result"]["metrics"]["score"] == 6
         assert result_data["plan_id"] == "app-plan"
+
+        delete_response = client.delete(f"/optimizer/tasks/{job_id}")
+        assert delete_response.status_code == 200
+        assert delete_response.json() == {"deleted": True, "status": "deleted"}
+
+        missing_after_delete = client.get(f"/optimizer/tasks/{job_id}")
+        assert missing_after_delete.status_code == 404
 
     assert any(channel == "optimizer.progress" for channel, _ in publisher.messages)
     assert any(channel == "optimizer.result" for channel, _ in publisher.messages)
