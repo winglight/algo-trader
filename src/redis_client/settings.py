@@ -28,7 +28,7 @@ class RedisSettings:
     password: str | None = None
     use_ssl: bool = False
     decode_responses: bool = False
-    socket_timeout: float | None = 5.0
+    socket_timeout: float | None = None
     health_check_interval: float = 30.0
     extra_options: MutableMapping[str, Any] = field(default_factory=dict)
 
@@ -42,8 +42,9 @@ class RedisSettings:
             "password": self.password,
             "ssl": self.use_ssl,
             "decode_responses": self.decode_responses,
-            "socket_timeout": self.socket_timeout,
             "health_check_interval": self.health_check_interval,
         }
+        if self.socket_timeout is not None:
+            options["socket_timeout"] = self.socket_timeout
         options.update(self.extra_options)
         return options
