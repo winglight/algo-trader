@@ -244,10 +244,15 @@ def _build_subscription_ack(details: SubscriptionDetails) -> dict[str, object]:
             prepared["metadata"] = metadata
         else:
             prepared.pop("metadata", None)
-        if record.symbol and "symbol" not in prepared:
-            prepared["symbol"] = record.symbol
-        if record.sec_type and "sec_type" not in prepared:
-            prepared["sec_type"] = record.sec_type
+        identity_fields: dict[str, Any] = {
+            "symbol": record.symbol,
+            "sec_type": record.sec_type,
+            "subscription_id": record.subscription_id,
+            "timeframe": record.timeframe,
+        }
+        for key, value in identity_fields.items():
+            if value is not None:
+                prepared[key] = value
         return prepared
 
     dom_snapshot = _prepare_snapshot("dom")
@@ -311,12 +316,27 @@ def _build_subscription_ack(details: SubscriptionDetails) -> dict[str, object]:
         history_payload = {
             "bars": history,
             "metadata": history_metadata,
+            "subscription_id": record.subscription_id,
         }
+        if record.symbol:
+            history_payload["symbol"] = record.symbol
+        if record.sec_type:
+            history_payload["sec_type"] = record.sec_type
+        if record.timeframe is not None:
+            history_payload["timeframe"] = record.timeframe
         normalized_history = _ensure_market_payload_normalized(
             "market.bar",
             history_payload,
         )
         if isinstance(normalized_history, Mapping):
+            normalized_history = dict(normalized_history)
+            if record.symbol:
+                normalized_history["symbol"] = record.symbol
+            if record.sec_type:
+                normalized_history["sec_type"] = record.sec_type
+            normalized_history["subscription_id"] = record.subscription_id
+            if record.timeframe is not None:
+                normalized_history["timeframe"] = record.timeframe
             bars = normalized_history.get("bars")
             if isinstance(bars, Sequence):
                 symbol = (
