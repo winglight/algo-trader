@@ -255,31 +255,37 @@ def _build_subscription_ack(details: SubscriptionDetails) -> dict[str, object]:
                 prepared[key] = value
         return prepared
 
+    base_snapshots: dict[str, Any] = {}
+
     dom_snapshot = _prepare_snapshot("dom")
     if dom_snapshot is not None:
-        snapshots["market.dom"] = _ensure_market_payload_normalized(
+        base_snapshots["market.dom"] = _ensure_market_payload_normalized(
             "market.dom",
             dom_snapshot,
         )
-        snapshots["market.depth"] = _ensure_market_payload_normalized(
+        base_snapshots["market.depth"] = _ensure_market_payload_normalized(
             "market.depth",
             dom_snapshot,
         )
 
     ticker_snapshot = _prepare_snapshot("ticker")
     if ticker_snapshot is not None:
-        snapshots["market.ticker"] = _ensure_market_payload_normalized(
+        base_snapshots["market.ticker"] = _ensure_market_payload_normalized(
             "market.ticker",
             ticker_snapshot,
         )
 
     bar_snapshot = _prepare_snapshot("bars")
     if bar_snapshot is not None:
-        snapshots["market.bar"] = _ensure_market_payload_normalized(
+        base_snapshots["market.bar"] = _ensure_market_payload_normalized(
             "market.bar",
             bar_snapshot,
         )
-        bar_metadata = snapshots["market.bar"].get("metadata")
+        bar_payload = base_snapshots.get("market.bar")
+        if isinstance(bar_payload, Mapping):
+            bar_metadata = bar_payload.get("metadata")
+        else:
+            bar_metadata = record.metadata
     else:
         bar_metadata = record.metadata
 
@@ -307,6 +313,7 @@ def _build_subscription_ack(details: SubscriptionDetails) -> dict[str, object]:
         return normalized_entries
 
     history = snapshots_payload.get("historical_bars")
+    history_snapshot: Any | None = None
     if history is not None:
         history_metadata: dict[str, Any] = {}
         if isinstance(record.metadata, Mapping):
@@ -340,31 +347,45 @@ def _build_subscription_ack(details: SubscriptionDetails) -> dict[str, object]:
             bars = normalized_history.get("bars")
             if isinstance(bars, Sequence):
                 symbol = (
-                    snapshots.get("market.bar", {}).get("symbol")
-                    if isinstance(snapshots.get("market.bar"), Mapping)
+                    base_snapshots.get("market.bar", {}).get("symbol")
+                    if isinstance(base_snapshots.get("market.bar"), Mapping)
                     else record.symbol
                 )
                 sec_type = (
-                    snapshots.get("market.bar", {}).get("sec_type")
-                    if isinstance(snapshots.get("market.bar"), Mapping)
+                    base_snapshots.get("market.bar", {}).get("sec_type")
+                    if isinstance(base_snapshots.get("market.bar"), Mapping)
                     else record.sec_type
                 )
-                snapshots["historical_bars"] = _normalize_history_bars(
+                history_snapshot = _normalize_history_bars(
                     bars,
                     symbol=symbol if isinstance(symbol, str) else record.symbol,
                     sec_type=sec_type if isinstance(sec_type, str) else record.sec_type,
                     metadata=history_metadata,
                 )
             else:
-                snapshots["historical_bars"] = history
+                history_snapshot = history
         else:
-            snapshots["historical_bars"] = history
-    if snapshots:
-        payload["snapshots"] = _json_safe(snapshots)
+            history_snapshot = history
+
+    topic_snapshots: dict[str, Any] = {}
+    if details.topic_map:
+        for topic in sorted(details.topic_map):
+            base_topic = details.topic_map[topic]
+            snapshot_payload = base_snapshots.get(base_topic)
+            if snapshot_payload is None:
+                continue
+            topic_snapshots[topic] = snapshot_payload
+    if history_snapshot is not None:
+        topic_snapshots["historical_bars"] = history_snapshot
+
+    payload["topics"] = sorted(details.topics)
+
+    if topic_snapshots:
+        payload["snapshots"] = _json_safe(topic_snapshots)
         LOGGER.info(
             "Including snapshot keys for subscription %s: %s",
             record.subscription_id,
-            ", ".join(sorted(snapshots.keys())),
+            ", ".join(sorted(topic_snapshots.keys())),
         )
 
     return payload
