@@ -111,6 +111,7 @@ class IBAsyncClient:
         self._trade_update_handler: Callable[[TradeUpdate], Awaitable[None]] | None = None
         self._order_status_listener: Callable[..., None] | None = None
         self._exec_details_listener: Callable[..., None] | None = None
+        self._commission_report_listener: Callable[..., None] | None = None
 
     @property
     def is_connected(self) -> bool:
@@ -1147,6 +1148,20 @@ class IBAsyncClient:
                 else:
                     self._exec_details_listener = _handle_exec_details
 
+        if self._commission_report_listener is None:
+            commission_event = getattr(ib, "commissionReportEvent", None)
+            if commission_event is not None:
+
+                def _handle_commission_report(*args: Any) -> None:
+                    self._on_commission_report_event(*args)
+
+                try:
+                    commission_event += _handle_commission_report  # type: ignore[operator]
+                except Exception:  # pragma: no cover - event binding failures
+                    LOGGER.exception("Failed to attach commissionReportEvent handler")
+                else:
+                    self._commission_report_listener = _handle_commission_report
+
     def _remove_order_listeners(self, ib: IB) -> None:
         if self._order_status_listener is not None:
             order_status_event = getattr(ib, "orderStatusEvent", None)
@@ -1161,6 +1176,13 @@ class IBAsyncClient:
                 with suppress(Exception):
                     exec_details_event -= self._exec_details_listener  # type: ignore[operator]
             self._exec_details_listener = None
+
+        if self._commission_report_listener is not None:
+            commission_event = getattr(ib, "commissionReportEvent", None)
+            if commission_event is not None:
+                with suppress(Exception):
+                    commission_event -= self._commission_report_listener  # type: ignore[operator]
+            self._commission_report_listener = None
 
     def _dispatch_trade_update(self, update: TradeUpdate) -> None:
         handler = self._trade_update_handler
@@ -1258,6 +1280,57 @@ class IBAsyncClient:
             event_time=datetime.now(timezone.utc),
             message=message,
         )
+        self._dispatch_trade_update(update)
+
+    def _on_commission_report_event(self, *args: Any) -> None:
+        if not args:
+            return
+
+        trade: Any | None = None
+        fill: Any | None = None
+
+        for arg in args:
+            if trade is None and hasattr(arg, "orderStatus"):
+                trade = arg
+                continue
+            if fill is None and (
+                hasattr(arg, "execution") or hasattr(arg, "commissionReport")
+            ):
+                fill = arg
+
+        if trade is None:
+            return
+
+        update = _trade_to_update(trade, "commissionReportEvent", fill=fill)
+
+        status = getattr(trade, "orderStatus", None)
+        commission_report = getattr(trade, "commissionReport", None)
+        fill_report = getattr(fill, "commissionReport", None) if fill is not None else None
+
+        def _has_numeric(container: Any, attr: str) -> bool:
+            return _optional_float(_safe_get(container, attr)) is not None
+
+        if not (
+            _has_numeric(status, "commission")
+            or _has_numeric(commission_report, "commission")
+            or _has_numeric(fill_report, "commission")
+        ):
+            update.commission = None
+
+        if not (
+            _has_numeric(status, "realizedPNL")
+            or _has_numeric(commission_report, "realizedPNL")
+            or _has_numeric(fill_report, "realizedPNL")
+        ):
+            update.realized_pnl = None
+
+        if not (
+            _has_numeric(status, "unrealizedPNL")
+            or _has_numeric(commission_report, "unrealizedPNL")
+            or _has_numeric(fill_report, "unrealizedPNL")
+        ):
+            update.unrealized_pnl = None
+
         self._dispatch_trade_update(update)
 
     def _on_exec_details_event(self, *args: Any) -> None:
