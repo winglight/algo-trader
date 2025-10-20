@@ -17,6 +17,7 @@ from src.market_data import (
 )
 from src.market_data.service import _infer_future_expiry, _format_ib_timestamp
 from src.ib.client import _build_realtime_price
+from src.ib.exceptions import IBMarketDataError
 from src.ib.market_data import DOMLevel, DOMSnapshot, HistoricalBar, RealTimePrice
 
 
@@ -159,6 +160,25 @@ class FakeIBClient:
 
     async def stop_bars(self, contract: object) -> None:
         await self.bar_streams[contract].put(_STOP)
+
+
+class UnsupportedDepthIBClient:
+    def __init__(self) -> None:
+        self.connected = False
+        self.stream_market_depth_calls: list[tuple[object, int | None]] = []
+
+    async def connect(self) -> None:
+        self.connected = True
+
+    async def disconnect(self) -> None:
+        self.connected = False
+
+    async def stream_market_depth(self, contract: object, *, depth: int | None = None):
+        self.stream_market_depth_calls.append((contract, depth))
+        cause = RuntimeError("Error 10092: deep market data is not supported")
+        raise IBMarketDataError("Failed to subscribe to market depth") from cause
+        if False:  # pragma: no cover - satisfy async generator constraints
+            yield None
 
 
 def test_subscription_resolved_bar_size_uses_metadata_timeframe(
@@ -525,6 +545,66 @@ async def test_market_data_service_publishes_depth_and_price(
     latest_price = await service.get_latest_price(price_id)
     assert latest_dom == dom_payload
     assert latest_price == price_payload
+
+    await service.shutdown()
+
+
+@pytest.mark.anyio
+async def test_dom_stream_publishes_placeholder_when_depth_unsupported(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {
+            "MARKET_DATA_REDIS_DOM_CHANNEL": "market.dom",
+            "MARKET_DATA_REDIS_CHANNEL_PREFIX": "md.",
+            "MARKET_DATA_AUTO_RESTART": True,
+            "MARKET_DATA_RESTART_DELAY_SECONDS": 0.01,
+        }
+    )
+    publisher = RecordingPublisher()
+    fake_ib = UnsupportedDepthIBClient()
+    service = MarketDataService(
+        settings,
+        ib_client_factory=lambda: fake_ib,
+        publisher=publisher,
+    )
+
+    subscription = MarketDataSubscription(
+        symbol="ES",
+        sec_type="FUT",
+        exchange="CME",
+        currency="USD",
+        contract=SimpleNamespace(conId=1),
+        enable_ticker=False,
+        enable_bars=False,
+        depth_rows=3,
+    )
+
+    result = await service.upsert_subscription(subscription)
+    sub_id = result.subscription_id
+
+    async def wait_for_placeholder() -> None:
+        while not publisher.messages:
+            await asyncio.sleep(0.01)
+
+    await asyncio.wait_for(wait_for_placeholder(), 0.5)
+
+    assert len(publisher.messages) == 1
+    channel, payload = publisher.messages[0]
+    expected_channel = subscription.dom_channel_name(settings)
+    assert channel == expected_channel
+    assert payload["subscription_id"] == sub_id
+    assert payload["symbol"] == subscription.symbol
+    assert payload["status"] == "no_data"
+    assert payload["reason"] == "ib_dom_unsupported"
+    assert payload["depth"] == 3
+
+    await asyncio.sleep(0.05)
+
+    assert len(fake_ib.stream_market_depth_calls) == 1
+
+    latest_dom = await service.get_latest_dom(sub_id)
+    assert latest_dom == payload
 
     await service.shutdown()
 

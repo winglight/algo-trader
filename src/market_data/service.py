@@ -28,6 +28,7 @@ from ib_async import (
 )
 
 from ..ib.client import IBAsyncClient
+from ..ib.exceptions import IBMarketDataError
 from ..ib.market_data import DOMLevel, DOMSnapshot, HistoricalBar, RealTimePrice
 from ..redis_client.pubsub import PubSubChannel
 from .config import MarketDataServiceSettings, MarketDataSubscription
@@ -492,27 +493,85 @@ class _SubscriptionHandle:
 
     async def _run_dom_stream(self) -> None:
         depth = self.config.depth_rows or self.service.settings.default_depth_rows
-        while True:
-            client = await self.service._ensure_ib_client()
-            try:
-                contract = await self.ensure_contract()
-                async with aclosing(
-                    client.stream_market_depth(contract, depth=depth)
-                ) as stream:
-                    async for snapshot in stream:
-                        await self.service._handle_dom_snapshot(self, snapshot)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                LOGGER.exception("Depth stream failed for %s", self.config.subscription_id)
-                if not self.config.should_auto_restart(self.service.settings):
-                    break
-                await asyncio.sleep(max(0.1, self.config.restart_delay(self.service.settings)))
-                continue
-            else:
-                if not self.config.should_auto_restart(self.service.settings):
-                    break
-                await asyncio.sleep(max(0.1, self.config.restart_delay(self.service.settings)))
+
+        def _detect_dom_unsupported(exc: BaseException) -> str | None:
+            markers = ("Error 10092", "deep market data is not supported")
+            seen_ids: set[int] = set()
+            current: BaseException | None = exc
+            while current is not None and id(current) not in seen_ids:
+                message = str(current)
+                for marker in markers:
+                    if marker.lower() in message.lower():
+                        return message
+                seen_ids.add(id(current))
+                if current.__cause__ is not None:
+                    current = current.__cause__
+                elif current.__context__ is not None:
+                    current = current.__context__
+                else:
+                    current = None
+            return None
+
+        try:
+            while True:
+                client = await self.service._ensure_ib_client()
+                try:
+                    contract = await self.ensure_contract()
+                    async with aclosing(
+                        client.stream_market_depth(contract, depth=depth)
+                    ) as stream:
+                        async for snapshot in stream:
+                            await self.service._handle_dom_snapshot(self, snapshot)
+                except asyncio.CancelledError:
+                    raise
+                except IBMarketDataError as exc:
+                    unsupported_detail = _detect_dom_unsupported(exc)
+                    if unsupported_detail:
+                        LOGGER.warning(
+                            "Depth stream unsupported for %s (%s): %s",
+                            self.config.subscription_id,
+                            self.config.symbol,
+                            unsupported_detail,
+                        )
+                        placeholder = self.service._build_placeholder_snapshot(
+                            self.config,
+                            kind="dom",
+                            reason="ib_dom_unsupported",
+                        )
+                        async with self.service._state_lock:
+                            self.service._latest_dom[
+                                self.config.subscription_id
+                            ] = dict(placeholder)
+                        await self.service._publish(
+                            self.config.dom_channel_name(self.service.settings),
+                            placeholder,
+                        )
+                        break
+                    LOGGER.exception(
+                        "Depth stream failed for %s", self.config.subscription_id
+                    )
+                    if not self.config.should_auto_restart(self.service.settings):
+                        break
+                    await asyncio.sleep(
+                        max(0.1, self.config.restart_delay(self.service.settings))
+                    )
+                    continue
+                except Exception:
+                    LOGGER.exception("Depth stream failed for %s", self.config.subscription_id)
+                    if not self.config.should_auto_restart(self.service.settings):
+                        break
+                    await asyncio.sleep(
+                        max(0.1, self.config.restart_delay(self.service.settings))
+                    )
+                    continue
+                else:
+                    if not self.config.should_auto_restart(self.service.settings):
+                        break
+                    await asyncio.sleep(
+                        max(0.1, self.config.restart_delay(self.service.settings))
+                    )
+        finally:
+            self.dom_task = None
 
     async def _run_price_stream(self) -> None:
         snapshot_flag = False
