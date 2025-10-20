@@ -161,8 +161,13 @@ async def test_stream_manager_polls_and_broadcasts_active_topics(
     )
     details = SubscriptionDetails(
         record=record,
-        topics={"market.dom", "market.ticker", "market.bar"},
+        topics={"market.dom-ES", "market.ticker-ES", "market.bar-ES"},
         snapshots={},
+        topic_map={
+            "market.dom-ES": "market.dom",
+            "market.ticker-ES": "market.ticker",
+            "market.bar-ES": "market.bar",
+        },
     )
 
     await manager.register_subscription("client-a", details)
@@ -176,9 +181,9 @@ async def test_stream_manager_polls_and_broadcasts_active_topics(
     await asyncio.sleep(0.01)
 
     assert {event for event, _ in hub.events} >= {
-        "market.dom",
-        "market.ticker",
-        "market.bar",
+        "market.dom-ES",
+        "market.ticker-ES",
+        "market.bar-ES",
     }
     assert coordinator.snapshots["ES-1M"]["dom"]["subscription_id"] == "ES-1M"
     assert coordinator.snapshots["ES-1M"]["ticker"]["subscription_id"] == "ES-1M"
@@ -213,8 +218,9 @@ async def test_stream_manager_stops_when_topics_removed(anyio_backend: str) -> N
     )
     details = SubscriptionDetails(
         record=record,
-        topics={"market.dom"},
+        topics={"market.dom-MNQ"},
         snapshots={},
+        topic_map={"market.dom-MNQ": "market.dom"},
     )
 
     await manager.register_subscription("client-b", details)
@@ -224,7 +230,7 @@ async def test_stream_manager_stops_when_topics_removed(anyio_backend: str) -> N
     first_snapshot = coordinator.snapshots["MNQ-1M"]["dom"]
     initial_event_count = len(hub.events)
 
-    await manager.remove_topics("client-b", {"market.dom"})
+    await manager.remove_topics("client-b", {"market.dom-MNQ"})
     await asyncio.sleep(0.15)
 
     assert client.calls[("dom", "MNQ-1M")] == dom_calls
@@ -268,8 +274,13 @@ async def test_stream_manager_adapts_poll_interval(anyio_backend: str) -> None:
     )
     details = SubscriptionDetails(
         record=record,
-        topics={"market.dom", "market.ticker", "market.bar"},
+        topics={"market.dom-CL", "market.ticker-CL", "market.bar-CL"},
         snapshots={},
+        topic_map={
+            "market.dom-CL": "market.dom",
+            "market.ticker-CL": "market.ticker",
+            "market.bar-CL": "market.bar",
+        },
     )
 
     await manager.register_subscription("client-c", details)

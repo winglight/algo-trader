@@ -30,6 +30,8 @@ _RELEVANT_TOPICS = {
     "market.bar",
 }
 
+MARKET_SYMBOL_TOPICS = frozenset(_RELEVANT_TOPICS)
+
 _TOPIC_FEATURE = {
     "market.dom": "dom",
     "market.depth": "dom",
@@ -42,6 +44,50 @@ _TICKER_THROTTLE_SECONDS = 0.25
 _BAR_THROTTLE_SECONDS = 1.0
 
 _VALID_SYMBOL_PATTERN = re.compile(r"^[A-Z0-9._/-]+$")
+
+
+@dataclass(slots=True, frozen=True)
+class ParsedTopic:
+    """Representation of a client-provided topic identifier."""
+
+    base: str
+    symbol: str | None
+
+
+def parse_market_topic(topic: str) -> ParsedTopic | None:
+    """Return the base topic and optional symbol suffix for ``topic``."""
+
+    if not isinstance(topic, str):
+        return None
+    candidate = topic.strip()
+    if not candidate:
+        return None
+    base, sep, remainder = candidate.partition("-")
+    if not base:
+        return None
+    symbol = remainder.strip() if sep else None
+    if symbol == "":
+        symbol = None
+    return ParsedTopic(base=base, symbol=symbol)
+
+
+def _extract_relevant_topic_map(topics: Iterable[str]) -> dict[str, str]:
+    """Map original topic strings to their market data base topics."""
+
+    mapping: dict[str, str] = {}
+    for topic in topics:
+        parsed = parse_market_topic(topic)
+        if parsed is None:
+            continue
+        if parsed.base not in _RELEVANT_TOPICS:
+            continue
+        canonical = topic.strip()
+        if not canonical:
+            continue
+        if canonical in mapping:
+            continue
+        mapping[canonical] = parsed.base
+    return mapping
 
 
 @dataclass(slots=True, frozen=True)
@@ -97,6 +143,7 @@ class SubscriptionDetails:
     record: SubscriptionRecord
     topics: set[str]
     snapshots: dict[str, Any]
+    topic_map: dict[str, str] = field(default_factory=dict)
 
 
 class MarketSubscriptionCoordinator:
@@ -128,7 +175,8 @@ class MarketSubscriptionCoordinator:
     def topics_require_symbol(self, topics: Iterable[str]) -> bool:
         """Return ``True`` if any of the topics require a market data symbol."""
 
-        return any(topic in _RELEVANT_TOPICS for topic in topics)
+        relevant = _extract_relevant_topic_map(topics)
+        return any(base in _RELEVANT_TOPICS for base in relevant.values())
 
     def _owner_id(self, client_id: str) -> str:
         """Generate a stable owner identifier for the given client."""
@@ -180,11 +228,11 @@ class MarketSubscriptionCoordinator:
     ) -> SubscriptionDetails | None:
         """Start or reuse a downstream subscription for the requested topics."""
 
-        normalized_topics = {
-            topic for topic in topics if topic in _RELEVANT_TOPICS
-        }
-        if not normalized_topics:
+        topic_map = _extract_relevant_topic_map(topics)
+        if not topic_map:
             return None
+
+        normalized_topics = set(topic_map.values())
 
         await self.ensure_symbol_supported(symbol)
 
@@ -323,7 +371,12 @@ class MarketSubscriptionCoordinator:
                 record.timeframe,
             )
 
-        return SubscriptionDetails(record=record, topics=normalized_topics, snapshots=snapshots)
+        return SubscriptionDetails(
+            record=record,
+            topics=set(topic_map.keys()),
+            snapshots=snapshots,
+            topic_map=dict(topic_map),
+        )
 
     async def ensure_symbol_supported(self, symbol: str) -> None:
         """Validate the requested symbol before establishing subscriptions."""
@@ -360,9 +413,11 @@ class MarketSubscriptionCoordinator:
     async def unsubscribe(self, client_id: str, topics: Iterable[str]) -> list[str]:
         """Release subscriptions when the client unsubscribes from topics."""
 
-        normalized_topics = {topic for topic in topics if topic in _RELEVANT_TOPICS}
-        if not normalized_topics:
+        topic_map = _extract_relevant_topic_map(topics)
+        if not topic_map:
             return []
+
+        normalized_topics = set(topic_map.values())
 
         owner_id = self._owner_id(client_id)
         to_release: list[tuple[str, str]] = []
