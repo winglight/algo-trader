@@ -46,6 +46,11 @@ class DummyQueue:
         self.requeue_called = True
 
 
+class DummyMarketDataClient:
+    async def aclose(self) -> None:  # pragma: no cover - simple stub
+        return None
+
+
 class InMemoryServiceDiscovery(ServiceDiscovery):
     def __init__(self) -> None:
         self.instances: dict[str, ServiceInstance] = {}
@@ -161,6 +166,58 @@ def test_create_app_initializes_resources() -> None:
     assert dependencies["database"] is True
     assert dependencies["queues"] is True
     assert isinstance(payload["timestamp"], str)
+
+
+@pytest.mark.asyncio
+async def test_market_stream_manager_disabled_with_redis_by_default() -> None:
+    redis_manager = DummyRedisManager()
+    resources = AppResources(
+        redis_manager=redis_manager,
+        market_data_client=DummyMarketDataClient(),
+    )
+    settings = AppSettings(
+        service_discovery_enabled=False,
+        market_data_service_url=None,
+    )
+
+    app = create_app(settings=settings, resources=resources)
+
+    async with app.router.lifespan_context(app):
+        assert app.state.market_stream_manager is None
+        assert app.state.settings.enable_market_data_polling is False
+
+
+@pytest.mark.asyncio
+async def test_market_stream_manager_respects_explicit_enable_flag() -> None:
+    redis_manager = DummyRedisManager()
+    resources = AppResources(
+        redis_manager=redis_manager,
+        market_data_client=DummyMarketDataClient(),
+    )
+    settings = AppSettings(
+        service_discovery_enabled=False,
+        enable_market_data_polling=True,
+    )
+
+    app = create_app(settings=settings, resources=resources)
+
+    async with app.router.lifespan_context(app):
+        assert app.state.market_stream_manager is not None
+        assert app.state.settings.enable_market_data_polling is True
+
+
+@pytest.mark.asyncio
+async def test_market_stream_manager_enabled_without_redis() -> None:
+    resources = AppResources(
+        market_data_client=DummyMarketDataClient(),
+    )
+    settings = AppSettings(service_discovery_enabled=False)
+
+    app = create_app(settings=settings, resources=resources)
+
+    async with app.router.lifespan_context(app):
+        assert app.state.market_stream_manager is not None
+        assert app.state.settings.enable_market_data_polling is True
 
 
 def test_create_app_auto_configures_redis_from_env(
