@@ -1359,6 +1359,44 @@ async def test_get_latest_dom_snapshot_returns_placeholder_on_no_data(
 
 
 @pytest.mark.anyio
+async def test_get_latest_dom_snapshot_returns_placeholder_on_unsupported(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {
+            "MARKET_DATA_AUTO_RESTART": False,
+            "MARKET_DATA_DEFAULT_DEPTH_ROWS": 5,
+        }
+    )
+    fake_ib = UnsupportedDepthIBClient(
+        "Error 10089: Market depth data is not enabled for this account"
+    )
+    service = MarketDataService(
+        settings,
+        ib_client_factory=lambda: fake_ib,
+        contract_resolver=lambda config: f"{config.symbol.upper()}-CONTRACT",
+    )
+
+    result = await service.get_latest_dom_by_symbol(
+        "ES",
+        sec_type="FUT",
+        exchange="CME",
+        ensure_snapshot=True,
+        depth_rows=5,
+    )
+
+    assert result["status"] == "no_data"
+    assert result["reason"] == "ib_dom_unsupported"
+    assert result["subscription_id"] == "ES"
+    assert result["symbol"] == "ES"
+    assert result["bids"] == []
+    assert result["asks"] == []
+    assert result["depth"] == 5
+
+    await service.shutdown()
+
+
+@pytest.mark.anyio
 async def test_get_latest_ticker_snapshot_returns_placeholder_on_no_data(
     market_data_service_settings_factory,
 ) -> None:
