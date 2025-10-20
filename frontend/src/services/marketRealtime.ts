@@ -23,6 +23,7 @@ import {
 } from '@store/slices/marketSlice';
 import { updatePositionPricing } from '@store/slices/accountSlice';
 import { logout } from '@store/slices/authSlice';
+import { addToast } from '@store/slices/toastSlice';
 import {
   normalizeBarEventPayload,
   normalizeDepthPayload,
@@ -106,6 +107,20 @@ const DEFAULT_SUBSCRIPTION_TOPICS = [
   'market.bar'
 ] as const;
 
+const KNOWN_TOPIC_BASES = [
+  'market.dom',
+  'market.depth',
+  'market.ticker',
+  'market.bar',
+  'market.kline',
+  'dom',
+  'depth',
+  'ticker',
+  'bar',
+  'bars',
+  'kline'
+] as const;
+
 const HEARTBEAT_INTERVAL_MS = 10000;
 const HEARTBEAT_TIMEOUT_MARGIN_MS = 10000;
 const HEARTBEAT_TIMEOUT_MS = MANAGED_WS_HEARTBEAT_INTERVAL_MS + HEARTBEAT_TIMEOUT_MARGIN_MS;
@@ -146,7 +161,7 @@ export class MarketRealtimeClient {
     this.timeframeProvider = options.timeframeProvider;
     this.durationProvider = options.durationProvider;
     this.symbolMetadataProvider = options.symbolMetadataProvider;
-    this.lastSubscribedTopics = this.getDefaultTopics();
+    this.lastSubscribedTopics = this.getDefaultTopics(this.symbolProvider());
   }
 
   async connect(options: { force?: boolean } = {}) {
@@ -178,7 +193,7 @@ export class MarketRealtimeClient {
     this.lastSubscribedTimeframe = null;
     this.lastRequestedSymbol = null;
     this.lastRequestedTimeframe = null;
-    this.lastSubscribedTopics = this.getDefaultTopics();
+    this.lastSubscribedTopics = this.getDefaultTopics(this.symbolProvider());
     this.lastSubscriptionRequestedAt = null;
     this.lastConnectionOpenedAt = null;
     emitMarketRealtimeMetric({ type: 'market.realtime.socket.closed', reason: 'manual' });
@@ -277,7 +292,9 @@ export class MarketRealtimeClient {
       return;
     }
     const timeframe = this.lastSubscribedTimeframe ?? this.timeframeProvider();
-    const topics = this.lastSubscribedTopics.length ? this.lastSubscribedTopics : this.getDefaultTopics();
+    const topics = this.lastSubscribedTopics.length
+      ? this.lastSubscribedTopics
+      : this.getDefaultTopics(symbol);
     this.log('heartbeat timeout detected, scheduling reconnect', {
       inactivityMs: elapsed,
       symbol,
@@ -556,7 +573,17 @@ export class MarketRealtimeClient {
       this.lastSubscribedTimeframe = timeframe;
     }
 
-    const resolvedTopics = topics.length ? topics : this.getDefaultTopics();
+    const resolvedTopics = Array.from(
+      new Set(
+        (topics.length
+          ? topics
+          : this.getDefaultTopics(effectiveSymbol ?? this.symbolProvider())
+        )
+          .filter((topic): topic is string => typeof topic === 'string')
+          .map((topic) => topic.trim())
+          .filter((topic) => Boolean(topic))
+      )
+    );
 
     this.dispatch(
       setMarketSubscriptionReady({
@@ -605,8 +632,13 @@ export class MarketRealtimeClient {
     }
   }
 
-  private getDefaultTopics(): string[] {
-    return Array.from(new Set(DEFAULT_SUBSCRIPTION_TOPICS));
+  private getDefaultTopics(rawSymbol?: string | null): string[] {
+    const symbol = typeof rawSymbol === 'string' ? rawSymbol.trim() : '';
+    const uniqueTopics = Array.from(new Set(DEFAULT_SUBSCRIPTION_TOPICS));
+    if (!symbol) {
+      return uniqueTopics;
+    }
+    return uniqueTopics.map((topic) => `${topic}-${symbol}`);
   }
 
   private ingestAckSnapshot(payload: SubscriptionAckPayload): AckSnapshotResult {
@@ -1050,17 +1082,83 @@ export class MarketRealtimeClient {
       return;
     }
     const eventPayload = this.resolveEventPayload(payload);
-    this.log('handling event', { event: eventName });
-    switch (eventName) {
+    const descriptor = this.parseTopicDescriptor(eventName);
+    const normalizedBase = descriptor.normalizedBaseTopic;
+    const topicSymbol = descriptor.topicSymbol?.trim() ?? null;
+    const payloadSymbol = this.extractPayloadSymbol(eventPayload);
+    const selectedSymbolRaw = this.symbolProvider();
+    const selectedSymbol = typeof selectedSymbolRaw === 'string' ? selectedSymbolRaw.trim() : '';
+    const expectedSymbol = selectedSymbol || this.lastSubscribedSymbol || '';
+    const normalizedSelectedSymbol = expectedSymbol ? expectedSymbol.toLowerCase() : null;
+    const normalizedTopicSymbol = topicSymbol ? topicSymbol.toLowerCase() : null;
+    const normalizedPayloadSymbol = payloadSymbol ? payloadSymbol.toLowerCase() : null;
+
+    const hasSymbolMismatch = (() => {
+      if (
+        normalizedTopicSymbol &&
+        normalizedPayloadSymbol &&
+        normalizedTopicSymbol !== normalizedPayloadSymbol
+      ) {
+        return true;
+      }
+      if (!normalizedSelectedSymbol) {
+        return false;
+      }
+      if (normalizedTopicSymbol && normalizedTopicSymbol !== normalizedSelectedSymbol) {
+        return true;
+      }
+      if (normalizedPayloadSymbol && normalizedPayloadSymbol !== normalizedSelectedSymbol) {
+        return true;
+      }
+      return false;
+    })();
+
+    if (hasSymbolMismatch) {
+      const observedSymbols = new Set<string>();
+      if (topicSymbol) {
+        observedSymbols.add(topicSymbol);
+      }
+      if (payloadSymbol) {
+        observedSymbols.add(payloadSymbol);
+      }
+      const observedSymbolText = observedSymbols.size
+        ? Array.from(observedSymbols).join(' / ')
+        : '未知';
+      const expectedSymbolText = expectedSymbol || '当前订阅标的';
+      const message = `收到标的 ${observedSymbolText} 的行情推送，与当前订阅 ${expectedSymbolText} 不符`;
+      this.dispatch(addToast({ message, variant: 'error', preventDuplicates: true }));
+      this.warn('ignoring event due to symbol mismatch', {
+        event: eventName,
+        topicSymbol,
+        payloadSymbol,
+        expectedSymbol: expectedSymbolText
+      });
+      return;
+    }
+
+    this.log('handling event', {
+      event: eventName,
+      topicSymbol,
+      payloadSymbol: payloadSymbol ?? null
+    });
+
+    switch (normalizedBase) {
       case 'market.depth':
       case 'market.dom':
-        this.handleDepthUpdate(eventPayload);
+      case 'depth':
+      case 'dom':
+        this.handleDepthUpdate(eventPayload, descriptor.baseTopic, topicSymbol);
         break;
       case 'market.ticker':
-        this.handleTickerUpdate(eventPayload);
+      case 'ticker':
+        this.handleTickerUpdate(eventPayload, descriptor.baseTopic, topicSymbol);
         break;
       case 'market.bar':
-        this.handleBarUpdate(eventPayload);
+      case 'market.kline':
+      case 'bar':
+      case 'bars':
+      case 'kline':
+        this.handleBarUpdate(eventPayload, descriptor.baseTopic, topicSymbol);
         break;
       default:
         this.log('ignoring event for unsupported topic', eventName);
@@ -1068,8 +1166,12 @@ export class MarketRealtimeClient {
     }
   }
 
-  private handleDepthUpdate(data: unknown) {
-    this.log('received depth payload', { data });
+  private handleDepthUpdate(data: unknown, baseTopic?: string | null, topicSymbol?: string | null) {
+    this.log('received depth payload', {
+      data,
+      baseTopic: baseTopic ?? null,
+      topicSymbol: topicSymbol ?? null
+    });
     const targetSymbol = this.symbolProvider();
     const snapshot = normalizeDepthPayload(data, targetSymbol);
     if (snapshot) {
@@ -1111,7 +1213,9 @@ export class MarketRealtimeClient {
     topics: string[],
     capabilities: Record<string, unknown> | null
   ): boolean {
-    const normalizedTopics = topics.map((topic) => topic.toLowerCase());
+    const normalizedTopics = topics
+      .map((topic) => this.parseTopicDescriptor(topic).normalizedBaseTopic)
+      .filter((topic): topic is string => Boolean(topic));
     if (normalizedTopics.some((topic) => topic === 'market.dom' || topic === 'market.depth')) {
       return true;
     }
@@ -1185,7 +1289,9 @@ export class MarketRealtimeClient {
     topics: string[],
     capabilities: Record<string, unknown> | null
   ): boolean {
-    const normalizedTopics = topics.map((topic) => topic.toLowerCase());
+    const normalizedTopics = topics
+      .map((topic) => this.parseTopicDescriptor(topic).normalizedBaseTopic)
+      .filter((topic): topic is string => Boolean(topic));
     if (
       normalizedTopics.some((topic) =>
         topic === 'market.bar' || topic === 'market.kline' || topic === 'bars' || topic === 'kline'
@@ -1264,8 +1370,12 @@ export class MarketRealtimeClient {
     return false;
   }
 
-  private handleTickerUpdate(data: unknown) {
-    this.log('received ticker payload', { data });
+  private handleTickerUpdate(data: unknown, baseTopic?: string | null, topicSymbol?: string | null) {
+    this.log('received ticker payload', {
+      data,
+      baseTopic: baseTopic ?? null,
+      topicSymbol: topicSymbol ?? null
+    });
     const targetSymbol = this.symbolProvider();
     const ticker = normalizeTickerPayload(data, targetSymbol);
     if (ticker) {
@@ -1328,8 +1438,12 @@ export class MarketRealtimeClient {
     return null;
   }
 
-  private handleBarUpdate(data: unknown) {
-    this.log('received bar payload', { data });
+  private handleBarUpdate(data: unknown, baseTopic?: string | null, topicSymbol?: string | null) {
+    this.log('received bar payload', {
+      data,
+      baseTopic: baseTopic ?? null,
+      topicSymbol: topicSymbol ?? null
+    });
     const symbol = this.symbolProvider();
     const timeframe = this.timeframeProvider();
     const window = resolveAggregationWindow(timeframe ?? null);
@@ -1494,15 +1608,14 @@ export class MarketRealtimeClient {
       return;
     }
 
-    const topics = this.getDefaultTopics();
-    if (!topics.length) {
-      this.log('no topics available for subscription');
-      return;
-    }
-
     const rawSymbol = this.symbolProvider();
     const symbol = typeof rawSymbol === 'string' ? rawSymbol.trim() : '';
     if (!symbol) {
+      return;
+    }
+    const topics = this.getDefaultTopics(symbol);
+    if (!topics.length) {
+      this.log('no topics available for subscription');
       return;
     }
     const normalizedSymbol = symbol || null;
@@ -1578,6 +1691,71 @@ export class MarketRealtimeClient {
       return payload.data;
     }
     return undefined;
+  }
+
+  private parseTopicDescriptor(topicName: string | null | undefined): {
+    baseTopic: string;
+    normalizedBaseTopic: string;
+    topicSymbol: string | null;
+  } {
+    if (typeof topicName !== 'string') {
+      return { baseTopic: '', normalizedBaseTopic: '', topicSymbol: null };
+    }
+    const trimmed = topicName.trim();
+    if (!trimmed) {
+      return { baseTopic: '', normalizedBaseTopic: '', topicSymbol: null };
+    }
+    const lower = trimmed.toLowerCase();
+    for (const base of KNOWN_TOPIC_BASES) {
+      const baseLower = base.toLowerCase();
+      if (lower === baseLower) {
+        return { baseTopic: base, normalizedBaseTopic: baseLower, topicSymbol: null };
+      }
+      const prefix = `${baseLower}-`;
+      if (lower.startsWith(prefix)) {
+        const suffix = trimmed.slice(base.length + 1);
+        return {
+          baseTopic: base,
+          normalizedBaseTopic: baseLower,
+          topicSymbol: suffix ? suffix.trim() : null
+        };
+      }
+    }
+    const hyphenIndex = trimmed.indexOf('-');
+    if (hyphenIndex > 0 && hyphenIndex < trimmed.length - 1) {
+      const baseTopic = trimmed.slice(0, hyphenIndex);
+      const symbol = trimmed.slice(hyphenIndex + 1);
+      return {
+        baseTopic,
+        normalizedBaseTopic: baseTopic.toLowerCase(),
+        topicSymbol: symbol ? symbol.trim() : null
+      };
+    }
+    return { baseTopic: trimmed, normalizedBaseTopic: lower, topicSymbol: null };
+  }
+
+  private extractPayloadSymbol(value: unknown): string | null {
+    if (!this.isRecord(value)) {
+      return null;
+    }
+    const record = value as Record<string, unknown>;
+    const direct = this.coerceString(record['symbol']);
+    if (direct) {
+      return direct;
+    }
+    if (this.isRecord(record['payload'])) {
+      const nested = this.coerceString((record['payload'] as Record<string, unknown>)['symbol']);
+      if (nested) {
+        return nested;
+      }
+    }
+    if (this.isRecord(record['data'])) {
+      const nested = this.coerceString((record['data'] as Record<string, unknown>)['symbol']);
+      if (nested) {
+        return nested;
+      }
+    }
+    return null;
   }
 
   private log(message: string, ...args: unknown[]) {
