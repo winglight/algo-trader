@@ -1,3 +1,6 @@
+import inspect
+
+import httpx
 import pytest
 
 from src.common.market_data.bootstrap import (
@@ -36,6 +39,12 @@ class StubMarketDataClient:
                 self.last_start_payloads.append(
                     {"owner_id": getattr(request, "owner_id", None)}
                 )
+        if inspect.iscoroutinefunction(behaviour):  # pragma: no cover - defensive
+            behaviour = await behaviour()
+        elif callable(behaviour):
+            behaviour = behaviour()
+        if inspect.isawaitable(behaviour):  # pragma: no cover - defensive
+            behaviour = await behaviour
         if isinstance(behaviour, Exception):
             raise behaviour
         return behaviour
@@ -48,6 +57,12 @@ class StubMarketDataClient:
         if owner_id is not None:
             payload["owner_id"] = owner_id
         self.last_stop_payloads.append(payload)
+        if inspect.iscoroutinefunction(behaviour):  # pragma: no cover - defensive
+            behaviour = await behaviour()
+        elif callable(behaviour):
+            behaviour = behaviour()
+        if inspect.isawaitable(behaviour):  # pragma: no cover - defensive
+            behaviour = await behaviour
         if isinstance(behaviour, Exception):
             raise behaviour
         return behaviour
@@ -86,6 +101,38 @@ async def test_bootstrapper_retries_start_subscription_on_timeout() -> None:
 
     key = next(iter(bootstrapper._subscriptions))  # type: ignore[attr-defined]
     assert bootstrapper._subscriptions[key].count == 1  # type: ignore[attr-defined]
+
+
+@pytest.mark.anyio
+async def test_bootstrapper_retries_start_subscription_on_request_error() -> None:
+    def raise_request_error():
+        connect_exc = httpx.ConnectError("connection reset")
+        raise MarketDataServiceUnavailable("connect error", retryable=True) from connect_exc
+
+    client = StubMarketDataClient(
+        start_behaviour=[
+            raise_request_error,
+            MarketDataSubscriptionResponse(subscription_id="ES-sub", status="created"),
+        ],
+        stop_behaviour=[MarketDataSubscriptionStopResponse(subscription_id="ES-sub")],
+    )
+    bootstrapper = MarketDataSubscriptionBootstrapper(
+        "http://example.com",
+        client=client,
+        retry_policy=RetryPolicy(max_attempts=3, initial_delay=0.0, backoff_multiplier=1.0),
+    )
+
+    result = await bootstrapper.ensure_subscription(
+        "owner",
+        "ES",
+        None,
+        {"dom": 0.1},
+    )
+
+    assert result.success
+    assert result.subscription_id == "ES-sub"
+    assert result.attempts == 2
+    assert client.start_calls == 2
 
 
 @pytest.mark.anyio
