@@ -78,9 +78,8 @@ function OrdersPage() {
       setOrderEntryOpen(false);
       setOrderEntrySymbol('');
       dispatch(resetOrderCreation());
-      void dispatch(fetchOrders({ page: ordersState.page }));
     }
-  }, [dispatch, orderEntryOpen, ordersState.createStatus, ordersState.page]);
+  }, [dispatch, orderEntryOpen, ordersState.createStatus]);
 
   const totalPages = useMemo(() => {
     if (ordersState.pageSize <= 0) {
@@ -177,9 +176,6 @@ function OrdersPage() {
   const handleCancelAll = useCallback(() => {
     dispatch(cancelAllOrders(undefined))
       .unwrap()
-      .then(() => {
-        void dispatch(fetchOrders({ page: 1 }));
-      })
       .catch(() => {
         // error state handled via slice
       });
