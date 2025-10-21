@@ -1,9 +1,15 @@
 import type { AppDispatch } from '@store/index';
 import { setConnectionStatus, setHeartbeat } from '@store/slices/realtimeSlice';
 import { logout } from '@store/slices/authSlice';
-import { upsertOrder, updateOrder } from '@store/slices/ordersSlice';
+import { setOrdersSnapshot, upsertOrder, updateOrder } from '@store/slices/ordersSlice';
 import { fetchOrders } from '@store/thunks/orders';
-import { mapOrderEventToChanges, mapOrderRecord, type OrderEventPayload } from './ordersApi';
+import type { FetchOrdersResult } from '@store/thunks/orders';
+import {
+  mapOrderEventToChanges,
+  mapOrderRecord,
+  type OrderEventPayload,
+  type OrderRecordPayload
+} from './ordersApi';
 import { refreshAccountPositions, refreshAccountSummary } from '@store/thunks/account';
 import {
   isAuthenticationFailureCloseEvent,
@@ -34,6 +40,50 @@ const DEFAULT_REFRESH_DEBOUNCE = 1200;
 
 const ORDER_STATUS_EVENTS = new Set(['filled', 'cancelled', 'canceled', 'apicancelled', 'rejected']);
 
+const parseOrdersSnapshot = (
+  payload: unknown,
+  fallbackTimestamp?: string
+): FetchOrdersResult | null => {
+  if (!payload || typeof payload !== 'object') {
+    return null;
+  }
+  const record = payload as Record<string, unknown>;
+  const rawItems = Array.isArray(record.items) ? record.items : [];
+  const items = rawItems
+    .filter((item): item is OrderRecordPayload => !!item && typeof item === 'object')
+    .map((item) => mapOrderRecord(item));
+  const total = typeof record.total === 'number' ? record.total : items.length;
+  const page = typeof record.page === 'number' ? record.page : 1;
+  const pageSizeCandidate =
+    typeof record.page_size === 'number'
+      ? record.page_size
+      : typeof record.pageSize === 'number'
+        ? record.pageSize
+        : items.length;
+  const pageSize = pageSizeCandidate > 0 ? pageSizeCandidate : items.length;
+  const hasNext =
+    typeof record.has_next === 'boolean'
+      ? record.has_next
+      : typeof record.hasNext === 'boolean'
+        ? record.hasNext
+        : false;
+  const receivedAtCandidate =
+    typeof record.received_at === 'string'
+      ? record.received_at
+      : typeof record.receivedAt === 'string'
+        ? record.receivedAt
+        : undefined;
+  const receivedAt = receivedAtCandidate ?? fallbackTimestamp ?? new Date().toISOString();
+  return {
+    items,
+    total,
+    page,
+    pageSize: pageSize > 0 ? pageSize : items.length,
+    hasNext,
+    receivedAt
+  };
+};
+
 const resolveOrderIdentifier = (payload: OrderEventPayload): string | null => {
   const candidates = [payload.id, payload.order_id, payload.client_order_id, payload.ib_order_id];
   for (const candidate of candidates) {
@@ -55,6 +105,7 @@ export class OrdersRealtimeClient {
   private refreshTimer: number | null = null;
   private accountRefreshTimer: number | null = null;
   private started = false;
+  private snapshotAvailable = false;
 
   private readonly dispatch: AppDispatch;
   private readonly tokenProvider: () => string | null;
@@ -73,15 +124,14 @@ export class OrdersRealtimeClient {
       return;
     }
     this.started = true;
+    this.snapshotAvailable = false;
     this.openSocket();
   }
 
   async disconnect() {
     this.started = false;
-    if (this.refreshTimer) {
-      window.clearTimeout(this.refreshTimer);
-      this.refreshTimer = null;
-    }
+    this.snapshotAvailable = false;
+    this.cancelPendingRefresh();
     if (this.accountRefreshTimer) {
       window.clearTimeout(this.accountRefreshTimer);
       this.accountRefreshTimer = null;
@@ -95,6 +145,8 @@ export class OrdersRealtimeClient {
     const token = this.tokenProvider();
     if (!token) {
       this.dispatch(setConnectionStatus({ channel: 'orders', status: 'disconnected' }));
+      this.snapshotAvailable = false;
+      this.cancelPendingRefresh();
       this.startPolling();
       return;
     }
@@ -106,7 +158,8 @@ export class OrdersRealtimeClient {
       onOpen: () => {
         this.dispatch(setConnectionStatus({ channel: 'orders', status: 'connected' }));
         this.stopPolling();
-        this.send({ action: 'subscribe', topics: ['orders.status', 'orders.fill'] });
+        this.snapshotAvailable = false;
+        this.send({ action: 'subscribe', topics: ['orders.status', 'orders.fill', 'orders.snapshot'] });
       },
       onMessage: (data) => {
         this.handleMessage(data);
@@ -120,6 +173,8 @@ export class OrdersRealtimeClient {
           return;
         }
         this.dispatch(setConnectionStatus({ channel: 'orders', status: 'disconnected' }));
+        this.snapshotAvailable = false;
+        this.cancelPendingRefresh();
         if (this.started) {
           this.startPolling();
         }
@@ -167,13 +222,20 @@ export class OrdersRealtimeClient {
   }
 
   private scheduleRefresh() {
-    if (this.refreshTimer) {
+    if (this.snapshotAvailable || this.refreshTimer) {
       return;
     }
     this.refreshTimer = window.setTimeout(() => {
       this.refreshTimer = null;
       void this.pollOnce();
     }, this.refreshDebounceMs);
+  }
+
+  private cancelPendingRefresh() {
+    if (this.refreshTimer) {
+      window.clearTimeout(this.refreshTimer);
+      this.refreshTimer = null;
+    }
   }
 
   private send(message: Record<string, unknown>) {
@@ -294,6 +356,7 @@ export class OrdersRealtimeClient {
 
     const payload = envelope.payload as OrderEventPayload | undefined;
     const timestamp = envelope.timestamp;
+    let heartbeatTimestamp = timestamp;
 
     switch (envelope.event) {
       case 'orders.status':
@@ -325,11 +388,23 @@ export class OrdersRealtimeClient {
           this.triggerAccountRefresh();
         }
         break;
+      case 'orders.snapshot':
+        {
+          const snapshot = parseOrdersSnapshot(payload, timestamp);
+          if (snapshot) {
+            this.snapshotAvailable = true;
+            this.cancelPendingRefresh();
+            this.stopPolling();
+            this.dispatch(setOrdersSnapshot(snapshot));
+            heartbeatTimestamp = snapshot.receivedAt;
+          }
+        }
+        break;
       default:
         break;
     }
 
-    this.markHeartbeat(timestamp);
+    this.markHeartbeat(heartbeatTimestamp);
   }
 
   private markHeartbeat(timestamp?: string) {
