@@ -92,9 +92,22 @@ const authSlice = createSlice({
         state.user = action.payload.user;
       })
       .addCase(initializeDashboard.rejected, (state, action) => {
-        state.status = 'unauthenticated';
         state.error = action.error.message;
-        state.showLoginDialog = true;
+
+        const message = action.error.message ?? '';
+        const requiresLogin =
+          !state.token ||
+          message.includes('请先登录') ||
+          message.includes('登录状态已过期');
+
+        if (requiresLogin) {
+          state.status = 'unauthenticated';
+          state.token = null;
+          state.user = null;
+          state.showLoginDialog = true;
+        } else {
+          state.status = 'authenticated';
+        }
       });
   }
 });
