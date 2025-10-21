@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from datetime import datetime, timezone
 
 import pytest
@@ -198,6 +199,65 @@ async def test_redis_dom_service_uses_metadata_identifiers():
     await asyncio.sleep(0.1)
     assert snapshots, "Expected DOM snapshot to be dispatched using metadata identifiers"
     assert snapshots[0].symbol == "ES"
+
+    await service.stop_symbol("ES")
+    await service.stop()
+
+
+@pytest.mark.anyio("asyncio")
+async def test_redis_dom_service_ignores_payloads_for_other_owner(caplog):
+    timestamp = datetime(2025, 1, 1, 12, 0, tzinfo=timezone.utc)
+    pubsub = _StubPubSub(
+        [
+            {
+                "symbol": "ES",
+                "subscription_id": "ES-subscription",
+                "timestamp": timestamp.isoformat(),
+                "bids": [{"price": 99.5, "size": 1.0}],
+                "asks": [{"price": 99.75, "size": 2.0}],
+                "metadata": {
+                    "owner_id": "other-service",
+                    "symbol": "ES",
+                },
+            },
+            {
+                "symbol": "ES",
+                "subscription_id": "ES-subscription",
+                "timestamp": timestamp.isoformat(),
+                "bids": [{"price": 100.5, "size": 3.0}],
+                "asks": [{"price": 100.75, "size": 4.0}],
+                "metadata": {
+                    "owner": "strategy-dom",
+                },
+            },
+        ]
+    )
+    bootstrapper = _StubBootstrapper()
+    service = RedisDomService(
+        pubsub,
+        channel="market.dom",
+        bootstrapper=bootstrapper,
+        owner_id="strategy-dom",
+    )
+
+    snapshots: list = []
+
+    def _listener(snapshot):
+        snapshots.append(snapshot)
+
+    service.register_listener(_listener)
+    caplog.set_level(logging.DEBUG)
+
+    await service.start()
+    await service.start_symbol(DomSymbolConfig(symbol="ES"))
+
+    await asyncio.sleep(0.1)
+
+    assert len(snapshots) == 1
+    assert snapshots[0].symbol == "ES"
+    assert float(snapshots[0].bids[0].price) == pytest.approx(100.5)
+
+    assert not any(record.levelno >= logging.WARNING for record in caplog.records)
 
     await service.stop_symbol("ES")
     await service.stop()
