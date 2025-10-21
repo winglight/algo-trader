@@ -5,14 +5,15 @@ usage() {
   local script_name
   script_name=$(basename "$0")
   cat <<USAGE
-Usage: $script_name [dom_root]
+Usage: $script_name [dom_root ...]
 
 Reorganises DOM data directories into the structure "SYMBOL/YYYY/MM/DD" while
 moving any .parquet files into the new location. The script looks for
 directories that contain "symbol=..." (with optional nested "date=...")
-anywhere beneath <dom_root>. When <dom_root> is omitted it defaults to
-"data/market-data/dom". The script is idempotent and will skip directories that
-do not match the expected pattern.
+anywhere beneath each <dom_root>. When no <dom_root> is provided the script
+defaults to processing both "data/market-data/dom" and
+"data/market-data/dom_metrics". The script is idempotent and will skip
+directories that do not match the expected pattern.
 USAGE
 }
 
@@ -21,23 +22,19 @@ if [[ ${1:-} == "-h" || ${1:-} == "--help" ]]; then
   exit 0
 fi
 
-if [[ $# -gt 1 ]]; then
-  echo "Error: Expected zero or one argument." >&2
-  echo >&2
-  usage >&2
-  exit 1
+DEFAULT_DOM_ROOTS=("data/market-data/dom" "data/market-data/dom_metrics")
+
+if [[ $# -gt 0 ]]; then
+  DOM_ROOTS=("$@")
+else
+  DOM_ROOTS=("${DEFAULT_DOM_ROOTS[@]}")
 fi
 
-DOM_ROOT=${1:-data/market-data/dom}
-
-if [[ ! -d "$DOM_ROOT" ]]; then
-  echo "Error: '$DOM_ROOT' is not a directory." >&2
-  exit 1
-fi
+CURRENT_ROOT=
 
 cleanup_empty_parents() {
   local path=$1
-  while [[ "$path" != "$DOM_ROOT" && "$path" != / ]]; do
+  while [[ -n "$CURRENT_ROOT" && "$path" != "$CURRENT_ROOT" && "$path" != / ]]; do
     if rmdir "$path" 2>/dev/null; then
       path=$(dirname "$path")
     else
@@ -144,14 +141,23 @@ process_nested_symbol_dir() {
 
 moved_any=false
 
-while IFS= read -r -d '' dir; do
-  parent=$(dirname "$dir")
-  if process_combined_dir "$dir" "$parent"; then
+for DOM_ROOT in "${DOM_ROOTS[@]}"; do
+  if [[ ! -d "$DOM_ROOT" ]]; then
+    echo "Info: Skipping '$DOM_ROOT' because it does not exist." >&2
     continue
   fi
 
-  process_nested_symbol_dir "$dir" "$parent" || true
-done < <(find "$DOM_ROOT" -type d -name 'symbol=*' -print0)
+  CURRENT_ROOT="$DOM_ROOT"
+
+  while IFS= read -r -d '' dir; do
+    parent=$(dirname "$dir")
+    if process_combined_dir "$dir" "$parent"; then
+      continue
+    fi
+
+    process_nested_symbol_dir "$dir" "$parent" || true
+  done < <(find "$DOM_ROOT" -type d -name 'symbol=*' -print0)
+done
 
 if [[ "$moved_any" == false ]]; then
   echo "Info: No matching directories with parquet files were processed." >&2
