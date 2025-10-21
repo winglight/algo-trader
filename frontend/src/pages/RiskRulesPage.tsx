@@ -106,6 +106,7 @@ function RiskRulesPage() {
       basePrice: position.avgPrice,
       quantity: position.quantity,
       direction: position.direction,
+      multiplier: position.multiplier ?? null,
       leverage: computed?.leverage ?? null,
       recommended: computed
         ? {

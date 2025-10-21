@@ -20,6 +20,7 @@ except ImportError:  # pragma: no cover - pyarrow not installed
 __all__ = [
     "OPTIMIZER_DATA_ROOT",
     "delete_plan_data",
+    "delete_task_data",
     "is_pyarrow_available",
     "write_task_combinations",
 ]
@@ -127,6 +128,29 @@ def delete_plan_data(plan_id: str, base_path: Path | str | None = None) -> None:
     plan_directory = target_root / plan_id
     with contextlib.suppress(FileNotFoundError):
         shutil.rmtree(plan_directory)
+
+
+def delete_task_data(
+    plan_id: str, task_id: str, base_path: Path | str | None = None
+) -> None:
+    """Remove the persisted combination data for a specific task."""
+
+    if not plan_id or not task_id:
+        return
+
+    target_root = Path(base_path) if base_path is not None else OPTIMIZER_DATA_ROOT
+    plan_directory = target_root / plan_id
+    task_path = plan_directory / f"{task_id}.parquet"
+
+    with contextlib.suppress(FileNotFoundError):
+        task_path.unlink()
+
+    if plan_directory.is_dir():
+        try:
+            next(plan_directory.iterdir())
+        except StopIteration:
+            with contextlib.suppress(OSError):
+                plan_directory.rmdir()
 
 
 def _resolve_combinations(
