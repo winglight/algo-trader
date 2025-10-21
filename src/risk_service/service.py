@@ -695,6 +695,10 @@ class RiskService:
         return tuple(disabled)
 
     async def evaluate_position(self, context: PositionRiskContext) -> Sequence[RiskEvent]:
+        if abs(context.quantity) <= self.engine.settings.position_epsilon:
+            if context.symbol:
+                await self.deactivate_rules_for_symbols([context.symbol])
+            return ()
         async with self._lock:
             matched_rules = [
                 rule.id

@@ -103,6 +103,36 @@ def test_stop_loss_prefers_live_bid_over_stale_close() -> None:
     assert "stop-loss price" in event.message
 
 
+def test_static_exit_enters_cooldown_window() -> None:
+    settings = RiskEngineSettings(exit_cooldown_seconds=10.0)
+    engine = RiskEngine(settings=settings)
+    rule = RiskRule(
+        id="cooldown-stop",
+        symbol="ES",
+        stop_loss_price=95.0,
+    )
+    engine.upsert_rule(rule)
+
+    context = PositionRiskContext(
+        symbol="ES",
+        quantity=1.0,
+        avg_cost=100.0,
+        market_price=90.0,
+    )
+
+    first = engine.evaluate_position(context)
+    assert first
+    state = engine._state[rule.id]
+    assert state.exit_cooldown_until is not None
+
+    second = engine.evaluate_position(context)
+    assert second == ()
+
+    state.exit_cooldown_until = datetime.now(timezone.utc) - timedelta(seconds=1)
+    third = engine.evaluate_position(context)
+    assert third
+
+
 def test_trailing_stop_generates_event_after_retrace() -> None:
     settings = RiskEngineSettings(trailing_cooldown_seconds=0)
     engine = RiskEngine(settings=settings)
