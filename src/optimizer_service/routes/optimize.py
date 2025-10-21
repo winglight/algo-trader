@@ -195,7 +195,13 @@ def _iter_symbol_directories(dom_root: Path) -> Iterable[Path]:
     return [entry for entry in dom_root.iterdir() if entry.is_dir()]
 
 
-def _match_symbol_directory(symbol: str, entry: Path) -> bool:
+def _normalise_directory_symbol(symbol: str) -> tuple[str, str]:
+    upper = symbol.strip().upper()
+    sanitised = upper.replace("/", "_")
+    return upper, sanitised
+
+
+def _match_symbol_directory(symbol: str, sanitised_symbol: str, entry: Path) -> bool:
     name = entry.name.strip()
     if not name:
         return False
@@ -205,22 +211,29 @@ def _match_symbol_directory(symbol: str, entry: Path) -> bool:
         if prefix.strip().lower() != "symbol":
             return False
         candidate = value
-    return candidate.strip().upper() == symbol
+    candidate_token = candidate.strip().upper()
+    return candidate_token == symbol or candidate_token == sanitised_symbol
 
 
 def _find_symbol_directory(dom_root: Path, symbol: str) -> Path | None:
-    normalised = symbol.strip().upper()
+    normalised, sanitised = _normalise_directory_symbol(symbol)
     if not normalised:
         return None
     direct_candidates = [
+        dom_root / sanitised,
         dom_root / normalised,
+        dom_root / f"symbol={sanitised}",
         dom_root / f"symbol={normalised}",
     ]
+    seen: set[Path] = set()
     for candidate in direct_candidates:
+        if candidate in seen:
+            continue
+        seen.add(candidate)
         if candidate.exists() and candidate.is_dir():
             return candidate
     for entry in _iter_symbol_directories(dom_root):
-        if _match_symbol_directory(normalised, entry):
+        if _match_symbol_directory(normalised, sanitised, entry):
             return entry
     return None
 
