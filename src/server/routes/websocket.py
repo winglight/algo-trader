@@ -12,12 +12,10 @@ from collections.abc import Mapping, Sequence
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
 from starlette.websockets import WebSocketState
 
-from ..security import InvalidTokenError, TokenExpiredError
 from ..pricing import PriceNormalizer
 from ..websocket import (
     WebSocketHub,
     _ensure_market_payload_normalized,
-    authenticate_websocket,
 )
 from ..market_subscriptions import MarketSubscriptionCoordinator, SubscriptionDetails
 from ..market_stream import MarketSubscriptionStreamManager
@@ -57,14 +55,7 @@ async def websocket_events(websocket: WebSocket) -> None:
         await websocket.close(code=status.WS_1011_INTERNAL_ERROR, reason="Server not ready")
         return
 
-    try:
-        _, metadata = await authenticate_websocket(websocket, settings.jwt_secret)
-    except TokenExpiredError:
-        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Token expired")
-        return
-    except InvalidTokenError:
-        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Authentication failed")
-        return
+    metadata: dict[str, Any] = {}
 
     client_id = websocket.query_params.get("client_id")
     if not isinstance(client_id, str) or not client_id:
