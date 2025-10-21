@@ -128,6 +128,70 @@ async def test_complete_task_persists_combinations_and_cleanup(tmp_path, monkeyp
 
 
 @pytest.mark.anyio("asyncio")
+async def test_complete_task_preserves_zero_metric_summary(tmp_path, monkeypatch) -> None:
+    pytest.importorskip("pyarrow")
+    from pyarrow import parquet as pq
+
+    repository = RepositoryWithIds()
+    store = OptimizerPlanStore(repository)
+    await store.startup()
+
+    monkeypatch.setattr(combinations_store, "OPTIMIZER_DATA_ROOT", tmp_path)
+
+    plan = await store.create_plan(
+        {
+            "name": "Zero Metric Plan",
+            "symbol": "ES",
+            "algorithm": "grid",
+            "parameters": {"base": {"alpha": [0.1]}},
+        }
+    )
+
+    report = await store.run_plan(plan.id, job_id="job-zero")
+
+    result = {
+        "metrics": {
+            "combinations": [
+                {
+                    "index": 1,
+                    "parameters": {"alpha": 0.1},
+                    "metrics": {
+                        "sharpe_ratio": 0.0,
+                        "max_drawdown": 0.0,
+                    },
+                }
+            ],
+            "sharpe_ratio": 0.0,
+            "max_drawdown": 0.0,
+            "combination_count": 1,
+            "best_score": 0.0,
+        },
+        "samples": 1,
+        "completed_at": datetime.now(timezone.utc),
+    }
+
+    await store.complete_task(
+        report.task_id,
+        state="completed",
+        job_id="job-zero",
+        result=result,
+    )
+
+    stored_reports = await store.list_reports(plan.id)
+    stored_report = next(item for item in stored_reports if item.task_id == report.task_id)
+    assert stored_report.report is not None
+    assert stored_report.report["summary"]["best_sharpe"] == pytest.approx(0.0)
+    assert stored_report.report["summary"]["best_max_drawdown"] == pytest.approx(0.0)
+
+    target_path = tmp_path / plan.id / f"{report.task_id}.parquet"
+    assert target_path.exists()
+    table = pq.read_table(target_path)
+    rows = table.to_pylist()
+    assert rows[0]["summary_best_sharpe"] == pytest.approx(0.0)
+    assert rows[0]["summary_best_max_drawdown"] == pytest.approx(0.0)
+
+
+@pytest.mark.anyio("asyncio")
 async def test_complete_task_deleted_removes_persisted_file(tmp_path, monkeypatch) -> None:
     repository = RepositoryWithIds()
     store = OptimizerPlanStore(repository)
