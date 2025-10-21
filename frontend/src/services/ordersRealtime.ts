@@ -38,7 +38,7 @@ interface WebSocketEnvelope {
 const DEFAULT_POLL_INTERVAL = 15000;
 const DEFAULT_REFRESH_DEBOUNCE = 1200;
 
-const ORDER_STATUS_EVENTS = new Set(['filled', 'cancelled', 'canceled', 'apicancelled', 'rejected']);
+const ORDER_STATUS_EVENTS = new Set(['filled', 'cancelled', 'canceled', 'apicancelled', 'rejected', 'inactive']);
 
 const parseOrdersSnapshot = (
   payload: unknown,
@@ -301,6 +301,12 @@ export class OrdersRealtimeClient {
         message: `${symbol ?? '订单'}${identifier ? ` (${identifier})` : ''} 被交易所拒绝`,
         severity: 'error',
         event: 'order_rejected'
+      },
+      inactive: {
+        title: '订单已失效',
+        message: `${symbol ?? '订单'}${identifier ? ` (${identifier})` : ''} 已失效`,
+        severity: 'warning',
+        event: 'order_inactive'
       }
     };
 
@@ -367,9 +373,15 @@ export class OrdersRealtimeClient {
             typeof payload.status === 'string' ? payload.status.trim().toLowerCase() : '';
           const normalizedStatus = statusText.replace(/\s+/g, ' ');
           if (
-            ['filled', 'cancelled', 'canceled', 'api cancelled', 'apicancelled', 'rejected'].some(
-              (token) => normalizedStatus.includes(token)
-            )
+            [
+              'filled',
+              'cancelled',
+              'canceled',
+              'api cancelled',
+              'apicancelled',
+              'rejected',
+              'inactive'
+            ].some((token) => normalizedStatus.includes(token))
           ) {
             this.triggerAccountRefresh();
           }

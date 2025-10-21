@@ -214,29 +214,79 @@ const normalizeType = (value: string | null | undefined): OrderItem['type'] => {
   return 'limit';
 };
 
+const normalizeStatusKey = (value: string): string => value.replace(/[\s_-]+/g, '').toLowerCase();
+
+const STATUS_LOOKUP: Record<string, OrderItem['status']> = {
+  filled: 'filled',
+  executed: 'filled',
+  done: 'filled',
+  completed: 'filled',
+  complete: 'filled',
+  cancelled: 'cancelled',
+  canceled: 'cancelled',
+  cancelledunfilled: 'cancelled',
+  canceledunfilled: 'cancelled',
+  cancelledfilled: 'cancelled',
+  canceledfilled: 'cancelled',
+  cancelledpartial: 'cancelled',
+  canceledpartial: 'cancelled',
+  apicancelled: 'cancelled',
+  pendingcancel: 'cancelled',
+  pendingcxl: 'cancelled',
+  cancelsubmitted: 'cancelled',
+  rejected: 'rejected',
+  decline: 'rejected',
+  declined: 'rejected',
+  pending: 'pending',
+  pendingnew: 'pending',
+  pendingsubmit: 'pending',
+  submitted: 'working',
+  presubmitted: 'working',
+  working: 'working',
+  live: 'working',
+  open: 'working',
+  inactive: 'inactive'
+};
+
+const STATUS_PATTERNS: Array<[RegExp, OrderItem['status']]> = [
+  [/inactive/, 'inactive'],
+  [/pendingcancel|cancelsubmit|apicancel/, 'cancelled'],
+  [/(cancel|cxl)/, 'cancelled'],
+  [/(reject|declin)/, 'rejected'],
+  [/(filled|execut|done|complete)/, 'filled'],
+  [/pending|queue|hold/, 'pending'],
+  [/(submit|work|live|open)/, 'working']
+];
+
 const normalizeStatus = (value: string | null | undefined): OrderItem['status'] => {
-  const normalized = value?.toString().trim().toLowerCase();
-  switch (normalized) {
-    case 'filled':
-    case 'executed':
-    case 'done':
-      return 'filled';
-    case 'cancelled':
-    case 'canceled':
-    case 'cancelled - unfilled':
-    case 'cancelled - filled':
-    case 'cancelled - partial':
-      return 'cancelled';
-    case 'rejected':
-    case 'declined':
-      return 'rejected';
-    case 'pending':
-    case 'submitted':
-    case 'pre-submitted':
-      return 'pending';
-    default:
-      return 'working';
+  if (value === null || value === undefined) {
+    return 'working';
   }
+  const text = value.toString().trim();
+  if (!text) {
+    return 'working';
+  }
+
+  const canonical = normalizeStatusKey(text);
+  if (canonical in STATUS_LOOKUP) {
+    return STATUS_LOOKUP[canonical];
+  }
+
+  for (const [pattern, status] of STATUS_PATTERNS) {
+    if (pattern.test(canonical)) {
+      return status;
+    }
+  }
+
+  return 'working';
+};
+
+const extractRawStatus = (value: unknown): string | null => {
+  if (typeof value !== 'string') {
+    return null;
+  }
+  const trimmed = value.trim();
+  return trimmed.length ? trimmed : null;
 };
 
 const resolveSource = (payload: OrderRecordPayload): string => {
@@ -377,6 +427,7 @@ export const mapOrderRecord = (payload: OrderRecordPayload): OrderItem => {
     stopPrice: toNullableNumber(payload.stop_price),
     fillPrice: toNullableNumber(fillPriceCandidate),
     status: normalizeStatus(payload.status),
+    rawStatus: extractRawStatus(payload.status),
     source: resolveSource(payload),
     updatedAt: resolveTimestamp(payload),
     createdAt,
@@ -468,6 +519,7 @@ export const mapOrderEventToChanges = (
   }
   if (payload.status !== undefined && payload.status !== null) {
     changes.status = normalizeStatus(payload.status);
+    changes.rawStatus = extractRawStatus(payload.status);
   }
   const price = resolvePrice(payload);
   if (price !== undefined) {

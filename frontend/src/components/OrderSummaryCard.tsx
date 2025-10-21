@@ -16,7 +16,8 @@ const statusInfo: Record<OrderItem['status'], { label: string; className: keyof 
   pending: { label: '待触发', className: 'statusPending' },
   filled: { label: '已成交', className: 'statusFilled' },
   cancelled: { label: '已撤销', className: 'statusCancelled' },
-  rejected: { label: '拒单', className: 'statusRejected' }
+  rejected: { label: '拒单', className: 'statusRejected' },
+  inactive: { label: '已失效', className: 'statusInactive' }
 };
 
 const isCancellable = (order: OrderItem): boolean =>
@@ -71,7 +72,7 @@ function OrderSummaryCard({
   onCancel,
   cancelling
 }: OrderSummaryCardProps) {
-  const status = statusInfo[order.status];
+  const status = statusInfo[order.status] ?? statusInfo.working;
   const cancellable = onCancel ? isCancellable(order) : false;
 
   const cardClass = clsx(
@@ -82,7 +83,8 @@ function OrderSummaryCard({
       [styles.cardCancelled]: order.status === 'cancelled',
       [styles.cardRejected]: order.status === 'rejected',
       [styles.cardPending]: order.status === 'pending',
-      [styles.cardWorking]: order.status === 'working'
+      [styles.cardWorking]: order.status === 'working',
+      [styles.cardInactive]: order.status === 'inactive'
     }
   );
 
