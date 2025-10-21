@@ -121,6 +121,14 @@ class StrategyMarketDataCoordinator:
                 return
             await self._release_target_locked(strategy_id, current)
 
+    async def list_symbols(self) -> set[str]:
+        async with self._lock:
+            return {
+                key[0]
+                for key in self._strategy_targets.values()
+                if key[0] is not None
+            }
+
     def set_throttles(self, throttles: Mapping[str, float | None]) -> None:
         """Update subscription throttles used for future requests."""
 
