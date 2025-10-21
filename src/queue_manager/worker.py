@@ -42,7 +42,7 @@ class QueueWorker:
         for _ in range(self._concurrency):
             task = asyncio.create_task(self._run_loop())
             self._tasks.add(task)
-            task.add_done_callback(self._tasks.discard)
+            task.add_done_callback(self._on_task_done)
 
     async def stop(self) -> None:
         """Stop the worker and wait for active tasks to finish."""
@@ -71,3 +71,28 @@ class QueueWorker:
                 if self._ack_on_success:
                     await self._queue.ack(message.id)
         return
+
+    def _on_task_done(self, task: asyncio.Task[None]) -> None:
+        """Handle completion of worker tasks."""
+
+        self._tasks.discard(task)
+
+        try:
+            exception = task.exception()
+        except asyncio.CancelledError:
+            exception = None
+
+        if exception is not None:
+            task_name = task.get_name() if hasattr(task, "get_name") else None
+            worker_label = task_name or f"Task-{id(task)}"
+            LOGGER.exception(
+                "Worker task %s for queue %s raised an exception",
+                worker_label,
+                getattr(self._queue, "name", "<unknown>"),
+                exc_info=exception,
+            )
+
+        if self._running.is_set():
+            replacement = asyncio.create_task(self._run_loop())
+            self._tasks.add(replacement)
+            replacement.add_done_callback(self._on_task_done)
