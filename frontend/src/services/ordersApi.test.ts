@@ -51,6 +51,7 @@ assert(normalized.type === 'stop', 'mapOrderRecord should normalize order type')
 assert(normalized.quantity === 10, 'mapOrderRecord should parse quantity as number');
 assert(normalized.filled === 5, 'mapOrderRecord should parse filled quantity as number');
 assert(normalized.status === 'cancelled', 'mapOrderRecord should map composite statuses');
+assert(normalized.rawStatus === 'cancelled - partial', 'mapOrderRecord should preserve raw status text');
 assert(normalized.price === 4221.75, 'mapOrderRecord should parse primary price field');
 assert(normalized.source === 'strategy-alpha', 'mapOrderRecord should infer source from metadata');
 assert(normalized.updatedAt === '2024-04-01T12:00:00Z', 'mapOrderRecord should resolve timestamp');
@@ -75,10 +76,26 @@ assert(eventResult?.changes.side === 'sell', 'mapOrderEventToChanges should norm
 assert(eventResult?.changes.type === 'market', 'mapOrderEventToChanges should normalize order type');
 assert(eventResult?.changes.filled === 3, 'mapOrderEventToChanges should parse filled quantity');
 assert(eventResult?.changes.status === 'filled', 'mapOrderEventToChanges should map status');
+assert(eventResult?.changes.rawStatus === 'executed', 'mapOrderEventToChanges should preserve raw status');
 assert(eventResult?.changes.source === 'desk', 'mapOrderEventToChanges should propagate source metadata');
 assert(eventResult?.changes.updatedAt === '2024-04-02T08:00:00Z', 'mapOrderEventToChanges should propagate timestamps');
 
 const missingIdentifier = mapOrderEventToChanges({ status: 'pending' });
 assert(missingIdentifier === null, 'mapOrderEventToChanges should return null when identifier missing');
+
+const inactiveRecord = mapOrderRecord({
+  ...record,
+  id: 99,
+  status: 'Inactive'
+});
+
+assert(inactiveRecord.status === 'inactive', 'mapOrderRecord should classify inactive orders');
+assert(inactiveRecord.rawStatus === 'Inactive', 'mapOrderRecord should retain inactive raw status');
+
+const cancelledEvent = mapOrderEventToChanges({ order_id: 'B2', status: 'ApiCancelled' });
+
+assert(cancelledEvent, 'mapOrderEventToChanges should handle ApiCancelled status');
+assert(cancelledEvent?.changes.status === 'cancelled', 'mapOrderEventToChanges should map ApiCancelled to cancelled');
+assert(cancelledEvent?.changes.rawStatus === 'ApiCancelled', 'mapOrderEventToChanges should expose raw ApiCancelled status');
 
 console.log('ordersApi mapping helpers tests passed');

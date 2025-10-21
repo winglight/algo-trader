@@ -50,7 +50,7 @@ export interface OrderItem {
   limitPrice?: number | null;
   stopPrice?: number | null;
   fillPrice?: number | null;
-  status: 'working' | 'filled' | 'cancelled' | 'rejected' | 'pending';
+  status: 'working' | 'filled' | 'cancelled' | 'rejected' | 'pending' | 'inactive';
   source: string;
   updatedAt: string;
   createdAt?: string | null;
@@ -70,6 +70,7 @@ export interface OrderItem {
   notes?: string | null;
   orderSource?: string | null;
   raw?: Record<string, unknown>;
+  rawStatus?: string | null;
 }
 
 export interface RiskRuleAtrConfig {
