@@ -146,12 +146,27 @@ class AsyncOrdersClient:
         """Submit an order and return the orders service response."""
 
         payload = submission.as_payload()
+        LOGGER.debug(
+            "Dispatching orders service request",
+            extra={
+                "event": "orders_client.request",
+                "payload": {k: v for k, v in payload.items() if k not in {"raw_payload"}},
+            },
+        )
         response = await self._request("POST", "/orders", json=payload)
         record = response.get("order") if isinstance(response, Mapping) else None
         if not isinstance(record, Mapping):
             raise OrdersClientResponseError(
                 502, "Orders service returned an unexpected payload",
             )
+        LOGGER.debug(
+            "Received orders service response",
+            extra={
+                "event": "orders_client.response",
+                "order_id": record.get("id"),
+                "status": record.get("status"),
+            },
+        )
         return record
 
     async def _request(
@@ -269,10 +284,50 @@ class StrategyOrderExecutor:
                 continue
 
             try:
-                await self._client.submit_order(submission)
-            except OrdersClientError:
+                order_extra = {
+                    "event": "strategy.order.submit",
+                    "strategy": strategy.name,
+                    "symbol": submission.symbol,
+                    "side": submission.side.value,
+                    "quantity": submission.quantity,
+                    "order_type": submission.order_type.value,
+                    "rule_id": submission.rule_id,
+                }
+                strategy.logger.info(
+                    "Submitting order request",
+                    extra={key: value for key, value in order_extra.items() if value is not None},
+                )
+                response = await self._client.submit_order(submission)
+            except OrdersClientError as exc:
                 strategy.logger.exception(
-                    "Failed to submit order for strategy %s", strategy.name
+                    "Failed to submit order for strategy %s",
+                    strategy.name,
+                    extra={
+                        "event": "strategy.order.submit_failed",
+                        "strategy": strategy.name,
+                        "symbol": submission.symbol,
+                        "side": submission.side.value,
+                        "quantity": submission.quantity,
+                        "order_type": submission.order_type.value,
+                        "rule_id": submission.rule_id,
+                        "error": str(exc),
+                    },
+                )
+            else:
+                response_extra = {
+                    "event": "strategy.order.submitted",
+                    "strategy": strategy.name,
+                    "symbol": submission.symbol,
+                    "side": submission.side.value,
+                    "quantity": submission.quantity,
+                    "order_type": submission.order_type.value,
+                    "rule_id": submission.rule_id,
+                    "order_id": response.get("id"),
+                    "status": response.get("status"),
+                }
+                strategy.logger.info(
+                    "Order submitted successfully",
+                    extra={key: value for key, value in response_extra.items() if value is not None},
                 )
 
     async def _passes_risk(
@@ -365,7 +420,15 @@ class StrategyOrderExecutor:
         order: Mapping[str, Any],
     ) -> None:
         message = reason or "Order blocked by risk manager"
-        strategy.logger.warning("%s - order=%s", message, order)
+        strategy.logger.warning(
+            message,
+            extra={
+                "event": "strategy.order.blocked",
+                "strategy": strategy.name,
+                "order": dict(order),
+                "reason": reason or "risk_blocked",
+            },
+        )
         telemetry = getattr(strategy, "runtime_telemetry", None)
         if telemetry is not None:
             try:
@@ -772,4 +835,3 @@ def _strategy_position_key(
     if name:
         return f"name:{name}"
     return "unknown"
-

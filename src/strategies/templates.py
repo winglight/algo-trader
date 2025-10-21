@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -580,6 +581,18 @@ class DomStructureStrategy(StrategyTemplate):
             return
         if deduplicate and message == self._last_runtime_status:
             return
+        try:
+            log_level = getattr(logging, str(level).upper())
+        except AttributeError:
+            log_level = logging.INFO
+        extra: dict[str, Any] = {
+            "event": "strategy.telemetry",
+            "strategy": self.name,
+            "tone": tone,
+        }
+        if details is not None:
+            extra["telemetry_details"] = dict(details)
+        self.logger.log(log_level, message, extra=extra)
         try:
             telemetry.log_event(
                 self._telemetry_strategy_id(),
