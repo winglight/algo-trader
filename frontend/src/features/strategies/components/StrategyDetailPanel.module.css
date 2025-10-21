@@ -549,6 +549,37 @@
   word-break: break-word;
 }
 
+.runtimeMetricActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.resubscribeButton {
+  align-self: flex-start;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(59, 130, 246, 0.4);
+  background: rgba(59, 130, 246, 0.12);
+  color: #3b82f6;
+  font-size: 0.8rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+}
+
+.resubscribeButton:hover:not(:disabled) {
+  background: rgba(59, 130, 246, 0.2);
+  border-color: rgba(59, 130, 246, 0.6);
+  color: #2563eb;
+}
+
+.resubscribeButton:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .runtimeMetricPositive {
   color: #22c55e;
 }
