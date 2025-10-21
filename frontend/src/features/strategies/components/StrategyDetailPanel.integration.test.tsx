@@ -238,7 +238,10 @@ const dependenciesFactory = () => {
     snapshot: {
       summary: {
         signals_processed: 420,
-        signals_success: 180
+        signals_success: 180,
+        buy_signals: 9,
+        sell_signals: 7,
+        trade_signals: 3
       },
       refreshedAt: '2024-05-01T00:00:00Z'
     },
@@ -414,6 +417,17 @@ const dependenciesFactory = () => {
   assert(
     initialSummaryHtml.includes('0.62') && initialSummaryHtml.includes('45'),
     'Parameter table should render the current parameter values'
+  );
+  assert(
+    initialSummaryHtml.includes('Trade Signals') && initialSummaryHtml.includes('3'),
+    'Runtime metrics grid should display the trade signal count'
+  );
+  const buyIndex = initialSummaryHtml.indexOf('Buy Signals');
+  const sellIndex = initialSummaryHtml.indexOf('Sell Signals');
+  const tradeIndex = initialSummaryHtml.indexOf('Trade Signals');
+  assert(
+    buyIndex !== -1 && sellIndex !== -1 && tradeIndex !== -1 && buyIndex < sellIndex && sellIndex < tradeIndex,
+    'Runtime metrics grid should render buy, sell, then trade signals in order'
   );
   assert(
     !initialSummaryHtml.includes('已进入 HTTP 轮询模式'),

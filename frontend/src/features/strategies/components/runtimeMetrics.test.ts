@@ -40,6 +40,7 @@ const runtimeDetail: StrategyRuntimeDetail = {
       threshold_hits: 3,
       buy_signals: 2,
       sell_signals: 1,
+      trade_signals: 5,
       data_push_reason: 'stable stream'
     },
     data_push: {
@@ -71,6 +72,7 @@ assertEqual(domMetrics.domMessages, 50, 'DOM message count should parse numeric 
 assertEqual(domMetrics.thresholdHits, 3, 'Threshold hits should come from summary when available');
 assertEqual(domMetrics.buySignals, 2, 'Buy signals should use summary-provided counts');
 assertEqual(domMetrics.sellSignals, 1, 'Sell signals should use summary-provided counts');
+assertEqual(domMetrics.tradeSignals, 5, 'Trade signals should use summary-provided counts');
 assertEqual(domMetrics.stopLossEnabled, true, 'Stop loss enabled should resolve from stop level values');
 assertEqual(domMetrics.stopLossPrice, 101.23, 'Stop loss price should parse decimal strings');
 assertEqual(domMetrics.takeProfitEnabled, false, 'Take profit enabled should parse falsey strings');
@@ -138,6 +140,22 @@ awaitingDetail.snapshot.summary = {
 };
 const awaitingDomMetrics = buildDomRuntimeMetrics(awaitingDetail);
 assertEqual(awaitingDomMetrics.awaitingData, true, 'Awaiting should remain true when feed active but no DOM received');
+
+const tradeSignalAliasDetail = JSON.parse(JSON.stringify(runtimeDetail)) as StrategyRuntimeDetail;
+tradeSignalAliasDetail.snapshot.summary = {
+  ...tradeSignalAliasDetail.snapshot.summary,
+  trade_signals: null,
+  trades_sent: '12'
+};
+tradeSignalAliasDetail.snapshot.trade_signals = undefined;
+tradeSignalAliasDetail.snapshot.trades_sent = '12';
+const tradeSignalAliasMetrics = buildDomRuntimeMetrics(tradeSignalAliasDetail);
+assertEqual(tradeSignalAliasMetrics.tradeSignals, 12, 'Trade signals should accept alias keys such as trades_sent');
+const formattedTradeSignals = new Intl.NumberFormat('en-US', {
+  maximumFractionDigits: 0,
+  minimumFractionDigits: 0
+}).format(tradeSignalAliasMetrics.tradeSignals ?? 0);
+assertEqual(formattedTradeSignals, '12', 'Trade signals should format as whole numbers for display');
 
 const dataFeedHint = formatDataFeedHint(domMetrics);
 assert(dataFeedHint?.includes('接收中'), 'Active feed hint should include 接收中 state');
