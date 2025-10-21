@@ -15,6 +15,7 @@ from .models import (
     OptimizerJobResult,
     OptimizerJobSnapshot,
     OptimizerJobStatus,
+    OptimizerParameterSpace,
 )
 
 __all__ = ["OptimizerJobRepository", "OPTIMIZER_JOBS_SCHEMA"]

@@ -13,44 +13,44 @@ from typing import Callable, Mapping
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app_logging.environment import build_logging_config
-from app_logging.setup import setup_logging
-from common.service_config import (
+from src.app_logging.environment import build_logging_config
+from src.app_logging.setup import setup_logging
+from src.common.service_config import (
     ServiceConfigMetadata,
     ServiceRedisConfig,
     ServiceRestConfig,
     build_service_metadata,
     resolve_service_base_url,
 )
-from database.engine import AsyncEngine, create_async_engine
-from database.settings import DatabaseSettings
-from queue_manager.queue import TaskQueue
-from redis_client.manager import RedisDependencyError
-from redis_client.manager import RedisClientManager
-from redis_client.settings import RedisSettings
-from redis_client.pubsub import PubSubChannel
-from redis_client.service_registry import (
+from src.database.engine import AsyncEngine, create_async_engine
+from src.database.settings import DatabaseSettings
+from src.queue_manager.queue import TaskQueue
+from src.redis_client.manager import RedisDependencyError
+from src.redis_client.manager import RedisClientManager
+from src.redis_client.settings import RedisSettings
+from src.redis_client.pubsub import PubSubChannel
+from src.redis_client.service_registry import (
     ServiceRegistrar,
     ServiceRegistrationConfig,
     ServiceRegistrationError,
 )
-from server.docs_ui import configure_redoc_docs
-from server.middleware import RequestIdMiddleware
-from .backtest import GridSearchBacktestEngine
-from .config import (
+from src.server.docs_ui import configure_redoc_docs
+from src.server.middleware import RequestIdMiddleware
+from src.optimizer_service.backtest import GridSearchBacktestEngine
+from src.optimizer_service.config import (
     OptimizerServiceSettings,
     load_optimizer_example_defaults,
     load_optimizer_service_settings,
 )
-from .data_loader import DOMDatasetLoader
-from .generation import StrategyGenerator
-from .plan_repository import OptimizerPlanRepository
-from .plan_store import OptimizerPlanStore
-from .repository import OptimizerJobRepository
-from .resources import OptimizerServiceResources
-from .service import OptimizerService
-from .routes import include_routes
-from .ui import mount_optimizer_ui
+from src.optimizer_service.data_loader import DOMDatasetLoader
+from src.optimizer_service.generation import StrategyGenerator
+from src.optimizer_service.plan_repository import OptimizerPlanRepository
+from src.optimizer_service.plan_store import OptimizerPlanStore
+from src.optimizer_service.repository import OptimizerJobRepository
+from src.optimizer_service.resources import OptimizerServiceResources
+from src.optimizer_service.service import OptimizerService
+from src.optimizer_service.routes import include_routes
+from src.optimizer_service.ui import mount_optimizer_ui
 
 __all__ = ["create_app"]
 

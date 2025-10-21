@@ -374,6 +374,7 @@ class DomStructureStrategy(StrategyTemplate):
     _last_signal_monotonic: float = field(default=0.0, init=False, repr=False)
     _last_signal_wall: float = field(default=0.0, init=False, repr=False)
     _cooldown_until: float = field(default=0.0, init=False, repr=False)
+    _cooldown_notice_until: float = field(default=0.0, init=False, repr=False)
     loss_streak: int = field(default=0, init=False)
     breaker_tripped: bool = field(default=False, init=False)
     runtime_telemetry: DomRuntimeTelemetryService | None = field(
@@ -683,8 +684,12 @@ class DomStructureStrategy(StrategyTemplate):
         self._telemetry_record_threshold_hit()
         now_monotonic = time.monotonic()
         if now_monotonic < self._cooldown_until:
-            self._telemetry_status("Cooling down before next signal", tone="warning")
+            if self._cooldown_notice_until != self._cooldown_until:
+                self._telemetry_status("Cooling down before next signal", tone="warning")
+                self._cooldown_notice_until = self._cooldown_until
             return
+        else:
+            self._cooldown_notice_until = 0.0
         if self.breaker_tripped:
             self._telemetry_status(
                 "Breaker tripped due to loss streak",
@@ -771,6 +776,7 @@ class DomStructureStrategy(StrategyTemplate):
         self._last_signal_monotonic = now_monotonic
         self._last_signal_wall = now_wall
         self._cooldown_until = now_monotonic + self.cooldown_seconds
+        self._cooldown_notice_until = 0.0
         self._telemetry_record_signal(side)
         self._telemetry_log(
             "Signal generated",
