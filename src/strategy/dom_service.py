@@ -76,7 +76,7 @@ class RedisDomService:
         self._base_channel = resolved_channel
         self._listen_channel = self._derive_listen_channel(resolved_channel)
         self._bootstrapper = bootstrapper
-        self._owner_id = owner_id
+        self._owner_id = _normalise_owner(owner_id)
         self._dom_throttle = dom_throttle
         self._listeners: set[Callable[[DomSnapshot], Awaitable[None] | None]] = set()
         self._lock = asyncio.Lock()
@@ -278,6 +278,28 @@ class RedisDomService:
 
         metadata_raw = payload.get("metadata")
         if isinstance(metadata_raw, Mapping):
+            owner_candidates: set[str] = set()
+            for key in ("owner_id", "owner"):
+                normalized = _normalise_owner(metadata_raw.get(key))
+                if normalized:
+                    owner_candidates.add(normalized)
+            owners_mapping = metadata_raw.get("owners")
+            if isinstance(owners_mapping, Mapping):
+                for owner_key, owner_value in owners_mapping.items():
+                    normalized_key = _normalise_owner(owner_key)
+                    if normalized_key:
+                        owner_candidates.add(normalized_key)
+                    if isinstance(owner_value, str):
+                        normalized_value = _normalise_owner(owner_value)
+                        if normalized_value:
+                            owner_candidates.add(normalized_value)
+            if owner_candidates and self._owner_id not in owner_candidates:
+                LOGGER.debug(
+                    "Ignoring DOM payload for non-matching owner metadata: %s",
+                    owner_candidates,
+                )
+                return
+        if isinstance(metadata_raw, Mapping):
             metadata_symbol_raw = metadata_raw.get("symbol")
             metadata_subscription_raw = metadata_raw.get("subscription_id")
         else:
@@ -397,3 +419,11 @@ def _normalise_subscription_id(value: str) -> str:
     if not value:
         return ""
     return value.lstrip("|").strip().lower()
+
+
+def _normalise_owner(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value.strip().lower()
+    return str(value).strip().lower()
