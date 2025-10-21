@@ -4,7 +4,7 @@ const assert = (condition: unknown, message: string): void => {
   }
 };
 
-import reducer, { upsertOrder, updateOrder } from './ordersSlice.js';
+import reducer, { setOrdersSnapshot, upsertOrder, updateOrder } from './ordersSlice.js';
 
 const createBaseState = () => reducer(undefined, { type: '@@INIT' });
 
@@ -69,4 +69,38 @@ assert(orderAfterUpdate.commission === 1.5, 'Commission should persist when upda
 assert(orderAfterUpdate.pnl === 320, 'PnL should persist when updateOrder receives null metrics');
 assert(orderAfterUpdate.realizedPnl === 300, 'Realized PnL should persist when updateOrder receives null metrics');
 
-console.log('ordersSlice metrics persistence tests passed');
+const snapshotOrder = {
+  ...baseOrder,
+  id: 'order-2',
+  status: 'working' as const,
+  updatedAt: '2024-01-01T01:00:00.000Z'
+};
+
+const failedState = {
+  ...stateWithFilledOrder,
+  status: 'failed' as const,
+  error: 'Load failed'
+};
+
+const snapshotPayload = {
+  items: [snapshotOrder],
+  total: 1,
+  page: 2,
+  pageSize: 50,
+  hasNext: true,
+  receivedAt: '2024-01-01T01:05:00.000Z'
+};
+
+const afterSnapshot = reducer(failedState, setOrdersSnapshot(snapshotPayload));
+
+assert(afterSnapshot.status === 'succeeded', 'Snapshot reducer should mark orders as succeeded');
+assert(afterSnapshot.error === undefined, 'Snapshot reducer should clear transient errors');
+assert(afterSnapshot.items.length === 1, 'Snapshot reducer should replace the orders collection');
+assert(afterSnapshot.items[0].id === 'order-2', 'Snapshot reducer should overwrite existing orders');
+assert(afterSnapshot.total === 1, 'Snapshot reducer should update total count');
+assert(afterSnapshot.page === 2, 'Snapshot reducer should update page number');
+assert(afterSnapshot.pageSize === 50, 'Snapshot reducer should update page size');
+assert(afterSnapshot.hasNext === true, 'Snapshot reducer should update pagination flags');
+assert(afterSnapshot.lastUpdated === '2024-01-01T01:05:00.000Z', 'Snapshot reducer should update lastUpdated timestamp');
+
+console.log('ordersSlice reducer tests passed');
