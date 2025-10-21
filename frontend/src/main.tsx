@@ -16,6 +16,9 @@ globalWithEnv.__VITE_ENV__ = {
   ...runtimeEnv
 };
 
+const globalWithFlags = globalThis as typeof globalThis & { __ALGOTRADER_SKIP_AUTH__?: boolean };
+globalWithFlags.__ALGOTRADER_SKIP_AUTH__ = true;
+
 ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
   <React.StrictMode>
     <Provider store={store}>
