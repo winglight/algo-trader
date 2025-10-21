@@ -1,6 +1,11 @@
 from __future__ import annotations
 
-from datetime import datetime, date, time, timezone
+from dataclasses import dataclass
+from datetime import datetime, date, time, timezone, timedelta
+from decimal import Decimal
+from enum import Enum
+from pathlib import Path
+from uuid import uuid4
 import pytest
 
 from src.redis_client.serialization import (
@@ -24,6 +29,7 @@ def test_serialize_message_formats_date_and_time():
         {
             "as_of": date(2025, 10, 21),
             "at": time(5, 19, 52, 480828),
+            "delta": timedelta(minutes=5),
         }
     )
 
@@ -31,9 +37,43 @@ def test_serialize_message_formats_date_and_time():
     assert decoded == {
         "as_of": "2025-10-21",
         "at": "05:19:52.480828",
+        "delta": 300.0,
     }
+
+
+def test_serialize_message_handles_misc_types():
+    class Sample(Enum):
+        VALUE = "value"
+
+    @dataclass
+    class Payload:
+        created_at: datetime
+
+    unique = uuid4()
+    timestamp = datetime(2025, 10, 21, tzinfo=timezone.utc)
+    payload_instance = Payload(timestamp)
+    payload = serialize_message(
+        {
+            "enum": Sample.VALUE,
+            "decimal": Decimal("10.5"),
+            "uuid": unique,
+            "path": Path("/tmp/example.txt"),
+            "dataclass": payload_instance,
+            "set": {1, 2},
+            "bytes": b"hello",
+        }
+    )
+
+    decoded = deserialize_message(payload)
+    assert decoded["enum"] == "value"
+    assert decoded["decimal"] == pytest.approx(10.5)
+    assert decoded["uuid"] == str(unique)
+    assert decoded["path"] == "/tmp/example.txt"
+    assert decoded["dataclass"]["created_at"] == timestamp.isoformat()
+    assert sorted(decoded["set"]) == [1, 2]
+    assert decoded["bytes"] == "hello"
 
 
 def test_serialize_message_raises_for_unknown_types():
     with pytest.raises(MessageEncodingError):
-        serialize_message({"unsupported": {1, 2, 3}})
+        serialize_message({"unsupported": object()})

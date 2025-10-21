@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, time
+from dataclasses import asdict, is_dataclass
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
+from enum import Enum
 import json
+from pathlib import Path
 from typing import Any, Mapping
+from uuid import UUID
 
 
 class MessageEncodingError(RuntimeError):
@@ -16,6 +21,26 @@ def _default_json_encoder(value: Any) -> Any:
 
     if isinstance(value, (datetime, date, time)):
         return value.isoformat()
+    if isinstance(value, timedelta):
+        return value.total_seconds()
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, Enum):
+        return value.value
+    if isinstance(value, UUID):
+        return str(value)
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, (set, frozenset)):
+        return list(value)
+    if is_dataclass(value):
+        return asdict(value)
+    if hasattr(value, "model_dump") and callable(value.model_dump):
+        return value.model_dump()
+    if hasattr(value, "dict") and callable(value.dict):
+        return value.dict()
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
     raise TypeError(f"Object of type {value.__class__.__name__} is not JSON serializable")
 
 
