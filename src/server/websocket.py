@@ -17,12 +17,11 @@ from fastapi import status
 from fastapi.websockets import WebSocket
 from starlette.websockets import WebSocketState
 
-from .security import InvalidTokenError, parse_authorization_header, verify_token
 from .market_subscriptions import MARKET_SYMBOL_TOPICS, parse_market_topic
 
 LOGGER = logging.getLogger(__name__)
 
-__all__ = ["WebSocketHub", "forward_redis_events", "authenticate_websocket"]
+__all__ = ["WebSocketHub", "forward_redis_events"]
 
 
 class WebSocketHub:
@@ -332,28 +331,6 @@ def _normalize_topics(topics: Any) -> list[str]:
                 seen.add(candidate)
                 normalized.append(candidate)
     return normalized
-
-
-async def authenticate_websocket(websocket: WebSocket, secret: str) -> tuple[str, dict[str, Any]]:
-    """Authenticate the WebSocket connection using the JWT token."""
-
-    raw_token = websocket.query_params.get("token")
-    if isinstance(raw_token, str) and raw_token.lower().startswith("bearer "):
-        raw_token = raw_token.split(" ", 1)[1]
-    token = raw_token or parse_authorization_header(websocket.headers.get("Authorization"))
-    if not token:
-        raise InvalidTokenError("Authentication token missing")
-
-    payload = verify_token(token, secret)
-    username = payload.get("sub")
-    if not isinstance(username, str) or not username:
-        raise InvalidTokenError("Invalid token subject")
-
-    roles = payload.get("roles")
-    if not isinstance(roles, list):
-        roles = []
-    metadata = {"username": username, "roles": roles}
-    return username, metadata
 
 
 async def forward_redis_events(

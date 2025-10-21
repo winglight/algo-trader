@@ -2674,14 +2674,12 @@ def test_market_data_settings_websocket_with_prefix() -> None:
 
 
 def test_websocket_subscription_and_broadcast(app: TestClient) -> None:
-    token = _login_token(app)
-
     hub = app.app.state.websocket_hub
 
-    with app.websocket_connect(f"/ws/events?token={token}") as websocket:
+    with app.websocket_connect("/ws/events") as websocket:
         welcome = websocket.receive_json()
         assert welcome["type"] == "welcome"
-        assert welcome["username"] == "admin"
+        assert welcome.get("username") is None
 
         websocket.send_json({"action": "subscribe", "topics": ["orders.status"]})
         ack = websocket.receive_json()
@@ -2703,9 +2701,7 @@ def test_websocket_subscription_and_broadcast(app: TestClient) -> None:
 
 
 def test_websocket_rejects_invalid_topics(app: TestClient) -> None:
-    token = _login_token(app)
-
-    with app.websocket_connect(f"/ws/events?token={token}") as websocket:
+    with app.websocket_connect("/ws/events") as websocket:
         websocket.receive_json()
 
         websocket.send_json({"action": "subscribe", "topics": ["unknown.topic"]})
@@ -2716,9 +2712,7 @@ def test_websocket_rejects_invalid_topics(app: TestClient) -> None:
 
 
 def test_websocket_market_subscription_ack(market_app: TestClient) -> None:
-    token = _login_token(market_app)
-
-    with market_app.websocket_connect(f"/ws/events?token={token}") as websocket:
+    with market_app.websocket_connect("/ws/events") as websocket:
         welcome = websocket.receive_json()
         assert welcome["type"] == "welcome"
 
@@ -2788,8 +2782,7 @@ def test_websocket_registers_stream_manager() -> None:
     application = create_app(settings=settings, resources=resources)
 
     with TestClient(application) as test_client:
-        token = _login_token(test_client)
-        with test_client.websocket_connect(f"/ws/events?token={token}") as websocket:
+        with test_client.websocket_connect("/ws/events") as websocket:
             welcome = websocket.receive_json()
             assert welcome["type"] == "welcome"
 
@@ -2869,7 +2862,7 @@ def test_notifications_broadcast_over_websocket(app: TestClient) -> None:
     token = _login_token(app)
     headers = {"Authorization": f"Bearer {token}"}
 
-    with app.websocket_connect(f"/ws/events?token={token}") as websocket:
+    with app.websocket_connect("/ws/events") as websocket:
         welcome = websocket.receive_json()
         assert welcome["type"] == "welcome"
 
