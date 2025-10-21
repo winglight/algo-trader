@@ -75,6 +75,7 @@ def _default_content() -> str:
         "ACCOUNT_SERVICE_REGISTRY_URL": account_settings.service_registry_url or "",
         "ACCOUNT_SERVICE_REGISTRY_KEY": account_settings.service_registry_key,
         "ACCOUNT_SERVICE_REGISTRY_HEARTBEAT": account_settings.service_registry_heartbeat,
+        "ACCOUNT_SERVICE_REGISTRY_REGISTRATION_ATTEMPTS": account_settings.service_registry_registration_attempts,
         "ACCOUNT_AUTO_CONFIGURE_IB": 1,
     }
 

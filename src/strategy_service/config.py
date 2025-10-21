@@ -64,6 +64,7 @@ class StrategyServiceSettings:
     service_registry_url: str | None = None
     service_registry_key: str = "services:registry"
     service_registry_heartbeat: float = 30.0
+    service_registry_registration_attempts: int = 10
     service_registry_restart_mode: str | None = None
     service_registry_docker_container: str | None = None
     service_registry_docker_host: str | None = None
@@ -185,6 +186,9 @@ def load_strategy_example_defaults() -> dict[str, str]:
         "STRATEGY_SERVICE_REGISTRY_URL": defaults.service_registry_url,
         "STRATEGY_SERVICE_REGISTRY_KEY": defaults.service_registry_key,
         "STRATEGY_SERVICE_REGISTRY_HEARTBEAT": defaults.service_registry_heartbeat,
+        "STRATEGY_SERVICE_REGISTRY_REGISTRATION_ATTEMPTS": (
+            defaults.service_registry_registration_attempts
+        ),
         "STRATEGY_SERVICE_REGISTRY_RESTART_MODE": defaults.service_registry_restart_mode,
         "STRATEGY_SERVICE_REGISTRY_DOCKER_CONTAINER": (
             defaults.service_registry_docker_container
@@ -446,6 +450,10 @@ def load_strategy_service_settings(
         env_map.get("STRATEGY_SERVICE_REGISTRY_HEARTBEAT"),
         default=defaults.service_registry_heartbeat,
     )
+    service_registry_registration_attempts = _coerce_int(
+        env_map.get("STRATEGY_SERVICE_REGISTRY_REGISTRATION_ATTEMPTS"),
+        default=defaults.service_registry_registration_attempts,
+    )
     service_registry_restart_mode = (
         env_map.get(
             "STRATEGY_SERVICE_REGISTRY_RESTART_MODE",
@@ -531,6 +539,7 @@ def load_strategy_service_settings(
         service_registry_url=service_registry_url,
         service_registry_key=service_registry_key,
         service_registry_heartbeat=service_registry_heartbeat,
+        service_registry_registration_attempts=service_registry_registration_attempts,
         service_registry_restart_mode=service_registry_restart_mode,
         service_registry_docker_container=service_registry_docker_container,
         service_registry_docker_host=service_registry_docker_host,
