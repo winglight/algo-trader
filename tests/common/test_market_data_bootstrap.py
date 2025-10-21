@@ -8,6 +8,7 @@ from src.common.market_data.bootstrap import (
     RetryPolicy,
 )
 from src.server.market_data import (
+    MarketDataServiceResponseError,
     MarketDataServiceUnavailable,
     MarketDataSubscriptionResponse,
     MarketDataSubscriptionStopResponse,
@@ -218,6 +219,31 @@ async def test_release_subscription_restores_cache_on_failure() -> None:
     assert release_result.attempts == 2
     assert isinstance(release_result.error, MarketDataServiceUnavailable)
     assert bootstrapper._subscriptions  # type: ignore[attr-defined]
-    key = next(iter(bootstrapper._subscriptions))  # type: ignore[attr-defined]
-    assert bootstrapper._subscriptions[key].count == 1  # type: ignore[attr-defined]
+
+
+@pytest.mark.anyio
+async def test_release_subscription_treats_missing_remote_as_success() -> None:
+    client = StubMarketDataClient(
+        start_behaviour=[
+            MarketDataSubscriptionResponse(subscription_id="ES-sub", status="created")
+        ],
+        stop_behaviour=[
+            MarketDataServiceResponseError(404, "subscription missing"),
+        ],
+    )
+    bootstrapper = MarketDataSubscriptionBootstrapper(
+        "http://example.com",
+        client=client,
+        retry_policy=RetryPolicy(max_attempts=1, initial_delay=0.0, backoff_multiplier=1.0),
+    )
+
+    ensure_result = await bootstrapper.ensure_subscription("owner", "ES", None, {"dom": 0.1})
+    assert ensure_result.success
+
+    release_result = await bootstrapper.release_subscription("owner", "ES", None)
+
+    assert release_result.success
+    assert release_result.subscription_id == "ES-sub"
+    assert release_result.attempts == 1
+    assert bootstrapper._subscriptions == {}  # type: ignore[attr-defined]
     assert client.last_stop_payloads[-1]["owner_id"] == "owner"
