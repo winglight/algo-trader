@@ -589,8 +589,7 @@ def _select_combination(
         metrics = combo.get("metrics")
         if not isinstance(metrics, Mapping):
             continue
-        value = metrics.get(metric_key)
-        score = _as_float(value)
+        score = _resolve_combination_metric(metrics, horizon, metric_key)
         if score is None:
             continue
         comparable = abs(score) if use_absolute else score
@@ -611,6 +610,41 @@ def _select_combination(
     return _build_group_combination(best_combo, horizon)
 
 
+def _resolve_combination_metric(
+    metrics: Mapping[str, Any],
+    horizon: str,
+    metric_key: str,
+) -> float | None:
+    """Prefer horizon-specific metrics while falling back to global values."""
+
+    horizon_metrics = metrics.get("horizon_statistics")
+    horizon_entry = None
+    if isinstance(horizon_metrics, Mapping):
+        candidate = horizon_metrics.get(horizon)
+        if isinstance(candidate, Mapping):
+            horizon_entry = candidate
+
+    candidates: list[Any] = []
+    if horizon_entry is not None:
+        if metric_key == "total_return":
+            candidates.append(horizon_entry.get("total_return"))
+            candidates.append(horizon_entry.get("average_return"))
+        elif metric_key == "sharpe_ratio":
+            candidates.append(horizon_entry.get("sharpe_ratio"))
+        elif metric_key == "max_drawdown":
+            candidates.append(horizon_entry.get("max_drawdown"))
+        else:
+            candidates.append(horizon_entry.get(metric_key))
+
+    candidates.append(metrics.get(metric_key))
+
+    for candidate in candidates:
+        numeric = _as_float(candidate)
+        if numeric is not None:
+            return numeric
+    return None
+
+
 def _build_group_combination(
     combo: Mapping[str, Any], horizon: str
 ) -> OptimizerParameterGroupCombination:
@@ -619,13 +653,27 @@ def _build_group_combination(
     horizon_metrics = metrics_map.get("horizon_statistics")
     horizon_map = horizon_metrics.get(horizon) if isinstance(horizon_metrics, Mapping) else {}
 
+    sharpe_value = _first_non_null(
+        _get_mapping_value(horizon_map, "sharpe_ratio"),
+        metrics_map.get("sharpe_ratio"),
+    )
+    total_return_value = _first_non_null(
+        _get_mapping_value(horizon_map, "total_return"),
+        _get_mapping_value(horizon_map, "average_return"),
+        metrics_map.get("total_return"),
+    )
+    max_drawdown_value = _first_non_null(
+        _get_mapping_value(horizon_map, "max_drawdown"),
+        metrics_map.get("max_drawdown"),
+    )
+
     return OptimizerParameterGroupCombination(
         combination_index=_as_int(combo.get("index")),
         feature=_as_str(combo.get("feature")),
         parameters=_as_mapping(combo.get("parameters")),
-        sharpe=_as_float(metrics_map.get("sharpe_ratio")),
-        total_return=_as_float(metrics_map.get("total_return")),
-        max_drawdown=_as_float(metrics_map.get("max_drawdown")),
+        sharpe=_as_float(sharpe_value),
+        total_return=_as_float(total_return_value),
+        max_drawdown=_as_float(max_drawdown_value),
         horizon_average_return=_as_float(_get_mapping_value(horizon_map, "average_return")),
         horizon_total_return=_as_float(_get_mapping_value(horizon_map, "total_return")),
         horizon_hit_rate=_as_float(_get_mapping_value(horizon_map, "hit_rate")),
@@ -633,6 +681,13 @@ def _build_group_combination(
         horizon_max_drawdown=_as_float(_get_mapping_value(horizon_map, "max_drawdown")),
         score=_as_float(metrics_map.get("score")),
     )
+
+
+def _first_non_null(*values: Any) -> Any:
+    for value in values:
+        if value not in (None, ""):
+            return value
+    return None
 
 
 def _derive_group_metrics(
