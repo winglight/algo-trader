@@ -1084,14 +1084,13 @@ class IBAsyncClient:
         try:
             while trade is not None and not _is_trade_done(trade):
                 wait_async = getattr(ib, "waitOnUpdateAsync", None)
-                wait_sync = getattr(ib, "waitOnUpdate", None)
                 try:
                     if callable(wait_async):
                         await wait_async()
-                    elif callable(wait_sync):
-                        await self._run_in_sync_executor(lambda _: wait_sync(), ib)
                     else:
-                        break
+                        await self._await_ib_update(ib, deadline)
+                except asyncio.CancelledError:
+                    raise
                 except Exception:  # pragma: no cover - defensive wait guard
                     LOGGER.warning("IB trade wait loop interrupted", exc_info=True)
                     break
@@ -1115,6 +1114,27 @@ class IBAsyncClient:
             avg_fill_price=_optional_float(getattr(status, "avgFillPrice", None)) if status else None,
             contract=_contract_to_dict(getattr(trade, "contract", contract)),
         )
+
+    async def _await_ib_update(self, ib: IB, deadline: float) -> None:
+        remaining = max(0.0, deadline - time.monotonic())
+        if remaining <= 0.0:
+            await asyncio.sleep(0)
+            return
+
+        update_event = getattr(ib, "updateEvent", None)
+        if update_event is None or not hasattr(update_event, "__await__"):
+            await asyncio.sleep(min(remaining, 0.1))
+            return
+
+        timeout = remaining if math.isfinite(remaining) else None
+        try:
+            if timeout and timeout > 0.0:
+                await asyncio.wait_for(update_event, timeout=timeout)
+            else:
+                await update_event
+        except asyncio.TimeoutError:
+            # Swallow timeout to let the caller enforce the deadline.
+            pass
 
     def _install_order_listeners(self, ib: IB) -> None:
         if self._trade_update_handler is None:
