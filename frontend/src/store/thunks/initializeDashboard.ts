@@ -35,6 +35,7 @@ import { listStrategiesMapped } from '@services/strategyApi';
 import { setAccountSummary, setPositions } from '@store/slices/accountSlice';
 import type { RootState } from '@store/index';
 import { setRiskEvents, setRiskMetrics } from '@store/slices/riskSlice';
+import { createPublicSessionUser } from '@store/publicSession';
 
 const fallbackTimeframes: TimeframeOption[] = [
   { value: '1m', label: '1分' },
@@ -154,8 +155,15 @@ export const initializeDashboard = createAsyncThunk<DashboardInitializationPaylo
       throw new Error('未找到有效的访问令牌，请先登录。');
     }
 
-    const [user, summaryPayload, positionsPayload] = await Promise.all([
-      fetchCurrentUser(token),
+    let user: SessionUser;
+    try {
+      user = await fetchCurrentUser(token);
+    } catch (error) {
+      console.warn('获取用户信息失败，将使用访客身份继续：', error);
+      user = createPublicSessionUser();
+    }
+
+    const [summaryPayload, positionsPayload] = await Promise.all([
       fetchAccountSummary(token),
       fetchAccountPositions(token)
     ]);
