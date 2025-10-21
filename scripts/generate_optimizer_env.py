@@ -123,6 +123,7 @@ def _default_content() -> str:
         "OPTIMIZER_SERVICE_REGISTRY_URL": service_settings.service_registry_url or "",
         "OPTIMIZER_SERVICE_REGISTRY_KEY": service_settings.service_registry_key,
         "OPTIMIZER_SERVICE_REGISTRY_HEARTBEAT": service_settings.service_registry_heartbeat,
+        "OPTIMIZER_SERVICE_REGISTRY_REGISTRATION_ATTEMPTS": service_settings.service_registry_registration_attempts,
         "OPTIMIZER_MARKET_DATA_ROOT": service_settings.market_data_root,
         "OPTIMIZER_MARKET_DATA_DOM_SUBDIR": service_settings.market_data_dom_subdirectory,
         "OPTIMIZER_MARKET_DATA_MIN_POINTS": service_settings.market_data_min_points,

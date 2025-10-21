@@ -297,7 +297,10 @@ function DashboardPage() {
   const positions = useAppSelector((state) => state.account.positions);
   const accountStatus = useAppSelector((state) => state.account.status);
   const ordersState = useAppSelector((state) => state.orders);
-  const orders = ordersState.items;
+  const orders = useMemo(
+    () => ordersState.items.filter((order) => order.status !== 'inactive'),
+    [ordersState.items]
+  );
   const riskState = useAppSelector((state) => state.risk);
   const riskRules = riskState.rules;
   const strategies = useAppSelector((state) => state.strategies.items);
