@@ -1058,7 +1058,23 @@ async def get_strategy_runtime(
     telemetry_service = _get_runtime_telemetry(request)
     if telemetry_service:
         try:
-            telemetry_data = telemetry_service.snapshot(runtime_name)
+            telemetry_keys: list[Any] = []
+            if strategy is not None:
+                identifier = getattr(strategy, "identifier", None)
+                if identifier is not None:
+                    telemetry_keys.append(identifier)
+            telemetry_keys.append(runtime_name)
+            telemetry_data = None
+            last_error: Exception | None = None
+            for key in telemetry_keys:
+                try:
+                    telemetry_data = telemetry_service.snapshot(key)
+                    break
+                except Exception as exc:  # pragma: no cover - fallback to alternative key
+                    last_error = exc
+                    continue
+            if telemetry_data is None and last_error is not None:
+                raise last_error
             if telemetry_data:
                 # Add refreshed_at timestamp for backward compatibility
                 from datetime import datetime, timezone
