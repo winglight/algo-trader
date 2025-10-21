@@ -412,8 +412,8 @@ export const formatDataFeedHint = (metrics: DomRuntimeMetricsViewModel): string 
   }
 
   const descriptor = resolveReceivingDescriptor(metrics);
-  if (descriptor) {
-    parts.push(metrics.awaitingData ? `原因 ${descriptor}` : descriptor);
+  if (descriptor && !metrics.awaitingData) {
+    parts.push(descriptor);
   }
 
   if (metrics.dataPushSubscription) {
