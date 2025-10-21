@@ -45,6 +45,7 @@ from ..shared import ServiceConfigResolver
 from ..server.discovery import RedisServiceDiscovery, ServiceEndpointResolver
 from ..server.market_data import MarketDataServiceUnavailable
 from ..strategy.resources import StrategyServiceResources
+from ..strategy.runner import StrategyRunner
 from ..strategy.orders_client import OrdersEventBridge
 from ..strategy.routes import include_routes
 from .config import StrategyServiceSettings, load_strategy_service_settings
@@ -305,7 +306,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         nonlocal market_data_helper, helper_created, settings
-        runner = resources.create_runner()
+        runner: StrategyRunner | None = None
         metrics_scheduler = resources.metrics_scheduler
         performance_service = resources.performance_service
         repository = resources.repository
@@ -490,7 +491,11 @@ def create_app(
         )
 
         settings = effective_settings
+        resources.runner_factory = None
         resources.initialise(settings)
+        runner = resources.create_runner()
+        metrics_scheduler = resources.metrics_scheduler
+        performance_service = resources.performance_service
         strategy_throttles = dict(resources.market_data_throttles)
         if registration_config is not None:
             registration_config.metadata = _build_registration_metadata(settings)
@@ -598,7 +603,8 @@ def create_app(
         if market_data_helper is not None and "market_data_bootstrapper" not in resources.shared_dependencies:
             resources.set_market_data_dependencies(bootstrapper=market_data_helper)
             app.state.market_data_bootstrapper = market_data_helper
-        resources.attach_market_data_handlers(runner)
+        if runner is not None:
+            resources.attach_market_data_handlers(runner)
         if orders_endpoint is not None:
             resources.shared_dependencies["orders_service_endpoint"] = orders_endpoint
         else:
@@ -802,7 +808,8 @@ def create_app(
                 task.cancel()
             if background_tasks:
                 await asyncio.gather(*background_tasks, return_exceptions=True)
-            await runner.shutdown()
+            if runner is not None:
+                await runner.shutdown()
             if metrics_scheduler is not None:
                 await metrics_scheduler.shutdown()
             if orders_event_bridge is not None:
