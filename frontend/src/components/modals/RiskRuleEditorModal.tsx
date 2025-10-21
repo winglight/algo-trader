@@ -722,6 +722,7 @@ function RiskRuleEditorModal({
 
     const payload: UpsertRiskRuleInput = {
       ruleId: rule?.id,
+      dbId: rule?.dbId ?? null,
       symbol: form.symbol.trim() || null,
       enabled: form.enabled,
       type: form.type,
