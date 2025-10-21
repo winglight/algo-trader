@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping, TYPE_CHECKING
@@ -40,6 +41,7 @@ from ..common.market_data.bootstrap import (
 from ..common.market_data.metrics import SubscriptionHealthMetrics
 from ..server.market_data import MarketDataServiceUnavailable
 from ..risk.strategy_manager import StrategyRiskConfig, StrategyRiskManager
+from src.dom.service import DomSymbolConfig
 
 __all__ = ["StrategyServiceResources"]
 
@@ -70,6 +72,29 @@ def _normalise_timeframe(value: str | None) -> str | None:
     if cleaned[0].isdigit():
         return f"bar_{cleaned}"
     return cleaned
+
+
+def _parse_timestamp(value: object) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+    if isinstance(value, (int, float)):
+        try:
+            return datetime.fromtimestamp(float(value), tz=timezone.utc)
+        except (TypeError, ValueError, OSError):
+            return None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            return datetime.fromisoformat(text)
+        except ValueError:
+            return None
+    return None
 
 
 class StrategyMarketDataCoordinator:
@@ -329,6 +354,9 @@ class StrategyServiceResources:
         default_factory=dict, init=False, repr=False
     )
     _strategy_db_ids: dict[str, StrategyIdentifier] = field(
+        default_factory=dict, init=False, repr=False
+    )
+    _dom_refresh_attempts: dict[str, float] = field(
         default_factory=dict, init=False, repr=False
     )
 
@@ -608,6 +636,92 @@ class StrategyServiceResources:
                 timeframe = resolved
                 break
         return symbol, timeframe
+
+    def record_dom_refresh_attempt(self, strategy_id: str, timestamp: float) -> None:
+        self._dom_refresh_attempts[strategy_id] = timestamp
+
+    def last_dom_refresh_attempt(self, strategy_id: str) -> float | None:
+        return self._dom_refresh_attempts.get(strategy_id)
+
+    async def refresh_dom_stream(
+        self, strategy: BaseStrategy, *, reason: str | None = None
+    ) -> bool:
+        dom_service = self.dom_service
+        coordinator = self.subscription_coordinator
+        symbol, timeframe = self.derive_subscription_target(strategy)
+        metadata = dict(self._strategy_metadata_payload(strategy.name))
+        metadata.setdefault("strategy", strategy.name)
+        if reason:
+            metadata["refresh_reason"] = reason
+
+        success = True
+        if coordinator is not None:
+            try:
+                ensured = await coordinator.ensure(
+                    strategy.name,
+                    symbol,
+                    timeframe,
+                    metadata=metadata,
+                )
+            except Exception:
+                LOGGER.exception(
+                    "Failed to ensure market data subscription for %s (%s)",
+                    strategy.name,
+                    symbol,
+                )
+                ensured = False
+            if not ensured:
+                success = False
+        if dom_service is not None and symbol:
+            try:
+                refreshed = await dom_service.refresh_symbol(symbol)
+            except Exception:
+                LOGGER.exception(
+                    "Failed to refresh DOM symbol %s for strategy %s",
+                    symbol,
+                    strategy.name,
+                )
+                success = False
+            else:
+                if not refreshed:
+                    depth_levels_raw = getattr(strategy, "depth_levels", 10)
+                    try:
+                        depth_levels = int(depth_levels_raw)
+                    except (TypeError, ValueError):
+                        depth_levels = 10
+                    try:
+                        await dom_service.start_symbol(
+                            DomSymbolConfig(
+                                symbol=symbol,
+                                depth_levels=depth_levels if depth_levels > 0 else 10,
+                                metadata=metadata,
+                            )
+                        )
+                    except Exception:
+                        LOGGER.exception(
+                            "Failed to restart DOM symbol %s for strategy %s",
+                            symbol,
+                            strategy.name,
+                        )
+                        success = False
+        else:
+            success = False
+
+        if success:
+            LOGGER.info(
+                "Refreshed DOM stream for strategy %s (%s)%s",
+                strategy.name,
+                symbol or "unknown",
+                f" due to {reason}" if reason else "",
+            )
+        else:
+            LOGGER.warning(
+                "DOM stream refresh incomplete for strategy %s (%s)%s",
+                strategy.name,
+                symbol or "unknown",
+                f" due to {reason}" if reason else "",
+            )
+        return success
 
     def attach_market_data_handlers(self, runner: StrategyRunner) -> None:
         coordinator = self.subscription_coordinator

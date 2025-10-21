@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from datetime import datetime, timezone
 from typing import Any, Mapping
 from urllib.parse import parse_qs, urlparse
 
@@ -750,6 +752,100 @@ def create_app(
             except asyncio.CancelledError:  # pragma: no cover - cooperative cancellation
                 raise
 
+        async def _monitor_dom_streams() -> None:
+            interval_cfg = settings.market_data_dom_refresh_seconds
+            try:
+                interval = float(interval_cfg) if interval_cfg is not None else 15.0
+            except (TypeError, ValueError):
+                interval = 15.0
+            interval = max(interval, 10.0)
+            stale_threshold = max(interval * 4.0, 60.0)
+            while True:
+                try:
+                    await asyncio.sleep(interval)
+                    telemetry_service = resources.runtime_telemetry
+                    dom_service = resources.dom_service
+                    if telemetry_service is None or dom_service is None:
+                        continue
+                    now = datetime.now(timezone.utc)
+                    loop_monotonic = time.monotonic()
+                    for strategy in resources.manager.iter_strategies():
+                        if not getattr(strategy, "active", False):
+                            continue
+                        symbol, _ = resources.derive_subscription_target(strategy)
+                        if not symbol:
+                            continue
+                        keys: list[Any] = []
+                        identifier = getattr(strategy, "identifier", None)
+                        if identifier is not None:
+                            keys.append(identifier)
+                        keys.append(strategy.name)
+                        snapshot = None
+                        for key in keys:
+                            try:
+                                snapshot = telemetry_service.snapshot(key)
+                                break
+                            except KeyError:
+                                continue
+                            except Exception:
+                                snapshot = None
+                                break
+                        if not isinstance(snapshot, dict):
+                            continue
+                        summary = snapshot.get("summary") or {}
+                        data_push = snapshot.get("data_push") or {}
+                        awaiting = bool(summary.get("awaiting_data"))
+                        last_data_raw = data_push.get("last_data_timestamp")
+                        last_dt: datetime | None = None
+                        if isinstance(last_data_raw, str):
+                            text = last_data_raw.strip()
+                            if text.endswith("Z"):
+                                text = text[:-1] + "+00:00"
+                            try:
+                                last_dt = datetime.fromisoformat(text)
+                            except ValueError:
+                                last_dt = None
+                        elif isinstance(last_data_raw, (int, float)):
+                            try:
+                                last_dt = datetime.fromtimestamp(float(last_data_raw), tz=timezone.utc)
+                            except (TypeError, ValueError, OSError):
+                                last_dt = None
+                        if last_dt is not None and last_dt.tzinfo is None:
+                            last_dt = last_dt.replace(tzinfo=timezone.utc)
+                        last_age = (
+                            (now - last_dt).total_seconds()
+                            if last_dt is not None and last_dt <= now
+                            else None
+                        )
+                        status_reason = data_push.get("status_reason") or summary.get("status_reason")
+
+                        should_refresh = False
+                        if awaiting:
+                            if last_age is None or last_age >= stale_threshold:
+                                should_refresh = True
+                        elif last_age is not None and last_age >= stale_threshold * 2.0:
+                            should_refresh = True
+                        if not should_refresh:
+                            continue
+                        last_attempt = resources.last_dom_refresh_attempt(strategy.name)
+                        if last_attempt is not None and loop_monotonic - last_attempt < interval:
+                            continue
+                        resources.record_dom_refresh_attempt(strategy.name, loop_monotonic)
+                        reason = status_reason or (
+                            f"dom_stale_{int(last_age)}s" if last_age is not None else "dom_stale"
+                        )
+                        try:
+                            await resources.refresh_dom_stream(strategy, reason=reason)
+                        except Exception:
+                            LOGGER.exception(
+                                "DOM stream refresh task failed for strategy %s",
+                                strategy.name,
+                            )
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    LOGGER.exception("DOM stream monitor encountered an unexpected error")
+
         try:
             seeded = await resources.seed_market_data_subscriptions()
         except MarketDataServiceUnavailable as exc:
@@ -774,6 +870,12 @@ def create_app(
                 name="strategy-market-data-refresh",
             )
             background_tasks.append(task)
+
+        dom_monitor_task = asyncio.create_task(
+            _monitor_dom_streams(),
+            name="strategy-dom-monitor",
+        )
+        background_tasks.append(dom_monitor_task)
 
         if (
             performance_service is not None
