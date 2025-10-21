@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
+from collections.abc import Mapping
 
 import pytest
 
@@ -49,6 +50,14 @@ class DummyQueue:
 class DummyMarketDataClient:
     async def aclose(self) -> None:  # pragma: no cover - simple stub
         return None
+
+
+class DummyServiceStatus:
+    def __init__(self, payload: Mapping[str, object]) -> None:
+        self._payload = dict(payload)
+
+    def to_dict(self) -> dict[str, object]:
+        return dict(self._payload)
 
 
 class InMemoryServiceDiscovery(ServiceDiscovery):
@@ -540,3 +549,121 @@ def test_preflight_without_requested_method_header_returns_success() -> None:
     assert response.headers.get("access-control-allow-credentials") == "true"
     assert response.headers.get("access-control-allow-methods") == "OPTIONS, POST"
     assert response.headers.get("access-control-allow-headers") == "content-type"
+
+
+@pytest.mark.asyncio
+async def test_manual_service_status_refresh_broadcasts_update() -> None:
+    settings = AppSettings(
+        service_discovery_enabled=False,
+        service_status_refresh_interval=5.0,
+    )
+    app = create_app(settings=settings, resources=AppResources())
+
+    hub = app.state.websocket_hub
+    captured: list[tuple[str, dict[str, object], bool]] = []
+
+    async def fake_broadcast(
+        event: str,
+        payload: dict[str, object],
+        *,
+        include_metadata: bool = False,
+    ) -> None:
+        captured.append((event, payload, include_metadata))
+
+    hub.broadcast = fake_broadcast  # type: ignore[assignment]
+
+    status_payload = {
+        "name": "orders",
+        "status": "online",
+        "healthy": True,
+        "last_checked": "2024-01-01T00:00:00+00:00",
+        "latency_ms": 12.5,
+        "error": None,
+        "status_code": 200,
+        "health_url": "http://orders/health",
+        "restart": {"available": False, "mode": "disabled"},
+    }
+
+    service_health_checker = app.state.service_health_checker
+
+    async def fake_check_all() -> list[DummyServiceStatus]:
+        return [DummyServiceStatus(status_payload)]
+
+    service_health_checker.check_all = fake_check_all  # type: ignore[assignment]
+
+    result = await app.state.refresh_service_status_cache()
+
+    assert result is True
+    assert captured and captured[0][0] == "services.status"
+    assert captured[0][2] is False
+
+    broadcast_payload = captured[0][1]
+    assert broadcast_payload["services"] == [status_payload]
+
+    cache_payload = broadcast_payload["cache"]
+    assert cache_payload["status"] == "ready"
+    assert cache_payload["error"] is None
+    assert cache_payload["refresh_interval"] == pytest.approx(
+        app.state.service_status_refresh_interval
+    )
+    assert cache_payload["next_refresh_in"] == pytest.approx(
+        app.state.service_status_refresh_interval
+    )
+    datetime.fromisoformat(cache_payload["last_updated"])
+
+    assert app.state.service_status_cache["services"] == [status_payload]
+    assert app.state.service_status_cache["status"] == "ready"
+    assert app.state.service_status_cache["error"] is None
+
+
+@pytest.mark.asyncio
+async def test_manual_service_status_refresh_broadcasts_error() -> None:
+    settings = AppSettings(
+        service_discovery_enabled=False,
+        service_status_refresh_interval=3.5,
+    )
+    app = create_app(settings=settings, resources=AppResources())
+
+    hub = app.state.websocket_hub
+    captured: list[tuple[str, dict[str, object], bool]] = []
+
+    async def fake_broadcast(
+        event: str,
+        payload: dict[str, object],
+        *,
+        include_metadata: bool = False,
+    ) -> None:
+        captured.append((event, payload, include_metadata))
+
+    hub.broadcast = fake_broadcast  # type: ignore[assignment]
+
+    error_message = "health check failure"
+    service_health_checker = app.state.service_health_checker
+
+    async def failing_check_all() -> list[DummyServiceStatus]:
+        raise RuntimeError(error_message)
+
+    service_health_checker.check_all = failing_check_all  # type: ignore[assignment]
+
+    result = await app.state.refresh_service_status_cache()
+
+    assert result is False
+    assert captured and captured[0][0] == "services.status"
+
+    broadcast_payload = captured[0][1]
+    assert broadcast_payload["services"] == []
+
+    cache_payload = broadcast_payload["cache"]
+    assert cache_payload["status"] == "error"
+    assert cache_payload["error"] == error_message
+    assert cache_payload["refresh_interval"] == pytest.approx(
+        app.state.service_status_refresh_interval
+    )
+    assert cache_payload["next_refresh_in"] == pytest.approx(
+        app.state.service_status_refresh_interval
+    )
+    datetime.fromisoformat(cache_payload["last_updated"])
+
+    assert app.state.service_status_cache["services"] == []
+    assert app.state.service_status_cache["status"] == "error"
+    assert app.state.service_status_cache["error"] == error_message
