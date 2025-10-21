@@ -80,12 +80,15 @@ assertEqual(domMetrics.takeProfitPrice, null, 'Take profit price should remain n
 
 assertEqual(domMetrics.dataFeedLogs.length, 20, 'Data feed logs should be capped at the latest 20 entries');
 const firstLog = domMetrics.dataFeedLogs[0];
-assertEqual(firstLog?.id, 'log-2', 'Trimmed logs should keep provided identifiers');
+assertEqual(firstLog?.id, 'log-21', 'Most recent logs should appear first');
 assertEqual(firstLog?.level, 'ERROR', 'Log level should be uppercased');
 assert(
   firstLog?.timestamp?.includes('2024') ?? false,
   'ISO timestamps should be converted to locale strings'
 );
+
+const lastLog = domMetrics.dataFeedLogs[domMetrics.dataFeedLogs.length - 1];
+assertEqual(lastLog?.id, 'log-2', 'Oldest logs within the trimmed set should appear last');
 
 const detailLog = domMetrics.dataFeedLogs.find((entry) => entry.message === 'event-5');
 assert(detailLog, 'Specific log entries should be preserved after trimming');
