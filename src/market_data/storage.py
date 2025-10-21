@@ -150,7 +150,8 @@ class HistoricalDataProvider:
         if not entries:
             dataset_dir = self._resolve_dataset_dir(data_type, symbol)
             hint = (
-                f"Expected cached parquet files under {dataset_dir}. "
+                "Expected cached parquet files under "
+                f"{dataset_dir} (timeframe/<symbol>/<YYYY>/<MM>/<DD>). "
                 "Run the backfill or live capture service to populate data."
             )
             if not dataset_dir.exists():
@@ -163,7 +164,7 @@ class HistoricalDataProvider:
                     hint=hint,
                 )
 
-            parquet_files = list(dataset_dir.glob("*.parquet"))
+            parquet_files = list(dataset_dir.rglob("*.parquet"))
             if not parquet_files:
                 raise DataUnavailableError(
                     (
@@ -277,7 +278,15 @@ class HistoricalDataProvider:
         return aggregated
 
     def _resolve_dataset_dir(self, data_type: str, symbol: str) -> Path:
-        return self._base_path / data_type / f"symbol={symbol}"
+        normalised_symbol = _normalise_symbol_component(symbol)
+        base = self._base_path / data_type
+        preferred = base / normalised_symbol
+        legacy = base / f"symbol={normalised_symbol}"
+        if preferred.exists():
+            return preferred
+        if legacy.exists():
+            return legacy
+        return preferred
 
 
 @dataclass(slots=True)
@@ -328,7 +337,8 @@ class LocalDataIndexer:
 
         async with self._lock:
             symbol_map = self._index.get(data_type, {})
-            return list(symbol_map.get(symbol, []))
+            normalised_symbol = _normalise_symbol_component(symbol)
+            return list(symbol_map.get(normalised_symbol, []))
 
     async def query_availability(
         self,
@@ -389,9 +399,10 @@ class LocalDataIndexer:
                 self._index.pop(data_type, None)
                 self._loaded.discard(data_type)
             else:
+                normalised_symbol = _normalise_symbol_component(symbol)
                 symbol_map = self._index.get(data_type)
                 if symbol_map is not None:
-                    symbol_map.pop(symbol, None)
+                    symbol_map.pop(normalised_symbol, None)
 
     async def _refresh(self, data_type: str) -> None:
         mapping = await asyncio.to_thread(self._scan_data_type, data_type)
@@ -410,7 +421,7 @@ class LocalDataIndexer:
                 continue
             symbol = _extract_symbol(symbol_dir.name)
             entries: list[IndexedFile] = []
-            for file_path in symbol_dir.glob("*.parquet"):
+            for file_path in symbol_dir.rglob("*.parquet"):
                 start, end = _parse_time_range(file_path.stem)
                 stat = file_path.stat()
                 entries.append(
@@ -425,8 +436,24 @@ class LocalDataIndexer:
                     )
                 )
             if entries:
-                entries.sort(key=lambda item: (item.start or datetime.min.replace(tzinfo=UTC), item.updated_at))
-                result[symbol] = entries
+                entries.sort(
+                    key=lambda item: (
+                        item.start or datetime.min.replace(tzinfo=UTC),
+                        item.updated_at,
+                    )
+                )
+                existing = result.get(symbol)
+                if existing is not None:
+                    merged = existing + entries
+                    merged.sort(
+                        key=lambda item: (
+                            item.start or datetime.min.replace(tzinfo=UTC),
+                            item.updated_at,
+                        )
+                    )
+                    result[symbol] = merged
+                else:
+                    result[symbol] = entries
         return result
 
 
@@ -590,8 +617,15 @@ def _build_filename(start: datetime, end: datetime) -> str:
 
 def _extract_symbol(directory_name: str) -> str:
     if directory_name.startswith("symbol="):
-        return directory_name.split("=", 1)[1]
-    return directory_name
+        directory_name = directory_name.split("=", 1)[1]
+    return _normalise_symbol_component(directory_name)
+
+
+def _normalise_symbol_component(symbol: str) -> str:
+    text = symbol.strip()
+    if not text:
+        return text
+    return text.replace("/", "_")
 
 
 def _parse_time_range(stem: str) -> tuple[datetime | None, datetime | None]:
@@ -626,7 +660,7 @@ async def _scan_symbol_directory(
 ) -> list[IndexedFile]:
     indexer = LocalDataIndexer(base_path)
     mapping = await indexer.scan_directory(data_type)
-    return mapping.get(symbol, [])
+    return mapping.get(_normalise_symbol_component(symbol), [])
 
 
 def _read_filtered_records(
