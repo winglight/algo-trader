@@ -84,6 +84,7 @@ export interface RiskRuleAtrConfig {
 
 export interface RiskRuleItem {
   id: string;
+  dbId: number | null;
   symbol: string | null;
   type: 'fixed' | 'trailing' | 'atr_trailing';
   enabled: boolean;
