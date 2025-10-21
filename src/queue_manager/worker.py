@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Awaitable, Callable
+import sys
+from typing import Any, Awaitable, Callable, Dict
 
 from .queue import QueueEmpty, QueueMessage, TaskQueue
 
@@ -55,21 +56,62 @@ class QueueWorker:
         await self._queue.requeue_inflight()
 
     async def _run_loop(self) -> None:
-        while self._running.is_set():
-            try:
-                message = await self._queue.dequeue(timeout=self._poll_interval)
-            except QueueEmpty:
-                await asyncio.sleep(self._poll_interval)
-                continue
+        worker_id = id(self)
+        queue_name = self._queue.name
+        current_message: QueueMessage | None = None
+        current_message_metadata: Dict[str, Any] | None = None
+        try:
+            while self._running.is_set():
+                try:
+                    message = await self._queue.dequeue(timeout=self._poll_interval)
+                except QueueEmpty:
+                    LOGGER.debug(
+                        "Queue %s worker %s found no messages", queue_name, worker_id
+                    )
+                    if not self._running.is_set():
+                        LOGGER.debug(
+                            "Queue %s worker %s stopping after empty dequeue",
+                            queue_name,
+                            worker_id,
+                        )
+                        break
+                    await asyncio.sleep(self._poll_interval)
+                    continue
+                except Exception:  # pragma: no cover - defensive logging
+                    LOGGER.exception(
+                        "Queue %s worker %s failed to dequeue message (current_message=%s)",
+                        queue_name,
+                        worker_id,
+                        current_message_metadata,
+                    )
+                    await asyncio.sleep(min(self._poll_interval, 1.0))
+                    continue
 
-            try:
-                await self._handler(message)
-            except Exception:  # pragma: no cover - propagated via logging
-                LOGGER.exception("Worker handler raised an exception for %s", message.id)
-                await self._queue.nack(message.id, requeue=True)
-            else:
-                if self._ack_on_success:
-                    await self._queue.ack(message.id)
+                current_message = message
+                current_message_metadata = message.to_dict()
+                try:
+                    try:
+                        await self._handler(message)
+                    except Exception:  # pragma: no cover - propagated via logging
+                        LOGGER.exception(
+                            "Worker handler raised an exception for %s", message.id
+                        )
+                        await self._queue.nack(message.id, requeue=True)
+                    else:
+                        if self._ack_on_success:
+                            await self._queue.ack(message.id)
+                finally:
+                    current_message = None
+                    if sys.exc_info()[0] is None:
+                        current_message_metadata = None
+        except Exception:
+            LOGGER.exception(
+                "Queue %s worker %s loop crashed (current_message=%s)",
+                queue_name,
+                worker_id,
+                current_message_metadata,
+            )
+            raise
         return
 
     def _on_task_done(self, task: asyncio.Task[None]) -> None:
