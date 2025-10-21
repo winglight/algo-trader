@@ -4,15 +4,18 @@ import PanelCard from './PanelCard';
 import styles from './ServiceStatusPanel.module.css';
 import {
   SystemApiError,
-  fetchManagedServiceStatuses,
+  mapManagedServiceStatusResult,
   restartManagedService,
   type ManagedServiceRestartResult,
-  type ManagedServiceStatusEntry
+  type ManagedServiceStatusEntry,
+  type ManagedServiceStatusListResponse,
+  type ManagedServiceStatusResult
 } from '@services/systemApi';
-import { useAppDispatch } from '@store/hooks';
+import { subscribeWebSocket, isAuthenticationFailureCloseEvent, type WebSocketSubscription } from '@services/websocketHub';
+import { useAppDispatch, useAppSelector } from '@store/hooks';
 import { addToast } from '@store/slices/toastSlice';
+import { logout } from '@store/slices/authSlice';
 
-const MIN_AUTO_REFRESH_SECONDS = 5;
 const MANUAL_REFRESH_COOLDOWN_SECONDS = 5;
 
 const serviceStatusLabelMap: Record<ManagedServiceStatusEntry['status'], string> = {
@@ -89,73 +92,147 @@ const describeRestartResult = (result: ManagedServiceRestartResult | null): stri
   return `返回码 ${result.returnCode}`;
 };
 
+interface ServiceStatusWebSocketEnvelope {
+  type?: string;
+  event?: string;
+  payload?: unknown;
+  message?: string;
+}
+
 function ServiceStatusPanel() {
   const dispatch = useAppDispatch();
+  const token = useAppSelector((state) => state.auth.token);
+  const tokenRef = useRef<string | null>(token);
   const [services, setServices] = useState<ManagedServiceStatusEntry[]>([]);
-  const [loading, setLoading] = useState<boolean>(false);
+  const [loading, setLoading] = useState<boolean>(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [manualCooldown, setManualCooldown] = useState<number>(0);
   const [nextRefreshTarget, setNextRefreshTarget] = useState<number | null>(null);
   const [countdown, setCountdown] = useState<number | null>(null);
   const [restartStates, setRestartStates] = useState<Record<string, ServiceRestartState>>({});
   const [expandedServices, setExpandedServices] = useState<Record<string, boolean>>({});
-
-  const autoRefreshTimeoutRef = useRef<number | null>(null);
-
-  const clearAutoRefresh = useCallback(() => {
-    if (autoRefreshTimeoutRef.current != null) {
-      window.clearTimeout(autoRefreshTimeoutRef.current);
-      autoRefreshTimeoutRef.current = null;
-    }
-  }, []);
-
-  const loadStatuses = useCallback(async () => {
-    setLoading(true);
-    try {
-      const result = await fetchManagedServiceStatuses();
-      setServices(result.services);
-      setFetchError(null);
-
-      const nextSeconds = (() => {
-        if (typeof result.cache.nextRefreshIn === 'number' && Number.isFinite(result.cache.nextRefreshIn)) {
-          if (result.cache.nextRefreshIn > 0) {
-            return result.cache.nextRefreshIn;
-          }
-        }
-        if (typeof result.cache.refreshInterval === 'number' && Number.isFinite(result.cache.refreshInterval)) {
-          if (result.cache.refreshInterval > 0) {
-            return result.cache.refreshInterval;
-          }
-        }
-        return null;
-      })();
-
-      clearAutoRefresh();
-      if (nextSeconds != null) {
-        const intervalMs = Math.max(nextSeconds, MIN_AUTO_REFRESH_SECONDS) * 1000;
-        autoRefreshTimeoutRef.current = window.setTimeout(() => {
-          void loadStatuses();
-        }, intervalMs);
-        setNextRefreshTarget(Date.now() + intervalMs);
-      } else {
-        setNextRefreshTarget(null);
-      }
-    } catch (error) {
-      const message = error instanceof SystemApiError ? error.message : '获取服务状态失败';
-      setFetchError(message);
-      setNextRefreshTarget(null);
-      clearAutoRefresh();
-    } finally {
-      setLoading(false);
-    }
-  }, [clearAutoRefresh]);
+  const socketHandleRef = useRef<WebSocketSubscription | null>(null);
 
   useEffect(() => {
-    void loadStatuses();
+    tokenRef.current = token;
+  }, [token]);
+
+  const applySnapshot = useCallback((result: ManagedServiceStatusResult) => {
+    setServices(result.services);
+    setFetchError(null);
+
+    const nextSeconds = (() => {
+      if (
+        typeof result.cache.nextRefreshIn === 'number' &&
+        Number.isFinite(result.cache.nextRefreshIn) &&
+        result.cache.nextRefreshIn > 0
+      ) {
+        return result.cache.nextRefreshIn;
+      }
+      if (
+        typeof result.cache.refreshInterval === 'number' &&
+        Number.isFinite(result.cache.refreshInterval) &&
+        result.cache.refreshInterval > 0
+      ) {
+        return result.cache.refreshInterval;
+      }
+      return null;
+    })();
+
+    if (nextSeconds != null) {
+      setNextRefreshTarget(Date.now() + nextSeconds * 1000);
+    } else {
+      setNextRefreshTarget(null);
+    }
+    setLoading(false);
+  }, []);
+
+  const handleSocketMessage = useCallback(
+    (raw: string) => {
+      let envelope: ServiceStatusWebSocketEnvelope;
+      try {
+        envelope = JSON.parse(raw) as ServiceStatusWebSocketEnvelope;
+      } catch (error) {
+        console.warn('无法解析服务状态推送：', raw, error);
+        return;
+      }
+
+      if (envelope.type === 'event' && envelope.event === 'services.status') {
+        const result = mapManagedServiceStatusResult(
+          envelope.payload as ManagedServiceStatusListResponse | null | undefined
+        );
+        applySnapshot(result);
+        return;
+      }
+
+      if (envelope.type === 'error') {
+        const message =
+          typeof envelope.message === 'string' && envelope.message
+            ? envelope.message
+            : '服务状态推送出现错误';
+        setFetchError(message);
+        setLoading(false);
+      }
+    },
+    [applySnapshot]
+  );
+
+  useEffect(() => {
+    if (!token) {
+      setServices([]);
+      setFetchError('未登录，无法获取服务状态');
+      setLoading(false);
+      socketHandleRef.current?.dispose();
+      socketHandleRef.current = null;
+      return;
+    }
+
+    let disposed = false;
+    setLoading(true);
+    setFetchError(null);
+
+    let handle: WebSocketSubscription | null = null;
+    handle = subscribeWebSocket({
+      name: 'ws',
+      tokenProvider: () => tokenRef.current,
+      onOpen: () => {
+        if (disposed) {
+          return;
+        }
+        setFetchError(null);
+        setLoading(true);
+        handle?.send({ action: 'subscribe', topics: ['services.status'] });
+        handle?.send({ action: 'services.refresh' });
+      },
+      onMessage: handleSocketMessage,
+      onError: () => {
+        if (!disposed) {
+          setFetchError('实时连接异常，正在重试…');
+          setLoading(false);
+          setNextRefreshTarget(null);
+        }
+      },
+      onClose: (event) => {
+        if (isAuthenticationFailureCloseEvent(event)) {
+          dispatch(logout());
+          return;
+        }
+        if (!disposed) {
+          setFetchError('实时连接已断开，正在重试…');
+          setLoading(true);
+          setNextRefreshTarget(null);
+        }
+      }
+    });
+
+    socketHandleRef.current = handle;
+
     return () => {
-      clearAutoRefresh();
+      disposed = true;
+      handle?.dispose();
+      socketHandleRef.current = null;
     };
-  }, [clearAutoRefresh, loadStatuses]);
+  }, [dispatch, handleSocketMessage, token]);
 
   useEffect(() => {
     if (nextRefreshTarget == null) {
@@ -217,61 +294,66 @@ function ServiceStatusPanel() {
     }));
   }, []);
 
-  const handleRestartService = useCallback(
-    async (service: ManagedServiceStatusEntry) => {
-      const serviceName = service.name;
+  const handleRestartService = useCallback(async (service: ManagedServiceStatusEntry) => {
+    const serviceName = service.name;
+    setRestartStates((prev) => ({
+      ...prev,
+      [serviceName]: {
+        status: 'loading',
+        message: '正在执行重启…',
+        detail: null,
+        finishedAt: null,
+        result: null
+      }
+    }));
+    try {
+      const result = await restartManagedService(serviceName);
+      const succeeded = result.succeeded;
+      const message = succeeded ? '重启成功' : '重启失败';
+      const detailMessage = describeRestartResult(result);
       setRestartStates((prev) => ({
         ...prev,
         [serviceName]: {
-          status: 'loading',
-          message: '正在执行重启…',
+          status: succeeded ? 'success' : 'error',
+          message,
+          detail: detailMessage,
+          finishedAt: Date.now(),
+          result
+        }
+      }));
+    } catch (error) {
+      const message = error instanceof SystemApiError ? error.message : '重启失败';
+      setRestartStates((prev) => ({
+        ...prev,
+        [serviceName]: {
+          status: 'error',
+          message,
           detail: null,
-          finishedAt: null,
+          finishedAt: Date.now(),
           result: null
         }
       }));
-      try {
-        const result = await restartManagedService(serviceName);
-        const succeeded = result.succeeded;
-        const message = succeeded ? '重启成功' : '重启失败';
-        const detailMessage = describeRestartResult(result);
-        setRestartStates((prev) => ({
-          ...prev,
-          [serviceName]: {
-            status: succeeded ? 'success' : 'error',
-            message,
-            detail: detailMessage,
-            finishedAt: Date.now(),
-            result
-          }
-        }));
-        if (succeeded) {
-          void loadStatuses();
-        }
-      } catch (error) {
-        const message = error instanceof SystemApiError ? error.message : '重启失败';
-        setRestartStates((prev) => ({
-          ...prev,
-          [serviceName]: {
-            status: 'error',
-            message,
-            detail: null,
-            finishedAt: Date.now(),
-            result: null
-          }
-        }));
-      }
-    },
-    [loadStatuses]
-  );
+    }
+  }, []);
 
   const handleManualRefresh = useCallback(() => {
     if (loading || manualCooldown > 0) {
       return;
     }
+    const handle = socketHandleRef.current;
+    if (!handle || !handle.isOpen()) {
+      setFetchError('实时连接不可用，稍后重试');
+      return;
+    }
+    const sent = handle.send({ action: 'services.refresh' });
+    if (!sent) {
+      setFetchError('实时连接不可用，稍后重试');
+      return;
+    }
+    setFetchError(null);
     setManualCooldown(MANUAL_REFRESH_COOLDOWN_SECONDS);
-    void loadStatuses();
-  }, [loadStatuses, loading, manualCooldown]);
+    setLoading(true);
+  }, [loading, manualCooldown]);
 
   return (
     <PanelCard
