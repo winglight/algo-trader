@@ -40,7 +40,7 @@
 
 | `reason`           | 触发场景 | 处理建议 |
 |--------------------|----------|----------|
-| `dataset_missing`  | `data/market-data/<timeframe>/symbol=<symbol>` 目录不存在 | 确认行情回填/订阅进程是否运行，或手动执行一次回填任务。 |
+| `dataset_missing`  | `data/market-data/<timeframe>/<symbol>/<YYYY>/<MM>/<DD>` 目录不存在 | 确认行情回填/订阅进程是否运行，或手动执行一次回填任务。 |
 | `dataset_empty`    | 目录存在但没有任意 parquet 文件 | 检查数据落盘任务日志，确认是否出现写入失败；必要时重新运行回填。 |
 | `index_out_of_date`| 目录内已有 parquet 文件，但索引尚未刷新 | 调用 `GET /market/availability?refresh=true` 或重启 Market Data 服务以触发重新扫描。 |
 | `window_empty`     | 有可用文件，但不覆盖请求的 `start`/`end` | 先调用 `GET /market/availability` 查看可用时间范围，再调整查询窗口。 |
@@ -49,7 +49,7 @@
 
 1. **确认参数合法**：确保 `timeframe` 为 `1m`、`bar_5m` 这类紧凑格式；若返回 400，可直接根据响应中的 `message` 修正参数。
 2. **查看可用性索引**：调用 `GET /market/availability?symbol=MNQ&timeframe=1m`，结合响应中的 `status`、`start`、`end` 判断是否存在数据窗。
-3. **检查本地目录**：登陆服务宿主机，确认 `data/market-data/<timeframe>/symbol=<symbol>` 是否含有 parquet 文件；目录为空意味着落盘任务未运行。
+3. **检查本地目录**：登陆服务宿主机，确认 `data/market-data/<timeframe>/<symbol>/<YYYY>/<MM>/<DD>` 是否含有 parquet 文件；目录为空意味着落盘任务未运行。
 4. **运行/排查回填任务**：根据部署情况，启动实时行情采集进程或触发回填队列（参见部署脚本中的 `BACKFILL_QUEUE_NAME=backfill` 设置），并关注 `logs/market_data/*.log` 是否有写入异常。
 5. **再次查询**：当目录已有文件且索引刷新后，再次调用历史/聚合接口，应能正常返回 `count>0` 的数据。
 

@@ -89,7 +89,7 @@ python scripts/generate_market_data_env.py
 3. 安装依赖时会拉取 `pyarrow`，该库用于将回补结果写入 `data/market-data` 下的 Parquet 文件；若使用自定义环境，请确保执行 `pip install -r requirements.txt` 后再启动服务。
 4. 启动主程序后，若配置了 `BACKFILL_QUEUE_NAME` 且可访问 Market Data 服务，后台会自动运行回补 Worker：
    - 新的 `/data/market/backfill` 任务入队后会被 Worker 消费，调用 Market Data 服务补齐指定时间段的 1m K 线。
-   - 补数成功会在 `data/market-data/<timeframe>/symbol=<symbol>/` 生成新的 Parquet 文件，并自动刷新目录索引，前端可立即读取。
+   - 补数成功会在 `data/market-data/<timeframe>/<symbol>/<YYYY>/<MM>/<DD>/` 生成新的 Parquet 文件，并自动刷新目录索引，前端可立即读取。
    - 如果 Market Data 服务暂不可达或缺少 `pyarrow`，Worker 会在日志中给出提示并重新排队任务。
 
 ### 启动 FastAPI 服务
