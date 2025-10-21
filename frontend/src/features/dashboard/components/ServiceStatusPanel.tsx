@@ -325,14 +325,6 @@ function ServiceStatusPanel() {
             };
             const metadataEntries = Object.entries(service.metadata ?? {});
             const isExpanded = expandedServices[service.name] ?? false;
-            const condensedMetadataEntries = metadataEntries.slice(0, 2);
-            const metadataPreview = condensedMetadataEntries
-              .map(([key, value]) => `${key}: ${String(value)}`)
-              .join(' · ');
-            const hasHiddenMetadata = metadataEntries.length > condensedMetadataEntries.length;
-            const metadataPreviewText = hasHiddenMetadata
-              ? `${metadataPreview}${metadataPreview ? ' · …' : '…'}`
-              : metadataPreview;
             const detailId = `service-details-${index}`;
             return (
               <div
@@ -353,20 +345,7 @@ function ServiceStatusPanel() {
                         {serviceStatusLabelMap[service.status]}
                       </span>
                     </div>
-                    <div className={styles.serviceRowMetrics}>
-                      <span className={styles.serviceRowMetric}>响应 {formatLatency(service.latencyMs)}</span>
-                      <span className={styles.serviceRowMetric}>HTTP {service.statusCode ?? '—'}</span>
-                      <span className={styles.serviceRowMetric}>检测 {formatRelativeTime(service.lastChecked)}</span>
-                    </div>
                   </div>
-                  {metadataPreviewText ? (
-                    <div
-                      className={styles.serviceRowMetadata}
-                      title={metadataEntries.map(([key, value]) => `${key}: ${String(value)}`).join(' · ')}
-                    >
-                      {metadataPreviewText}
-                    </div>
-                  ) : null}
                 </button>
                 {isExpanded ? (
                   <div id={detailId} className={styles.serviceDetails}>
