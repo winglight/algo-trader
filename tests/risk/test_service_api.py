@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from src.orders.models import OrderSide
 from src.risk.models import LossLimit, PositionLimit, RiskRule
 from src.risk.repository import RiskRuleRepository
-from src.risk.engine import OrderEvaluationContext
+from src.risk.engine import OrderEvaluationContext, PositionRiskContext
 from src.risk_service import create_app
 from src.risk_service.resources import RiskServiceResources
 from src.risk_service.service import RiskService
@@ -120,6 +120,37 @@ async def test_risk_service_evaluation_records_events(
     snapshot = await service.performance_snapshot()
     assert snapshot.total_events == 1
     assert snapshot.events_by_level["critical"] == 1
+
+
+@pytest.mark.anyio("asyncio")
+async def test_risk_service_disables_rules_when_position_flat(
+    risk_repository: RiskRuleRepository,
+    risk_settings_factory,
+) -> None:
+    service = RiskService(
+        settings=risk_settings_factory(),
+        repository=risk_repository,
+    )
+    await service.upsert_rule(
+        RiskRule(
+            id="flat-disable",
+            symbol="MNQ",
+            stop_loss_price=10.0,
+        )
+    )
+
+    context = PositionRiskContext(
+        symbol="MNQ",
+        quantity=0.0,
+        avg_cost=100.0,
+        market_price=100.0,
+    )
+    events = await service.evaluate_position(context)
+
+    assert events == ()
+    stored = await service.get_rule("flat-disable")
+    assert stored is not None
+    assert not stored.enabled
 
 
 @pytest.fixture

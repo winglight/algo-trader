@@ -75,6 +75,7 @@ class _RuleState:
     trough_price: float | None = None
     last_position_sign: int = 0
     cooldown_until: datetime | None = None
+    exit_cooldown_until: datetime | None = None
     last_position_timestamp: datetime | None = None
     last_position_quantity: float = 0.0
     missing_loss_limit_warned: bool = False
@@ -90,6 +91,7 @@ class _RuleState:
         self.trough_price = None
         self.last_position_sign = 0
         self.cooldown_until = None
+        self.exit_cooldown_until = None
         self.last_position_timestamp = None
         self.last_position_quantity = 0.0
         self.missing_loss_limit_warned = False
@@ -251,6 +253,17 @@ class RiskEngine:
             state.last_position_timestamp = now
         state.last_position_quantity = quantity
 
+        exit_cooldown_until = state.exit_cooldown_until
+        if exit_cooldown_until is not None and now < exit_cooldown_until:
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug(
+                    "Exit cooldown active | rule=%s symbol=%s until=%s",
+                    rule.id,
+                    context.symbol,
+                    exit_cooldown_until.isoformat(),
+                )
+            return ()
+
         if (
             rule.max_time_span is not None
             and state.last_position_timestamp is not None
@@ -334,6 +347,16 @@ class RiskEngine:
         elif should_check_trailing and is_trailing_rule:
             trailing_events = self._check_trailing_stop(rule, context, state, now)
             events.extend(trailing_events)
+
+        if events:
+            close_triggered = any(
+                any(action.action is RiskActionType.CLOSE_POSITION for action in event.actions)
+                for event in events
+            )
+            if close_triggered:
+                cooldown = max(self.settings.exit_cooldown_seconds, 0.0)
+                if cooldown > 0:
+                    state.exit_cooldown_until = now + timedelta(seconds=cooldown)
         return tuple(events)
 
     def _check_position_limits(
