@@ -877,7 +877,7 @@ def create_app(
     app.state.service_status_cache = service_status_cache
     app.state.service_status_cache_lock = service_status_cache_lock
 
-    async def _refresh_service_status_cache() -> None:
+    async def _refresh_service_status_cache() -> bool:
         nonlocal settings, discovered_services
 
         merged_dynamic, dynamic_discovered = await _resolve_discovered_managed_services(
@@ -910,31 +910,49 @@ def create_app(
             service_status_cache["status"] = "refreshing"
             service_status_cache["error"] = None
 
+        success = False
+        error_message: str | None = None
+        services_payload: list[dict[str, object]] = []
+
         try:
             results = await service_health_checker.check_all()
         except Exception as exc:  # pragma: no cover - network errors best-effort
             LOGGER.exception("Failed to refresh managed service cache: %s", exc)
-            now = datetime.now(timezone.utc)
-            next_refresh_at = now + timedelta(seconds=service_status_refresh_interval)
-            async with service_status_cache_lock:
-                service_status_cache["services"] = []
-                service_status_cache["updated_at"] = now
-                service_status_cache["next_refresh_at"] = next_refresh_at
-                service_status_cache["status"] = "error"
-                service_status_cache["error"] = str(exc)
-                service_status_cache["refresh_interval"] = service_status_refresh_interval
-            return
+            error_message = str(exc)
+        else:
+            services_payload = [status.to_dict() for status in results]
+            success = True
 
-        payload = [status.to_dict() for status in results]
         now = datetime.now(timezone.utc)
         next_refresh_at = now + timedelta(seconds=service_status_refresh_interval)
+        cache_status = "ready" if success else "error"
+
         async with service_status_cache_lock:
-            service_status_cache["services"] = payload
+            service_status_cache["services"] = services_payload
             service_status_cache["updated_at"] = now
             service_status_cache["next_refresh_at"] = next_refresh_at
-            service_status_cache["status"] = "ready"
-            service_status_cache["error"] = None
+            service_status_cache["status"] = cache_status
+            service_status_cache["error"] = error_message
             service_status_cache["refresh_interval"] = service_status_refresh_interval
+
+        cache_payload = {
+            "status": cache_status,
+            "last_updated": now.isoformat(),
+            "next_refresh_in": max(
+                0.0, (next_refresh_at - now).total_seconds()
+            ),
+            "refresh_interval": float(service_status_refresh_interval),
+            "error": error_message,
+        }
+        event_payload = {
+            "services": services_payload,
+            "cache": cache_payload,
+        }
+
+        if hub is not None:
+            await hub.broadcast("services.status", event_payload)
+
+        return success
 
     app.state.refresh_service_status_cache = _refresh_service_status_cache
 
