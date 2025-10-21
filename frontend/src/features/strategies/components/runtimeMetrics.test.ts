@@ -185,4 +185,41 @@ assertEqual(
   'Disabled feed hint should surface inactive state and reason'
 );
 
+const duplicateSnapshotLogs: StrategyRuntimeDetail = {
+  strategyId: 'duplicate/dom',
+  status: { active: true, enabled: true },
+  snapshot: {
+    summary: {},
+    data_push: null,
+    stop_levels: null,
+    logs: [
+      {
+        id: 'dup-1',
+        level: 'info',
+        message: 'first-entry',
+        timestamp: '2024-05-02T10:00:00Z'
+      },
+      {
+        id: 'dup-2',
+        level: 'error',
+        message: 'second-entry',
+        timestamp: '2024-05-02T10:01:00Z'
+      }
+    ]
+  }
+};
+
+const duplicateSnapshotMetrics = buildDomRuntimeMetrics(duplicateSnapshotLogs);
+assertEqual(
+  duplicateSnapshotMetrics.dataFeedLogs.length,
+  duplicateSnapshotLogs.snapshot.logs?.length ?? 0,
+  'Snapshot logs should only be included once when building runtime metrics'
+);
+const dedupedMessages = new Set(duplicateSnapshotMetrics.dataFeedLogs.map((entry) => entry.message));
+assertEqual(
+  dedupedMessages.size,
+  duplicateSnapshotMetrics.dataFeedLogs.length,
+  'Runtime metric logs should avoid duplicate entries from the snapshot source'
+);
+
 console.log('Runtime metrics tests passed');
