@@ -23,7 +23,10 @@ assertEqual(prefixedSymbol, 'ESU4', 'normaliseSymbolValue should strip symbol pr
 const numericSegment = normaliseSymbolValue('20240414');
 assertEqual(numericSegment, null, 'normaliseSymbolValue should ignore purely numeric segments');
 
-const extracted = extractSymbolFromPath('/data/market/symbol=ESM4/2024/04/14/bars.json');
-assertEqual(extracted, 'ESM4', 'extractSymbolFromPath should ignore numeric path segments when finding symbol');
+const extracted = extractSymbolFromPath('/data/market/ESM4/2024/04/14/bars.json');
+assertEqual(extracted, 'ESM4', 'extractSymbolFromPath should locate symbols before date segments');
+
+const legacyExtracted = extractSymbolFromPath('/data/market/symbol=ESM4/2024/04/14/bars.json');
+assertEqual(legacyExtracted, 'ESM4', 'extractSymbolFromPath should remain compatible with legacy symbol= prefixes');
 
 console.log('marketDirectoryApi helpers tests passed');
