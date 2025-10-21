@@ -1092,12 +1092,18 @@ async def get_strategy_runtime(
         "strategy_origin": record.strategy_origin,
     }
 
+    status_payload = {
+        "active": bool(runtime_data.get("active", False)),
+        "enabled": bool(runtime_data.get("enabled", False)),
+    }
     result: dict[str, Any] = {
         "strategy_id": strategy_id,
         "id": runtime_data.get("id", strategy_id),
         "name": runtime_data.get("name", runtime_name),
+        "status": status_payload,
         "runtime": runtime_data,
         "trigger_count": record.trigger_count,
+        "last_triggered_at": _isoformat(record.last_triggered_at),
         "summary": summary_data,
     }
 
