@@ -49,6 +49,7 @@ class StrategyServiceSettings:
     market_data_dom_throttle_seconds: float | None = 0.05
     market_data_ticker_throttle_seconds: float | None = 0.05
     market_data_bar_throttle_seconds: float | None = 1.0
+    market_data_dom_refresh_seconds: float | None = 5.0
     market_data_retry_interval_seconds: float | None = 5.0
     orders_service_base_url: str | None = None
     orders_service_timeout: float = 10.0

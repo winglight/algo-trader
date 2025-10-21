@@ -224,6 +224,27 @@ class RedisDomService:
                     result.error,
                 )
 
+    async def refresh_symbol(self, symbol: str) -> bool:
+        symbol_key = symbol.strip().upper()
+        async with self._lock:
+            state = self._symbols.get(symbol_key)
+        if state is None:
+            return False
+        if self._bootstrapper is None:
+            return False
+        payload = await self._bootstrapper.refresh_dom_snapshot(
+            self._owner_id,
+            symbol_key,
+            None,
+        )
+        if not payload:
+            return False
+        snapshot = self._to_snapshot(payload, symbol_key)
+        if snapshot is None:
+            return False
+        await self._notify_listeners(snapshot)
+        return True
+
     # ------------------------------------------------------------------
     async def _run_listener(self) -> None:
         while True:
