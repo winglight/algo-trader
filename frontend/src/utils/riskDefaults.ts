@@ -128,7 +128,8 @@ export const computeExpectedPnl = (
   basePrice: number | null | undefined,
   targetPrice: number | null | undefined,
   quantity: number | null | undefined,
-  direction: 'long' | 'short' | null | undefined
+  direction: 'long' | 'short' | null | undefined,
+  multiplier: number | null | undefined = 1
 ): number | null => {
   if (
     basePrice == null ||
@@ -142,5 +143,9 @@ export const computeExpectedPnl = (
     return null;
   }
   const signedQuantity = direction === 'short' ? -Math.abs(quantity) : Math.abs(quantity);
-  return (targetPrice - basePrice) * signedQuantity;
+  const effectiveMultiplier =
+    multiplier != null && Number.isFinite(multiplier) && Math.abs(multiplier) > 0
+      ? Math.abs(multiplier)
+      : 1;
+  return (targetPrice - basePrice) * signedQuantity * effectiveMultiplier;
 };
