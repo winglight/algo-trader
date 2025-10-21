@@ -28,7 +28,6 @@ export interface DomRuntimeMetricsViewModel {
   thresholdHits: number | null;
   buySignals: number | null;
   sellSignals: number | null;
-  tradeSignals: number | null;
   stopLossEnabled: boolean | null;
   stopLossPrice: number | null;
   takeProfitEnabled: boolean | null;
@@ -489,15 +488,6 @@ export const buildDomRuntimeMetrics = (
     snapshot?.signals_sell
   );
 
-  const tradeSignals = pickNumber(
-    getSummaryValue('trade_signals'),
-    snapshot?.trade_signals,
-    getSummaryValue('trades_sent'),
-    snapshot?.trades_sent,
-    getSummaryValue('signals_trade'),
-    snapshot?.signals_trade
-  );
-
   const stopLossEnabled = pickBoolean(
     getStopLevelValue('stop_loss_enabled'),
     getSummaryValue('sl_enabled'),
@@ -547,7 +537,6 @@ export const buildDomRuntimeMetrics = (
     thresholdHits,
     buySignals,
     sellSignals,
-    tradeSignals,
     stopLossEnabled,
     stopLossPrice,
     takeProfitEnabled,
