@@ -294,6 +294,7 @@ class OptimizerPlanStore:
                         break
             if report is None:
                 return False
+            normalised_state = state.strip().lower() if isinstance(state, str) else ""
             report.state = state
             report.job_id = job_id or report.job_id
             report.completed_at = datetime.now(UTC)
@@ -378,6 +379,15 @@ class OptimizerPlanStore:
             if message is not None:
                 report.message = message
             report.runtime = runtime
+            if normalised_state == "deleted":
+                try:
+                    combinations_store.delete_task_data(report.plan_id, report.task_id)
+                except Exception:  # pragma: no cover - defensive logging
+                    _LOGGER.exception(
+                        "Failed to remove optimizer combinations for plan %s task %s",
+                        report.plan_id,
+                        report.task_id,
+                    )
             return True
         return False
 
