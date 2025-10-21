@@ -260,6 +260,9 @@ const createStatusResult = (entryOverrides: Partial<ManagedServiceStatusEntry> =
   const serviceName = await view.findByText('风控引擎');
   assert(serviceName, 'service name should be rendered');
   assert(view.getByText('在线'), 'status badge should render online label');
+  const serviceRowButton = serviceName.closest('button');
+  assert(serviceRowButton, 'service row button should be available for expansion');
+  await user.click(serviceRowButton as HTMLButtonElement);
   assert(view.getByText('restart_mode'), 'restart metadata label should be visible');
 
   assert(
@@ -279,7 +282,8 @@ const createStatusResult = (entryOverrides: Partial<ManagedServiceStatusEntry> =
     'manual refresh should trigger an additional fetch'
   );
 
-  await view.findByText('性能下降');
+  const degradedBadges = await view.findAllByText('性能下降');
+  assert(degradedBadges.length >= 1, 'degraded status badge should appear after refresh');
 
   const restartButton = view.getByRole('button', { name: '重启服务' });
   assert(!restartButton.hasAttribute('disabled'), 'restart button should be enabled');
