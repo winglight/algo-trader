@@ -756,7 +756,7 @@ class StrategyServiceResources:
             channel=str(dom_channel),
             channel_prefix=str(prefix or ""),
             bootstrapper=self.market_data_bootstrapper,
-            owner_id="strategy-service-dom",
+            owner_id="strategy-service",
             dom_throttle=dom_throttle if dom_throttle is not None else None,
         )
         self.dom_service = service
