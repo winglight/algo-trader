@@ -1977,6 +1977,18 @@ function StrategyDetailPanel({
                   </div>
                 </div>
                 <div className={styles.runtimeMetric}>
+                  <div className={styles.runtimeMetricLabel}>Sell Signals</div>
+                  <div className={styles.runtimeMetricValue}>
+                    {formatNumber(domRuntimeMetrics.sellSignals, 0)}
+                  </div>
+                </div>
+                <div className={styles.runtimeMetric}>
+                  <div className={styles.runtimeMetricLabel}>Trade Signals</div>
+                  <div className={styles.runtimeMetricValue}>
+                    {formatNumber(domRuntimeMetrics.tradeSignals, 0)}
+                  </div>
+                </div>
+                <div className={styles.runtimeMetric}>
                   <div className={styles.runtimeMetricLabel}>Stop Loss Price</div>
                   <div className={styles.runtimeMetricValue}>
                     {formatStopPrice(domRuntimeMetrics.stopLossEnabled, domRuntimeMetrics.stopLossPrice)}
@@ -1989,12 +2001,6 @@ function StrategyDetailPanel({
                       domRuntimeMetrics.takeProfitEnabled,
                       domRuntimeMetrics.takeProfitPrice
                     )}
-                  </div>
-                </div>
-                <div className={styles.runtimeMetric}>
-                  <div className={styles.runtimeMetricLabel}>Sell Signals</div>
-                  <div className={styles.runtimeMetricValue}>
-                    {formatNumber(domRuntimeMetrics.sellSignals, 0)}
                   </div>
                 </div>
               </div>
