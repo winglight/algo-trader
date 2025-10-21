@@ -41,7 +41,8 @@ well-known channels. The prefix may be an empty string when the service does not
       "channel_prefix": "orders.",
       "channels": {
         "status": "orders.status",
-        "fills": "orders.fill"
+        "fills": "orders.fill",
+        "snapshot": "orders.snapshot"
       }
     }
   }
@@ -53,7 +54,8 @@ well-known channels. The prefix may be an empty string when the service does not
 - **Account service** – Publishes account snapshots and position updates under the
   `account` and `positions` channels.
 - **Orders service** – Publishes order status and fill events under the `status` and
-  `fills` channels.
+  `fills` channels, and exposes an `orders.snapshot` channel with coalesced order list
+  payloads for UI consumers.
 - **Market Data API** – Publishes depth of market, ticker, and bar updates under the
   `dom`, `ticker`, and `bar` channels respectively.
 - **Risk service** – Publishes risk alerts and metrics under the `alerts` and `metrics`
@@ -64,6 +66,47 @@ well-known channels. The prefix may be an empty string when the service does not
 
 Consumers can use the Redis channel map to subscribe to the correct streams and the REST
 base URL to construct HTTP clients without hard-coding service addresses.
+
+### `orders.snapshot` payload
+
+The snapshot broadcaster queries the Orders service using the default paging parameters
+(`page=1`, `page_size=50`, `include_deleted=false`) and publishes the latest list of
+orders together with metadata so clients can reason about the applied filters. A typical
+payload emitted on the WebSocket channel looks like the following:
+
+```json
+{
+  "orders": [
+    {
+      "id": 1,
+      "symbol": "AAPL",
+      "status": "FILLED",
+      "side": "BUY",
+      "quantity": 1,
+      "filled_quantity": 1
+    }
+  ],
+  "total": 1,
+  "page": 1,
+  "page_size": 50,
+  "has_next": false,
+  "metadata": {
+    "timestamp": "2024-06-01T12:00:00+00:00",
+    "query": {
+      "page": 1,
+      "page_size": 50,
+      "filters": {
+        "include_deleted": false
+      }
+    },
+    "total": 1,
+    "has_next": false
+  }
+}
+```
+
+Front-end subscribers can use the metadata to determine whether additional pages need to
+be fetched and to confirm which filters were applied when the snapshot was generated.
 
 ### Restart Metadata
 
