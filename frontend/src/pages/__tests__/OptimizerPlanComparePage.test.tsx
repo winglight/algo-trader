@@ -33,8 +33,7 @@ const store = configureStore({
     auth: {
       ...baseAuthState,
       status: 'authenticated',
-      token: 'token',
-      showLoginDialog: false
+      token: 'token'
     }
   }
 });

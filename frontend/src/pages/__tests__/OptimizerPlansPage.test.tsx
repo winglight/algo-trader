@@ -80,8 +80,7 @@ const createStore = () => {
       auth: {
         ...baseAuthState,
         status: 'authenticated',
-        token: 'token',
-        showLoginDialog: false
+        token: 'token'
       },
       optimizer: baseOptimizerState,
       optimizerPlans: {
