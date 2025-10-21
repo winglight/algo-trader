@@ -235,8 +235,41 @@ const parseLogDetails = (value: unknown): RuntimeLogDetailEntry[] => {
   return fallback ? [{ key: 'detail', value: fallback }] : [];
 };
 
+const parseLogTimestampValue = (value: unknown): number | null => {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    if (value > 1e12) {
+      return value;
+    }
+    if (value > 1e9) {
+      return value * 1000;
+    }
+    return null;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) {
+      return null;
+    }
+    const parsedDate = Date.parse(trimmed);
+    if (!Number.isNaN(parsedDate)) {
+      return parsedDate;
+    }
+    const parsedNumber = Number(trimmed);
+    if (Number.isFinite(parsedNumber)) {
+      if (parsedNumber > 1e12) {
+        return parsedNumber;
+      }
+      if (parsedNumber > 1e9) {
+        return parsedNumber * 1000;
+      }
+    }
+  }
+  return null;
+};
+
 const parseDataFeedLogs = (...sources: unknown[]): RuntimeLogEntry[] => {
-  const entries: RuntimeLogEntry[] = [];
+  const entries: { entry: RuntimeLogEntry; timestampValue: number | null; order: number }[] = [];
+  let order = 0;
   for (const source of sources) {
     if (!Array.isArray(source)) {
       continue;
@@ -248,20 +281,41 @@ const parseDataFeedLogs = (...sources: unknown[]): RuntimeLogEntry[] => {
       const record = item as Record<string, unknown>;
       const levelText = toStringOrNull(record.level) ?? 'INFO';
       const tone = normalizeLogTone((record.tone as string | null | undefined) ?? levelText);
-      const timestamp = parseLogTimestamp(record.timestamp);
+      const timestampRaw = record.timestamp;
+      const timestamp = parseLogTimestamp(timestampRaw);
+      const timestampValue = parseLogTimestampValue(timestampRaw);
       const message = toStringOrNull(record.message) ?? '';
       const details = parseLogDetails(record.details);
       entries.push({
-        id: toStringOrNull(record.id) ?? `log-${entries.length}`,
-        level: levelText.toUpperCase(),
-        tone,
-        timestamp,
-        message,
-        details
+        entry: {
+          id: toStringOrNull(record.id) ?? `log-${entries.length}`,
+          level: levelText.toUpperCase(),
+          tone,
+          timestamp,
+          message,
+          details
+        },
+        timestampValue,
+        order
       });
+      order += 1;
     }
   }
-  return entries;
+
+  return entries
+    .sort((left, right) => {
+      if (left.timestampValue !== null && right.timestampValue !== null) {
+        if (right.timestampValue !== left.timestampValue) {
+          return right.timestampValue - left.timestampValue;
+        }
+      } else if (left.timestampValue !== null) {
+        return -1;
+      } else if (right.timestampValue !== null) {
+        return 1;
+      }
+      return right.order - left.order;
+    })
+    .map((item) => item.entry);
 };
 
 const formatInteger = (value: number): string =>
@@ -480,8 +534,7 @@ export const buildDomRuntimeMetrics = (
     snapshot?.logs
   );
 
-  const dataFeedLogs =
-    dataFeedLogsRaw.length > 20 ? dataFeedLogsRaw.slice(dataFeedLogsRaw.length - 20) : dataFeedLogsRaw;
+  const dataFeedLogs = dataFeedLogsRaw.slice(0, 20);
 
   return {
     isReceivingData,
