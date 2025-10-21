@@ -110,6 +110,8 @@ const FIELD_LABEL_MAP: Record<string, string> = {
   completedat: '完成时间'
 };
 
+const EXCLUDED_SUMMARY_FIELDS = new Set(['bestsharpe', 'bestmaxdrawdown']);
+
 const formatFieldLabel = (field: string): string => {
   const normalized = normalizeFieldKey(field);
   if (FIELD_LABEL_MAP[normalized]) {
@@ -238,13 +240,16 @@ function OptimizerPlanDetail({
   const token = useAppSelector((state) => state.auth?.token ?? null);
   const combinationEntries = combinationAggregates?.entries ?? [];
   const metricFields = combinationAggregates?.metrics ?? [];
-  const summaryFields = combinationAggregates?.summaryFields ?? [];
+  const rawSummaryFields = combinationAggregates?.summaryFields ?? [];
   const horizonFieldMap = combinationAggregates?.horizonFields ?? {};
   const horizonKeys = useMemo(() => {
     return Object.keys(horizonFieldMap)
       .filter((key) => Array.isArray(horizonFieldMap[key]) && horizonFieldMap[key].length > 0)
       .sort((a, b) => a.localeCompare(b, 'en', { numeric: true, sensitivity: 'base' }));
   }, [horizonFieldMap]);
+  const summaryFields = useMemo(() => {
+    return rawSummaryFields.filter((field) => !EXCLUDED_SUMMARY_FIELDS.has(normalizeFieldKey(field)));
+  }, [rawSummaryFields]);
   const baseParameters = plan ? formatBaseParameters(plan.parameters.base) : [];
   const featureParameters = plan ? formatFeatureParameters(plan.parameters.features) : [];
   const isActive = plan?.isActive === true;
