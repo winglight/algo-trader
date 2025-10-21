@@ -8,7 +8,7 @@ import json
 import logging
 import inspect
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -462,8 +462,10 @@ class ParquetPersistenceWorker:
 
         partition_payload = dict(partitions)
         date_value = partition_payload.get("date")
-        if date_value is not None and hasattr(writer, "date_partition_name"):
-            partition_payload["date"] = _format_partition_component("date", date_value)
+        if date_value is not None:
+            partition_payload["date"] = _normalise_partition_date(
+                date_value, supports_named_partition=hasattr(writer, "date_partition_name")
+            )
 
         return writer, partition_payload
 
@@ -478,7 +480,10 @@ class ParquetPersistenceWorker:
 
         root = self._bars_root or Path(self.settings.base_path)
         timeframe_key = timeframe.replace(" ", "_").replace("/", "-")
-        dataset_dir = root / timeframe_key / _format_partition_component("symbol", symbol)
+        dataset_dir = _resolve_dataset_directory(
+            root / timeframe_key,
+            symbol,
+        )
         dataset_dir.mkdir(parents=True, exist_ok=True)
 
         schema = self._bar_schema
@@ -510,7 +515,7 @@ class ParquetPersistenceWorker:
                 self.settings.bar_partition_columns
             ),
             file_prefix="bars",
-            date_partition_name="",
+            date_partition_name="date",
         )
         self._bar_writers[key] = writer
         return writer
@@ -524,7 +529,7 @@ class ParquetPersistenceWorker:
             return None
 
         base_path = self._dom_base_path or Path(self.settings.base_path) / self.settings.dom_subdirectory
-        dataset_dir = base_path / _format_partition_component("symbol", symbol)
+        dataset_dir = _resolve_dataset_directory(base_path, symbol)
         dataset_dir.mkdir(parents=True, exist_ok=True)
 
         schema = self._dom_schema
@@ -560,7 +565,7 @@ class ParquetPersistenceWorker:
                 self.settings.dom_partition_columns
             ),
             file_prefix="dom",
-            date_partition_name="",
+            date_partition_name="date",
         )
         self._dom_writers[symbol] = writer
         return writer
@@ -574,7 +579,7 @@ class ParquetPersistenceWorker:
             return None
 
         base_path = self._dom_metrics_base_path or Path(self.settings.base_path) / "dom_metrics"
-        dataset_dir = base_path / _format_partition_component("symbol", symbol)
+        dataset_dir = _resolve_dataset_directory(base_path, symbol)
         dataset_dir.mkdir(parents=True, exist_ok=True)
 
         schema = self._dom_metrics_schema
@@ -615,7 +620,7 @@ class ParquetPersistenceWorker:
                 self.settings.dom_metrics_partition_columns
             ),
             file_prefix="dom_metrics",
-            date_partition_name="",
+            date_partition_name="date",
         )
         self._dom_metrics_writers[symbol] = writer
         return writer
@@ -780,10 +785,43 @@ def _filtered_partitions(columns: Iterable[str] | Sequence[str]) -> tuple[str, .
     return tuple(column for column in columns if column != "symbol")
 
 
+def _resolve_dataset_directory(base: Path, symbol: str) -> Path:
+    sanitized = _format_partition_component("symbol", symbol)
+    new_path = base / sanitized
+    legacy_path = base / f"symbol={sanitized}"
+
+    if new_path.exists():
+        return new_path
+    if legacy_path.exists():
+        return legacy_path
+    return new_path
+
+
 def _format_partition_component(prefix: str, value: Any) -> str:
     token = str(value)
     sanitized = token.replace("/", "_")
-    return f"{prefix}={sanitized}"
+    return sanitized
+
+
+def _normalise_partition_date(value: Any, *, supports_named_partition: bool) -> Any:
+    candidate = value
+    if isinstance(candidate, datetime):
+        candidate = candidate.date()
+    if isinstance(candidate, date):
+        return candidate if supports_named_partition else candidate.isoformat()
+
+    if isinstance(candidate, str):
+        text = candidate.strip()
+        if not text:
+            return text
+        if supports_named_partition:
+            try:
+                return date.fromisoformat(text)
+            except ValueError:
+                return text
+        return text.replace("/", "_")
+
+    return candidate
 
 
 def _coerce_timestamp(value: Any) -> datetime | None:

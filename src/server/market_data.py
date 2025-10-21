@@ -179,10 +179,10 @@ class MarketDataCatalog:
             for symbol_dir in data_type_dir.iterdir():
                 if not symbol_dir.is_dir():
                     continue
-                symbol = symbol_dir.name
+                symbol = _normalise_symbol_directory(symbol_dir.name)
                 entries: list[CatalogEntry] = []
 
-                for file_path in symbol_dir.glob("**/*"):
+                for file_path in symbol_dir.rglob("*.parquet"):
                     if not file_path.is_file():
                         continue
                     start, end = _parse_time_range(file_path.stem)
@@ -201,9 +201,22 @@ class MarketDataCatalog:
 
                 if entries:
                     entries.sort(key=_catalog_sort_key)
-                    index.setdefault(data_type, {})[symbol] = entries
+                    symbol_map = index.setdefault(data_type, {})
+                    if symbol in symbol_map:
+                        merged = symbol_map[symbol] + entries
+                        merged.sort(key=_catalog_sort_key)
+                        symbol_map[symbol] = merged
+                    else:
+                        symbol_map[symbol] = entries
 
         return index, refreshed_at
+
+
+def _normalise_symbol_directory(name: str) -> str:
+    trimmed = name.strip()
+    if trimmed.startswith("symbol="):
+        trimmed = trimmed.split("=", 1)[1]
+    return trimmed
 
 
 def _catalog_sort_key(entry: CatalogEntry) -> tuple[datetime, datetime]:
