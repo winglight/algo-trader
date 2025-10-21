@@ -92,6 +92,7 @@ export const toUpsertInputFromRule = (
 
   return {
     ruleId: rule.id,
+    dbId: overrides.dbId ?? rule.dbId ?? null,
     symbol,
     enabled,
     type,
