@@ -103,7 +103,9 @@ process_combined_dir() {
     return 1
   fi
 
-  move_parquet_files "$dir" "$parent" "$symbol" "$date"
+  if ! move_parquet_files "$dir" "$parent" "$symbol" "$date"; then
+    return 1
+  fi
 }
 
 process_nested_symbol_dir() {
