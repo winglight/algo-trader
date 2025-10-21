@@ -15,6 +15,7 @@ class RiskEngineSettings:
     """Runtime configuration knobs influencing risk evaluations."""
 
     trailing_cooldown_seconds: float = 5.0
+    exit_cooldown_seconds: float = 3.0
     default_reduce_fraction: float = 1.0
     violation_event_level: RiskEventLevel = RiskEventLevel.CRITICAL
     warning_event_level: RiskEventLevel = RiskEventLevel.WARNING
@@ -48,6 +49,9 @@ def load_risk_settings(env: dict[str, str] | None = None) -> RiskEngineSettings:
     return RiskEngineSettings(
         trailing_cooldown_seconds=_coerce_float(
             env.get("RISK_TRAILING_COOLDOWN"), defaults.trailing_cooldown_seconds
+        ),
+        exit_cooldown_seconds=_coerce_float(
+            env.get("RISK_EXIT_COOLDOWN"), defaults.exit_cooldown_seconds
         ),
         default_reduce_fraction=_coerce_float(
             env.get("RISK_DEFAULT_REDUCE_FRACTION"), defaults.default_reduce_fraction
