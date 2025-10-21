@@ -72,7 +72,9 @@ class RedisDomService:
         dom_throttle: float | None = None,
     ) -> None:
         self._pubsub = pubsub
-        self._channel = f"{channel_prefix}{channel}" if channel_prefix else channel
+        resolved_channel = f"{channel_prefix}{channel}" if channel_prefix else channel
+        self._base_channel = resolved_channel
+        self._listen_channel = self._derive_listen_channel(resolved_channel)
         self._bootstrapper = bootstrapper
         self._owner_id = owner_id
         self._dom_throttle = dom_throttle
@@ -82,6 +84,18 @@ class RedisDomService:
         self._listener_task: asyncio.Task[None] | None = None
         self._symbols: MutableMapping[str, _SymbolState] = {}
         self._subscriptions: MutableMapping[str, str] = {}
+
+    @staticmethod
+    def _derive_listen_channel(channel: str) -> str:
+        if not channel:
+            return channel
+        if any(token in channel for token in ("*", "?")):
+            return channel
+        if channel.endswith("*"):
+            return channel
+        if channel.endswith("-"):
+            return f"{channel}*"
+        return f"{channel}-*"
 
     # ------------------------------------------------------------------
     def register_listener(
@@ -114,7 +128,11 @@ class RedisDomService:
             self._listener_task = loop.create_task(
                 self._run_listener(), name="redis-dom-listener"
             )
-            LOGGER.info("RedisDomService started for channel %s", self._channel)
+            LOGGER.info(
+                "RedisDomService started for channel %s (listening on %s)",
+                self._base_channel,
+                self._listen_channel,
+            )
 
     # ------------------------------------------------------------------
     async def stop(self) -> None:
@@ -214,7 +232,7 @@ class RedisDomService:
             if not running:
                 break
             try:
-                stream = await self._pubsub.listen(self._channel)
+                stream = await self._pubsub.listen(self._listen_channel)
                 async for message in stream:
                     async with self._lock:
                         if not self._running:
