@@ -56,6 +56,7 @@ class OptimizerServiceSettings:
     service_registry_url: str | None = None
     service_registry_key: str = "services:registry"
     service_registry_heartbeat: float = 30.0
+    service_registry_registration_attempts: int = 10
     service_registry_restart_mode: str | None = None
     service_registry_docker_container: str | None = None
     service_registry_docker_host: str | None = None
@@ -157,6 +158,9 @@ def load_optimizer_example_defaults() -> dict[str, str]:
         "OPTIMIZER_SERVICE_REGISTRY_URL": defaults.service_registry_url,
         "OPTIMIZER_SERVICE_REGISTRY_KEY": defaults.service_registry_key,
         "OPTIMIZER_SERVICE_REGISTRY_HEARTBEAT": defaults.service_registry_heartbeat,
+        "OPTIMIZER_SERVICE_REGISTRY_REGISTRATION_ATTEMPTS": (
+            defaults.service_registry_registration_attempts
+        ),
         "OPTIMIZER_SERVICE_REGISTRY_RESTART_MODE": defaults.service_registry_restart_mode,
         "OPTIMIZER_SERVICE_REGISTRY_DOCKER_CONTAINER": (
             defaults.service_registry_docker_container
@@ -366,6 +370,10 @@ def load_optimizer_service_settings(
         service_registry_heartbeat=_coerce_float(
             env_map.get("OPTIMIZER_SERVICE_REGISTRY_HEARTBEAT"),
             default=defaults.service_registry_heartbeat,
+        ),
+        service_registry_registration_attempts=_coerce_int(
+            env_map.get("OPTIMIZER_SERVICE_REGISTRY_REGISTRATION_ATTEMPTS"),
+            default=defaults.service_registry_registration_attempts,
         ),
         service_registry_restart_mode=(
             env_map.get(

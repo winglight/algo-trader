@@ -133,6 +133,7 @@ def _default_content() -> str:
         "MARKET_DATA_SERVICE_REGISTRY_URL": api_settings.service_registry_url or "",
         "MARKET_DATA_SERVICE_REGISTRY_KEY": api_settings.service_registry_key,
         "MARKET_DATA_SERVICE_REGISTRY_HEARTBEAT": api_settings.service_registry_heartbeat,
+        "MARKET_DATA_SERVICE_REGISTRY_REGISTRATION_ATTEMPTS": api_settings.service_registry_registration_attempts,
         "MARKET_DATA_PATH": env.get("MARKET_DATA_PATH", config.get("MARKET_DATA_PATH", "")),
     }
 
