@@ -16,7 +16,6 @@ from typing import (
     MutableMapping,
     Protocol,
     Sequence,
-    TYPE_CHECKING,
 )
 
 from sqlalchemy.exc import IntegrityError
@@ -40,9 +39,7 @@ from ..strategy.orders_client import (
     OrdersClientUnavailable,
 )
 from .config import RiskServiceSettings
-
-if TYPE_CHECKING:  # pragma: no cover - typing only
-    from .state import RiskStateStore
+from .state import RiskStateStore
 
 LOGGER = logging.getLogger(__name__)
 
@@ -221,6 +218,9 @@ class RiskService:
         self.engine = engine or RiskEngine()
         self._publisher = publisher
         self._repository = repository
+        if state_store is None:
+            epsilon = self.engine.settings.position_epsilon
+            state_store = RiskStateStore(position_epsilon=epsilon)
         self._state_store = state_store
         self._orders_client = orders_client
         self._tracker = RiskPerformanceTracker(

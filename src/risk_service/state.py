@@ -79,9 +79,15 @@ def compute_unrealized_pnl(
 class RiskStateStore:
     """Thread-safe container for cached positions and prices."""
 
-    def __init__(self, *, normalizer: PriceNormalizer | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        normalizer: PriceNormalizer | None = None,
+        position_epsilon: float = 1e-4,
+    ) -> None:
         self._lock = asyncio.Lock()
         self._normalizer = normalizer or PriceNormalizer()
+        self._position_epsilon = max(position_epsilon, 0.0)
         self._positions: dict[str, PositionState] = {}
         self._prices: dict[str, PriceState] = {}
 
@@ -101,7 +107,7 @@ class RiskStateStore:
                 continue
             quantity = _coerce_float(item.get("position"))
             avg_cost_raw = _coerce_float(item.get("avg_cost")) or 0.0
-            if quantity is None or abs(quantity) < 1e-9:
+            if quantity is None or abs(quantity) < self._position_epsilon:
                 continue
             sec_type = _coerce_str(item.get("sec_type"))
             normalization = self._resolve_normalization_context(symbol, sec_type, item)

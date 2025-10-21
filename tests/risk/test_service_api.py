@@ -203,6 +203,18 @@ def test_risk_service_endpoints_flow(
     position_events = response.json()["events"]
     assert position_events
     assert position_events[0]["actions"][0]["action"] == "close_position"
+    assert position_events[0]["actions"][0]["quantity"] > 0
+
+    dust_payload = {
+        "symbol": "AAPL",
+        "quantity": 5e-5,
+        "avg_cost": 100.0,
+        "market_price": 95.0,
+    }
+
+    dust_response = client.post("/risk/evaluate/position", json=dust_payload)
+    assert dust_response.status_code == 200
+    assert dust_response.json()["events"] == []
 
     response = client.get("/risk/events")
     assert response.status_code == 200
