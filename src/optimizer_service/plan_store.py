@@ -433,12 +433,14 @@ class OptimizerPlanStore:
             combo_list = [dict(combo) if isinstance(combo, Mapping) else combo for combo in combinations]
         else:
             combo_list = []
-        sharpe = _safe_float(
-            metrics_map.get("sharpe_ratio") or metrics_map.get("best_sharpe")
-        )
-        drawdown = _safe_float(
-            metrics_map.get("max_drawdown") or metrics_map.get("best_max_drawdown")
-        )
+        sharpe_value = metrics_map.get("sharpe_ratio")
+        if sharpe_value is None:
+            sharpe_value = metrics_map.get("best_sharpe")
+        sharpe = _safe_float(sharpe_value)
+        drawdown_value = metrics_map.get("max_drawdown")
+        if drawdown_value is None:
+            drawdown_value = metrics_map.get("best_max_drawdown")
+        drawdown = _safe_float(drawdown_value)
         combo_count = _safe_int(metrics_map.get("combination_count"))
         if combo_count is None:
             combo_count = len(combo_list) if combo_list else _safe_int(result.get("samples"))
