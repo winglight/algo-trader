@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from collections import Counter, deque
 from dataclasses import dataclass, field, replace
@@ -44,6 +45,8 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from .state import RiskStateStore
 
 LOGGER = logging.getLogger(__name__)
+
+_DEFAULT_MARKET_DATA_RETRY_INTERVAL = 5.0
 
 __all__ = [
     "RiskRuleConflictError",
@@ -234,6 +237,8 @@ class RiskService:
         ) = None
         self._active_rule_subscriptions: dict[tuple[str, str | None], set[str]] = {}
         self._subscription_metrics = SubscriptionHealthMetrics()
+        self._subscription_refresh_task: asyncio.Task[None] | None = None
+        self._subscription_refresh_requested = False
 
     def set_publisher(self, publisher: Publisher | None) -> None:
         self._publisher = publisher
@@ -286,6 +291,11 @@ class RiskService:
         return dict(self._subscription_metrics.snapshot())
 
     async def shutdown(self) -> None:  # pragma: no cover - placeholder for parity
+        refresh_task = self._subscription_refresh_task
+        if refresh_task is not None:
+            refresh_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await refresh_task
         async with self._lock:
             await self._release_all_market_data_subscriptions_locked()
         return None
@@ -484,6 +494,80 @@ class RiskService:
         async with self._lock:
             return await self._sync_market_data_subscriptions_locked()
 
+    def _request_market_data_refresh(self) -> None:
+        if self._market_data_helper is None or not self._market_data_owner_id:
+            return
+        self._subscription_refresh_requested = True
+        task = self._subscription_refresh_task
+        if task is not None and not task.done():
+            return
+        loop = asyncio.get_running_loop()
+        self._subscription_refresh_task = loop.create_task(
+            self._run_subscription_refresh_loop()
+        )
+
+    async def _run_subscription_refresh_loop(self) -> None:
+        try:
+            while True:
+                self._subscription_refresh_requested = False
+                try:
+                    synced = await self.refresh_market_data_subscriptions()
+                except asyncio.CancelledError:
+                    raise
+                except MarketDataServiceUnavailable as exc:
+                    self.record_subscription_failure()
+                    LOGGER.warning(
+                        "Market data service unavailable when refreshing risk rule subscriptions: %s",
+                        exc,
+                        extra={
+                            "event": "risk.market_data.subscription_failure",
+                            "stage": "service_refresh",
+                            "reason": "unavailable",
+                        },
+                    )
+                    synced = False
+                except asyncio.TimeoutError as exc:
+                    self.record_subscription_failure()
+                    LOGGER.warning(
+                        "Timed out refreshing risk rule market data subscriptions: %s",
+                        exc,
+                        extra={
+                            "event": "risk.market_data.subscription_failure",
+                            "stage": "service_refresh",
+                            "reason": "timeout",
+                        },
+                    )
+                    synced = False
+                except Exception:
+                    self.record_subscription_failure()
+                    LOGGER.exception(
+                        "Failed to refresh risk rule market data subscriptions", 
+                        extra={
+                            "event": "risk.market_data.subscription_failure",
+                            "stage": "service_refresh",
+                            "reason": "unexpected_error",
+                        },
+                    )
+                    synced = False
+
+                if synced and not self._subscription_refresh_requested:
+                    break
+                if not synced:
+                    retry_interval = self.settings.market_data_retry_interval_seconds
+                    if retry_interval is None:
+                        retry_interval = _DEFAULT_MARKET_DATA_RETRY_INTERVAL
+                    self.record_subscription_retry()
+                    try:
+                        await asyncio.sleep(max(retry_interval, 0.0))
+                    except asyncio.CancelledError:
+                        raise
+                    continue
+                # If another refresh was requested while we were syncing, loop again immediately.
+                if not self._subscription_refresh_requested:
+                    break
+        finally:
+            self._subscription_refresh_task = None
+
     async def _release_all_market_data_subscriptions_locked(self) -> None:
         helper = self._market_data_helper
         owner_id = self._market_data_owner_id
@@ -540,15 +624,15 @@ class RiskService:
                             ) from exc
                     raise RiskRuleConflictError(rule.symbol, rule.id) from exc
             self.engine.upsert_rule(stored)
-            await self._sync_market_data_subscriptions_locked()
-            return stored
+        self._request_market_data_refresh()
+        return stored
 
     async def remove_rule(self, rule_id: str) -> None:
         async with self._lock:
             if self._repository is not None:
                 await self._repository.delete_rule(rule_id)
             self.engine.remove_rule(rule_id)
-            await self._sync_market_data_subscriptions_locked()
+        self._request_market_data_refresh()
 
     async def evaluate_order(self, context: OrderEvaluationContext) -> RiskDecision:
         async with self._lock:
@@ -597,8 +681,9 @@ class RiskService:
                     stored = await self._repository.upsert_rule(pending)
                 self.engine.upsert_rule(stored)
                 disabled.append(stored)
-            if disabled:
-                await self._sync_market_data_subscriptions_locked()
+
+        if disabled:
+            self._request_market_data_refresh()
 
         if disabled:
             LOGGER.info(

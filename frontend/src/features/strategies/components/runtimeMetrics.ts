@@ -530,8 +530,7 @@ export const buildDomRuntimeMetrics = (
     logsSource,
     snapshot?.data_push_logs,
     getDataPushValue('logs'),
-    getSummaryValue('data_push_logs'),
-    snapshot?.logs
+    getSummaryValue('data_push_logs')
   );
 
   const dataFeedLogs = dataFeedLogsRaw.slice(0, 20);
