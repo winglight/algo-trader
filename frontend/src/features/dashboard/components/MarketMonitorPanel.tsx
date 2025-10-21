@@ -613,14 +613,19 @@ function MarketMonitorPanel({
 
   const positionQuantity = position ? Math.abs(position.quantity ?? 0) : null;
   const positionDirection = position?.direction === 'short' ? -1 : 1;
+  const rawMultiplier = position?.multiplier ?? null;
+  const positionMultiplier =
+    rawMultiplier != null && Number.isFinite(rawMultiplier) && Math.abs(rawMultiplier) > 0
+      ? Math.abs(rawMultiplier)
+      : 1;
 
   const stopLossExpectation =
     stopLossPrice != null && markPrice != null && positionQuantity
-      ? (stopLossPrice - markPrice) * positionQuantity * positionDirection
+      ? (stopLossPrice - markPrice) * positionQuantity * positionDirection * positionMultiplier
       : null;
   const takeProfitExpectation =
     takeProfitPrice != null && markPrice != null && positionQuantity
-      ? (takeProfitPrice - markPrice) * positionQuantity * positionDirection
+      ? (takeProfitPrice - markPrice) * positionQuantity * positionDirection * positionMultiplier
       : null;
 
   const riskRewardRatio =
