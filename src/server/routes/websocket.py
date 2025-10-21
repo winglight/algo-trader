@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import uuid
 from datetime import date, datetime, time
 from decimal import Decimal
@@ -94,12 +95,50 @@ async def websocket_events(websocket: WebSocket) -> None:
                 )
                 continue
 
+            action = str(payload.get("action") or "").lower()
+
+            if action == "services.refresh":
+                refresh_callback = getattr(app.state, "refresh_service_status_cache", None)
+                if not callable(refresh_callback):
+                    await _send_json_safe(
+                        websocket,
+                        {
+                            "type": "error",
+                            "action": "services.refresh",
+                            "message": "Service refresh is unavailable",
+                        },
+                    )
+                    continue
+
+                try:
+                    result = refresh_callback()
+                    if inspect.isawaitable(result):
+                        await result
+                except Exception as exc:
+                    LOGGER.exception("Failed to refresh service status cache: %s", exc)
+                    await _send_json_safe(
+                        websocket,
+                        {
+                            "type": "error",
+                            "action": "services.refresh",
+                            "message": f"Failed to refresh services: {exc}",
+                        },
+                    )
+                else:
+                    await _send_json_safe(
+                        websocket,
+                        {
+                            "type": "ack",
+                            "action": "services.refresh",
+                        },
+                    )
+                continue
+
             response = await hub.route_message(client_id, payload)
             if response is None:
                 LOGGER.debug("No response generated for payload from %s", client_id)
                 continue
 
-            action = str(payload.get("action") or "").lower()
             if (
                 coordinator
                 and action == "subscribe"
