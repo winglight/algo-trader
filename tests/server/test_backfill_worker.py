@@ -85,9 +85,10 @@ async def test_backfill_worker_persists_downloaded_bars(tmp_path, anyio_backend)
         await worker.stop()
 
     base_dir = tmp_path / "bar_1m"
-    preferred = base_dir / "ES"
+    preferred_partition = base_dir / "ES" / "2024" / "01" / "01"
     legacy = base_dir / "symbol=ES"
-    dataset_dir = preferred if preferred.exists() else legacy
+    dataset_dir = preferred_partition if preferred_partition.exists() else legacy
+    assert preferred_partition.is_dir(), "Expected partition directory was not created"
     files = list(dataset_dir.rglob("*.parquet"))
     assert files, "backfill worker did not persist parquet output"
     stored_job = await manager.get_job(job.id)

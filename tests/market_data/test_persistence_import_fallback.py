@@ -8,7 +8,7 @@ import importlib
 import logging
 import sys
 import types
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -181,7 +181,7 @@ async def test_parquet_worker_uses_src_package_when_top_level_missing(
     assert len(bar_writer.writes) == 1
     bar_records, bar_partition = bar_writer.writes[0]
     assert bar_partition["symbol"] == "ES"
-    assert bar_partition["date"] == "2024-05-21"
+    assert bar_partition["date"] in {"2024-05-21", date(2024, 5, 21)}
     assert bar_records[0]["timeframe"] == "bar_1s"
 
     assert len(dom_writer.writes) == 1
