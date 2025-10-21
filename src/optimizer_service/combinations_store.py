@@ -162,6 +162,11 @@ def _build_record(
     metrics = combination.get("metrics")
     metrics_map = dict(metrics) if isinstance(metrics, Mapping) else {}
     parameters = combination.get("parameters")
+    if "score" in combination:
+        combination_score = combination.get("score")
+    else:
+        combination_score = score
+
     record: dict[str, Any] = {
         "plan_id": plan_id,
         "task_id": task_id,
@@ -172,9 +177,9 @@ def _build_record(
         "metric_sharpe_ratio": _safe_float(metrics_map.get("sharpe_ratio")),
         "metric_max_drawdown": _safe_float(metrics_map.get("max_drawdown")),
         "metric_total_return": _safe_float(metrics_map.get("total_return")),
-        "metric_hit_rate": _safe_float(metrics_map.get("hit_rate")),
+        "metric_hit_rate": _safe_float(metrics_map.get("win_rate")),
         "metric_objective": _safe_float(metrics_map.get("objective")),
-        "metric_score": _safe_float(metrics_map.get("score")),
+        "metric_score": _safe_float(combination_score),
         "completed_at": completed_at,
         "summary_best_sharpe": _safe_float(summary.get("best_sharpe")),
         "summary_best_max_drawdown": _safe_float(summary.get("best_max_drawdown")),
