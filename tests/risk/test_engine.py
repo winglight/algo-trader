@@ -170,6 +170,50 @@ def test_trailing_rule_emits_loss_limit_close() -> None:
     assert "breaches limit" in event.message
 
 
+def test_position_epsilon_suppresses_dust_close() -> None:
+    settings = RiskEngineSettings(position_epsilon=1e-4)
+    engine = RiskEngine(settings=settings)
+    rule = RiskRule(
+        id="dust-loss",
+        symbol="ES",
+        loss_limit=LossLimit(max_unrealized=0.0),
+    )
+    engine.upsert_rule(rule)
+
+    context = PositionRiskContext(
+        symbol="ES",
+        quantity=5e-5,
+        avg_cost=100.0,
+        market_price=0.0,
+    )
+
+    assert engine.evaluate_position(context) == ()
+
+
+def test_position_epsilon_triggers_close_for_meaningful_size() -> None:
+    settings = RiskEngineSettings(position_epsilon=1e-4)
+    engine = RiskEngine(settings=settings)
+    rule = RiskRule(
+        id="meaningful-loss",
+        symbol="ES",
+        loss_limit=LossLimit(max_unrealized=0.0),
+    )
+    engine.upsert_rule(rule)
+
+    context = PositionRiskContext(
+        symbol="ES",
+        quantity=2e-4,
+        avg_cost=100.0,
+        market_price=0.0,
+    )
+
+    events = engine.evaluate_position(context)
+    assert events
+    action = events[0].actions[0]
+    assert action.action is RiskActionType.CLOSE_POSITION
+    assert action.quantity == pytest.approx(abs(context.quantity))
+
+
 def test_trailing_stop_percent_tracks_profit_for_longs() -> None:
     settings = RiskEngineSettings(trailing_cooldown_seconds=0)
     engine = RiskEngine(settings=settings)
