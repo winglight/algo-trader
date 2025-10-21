@@ -33,7 +33,8 @@ const STATUS_LABELS: Record<OrderItem['status'], string> = {
   filled: '已成交',
   cancelled: '已撤销',
   rejected: '已拒绝',
-  pending: '待提交'
+  pending: '待提交',
+  inactive: '已失效'
 };
 
 const formatStatus = (status: OrderItem['status']): string => {
