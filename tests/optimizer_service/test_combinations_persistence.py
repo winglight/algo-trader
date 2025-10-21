@@ -125,3 +125,36 @@ async def test_complete_task_persists_combinations_and_cleanup(tmp_path, monkeyp
 
     await store.delete_plan(plan.id)
     assert not (tmp_path / plan.id).exists()
+
+
+@pytest.mark.anyio("asyncio")
+async def test_complete_task_deleted_removes_persisted_file(tmp_path, monkeypatch) -> None:
+    repository = RepositoryWithIds()
+    store = OptimizerPlanStore(repository)
+    await store.startup()
+
+    monkeypatch.setattr(combinations_store, "OPTIMIZER_DATA_ROOT", tmp_path)
+
+    plan = await store.create_plan(
+        {
+            "name": "Deletion Plan",
+            "symbol": "ES",
+            "algorithm": "grid",
+            "parameters": {"base": {"alpha": [0.1, 0.2]}},
+        }
+    )
+
+    report = await store.run_plan(plan.id, job_id="job-123")
+
+    plan_directory = tmp_path / plan.id
+    plan_directory.mkdir(parents=True, exist_ok=True)
+    target_path = plan_directory / f"{report.task_id}.parquet"
+    target_path.write_text("placeholder")
+
+    assert target_path.exists()
+
+    await store.complete_task("job-123", state="deleted", job_id="job-123")
+
+    assert not target_path.exists()
+    if plan_directory.exists():
+        assert list(plan_directory.iterdir()) == []
