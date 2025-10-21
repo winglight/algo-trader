@@ -21,7 +21,8 @@ def _create_dom_files(base: Path) -> None:
         ("2024-05-21", datetime(2024, 5, 21, 9, 15, 0)),
     ]
     for date_label, timestamp in partitions:
-        dom_root = base / "dom" / "symbol=ES" / f"date={date_label}"
+        date_path = timestamp.strftime("%Y/%m/%d")
+        dom_root = base / "dom" / "ES" / date_path
         dom_root.mkdir(parents=True, exist_ok=True)
         try:
             import pyarrow as pa  # type: ignore[import-not-found]
@@ -64,7 +65,9 @@ def test_optimizer_optimize_routes(tmp_path, monkeypatch):
     async def setup_schema() -> None:
         async with engine.begin() as session:
             await session.execute(OPTIMIZER_JOBS_SCHEMA)
-            await session.execute(OPTIMIZER_PLANS_SCHEMA)
+            await session.execute(
+                OPTIMIZER_PLANS_SCHEMA.replace("AUTO_INCREMENT", "AUTOINCREMENT")
+            )
 
     asyncio.run(setup_schema())
 

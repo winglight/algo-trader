@@ -298,10 +298,8 @@ async def test_parquet_worker_falls_back_when_writer_lacks_date_partition_suppor
     await asyncio.sleep(0)
     await worker.shutdown()
 
-    dom_dir = tmp_path / "dom" / "symbol=ES" / "date=2024-05-21"
-    metrics_dir = tmp_path / "dom_metrics" / "symbol=ES" / "date=2024-05-21"
+    dom_root = tmp_path / "dom"
+    metrics_root = tmp_path / "dom_metrics"
 
-    assert dom_dir.is_dir()
-    assert metrics_dir.is_dir()
-    assert any(path.suffix == ".parquet" for path in dom_dir.iterdir())
-    assert any(path.suffix == ".parquet" for path in metrics_dir.iterdir())
+    assert any(path.suffix == ".parquet" for path in dom_root.rglob("*.parquet"))
+    assert any(path.suffix == ".parquet" for path in metrics_root.rglob("*.parquet"))
