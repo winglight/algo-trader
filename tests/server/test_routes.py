@@ -2711,6 +2711,25 @@ def test_websocket_rejects_invalid_topics(app: TestClient) -> None:
         assert "Invalid topics" in response["message"]
 
 
+def test_websocket_services_refresh_ack(app: TestClient) -> None:
+    refreshed = False
+
+    async def _refresh_stub() -> None:
+        nonlocal refreshed
+        refreshed = True
+
+    app.app.state.refresh_service_status_cache = _refresh_stub
+
+    with app.websocket_connect("/ws/events") as websocket:
+        websocket.receive_json()
+        websocket.send_json({"action": "services.refresh"})
+        response = websocket.receive_json()
+
+        assert response == {"type": "ack", "action": "services.refresh"}
+
+    assert refreshed is True
+
+
 def test_websocket_market_subscription_ack(market_app: TestClient) -> None:
     with market_app.websocket_connect("/ws/events") as websocket:
         welcome = websocket.receive_json()
