@@ -30,7 +30,9 @@ def service(clock: ManualClock) -> DomRuntimeTelemetryService:
     return svc
 
 
-def test_snapshot_initial_state(service: DomRuntimeTelemetryService) -> None:
+def test_snapshot_initial_state(
+    service: DomRuntimeTelemetryService, clock: ManualClock
+) -> None:
     snapshot = service.snapshot(101)
     assert snapshot["summary"] == {
         "is_receiving_data": False,
@@ -43,6 +45,9 @@ def test_snapshot_initial_state(service: DomRuntimeTelemetryService) -> None:
     }
     assert snapshot["data_push"]["last_data_timestamp"] is None
     assert snapshot["data_push"]["status_reason"] == "Awaiting first DOM snapshot"
+    assert snapshot["data_push"]["status_cause"] == "Awaiting first DOM snapshot"
+    assert snapshot["data_push"]["status_cause_code"] == "awaiting_data"
+    assert snapshot["data_push"]["status_cause_at"] == clock.now().isoformat()
     assert snapshot["stop_levels"] == {
         "stop_loss_enabled": False,
         "stop_loss_price": None,
@@ -67,6 +72,9 @@ def test_record_dom_snapshot_and_counts(
     assert snapshot["summary"]["buy_signals"] == 1
     assert snapshot["summary"]["sell_signals"] == 1
     assert snapshot["data_push"]["last_data_timestamp"].endswith("+00:00")
+    assert snapshot["data_push"]["status_cause"] is None
+    assert snapshot["data_push"]["status_cause_code"] is None
+    assert snapshot["data_push"]["status_cause_at"] is None
 
 
 def test_signal_side_validation(service: DomRuntimeTelemetryService) -> None:
@@ -80,7 +88,10 @@ def test_stale_detection(service: DomRuntimeTelemetryService, clock: ManualClock
     snapshot = service.snapshot(101)
     assert snapshot["summary"]["is_receiving_data"] is False
     assert snapshot["summary"]["awaiting_data"] is True
-    assert "No DOM data received" in snapshot["data_push"]["status_reason"]
+    assert snapshot["data_push"]["status_reason"] == "No DOM data received for 4.0 seconds"
+    assert snapshot["data_push"]["status_cause"] == "No DOM data received for 4.0 seconds"
+    assert snapshot["data_push"]["status_cause_code"] == "stale_data"
+    assert snapshot["data_push"]["status_cause_at"] == clock.now().isoformat()
     logs = snapshot["logs"]
     assert any(entry["message"].startswith("No DOM data received") for entry in logs)
 
@@ -113,6 +124,10 @@ def test_warning_resets_after_new_data(
     service.snapshot(101)
 
     service.record_dom_snapshot(101)
+    recovery_snapshot = service.snapshot(101)
+    assert recovery_snapshot["data_push"]["status_cause"] is None
+    assert recovery_snapshot["data_push"]["status_cause_code"] is None
+    assert recovery_snapshot["data_push"]["status_cause_at"] is None
     clock.tick(4)
     snapshot = service.snapshot(101)
     warning_messages = [
