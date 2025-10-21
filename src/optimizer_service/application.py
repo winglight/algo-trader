@@ -13,29 +13,29 @@ from typing import Callable, Mapping
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from ..app_logging.environment import build_logging_config
-from ..app_logging.setup import setup_logging
-from ..common.service_config import (
+from app_logging.environment import build_logging_config
+from app_logging.setup import setup_logging
+from common.service_config import (
     ServiceConfigMetadata,
     ServiceRedisConfig,
     ServiceRestConfig,
     build_service_metadata,
     resolve_service_base_url,
 )
-from ..database.engine import AsyncEngine, create_async_engine
-from ..database.settings import DatabaseSettings
-from ..queue_manager.queue import TaskQueue
-from ..redis_client.manager import RedisDependencyError
-from ..redis_client.manager import RedisClientManager
-from ..redis_client.settings import RedisSettings
-from ..redis_client.pubsub import PubSubChannel
-from ..redis_client.service_registry import (
+from database.engine import AsyncEngine, create_async_engine
+from database.settings import DatabaseSettings
+from queue_manager.queue import TaskQueue
+from redis_client.manager import RedisDependencyError
+from redis_client.manager import RedisClientManager
+from redis_client.settings import RedisSettings
+from redis_client.pubsub import PubSubChannel
+from redis_client.service_registry import (
     ServiceRegistrar,
     ServiceRegistrationConfig,
     ServiceRegistrationError,
 )
-from ..server.docs_ui import configure_redoc_docs
-from ..server.middleware import RequestIdMiddleware
+from server.docs_ui import configure_redoc_docs
+from server.middleware import RequestIdMiddleware
 from .backtest import GridSearchBacktestEngine
 from .config import (
     OptimizerServiceSettings,

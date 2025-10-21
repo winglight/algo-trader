@@ -40,14 +40,13 @@ from ..redis_client.service_registry import (
     ServiceRegistrationConfig,
     ServiceRegistrationError,
 )
-from ..server.discovery import RedisServiceDiscovery
-from ..shared import ServiceConfigResolver
 from ..server.discovery import RedisServiceDiscovery, ServiceEndpointResolver
 from ..server.market_data import MarketDataServiceUnavailable
 from ..strategy.resources import StrategyServiceResources
 from ..strategy.runner import StrategyRunner
 from ..strategy.orders_client import OrdersEventBridge
 from ..strategy.routes import include_routes
+from ..shared.service_config import ResolvedServiceConfig, ServiceConfigResolver
 from .config import StrategyServiceSettings, load_strategy_service_settings
 
 __all__ = ["create_app"]
@@ -57,6 +56,8 @@ LOGGER = logging.getLogger(__name__)
 _TRUTHY = {"1", "true", "yes", "on"}
 _MARKET_DATA_OWNER_ID = "strategy-service"
 _DEFAULT_MARKET_DATA_RETRY_INTERVAL = 5.0
+_ORDER_EXECUTOR_RETRY_INTERVAL = 5.0
+_ORDER_EXECUTOR_MAX_ATTEMPTS = 12
 
 
 def _build_registration_metadata(settings: StrategyServiceSettings) -> dict[str, str]:
@@ -132,6 +133,35 @@ def _build_registration_metadata(settings: StrategyServiceSettings) -> dict[str,
         config=config_metadata,
         extra_metadata=extra_metadata or None,
     )
+
+
+def _describe_order_executor_gap(
+    resources: StrategyServiceResources,
+    settings: StrategyServiceSettings,
+    orders_config: ResolvedServiceConfig | None,
+    *,
+    error: Exception | None = None,
+) -> str:
+    reasons: list[str] = []
+    if error is not None:
+        reasons.append(str(error))
+    base_url = (
+        orders_config.base_url if orders_config is not None else settings.orders_service_base_url
+    )
+    if not base_url:
+        reasons.append("orders service base URL unresolved")
+    if resources.orders_client is None:
+        reasons.append("orders client not initialised")
+    if resources.order_executor is None:
+        reasons.append("strategy order executor not available")
+    if not reasons:
+        reasons.append("unknown reason")
+    # remove duplicates while preserving order
+    collapsed: list[str] = []
+    for item in reasons:
+        if item not in collapsed:
+            collapsed.append(item)
+    return "; ".join(collapsed)
 
 
 def _should_auto_configure_database(env: Mapping[str, str]) -> bool:
@@ -323,6 +353,11 @@ def create_app(
         orders_config_resolver: ServiceConfigResolver | None = None
         market_data_config_resolver: ServiceConfigResolver | None = None
 
+        def _set_runner_status(ready: bool, reason: str | None) -> None:
+            app.state.strategy_runner_status = {"ready": ready, "reason": reason}
+
+        _set_runner_status(False, "initialising strategy order runner")
+
         if resources.logging_config is not None:
             logger_handle = setup_logging(resources.logging_config)
             app.state.logger = logger_handle
@@ -435,67 +470,111 @@ def create_app(
         app.state.orders_config_resolver = orders_config_resolver
         app.state.market_data_config_resolver = market_data_config_resolver
 
-        orders_config = await orders_config_resolver.resolve(force=True)
-        market_data_config = await market_data_config_resolver.resolve(force=True)
-        LOGGER.info(
-            "Resolved dependent service configuration",
-            extra={
-                "event": "strategy.service_config.resolved",
-                "orders_base_url": orders_config.base_url,
-                "market_data_base_url": market_data_config.base_url,
-                "orders_channels": dict(orders_config.redis.channels),
-                "market_data_channels": dict(market_data_config.redis.channels),
-            },
-        )
+        orders_config: ResolvedServiceConfig | None = None
+        market_data_config: ResolvedServiceConfig | None = None
+        runner: StrategyRunner | None = None
+        attempt = 0
+        last_reason: str | None = None
+        while runner is None:
+            attempt += 1
+            force_resolve = attempt == 1
+            orders_config = await orders_config_resolver.resolve(force=force_resolve)
+            market_data_config = await market_data_config_resolver.resolve(force=force_resolve)
+            if attempt == 1:
+                LOGGER.info(
+                    "Resolved dependent service configuration",
+                    extra={
+                        "event": "strategy.service_config.resolved",
+                        "orders_base_url": orders_config.base_url,
+                        "market_data_base_url": market_data_config.base_url,
+                        "orders_channels": dict(orders_config.redis.channels),
+                        "market_data_channels": dict(market_data_config.redis.channels),
+                    },
+                )
 
-        effective_settings = replace(
-            settings,
-            orders_service_base_url=orders_config.base_url
-            or settings.orders_service_base_url,
-            orders_channel_prefix=(
-                orders_config.redis.channel_prefix
-                if orders_config.redis.channel_prefix is not None
-                else settings.orders_channel_prefix
-            ),
-            orders_status_channel=(
-                orders_config.redis.channels.get("status")
-                if orders_config.redis.channels.get("status") is not None
-                else settings.orders_status_channel
-            ),
-            orders_fill_channel=(
-                orders_config.redis.channels.get("fills")
-                if orders_config.redis.channels.get("fills") is not None
-                else settings.orders_fill_channel
-            ),
-            market_data_rest_base_url=(
-                market_data_config.base_url or settings.market_data_rest_base_url
-            ),
-            market_data_channel_prefix=(
-                market_data_config.redis.channel_prefix
-                if market_data_config.redis.channel_prefix is not None
-                else settings.market_data_channel_prefix
-            ),
-            market_data_dom_channel=(
-                market_data_config.redis.channels.get("dom")
-                if market_data_config.redis.channels.get("dom") is not None
-                else settings.market_data_dom_channel
-            ),
-            market_data_ticker_channel=(
-                market_data_config.redis.channels.get("ticker")
-                if market_data_config.redis.channels.get("ticker") is not None
-                else settings.market_data_ticker_channel
-            ),
-            market_data_bar_channel=(
-                market_data_config.redis.channels.get("bar")
-                if market_data_config.redis.channels.get("bar") is not None
-                else settings.market_data_bar_channel
-            ),
-        )
+            effective_settings = replace(
+                settings,
+                orders_service_base_url=orders_config.base_url
+                or settings.orders_service_base_url,
+                orders_channel_prefix=(
+                    orders_config.redis.channel_prefix
+                    if orders_config.redis.channel_prefix is not None
+                    else settings.orders_channel_prefix
+                ),
+                orders_status_channel=(
+                    orders_config.redis.channels.get("status")
+                    if orders_config.redis.channels.get("status") is not None
+                    else settings.orders_status_channel
+                ),
+                orders_fill_channel=(
+                    orders_config.redis.channels.get("fills")
+                    if orders_config.redis.channels.get("fills") is not None
+                    else settings.orders_fill_channel
+                ),
+                market_data_rest_base_url=(
+                    market_data_config.base_url or settings.market_data_rest_base_url
+                ),
+                market_data_channel_prefix=(
+                    market_data_config.redis.channel_prefix
+                    if market_data_config.redis.channel_prefix is not None
+                    else settings.market_data_channel_prefix
+                ),
+                market_data_dom_channel=(
+                    market_data_config.redis.channels.get("dom")
+                    if market_data_config.redis.channels.get("dom") is not None
+                    else settings.market_data_dom_channel
+                ),
+                market_data_ticker_channel=(
+                    market_data_config.redis.channels.get("ticker")
+                    if market_data_config.redis.channels.get("ticker") is not None
+                    else settings.market_data_ticker_channel
+                ),
+                market_data_bar_channel=(
+                    market_data_config.redis.channels.get("bar")
+                    if market_data_config.redis.channels.get("bar") is not None
+                    else settings.market_data_bar_channel
+                ),
+            )
 
-        settings = effective_settings
-        resources.runner_factory = None
-        resources.initialise(settings)
-        runner = resources.create_runner()
+            settings = effective_settings
+            resources.runner_factory = None
+            init_error: Exception | None = None
+            try:
+                resources.initialise(settings)
+            except Exception as exc:  # pragma: no cover - defensive logging
+                init_error = exc
+                LOGGER.exception(
+                    "Failed to initialise strategy resources (attempt %d)",
+                    attempt,
+                )
+
+            if init_error is None and resources.order_executor is not None:
+                runner = resources.create_runner()
+                _set_runner_status(True, None)
+                break
+
+            last_reason = _describe_order_executor_gap(
+                resources, settings, orders_config, error=init_error
+            )
+            _set_runner_status(False, last_reason)
+            if attempt >= _ORDER_EXECUTOR_MAX_ATTEMPTS:
+                LOGGER.error(
+                    "Unable to initialise strategy order executor after %d attempts: %s",
+                    attempt,
+                    last_reason,
+                )
+                raise RuntimeError(
+                    f"Strategy order executor unavailable: {last_reason}"
+                )
+            LOGGER.warning(
+                "Strategy order executor unavailable (attempt %d/%d): %s — retrying in %.1fs",
+                attempt,
+                _ORDER_EXECUTOR_MAX_ATTEMPTS,
+                last_reason,
+                _ORDER_EXECUTOR_RETRY_INTERVAL,
+            )
+            await asyncio.sleep(_ORDER_EXECUTOR_RETRY_INTERVAL)
+
         metrics_scheduler = resources.metrics_scheduler
         performance_service = resources.performance_service
         strategy_throttles = dict(resources.market_data_throttles)
@@ -864,6 +943,7 @@ def create_app(
                 app.state.service_discovery = None
             if registration_config is not None:
                 app.state.service_registration = None
+            _set_runner_status(False, "strategy runner shut down")
             if resources.redis_manager is not None:
                 await resources.redis_manager.close()
             if resources.orders_client is not None:

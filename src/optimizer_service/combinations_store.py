@@ -9,6 +9,7 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+import math
 
 try:  # pragma: no cover - optional dependency guard
     import pyarrow as pa
@@ -220,7 +221,7 @@ def _build_record(
                 continue
             for metric_name, value in stats.items():
                 column_name = f"{horizon}-{metric_name}"
-                record[column_name] = value
+                record[column_name] = _safe_float(value)
 
     return record
 
@@ -229,7 +230,10 @@ def _safe_float(value: Any) -> float | None:
     if value in (None, ""):
         return None
     try:
-        return float(value)
+        v = float(value)
+        if math.isnan(v) or not math.isfinite(v):
+            return None
+        return v
     except (TypeError, ValueError):
         return None
 

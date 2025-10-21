@@ -542,6 +542,13 @@
   word-break: break-word;
 }
 
+.runtimeMetricHint {
+  font-size: 0.75rem;
+  color: var(--color-text-tertiary);
+  line-height: 1.35;
+  word-break: break-word;
+}
+
 .runtimeMetricPositive {
   color: #22c55e;
 }
