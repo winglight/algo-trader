@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 
-from ..security import AuthenticatedUser, create_access_token, get_current_user
+from datetime import timedelta
+
+from ..security import AuthenticatedUser, get_current_user
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 public_router = APIRouter(tags=["auth"])
@@ -24,22 +26,13 @@ class TokenResponse(BaseModel):
 
 @public_router.post("/login", response_model=TokenResponse, summary="Authenticate user")
 async def login(payload: LoginRequest, request: Request) -> TokenResponse:
-    settings = request.app.state.settings
-    if payload.username != settings.admin_username or payload.password != settings.admin_password:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid credentials",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+    _ = request  # Login is disabled; keep signature compatibility.
 
-    expires_in = settings.token_expire_minutes * 60
-    token = create_access_token(
-        payload.username,
-        secret=settings.jwt_secret,
-        expire_minutes=settings.token_expire_minutes,
-    )
+    # With authentication disabled we simply hand out a dummy token that never expires.
+    expires_in = int(timedelta(days=365 * 10).total_seconds())
+    dummy_token = "login-disabled"
 
-    return TokenResponse(access_token=token, expires_in=expires_in)
+    return TokenResponse(access_token=dummy_token, expires_in=expires_in)
 
 
 @router.get("/me", response_model=dict, summary="Return current user details")
