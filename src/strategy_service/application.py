@@ -434,6 +434,16 @@ def create_app(
 
         orders_config = await orders_config_resolver.resolve(force=True)
         market_data_config = await market_data_config_resolver.resolve(force=True)
+        LOGGER.info(
+            "Resolved dependent service configuration",
+            extra={
+                "event": "strategy.service_config.resolved",
+                "orders_base_url": orders_config.base_url,
+                "market_data_base_url": market_data_config.base_url,
+                "orders_channels": dict(orders_config.redis.channels),
+                "market_data_channels": dict(market_data_config.redis.channels),
+            },
+        )
 
         effective_settings = replace(
             settings,
@@ -553,10 +563,20 @@ def create_app(
 
         if market_data_endpoint is not None:
             await market_data_endpoint.refresh(force=True)
-        market_data_url = settings.market_data_rest_base_url
-        if market_data_helper is None and market_data_url:
+
+        async def _ensure_market_data_helper() -> bool:
+            nonlocal market_data_helper, helper_created
+            if market_data_helper is not None:
+                return True
+            candidate_url = settings.market_data_rest_base_url
+            if not candidate_url and market_data_endpoint is not None:
+                candidate_url = market_data_endpoint.current()
+                if not candidate_url:
+                    candidate_url = await market_data_endpoint.refresh(force=True)
+            if not candidate_url:
+                return False
             market_data_helper = MarketDataSubscriptionBootstrapper(
-                market_data_url,
+                candidate_url,
                 timeout=settings.market_data_rest_timeout,
                 base_url_resolver=(
                     market_data_endpoint.resolve if market_data_endpoint else None
@@ -564,12 +584,18 @@ def create_app(
             )
             resources.market_data_bootstrapper = market_data_helper
             helper_created = True
-        elif market_data_helper is not None:
+            resources.set_market_data_dependencies(bootstrapper=market_data_helper)
+            app.state.market_data_bootstrapper = market_data_helper
+            return True
+
+        if market_data_helper is not None:
             market_data_helper.set_base_url_resolver(
                 market_data_endpoint.resolve if market_data_endpoint else None
             )
+        else:
+            await _ensure_market_data_helper()
 
-        if market_data_helper is not None:
+        if market_data_helper is not None and "market_data_bootstrapper" not in resources.shared_dependencies:
             resources.set_market_data_dependencies(bootstrapper=market_data_helper)
             app.state.market_data_bootstrapper = market_data_helper
         resources.attach_market_data_handlers(runner)
@@ -598,6 +624,7 @@ def create_app(
             coordinator = resources.subscription_coordinator
             try:
                 while True:
+                    await _ensure_market_data_helper()
                     try:
                         synced = await resources.seed_market_data_subscriptions()
                     except MarketDataServiceUnavailable as exc:
