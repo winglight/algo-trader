@@ -114,9 +114,23 @@ async def test_parquet_persistence_worker_writes_batches(tmp_path) -> None:
     dom_root = tmp_path / "dom"
     dom_metrics_root = tmp_path / "dom_metrics"
 
-    bar_files = list(bars_root.rglob("*.parquet"))
-    dom_files = list(dom_root.rglob("*.parquet"))
-    dom_metrics_files = list(dom_metrics_root.rglob("*.parquet"))
+    expected_bar_partition = bars_root / subscription.symbol / bar_timestamp.strftime(
+        "%Y/%m/%d"
+    )
+    expected_dom_partition = dom_root / subscription.symbol / dom_timestamp.strftime(
+        "%Y/%m/%d"
+    )
+    expected_metrics_partition = (
+        dom_metrics_root / subscription.symbol / metrics_timestamp.strftime("%Y/%m/%d")
+    )
+
+    assert expected_bar_partition.is_dir(), "Bar partition directory was not created"
+    assert expected_dom_partition.is_dir(), "DOM partition directory was not created"
+    assert expected_metrics_partition.is_dir(), "DOM metrics partition directory was not created"
+
+    bar_files = list(expected_bar_partition.rglob("*.parquet"))
+    dom_files = list(expected_dom_partition.rglob("*.parquet"))
+    dom_metrics_files = list(expected_metrics_partition.rglob("*.parquet"))
 
     assert bar_files, "Bar parquet file was not created"
     assert dom_files, "DOM parquet file was not created"
