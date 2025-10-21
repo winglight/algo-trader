@@ -56,6 +56,7 @@ class RiskServiceSettings:
     service_registry_url: str | None = None
     service_registry_key: str = "services:registry"
     service_registry_heartbeat: float = 30.0
+    service_registry_registration_attempts: int = 10
     service_registry_restart_mode: str | None = None
     service_registry_docker_container: str | None = None
     service_registry_docker_host: str | None = None
@@ -179,6 +180,7 @@ def _load_risk_env_defaults() -> Mapping[str, str]:
         "RISK_SERVICE_REGISTRY_URL": defaults.service_registry_url,
         "RISK_SERVICE_REGISTRY_KEY": defaults.service_registry_key,
         "RISK_SERVICE_REGISTRY_HEARTBEAT": defaults.service_registry_heartbeat,
+        "RISK_SERVICE_REGISTRY_REGISTRATION_ATTEMPTS": defaults.service_registry_registration_attempts,
         "RISK_SERVICE_REGISTRY_RESTART_MODE": defaults.service_registry_restart_mode,
         "RISK_SERVICE_REGISTRY_DOCKER_CONTAINER": defaults.service_registry_docker_container,
         "RISK_SERVICE_REGISTRY_DOCKER_HOST": defaults.service_registry_docker_host,
@@ -496,6 +498,12 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
             env_map.get(
                 "RISK_SERVICE_REGISTRY_HEARTBEAT",
                 str(defaults.service_registry_heartbeat),
+            )
+        ),
+        service_registry_registration_attempts=int(
+            env_map.get(
+                "RISK_SERVICE_REGISTRY_REGISTRATION_ATTEMPTS",
+                str(defaults.service_registry_registration_attempts),
             )
         ),
         service_registry_restart_mode=(

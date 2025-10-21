@@ -307,7 +307,11 @@ def create_app(
                         metadata=_build_registration_metadata(settings),
                         heartbeat_interval=settings.service_registry_heartbeat,
                     )
-                    registrar = ServiceRegistrar(resources.redis_manager, registration)
+                    registrar = ServiceRegistrar(
+                        resources.redis_manager,
+                        registration,
+                        retry_attempts=settings.service_registry_registration_attempts,
+                    )
                 else:  # pragma: no cover - defensive branch for stubs
                     LOGGER.warning(
                         "Redis manager does not expose get_client(); skipping service discovery registration",
@@ -347,16 +351,27 @@ def create_app(
 
         await service.startup()
 
-        if registrar is not None:
-            try:
+        try:
+            if registrar is not None:
                 await registrar.start()
                 app.state.service_registrar = registrar
-            except ServiceRegistrationError:
-                LOGGER.exception("Failed to register orders service in Redis")
-                registrar = None
 
-        try:
             yield
+        except ServiceRegistrationError as exc:
+            attempts = settings.service_registry_registration_attempts
+            attempt_description = (
+                f"{attempts} attempts"
+                if attempts and attempts > 0
+                else "multiple attempts"
+            )
+            cause = exc.__cause__ or exc
+            LOGGER.critical(
+                "Failed to register orders service in Redis after %s: %s",
+                attempt_description,
+                cause,
+            )
+            registrar = None
+            raise SystemExit(1) from exc
         finally:
             await service.shutdown()
             if registrar is not None:
