@@ -168,6 +168,24 @@ async def test_state_store_applies_scale_for_legacy_payloads() -> None:
 
 
 @pytest.mark.anyio
+async def test_state_store_drops_dust_positions() -> None:
+    store = RiskStateStore(position_epsilon=1e-4)
+
+    payload = {
+        "positions": [
+            {"symbol": "ES", "position": 5e-5, "avg_cost": 100.0},
+            {"symbol": "NQ", "position": 2e-4, "avg_cost": 150.0},
+        ]
+    }
+
+    positions = await store.update_positions(payload)
+    assert len(positions) == 1
+    assert positions[0].symbol == "NQ"
+    cached = await store.get_position("ES")
+    assert cached is None
+
+
+@pytest.mark.anyio
 async def test_state_store_clear() -> None:
     store = RiskStateStore()
     await store.update_positions({"positions": [{"symbol": "ES", "position": 1, "avg_cost": 100.0}]})

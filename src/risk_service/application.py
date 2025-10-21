@@ -38,6 +38,8 @@ from ..redis_client.service_registry import (
 from ..server.discovery import RedisServiceDiscovery
 from ..server.docs_ui import configure_redoc_docs
 from ..server.middleware import RequestIdMiddleware
+from ..risk.config import load_risk_settings
+from ..risk.engine import RiskEngine
 from ..risk.repository import RiskRuleRepository
 from ..strategy.orders_client import AsyncOrdersClient
 from ..shared import ServiceConfigResolver
@@ -306,6 +308,10 @@ def create_app(
     market_data_helper = resources.market_data_helper
     helper_created = False
     rule_throttles = _build_market_data_throttles(settings)
+
+    if resources.engine is None:
+        engine_settings = load_risk_settings(env_map)
+        resources.engine = RiskEngine(settings=engine_settings)
 
     risk_service = RiskService(
         settings,

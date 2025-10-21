@@ -10,6 +10,7 @@ import {
   submitOrder,
   syncOrdersWithBroker
 } from '@store/thunks/orders';
+import type { FetchOrdersResult } from '@store/thunks/orders';
 
 type RequestStatus = 'idle' | 'loading' | 'succeeded' | 'failed';
 
@@ -137,6 +138,17 @@ const ordersSlice = createSlice({
     },
     removeOrder(state, action: PayloadAction<string>) {
       removeOrderItem(state, action.payload);
+    },
+    setOrdersSnapshot(state, action: PayloadAction<FetchOrdersResult>) {
+      const { items, total, page, pageSize, hasNext, receivedAt } = action.payload;
+      state.items = items;
+      state.total = total;
+      state.page = page;
+      state.pageSize = pageSize;
+      state.hasNext = hasNext;
+      state.lastUpdated = receivedAt;
+      state.status = 'succeeded';
+      state.error = undefined;
     },
     setStatusFilter(state, action: PayloadAction<OrderItem['status'][]>) {
       state.filters.status = action.payload;
@@ -301,6 +313,7 @@ export const {
   upsertOrder,
   updateOrder,
   removeOrder,
+  setOrdersSnapshot,
   setStatusFilter,
   setSymbolFilter,
   setSourceFilter,
