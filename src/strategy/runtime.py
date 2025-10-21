@@ -50,6 +50,9 @@ class _Session:
     buy_signals: int = 0
     sell_signals: int = 0
     status_reason: str | None = None
+    status_cause: str | None = None
+    status_cause_code: str | None = None
+    status_cause_at: datetime | None = None
     stop_loss_enabled: bool = False
     stop_loss_price: float | None = None
     take_profit_enabled: bool = False
@@ -123,6 +126,9 @@ class DomRuntimeTelemetryService:
             symbol=symbol,
             start_time=now,
             status_reason="Awaiting first DOM snapshot",
+            status_cause="Awaiting first DOM snapshot",
+            status_cause_code="awaiting_data",
+            status_cause_at=now,
         )
         self._sessions[key] = session
         self.log_event(
@@ -165,6 +171,7 @@ class DomRuntimeTelemetryService:
         if symbol is not None:
             session.symbol = symbol
         session.status_reason = None
+        self._clear_status_cause(session)
         session.stale_logged = False
 
     def record_threshold_hit(self, strategy_id: StrategyIdentifier) -> None:
@@ -225,12 +232,17 @@ class DomRuntimeTelemetryService:
             details=details,
         )
         session.append_log(entry, max_logs=self._max_logs)
+        level_upper = level.upper()
+        if level_upper in {"WARN", "WARNING"}:
+            self._set_status_cause(session, message, "warning", ts)
+        elif level_upper in {"ERROR", "CRITICAL"}:
+            self._set_status_cause(session, message, "error", ts)
 
     def snapshot(self, strategy_id: StrategyIdentifier) -> Mapping[str, Any]:
         key = self._normalise_strategy_id(strategy_id)
         session = self._require_session(key)
         now = self._now()
-        receiving, awaiting, reason = self._compute_data_status(session, now)
+        receiving, awaiting, reason, cause, cause_code = self._compute_data_status(session, now)
         if reason is not None:
             session.status_reason = reason
             if awaiting and session.last_dom_at is not None and not session.stale_logged:
@@ -244,6 +256,10 @@ class DomRuntimeTelemetryService:
                 )
                 session.append_log(entry, max_logs=self._max_logs)
                 session.stale_logged = True
+        elif session.status_reason is not None and receiving:
+            session.status_reason = None
+        if cause is not None and cause_code is not None:
+            self._set_status_cause(session, cause, cause_code, now)
         summary = {
             "is_receiving_data": receiving,
             "awaiting_data": awaiting,
@@ -260,6 +276,11 @@ class DomRuntimeTelemetryService:
             if session.last_dom_at is not None
             else None,
             "status_reason": session.status_reason,
+            "status_cause": session.status_cause,
+            "status_cause_code": session.status_cause_code,
+            "status_cause_at": session.status_cause_at.isoformat()
+            if session.status_cause_at is not None
+            else None,
         }
         stop_levels = {
             "stop_loss_enabled": session.stop_loss_enabled,
@@ -301,22 +322,59 @@ class DomRuntimeTelemetryService:
 
     def _compute_data_status(
         self, session: _Session, now: datetime
-    ) -> tuple[bool, bool, Optional[str]]:
+    ) -> tuple[bool, bool, Optional[str], Optional[str], Optional[str]]:
         if not session.active:
-            return False, False, session.status_reason
+            return (
+                False,
+                False,
+                session.status_reason,
+                session.status_cause,
+                session.status_cause_code,
+            )
         if session.last_dom_at is None:
-            return False, True, "Awaiting first DOM snapshot"
-        delta = now - session.last_dom_at
-        if delta > self._stale_after:
-            seconds = round(delta.total_seconds(), 1)
             return (
                 False,
                 True,
-                f"No DOM data received for {seconds} seconds",
+                "Awaiting first DOM snapshot",
+                "Awaiting first DOM snapshot",
+                "awaiting_data",
             )
-        return True, False, None
+        delta = now - session.last_dom_at
+        if delta > self._stale_after:
+            seconds = round(delta.total_seconds(), 1)
+            message = f"No DOM data received for {seconds} seconds"
+            return (
+                False,
+                True,
+                message,
+                message,
+                "stale_data",
+            )
+        return True, False, None, None, None
 
     # Convenience for tests to clear sessions
     def reset(self) -> None:
         self._sessions.clear()
+
+    def _set_status_cause(
+        self,
+        session: _Session,
+        cause: str,
+        code: str,
+        timestamp: datetime,
+    ) -> None:
+        if (
+            session.status_cause == cause
+            and session.status_cause_code == code
+            and session.status_cause_at is not None
+        ):
+            return
+        session.status_cause = cause
+        session.status_cause_code = code
+        session.status_cause_at = timestamp
+
+    def _clear_status_cause(self, session: _Session) -> None:
+        session.status_cause = None
+        session.status_cause_code = None
+        session.status_cause_at = None
 
