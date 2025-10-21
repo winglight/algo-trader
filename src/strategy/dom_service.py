@@ -277,8 +277,8 @@ class RedisDomService:
         subscription_id = str(raw_subscription_id or "").strip()
 
         metadata_raw = payload.get("metadata")
+        owner_candidates: set[str] = set()
         if isinstance(metadata_raw, Mapping):
-            owner_candidates: set[str] = set()
             for key in ("owner_id", "owner"):
                 normalized = _normalise_owner(metadata_raw.get(key))
                 if normalized:
@@ -344,6 +344,21 @@ class RedisDomService:
                         if state is not None:
                             break
         if state is None:
+            if owner_candidates:
+                LOGGER.debug(
+                    "Ignoring DOM payload for owner %s (service owner=%s)",
+                    owner_candidates,
+                    self._owner_id,
+                )
+                return
+            if symbol_candidates:
+                known_symbols = {symbol_key for symbol_key in symbol_candidates if symbol_key}
+                if known_symbols and known_symbols.isdisjoint(self._symbols.keys()):
+                    LOGGER.debug(
+                        "Ignoring DOM payload for unsubscribed symbols: %s",
+                        ", ".join(sorted(known_symbols)),
+                    )
+                    return
             LOGGER.warning(
                 "Received DOM payload for unknown identifiers: symbol=%r subscription_id=%r metadata.symbol=%r metadata.subscription_id=%r",
                 raw_symbol,
