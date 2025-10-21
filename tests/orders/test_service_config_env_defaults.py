@@ -14,6 +14,7 @@ def test_orders_env_example_overrides_settings(
             (
                 "ORDERS_REDIS_STATUS_CHANNEL=qa.orders.status",
                 "ORDERS_SERVICE_REGISTRY_PORT=9101",
+                "ORDERS_SERVICE_REGISTRY_REGISTRATION_ATTEMPTS=5",
             )
         )
         + "\n",
@@ -27,5 +28,6 @@ def test_orders_env_example_overrides_settings(
         settings = orders_config.load_orders_settings({})
         assert settings.redis_status_channel == "qa.orders.status"
         assert settings.service_registry_port == 9101
+        assert settings.service_registry_registration_attempts == 5
     finally:
         orders_config._load_orders_env_defaults.cache_clear()

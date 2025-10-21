@@ -142,6 +142,7 @@ def _default_content() -> str:
         "STRATEGY_SERVICE_REGISTRY_URL": service_settings.service_registry_url or "",
         "STRATEGY_SERVICE_REGISTRY_KEY": service_settings.service_registry_key,
         "STRATEGY_SERVICE_REGISTRY_HEARTBEAT": service_settings.service_registry_heartbeat,
+        "STRATEGY_SERVICE_REGISTRY_REGISTRATION_ATTEMPTS": service_settings.service_registry_registration_attempts,
         "STRATEGY_SERVICE_DISCOVERY_ENABLED": service_settings.service_discovery_enabled,
         "STRATEGY_SERVICE_DISCOVERY_REGISTRY_KEY": (
             service_settings.service_discovery_registry_key
