@@ -301,6 +301,8 @@ export interface StrategyRuntimeDataPush {
   subscription?: string | null;
   last_data_timestamp?: string | null;
   status_reason?: string | null;
+  status_cause?: string | null;
+  status_cause_code?: string | null;
   is_receiving_data?: boolean | null;
   [key: string]: unknown;
 }

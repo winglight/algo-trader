@@ -19,6 +19,8 @@ export interface RuntimeLogEntry {
 export interface DomRuntimeMetricsViewModel {
   isReceivingData: boolean | null;
   receivingReason: string | null;
+  receivingCause: string | null;
+  receivingCauseCode: string | null;
   awaitingData: boolean;
   dataPushSubscription: string | null;
   dataPushSymbol: string | null;
@@ -342,6 +344,32 @@ const formatUsd = (value: number): string =>
     maximumFractionDigits: 2
   }).format(value);
 
+const combineReasonAndCause = (
+  reason: string | null | undefined,
+  cause: string | null | undefined
+): string | null => {
+  const normalizedReason = typeof reason === 'string' ? reason.trim() : '';
+  const normalizedCause = typeof cause === 'string' ? cause.trim() : '';
+
+  if (!normalizedReason && !normalizedCause) {
+    return null;
+  }
+
+  if (normalizedReason && normalizedCause) {
+    const lowerReason = normalizedReason.toLowerCase();
+    const lowerCause = normalizedCause.toLowerCase();
+    if (lowerReason.includes(lowerCause)) {
+      return normalizedReason;
+    }
+    return `${normalizedReason} · ${normalizedCause}`;
+  }
+
+  return normalizedReason || normalizedCause;
+};
+
+const resolveReceivingDescriptor = (metrics: DomRuntimeMetricsViewModel): string | null =>
+  combineReasonAndCause(metrics.receivingReason, metrics.receivingCause);
+
 export const formatStopPrice = (
   enabled: boolean | null,
   price: number | null | undefined
@@ -362,15 +390,14 @@ export const formatReceivingStatus = (metrics: DomRuntimeMetricsViewModel): stri
   if (metrics.isReceivingData === true) {
     return 'Yes';
   }
+  const descriptor = resolveReceivingDescriptor(metrics);
   if (metrics.awaitingData) {
-    return metrics.receivingReason
-      ? `Awaiting DOM data… (${metrics.receivingReason})`
-      : 'Awaiting DOM data…';
+    return descriptor ? `Awaiting DOM data… (${descriptor})` : 'Awaiting DOM data…';
   }
   if (metrics.isReceivingData === false) {
-    return metrics.receivingReason ? `No — ${metrics.receivingReason}` : 'No';
+    return descriptor ? `No — ${descriptor}` : 'No';
   }
-  return metrics.receivingReason ?? '—';
+  return descriptor ?? '—';
 };
 
 export const formatDataFeedHint = (metrics: DomRuntimeMetricsViewModel): string | null => {
@@ -384,8 +411,9 @@ export const formatDataFeedHint = (metrics: DomRuntimeMetricsViewModel): string 
     parts.push('未接收');
   }
 
-  if (metrics.receivingReason) {
-    parts.push(metrics.awaitingData ? `原因 ${metrics.receivingReason}` : metrics.receivingReason);
+  const descriptor = resolveReceivingDescriptor(metrics);
+  if (descriptor) {
+    parts.push(metrics.awaitingData ? `原因 ${descriptor}` : descriptor);
   }
 
   if (metrics.dataPushSubscription) {
@@ -430,6 +458,18 @@ export const buildDomRuntimeMetrics = (
     getDataPushValue('status_reason'),
     getSummaryValue('data_push_reason'),
     getSummaryValue('receiving_reason')
+  );
+
+  const receivingCause = pickString(
+    getDataPushValue('status_cause'),
+    getSummaryValue('data_push_cause'),
+    getSummaryValue('receiving_cause')
+  );
+
+  const receivingCauseCode = pickString(
+    getDataPushValue('status_cause_code'),
+    getSummaryValue('data_push_cause_code'),
+    getSummaryValue('receiving_cause_code')
   );
 
   const awaitingDataRaw =
@@ -528,6 +568,8 @@ export const buildDomRuntimeMetrics = (
   return {
     isReceivingData,
     receivingReason,
+    receivingCause,
+    receivingCauseCode,
     awaitingData,
     dataPushSubscription,
     dataPushSymbol,
