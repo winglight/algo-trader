@@ -41,6 +41,7 @@ else:  # pragma: no cover - fallback when executed as part of the src package
 
 from .account import AccountServiceClient
 from .orders import OrderServiceClient
+from .orders_stream import OrdersSnapshotBroadcaster
 from .optimizer import OptimizerServiceClient
 from .risk import RiskServiceClient
 from .strategy import StrategyServiceClient
@@ -613,6 +614,7 @@ def create_app(
         notification_settings_repository = None
         redis_forward_task = None
         redis_forward_stop: asyncio.Event | None = None
+        orders_snapshot_broadcaster: OrdersSnapshotBroadcaster | None = None
         if resources.database_factory is not None:
             database_engine = resources.database_factory()
             app.state.database_engine = database_engine
@@ -730,6 +732,24 @@ def create_app(
         app.state.service_discovery_snapshot = discovery_snapshot
         _ensure_runtime_dependencies()
 
+        if resources.redis_manager is not None:
+            hub = getattr(app.state, "websocket_hub", None)
+            orders_client = getattr(app.state, "orders_client", None)
+            if hub is not None and orders_client is not None:
+                channels = {"orders.status", "orders.fill"}
+                prefix = settings.websocket_channel_prefix or ""
+                if prefix:
+                    channels.add(f"{prefix}orders.status")
+                    channels.add(f"{prefix}orders.fill")
+                orders_snapshot_broadcaster = OrdersSnapshotBroadcaster(
+                    resources.redis_manager,
+                    hub,
+                    orders_client,
+                    channels=tuple(sorted(channels)),
+                )
+                await orders_snapshot_broadcaster.start()
+                app.state.orders_snapshot_broadcaster = orders_snapshot_broadcaster
+
         try:
             yield
         finally:
@@ -757,6 +777,13 @@ def create_app(
                 await current_optimizer_client.aclose()
             for queue in app.state.queues.values():
                 await queue.requeue_inflight()
+            snapshot_broadcaster = getattr(
+                app.state, "orders_snapshot_broadcaster", orders_snapshot_broadcaster
+            )
+            if snapshot_broadcaster is not None:
+                with suppress(Exception):
+                    await snapshot_broadcaster.stop()
+                app.state.orders_snapshot_broadcaster = None
             if redis_forward_stop is not None:
                 redis_forward_stop.set()
             if redis_forward_task is not None:
