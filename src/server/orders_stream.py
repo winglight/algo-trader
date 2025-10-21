@@ -1,0 +1,206 @@
+"""Redis-backed order snapshot broadcaster for WebSocket clients."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from datetime import datetime, timezone
+from typing import Any, Callable, Mapping, Sequence
+
+from .orders import OrderServiceClient, OrderListResponse
+from .websocket import WebSocketHub
+
+try:  # pragma: no cover - optional dependency injection
+    from redis_client.manager import RedisClientManager
+except Exception:  # pragma: no cover - fallback when executed as part of the src package
+    from src.redis_client.manager import RedisClientManager  # type: ignore
+
+LOGGER = logging.getLogger(__name__)
+
+
+class OrdersSnapshotBroadcaster:
+    """Coalesce Redis order events into full order list snapshots."""
+
+    def __init__(
+        self,
+        redis_manager: RedisClientManager,
+        hub: WebSocketHub,
+        order_client: OrderServiceClient,
+        *,
+        channels: Sequence[str] = ("orders.status", "orders.fill"),
+        debounce_seconds: float = 0.25,
+        listen_timeout: float = 0.5,
+        default_params: Mapping[str, Any] | None = None,
+        pubsub_factory: Callable[[Any], Any] | None = None,
+    ) -> None:
+        self._redis_manager = redis_manager
+        self._hub = hub
+        self._order_client = order_client
+        self._channels = tuple({channel for channel in channels if channel})
+        self._debounce_seconds = max(0.0, debounce_seconds)
+        self._listen_timeout = max(0.05, listen_timeout)
+        self._default_params = dict(default_params or {
+            "page": 1,
+            "page_size": 50,
+            "include_deleted": False,
+        })
+        self._pubsub_factory = pubsub_factory
+        self._listener_task: asyncio.Task | None = None
+        self._refresh_task: asyncio.Task | None = None
+        self._stop_event = asyncio.Event()
+        self._refresh_trigger = asyncio.Event()
+
+    async def start(self) -> None:
+        """Start listening to Redis and scheduling snapshot refreshes."""
+
+        if self._listener_task is not None or self._refresh_task is not None:
+            return
+        self._stop_event.clear()
+        self._refresh_trigger.set()  # trigger an initial fetch
+        self._listener_task = asyncio.create_task(
+            self._listen_for_events(), name="orders-snapshot-listener"
+        )
+        self._refresh_task = asyncio.create_task(
+            self._refresh_loop(), name="orders-snapshot-refresher"
+        )
+
+    async def stop(self) -> None:
+        """Stop the listener and refresher tasks."""
+
+        self._stop_event.set()
+        self._refresh_trigger.set()
+        tasks = [task for task in (self._listener_task, self._refresh_task) if task]
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        self._listener_task = None
+        self._refresh_task = None
+
+    async def _listen_for_events(self) -> None:
+        if not self._channels:
+            LOGGER.debug("Orders snapshot broadcaster has no Redis channels configured")
+            return
+        try:
+            redis = await self._redis_manager.get_client()
+        except Exception as exc:  # pragma: no cover - redis optional dependency
+            LOGGER.error("Unable to obtain Redis client for order snapshots: %s", exc)
+            return
+        pubsub_factory = self._pubsub_factory or (lambda client: client.pubsub())
+        pubsub = pubsub_factory(redis)
+        await pubsub.psubscribe(*self._channels)
+        LOGGER.info(
+            "Listening for order updates on channels: %s", ", ".join(self._channels)
+        )
+        try:
+            while not self._stop_event.is_set():
+                try:
+                    message = await pubsub.get_message(  # type: ignore[call-arg]
+                        ignore_subscribe_messages=True,
+                        timeout=self._listen_timeout,
+                    )
+                except asyncio.CancelledError:  # pragma: no cover - cooperative cancel
+                    raise
+                except Exception as exc:  # pragma: no cover - redis runtime errors
+                    LOGGER.warning(
+                        "Error while reading Redis order events: %s", exc,
+                    )
+                    await asyncio.sleep(0.5)
+                    continue
+
+                if not message:
+                    continue
+
+                channel = message.get("channel") if isinstance(message, Mapping) else None
+                LOGGER.debug(
+                    "Received Redis order event on %s", channel,
+                )
+                self._refresh_trigger.set()
+        finally:
+            with contextlib.suppress(Exception):
+                await pubsub.punsubscribe(*self._channels)
+            with contextlib.suppress(Exception):
+                await pubsub.close()
+            LOGGER.info(
+                "Stopped listening for order updates on channels: %s",
+                ", ".join(self._channels),
+            )
+
+    async def _refresh_loop(self) -> None:
+        filters = {
+            key: value
+            for key, value in self._default_params.items()
+            if key not in {"page", "page_size"}
+        }
+        while not self._stop_event.is_set():
+            triggered = await self._wait_for_trigger()
+            if not triggered:
+                continue
+            await self._publish_snapshot(filters)
+
+    async def _wait_for_trigger(self) -> bool:
+        try:
+            await asyncio.wait_for(self._refresh_trigger.wait(), timeout=1e6)
+        except asyncio.TimeoutError:  # pragma: no cover - defensive guard
+            return False
+        self._refresh_trigger.clear()
+        if self._stop_event.is_set():
+            return False
+        while not self._stop_event.is_set():
+            try:
+                await asyncio.wait_for(
+                    self._refresh_trigger.wait(), timeout=self._debounce_seconds
+                )
+            except asyncio.TimeoutError:
+                break
+            else:
+                self._refresh_trigger.clear()
+                continue
+        return not self._stop_event.is_set()
+
+    async def _publish_snapshot(self, filters: Mapping[str, Any]) -> None:
+        params = dict(self._default_params)
+        timestamp = datetime.now(timezone.utc).isoformat()
+        try:
+            response = await self._order_client.list_orders(params)
+        except Exception as exc:
+            LOGGER.warning("Failed to refresh order snapshot: %s", exc)
+            return
+
+        payload = self._snapshot_payload(response, filters, timestamp)
+        LOGGER.debug(
+            "Broadcasting orders snapshot with %d entries", len(payload["orders"])
+        )
+        await self._hub.broadcast("orders.snapshot", payload)
+
+    def _snapshot_payload(
+        self,
+        response: OrderListResponse,
+        filters: Mapping[str, Any],
+        timestamp: str,
+    ) -> Mapping[str, Any]:
+        items = [item.model_dump(mode="json") for item in response.items]
+        query_metadata = {
+            "page": response.page,
+            "page_size": response.page_size,
+            "filters": dict(filters),
+        }
+        metadata = {
+            "timestamp": timestamp,
+            "query": query_metadata,
+            "total": response.total,
+            "has_next": response.has_next,
+        }
+        return {
+            "orders": items,
+            "total": response.total,
+            "page": response.page,
+            "page_size": response.page_size,
+            "has_next": response.has_next,
+            "metadata": metadata,
+        }
+
+
+__all__ = ["OrdersSnapshotBroadcaster"]
