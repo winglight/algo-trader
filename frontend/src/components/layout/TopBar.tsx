@@ -1,6 +1,5 @@
 import clsx from 'clsx';
-import { useAppDispatch, useAppSelector } from '@store/hooks';
-import { logout, openLoginDialog } from '@store/slices/authSlice';
+import { useAppSelector } from '@store/hooks';
 import styles from './TopBar.module.css';
 
 interface TopBarProps {
@@ -10,10 +9,9 @@ interface TopBarProps {
 }
 
 function TopBar({ onOpenNotifications, onOpenLogs, onOpenConfiguration }: TopBarProps) {
-  const dispatch = useAppDispatch();
   const { status, lastHeartbeat } = useAppSelector((state) => state.realtime);
   const unreadCount = useAppSelector((state) => state.notifications.unreadCount);
-  const { user, token } = useAppSelector((state) => state.auth);
+  const { user } = useAppSelector((state) => state.auth);
 
   const roleLabel = user?.roles?.length ? user.roles.join(', ') : '';
   const isConnected = status === 'connected';
@@ -28,14 +26,6 @@ function TopBar({ onOpenNotifications, onOpenLogs, onOpenConfiguration }: TopBar
     : status === 'connecting'
       ? '握手中'
       : '等待连接';
-
-  const handleAuthAction = () => {
-    if (token) {
-      dispatch(logout());
-      return;
-    }
-    dispatch(openLoginDialog());
-  };
 
   return (
     <header className={styles.topBar}>
@@ -78,11 +68,8 @@ function TopBar({ onOpenNotifications, onOpenLogs, onOpenConfiguration }: TopBar
         <div className={styles.userBadge}>
           <div className={styles.userInfo}>
             <span className={styles.userName}>{user?.username ?? '访客用户'}</span>
-            <span className={styles.userRole}>{user ? roleLabel : '未登录'}</span>
+            <span className={styles.userRole}>{roleLabel || '访客模式'}</span>
           </div>
-          <button type="button" className={styles.authButton} onClick={handleAuthAction}>
-            {token ? '退出' : '登录'}
-          </button>
         </div>
       </div>
     </header>
