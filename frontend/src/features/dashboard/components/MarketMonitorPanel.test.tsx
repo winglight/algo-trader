@@ -365,6 +365,7 @@ const renderPanel = (
 (() => {
   const rule: RiskRuleItem = {
     id: 'rule-long',
+    dbId: null,
     symbol: 'ES',
     type: 'trailing',
     enabled: true,
@@ -401,6 +402,7 @@ const renderPanel = (
 (() => {
   const rule: RiskRuleItem = {
     id: 'rule-short',
+    dbId: null,
     symbol: 'ES',
     type: 'trailing',
     enabled: true,

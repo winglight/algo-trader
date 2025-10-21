@@ -83,6 +83,7 @@ export const dashboardMockData: DashboardData = {
   riskRules: [
     {
       id: 'rule-1',
+      dbId: null,
       symbol: 'AAPL',
       type: 'trailing',
       enabled: true,
@@ -103,6 +104,7 @@ export const dashboardMockData: DashboardData = {
     },
     {
       id: 'rule-2',
+      dbId: null,
       symbol: 'TSLA',
       type: 'fixed',
       enabled: false,
