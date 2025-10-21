@@ -75,6 +75,9 @@ async def test_risk_service_dispatches_orders_when_actions_present(
     assert "ES Max Exposure Limit" in submission.notes
     assert "Reduce position" in submission.notes
     assert not service._order_queue
+    stored_rule = service.engine.get_rule("risk-rule")
+    assert stored_rule is not None
+    assert not stored_rule.enabled
 
 
 @pytest.mark.anyio("asyncio")
