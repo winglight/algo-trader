@@ -333,10 +333,16 @@ export interface StrategyRuntimeSnapshotData {
   [key: string]: unknown;
 }
 
+export interface StrategyRunnerStatus {
+  ready: boolean;
+  reason?: string | null;
+}
+
 export interface StrategyRuntimeDetail {
   strategyId: string;
   status: { active: boolean; enabled: boolean };
   snapshot: StrategyRuntimeSnapshotData;
+  runnerStatus?: StrategyRunnerStatus | null;
   triggerCount?: number | null;
   lastTriggeredAt?: string | null;
 }

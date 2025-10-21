@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from typing import Any, Mapping, Sequence
 from uuid import uuid4
 
-from ..database import BaseRepository
+from database import BaseRepository
 from .plan_store import OptimizerPlan
 
 __all__ = [

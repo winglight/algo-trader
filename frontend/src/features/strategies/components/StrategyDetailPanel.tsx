@@ -1110,6 +1110,12 @@ function StrategyDetailPanel({
         ? '待调度'
         : '未启用'
     : '未加载';
+  const runnerStatus = runtimeDetail?.runnerStatus ?? null;
+  const runnerReady = runnerStatus == null ? true : Boolean(runnerStatus.ready);
+  const runnerStatusReason =
+    runnerStatus && typeof runnerStatus.reason === 'string' && runnerStatus.reason.trim()
+      ? runnerStatus.reason.trim()
+      : null;
 
   const startSymbolEdit = useCallback(() => {
     if (!strategy?.id || summarySaving || detailStatus === 'loading') {
@@ -1951,6 +1957,20 @@ function StrategyDetailPanel({
                   >
                     {formatReceivingStatus(domRuntimeMetrics)}
                   </div>
+                </div>
+                <div className={styles.runtimeMetric}>
+                  <div className={styles.runtimeMetricLabel}>执行器</div>
+                  <div
+                    className={clsx(
+                      styles.runtimeMetricValue,
+                      runnerReady ? styles.runtimeMetricPositive : styles.runtimeMetricWarning
+                    )}
+                  >
+                    {runnerReady ? '已就绪' : '未就绪'}
+                  </div>
+                  {!runnerReady && runnerStatusReason ? (
+                    <div className={styles.runtimeMetricHint}>{runnerStatusReason}</div>
+                  ) : null}
                 </div>
                 <div className={styles.runtimeMetric}>
                   <div className={styles.runtimeMetricLabel}>Runtime (s)</div>

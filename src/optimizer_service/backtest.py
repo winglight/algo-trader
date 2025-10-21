@@ -82,49 +82,6 @@ class _StrategySimulator:
         return [self.run(dataset, params) for params in parameters]
 
 
-class _MeanReversionSimulator(_StrategySimulator):
-    def run(self, dataset: BacktestDataset, parameters: Mapping[str, object]) -> BacktestRun:
-        window = max(2, int(parameters.get("window", 5)))
-        threshold = _resolve_threshold(parameters, default=0.01)
-        return _simulate_signals(
-            dataset, parameters, window, threshold, mean_reversion=True
-        )
-
-    def run_many(
-        self, dataset: BacktestDataset, parameters: Iterable[Mapping[str, object]]
-    ) -> Sequence[BacktestRun]:
-        return _vectorized_simulation(dataset, parameters, mean_reversion=True)
-
-
-class _MomentumSimulator(_StrategySimulator):
-    def run(self, dataset: BacktestDataset, parameters: Mapping[str, object]) -> BacktestRun:
-        window = max(2, int(parameters.get("window", 10)))
-        threshold = _resolve_threshold(parameters, default=0.0)
-        return _simulate_signals(
-            dataset, parameters, window, threshold, mean_reversion=False
-        )
-
-    def run_many(
-        self, dataset: BacktestDataset, parameters: Iterable[Mapping[str, object]]
-    ) -> Sequence[BacktestRun]:
-        return _vectorized_simulation(dataset, parameters, mean_reversion=False)
-
-
-class _VectorSignalSimulator(_StrategySimulator):
-    """Simulator for the VECTOR_SIGNAL_ENGINE strategy identifier."""
-
-    def __init__(self) -> None:
-        self._delegate = _MomentumSimulator()
-
-    def run(self, dataset: BacktestDataset, parameters: Mapping[str, object]) -> BacktestRun:
-        return self._delegate.run(dataset, parameters)
-
-    def run_many(
-        self, dataset: BacktestDataset, parameters: Iterable[Mapping[str, object]]
-    ) -> Sequence[BacktestRun]:
-        return self._delegate.run_many(dataset, parameters)
-
-
 def _extract_numeric_threshold_values(value: object) -> list[float]:
     values: list[float] = []
     if value is None:
@@ -176,6 +133,46 @@ def _resolve_threshold(parameters: Mapping[str, object], *, default: float) -> f
             return float(candidate)
 
     return float(default)
+
+# Helpers to interpret window values in minutes when dataset frequency is minute-based
+
+def _is_minute_frequency(freq: str | None) -> bool:
+    if not freq:
+        return False
+    s = str(freq).strip().lower()
+    return s.endswith("m") or s in {"min", "1m"}
+
+
+def _resolve_window_periods(dataset: BacktestDataset, raw_window: object, *, default: int) -> int:
+    granularity = _dataset_granularity_minutes(dataset)
+    is_minute_freq = _is_minute_frequency(dataset.frequency)
+
+    # Strings with units like "60m", "1h", "1d" are treated via frequency-to-minutes
+    if isinstance(raw_window, str):
+        unit_minutes = _frequency_to_minutes(raw_window)
+        if unit_minutes is not None:
+            minutes = float(unit_minutes)
+            periods = int(round(minutes / granularity)) if granularity and granularity > 0 else int(round(minutes))
+            return max(2, periods)
+        try:
+            numeric_val = float(raw_window.strip())
+        except (TypeError, ValueError):
+            return max(2, default)
+        if is_minute_freq:
+            periods = int(round(numeric_val / granularity)) if granularity and granularity > 0 else int(round(numeric_val))
+            return max(2, periods)
+        return max(2, int(round(numeric_val)))
+
+    # Non-string window
+    try:
+        numeric_val = float(raw_window)
+    except (TypeError, ValueError):
+        return max(2, default)
+
+    if is_minute_freq:
+        periods = int(round(numeric_val / granularity)) if granularity and granularity > 0 else int(round(numeric_val))
+        return max(2, periods)
+    return max(2, int(round(numeric_val)))
 
 
 def _simulate_signals(
@@ -241,7 +238,14 @@ def _vectorized_simulation(
 
     combos: list[dict[str, object]] = [dict(params) for params in parameter_list]
     windows = np.array(
-        [max(2, int(combo.get("window", 5 if mean_reversion else 10))) for combo in combos],
+        [
+            _resolve_window_periods(
+                dataset,
+                combo.get("window", 5 if mean_reversion else 10),
+                default=5 if mean_reversion else 10,
+            )
+            for combo in combos
+        ],
         dtype=int,
     )
     thresholds = np.array(
@@ -358,6 +362,7 @@ def _vectorized_simulation(
         where=trade_counts > 0,
     )
 
+    # 无交易时保持基础指标为 0，与标量模拟一致
     base_frequency = _dataset_granularity_minutes(dataset)
 
     horizon_statistics: list[dict[str, Mapping[str, np.ndarray]]] = []
@@ -366,15 +371,15 @@ def _vectorized_simulation(
     for horizon, duration in horizon_definitions.items():
         steps = max(int(round(duration / base_frequency)), 1)
         if steps >= prices.size:
-            zeros = np.zeros(combo_count, dtype=float)
+            nans = np.full(combo_count, np.nan, dtype=float)
             horizon_statistics.append(
                 {
                     horizon: {
-                        "average_return": zeros,
-                        "hit_rate": zeros,
-                        "sharpe_ratio": zeros,
-                        "max_drawdown": zeros,
-                        "total_return": zeros,
+                        "average_return": nans,
+                        "hit_rate": nans,
+                        "sharpe_ratio": nans,
+                        "max_drawdown": nans,
+                        "total_return": nans,
                     }
                 }
             )
@@ -431,6 +436,15 @@ def _vectorized_simulation(
             horizon_peaks > 0, (horizon_peaks - horizon_equity_curve) / horizon_peaks, 0.0
         )
         horizon_max_drawdown = horizon_drawdowns.max(axis=1)
+
+        # 分时无交易时，设置指标为 NaN
+        horizon_no_trades = horizon_trade_counts == 0
+        horizon_total_return[horizon_no_trades] = np.nan
+        horizon_average[horizon_no_trades] = np.nan
+        horizon_hit_rate[horizon_no_trades] = np.nan
+        horizon_sharpe[horizon_no_trades] = np.nan
+        horizon_max_drawdown[horizon_no_trades] = np.nan
+
         horizon_statistics.append(
             {
                 horizon: {
@@ -578,6 +592,8 @@ def _compute_metrics(
     return metrics
 
 
+
+
 class GridSearchBacktestEngine:
     """Optimizer engine that evaluates parameter grids via historical backtests."""
 
@@ -649,6 +665,7 @@ class GridSearchBacktestEngine:
                     "max_drawdown": float(run.metrics.get("max_drawdown", 0.0)),
                     "total_return": float(run.metrics.get("total_return", 0.0)),
                     "threshold": float(run.metrics.get("threshold", 0.0)),
+                    "window": float(run.metrics.get("window", 0.0)),
                     "horizon_statistics": dict(
                         run.metrics.get("horizon_statistics", {})
                     ),
@@ -843,4 +860,37 @@ class GridSearchBacktestEngine:
         if key in {"max_drawdown", "drawdown", "volatility", "risk"}:
             return score < best_score
         return score > best_score
+
+
+class _MeanReversionSimulator(_StrategySimulator):
+    def run(self, dataset: BacktestDataset, parameters: Mapping[str, object]) -> BacktestRun:
+        window = _resolve_window_periods(dataset, parameters.get("window", 5), default=5)
+        threshold = _resolve_threshold(parameters, default=0.01)
+        return _simulate_signals(dataset, parameters, window, threshold, mean_reversion=True)
+
+    def run_many(self, dataset: BacktestDataset, parameters: Iterable[Mapping[str, object]]) -> Sequence[BacktestRun]:
+        return _vectorized_simulation(dataset, parameters, mean_reversion=True)
+
+
+class _MomentumSimulator(_StrategySimulator):
+    def run(self, dataset: BacktestDataset, parameters: Mapping[str, object]) -> BacktestRun:
+        window = _resolve_window_periods(dataset, parameters.get("window", 10), default=10)
+        threshold = _resolve_threshold(parameters, default=0.0)
+        return _simulate_signals(dataset, parameters, window, threshold, mean_reversion=False)
+
+    def run_many(self, dataset: BacktestDataset, parameters: Iterable[Mapping[str, object]]) -> Sequence[BacktestRun]:
+        return _vectorized_simulation(dataset, parameters, mean_reversion=False)
+
+
+class _VectorSignalSimulator(_StrategySimulator):
+    """Simulator for the VECTOR_SIGNAL_ENGINE strategy identifier."""
+
+    def __init__(self) -> None:
+        self._delegate = _MomentumSimulator()
+
+    def run(self, dataset: BacktestDataset, parameters: Mapping[str, object]) -> BacktestRun:
+        return self._delegate.run(dataset, parameters)
+
+    def run_many(self, dataset: BacktestDataset, parameters: Iterable[Mapping[str, object]]) -> Sequence[BacktestRun]:
+        return self._delegate.run_many(dataset, parameters)
 

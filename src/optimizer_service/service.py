@@ -16,8 +16,8 @@ from typing import (
 )
 from uuid import uuid4
 
-from ..queue_manager.queue import QueueMessage, TaskQueue
-from ..queue_manager.worker import QueueWorker
+from queue_manager.queue import QueueMessage, TaskQueue
+from queue_manager.worker import QueueWorker
 from .config import OptimizerServiceSettings
 from .models import (
     OptimizerJobEntity,

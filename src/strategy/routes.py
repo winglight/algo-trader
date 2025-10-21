@@ -1096,18 +1096,25 @@ async def get_strategy_runtime(
         "active": bool(runtime_data.get("active", False)),
         "enabled": bool(runtime_data.get("enabled", False)),
     }
+    runner_status = getattr(
+        request.app.state,
+        "strategy_runner_status",
+        {"ready": False, "reason": "runner status unavailable"},
+    )
     result: dict[str, Any] = {
         "strategy_id": strategy_id,
         "id": runtime_data.get("id", strategy_id),
         "name": runtime_data.get("name", runtime_name),
         "status": status_payload,
         "runtime": runtime_data,
+        "runner_status": runner_status,
         "trigger_count": record.trigger_count,
         "last_triggered_at": _isoformat(record.last_triggered_at),
         "summary": summary_data,
     }
 
     runtime_data.setdefault("summary", summary_data)
+    runtime_data.setdefault("runner_status", runner_status)
     snapshot_payload: dict[str, Any] = dict(runtime_data.get("telemetry") or {})
     snapshot_payload.setdefault("summary", summary_data)
     if snapshot_payload:
