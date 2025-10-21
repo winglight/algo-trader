@@ -65,19 +65,18 @@ class QueueWorker:
                 try:
                     message = await self._queue.dequeue(timeout=self._poll_interval)
                 except QueueEmpty:
-                    LOGGER.debug(
-                        "Queue %s worker %s found no messages", queue_name, worker_id
-                    )
-                    if not self._running.is_set():
-                        LOGGER.debug(
-                            "Queue %s worker %s stopping after empty dequeue",
-                            queue_name,
-                            worker_id,
-                        )
-                        break
-                    await asyncio.sleep(self._poll_interval)
+                    await self._handle_empty_queue(worker_id, queue_name)
                     continue
-                except Exception:  # pragma: no cover - defensive logging
+                except Exception as exc:  # pragma: no cover - defensive logging
+                    if isinstance(exc, asyncio.CancelledError):
+                        raise
+                    if isinstance(exc, (QueueEmpty, asyncio.TimeoutError)):
+                        await self._handle_empty_queue(worker_id, queue_name)
+                        continue
+                    cause = getattr(exc, "__cause__", None)
+                    if isinstance(cause, (QueueEmpty, asyncio.TimeoutError)):
+                        await self._handle_empty_queue(worker_id, queue_name)
+                        continue
                     LOGGER.exception(
                         "Queue %s worker %s failed to dequeue message (current_message=%s)",
                         queue_name,
@@ -138,3 +137,18 @@ class QueueWorker:
             replacement = asyncio.create_task(self._run_loop())
             self._tasks.add(replacement)
             replacement.add_done_callback(self._on_task_done)
+
+    async def _handle_empty_queue(self, worker_id: int, queue_name: str) -> None:
+        """Handle empty queue results without spamming error logs."""
+
+        LOGGER.debug(
+            "Queue %s worker %s found no messages", queue_name, worker_id
+        )
+        if not self._running.is_set():
+            LOGGER.debug(
+                "Queue %s worker %s stopping after empty dequeue",
+                queue_name,
+                worker_id,
+            )
+            return
+        await asyncio.sleep(self._poll_interval)
