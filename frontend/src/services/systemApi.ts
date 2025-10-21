@@ -414,7 +414,7 @@ export interface ManagedServiceRestartResult {
   statusCode: number | null;
 }
 
-interface ManagedServiceStatusListResponse {
+export interface ManagedServiceStatusListResponse {
   services?: ManagedServiceStatusResponse[] | null;
   cache?: ManagedServiceStatusCacheResponse | null;
 }
@@ -513,12 +513,18 @@ const mapManagedServiceStatusCache = (
   };
 };
 
+export const mapManagedServiceStatusResult = (
+  payload: ManagedServiceStatusListResponse | null | undefined
+): ManagedServiceStatusResult => {
+  const services = Array.isArray(payload?.services) ? payload.services : [];
+  const normalizedServices = services.map(mapManagedServiceStatus);
+  const cache = mapManagedServiceStatusCache(payload?.cache ?? null);
+  return { services: normalizedServices, cache };
+};
+
 export const fetchManagedServiceStatuses = async (): Promise<ManagedServiceStatusResult> => {
   const payload = await requestJson<ManagedServiceStatusListResponse>('/services');
-  const services = Array.isArray(payload.services) ? payload.services : [];
-  const normalizedServices = services.map(mapManagedServiceStatus);
-  const cache = mapManagedServiceStatusCache(payload.cache ?? null);
-  return { services: normalizedServices, cache };
+  return mapManagedServiceStatusResult(payload);
 };
 
 const mapManagedServiceRestartResult = (
