@@ -12,6 +12,7 @@ import type {
   ManagedServiceStatusResult
 } from '../../services/systemApi';
 import toastReducer from '@store/slices/toastSlice';
+import authReducer from '@store/slices/authSlice';
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
 
@@ -99,6 +100,67 @@ const installTimerShim = () => {
 
 installTimerShim();
 
+class MockWebSocket extends window.EventTarget {
+  static CONNECTING = 0;
+  static OPEN = 1;
+  static CLOSING = 2;
+  static CLOSED = 3;
+
+  static instances: MockWebSocket[] = [];
+  static lastInstance: MockWebSocket | null = null;
+
+  readonly url: string;
+  readyState = MockWebSocket.CONNECTING;
+  sentMessages: string[] = [];
+
+  constructor(url: string) {
+    super();
+    this.url = url;
+    MockWebSocket.instances.push(this);
+    MockWebSocket.lastInstance = this;
+  }
+
+  send(data: string) {
+    this.sentMessages.push(typeof data === 'string' ? data : String(data));
+  }
+
+  close(code = 1000, reason = '') {
+    if (this.readyState === MockWebSocket.CLOSED) {
+      return;
+    }
+    this.readyState = MockWebSocket.CLOSING;
+    const closeEvent =
+      typeof window.CloseEvent === 'function'
+        ? new window.CloseEvent('close', { code, reason, wasClean: true })
+        : new window.Event('close');
+    super.dispatchEvent(closeEvent);
+    this.readyState = MockWebSocket.CLOSED;
+  }
+
+  open() {
+    if (this.readyState === MockWebSocket.OPEN) {
+      return;
+    }
+    this.readyState = MockWebSocket.OPEN;
+    super.dispatchEvent(new window.Event('open'));
+  }
+
+  emitMessage(data: string) {
+    super.dispatchEvent(new window.MessageEvent('message', { data }));
+  }
+
+  emitError(message = 'error') {
+    const errorEvent = new window.Event('error');
+    (errorEvent as { message?: string }).message = message;
+    super.dispatchEvent(errorEvent);
+  }
+
+  static reset() {
+    MockWebSocket.instances = [];
+    MockWebSocket.lastInstance = null;
+  }
+}
+
 type Assertion = (condition: unknown, message: string) => asserts condition;
 
 const assert: Assertion = (condition, message) => {
@@ -115,7 +177,8 @@ const flushPromises = async () => {
 const createStore = () =>
   configureStore({
     reducer: {
-      toast: toastReducer
+      toast: toastReducer,
+      auth: authReducer
     }
   });
 
@@ -182,65 +245,40 @@ const createStatusResult = (entryOverrides: Partial<ManagedServiceStatusEntry> =
     statusCode: 204
   };
 
-  type FetchQueueEntry = {
-    method: string;
-    path: string;
-    payload: ManagedServiceStatusResult | ManagedServiceRestartResult;
-    status?: number;
-    defer?: boolean;
-  };
-
-  const servicePath = '/services';
-  const restartPath = `${servicePath}/${encodeURIComponent('风控引擎')}/restart`;
-
-  const fetchQueue: FetchQueueEntry[] = [
-    { method: 'GET', path: servicePath, payload: fetchResponses[0] },
-    { method: 'GET', path: servicePath, payload: fetchResponses[1] },
-    { method: 'POST', path: restartPath, payload: restartResult, defer: true }
-  ];
-
+  const restartPath = `/services/${encodeURIComponent('风控引擎')}/restart`;
   const requestsLog: Array<{ method: string; url: string }> = [];
   let pendingRestartResolve: (() => void) | null = null;
 
   const originalFetch = globalThis.fetch;
-
   (globalThis as { fetch: typeof globalThis.fetch }).fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' || input instanceof URL ? input.toString() : input.url;
     const method = (init?.method ?? (typeof input === 'object' && 'method' in input ? (input as Request).method : 'GET') ?? 'GET')
       .toUpperCase();
-    const next = fetchQueue.shift();
-    if (!next) {
-      throw new Error(`unexpected fetch call: ${method} ${url}`);
-    }
 
-    requestsLog.push({ method, url });
-
-    const expectedPath = next.path;
-    if (!url.endsWith(expectedPath)) {
-      throw new Error(`expected request to end with ${expectedPath}, received ${url}`);
-    }
-
-    const status = next.status ?? 200;
-    const responsePayload = next.payload;
-    const buildResponse = () => ({
-      ok: status >= 200 && status < 300,
-      status,
-      async json() {
-        return responsePayload;
-      },
-      async text() {
-        return JSON.stringify(responsePayload);
-      }
-    });
-
-    if (next.defer) {
+    if (method === 'POST' && url.endsWith(restartPath)) {
+      requestsLog.push({ method, url });
+      const buildResponse = () => ({
+        ok: true,
+        status: 200,
+        async json() {
+          return restartResult;
+        },
+        async text() {
+          return JSON.stringify(restartResult);
+        }
+      });
       return new Promise((resolve) => {
         pendingRestartResolve = () => resolve(buildResponse() as unknown as Response);
       }) as Promise<Response>;
     }
 
-    return buildResponse() as unknown as Response;
+    throw new Error(`unexpected fetch call: ${method} ${url}`);
   };
+
+  const originalWebSocket = window.WebSocket;
+  (window as unknown as { WebSocket: typeof WebSocket }).WebSocket = MockWebSocket as unknown as typeof WebSocket;
+  (globalThis as unknown as { WebSocket: typeof WebSocket }).WebSocket = MockWebSocket as unknown as typeof WebSocket;
+  MockWebSocket.reset();
 
   const user = userEvent.setup({ document: window.document });
   const container = window.document.createElement('div');
@@ -257,6 +295,40 @@ const createStatusResult = (entryOverrides: Partial<ManagedServiceStatusEntry> =
     await flushPromises();
   });
 
+  const socket = (() => {
+    const instance = MockWebSocket.lastInstance;
+    assert(instance, 'WebSocket should be created when component mounts');
+    return instance;
+  })();
+
+  await act(async () => {
+    socket.open();
+    await flushPromises();
+  });
+
+  const initialMessages = socket.sentMessages.map((raw) => {
+    try {
+      return JSON.parse(raw) as Record<string, unknown>;
+    } catch (error) {
+      return null;
+    }
+  });
+  assert(
+    initialMessages.some((message) => message?.action === 'subscribe'),
+    'should request websocket subscription on open'
+  );
+  assert(
+    initialMessages.some((message) => message?.action === 'services.refresh'),
+    'should request initial refresh via websocket'
+  );
+
+  await act(async () => {
+    socket.emitMessage(
+      JSON.stringify({ type: 'event', event: 'services.status', payload: fetchResponses[0] })
+    );
+    await flushPromises();
+  });
+
   const serviceName = await view.findByText('风控引擎');
   assert(serviceName, 'service name should be rendered');
   assert(view.getByText('在线'), 'status badge should render online label');
@@ -266,21 +338,23 @@ const createStatusResult = (entryOverrides: Partial<ManagedServiceStatusEntry> =
   assert(view.getByText('restart_mode'), 'restart metadata label should be visible');
 
   assert(
-    requestsLog.filter((entry) => entry.method === 'GET').length === 1,
-    'initial fetch should be triggered once on mount'
+    !requestsLog.some((entry) => entry.method === 'GET'),
+    'should not perform HTTP polling for service status'
   );
 
   const refreshButton = view.getByRole('button', { name: '刷新' });
   await user.click(refreshButton);
 
+  const lastSentRaw = socket.sentMessages[socket.sentMessages.length - 1] ?? '';
+  const lastSentMessage = lastSentRaw ? (JSON.parse(lastSentRaw) as Record<string, unknown>) : null;
+  assert(lastSentMessage?.action === 'services.refresh', 'manual refresh should request websocket refresh');
+
   await act(async () => {
+    socket.emitMessage(
+      JSON.stringify({ type: 'event', event: 'services.status', payload: fetchResponses[1] })
+    );
     await flushPromises();
   });
-
-  assert(
-    requestsLog.filter((entry) => entry.method === 'GET').length >= 2,
-    'manual refresh should trigger an additional fetch'
-  );
 
   const degradedBadges = await view.findAllByText('性能下降');
   assert(degradedBadges.length >= 1, 'degraded status badge should appear after refresh');
@@ -307,4 +381,7 @@ const createStatusResult = (entryOverrides: Partial<ManagedServiceStatusEntry> =
 
   await cleanup();
   (globalThis as { fetch: typeof globalThis.fetch }).fetch = originalFetch;
+  (window as unknown as { WebSocket: typeof WebSocket }).WebSocket = originalWebSocket;
+  (globalThis as unknown as { WebSocket: typeof WebSocket }).WebSocket = originalWebSocket;
+  MockWebSocket.reset();
 })();
