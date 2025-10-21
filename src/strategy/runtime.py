@@ -49,7 +49,6 @@ class _Session:
     threshold_hits: int = 0
     buy_signals: int = 0
     sell_signals: int = 0
-    trade_signals: int = 0
     status_reason: str | None = None
     stop_loss_enabled: bool = False
     stop_loss_price: float | None = None
@@ -184,47 +183,6 @@ class DomRuntimeTelemetryService:
         else:
             raise ValueError(f"Unsupported signal side: {side!r}")
 
-    def record_trade_signal(
-        self,
-        strategy_id: StrategyIdentifier,
-        *,
-        side: str,
-        quantity: float,
-        symbol: str,
-        order_id: str | None = None,
-        client_order_id: str | None = None,
-        command_id: str | None = None,
-        request_metadata: Mapping[str, Any] | None = None,
-        response_metadata: Mapping[str, Any] | None = None,
-    ) -> None:
-        key = self._normalise_strategy_id(strategy_id)
-        session = self._require_session(key)
-        session.trade_signals += 1
-
-        details: Dict[str, Any] = {
-            "side": side.upper(),
-            "quantity": quantity,
-            "symbol": symbol,
-        }
-        if order_id is not None:
-            details["order_id"] = order_id
-        if client_order_id is not None:
-            details["client_order_id"] = client_order_id
-        if command_id is not None:
-            details["command_id"] = command_id
-        if request_metadata is not None:
-            details["request"] = dict(request_metadata)
-        if response_metadata is not None:
-            details["response"] = dict(response_metadata)
-
-        self.log_event(
-            key,
-            "Trade signal submitted",
-            level="INFO",
-            tone="success",
-            details=details,
-        )
-
     def record_stop_levels(
         self,
         strategy_id: StrategyIdentifier,
@@ -294,7 +252,6 @@ class DomRuntimeTelemetryService:
             "threshold_hits": session.threshold_hits,
             "buy_signals": session.buy_signals,
             "sell_signals": session.sell_signals,
-            "trade_signals": session.trade_signals,
         }
         data_push = {
             "symbol": session.symbol,

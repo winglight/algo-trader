@@ -1,5 +1,4 @@
 import asyncio
-import logging
 import time
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -7,7 +6,6 @@ from decimal import Decimal
 from src.strategy.base import StrategyManager
 from src.strategy.runner import StrategyRunner
 from src.strategy.runtime import DomRuntimeTelemetryService
-from src.strategy.orders_client import StrategyOrderExecutor
 from src.strategies.dom import DOMSubscriptionStrategy
 from src.strategies.templates import DomStructureStrategy
 from src.dom.service import DomSnapshot, DomLevel
@@ -77,63 +75,6 @@ def test_dom_subscription_strategy_records_dom_snapshots():
         assert stopped_snapshot["summary"]["is_receiving_data"] is False
 
     asyncio.run(scenario())
-
-
-def test_order_executor_records_trade_signal():
-    telemetry = DomRuntimeTelemetryService(clock=lambda: datetime(2024, 1, 1, tzinfo=timezone.utc))
-    telemetry.start_session("dummy-1", subscription_id="sub-1", symbol="ES")
-
-    class DummyOrdersClient:
-        async def submit_order(self, submission):
-            self.last_submission = submission
-            return {"id": "order-1", "status": "accepted"}
-
-    class DummyStrategy:
-        def __init__(self):
-            self.name = "Dummy"
-            self.description = "Dummy"
-            self.identifier = "dummy-1"
-            self.symbol = "ES"
-            self.runtime_telemetry = telemetry
-            self.logger = logging.getLogger("strategy.Dummy")
-            self.runtime_config = None
-
-    strategy = DummyStrategy()
-
-    executor = StrategyOrderExecutor(DummyOrdersClient())
-
-    async def scenario():
-        await executor.handle_orders(
-            strategy,
-            [
-                {
-                    "symbol": "ES",
-                    "side": "buy",
-                    "quantity": 2.0,
-                    "client_order_id": "client-1",
-                    "command_id": "cmd-1",
-                }
-            ],
-        )
-
-    asyncio.run(scenario())
-
-    snapshot = telemetry.snapshot("dummy-1")
-    assert snapshot["summary"]["trade_signals"] == 1
-
-    trade_logs = [entry for entry in snapshot["logs"] if entry["message"] == "Trade signal submitted"]
-    assert trade_logs
-    details = trade_logs[-1]["details"]
-    assert details["side"] == "BUY"
-    assert details["quantity"] == 2.0
-    assert details["symbol"] == "ES"
-    assert details["order_id"] == "order-1"
-    assert details["client_order_id"] == "client-1"
-    assert details["command_id"] == "cmd-1"
-    assert details["request"]["event"] == "strategy.order.submit"
-    assert details["response"]["event"] == "strategy.order.submitted"
-
-
 def test_dom_structure_strategy_emits_telemetry(monkeypatch):
     telemetry = DomRuntimeTelemetryService(clock=lambda: datetime(2024, 1, 1, tzinfo=timezone.utc))
 
