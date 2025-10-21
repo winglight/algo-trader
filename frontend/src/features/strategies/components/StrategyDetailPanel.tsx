@@ -26,6 +26,8 @@ import {
   loadStrategyCandles,
   updateStrategyParameters
 } from '@store/thunks/strategies';
+import type { RequestStatus } from '@store/slices/strategiesSlice';
+import { addToast } from '@store/slices/toastSlice';
 import styles from './StrategyDetailPanel.module.css';
 import { buildSparklinePath, buildMonthCells } from './visualUtils';
 import {
@@ -802,6 +804,8 @@ function StrategyDetailPanel({
   >(null);
   const parameterEditorRef = useRef<HTMLInputElement | HTMLSelectElement | null>(null);
   const symbolEditorRef = useRef<HTMLInputElement | null>(null);
+  const lastSubmittedParameterRef = useRef<{ name: string; label: string } | null>(null);
+  const previousParameterStatusRef = useRef<RequestStatus>(parameterStatus);
 
   const baselineSummary = useMemo(() => {
     if (!strategy?.id) {
@@ -887,6 +891,8 @@ function StrategyDetailPanel({
     setParameterInlineError(null);
     setPendingParameter(null);
     setParameterBanner(null);
+    lastSubmittedParameterRef.current = null;
+    previousParameterStatusRef.current = 'idle';
   }, [strategy?.id]);
 
   const detailParameters: Record<string, unknown> | null = detail?.parameters ?? null;
@@ -1406,6 +1412,10 @@ function StrategyDetailPanel({
         cancelParameterEdit();
         return;
       }
+      lastSubmittedParameterRef.current = {
+        name: definition.name,
+        label: definition.label ?? definition.name
+      };
       setPendingParameter(editingParameter);
       setParameterInlineError(null);
       await dispatch(
@@ -1443,24 +1453,45 @@ function StrategyDetailPanel({
   }, [editingParameter]);
 
   useEffect(() => {
+    const previousStatus = previousParameterStatusRef.current;
     if (parameterStatus === 'idle') {
       if (!pendingParameter) {
         setParameterBanner(null);
       }
-      return;
-    }
-    if (parameterStatus === 'loading' && pendingParameter) {
+    } else if (parameterStatus === 'loading' && pendingParameter) {
       setParameterBanner({ tone: 'info', text: '保存参数中...' });
-      return;
-    }
-    if (parameterStatus === 'succeeded') {
+    } else if (parameterStatus === 'succeeded') {
       setParameterBanner({ tone: 'success', text: '参数已保存' });
-      return;
-    }
-    if (parameterStatus === 'failed') {
+    } else if (parameterStatus === 'failed') {
       setParameterBanner({ tone: 'error', text: parameterError ?? '更新策略参数失败' });
     }
-  }, [parameterStatus, parameterError, pendingParameter]);
+    if (parameterStatus !== previousStatus) {
+      if (parameterStatus === 'succeeded' && lastSubmittedParameterRef.current) {
+        const { label } = lastSubmittedParameterRef.current;
+        dispatch(
+          addToast({
+            message: `已保存参数「${label}」`,
+            variant: 'success',
+            preventDuplicates: true
+          })
+        );
+        lastSubmittedParameterRef.current = null;
+      } else if (parameterStatus === 'failed' && lastSubmittedParameterRef.current) {
+        const { label } = lastSubmittedParameterRef.current;
+        const errorDetail = parameterError?.trim();
+        const baseMessage = `保存参数「${label}」失败`;
+        dispatch(
+          addToast({
+            message: errorDetail ? `${baseMessage}：${errorDetail}` : baseMessage,
+            variant: 'error',
+            preventDuplicates: true
+          })
+        );
+        lastSubmittedParameterRef.current = null;
+      }
+    }
+    previousParameterStatusRef.current = parameterStatus;
+  }, [parameterStatus, parameterError, pendingParameter, dispatch]);
 
   const renderParameterEditor = (
     definition: StrategyParameterConfig,
