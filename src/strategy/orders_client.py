@@ -330,32 +330,6 @@ class StrategyOrderExecutor:
                     extra={key: value for key, value in response_extra.items() if value is not None},
                 )
 
-                telemetry = getattr(strategy, "runtime_telemetry", None)
-                record_trade_signal = getattr(telemetry, "record_trade_signal", None)
-                if callable(record_trade_signal):
-                    try:
-                        request_metadata = {
-                            key: value for key, value in order_extra.items() if value is not None
-                        }
-                        response_metadata = {
-                            key: value for key, value in response_extra.items() if value is not None
-                        }
-                        record_trade_signal(
-                            _strategy_identifier(strategy),
-                            side=submission.side.value,
-                            quantity=submission.quantity,
-                            symbol=submission.symbol,
-                            order_id=response.get("id"),
-                            client_order_id=submission.client_order_id,
-                            command_id=submission.command_id,
-                            request_metadata=request_metadata,
-                            response_metadata=response_metadata,
-                        )
-                    except Exception:  # pragma: no cover - defensive logging
-                        LOGGER.exception(
-                            "Failed to record trade signal telemetry for %s", strategy.name
-                        )
-
     async def _passes_risk(
         self,
         strategy: BaseStrategy,
