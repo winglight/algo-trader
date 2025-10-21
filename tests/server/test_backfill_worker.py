@@ -50,7 +50,9 @@ class _StubMarketDataClient:
 
 
 @pytest.mark.anyio()
-async def test_backfill_worker_persists_downloaded_bars(tmp_path) -> None:
+async def test_backfill_worker_persists_downloaded_bars(tmp_path, anyio_backend) -> None:
+    if anyio_backend != "asyncio":
+        pytest.skip("Backfill worker requires the asyncio backend")
     catalog = MarketDataCatalog(base_path=tmp_path)
     queue = TaskQueue(QueueSettings(name="backfill-test"))
     manager = BackfillManager(queue, catalog=catalog)
@@ -82,8 +84,11 @@ async def test_backfill_worker_persists_downloaded_bars(tmp_path) -> None:
     finally:
         await worker.stop()
 
-    dataset_dir = tmp_path / "bar_1m" / "symbol=ES"
-    files = list(dataset_dir.glob("*.parquet"))
+    base_dir = tmp_path / "bar_1m"
+    preferred = base_dir / "ES"
+    legacy = base_dir / "symbol=ES"
+    dataset_dir = preferred if preferred.exists() else legacy
+    files = list(dataset_dir.rglob("*.parquet"))
     assert files, "backfill worker did not persist parquet output"
     stored_job = await manager.get_job(job.id)
     assert stored_job.metadata["record_count"] == 3

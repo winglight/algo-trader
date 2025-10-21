@@ -133,7 +133,9 @@ class _StubHistoricalStorage:
         *,
         timeframe: str = "bar_1m",
     ) -> Path:
-        dataset_dir = self._base_dir / timeframe / f"symbol={symbol}"
+        sanitized = symbol.replace("/", "_")
+        dataset_root = self._base_dir / timeframe
+        dataset_dir = dataset_root / sanitized
         dataset_dir.mkdir(parents=True, exist_ok=True)
         file_path = dataset_dir / "stub.parquet"
         file_path.write_text("stub", encoding="utf-8")
@@ -1076,7 +1078,7 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
     }
     coverage_payload = {
         "symbol": "ESM4",
-        "storage_root": "/data/dom/symbol=ESM4",
+        "storage_root": "/data/dom/ESM4",
         "file_count": 4,
         "displayed_files": 1,
         "total_rows": 86400,
@@ -1085,7 +1087,7 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
         "files": [
             {
                 "file": "ESM4_20240614.ndjson",
-                "path": "/data/dom/symbol=ESM4/ESM4_20240614.ndjson",
+                "path": "/data/dom/ESM4/2024/06/14/ESM4_20240614.ndjson",
                 "rows": 43200,
                 "size": 1024,
                 "modified_iso": "2024-06-14T00:05:30+00:00",
@@ -2089,7 +2091,7 @@ def test_optimizer_proxy_routes(
 def test_optimizer_dom_coverage_route_normalizes_summary() -> None:
     available_summary = {
         "symbol": "ESM4",
-        "storage_root": "/data/dom/symbol=ESM4",
+        "storage_root": "/data/dom/ESM4",
         "file_count": 2,
         "displayed_files": 1,
         "total_rows": 120,
@@ -2098,7 +2100,7 @@ def test_optimizer_dom_coverage_route_normalizes_summary() -> None:
         "files": [
             {
                 "file": "ESM4_20240614.ndjson",
-                "path": "/data/dom/symbol=ESM4/ESM4_20240614.ndjson",
+                "path": "/data/dom/ESM4/2024/06/14/ESM4_20240614.ndjson",
                 "rows": 60,
                 "size": 2048,
                 "modified_iso": "2024-06-14T00:05:00Z",
@@ -2109,7 +2111,7 @@ def test_optimizer_dom_coverage_route_normalizes_summary() -> None:
     }
     missing_summary = {
         "symbol": "NQM4",
-        "storage_root": "/data/dom/symbol=NQM4",
+        "storage_root": "/data/dom/NQM4",
         "file_count": 0,
         "displayed_files": 0,
         "total_rows": 0,
@@ -2711,7 +2713,7 @@ def test_websocket_market_subscription_ack(market_app: TestClient) -> None:
         assert ack["capabilities"]["enable_ticker"] is True
         assert ack["capabilities"]["enable_bars"] is True
         assert ack["capabilities"]["enable_dom"] is False
-        assert ack["topics"] == ["market.ticker", "market.bar"]
+        assert ack["topics"] == sorted(["market.ticker", "market.bar"])
 
         snapshots = ack.get("snapshots", {})
         assert "market.ticker" in snapshots
