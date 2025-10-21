@@ -18,7 +18,6 @@ export default function useOrdersRealtime(options?: UseOrdersRealtimeOptions) {
   const enabled = Boolean(token && shouldEnable);
 
   const clientRef = useRef<OrdersRealtimeClient | null>(null);
-  const tokenRef = useRef<string | null>(token);
 
   useEffect(() => {
     if (!enabled) {
@@ -48,17 +47,6 @@ export default function useOrdersRealtime(options?: UseOrdersRealtimeOptions) {
       }
     };
   }, [dispatch, enabled, store, token]);
-
-  useEffect(() => {
-    if (tokenRef.current === token) {
-      return;
-    }
-    tokenRef.current = token;
-    if (clientRef.current) {
-      void clientRef.current.disconnect();
-      clientRef.current = null;
-    }
-  }, [token]);
 
   useEffect(() => {
     return () => {
