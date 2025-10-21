@@ -26,6 +26,9 @@ class DummyEvent:
     def __init__(self, value=None):
         self._value = value
         self.handlers: list = []
+        self._async_event: asyncio.Event = asyncio.Event()
+        self._last_payload = None
+        self.await_count = 0
 
     def __iadd__(self, handler):
         self.handlers.append(handler)
@@ -37,11 +40,24 @@ class DummyEvent:
 
     def emit(self, value=None):
         payload = self._value if value is None else value
+        self._last_payload = payload
         for handler in list(self.handlers):
             if isinstance(payload, tuple):
                 handler(*payload)
             else:
                 handler(payload)
+        if not self._async_event.is_set():
+            self._async_event.set()
+
+    async def _wait_for_emit(self):
+        self.await_count += 1
+        await self._async_event.wait()
+        payload = self._last_payload
+        self._async_event.clear()
+        return payload
+
+    def __await__(self):
+        return self._wait_for_emit().__await__()
 
 
 class DummyTicker:
@@ -341,10 +357,10 @@ class AsyncFakeIB(FakeIB):
 
 class SyncWaitOnlyIB:
     def __init__(self) -> None:
-        self.loop_was_available = False
         self.wait_calls = 0
         self._trade_done = False
         self._trade = None
+        self.updateEvent = DummyEvent()
 
     def placeOrder(self, contract, order):
         status = SimpleNamespace(
@@ -354,25 +370,36 @@ class SyncWaitOnlyIB:
             avgFillPrice=0.0,
         )
         trade = SimpleNamespace(contract=contract, order=order, orderStatus=status)
+        self._trade = trade
 
         def _is_done():
             return self._trade_done
 
         trade.isDone = _is_done  # type: ignore[attr-defined]
-        self._trade = trade
+
+        loop = asyncio.get_running_loop()
+
+        async def _complete() -> None:
+            await asyncio.sleep(0)
+            self._trade_done = True
+            status = trade.orderStatus
+            status.status = "Filled"
+            status.filled = float(status.remaining or 0.0)
+            status.remaining = 0.0
+            self.updateEvent.emit(trade)
+
+        loop.create_task(_complete())
         return trade
 
     def waitOnUpdate(self):
-        loop = asyncio.get_event_loop()
-        self._loop = loop
-        self.loop_was_available = True
         self.wait_calls += 1
-        self._trade_done = True
-        if self._trade is not None:
+        if not self._trade_done and self._trade is not None:
             status = self._trade.orderStatus
             status.status = "Filled"
             status.filled = float(status.remaining or 0.0)
             status.remaining = 0.0
+            self._trade_done = True
+            self.updateEvent.emit(self._trade)
         return True
 
 
@@ -500,19 +527,19 @@ def test_submit_order_async_emits_updates_without_cross_loop(caplog):
     assert "IB trade wait loop interrupted" not in caplog.text
 
 
-def test_place_order_sync_wait_uses_thread_event_loop():
+def test_place_order_fallback_awaits_update_event():
     async def main():
         client = IBAsyncClient(IBGatewaySettings())
         ib = SyncWaitOnlyIB()
         contract = SimpleNamespace(symbol="ES", secType="FUT", exchange="CME")
         order = SimpleNamespace(totalQuantity=1)
         result = await client._place_order_async(ib, contract, order)
-        return result, ib
+        return result, ib, ib.updateEvent.await_count
 
-    result, ib = asyncio.run(main())
+    result, ib, await_count = asyncio.run(main())
 
-    assert ib.wait_calls == 1
-    assert ib.loop_was_available
+    assert ib.wait_calls == 0
+    assert await_count >= 1
     assert result.status == "Filled"
     assert result.remaining == 0.0
 
