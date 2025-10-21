@@ -241,6 +241,9 @@ class AppSettings:
         channel_mappings.setdefault("strategy.status", "strategy.status")
         channel_mappings.setdefault("strategy.metric", "strategy.metric")
 
+        websocket_channels.add("services.status")
+        channel_mappings.setdefault("services.status", "services.status")
+
         if self.optimizer_service_url:
             base_url = self.optimizer_service_url.rstrip("/")
             if base_url:
