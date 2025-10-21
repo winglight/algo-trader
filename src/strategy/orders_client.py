@@ -276,6 +276,10 @@ class StrategyOrderExecutor:
         self, strategy: BaseStrategy, orders: list[Mapping[str, Any]]
     ) -> None:
         for order in orders:
+            telemetry = getattr(strategy, "runtime_telemetry", None)
+            strategy_identifier: StrategyIdentifier | None = None
+            if telemetry is not None:
+                strategy_identifier = _strategy_identifier(strategy)
             submission = self._build_submission(strategy, order)
             if submission is None:
                 continue
@@ -313,6 +317,25 @@ class StrategyOrderExecutor:
                         "error": str(exc),
                     },
                 )
+                if telemetry is not None:
+                    submission_payload = submission.as_payload()
+                    failure_details: dict[str, Any] = {
+                        "order": submission_payload,
+                        "error": str(exc),
+                        "exception": exc.__class__.__name__,
+                    }
+                    event_id = self._telemetry_event_id_from_submission(submission)
+                    if event_id is not None:
+                        failure_details["event_id"] = f"submit_failed:{event_id}"
+                    self._log_telemetry_event(
+                        strategy,
+                        "strategy.order.submit_failed",
+                        level="WARN",
+                        tone="warning",
+                        details=failure_details,
+                        telemetry=telemetry,
+                        strategy_id=strategy_identifier,
+                    )
             else:
                 response_extra = {
                     "event": "strategy.order.submitted",
@@ -329,6 +352,27 @@ class StrategyOrderExecutor:
                     "Order submitted successfully",
                     extra={key: value for key, value in response_extra.items() if value is not None},
                 )
+                if telemetry is not None:
+                    response_payload = dict(response)
+                    submission_payload = submission.as_payload()
+                    success_details: dict[str, Any] = {
+                        "order": submission_payload,
+                        "response": response_payload,
+                    }
+                    event_id = self._telemetry_event_id_from_submission(
+                        submission, response_payload
+                    )
+                    if event_id is not None:
+                        success_details["event_id"] = f"submitted:{event_id}"
+                    self._log_telemetry_event(
+                        strategy,
+                        "strategy.order.submitted",
+                        level="INFO",
+                        tone="positive",
+                        details=success_details,
+                        telemetry=telemetry,
+                        strategy_id=strategy_identifier,
+                    )
 
     async def _passes_risk(
         self,
@@ -453,15 +497,48 @@ class StrategyOrderExecutor:
             side = OrderSide(str(side_raw).upper())
         except Exception:
             strategy.logger.warning("Invalid order side for strategy %s: %r", strategy.name, side_raw)
+            details = {"order": dict(order)}
+            event_id = self._telemetry_order_event_id(order, prefix="invalid_side")
+            if event_id is not None:
+                details["event_id"] = event_id
+            self._log_telemetry_event(
+                strategy,
+                f"Invalid order side for strategy {strategy.name}: {side_raw!r}",
+                level="WARN",
+                tone="warning",
+                details=details,
+            )
             return None
 
         quantity = _coerce_float(quantity_raw)
         if quantity is None or quantity <= 0:
             strategy.logger.debug("Skipping non-positive quantity order for %s", strategy.name)
+            details = {"order": dict(order)}
+            event_id = self._telemetry_order_event_id(order, prefix="skip_quantity")
+            if event_id is not None:
+                details["event_id"] = event_id
+            self._log_telemetry_event(
+                strategy,
+                f"Skipping non-positive quantity order for {strategy.name}",
+                level="WARN",
+                tone="warning",
+                details=details,
+            )
             return None
 
         if not symbol:
             strategy.logger.warning("Skipping order without symbol for strategy %s", strategy.name)
+            details = {"order": dict(order)}
+            event_id = self._telemetry_order_event_id(order, prefix="skip_symbol")
+            if event_id is not None:
+                details["event_id"] = event_id
+            self._log_telemetry_event(
+                strategy,
+                f"Skipping order without symbol for strategy {strategy.name}",
+                level="WARN",
+                tone="warning",
+                details=details,
+            )
             return None
 
         order_type = _resolve_order_type(order.get("order_type"))
@@ -542,6 +619,74 @@ class StrategyOrderExecutor:
             submission.sec_type = str(order_sec_type)
 
         return submission
+
+    def _log_telemetry_event(
+        self,
+        strategy: BaseStrategy,
+        message: str,
+        *,
+        level: str = "INFO",
+        tone: str = "neutral",
+        details: Mapping[str, Any] | None = None,
+        telemetry: Any | None = None,
+        strategy_id: StrategyIdentifier | None = None,
+    ) -> None:
+        telemetry_service = telemetry or getattr(strategy, "runtime_telemetry", None)
+        if telemetry_service is None:
+            return
+        if strategy_id is None:
+            strategy_id = _strategy_identifier(strategy)
+        details_payload = dict(details or {})
+        if not details_payload:
+            details_payload = {}
+        try:
+            telemetry_service.log_event(
+                strategy_id,
+                message,
+                level=level,
+                tone=tone,
+                details=details_payload or None,
+            )
+        except Exception:  # pragma: no cover - defensive logging
+            LOGGER.exception("Failed to record telemetry event for %s", strategy.name)
+
+    def _telemetry_event_id_from_submission(
+        self,
+        submission: OrderSubmissionRequest,
+        response: Mapping[str, Any] | None = None,
+    ) -> str | None:
+        for attr in ("client_order_id", "command_id", "rule_id"):
+            value = getattr(submission, attr, None)
+            if value:
+                return str(value)
+        if response is not None:
+            order_id = response.get("id")
+            if order_id:
+                return str(order_id)
+        return None
+
+    def _telemetry_order_event_id(
+        self, order: Mapping[str, Any], *, prefix: str | None = None
+    ) -> str | None:
+        event_id = self._telemetry_event_id_from_mapping(order)
+        if event_id is None:
+            return None
+        if prefix:
+            return f"{prefix}:{event_id}"
+        return event_id
+
+    def _telemetry_event_id_from_mapping(self, order: Mapping[str, Any]) -> str | None:
+        for key in ("client_order_id", "command_id", "rule_id", "id"):
+            value = order.get(key)
+            if value:
+                return str(value)
+        metadata = order.get("metadata")
+        if isinstance(metadata, Mapping):
+            for key in ("client_order_id", "command_id", "rule_id"):
+                value = metadata.get(key)
+                if value:
+                    return str(value)
+        return None
 
     def _resolve_symbol(self, strategy: BaseStrategy, order: Mapping[str, Any]) -> str | None:
         symbol = order.get("symbol")
