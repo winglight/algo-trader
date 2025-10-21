@@ -7,6 +7,7 @@ import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 from typing import Callable, Mapping
 
 from fastapi import FastAPI
@@ -25,6 +26,8 @@ from ..database.engine import AsyncEngine, create_async_engine
 from ..database.settings import DatabaseSettings
 from ..queue_manager.queue import TaskQueue
 from ..redis_client.manager import RedisDependencyError
+from ..redis_client.manager import RedisClientManager
+from ..redis_client.settings import RedisSettings
 from ..redis_client.pubsub import PubSubChannel
 from ..redis_client.service_registry import (
     ServiceRegistrar,
@@ -52,6 +55,9 @@ from .ui import mount_optimizer_ui
 __all__ = ["create_app"]
 
 LOGGER = logging.getLogger(__name__)
+
+
+_TRUTHY = {"1", "true", "yes", "on"}
 
 
 def _should_auto_configure_database(env: Mapping[str, str]) -> bool:
@@ -110,6 +116,113 @@ def _build_registration_metadata(settings: OptimizerServiceSettings) -> dict[str
     )
 
 
+def _parse_bool(value: str | None) -> bool | None:
+    if value is None:
+        return None
+    normalised = value.strip().lower()
+    if normalised in {"1", "true", "yes", "on"}:
+        return True
+    if normalised in {"0", "false", "no", "off"}:
+        return False
+    return None
+
+
+def _redis_settings_from_url(url: str) -> RedisSettings:
+    parsed = urlparse(url)
+    if parsed.scheme not in {"redis", "rediss"}:
+        raise ValueError("Redis URL must use redis:// or rediss:// scheme")
+    if not parsed.hostname:
+        raise ValueError("Redis URL must include a hostname")
+
+    settings = RedisSettings()
+    settings.host = parsed.hostname
+    if parsed.port:
+        settings.port = parsed.port
+    if parsed.password:
+        settings.password = parsed.password
+    if parsed.username and parsed.password:
+        settings.extra_options["username"] = parsed.username
+    if parsed.path and parsed.path.strip("/"):
+        db_segment = parsed.path.strip("/")
+        try:
+            settings.db = int(db_segment)
+        except ValueError as exc:
+            raise ValueError("Redis URL database must be an integer") from exc
+
+    settings.use_ssl = parsed.scheme == "rediss"
+
+    query = parse_qs(parsed.query, keep_blank_values=True)
+    for raw_key, raw_values in query.items():
+        if not raw_key:
+            continue
+        value = raw_values[-1] if raw_values else ""
+        key = raw_key.strip()
+        normalized = key.lower()
+        bool_value = _parse_bool(value)
+        if normalized in {"ssl", "tls"} and bool_value is not None:
+            settings.use_ssl = bool_value
+            continue
+        if normalized == "decode_responses" and bool_value is not None:
+            settings.decode_responses = bool_value
+            continue
+        if normalized == "socket_timeout":
+            try:
+                settings.socket_timeout = float(value)
+            except ValueError:
+                LOGGER.warning("Invalid socket_timeout value in REDIS_URL: %s", value)
+            continue
+        if normalized == "health_check_interval":
+            try:
+                settings.health_check_interval = float(value)
+            except ValueError:
+                LOGGER.warning(
+                    "Invalid health_check_interval value in REDIS_URL: %s", value
+                )
+            continue
+        if normalized == "db":
+            try:
+                settings.db = int(value)
+            except ValueError:
+                LOGGER.warning("Invalid db value in REDIS_URL query: %s", value)
+            continue
+        settings.extra_options[key] = value
+
+    return settings
+
+
+def _should_auto_configure_redis(env: Mapping[str, str]) -> bool:
+    raw = env.get("OPTIMIZER_AUTO_CONFIGURE_REDIS")
+    if raw is not None:
+        return raw.strip().lower() in {"1", "true", "yes", "on"}
+    return "OPTIMIZER_REDIS_URL" in env or "REDIS_URL" in env
+
+
+def _auto_configure_redis_manager(
+    resources: OptimizerServiceResources, env: Mapping[str, str]
+) -> None:
+    if resources.redis_manager is not None:
+        return
+    if not _should_auto_configure_redis(env):
+        return
+
+    redis_url = env.get("OPTIMIZER_REDIS_URL") or env.get("REDIS_URL")
+    if not redis_url:
+        return
+
+    redis_url = redis_url.strip()
+    if not redis_url:
+        return
+
+    try:
+        settings = _redis_settings_from_url(redis_url)
+    except ValueError as exc:
+        LOGGER.warning("Skipping Redis auto-configuration: %s", exc)
+        return
+
+    resources.redis_manager = RedisClientManager(settings)
+    LOGGER.info("Configured RedisClientManager from %s", redis_url)
+
+
 def create_app(
     settings: OptimizerServiceSettings | None = None,
     resources: OptimizerServiceResources | None = None,
@@ -124,6 +237,9 @@ def create_app(
         settings = load_optimizer_service_settings(env_map)
     provided_resources = resources
     resources = resources or OptimizerServiceResources()
+
+    if provided_resources is None:
+        _auto_configure_redis_manager(resources, env_map)
 
     if provided_resources is None and resources.logging_config is None:
         resources.logging_config = build_logging_config(
