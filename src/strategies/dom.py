@@ -215,9 +215,20 @@ class DOMSubscriptionStrategy(BaseStrategy):
     # ------------------------------------------------------------------
     def _resolve_channel(self, name: str) -> str:
         prefix = (self.redis_channel_prefix or "").strip()
-        if not prefix:
-            return name
-        return f"{prefix}{name}"
+        base_channel = f"{prefix}{name}" if prefix else name
+        if any(token in base_channel for token in ("*", "?")):
+            return base_channel
+        identifier = (self.subscription_id or self.symbol or "").strip()
+        if identifier:
+            suffix = identifier.upper()
+            if base_channel.upper().endswith(f"-{suffix}"):
+                return base_channel
+            if base_channel.endswith("-"):
+                return f"{base_channel}{suffix}"
+            return f"{base_channel}-{suffix}"
+        if base_channel.endswith("-"):
+            return f"{base_channel}*"
+        return f"{base_channel}-*"
 
     # ------------------------------------------------------------------
     def _accept_snapshot(self, snapshot: Mapping[str, Any]) -> bool:
@@ -363,4 +374,3 @@ class DOMSubscriptionStrategy(BaseStrategy):
                 parsed = parsed.replace(tzinfo=timezone.utc)
             return parsed.astimezone(timezone.utc)
         return None
-

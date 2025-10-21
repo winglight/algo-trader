@@ -68,7 +68,7 @@ def test_dom_subscription_strategy_records_dom_snapshots():
         assert snapshot["summary"]["processed_count"] == 1
         assert snapshot["summary"]["is_receiving_data"] is True
         assert captured_events
-        assert pubsub.listened_channels == ["market.dom"]
+        assert pubsub.listened_channels == ["market.dom-ES"]
 
         assert strategy.stop() is True
         stopped_snapshot = telemetry.snapshot(101)
