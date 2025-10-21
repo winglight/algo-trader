@@ -11,6 +11,7 @@ import httpx
 
 from src.server.market_data import (
     MarketDataServiceClient,
+    MarketDataServiceResponseError,
     MarketDataServiceUnavailable,
     MarketDataSubscriptionStartRequest,
 )
@@ -311,6 +312,19 @@ class MarketDataSubscriptionBootstrapper:
 
         try:
             success, _, attempts, error = await self._execute_with_retry(_stop)
+        except MarketDataServiceResponseError as exc:
+            if exc.status_code == httpx.codes.NOT_FOUND:
+                return SubscriptionReleaseResult(
+                    success=True,
+                    subscription_id=subscription_id,
+                    attempts=1,
+                )
+            async with self._lock:
+                self._subscriptions.setdefault(
+                    key,
+                    _SubscriptionRecord(subscription_id=subscription_id, count=1),
+                )
+            raise
         except Exception:
             async with self._lock:
                 self._subscriptions.setdefault(
