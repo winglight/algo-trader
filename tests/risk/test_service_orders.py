@@ -8,6 +8,7 @@ import pytest
 from src.orders.models import OrderSide, OrderSource
 from src.risk.models import RiskAction, RiskActionType, RiskEvent, RiskEventLevel, RiskRule
 from src.risk_service.service import RiskService
+from src.risk_service.state import RiskStateStore
 from src.strategy.orders_client import OrderSubmissionRequest, OrdersClientUnavailable
 
 
@@ -26,10 +27,10 @@ class _StubOrdersClient:
         return {"order": {"id": "test"}}
 
 
-def _sample_event(quantity: float = 1.0) -> RiskEvent:
+def _sample_event(quantity: float = 1.0, symbol: str = "ES") -> RiskEvent:
     return RiskEvent(
         rule_id="risk-rule",
-        symbol="ES",
+        symbol=symbol,
         message="Reduce position",
         level=RiskEventLevel.WARNING,
         created_at=datetime.now(timezone.utc),
@@ -37,7 +38,7 @@ def _sample_event(quantity: float = 1.0) -> RiskEvent:
         actions=(
             RiskAction(
                 action=RiskActionType.REDUCE_POSITION,
-                symbol="ES",
+                symbol=symbol,
                 side=OrderSide.SELL,
                 quantity=quantity,
                 description="Reduce position to comply with limit",
@@ -95,3 +96,50 @@ async def test_risk_service_retries_orders_on_transient_failure(
     assert len(client.submissions) == 1
     assert client.submissions[0].quantity == pytest.approx(2.0)
     assert not service._order_queue
+
+
+@pytest.mark.anyio("asyncio")
+async def test_risk_service_includes_position_metadata_in_orders(
+    risk_settings_factory,
+) -> None:
+    client = _StubOrdersClient()
+    state_store = RiskStateStore()
+    await state_store.update_positions(
+        {
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+            "positions": [
+                {
+                    "symbol": "MNQ",
+                    "position": 1.0,
+                    "avg_cost": 20000,
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                    "currency": "USD",
+                    "account": "DU12345",
+                }
+            ],
+        }
+    )
+
+    service = RiskService(
+        settings=risk_settings_factory(),
+        orders_client=client,
+        state_store=state_store,
+    )
+    service.engine.upsert_rule(
+        RiskRule(
+            id="risk-rule",
+            symbol="MNQ",
+            notes="MNQ Risk Rule",
+            rule_type="fixed",
+        )
+    )
+
+    await service._handle_events((_sample_event(symbol="MNQ"),))
+
+    assert client.submissions
+    submission = client.submissions[0]
+    assert submission.sec_type == "FUT"
+    assert submission.exchange == "CME"
+    assert submission.currency == "USD"
+    assert submission.account == "DU12345"

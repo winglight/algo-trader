@@ -39,7 +39,7 @@ from ..strategy.orders_client import (
     OrdersClientUnavailable,
 )
 from .config import RiskServiceSettings
-from .state import RiskStateStore
+from .state import PositionState, RiskStateStore
 
 LOGGER = logging.getLogger(__name__)
 
@@ -817,7 +817,22 @@ class RiskService:
                     RiskActionType.REDUCE_POSITION,
                 }:
                     continue
-                submission = self._build_order_submission(event, action)
+                position: PositionState | None = None
+                store = self._state_store
+                if store is not None and action.symbol:
+                    try:
+                        position = await store.get_position(action.symbol)
+                    except Exception:  # pragma: no cover - defensive guard
+                        LOGGER.exception(
+                            "Failed to resolve position metadata for risk action | rule_id=%s symbol=%s",
+                            event.rule_id,
+                            action.symbol,
+                        )
+                submission = self._build_order_submission(
+                    event,
+                    action,
+                    position=position,
+                )
                 if submission is None:
                     continue
                 self._order_queue.append(
@@ -830,7 +845,11 @@ class RiskService:
         await self._process_order_queue(client)
 
     def _build_order_submission(
-        self, event: RiskEvent, action: RiskAction
+        self,
+        event: RiskEvent,
+        action: RiskAction,
+        *,
+        position: PositionState | None = None,
     ) -> "OrderSubmissionRequest" | None:
         side = action.side
         quantity = action.quantity
@@ -874,6 +893,20 @@ class RiskService:
 
         rule_code = self._derive_risk_order_code(event, action)
 
+        extra_kwargs: dict[str, object] = {}
+        if position is not None:
+            if position.account:
+                extra_kwargs["account"] = position.account
+            sec_type_value = (position.sec_type or "").strip().upper()
+            if sec_type_value:
+                extra_kwargs["sec_type"] = sec_type_value
+            exchange_value = (position.exchange or "").strip().upper()
+            if exchange_value:
+                extra_kwargs["exchange"] = exchange_value
+            currency_value = (position.currency or "").strip().upper()
+            if currency_value:
+                extra_kwargs["currency"] = currency_value
+
         submission = OrderSubmissionRequest(
             symbol=action.symbol,
             side=side,
@@ -882,6 +915,7 @@ class RiskService:
             strategy_name=strategy_name,
             rule_id=rule_code,
             notes=notes,
+            **extra_kwargs,
         )
         return submission
 
