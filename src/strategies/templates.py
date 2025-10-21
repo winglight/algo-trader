@@ -616,8 +616,15 @@ class DomStructureStrategy(StrategyTemplate):
         *,
         level: str = "INFO",
         tone: str = "neutral",
+        details: Mapping[str, Any] | None = None,
     ) -> None:
-        self._telemetry_log(message, level=level, tone=tone, deduplicate=True)
+        self._telemetry_log(
+            message,
+            level=level,
+            tone=tone,
+            details=details,
+            deduplicate=True,
+        )
 
     # ------------------------------------------------------------------
     async def _on_dom_snapshot(self, snapshot: DomSnapshot) -> None:
@@ -701,10 +708,17 @@ class DomStructureStrategy(StrategyTemplate):
         if quantity <= 0.0:
             self._telemetry_status("Default quantity is zero", tone="warning")
             return
-        if not self._passes_risk(side, quantity):
+        risk_permitted, risk_reason = self._passes_risk(side, quantity)
+        if not risk_permitted:
+            message = "Signal blocked by risk controls"
+            details = None
+            if risk_reason:
+                message = f"{message}: {risk_reason}"
+                details = {"risk_reason": risk_reason}
             self._telemetry_status(
-                "Signal blocked by risk controls",
+                message,
                 tone="warning",
+                details=details,
             )
             return
         tick_size = self._tick_size()
@@ -1107,14 +1121,16 @@ class DomStructureStrategy(StrategyTemplate):
         return None
 
     # ------------------------------------------------------------------
-    def _passes_risk(self, side: str, quantity: float) -> bool:
+    def _passes_risk(self, side: str, quantity: float) -> tuple[bool, str | None]:
         engine = self._risk_engine
         if engine is None:
-            return True
+            return True, None
         try:
             order_side = OrderSide(side)
         except ValueError:
-            return False
+            reason = f"Invalid order side: {side!r}"
+            self.logger.info("Risk engine blocked DOM order: %s", reason)
+            return False, reason
         current_position = self._current_position()
         context = OrderEvaluationContext(
             symbol=self.symbol,
@@ -1124,9 +1140,10 @@ class DomStructureStrategy(StrategyTemplate):
         )
         decision: RiskDecision = engine.evaluate_order(context)
         if not decision.permitted:
-            self.logger.info("Risk engine blocked DOM order: %s", decision.reason)
-            return False
-        return True
+            reason = decision.reason or "Risk engine denied order"
+            self.logger.info("Risk engine blocked DOM order: %s", reason)
+            return False, reason
+        return True, decision.reason
 
     # ------------------------------------------------------------------
     def _current_position(self) -> float:

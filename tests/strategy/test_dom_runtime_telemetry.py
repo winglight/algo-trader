@@ -40,7 +40,6 @@ def test_snapshot_initial_state(service: DomRuntimeTelemetryService) -> None:
         "threshold_hits": 0,
         "buy_signals": 0,
         "sell_signals": 0,
-        "trade_signals": 0,
     }
     assert snapshot["data_push"]["last_data_timestamp"] is None
     assert snapshot["data_push"]["status_reason"] == "Awaiting first DOM snapshot"
@@ -67,7 +66,6 @@ def test_record_dom_snapshot_and_counts(
     assert snapshot["summary"]["threshold_hits"] == 1
     assert snapshot["summary"]["buy_signals"] == 1
     assert snapshot["summary"]["sell_signals"] == 1
-    assert snapshot["summary"]["trade_signals"] == 0
     assert snapshot["data_push"]["last_data_timestamp"].endswith("+00:00")
 
 
@@ -163,34 +161,3 @@ def test_record_stop_levels(service: DomRuntimeTelemetryService) -> None:
         "take_profit_enabled": True,
         "take_profit_price": 15.25,
     }
-
-
-def test_record_trade_signal_logs_and_counts(service: DomRuntimeTelemetryService) -> None:
-    service.record_trade_signal(
-        101,
-        side="buy",
-        quantity=2.5,
-        symbol="ES",
-        order_id="ord-1",
-        client_order_id="client-123",
-        command_id="cmd-9",
-        request_metadata={"foo": "bar"},
-        response_metadata={"baz": 1},
-    )
-
-    snapshot = service.snapshot(101)
-    summary = snapshot["summary"]
-    assert summary["trade_signals"] == 1
-
-    logs = snapshot["logs"]
-    assert logs[-1]["message"] == "Trade signal submitted"
-    details = logs[-1]["details"]
-    assert details["side"] == "BUY"
-    assert details["quantity"] == 2.5
-    assert details["symbol"] == "ES"
-    assert details["order_id"] == "ord-1"
-    assert details["client_order_id"] == "client-123"
-    assert details["command_id"] == "cmd-9"
-    assert details["request"] == {"foo": "bar"}
-    assert details["response"] == {"baz": 1}
-
