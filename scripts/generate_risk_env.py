@@ -111,6 +111,7 @@ def _default_content() -> str:
         "RISK_PERFORMANCE_METRICS": performance_metrics,
         "RISK_TRAILING_COOLDOWN": engine_settings.trailing_cooldown_seconds,
         "RISK_DEFAULT_REDUCE_FRACTION": engine_settings.default_reduce_fraction,
+        "RISK_POSITION_EPSILON": engine_settings.position_epsilon,
         "RISK_VIOLATION_EVENT_LEVEL": engine_settings.violation_event_level.value,
         "RISK_WARNING_EVENT_LEVEL": engine_settings.warning_event_level.value,
         "RISK_INFO_EVENT_LEVEL": engine_settings.info_event_level.value,
