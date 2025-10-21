@@ -133,7 +133,25 @@ class _StubHistoricalStorage:
         *,
         timeframe: str = "bar_1m",
     ) -> Path:
-        dataset_dir = self._base_dir / timeframe / f"symbol={symbol}"
+        records = list(bars)
+        bar_date = datetime.now(timezone.utc).date()
+        for record in records:
+            timestamp = None
+            if isinstance(record, Mapping):
+                timestamp = record.get("timestamp")
+            else:
+                timestamp = getattr(record, "timestamp", None)
+            if isinstance(timestamp, datetime):
+                bar_date = timestamp.date()
+                break
+        dataset_dir = (
+            self._base_dir
+            / timeframe
+            / symbol
+            / f"{bar_date.year:04d}"
+            / f"{bar_date.month:02d}"
+            / f"{bar_date.day:02d}"
+        )
         dataset_dir.mkdir(parents=True, exist_ok=True)
         file_path = dataset_dir / "stub.parquet"
         file_path.write_text("stub", encoding="utf-8")
@@ -167,11 +185,15 @@ class _StubBackfillManager(BackfillManager):
 @pytest.fixture()
 def data_app(tmp_path) -> Iterator[Tuple[TestClient, TaskQueue]]:
     market_root = tmp_path / "market-data"
-    (market_root / "bars" / "AAPL").mkdir(parents=True)
-    (market_root / "bars" / "AAPL" / "AAPL_20240101_20240102.parquet").write_text("data")
-    (market_root / "bars" / "AAPL" / "AAPL_20240201.parquet").write_text("data")
-    (market_root / "quotes" / "MSFT").mkdir(parents=True)
-    (market_root / "quotes" / "MSFT" / "MSFT_2024-03-01.parquet").write_text("data")
+    jan_dir = market_root / "bar_1m" / "AAPL" / "2024" / "01" / "01"
+    feb_dir = market_root / "bar_1m" / "AAPL" / "2024" / "02" / "01"
+    jan_dir.mkdir(parents=True)
+    feb_dir.mkdir(parents=True)
+    (jan_dir / "AAPL_20240101_20240102.parquet").write_text("data")
+    (feb_dir / "AAPL_20240201.parquet").write_text("data")
+    quote_dir = market_root / "quotes" / "MSFT" / "2024" / "03" / "01"
+    quote_dir.mkdir(parents=True)
+    (quote_dir / "MSFT_2024-03-01.parquet").write_text("data")
 
     queue = TaskQueue(QueueSettings(name="backfill"))
     catalog = MarketDataCatalog(base_path=market_root)
@@ -1076,7 +1098,7 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
     }
     coverage_payload = {
         "symbol": "ESM4",
-        "storage_root": "/data/dom/symbol=ESM4",
+        "storage_root": "/data/dom/ESM4/2024/06/14",
         "file_count": 4,
         "displayed_files": 1,
         "total_rows": 86400,
@@ -1085,7 +1107,7 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
         "files": [
             {
                 "file": "ESM4_20240614.ndjson",
-                "path": "/data/dom/symbol=ESM4/ESM4_20240614.ndjson",
+                "path": "/data/dom/ESM4/2024/06/14/ESM4_20240614.ndjson",
                 "rows": 43200,
                 "size": 1024,
                 "modified_iso": "2024-06-14T00:05:30+00:00",
@@ -2089,7 +2111,7 @@ def test_optimizer_proxy_routes(
 def test_optimizer_dom_coverage_route_normalizes_summary() -> None:
     available_summary = {
         "symbol": "ESM4",
-        "storage_root": "/data/dom/symbol=ESM4",
+        "storage_root": "/data/dom/ESM4/2024/06/14",
         "file_count": 2,
         "displayed_files": 1,
         "total_rows": 120,
@@ -2098,7 +2120,7 @@ def test_optimizer_dom_coverage_route_normalizes_summary() -> None:
         "files": [
             {
                 "file": "ESM4_20240614.ndjson",
-                "path": "/data/dom/symbol=ESM4/ESM4_20240614.ndjson",
+                "path": "/data/dom/ESM4/2024/06/14/ESM4_20240614.ndjson",
                 "rows": 60,
                 "size": 2048,
                 "modified_iso": "2024-06-14T00:05:00Z",
@@ -2109,7 +2131,7 @@ def test_optimizer_dom_coverage_route_normalizes_summary() -> None:
     }
     missing_summary = {
         "symbol": "NQM4",
-        "storage_root": "/data/dom/symbol=NQM4",
+        "storage_root": "/data/dom/NQM4/2024/06/14",
         "file_count": 0,
         "displayed_files": 0,
         "total_rows": 0,
@@ -2964,7 +2986,7 @@ def test_market_data_catalog_listing(data_app: Tuple[TestClient, TaskQueue]) -> 
 
     filtered = client.get(
         "/data/market/ranges",
-        params={"data_type": "bars", "symbol": "AAPL"},
+        params={"data_type": "bar_1m", "symbol": "AAPL"},
         headers=headers,
     )
     assert filtered.status_code == 200
@@ -2984,7 +3006,7 @@ def test_backfill_job_lifecycle(data_app: Tuple[TestClient, TaskQueue]) -> None:
 
     payload = {
         "symbol": "AAPL",
-        "data_type": "bars",
+        "data_type": "bar_1m",
         "start": "2024-01-01T00:00:00+00:00",
         "end": "2024-01-02T00:00:00+00:00",
         "metadata": {"source": "test"},

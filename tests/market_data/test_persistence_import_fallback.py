@@ -298,8 +298,8 @@ async def test_parquet_worker_falls_back_when_writer_lacks_date_partition_suppor
     await asyncio.sleep(0)
     await worker.shutdown()
 
-    dom_dir = tmp_path / "dom" / "symbol=ES" / "date=2024-05-21"
-    metrics_dir = tmp_path / "dom_metrics" / "symbol=ES" / "date=2024-05-21"
+    dom_dir = tmp_path / "dom" / "ES" / "2024" / "05" / "21"
+    metrics_dir = tmp_path / "dom_metrics" / "ES" / "2024" / "05" / "21"
 
     assert dom_dir.is_dir()
     assert metrics_dir.is_dir()

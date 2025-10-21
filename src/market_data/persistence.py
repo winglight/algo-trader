@@ -460,12 +460,7 @@ class ParquetPersistenceWorker:
         if writer is None:
             return None, partitions
 
-        partition_payload = dict(partitions)
-        date_value = partition_payload.get("date")
-        if date_value is not None and hasattr(writer, "date_partition_name"):
-            partition_payload["date"] = _format_partition_component("date", date_value)
-
-        return writer, partition_payload
+        return writer, dict(partitions)
 
     def _bar_writer_for(self, timeframe: str, symbol: str) -> ParquetWriter | None:
         key = (timeframe, symbol)
@@ -478,7 +473,8 @@ class ParquetPersistenceWorker:
 
         root = self._bars_root or Path(self.settings.base_path)
         timeframe_key = timeframe.replace(" ", "_").replace("/", "-")
-        dataset_dir = root / timeframe_key / _format_partition_component("symbol", symbol)
+        sanitized_symbol = str(symbol).strip().replace("/", "_") or "unknown"
+        dataset_dir = root / timeframe_key / sanitized_symbol
         dataset_dir.mkdir(parents=True, exist_ok=True)
 
         schema = self._bar_schema
@@ -510,7 +506,6 @@ class ParquetPersistenceWorker:
                 self.settings.bar_partition_columns
             ),
             file_prefix="bars",
-            date_partition_name="",
         )
         self._bar_writers[key] = writer
         return writer
@@ -524,7 +519,8 @@ class ParquetPersistenceWorker:
             return None
 
         base_path = self._dom_base_path or Path(self.settings.base_path) / self.settings.dom_subdirectory
-        dataset_dir = base_path / _format_partition_component("symbol", symbol)
+        sanitized_symbol = str(symbol).strip().replace("/", "_") or "unknown"
+        dataset_dir = base_path / sanitized_symbol
         dataset_dir.mkdir(parents=True, exist_ok=True)
 
         schema = self._dom_schema
@@ -560,7 +556,6 @@ class ParquetPersistenceWorker:
                 self.settings.dom_partition_columns
             ),
             file_prefix="dom",
-            date_partition_name="",
         )
         self._dom_writers[symbol] = writer
         return writer
@@ -574,7 +569,8 @@ class ParquetPersistenceWorker:
             return None
 
         base_path = self._dom_metrics_base_path or Path(self.settings.base_path) / "dom_metrics"
-        dataset_dir = base_path / _format_partition_component("symbol", symbol)
+        sanitized_symbol = str(symbol).strip().replace("/", "_") or "unknown"
+        dataset_dir = base_path / sanitized_symbol
         dataset_dir.mkdir(parents=True, exist_ok=True)
 
         schema = self._dom_metrics_schema
@@ -615,7 +611,6 @@ class ParquetPersistenceWorker:
                 self.settings.dom_metrics_partition_columns
             ),
             file_prefix="dom_metrics",
-            date_partition_name="",
         )
         self._dom_metrics_writers[symbol] = writer
         return writer
@@ -778,12 +773,6 @@ def _build_dom_metrics_partitions(subscription: MarketDataSubscription) -> Mappi
 
 def _filtered_partitions(columns: Iterable[str] | Sequence[str]) -> tuple[str, ...]:
     return tuple(column for column in columns if column != "symbol")
-
-
-def _format_partition_component(prefix: str, value: Any) -> str:
-    token = str(value)
-    sanitized = token.replace("/", "_")
-    return f"{prefix}={sanitized}"
 
 
 def _coerce_timestamp(value: Any) -> datetime | None:

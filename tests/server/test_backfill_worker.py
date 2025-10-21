@@ -82,7 +82,15 @@ async def test_backfill_worker_persists_downloaded_bars(tmp_path) -> None:
     finally:
         await worker.stop()
 
-    dataset_dir = tmp_path / "bar_1m" / "symbol=ES"
+    bar_date = start.date()
+    dataset_dir = (
+        tmp_path
+        / "bar_1m"
+        / "ES"
+        / f"{bar_date.year:04d}"
+        / f"{bar_date.month:02d}"
+        / f"{bar_date.day:02d}"
+    )
     files = list(dataset_dir.glob("*.parquet"))
     assert files, "backfill worker did not persist parquet output"
     stored_job = await manager.get_job(job.id)

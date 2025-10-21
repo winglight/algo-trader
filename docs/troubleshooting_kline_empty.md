@@ -24,7 +24,7 @@
 ## 2. 检查是否存在原始 1 秒 K 线数据
 聚合依赖 `HistoricalDataProvider.fetch_bars()` 从本地目录读取 `bar_1s` 数据【F:src/market_data/storage.py†L96-L122】。默认的时间框架是 `bar_1s`，定义在 `MarketDataQueryService` 和路由依赖中【F:src/market_data/query.py†L17-L76】【F:src/market_data/routes/market.py†L19-L33】。
 
-- 检查 `data/market-data/bar_1s/symbol=<SYMBOL>` 目录下是否存在 `.parquet` 文件。
+- 检查 `data/market-data/bar_1s/<SYMBOL>/<YYYY>/<MM>/<DD>` 目录下是否存在 `.parquet` 文件。
 - 如果目录为空，说明还没有缓存 1 秒数据，需要先运行采集或回填流程（例如通过 `HistoricalDataProvider.cache_bars()` 写入数据）。
 
 ## 3. 核对文件时间范围索引

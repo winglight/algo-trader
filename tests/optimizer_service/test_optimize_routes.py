@@ -21,7 +21,15 @@ def _create_dom_files(base: Path) -> None:
         ("2024-05-21", datetime(2024, 5, 21, 9, 15, 0)),
     ]
     for date_label, timestamp in partitions:
-        dom_root = base / "dom" / "symbol=ES" / f"date={date_label}"
+        date_value = timestamp.date()
+        dom_root = (
+            base
+            / "dom"
+            / "ES"
+            / f"{date_value.year:04d}"
+            / f"{date_value.month:02d}"
+            / f"{date_value.day:02d}"
+        )
         dom_root.mkdir(parents=True, exist_ok=True)
         try:
             import pyarrow as pa  # type: ignore[import-not-found]

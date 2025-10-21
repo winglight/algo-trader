@@ -110,9 +110,9 @@ async def test_parquet_persistence_worker_writes_batches(tmp_path) -> None:
     await asyncio.sleep(0)
     await worker.shutdown()
 
-    bars_dir = tmp_path / "bar_1s" / "symbol=ES" / "date=2024-05-21"
-    dom_dir = tmp_path / "dom" / "symbol=ES" / "date=2024-05-21"
-    dom_metrics_dir = tmp_path / "dom_metrics" / "symbol=ES" / "date=2024-05-21"
+    bars_dir = tmp_path / "bar_1s" / "ES" / "2024" / "05" / "21"
+    dom_dir = tmp_path / "dom" / "ES" / "2024" / "05" / "21"
+    dom_metrics_dir = tmp_path / "dom_metrics" / "ES" / "2024" / "05" / "21"
 
     bar_files = list(bars_dir.glob("*.parquet"))
     dom_files = list(dom_dir.glob("*.parquet"))

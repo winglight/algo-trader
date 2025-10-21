@@ -49,7 +49,7 @@ def test_dom_dataset_loader_reads_mid_prices(tmp_path) -> None:
         for idx, ts in enumerate(timestamps)
     ]
 
-    partition = tmp_path / "dom" / "symbol=ES" / "date=2024-05-20"
+    partition = tmp_path / "dom" / "ES" / "2024" / "05" / "20"
     partition.mkdir(parents=True)
     _write_parquet_snapshot(partition / "dom-000.parquet", rows)
 
@@ -113,7 +113,7 @@ def test_dom_dataset_loader_uses_best_prices_when_mid_missing(tmp_path) -> None:
         },
     ]
 
-    partition = tmp_path / "dom" / "symbol=ES" / "date=2024-05-20"
+    partition = tmp_path / "dom" / "ES" / "2024" / "05" / "20"
     partition.mkdir(parents=True)
     _write_parquet_snapshot(partition / "dom-001.parquet", rows)
 
@@ -145,7 +145,7 @@ def test_dom_dataset_loader_errors_when_insufficient_data(tmp_path) -> None:
         for ts in timestamps
     ]
 
-    partition = tmp_path / "dom" / "symbol=ES" / "date=2024-05-20"
+    partition = tmp_path / "dom" / "ES" / "2024" / "05" / "20"
     partition.mkdir(parents=True)
     _write_parquet_snapshot(partition / "dom-002.parquet", rows)
 
@@ -176,7 +176,7 @@ def test_dom_dataset_loader_ignores_corrupted_files(tmp_path) -> None:
         for idx, ts in enumerate(timestamps)
     ]
 
-    partition = tmp_path / "dom" / "symbol=ES" / "date=2024-05-20"
+    partition = tmp_path / "dom" / "ES" / "2024" / "05" / "20"
     partition.mkdir(parents=True)
     _write_parquet_snapshot(partition / "dom-003.parquet", rows)
     (partition / "dom-003.parquet.corrupted").write_bytes(b"not-a-parquet-file")
