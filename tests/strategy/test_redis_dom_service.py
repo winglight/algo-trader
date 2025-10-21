@@ -122,7 +122,7 @@ async def test_redis_dom_service_dispatches_snapshots():
     await service.stop()
 
     assert bootstrapper.released == [("strategy-dom", "ES", None)]
-    assert pubsub.listen_calls == ["market.dom"]
+    assert pubsub.listen_calls == ["market.dom-*"]
 
 
 @pytest.mark.anyio("asyncio")
