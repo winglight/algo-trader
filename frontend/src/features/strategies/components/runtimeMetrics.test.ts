@@ -46,7 +46,9 @@ const runtimeDetail: StrategyRuntimeDetail = {
       subscription: 'depth@binance',
       symbol: 'BTCUSDT',
       last_data_timestamp: '2024-05-01T00:02:03Z',
-      status_reason: '连接正常'
+      status_reason: '连接正常',
+      status_cause: '订阅稳定',
+      status_cause_code: 'subscription_ok'
     },
     stop_levels: {
       stop_loss_enabled: true,
@@ -63,6 +65,8 @@ const domMetrics = buildDomRuntimeMetrics(runtimeDetail);
 assertEqual(domMetrics.isReceivingData, true, 'Receiving state should prefer summary boolean strings');
 assertEqual(domMetrics.receivingReason, '连接正常', 'Receiving reason should resolve from data push state');
 assertEqual(domMetrics.awaitingData, false, 'Awaiting should disable when data is already being received');
+assertEqual(domMetrics.receivingCause, '订阅稳定', 'Receiving cause should resolve from data push state');
+assertEqual(domMetrics.receivingCauseCode, 'subscription_ok', 'Receiving cause code should resolve from data push state');
 assertEqual(domMetrics.dataPushSubscription, 'depth@binance', 'Subscription should read from nested state');
 assertEqual(domMetrics.dataPushSymbol, 'BTCUSDT', 'Symbol should read from nested state');
 assert(domMetrics.dataPushLastTimestamp !== null, 'Last timestamp should parse into human readable form');
@@ -100,8 +104,8 @@ assertEqual(formatReceivingStatus(domMetrics), 'Yes', 'Receiving copy should dis
 const awaitingMetrics = { ...domMetrics, isReceivingData: null, awaitingData: true };
 assertEqual(
   formatReceivingStatus(awaitingMetrics),
-  'Awaiting DOM data… (连接正常)',
-  'Awaiting status should include the reason when present'
+  'Awaiting DOM data… (连接正常 · 订阅稳定)',
+  'Awaiting status should include the reason and cause when present'
 );
 
 const awaitingWithoutReason = { ...domMetrics, isReceivingData: null, awaitingData: true, receivingReason: null };
@@ -116,6 +120,19 @@ assertEqual(
   formatReceivingStatus(stoppedMetrics),
   'No — manual stop',
   'Stopped status should display the stop reason'
+);
+
+const stoppedWithCause = {
+  ...domMetrics,
+  isReceivingData: false,
+  awaitingData: false,
+  receivingReason: '手动暂停',
+  receivingCause: '连接中断'
+};
+assertEqual(
+  formatReceivingStatus(stoppedWithCause),
+  'No — 手动暂停 · 连接中断',
+  'Stopped status should append the receiving cause when available'
 );
 
 const unknownMetrics = { ...domMetrics, isReceivingData: null, awaitingData: false, receivingReason: null };
@@ -153,18 +170,24 @@ assert(
   'Active feed hint should include symbol label'
 );
 assert(dataFeedHint?.includes('最近 20 条'), 'Active feed hint should reference trimmed log count');
+assert(
+  dataFeedHint?.includes('连接正常 · 订阅稳定'),
+  'Active feed hint should combine receiving reason and cause'
+);
 
 const disabledFeedHint = formatDataFeedHint({
   ...domMetrics,
   receivingReason: '手动暂停',
+  receivingCause: '网络重置',
   awaitingData: false,
   isReceivingData: false,
   dataFeedLogs: []
 });
 assertEqual(
   disabledFeedHint,
-  '未接收 · 手动暂停 · 订阅 depth@binance · 标的 BTCUSDT · 上次DOM ' + (domMetrics.dataPushLastTimestamp ?? ''),
-  'Disabled feed hint should surface inactive state and reason'
+  '未接收 · 手动暂停 · 网络重置 · 订阅 depth@binance · 标的 BTCUSDT · 上次DOM ' +
+    (domMetrics.dataPushLastTimestamp ?? ''),
+  'Disabled feed hint should surface inactive state, reason, and cause'
 );
 
 const duplicateSnapshotLogs: StrategyRuntimeDetail = {

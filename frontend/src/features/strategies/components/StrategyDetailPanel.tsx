@@ -28,6 +28,7 @@ import {
 } from '@store/thunks/strategies';
 import type { RequestStatus } from '@store/slices/strategiesSlice';
 import { addToast } from '@store/slices/toastSlice';
+import { startMarketSubscription } from '@services/marketApi';
 import styles from './StrategyDetailPanel.module.css';
 import { buildSparklinePath, buildMonthCells } from './visualUtils';
 import {
@@ -275,6 +276,56 @@ const RUNTIME_LOG_LEVEL_CLASS: Record<RuntimeLogTone, string> = {
   success: styles.runtimeLogLevelSuccess,
   debug: styles.runtimeLogLevelDebug,
   neutral: styles.runtimeLogLevelInfo
+};
+
+const BROKEN_SUBSCRIPTION_CAUSE_CODES = new Set([
+  'subscription_lost',
+  'subscription_dropped',
+  'subscription_missing',
+  'subscription_inactive',
+  'subscription_error',
+  'subscription_failed',
+  'subscription_broken'
+]);
+
+const normalizeDescriptor = (value: string | null | undefined): string =>
+  typeof value === 'string' ? value.trim().toLowerCase() : '';
+
+const isBrokenSubscriptionCause = (causeCode: string | null, cause: string | null): boolean => {
+  const normalizedCode = normalizeDescriptor(causeCode);
+  if (normalizedCode) {
+    if (BROKEN_SUBSCRIPTION_CAUSE_CODES.has(normalizedCode)) {
+      return true;
+    }
+    if (normalizedCode.includes('subscription')) {
+      const hasFailureKeyword = ['lost', 'drop', 'error', 'fail', 'broken', 'inactive', 'missing'].some((keyword) =>
+        normalizedCode.includes(keyword)
+      );
+      if (hasFailureKeyword) {
+        return true;
+      }
+    }
+  }
+
+  const normalizedCause = normalizeDescriptor(cause);
+  if (normalizedCause) {
+    if (
+      (normalizedCause.includes('订阅') &&
+        (normalizedCause.includes('失') ||
+          normalizedCause.includes('断') ||
+          normalizedCause.includes('中断') ||
+          normalizedCause.includes('掉线') ||
+          normalizedCause.includes('异常'))) ||
+      (normalizedCause.includes('subscription') &&
+        ['lost', 'drop', 'error', 'fail', 'broken', 'inactive', 'missing'].some((keyword) =>
+          normalizedCause.includes(keyword)
+        ))
+    ) {
+      return true;
+    }
+  }
+
+  return false;
 };
 
 const formatNumber = (value: MetricValue, fractionDigits = 2): string => {
@@ -731,6 +782,7 @@ function StrategyDetailPanel({
   const [candlesInterval, setCandlesInterval] = useState<string>('5m');
   const [candlesIncludeDom, setCandlesIncludeDom] = useState<boolean>(false);
   const [candlesIncludeTrend, setCandlesIncludeTrend] = useState<boolean>(true);
+  const [resubscribePending, setResubscribePending] = useState<boolean>(false);
 
   const detail: StrategyDetailSummary | null = useAppSelector((state) =>
     strategy?.id ? state.strategies.details[strategy.id] ?? null : null
@@ -750,6 +802,7 @@ function StrategyDetailPanel({
   const runtimeError = useAppSelector((state) =>
     strategy?.id ? state.strategies.runtimeError[strategy.id] : undefined
   );
+  const authToken = useAppSelector((state) => state.auth?.token ?? null);
   const riskSettings: StrategyRiskSettings | null = useAppSelector((state) =>
     strategy?.id ? state.strategies.risk[strategy.id] ?? null : null
   );
@@ -1045,6 +1098,98 @@ function StrategyDetailPanel({
 
   const domRuntimeMetrics = useDomRuntimeMetrics(runtimeDetail);
   const runtimeLogHintText = formatDataFeedHint(domRuntimeMetrics);
+  const receivingHintText = runtimeLogHintText;
+  const resubscribeSymbol = useMemo(() => {
+    const metricSymbol = domRuntimeMetrics.dataPushSymbol;
+    if (typeof metricSymbol === 'string') {
+      const trimmedMetric = metricSymbol.trim();
+      if (trimmedMetric) {
+        return trimmedMetric;
+      }
+    }
+
+    const summaryCandidate = summarySymbol.trim();
+    if (summaryCandidate) {
+      return summaryCandidate;
+    }
+
+    const baselineSymbol =
+      typeof baselineSummary.symbol === 'string' ? baselineSummary.symbol.trim() : '';
+    if (baselineSymbol) {
+      return baselineSymbol;
+    }
+
+    const fallbackSymbol = typeof strategy?.symbol === 'string' ? strategy.symbol.trim() : '';
+    return fallbackSymbol;
+  }, [domRuntimeMetrics.dataPushSymbol, summarySymbol, baselineSummary.symbol, strategy?.symbol]);
+
+  const receivingResubscribeEligible = useMemo(
+    () => isBrokenSubscriptionCause(domRuntimeMetrics.receivingCauseCode, domRuntimeMetrics.receivingCause),
+    [domRuntimeMetrics.receivingCauseCode, domRuntimeMetrics.receivingCause]
+  );
+
+  const handleResubscribe = useCallback(async () => {
+    if (resubscribePending) {
+      return;
+    }
+    if (!receivingResubscribeEligible) {
+      dispatch(
+        addToast({
+          message: '当前订阅状态无需重新订阅。',
+          variant: 'info',
+          preventDuplicates: true
+        })
+      );
+      return;
+    }
+    if (!authToken) {
+      dispatch(
+        addToast({
+          message: '缺少访问令牌，无法重新订阅。',
+          variant: 'error',
+          preventDuplicates: true
+        })
+      );
+      return;
+    }
+    if (!resubscribeSymbol) {
+      dispatch(
+        addToast({
+          message: '当前策略缺少订阅标的，无法重新订阅。',
+          variant: 'error',
+          preventDuplicates: true
+        })
+      );
+      return;
+    }
+
+    setResubscribePending(true);
+    try {
+      await startMarketSubscription(authToken, { symbol: resubscribeSymbol, enable_dom: true });
+      dispatch(
+        addToast({
+          message: `已重新请求 DOM 订阅：${resubscribeSymbol}`,
+          variant: 'success'
+        })
+      );
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : '未知错误';
+      dispatch(
+        addToast({
+          message: `重新订阅失败：${detail}`,
+          variant: 'error'
+        })
+      );
+    } finally {
+      setResubscribePending(false);
+    }
+  }, [
+    authToken,
+    dispatch,
+    receivingResubscribeEligible,
+    resubscribePending,
+    resubscribeSymbol
+  ]);
 
   const performanceSummary = useMemo(
     () => performance?.summary ?? {},
@@ -1957,6 +2102,21 @@ function StrategyDetailPanel({
                   >
                     {formatReceivingStatus(domRuntimeMetrics)}
                   </div>
+                  {receivingHintText ? (
+                    <div className={styles.runtimeMetricHint}>{receivingHintText}</div>
+                  ) : null}
+                  {receivingResubscribeEligible ? (
+                    <div className={styles.runtimeMetricActions}>
+                      <button
+                        type="button"
+                        className={styles.resubscribeButton}
+                        onClick={handleResubscribe}
+                        disabled={resubscribePending}
+                      >
+                        {resubscribePending ? '重新订阅中…' : '重新订阅'}
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
                 <div className={styles.runtimeMetric}>
                   <div className={styles.runtimeMetricLabel}>执行器</div>
