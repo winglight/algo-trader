@@ -1,0 +1,98 @@
+import asyncio
+from dataclasses import dataclass
+
+import pytest
+
+from src.common.market_data.bootstrap import SubscriptionReleaseResult
+from src.risk.models import RiskRule
+from src.risk_service.config import RiskServiceSettings
+from src.risk_service.service import RiskService
+from src.server.market_data import MarketDataServiceUnavailable
+
+
+@dataclass
+class _EnsureResult:
+    success: bool
+    subscription_id: str | None = None
+    attempts: int = 1
+    error: Exception | None = None
+
+
+class SlowBootstrapper:
+    def __init__(self) -> None:
+        self.ensure_called = asyncio.Event()
+        self._resume = asyncio.Event()
+
+    async def ensure_subscription(self, owner_id, symbol, timeframe, throttles, metadata=None):
+        self.ensure_called.set()
+        await self._resume.wait()
+        return _EnsureResult(success=True, subscription_id=f"{symbol}:{timeframe or 'none'}")
+
+    async def release_subscription(self, owner_id, symbol, timeframe):
+        return SubscriptionReleaseResult(success=True, subscription_id=None, attempts=1)
+
+    def resume(self) -> None:
+        self._resume.set()
+
+
+class FailingBootstrapper:
+    def __init__(self) -> None:
+        self.ensure_calls = 0
+
+    async def ensure_subscription(self, owner_id, symbol, timeframe, throttles, metadata=None):
+        self.ensure_calls += 1
+        raise MarketDataServiceUnavailable("service unavailable")
+
+    async def release_subscription(self, owner_id, symbol, timeframe):
+        return SubscriptionReleaseResult(success=True, subscription_id=None, attempts=1)
+
+
+@pytest.mark.asyncio
+async def test_rule_update_does_not_wait_for_slow_subscription():
+    settings = RiskServiceSettings(market_data_retry_interval_seconds=0.01)
+    service = RiskService(settings=settings)
+    helper = SlowBootstrapper()
+    service.configure_market_data_helper(helper, owner_id="risk-service")
+
+    rule = RiskRule(id="slow", symbol="ES")
+
+    result = await asyncio.wait_for(service.upsert_rule(rule), timeout=0.1)
+    assert result.id == "slow"
+    await asyncio.wait_for(helper.ensure_called.wait(), timeout=0.1)
+
+    await service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_rule_update_suppresses_service_unavailable_error_and_retries():
+    settings = RiskServiceSettings(market_data_retry_interval_seconds=0.01)
+    service = RiskService(settings=settings)
+    helper = FailingBootstrapper()
+    service.configure_market_data_helper(helper, owner_id="risk-service")
+
+    rule = RiskRule(id="fail", symbol="CL")
+
+    result = await service.upsert_rule(rule)
+    assert result.id == "fail"
+
+    def _failure_recorded() -> bool:
+        metrics = service.service_health_metrics()
+        return metrics.get("failures", 0) >= 1
+
+    await asyncio.wait_for(_wait_for_condition(_failure_recorded), timeout=0.5)
+    assert helper.ensure_calls >= 1
+    refresh_task = service._subscription_refresh_task
+    assert refresh_task is not None and not refresh_task.done()
+
+    def _retry_recorded() -> bool:
+        metrics = service.service_health_metrics()
+        return metrics.get("retries", 0) >= 1
+
+    await asyncio.wait_for(_wait_for_condition(_retry_recorded), timeout=0.5)
+
+    await service.shutdown()
+
+
+async def _wait_for_condition(predicate, *, interval: float = 0.01) -> None:
+    while not predicate():
+        await asyncio.sleep(interval)
