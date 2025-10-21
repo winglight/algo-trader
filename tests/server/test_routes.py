@@ -2628,12 +2628,14 @@ def test_orders_settings_websocket_defaults() -> None:
     settings = AppSettings(orders_service_url="http://orders-service/api")
     assert "orders.status" in settings.websocket_channels
     assert "orders.fill" in settings.websocket_channels
+    assert "orders.snapshot" in settings.websocket_channels
 
     mappings = {
         mapping.source: mapping.target for mapping in settings.websocket_channel_mappings
     }
     assert mappings["orders.status"] == "orders.status"
     assert mappings["orders.fill"] == "orders.fill"
+    assert mappings["orders.snapshot"] == "orders.snapshot"
 
 
 def test_market_data_settings_websocket_defaults() -> None:
