@@ -22,6 +22,7 @@ export interface RiskRuleEditorContext {
   quantity?: number | null;
   direction?: 'long' | 'short' | null;
   leverage?: number | null;
+  multiplier?: number | null;
   recommended?: RiskRuleRecommendations | null;
 }
 
@@ -339,6 +340,7 @@ function RiskRuleEditorModal({
   const basePrice = context?.basePrice ?? null;
   const quantity = context?.quantity ?? null;
   const direction = context?.direction ?? null;
+  const multiplier = context?.multiplier ?? null;
   const leverageLabel = formatLeverage(context?.leverage);
   const recommended = context?.recommended ?? null;
   const effectiveSymbol =
@@ -544,26 +546,72 @@ function RiskRuleEditorModal({
       return null;
     }
     if (stopLossPriceValue != null) {
-      const pnl = computeExpectedPnl(basePrice, stopLossPriceValue, quantity, direction);
+      const pnl = computeExpectedPnl(
+        basePrice,
+        stopLossPriceValue,
+        quantity,
+        direction,
+        multiplier
+      );
       if (pnl != null) {
         return pnl;
       }
     }
+    if (
+      stopLossOffsetValue != null &&
+      Number.isFinite(stopLossOffsetValue) &&
+      quantity != null &&
+      Number.isFinite(quantity) &&
+      (direction === 'long' || direction === 'short')
+    ) {
+      return computeExpectedPnl(0, stopLossOffsetValue, quantity, direction, multiplier);
+    }
     return stopLossOffsetValue;
-  }, [basePrice, direction, form.type, quantity, stopLossOffsetValue, stopLossPriceValue]);
+  }, [
+    basePrice,
+    direction,
+    form.type,
+    multiplier,
+    quantity,
+    stopLossOffsetValue,
+    stopLossPriceValue
+  ]);
 
   const takeProfitPreview = useMemo(() => {
     if (form.type !== 'fixed') {
       return null;
     }
     if (takeProfitPriceValue != null) {
-      const pnl = computeExpectedPnl(basePrice, takeProfitPriceValue, quantity, direction);
+      const pnl = computeExpectedPnl(
+        basePrice,
+        takeProfitPriceValue,
+        quantity,
+        direction,
+        multiplier
+      );
       if (pnl != null) {
         return pnl;
       }
     }
+    if (
+      takeProfitOffsetValue != null &&
+      Number.isFinite(takeProfitOffsetValue) &&
+      quantity != null &&
+      Number.isFinite(quantity) &&
+      (direction === 'long' || direction === 'short')
+    ) {
+      return computeExpectedPnl(0, takeProfitOffsetValue, quantity, direction, multiplier);
+    }
     return takeProfitOffsetValue;
-  }, [basePrice, direction, form.type, quantity, takeProfitOffsetValue, takeProfitPriceValue]);
+  }, [
+    basePrice,
+    direction,
+    form.type,
+    multiplier,
+    quantity,
+    takeProfitOffsetValue,
+    takeProfitPriceValue
+  ]);
 
   const stopLossValueClass = clsx(
     styles.previewValue,
