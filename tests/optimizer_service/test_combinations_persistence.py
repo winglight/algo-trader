@@ -60,10 +60,12 @@ async def test_complete_task_persists_combinations_and_cleanup(tmp_path, monkeyp
         {
             "index": 1,
             "parameters": {"alpha": 0.1},
+            "score": 0.88,
             "metrics": {
                 "sharpe_ratio": 1.2,
                 "max_drawdown": -0.05,
                 "total_return": 0.25,
+                "win_rate": 0.6,
                 "horizon_statistics": {
                     "5m": {"average_return": 0.02, "total_return": 0.14},
                     "1h": {"average_return": 0.03, "total_return": 0.30},
@@ -77,6 +79,7 @@ async def test_complete_task_persists_combinations_and_cleanup(tmp_path, monkeyp
                 "sharpe_ratio": 1.0,
                 "max_drawdown": -0.03,
                 "total_return": 0.35,
+                "win_rate": 0.55,
                 "horizon_statistics": {
                     "5m": {"average_return": 0.018, "total_return": 0.12},
                     "1h": {"average_return": 0.028, "total_return": 0.24},
@@ -112,6 +115,8 @@ async def test_complete_task_persists_combinations_and_cleanup(tmp_path, monkeyp
     assert first["job_id"] == "job-123"
     assert first["summary_best_score"] == pytest.approx(0.95)
     assert first["task_best_score"] == pytest.approx(0.95)
+    assert first["metric_score"] == pytest.approx(0.88)
+    assert first["metric_hit_rate"] == pytest.approx(0.6)
     assert first["5m-average_return"] == pytest.approx(0.02)
     assert first["1h-total_return"] == pytest.approx(0.30)
 
