@@ -28,6 +28,7 @@ export interface RiskRulePayload {
   id?: string;
   rule_id?: string;
   symbol?: string | null;
+  db_id?: number | null;
   enabled: boolean;
   position_limit?: {
     max_net?: number | null;
@@ -234,8 +235,12 @@ export const mapRiskRule = (
 ): RiskRuleItem => {
   const trailing = payload.trailing_stop ?? null;
   const atrConfig = toAtrConfig(payload.atr_params ?? null);
+  const dbId = payload.db_id ?? null;
   const ruleId =
-    payload.id ?? payload.rule_id ?? payload.symbol ?? `rule-${Math.random().toString(36).slice(2, 10)}`;
+    payload.id ??
+    payload.rule_id ??
+    payload.symbol ??
+    (dbId != null ? String(dbId) : `rule-${Math.random().toString(36).slice(2, 10)}`);
   const metrics = toRuleMetrics(metricsMap?.[ruleId]);
   const maxTimeSpanRaw = payload.max_time_span ?? null;
   let maxTimeSpan: string | null = null;
@@ -256,6 +261,7 @@ export const mapRiskRule = (
   const atrMultiplier = trailing?.atr_multiplier ?? atrConfig?.multiplierSl ?? null;
   return {
     id: ruleId,
+    dbId,
     symbol: payload.symbol ?? null,
     type,
     enabled: payload.enabled,
@@ -352,6 +358,7 @@ export interface RiskRuleAtrConfigInput {
 
 export interface UpsertRiskRuleInput {
   ruleId?: string;
+  dbId?: number | null;
   symbol?: string | null;
   enabled: boolean;
   type: 'fixed' | 'trailing' | 'atr_trailing';
@@ -489,6 +496,7 @@ const serializeRiskRuleRequest = (input: UpsertRiskRuleInput): RiskRulePayload =
   return {
     id: input.ruleId ?? undefined,
     symbol: input.symbol ?? null,
+    db_id: input.dbId ?? null,
     enabled: input.enabled,
     position_limit: positionLimit,
     loss_limit: lossLimit,
