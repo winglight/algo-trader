@@ -339,9 +339,33 @@ class MarketDataSubscriptionBootstrapper:
             error=error,
         )
 
+    async def refresh_dom_snapshot(
+        self,
+        owner_id: str,
+        symbol: str,
+        timeframe: str | None,
+    ) -> Mapping[str, Any] | None:
+        normalized_symbol = symbol.strip().upper()
+        key = _SubscriptionKey(owner_id=owner_id, symbol=normalized_symbol, timeframe=timeframe)
+        async with self._lock:
+            record = self._subscriptions.get(key)
+            subscription_id = record.subscription_id if record is not None else None
+        if subscription_id is None:
+            return None
+
+        async def _refresh() -> Mapping[str, Any]:
+            response = await self._client.fetch_latest_dom(subscription_id)
+            return response.model_dump()
+
+        success, payload, _attempts, _error = await self._execute_with_retry(_refresh)
+        if not success or payload is None:
+            return None
+        payload.setdefault("subscription_id", subscription_id)
+        payload.setdefault("symbol", normalized_symbol)
+        return payload
+
     async def aclose(self) -> None:
         """Close the underlying HTTP client when the bootstrapper owns it."""
 
         if self._owns_client:
             await self._client.aclose()
-
