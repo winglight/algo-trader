@@ -27,7 +27,8 @@ const statusOptions: Array<{ value: 'all' | OrderItem['status']; label: string }
   { value: 'pending', label: '待触发' },
   { value: 'filled', label: '已成交' },
   { value: 'cancelled', label: '已撤销' },
-  { value: 'rejected', label: '拒单' }
+  { value: 'rejected', label: '拒单' },
+  { value: 'inactive', label: '已失效' }
 ];
 
 const formatTimestamp = (value: string | undefined): string => {
