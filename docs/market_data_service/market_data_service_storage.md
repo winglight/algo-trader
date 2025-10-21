@@ -1,7 +1,7 @@
 # Market Data 服务本地索引、持久化与补数协作实现说明
 
 ## 1. 目标
-- 将订阅侧采集到的 1 秒 K 线、盘口深度等快照按 `data/market-data/<timeframe>/symbol=<symbol>`（K 线）与 `data/market-data/dom/symbol=<symbol>` 目录规范持久化为 Parquet 文件。
+- 将订阅侧采集到的 1 秒 K 线、盘口深度等快照按 `data/market-data/<timeframe>/<symbol>/<YYYY>/<MM>/<DD>`（K 线）与 `data/market-data/dom/<symbol>/<YYYY>/<MM>/<DD>` 目录规范持久化为 Parquet 文件。
 - 提供本地文件索引能力，快速获知各数据类型、各标的的可用时间范围与磁盘占用，为补数与 API 查询提供依据。
 - 基于索引信息识别缺失区间并投递补数任务，保持本地缓存与远端行情源之间的一致性。
 
@@ -27,7 +27,7 @@
 - 主程序的 `MarketDataBackfillWorker` 会订阅同名队列，根据 `.env` 中的 `BACKFILL_QUEUE_NAME` 将任务交给 Market Data 服务执行并将结果写入
   `data/market-data`，随后刷新目录索引。
 
-- 实时订阅写入：K 线存于 `data/market-data/<timeframe>/symbol=<symbol>/`，盘口数据存于 `data/market-data/dom/symbol=<symbol>/`。
+- 实时订阅写入：K 线存于 `data/market-data/<timeframe>/<symbol>/<YYYY>/<MM>/<DD>/`，盘口数据存于 `data/market-data/dom/<symbol>/<YYYY>/<MM>/<DD>/`。
 - 文件命名：`<start>-<end>.parquet`，其中 `<start>`、`<end>` 使用 UTC，格式 `YYYYmmddTHHMMSS`。
 - 所有时间字段统一存储为带时区（UTC）的 `timestamp[us]`，避免本地化转换误差。
 

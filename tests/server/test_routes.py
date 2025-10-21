@@ -135,9 +135,31 @@ class _StubHistoricalStorage:
     ) -> Path:
         sanitized = symbol.replace("/", "_")
         dataset_root = self._base_dir / timeframe
-        dataset_dir = dataset_root / sanitized
-        dataset_dir.mkdir(parents=True, exist_ok=True)
-        file_path = dataset_dir / "stub.parquet"
+        bar_list = list(bars)
+        if not bar_list:
+            raise AssertionError("cache_bars received an empty bar collection")
+
+        timestamp = None
+        for entry in bar_list:
+            candidate = getattr(entry, "timestamp", None)
+            if candidate is None and isinstance(entry, Mapping):
+                candidate = entry.get("timestamp")
+            if candidate is not None:
+                timestamp = candidate
+                break
+
+        if timestamp is None:
+            raise AssertionError("cache_bars could not determine a partition date")
+
+        if isinstance(timestamp, datetime) and timestamp.tzinfo is None:
+            timestamp = timestamp.replace(tzinfo=timezone.utc)
+
+        if not isinstance(timestamp, datetime):
+            raise AssertionError("cache_bars expected datetime timestamps")
+
+        partition_dir = dataset_root / sanitized / timestamp.strftime("%Y/%m/%d")
+        partition_dir.mkdir(parents=True, exist_ok=True)
+        file_path = partition_dir / "stub.parquet"
         file_path.write_text("stub", encoding="utf-8")
         return file_path
 
@@ -169,11 +191,14 @@ class _StubBackfillManager(BackfillManager):
 @pytest.fixture()
 def data_app(tmp_path) -> Iterator[Tuple[TestClient, TaskQueue]]:
     market_root = tmp_path / "market-data"
-    (market_root / "bars" / "AAPL").mkdir(parents=True)
-    (market_root / "bars" / "AAPL" / "AAPL_20240101_20240102.parquet").write_text("data")
-    (market_root / "bars" / "AAPL" / "AAPL_20240201.parquet").write_text("data")
-    (market_root / "quotes" / "MSFT").mkdir(parents=True)
-    (market_root / "quotes" / "MSFT" / "MSFT_2024-03-01.parquet").write_text("data")
+    (market_root / "bars" / "AAPL" / "2024" / "01" / "01").mkdir(parents=True)
+    (market_root / "bars" / "AAPL" / "2024" / "01" / "01" / "AAPL_20240101_20240102.parquet").write_text(
+        "data"
+    )
+    (market_root / "bars" / "AAPL" / "2024" / "02" / "01").mkdir(parents=True)
+    (market_root / "bars" / "AAPL" / "2024" / "02" / "01" / "AAPL_20240201.parquet").write_text("data")
+    (market_root / "quotes" / "MSFT" / "2024" / "03" / "01").mkdir(parents=True)
+    (market_root / "quotes" / "MSFT" / "2024" / "03" / "01" / "MSFT_2024-03-01.parquet").write_text("data")
 
     queue = TaskQueue(QueueSettings(name="backfill"))
     catalog = MarketDataCatalog(base_path=market_root)
