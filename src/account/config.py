@@ -46,6 +46,7 @@ class AccountServiceSettings:
     service_registry_url: str | None = None
     service_registry_key: str = "services:registry"
     service_registry_heartbeat: float = 30.0
+    service_registry_registration_attempts: int = 10
     service_registry_restart_mode: str | None = None
     service_registry_docker_container: str | None = None
     service_registry_docker_host: str | None = None
@@ -113,6 +114,7 @@ def load_account_example_defaults() -> dict[str, str]:
         "ACCOUNT_SERVICE_REGISTRY_URL": defaults.service_registry_url,
         "ACCOUNT_SERVICE_REGISTRY_KEY": defaults.service_registry_key,
         "ACCOUNT_SERVICE_REGISTRY_HEARTBEAT": defaults.service_registry_heartbeat,
+        "ACCOUNT_SERVICE_REGISTRY_REGISTRATION_ATTEMPTS": defaults.service_registry_registration_attempts,
         "ACCOUNT_SERVICE_REGISTRY_RESTART_MODE": defaults.service_registry_restart_mode,
         "ACCOUNT_SERVICE_REGISTRY_DOCKER_CONTAINER": defaults.service_registry_docker_container,
         "ACCOUNT_SERVICE_REGISTRY_DOCKER_HOST": defaults.service_registry_docker_host,
@@ -229,6 +231,12 @@ def load_account_settings(env: Mapping[str, object] | None = None) -> AccountSer
             str(defaults.service_registry_heartbeat),
         )
     )
+    service_registry_registration_attempts = int(
+        env_map.get(
+            "ACCOUNT_SERVICE_REGISTRY_REGISTRATION_ATTEMPTS",
+            str(defaults.service_registry_registration_attempts),
+        )
+    )
     service_registry_restart_mode = env_map.get(
         "ACCOUNT_SERVICE_REGISTRY_RESTART_MODE",
         defaults.service_registry_restart_mode or "",
@@ -273,6 +281,7 @@ def load_account_settings(env: Mapping[str, object] | None = None) -> AccountSer
         service_registry_url=service_registry_url,
         service_registry_key=service_registry_key,
         service_registry_heartbeat=service_registry_heartbeat,
+        service_registry_registration_attempts=service_registry_registration_attempts,
         service_registry_restart_mode=service_registry_restart_mode,
         service_registry_docker_container=service_registry_docker_container,
         service_registry_docker_host=service_registry_docker_host,

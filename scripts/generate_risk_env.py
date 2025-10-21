@@ -123,6 +123,7 @@ def _default_content() -> str:
         "RISK_SERVICE_REGISTRY_URL": service_settings.service_registry_url or "",
         "RISK_SERVICE_REGISTRY_KEY": service_settings.service_registry_key,
         "RISK_SERVICE_REGISTRY_HEARTBEAT": service_settings.service_registry_heartbeat,
+        "RISK_SERVICE_REGISTRY_REGISTRATION_ATTEMPTS": service_settings.service_registry_registration_attempts,
         "MARIADB_ECHO": mariadb_echo_normalised,
     }
 

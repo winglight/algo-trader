@@ -51,6 +51,7 @@ class OrdersServiceSettings:
     service_registry_url: str | None = None
     service_registry_key: str = "services:registry"
     service_registry_heartbeat: float = 30.0
+    service_registry_registration_attempts: int = 10
     service_registry_restart_mode: str | None = None
     service_registry_docker_container: str | None = None
     service_registry_docker_host: str | None = None
@@ -102,6 +103,7 @@ def _load_orders_env_defaults() -> Mapping[str, str]:
         "ORDERS_SERVICE_REGISTRY_URL": defaults.service_registry_url,
         "ORDERS_SERVICE_REGISTRY_KEY": defaults.service_registry_key,
         "ORDERS_SERVICE_REGISTRY_HEARTBEAT": defaults.service_registry_heartbeat,
+        "ORDERS_SERVICE_REGISTRY_REGISTRATION_ATTEMPTS": defaults.service_registry_registration_attempts,
         "ORDERS_SERVICE_REGISTRY_RESTART_MODE": defaults.service_registry_restart_mode,
         "ORDERS_SERVICE_REGISTRY_DOCKER_CONTAINER": defaults.service_registry_docker_container,
         "ORDERS_SERVICE_REGISTRY_DOCKER_HOST": defaults.service_registry_docker_host,
@@ -225,6 +227,12 @@ def load_orders_settings(
             env_map.get(
                 "ORDERS_SERVICE_REGISTRY_HEARTBEAT",
                 str(defaults.service_registry_heartbeat),
+            )
+        ),
+        service_registry_registration_attempts=int(
+            env_map.get(
+                "ORDERS_SERVICE_REGISTRY_REGISTRATION_ATTEMPTS",
+                str(defaults.service_registry_registration_attempts),
             )
         ),
         service_registry_restart_mode=(

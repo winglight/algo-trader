@@ -120,6 +120,7 @@ _FIELD_TO_ENV_KEY = {
     "service_registry_url": "RISK_SERVICE_REGISTRY_URL",
     "service_registry_key": "RISK_SERVICE_REGISTRY_KEY",
     "service_registry_heartbeat": "RISK_SERVICE_REGISTRY_HEARTBEAT",
+    "service_registry_registration_attempts": "RISK_SERVICE_REGISTRY_REGISTRATION_ATTEMPTS",
     "market_data_channel_prefix": "MARKET_DATA_REDIS_CHANNEL_PREFIX",
     "market_data_dom_channel": "MARKET_DATA_REDIS_DOM_CHANNEL",
     "market_data_ticker_channel": "MARKET_DATA_REDIS_TICKER_CHANNEL",

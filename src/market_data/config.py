@@ -48,6 +48,7 @@ _MARKET_DATA_API_BASELINE: Mapping[str, object] = {
     "service_registry_url": None,
     "service_registry_key": "services:registry",
     "service_registry_heartbeat": 30.0,
+    "service_registry_registration_attempts": 10,
     "service_registry_restart_mode": None,
     "service_registry_docker_container": None,
     "service_registry_docker_host": None,
@@ -159,6 +160,7 @@ def _load_market_data_env_defaults() -> Mapping[str, str]:
         "MARKET_DATA_SERVICE_REGISTRY_URL": "",
         "MARKET_DATA_SERVICE_REGISTRY_KEY": "services:registry",
         "MARKET_DATA_SERVICE_REGISTRY_HEARTBEAT": "30.0",
+        "MARKET_DATA_SERVICE_REGISTRY_REGISTRATION_ATTEMPTS": "10",
         "MARKET_DATA_SERVICE_REGISTRY_RESTART_MODE": "",
         "MARKET_DATA_SERVICE_REGISTRY_DOCKER_CONTAINER": "",
         "MARKET_DATA_SERVICE_REGISTRY_DOCKER_HOST": "",
@@ -276,6 +278,10 @@ def _resolve_market_data_api_settings(
         env.get("MARKET_DATA_SERVICE_REGISTRY_HEARTBEAT"),
         default=float(defaults["service_registry_heartbeat"]),
     )
+    service_registry_registration_attempts = _coerce_int(
+        env.get("MARKET_DATA_SERVICE_REGISTRY_REGISTRATION_ATTEMPTS"),
+        default=int(defaults.get("service_registry_registration_attempts", 10)),
+    )
     service_registry_restart_mode = (
         env.get(
             "MARKET_DATA_SERVICE_REGISTRY_RESTART_MODE",
@@ -319,6 +325,7 @@ def _resolve_market_data_api_settings(
         "service_registry_url": service_registry_url,
         "service_registry_key": service_registry_key,
         "service_registry_heartbeat": service_registry_heartbeat,
+        "service_registry_registration_attempts": service_registry_registration_attempts,
         "service_registry_restart_mode": service_registry_restart_mode,
         "service_registry_docker_container": service_registry_docker_container,
         "service_registry_docker_host": service_registry_docker_host,
@@ -675,6 +682,11 @@ class MarketDataApiSettings:
     service_registry_heartbeat: float = field(
         default_factory=lambda: float(
             _market_data_api_defaults()["service_registry_heartbeat"]
+        )
+    )
+    service_registry_registration_attempts: int = field(
+        default_factory=lambda: int(
+            _market_data_api_defaults()["service_registry_registration_attempts"]
         )
     )
     service_registry_restart_mode: str | None = field(
