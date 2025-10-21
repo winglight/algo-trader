@@ -848,6 +848,13 @@ class RiskService:
 
         await self._process_order_queue(client)
 
+        close_rule_ids: set[str] = set()
+        for event in events:
+            if any(action.action is RiskActionType.CLOSE_POSITION for action in event.actions):
+                close_rule_ids.add(event.rule_id)
+        for rule_id in close_rule_ids:
+            await self._deactivate_rule_after_exit(rule_id)
+
     def _build_order_submission(
         self,
         event: RiskEvent,
@@ -922,6 +929,25 @@ class RiskService:
             **extra_kwargs,
         )
         return submission
+
+    async def _deactivate_rule_after_exit(self, rule_id: str) -> None:
+        disabled_symbol: str | None = None
+        async with self._lock:
+            rule = self.engine.get_rule(rule_id)
+            if rule is None or not rule.enabled:
+                return
+            pending = replace(rule, enabled=False)
+            stored = pending
+            if self._repository is not None:
+                stored = await self._repository.upsert_rule(pending)
+            self.engine.upsert_rule(stored)
+            disabled_symbol = stored.symbol
+        self._request_market_data_refresh()
+        LOGGER.info(
+            "Deactivated risk rule after exit order | rule_id=%s symbol=%s",
+            rule_id,
+            disabled_symbol,
+        )
 
     @staticmethod
     def _derive_risk_order_code(event: RiskEvent, action: RiskAction) -> str:
