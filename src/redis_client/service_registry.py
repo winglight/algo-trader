@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import random
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Mapping
@@ -84,41 +85,156 @@ class ServiceRegistrationConfig:
 class ServiceRegistrar:
     """Persist service registration details to Redis and keep them fresh."""
 
-    def __init__(self, manager: RedisClientManager, config: ServiceRegistrationConfig) -> None:
+    def __init__(
+        self,
+        manager: RedisClientManager,
+        config: ServiceRegistrationConfig,
+        *,
+        retry_attempts: int | None = None,
+        retry_initial_delay: float = 0.5,
+        retry_max_delay: float = 30.0,
+        retry_multiplier: float = 2.0,
+        retry_jitter: float = 0.25,
+    ) -> None:
         self._manager = manager
         self._config = config
         self._task: asyncio.Task[None] | None = None
         self._stop_event = asyncio.Event()
         self._lock = asyncio.Lock()
+        self._retry_attempts = (
+            retry_attempts if retry_attempts is not None and retry_attempts > 0 else None
+        )
+        self._retry_initial_delay = max(0.0, float(retry_initial_delay))
+        self._retry_max_delay = float(retry_max_delay)
+        if self._retry_max_delay <= 0:
+            self._retry_max_delay = self._retry_initial_delay or 0.0
+        if self._retry_max_delay > 0 and self._retry_initial_delay > self._retry_max_delay:
+            self._retry_max_delay = self._retry_initial_delay
+        self._retry_multiplier = retry_multiplier if retry_multiplier > 0 else 1.0
+        self._retry_jitter = max(0.0, float(retry_jitter))
 
     async def start(self) -> None:
         """Register the service and start the heartbeat loop."""
 
+        self._stop_event.clear()
+
+        await self._register_with_retry()
+        if self._stop_event.is_set():
+            return
+
+        interval = max(0.0, float(self._config.heartbeat_interval))
+        if interval <= 0:
+            return
+
         async with self._lock:
-            await self._write_registration()
-
-            interval = max(0.0, float(self._config.heartbeat_interval))
-            if interval <= 0:
-                return
-
             if self._task is not None and not self._task.done():
                 return
 
-            self._stop_event.clear()
+            if self._stop_event.is_set():
+                return
+
             self._task = asyncio.create_task(self._heartbeat_loop(interval))
 
     async def stop(self) -> None:
         """Stop heartbeats and remove the registration from Redis."""
 
+        self._stop_event.set()
+
+        task: asyncio.Task[None] | None = None
         async with self._lock:
             if self._task is not None:
-                self._stop_event.set()
-                try:
-                    await self._task
-                finally:
-                    self._task = None
+                task = self._task
+                self._task = None
 
-            await self._remove_registration()
+        if task is not None:
+            try:
+                await task
+            finally:
+                task = None
+
+        await self._remove_registration()
+
+    async def _register_with_retry(self) -> None:
+        attempt = 0
+        delay = self._effective_initial_delay()
+
+        while True:
+            if self._stop_event.is_set():
+                return
+
+            attempt += 1
+            try:
+                await self._write_registration()
+            except ServiceRegistrationError as exc:
+                if not self._should_retry(attempt):
+                    raise
+
+                wait_time = self._apply_jitter(delay)
+                self._log_registration_failure(exc, attempt, wait_time)
+
+                await self._sleep_with_stop(wait_time)
+                delay = self._next_delay(delay)
+                continue
+
+            if attempt > 1:
+                LOGGER.info(
+                    "Service '%s' registration succeeded after %d attempts",
+                    self._config.name,
+                    attempt,
+                )
+            return
+
+    async def _sleep_with_stop(self, timeout: float) -> None:
+        if timeout <= 0:
+            return
+
+        try:
+            await asyncio.wait_for(self._stop_event.wait(), timeout=timeout)
+        except asyncio.TimeoutError:
+            pass
+
+    def _effective_initial_delay(self) -> float:
+        if self._retry_initial_delay > 0:
+            return self._retry_initial_delay
+        return 0.5
+
+    def _next_delay(self, previous: float) -> float:
+        base = previous if previous > 0 else self._effective_initial_delay()
+        candidate = base * self._retry_multiplier
+        if candidate <= 0:
+            candidate = self._effective_initial_delay()
+        return min(candidate, self._retry_max_delay if self._retry_max_delay > 0 else candidate)
+
+    def _apply_jitter(self, value: float) -> float:
+        if value <= 0 or self._retry_jitter <= 0:
+            return max(0.0, value)
+        jitter = value * self._retry_jitter
+        if jitter <= 0:
+            return max(0.0, value)
+        adjusted = value + random.uniform(-jitter, jitter)
+        return max(0.0, adjusted)
+
+    def _should_retry(self, attempt: int) -> bool:
+        if self._stop_event.is_set():
+            return False
+        if self._retry_attempts is None:
+            return True
+        return attempt < self._retry_attempts
+
+    def _log_registration_failure(
+        self,
+        exc: ServiceRegistrationError,
+        attempt: int,
+        wait_time: float,
+    ) -> None:
+        cause = exc.__cause__ or exc
+        LOGGER.warning(
+            "Failed to register service '%s' (attempt %d): %s; retrying in %.2fs",
+            self._config.name,
+            attempt,
+            cause,
+            wait_time,
+        )
 
     async def _heartbeat_loop(self, interval: float) -> None:
         try:
