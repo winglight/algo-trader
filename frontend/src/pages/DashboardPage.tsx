@@ -872,6 +872,7 @@ function DashboardPage() {
         basePrice: position.avgPrice,
         quantity: position.quantity,
         direction: position.direction,
+        multiplier: position.multiplier ?? null,
         leverage: computed?.leverage ?? null,
         recommended: computed
           ? {
@@ -907,6 +908,7 @@ function DashboardPage() {
         basePrice: latestPosition.avgPrice,
         quantity: latestPosition.quantity,
         direction: latestPosition.direction,
+        multiplier: latestPosition.multiplier ?? null,
         leverage: computed?.leverage ?? null,
         recommended: computed
           ? {
