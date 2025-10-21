@@ -12,6 +12,7 @@ import type {
   StrategyRiskSettings,
   StrategyRuntimeDetail,
   StrategyRuntimeSnapshotData,
+  StrategyRunnerStatus,
   StrategyPerformanceCharts,
   StrategyPnLCalendar,
   StrategyCandlesSnapshot,
@@ -1174,6 +1175,21 @@ const mapRuntimeSnapshot = (
   return snapshot;
 };
 
+const mapRunnerStatus = (value: unknown): StrategyRunnerStatus | null => {
+  if (!value || typeof value !== 'object') {
+    return null;
+  }
+  const record = value as Record<string, unknown>;
+  const ready = toBoolean(record.ready, false);
+  const reasonRaw = record.reason;
+  let reason: string | null = null;
+  if (typeof reasonRaw === 'string') {
+    const trimmed = reasonRaw.trim();
+    reason = trimmed ? trimmed : null;
+  }
+  return { ready, reason };
+};
+
 const mapRuntimeDetailFromPayload = (
   strategyId: string,
   payload?: StrategyRuntimePayload | StrategyRuntimeResponsePayload | null
@@ -1182,6 +1198,10 @@ const mapRuntimeDetailFromPayload = (
   const triggerCount = toNumber(payload?.trigger_count);
   const snapshotPayload = (payload?.snapshot ?? null) as Record<string, unknown> | null;
   const canonicalId = toIdentifier(payload?.id, strategyId, payload?.strategy_id) ?? strategyId;
+  const runnerStatusPayload =
+    typeof payload === 'object' && payload !== null
+      ? (payload as Record<string, unknown>).runner_status
+      : null;
   return {
     strategyId: canonicalId,
     status: {
@@ -1189,6 +1209,7 @@ const mapRuntimeDetailFromPayload = (
       enabled: toBoolean(statusPayload?.enabled, false)
     },
     snapshot: mapRuntimeSnapshot(snapshotPayload),
+    runnerStatus: mapRunnerStatus(runnerStatusPayload),
     triggerCount,
     lastTriggeredAt: typeof payload?.last_triggered_at === 'string' ? payload.last_triggered_at : null
   };

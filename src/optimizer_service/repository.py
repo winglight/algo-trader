@@ -6,13 +6,15 @@ import json
 from datetime import datetime, timezone
 from typing import Any, Mapping
 from uuid import uuid4
+import math
 
-from ..database import BaseRepository
+from database import BaseRepository
 from .models import (
     OptimizerJobEntity,
+    OptimizerJobRequest,
     OptimizerJobResult,
+    OptimizerJobSnapshot,
     OptimizerJobStatus,
-    OptimizerParameterSpace,
 )
 
 __all__ = ["OptimizerJobRepository", "OPTIMIZER_JOBS_SCHEMA"]
@@ -59,12 +61,27 @@ def _deserialize_datetime(value: Any) -> datetime:
     return dt
 
 
+def _sanitize_json(obj: Any) -> Any:
+    """Recursively replace non-finite numbers (NaN/Inf) with None for JSON validity."""
+    if isinstance(obj, dict):
+        return {k: _sanitize_json(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [ _sanitize_json(v) for v in obj ]
+    if isinstance(obj, float):
+        if math.isnan(obj) or not math.isfinite(obj):
+            return None
+        return obj
+    # Numbers and other primitives are fine
+    return obj
+
+
 def _serialize_metadata(metadata: Mapping[str, Any]) -> str:
-    return json.dumps(dict(metadata or {}))
+    payload = _sanitize_json(dict(metadata or {}))
+    return json.dumps(payload, allow_nan=False)
 
 
 def _serialize_parameter_space(parameter_space: OptimizerParameterSpace) -> str:
-    return json.dumps(parameter_space.as_dict())
+    return json.dumps(parameter_space.as_dict(), allow_nan=False)
 
 
 def _serialize_result(result: OptimizerJobResult | None) -> str | None:
@@ -76,7 +93,8 @@ def _serialize_result(result: OptimizerJobResult | None) -> str | None:
         "samples": result.samples,
         "completed_at": _serialize_datetime(result.completed_at),
     }
-    return json.dumps(payload)
+    payload = _sanitize_json(payload)
+    return json.dumps(payload, allow_nan=False)
 
 
 def _deserialize_metadata(raw: Any) -> Mapping[str, Any]:

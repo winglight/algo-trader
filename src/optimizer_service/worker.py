@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ..queue_manager.worker import QueueWorker
+from queue_manager.worker import QueueWorker
 from .service import OptimizerService
 
 __all__ = ["OptimizerWorker"]

@@ -8,7 +8,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Tuple
 
-from ..queue_manager.settings import QueueSettings, RetryPolicy
+from queue_manager.settings import QueueSettings, RetryPolicy
 from scripts._env_shared import _parse_env_file
 
 __all__ = [

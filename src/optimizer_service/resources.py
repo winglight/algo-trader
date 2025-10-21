@@ -5,9 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable
 
-from ..app_logging.config import LoggingConfig
-from ..queue_manager.queue import TaskQueue
-from ..redis_client.manager import RedisClientManager
+from app_logging.config import LoggingConfig
+from queue_manager.queue import TaskQueue
+from redis_client.manager import RedisClientManager
 from .plan_store import OptimizerPlanStore
 from .plan_repository import OptimizerPlanRepository
 from .repository import OptimizerJobRepository
