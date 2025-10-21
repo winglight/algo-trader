@@ -383,7 +383,9 @@ def create_app(
                     heartbeat_interval=settings.service_registry_heartbeat,
                 )
                 registrar = ServiceRegistrar(
-                    resources.redis_manager, registration_config
+                    resources.redis_manager,
+                    registration_config,
+                    retry_attempts=settings.service_registry_registration_attempts,
                 )
                 app.state.service_registration = registration_config
 
@@ -793,16 +795,27 @@ def create_app(
                     "Strategy market data helper configured without enabled streams",
                 )
 
-        if registrar is not None:
-            try:
+        try:
+            if registrar is not None:
                 await registrar.start()
                 app.state.service_registrar = registrar
-            except ServiceRegistrationError:
-                LOGGER.exception("Failed to register strategy service in Redis")
-                registrar = None
 
-        try:
             yield
+        except ServiceRegistrationError as exc:
+            attempts = settings.service_registry_registration_attempts
+            attempt_description = (
+                f"{attempts} attempts"
+                if attempts and attempts > 0
+                else "multiple attempts"
+            )
+            cause = exc.__cause__ or exc
+            LOGGER.critical(
+                "Failed to register strategy service in Redis after %s: %s",
+                attempt_description,
+                cause,
+            )
+            registrar = None
+            raise SystemExit(1) from exc
         finally:
             for task in background_tasks:
                 task.cancel()

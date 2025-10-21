@@ -167,6 +167,7 @@ class ServiceRegistrar:
                 await self._write_registration()
             except ServiceRegistrationError as exc:
                 if not self._should_retry(attempt):
+                    self._log_registration_give_up(exc, attempt)
                     raise
 
                 wait_time = self._apply_jitter(delay)
@@ -234,6 +235,17 @@ class ServiceRegistrar:
             attempt,
             cause,
             wait_time,
+        )
+
+    def _log_registration_give_up(
+        self, exc: ServiceRegistrationError, attempt: int
+    ) -> None:
+        cause = exc.__cause__ or exc
+        LOGGER.error(
+            "Failed to register service '%s' after %d attempts: %s",
+            self._config.name,
+            attempt,
+            cause,
         )
 
     async def _heartbeat_loop(self, interval: float) -> None:
