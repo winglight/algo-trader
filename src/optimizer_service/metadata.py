@@ -61,11 +61,16 @@ def _resolve_dom_root() -> Path:
     return root / dom_subdir
 
 
-def _normalise_symbol(symbol: str) -> str:
+def _normalise_symbol_tokens(symbol: str) -> tuple[str, str]:
     text = symbol.strip().upper()
     if not text:
         raise ValueError("symbol must not be empty")
-    return text
+    sanitised = text.replace("/", "_")
+    return text, sanitised
+
+
+def _normalise_symbol(symbol: str) -> str:
+    return _normalise_symbol_tokens(symbol)[0]
 
 
 def _extract_symbol_from_directory(path: Path) -> str | None:
@@ -244,7 +249,7 @@ def list_dom_symbols() -> list[str]:
 def describe_dom_storage(symbol: str, *, limit: int | None = None) -> dict[str, Any]:
     """Return aggregated metadata for DOM snapshots belonging to ``symbol``."""
 
-    normalised_symbol = _normalise_symbol(symbol)
+    normalised_symbol, sanitised_symbol = _normalise_symbol_tokens(symbol)
     dom_root = _resolve_dom_root()
     if not dom_root.exists():
         raise RuntimeError(
@@ -255,18 +260,26 @@ def describe_dom_storage(symbol: str, *, limit: int | None = None) -> dict[str, 
         if not entry.is_dir():
             continue
         candidate = _extract_symbol_from_directory(entry)
-        if candidate == normalised_symbol:
+        if candidate in {normalised_symbol, sanitised_symbol}:
             target_dir = entry
             break
 
     if target_dir is None:
-        candidate = dom_root / normalised_symbol
+        candidate = dom_root / sanitised_symbol
         if candidate.exists() and candidate.is_dir():
             target_dir = candidate
         else:
-            raise RuntimeError(
-                f"DOM storage for {normalised_symbol} not found under {dom_root}",
-            )
+            legacy_candidate = dom_root / normalised_symbol
+            if legacy_candidate.exists() and legacy_candidate.is_dir():
+                target_dir = legacy_candidate
+            else:
+                legacy_prefixed = dom_root / f"symbol={sanitised_symbol}"
+                if legacy_prefixed.exists() and legacy_prefixed.is_dir():
+                    target_dir = legacy_prefixed
+                else:
+                    raise RuntimeError(
+                        f"DOM storage for {normalised_symbol} not found under {dom_root}",
+                    )
 
     files = [
         _summarise_file(path, base_dir=target_dir)
