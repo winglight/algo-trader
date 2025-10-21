@@ -106,6 +106,7 @@ class RiskEngine:
 
     def __init__(self, settings: RiskEngineSettings | None = None) -> None:
         self.settings = settings or RiskEngineSettings()
+        self._position_epsilon = max(self.settings.position_epsilon, 0.0)
         self._rules: dict[str, RiskRule] = {}
         self._state: dict[str, _RuleState] = {}
 
@@ -168,21 +169,25 @@ class RiskEngine:
         limit = rule.position_limit
         projected = self._project_position(context)
         max_net = limit.max_net
-        if max_net is not None and abs(projected) > max_net + 1e-9:
+        epsilon = self._position_epsilon
+        if max_net is not None and abs(projected) > max_net + epsilon:
             return self._build_order_event(
                 rule,
                 context,
                 f"Projected position {projected:.2f} exceeds net limit {max_net:.2f}",
             )
         if context.side is OrderSide.BUY:
-            if limit.max_long is not None and projected > limit.max_long + 1e-9:
+            if limit.max_long is not None and projected > limit.max_long + epsilon:
                 return self._build_order_event(
                     rule,
                     context,
                     f"Projected long position {projected:.2f} exceeds max long {limit.max_long:.2f}",
                 )
         else:
-            if limit.max_short is not None and projected < -abs(limit.max_short) - 1e-9:
+            if (
+                limit.max_short is not None
+                and projected < -abs(limit.max_short) - epsilon
+            ):
                 return self._build_order_event(
                     rule,
                     context,
@@ -227,7 +232,7 @@ class RiskEngine:
         quantity = context.quantity
         events: list[RiskEvent] = []
 
-        if math.isclose(quantity, 0.0, abs_tol=1e-9):
+        if math.isclose(quantity, 0.0, abs_tol=self._position_epsilon):
             state.reset()
             return ()
 
@@ -240,7 +245,9 @@ class RiskEngine:
             if state.last_position_timestamp is None:
                 state.last_position_timestamp = now
 
-        if not math.isclose(quantity, state.last_position_quantity, abs_tol=1e-9):
+        if not math.isclose(
+            quantity, state.last_position_quantity, abs_tol=self._position_epsilon
+        ):
             state.last_position_timestamp = now
         state.last_position_quantity = quantity
 
@@ -257,14 +264,14 @@ class RiskEngine:
                     f"Position held for {duration_minutes:.1f} minutes exceeds time limit "
                     f"{max_minutes} minutes"
                 )
-                events.append(
-                    self._build_close_event(
-                        rule,
-                        context,
-                        now,
-                        message,
-                    )
+                event = self._build_close_event(
+                    rule,
+                    context,
+                    now,
+                    message,
                 )
+                if event is not None:
+                    events.append(event)
 
         rule_type = (rule.rule_type or "fixed").lower()
         is_atr_trailing = rule_type == "atr_trailing"
@@ -339,42 +346,51 @@ class RiskEngine:
         events: list[RiskEvent] = []
         quantity = context.quantity
         abs_quantity = abs(quantity)
-        if limit.max_net is not None and abs_quantity > limit.max_net + 1e-9:
-            events.append(
-                self._build_reduce_event(
-                    rule,
-                    context,
-                    now,
-                    message=(
-                        f"Position {quantity:.2f} breaches net limit {limit.max_net:.2f}"
-                    ),
-                    reduce_to=math.copysign(limit.max_net, quantity),
-                )
+        epsilon = self._position_epsilon
+        if limit.max_net is not None and abs_quantity > limit.max_net + epsilon:
+            event = self._build_reduce_event(
+                rule,
+                context,
+                now,
+                message=(
+                    f"Position {quantity:.2f} breaches net limit {limit.max_net:.2f}"
+                ),
+                reduce_to=math.copysign(limit.max_net, quantity),
             )
-        if quantity > 0 and limit.max_long is not None and quantity > limit.max_long + 1e-9:
-            events.append(
-                self._build_reduce_event(
-                    rule,
-                    context,
-                    now,
-                    message=(
-                        f"Long position {quantity:.2f} exceeds limit {limit.max_long:.2f}"
-                    ),
-                    reduce_to=limit.max_long,
-                )
+            if event is not None:
+                events.append(event)
+        if (
+            quantity > 0
+            and limit.max_long is not None
+            and quantity > limit.max_long + epsilon
+        ):
+            event = self._build_reduce_event(
+                rule,
+                context,
+                now,
+                message=(
+                    f"Long position {quantity:.2f} exceeds limit {limit.max_long:.2f}"
+                ),
+                reduce_to=limit.max_long,
             )
-        if quantity < 0 and limit.max_short is not None and abs_quantity > abs(limit.max_short) + 1e-9:
-            events.append(
-                self._build_reduce_event(
-                    rule,
-                    context,
-                    now,
-                    message=(
-                        f"Short position {quantity:.2f} exceeds limit {-abs(limit.max_short):.2f}"
-                    ),
-                    reduce_to=-abs(limit.max_short),
-                )
+            if event is not None:
+                events.append(event)
+        if (
+            quantity < 0
+            and limit.max_short is not None
+            and abs_quantity > abs(limit.max_short) + epsilon
+        ):
+            event = self._build_reduce_event(
+                rule,
+                context,
+                now,
+                message=(
+                    f"Short position {quantity:.2f} exceeds limit {-abs(limit.max_short):.2f}"
+                ),
+                reduce_to=-abs(limit.max_short),
             )
+            if event is not None:
+                events.append(event)
         return events
 
     def _check_loss_limit(
@@ -389,12 +405,14 @@ class RiskEngine:
             return None
         loss = -unrealized if unrealized < 0 else 0.0
         if limit.max_unrealized is not None and loss >= limit.max_unrealized - 1e-9:
-            return self._build_close_event(
+            event = self._build_close_event(
                 rule,
                 context,
                 now,
                 f"Unrealized loss {loss:.2f} breaches limit {limit.max_unrealized:.2f}",
             )
+            if event is not None:
+                return event
         if limit.max_unrealized_pct is not None:
             notional = abs(context.avg_cost * context.quantity)
             if notional > 1e-9:
@@ -402,12 +420,14 @@ class RiskEngine:
                 if loss_pct >= limit.max_unrealized_pct - 1e-9:
                     pct = loss_pct * 100
                     limit_pct = limit.max_unrealized_pct * 100
-                    return self._build_close_event(
+                    event = self._build_close_event(
                         rule,
                         context,
                         now,
                         f"Loss {pct:.2f}% breaches limit {limit_pct:.2f}%",
                     )
+                    if event is not None:
+                        return event
         return None
 
     def _check_static_exits(
@@ -460,12 +480,14 @@ class RiskEngine:
                         and math.isclose(threshold, stop_loss_price, rel_tol=1e-9, abs_tol=1e-9)
                         else f"Price {price:.2f} fell {difference:.2f} below stop threshold {threshold:.2f}"
                     )
-                    return self._build_close_event(
+                    event = self._build_close_event(
                         rule,
                         context,
                         now,
                         message,
                     )
+                    if event is not None:
+                        return event
             profit_candidates: list[float] = []
             if offset_profit is not None:
                 profit_candidates.append(context.avg_cost + offset_profit)
@@ -491,13 +513,15 @@ class RiskEngine:
                         and math.isclose(threshold, take_profit_price, rel_tol=1e-9, abs_tol=1e-9)
                         else f"Price {price:.2f} gained {difference:.2f} above take-profit threshold {threshold:.2f}"
                     )
-                    return self._build_close_event(
+                    event = self._build_close_event(
                         rule,
                         context,
                         now,
                         message,
                         level=self.settings.warning_event_level,
                     )
+                    if event is not None:
+                        return event
         else:
             stop_candidates = []
             if offset_loss is not None:
@@ -524,12 +548,14 @@ class RiskEngine:
                         and math.isclose(threshold, stop_loss_price, rel_tol=1e-9, abs_tol=1e-9)
                         else f"Price {price:.2f} rose {difference:.2f} beyond stop threshold {threshold:.2f}"
                     )
-                    return self._build_close_event(
+                    event = self._build_close_event(
                         rule,
                         context,
                         now,
                         message,
                     )
+                    if event is not None:
+                        return event
             profit_candidates = []
             if offset_profit is not None:
                 profit_candidates.append(context.avg_cost - offset_profit)
@@ -555,13 +581,15 @@ class RiskEngine:
                         and math.isclose(threshold, take_profit_price, rel_tol=1e-9, abs_tol=1e-9)
                         else f"Price {price:.2f} retreated {difference:.2f} past take-profit threshold {threshold:.2f}"
                     )
-                    return self._build_close_event(
+                    event = self._build_close_event(
                         rule,
                         context,
                         now,
                         message,
                         level=self.settings.warning_event_level,
                     )
+                    if event is not None:
+                        return event
         return None
 
     def _check_trailing_stop(
@@ -579,7 +607,7 @@ class RiskEngine:
             return ()
 
         quantity = context.quantity
-        if math.isclose(quantity, 0.0, abs_tol=1e-9):
+        if math.isclose(quantity, 0.0, abs_tol=self._position_epsilon):
             return ()
 
         percent_ratio = self._coerce_positive(trailing.percent)
@@ -695,15 +723,15 @@ class RiskEngine:
                     "trailing_loss_threshold": loss_threshold,
                     "trailing_profit_threshold": profit_threshold,
                 }
-                events.append(
-                    self._build_close_event(
-                        rule,
-                        context,
-                        now,
-                        f"Price {price:.2f} crossed trailing stop {current_stop:.2f}",
-                        extra_metrics=metrics,
-                    )
+                event = self._build_close_event(
+                    rule,
+                    context,
+                    now,
+                    f"Price {price:.2f} crossed trailing stop {current_stop:.2f}",
+                    extra_metrics=metrics,
                 )
+                if event is not None:
+                    events.append(event)
         else:
             if state.trough_price is None or price < state.trough_price:
                 state.trough_price = price
@@ -813,15 +841,15 @@ class RiskEngine:
                     "trailing_loss_threshold": loss_threshold,
                     "trailing_profit_threshold": profit_threshold,
                 }
-                events.append(
-                    self._build_close_event(
-                        rule,
-                        context,
-                        now,
-                        f"Price {price:.2f} crossed trailing stop {current_stop:.2f}",
-                        extra_metrics=metrics,
-                    )
+                event = self._build_close_event(
+                    rule,
+                    context,
+                    now,
+                    f"Price {price:.2f} crossed trailing stop {current_stop:.2f}",
+                    extra_metrics=metrics,
                 )
+                if event is not None:
+                    events.append(event)
 
         if events and self.settings.trailing_cooldown_seconds > 0:
             state.cooldown_until = now + timedelta(seconds=self.settings.trailing_cooldown_seconds)
@@ -873,15 +901,15 @@ class RiskEngine:
                     "stop_price": stop_price,
                     "market_price": price,
                 }
-                events.append(
-                    self._build_close_event(
-                        rule,
-                        context,
-                        now,
-                        f"Price {price:.2f} breached ATR trailing stop {stop_price:.2f}",
-                        extra_metrics=metrics,
-                    )
+                event = self._build_close_event(
+                    rule,
+                    context,
+                    now,
+                    f"Price {price:.2f} breached ATR trailing stop {stop_price:.2f}",
+                    extra_metrics=metrics,
                 )
+                if event is not None:
+                    events.append(event)
                 state.peak_price = None
                 state.trough_price = None
         else:
@@ -908,15 +936,15 @@ class RiskEngine:
                     "stop_price": stop_price,
                     "market_price": price,
                 }
-                events.append(
-                    self._build_close_event(
-                        rule,
-                        context,
-                        now,
-                        f"Price {price:.2f} breached ATR trailing stop {stop_price:.2f}",
-                        extra_metrics=metrics,
-                    )
+                event = self._build_close_event(
+                    rule,
+                    context,
+                    now,
+                    f"Price {price:.2f} breached ATR trailing stop {stop_price:.2f}",
+                    extra_metrics=metrics,
                 )
+                if event is not None:
+                    events.append(event)
                 state.peak_price = None
                 state.trough_price = None
 
@@ -1040,12 +1068,17 @@ class RiskEngine:
         *,
         message: str,
         reduce_to: float,
-    ) -> RiskEvent:
+    ) -> RiskEvent | None:
+        epsilon = self._position_epsilon
         quantity = context.quantity
+        if math.isclose(quantity, 0.0, abs_tol=epsilon):
+            return None
         desired = reduce_to
         excess = quantity - desired
         side = OrderSide.SELL if quantity > 0 else OrderSide.BUY
         action_quantity = abs(excess) * self.settings.default_reduce_fraction
+        if action_quantity < epsilon:
+            return None
         action = RiskAction(
             action=RiskActionType.REDUCE_POSITION,
             symbol=context.symbol,
@@ -1077,13 +1110,18 @@ class RiskEngine:
         *,
         level: RiskEventLevel | None = None,
         extra_metrics: Mapping[str, float | int | str | None] | None = None,
-    ) -> RiskEvent:
-        side = OrderSide.SELL if context.quantity > 0 else OrderSide.BUY
+    ) -> RiskEvent | None:
+        epsilon = self._position_epsilon
+        quantity = context.quantity
+        abs_quantity = abs(quantity)
+        if abs_quantity < epsilon:
+            return None
+        side = OrderSide.SELL if quantity > 0 else OrderSide.BUY
         action = RiskAction(
             action=RiskActionType.CLOSE_POSITION,
             symbol=context.symbol,
             side=side,
-            quantity=abs(context.quantity),
+            quantity=abs_quantity,
             description="Exit position due to risk rule",
         )
         metrics = {

@@ -19,6 +19,7 @@ class RiskEngineSettings:
     violation_event_level: RiskEventLevel = RiskEventLevel.CRITICAL
     warning_event_level: RiskEventLevel = RiskEventLevel.WARNING
     info_event_level: RiskEventLevel = RiskEventLevel.INFO
+    position_epsilon: float = 1e-4
 
 
 def _coerce_float(value: str | None, default: float) -> float:
@@ -59,5 +60,8 @@ def load_risk_settings(env: dict[str, str] | None = None) -> RiskEngineSettings:
         ),
         info_event_level=_coerce_level(
             env.get("RISK_INFO_EVENT_LEVEL"), defaults.info_event_level
+        ),
+        position_epsilon=_coerce_float(
+            env.get("RISK_POSITION_EPSILON"), defaults.position_epsilon
         ),
     )
