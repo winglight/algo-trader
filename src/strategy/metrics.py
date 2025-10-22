@@ -269,6 +269,23 @@ class StrategyPerformanceService:
         snapshot = await self._ensure_period_snapshot(strategy_id, period)
         return dict(snapshot.get("summary", {}))
 
+    async def metrics_snapshot(
+        self,
+        strategy_id: int | str,
+        period: str,
+    ) -> Dict[str, Any]:
+        """Retrieve cached metrics summary along with generation metadata."""
+
+        snapshot = await self._ensure_period_snapshot(strategy_id, period)
+        summary = dict(snapshot.get("summary", {}))
+        generated_at = snapshot.get("generated_at")
+        last_updated_at = snapshot.get("last_updated_at")
+        return {
+            "metrics": summary,
+            "generated_at": generated_at,
+            "last_updated_at": last_updated_at,
+        }
+
     async def list_orders(
         self, strategy_id: int | str, period: str, page: int = 1, page_size: int = 50
     ) -> Mapping[str, Any]:
