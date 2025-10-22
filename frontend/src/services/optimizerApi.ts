@@ -14,6 +14,7 @@ import type {
   OptimizerPlan,
   OptimizerPlanCombinationAggregate,
   OptimizerPlanCombinationAggregateEntry,
+  OptimizerPlanDownloadReference,
   OptimizerPlanParameters,
   OptimizerPlanReport,
   OptimizerPlanReportChunks,
@@ -292,6 +293,7 @@ export interface GenerateOptimizerStrategyResult {
 export interface StreamedCombinationSampleOptions {
   limit?: number;
   chunk?: number | string;
+  downloadId?: string | null;
   signal?: AbortSignal;
 }
 
@@ -300,6 +302,7 @@ export type StreamedCombinationDownloadFormat = 'json' | 'csv';
 export interface StreamedCombinationDownloadOptions {
   format: StreamedCombinationDownloadFormat;
   chunk?: number | string;
+  downloadId?: string | null;
   signal?: AbortSignal;
 }
 
@@ -681,40 +684,6 @@ const toOptionalNumber = (value: unknown): number | null => {
   return Number.isNaN(numeric) ? null : numeric;
 };
 
-const extractPlanCombinations = (
-  report: Record<string, unknown> | null | undefined
-): OptimizerCombinationResult[] => {
-  if (!report) {
-    return [];
-  }
-  const record = report as Record<string, unknown>;
-  const candidates: unknown[] = [];
-  const topLevel = record.combinations;
-  if (Array.isArray(topLevel)) {
-    candidates.push(...topLevel);
-  }
-  const summary = record.summary;
-  if (summary && typeof summary === 'object') {
-    const summaryRecord = summary as Record<string, unknown>;
-    if (Array.isArray(summaryRecord.combinations)) {
-      candidates.push(...summaryRecord.combinations);
-    }
-  }
-  const metrics = record.metrics;
-  if (metrics && typeof metrics === 'object') {
-    const metricsRecord = metrics as Record<string, unknown>;
-    if (Array.isArray(metricsRecord.combinations)) {
-      candidates.push(...metricsRecord.combinations);
-    }
-  }
-  if (candidates.length === 0) {
-    return [];
-  }
-  return candidates
-    .map((entry, index) => mapCombinationEntry(entry, index + 1))
-    .filter((entry): entry is OptimizerCombinationResult => Boolean(entry));
-};
-
 const pickString = (value: unknown): string | null => {
   if (typeof value === 'string') {
     const trimmed = value.trim();
@@ -739,15 +708,73 @@ const pickFirstString = (value: unknown): string | null => {
   return null;
 };
 
-const mapChunkCombinations = (
-  value: unknown
-): OptimizerCombinationResult[] => {
-  if (!Array.isArray(value)) {
-    return [];
+const normalizeDownloadReference = (
+  uri: string | null,
+  id: string | null,
+  chunk?: number | null
+): OptimizerPlanDownloadReference | null => {
+  const normalizedUri = typeof uri === 'string' && uri.trim() ? uri.trim() : null;
+  const normalizedId = typeof id === 'string' && id.trim() ? id.trim() : null;
+  const normalizedChunk = chunk ?? null;
+  if (!normalizedUri && !normalizedId) {
+    return null;
   }
-  return value
-    .map((entry, index) => mapCombinationEntry(entry, index + 1))
-    .filter((entry): entry is OptimizerCombinationResult => Boolean(entry));
+  return { uri: normalizedUri, id: normalizedId, chunk: normalizedChunk };
+};
+
+const readDownloadReferenceFromRecord = (
+  value: unknown,
+  fallbackChunk?: number | null
+): OptimizerPlanDownloadReference | null => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return null;
+  }
+  const record = value as Record<string, unknown>;
+  const uri =
+    pickFirstString(record['download_uri']) ??
+    pickFirstString(record['downloadUri']) ??
+    pickFirstString(record['uri']) ??
+    pickFirstString(record['href']) ??
+    pickFirstString(record['combinations_uri']) ??
+    pickFirstString(record['combinationsUri']);
+  const id =
+    pickFirstString(record['download_id']) ??
+    pickFirstString(record['downloadId']) ??
+    pickFirstString(record['dataset_id']) ??
+    pickFirstString(record['datasetId']) ??
+    pickFirstString(record['id']);
+  const chunk =
+    toNullableNumber(record['chunk']) ??
+    toNullableNumber(record['chunk_index']) ??
+    toNullableNumber(record['chunkIndex']) ??
+    toNullableNumber(record['index']) ??
+    toNullableNumber(record['position']) ??
+    fallbackChunk ??
+    null;
+  return normalizeDownloadReference(uri, id, chunk);
+};
+
+const mergeDownloadReferences = (
+  ...references: Array<OptimizerPlanDownloadReference | null | undefined>
+): OptimizerPlanDownloadReference | null => {
+  let uri: string | null = null;
+  let id: string | null = null;
+  let chunk: number | null = null;
+  for (const reference of references) {
+    if (!reference) {
+      continue;
+    }
+    if (!uri && reference.uri) {
+      uri = reference.uri;
+    }
+    if (!id && reference.id) {
+      id = reference.id;
+    }
+    if (chunk === null && reference.chunk !== undefined) {
+      chunk = reference.chunk ?? null;
+    }
+  }
+  return normalizeDownloadReference(uri, id, chunk);
 };
 
 const mapChunkResult = (
@@ -759,12 +786,9 @@ const mapChunkResult = (
   }
   const record = normalizeRecord(value);
   const summary = normalizeRecord(record.summary ?? {});
-  const combinations = mapChunkCombinations(
-    record.combinations ?? record.combinations_json ?? []
-  );
-  const combinationsUri =
-    pickFirstString(record.combinations_uri) ??
-    pickFirstString(record.combinationsUri);
+  const download =
+    readDownloadReferenceFromRecord(record.download, fallbackIndex) ??
+    readDownloadReferenceFromRecord(record, fallbackIndex);
   const completedAt = normalizeTimestamp(
     record.completed_at ?? record.completedAt
   );
@@ -790,8 +814,7 @@ const mapChunkResult = (
     index: fallbackIndex,
     summary,
     samples,
-    combinationsUri,
-    combinations,
+    download,
     completedAt,
     horizons
   };
@@ -835,9 +858,9 @@ const mapChunkProgressEntry = (
   const updatedAt = normalizeTimestamp(
     record.updated_at ?? record.updatedAt
   );
-  const combinationsUri =
-    pickFirstString(record.combinations_uri) ??
-    pickFirstString(record.combinationsUri);
+  const download =
+    readDownloadReferenceFromRecord(record.download, chunk ?? index ?? null) ??
+    readDownloadReferenceFromRecord(record, chunk ?? index ?? null);
   const message = pickString(record.message);
   return {
     chunk,
@@ -847,7 +870,7 @@ const mapChunkProgressEntry = (
     status,
     updatedAt,
     samples,
-    combinationsUri,
+    download,
     message
   };
 };
@@ -885,9 +908,9 @@ const mapReportChunks = (value: unknown): OptimizerPlanReportChunks | null => {
   const staging = mapChunkResult(record.staging, null);
   const results = mapChunkResultMap(record.results);
   const progress = mapChunkProgressMap(record.progress);
-  const combinationsUri =
-    pickFirstString(record.combinations_uri) ??
-    pickFirstString(record.combinationsUri);
+  const download =
+    readDownloadReferenceFromRecord(record.download, null) ??
+    readDownloadReferenceFromRecord(record, null);
   return {
     count,
     completed,
@@ -896,7 +919,7 @@ const mapReportChunks = (value: unknown): OptimizerPlanReportChunks | null => {
     staging,
     results,
     progress,
-    combinationsUri
+    download
   };
 };
 
@@ -1329,14 +1352,24 @@ const mapPlanReportPayload = (payload: OptimizerPlanReportPayload): OptimizerPla
     reportRecord?.lastProgress ??
     null;
   const lastProgress = mapLastProgress(lastProgressSource);
-  const directUri = pickFirstString(
-    reportRecord?.combinations_uri ?? reportRecord?.combinationsUri
+  const reportDownload =
+    mergeDownloadReferences(
+      readDownloadReferenceFromRecord(reportRecord?.download, null),
+      readDownloadReferenceFromRecord(reportRecord, null)
+    ) ?? null;
+  const runtimeDownload =
+    mergeDownloadReferences(
+      readDownloadReferenceFromRecord(runtimeRecord?.download, null),
+      readDownloadReferenceFromRecord(runtimeRecord, null)
+    ) ?? null;
+  const summaryDownload = readDownloadReferenceFromRecord(summary, null);
+  const chunkDownload = chunkPayload?.download ?? null;
+  const download = mergeDownloadReferences(
+    reportDownload,
+    summaryDownload,
+    chunkDownload,
+    runtimeDownload
   );
-  const summaryUri =
-    pickFirstString(summary['combinations_uri']) ??
-    pickFirstString(summary['combinationsUri']);
-  const chunkUri = chunkPayload?.combinationsUri ?? null;
-  const combinationsUri = directUri ?? summaryUri ?? chunkUri ?? null;
   return {
     taskId: normalizeString(payload.task_id) ?? 'unknown-task',
     state: normalizeString(payload.state) ?? 'unknown',
@@ -1346,9 +1379,8 @@ const mapPlanReportPayload = (payload: OptimizerPlanReportPayload): OptimizerPla
     report: reportRecord,
     runtime: runtimeRecord,
     message: normalizeString(payload.message),
-    combinations: extractPlanCombinations(payload.report ?? null),
     summary,
-    combinationsUri,
+    download,
     chunks: chunkPayload,
     lastProgress,
   };
@@ -1946,6 +1978,7 @@ export interface StreamedCombinationPageOptions {
   sortBy?: string;
   order?: 'asc' | 'desc';
   chunk?: number;
+  downloadId?: string | null;
   signal?: AbortSignal;
 }
 
@@ -2009,6 +2042,10 @@ const buildStreamedCombinationQuery = (
 
   if (options.order) {
     params.set('order', options.order);
+  }
+
+  if (options.downloadId) {
+    params.set('download_id', options.downloadId);
   }
 
   if (options.chunk !== undefined && options.chunk !== null) {
@@ -2132,6 +2169,9 @@ export const fetchStreamedCombinationsSample = async (
   if (options.chunk !== undefined && options.chunk !== null) {
     url.searchParams.set('chunk', String(options.chunk));
   }
+  if (options.downloadId) {
+    url.searchParams.set('download_id', options.downloadId);
+  }
   const response = await fetch(url.toString(), {
     method: 'GET',
     headers: {
@@ -2238,6 +2278,9 @@ export const downloadStreamedCombinationsDataset = async (
   if (options.chunk !== undefined && options.chunk !== null) {
     url.searchParams.set('chunk', String(options.chunk));
   }
+  if (options.downloadId) {
+    url.searchParams.set('download_id', options.downloadId);
+  }
   const response = await fetch(url.toString(), {
     method: 'GET',
     headers: {
@@ -2272,4 +2315,19 @@ export const downloadStreamedCombinationsDataset = async (
   const filename = parseContentDispositionFilename(response.headers.get('content-disposition'));
   const contentType = response.headers.get('content-type');
   return { blob, filename, contentType };
+};
+
+export const downloadOptimizerPlanDataset = async (
+  token: string,
+  reference: OptimizerPlanDownloadReference,
+  options: StreamedCombinationDownloadOptions
+): Promise<StreamedCombinationDownloadResult> => {
+  if (!reference?.uri) {
+    throw new OptimizerApiError('缺少可下载的组合数据地址');
+  }
+  const downloadOptions: StreamedCombinationDownloadOptions = {
+    ...options,
+    downloadId: reference.id ?? options.downloadId
+  };
+  return downloadStreamedCombinationsDataset(token, reference.uri, downloadOptions);
 };
