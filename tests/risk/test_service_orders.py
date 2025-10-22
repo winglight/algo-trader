@@ -86,6 +86,48 @@ async def test_risk_service_dispatches_orders_when_actions_present(
     assert stored_rule.enabled
 
 
+def _close_event(quantity: float = 1.0, symbol: str = "ES") -> RiskEvent:
+    return RiskEvent(
+        rule_id="risk-rule",
+        symbol=symbol,
+        message="Close position",
+        level=RiskEventLevel.CRITICAL,
+        created_at=datetime.now(timezone.utc),
+        metrics=None,
+        actions=(
+            RiskAction(
+                action=RiskActionType.CLOSE_POSITION,
+                symbol=symbol,
+                side=OrderSide.SELL,
+                quantity=quantity,
+                description="Close position due to risk limit",
+            ),
+        ),
+    )
+
+
+@pytest.mark.anyio("asyncio")
+async def test_risk_service_deactivates_rule_after_close_action(
+    risk_settings_factory,
+) -> None:
+    client = _StubOrdersClient()
+    service = RiskService(settings=risk_settings_factory(), orders_client=client)
+    service.engine.upsert_rule(
+        RiskRule(
+            id="risk-rule",
+            symbol="ES",
+            notes="ES Max Exposure Limit",
+            rule_type="exposure",
+        )
+    )
+
+    await service._handle_events((_close_event(),))
+
+    stored_rule = service.engine.get_rule("risk-rule")
+    assert stored_rule is not None
+    assert not stored_rule.enabled
+
+
 @pytest.mark.anyio("asyncio")
 async def test_risk_service_retries_orders_on_transient_failure(
     risk_settings_factory,
