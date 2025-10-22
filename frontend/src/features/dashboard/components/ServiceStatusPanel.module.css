@@ -1,35 +1,161 @@
-.panel {
+.dropdownContainer {
+  position: relative;
+  display: inline-flex;
+}
+
+.triggerButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 10px;
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  padding: 0.45rem 0.85rem;
+  cursor: pointer;
+  font-size: 0.82rem;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+  transition: background-color 0.2s ease, border-color 0.2s ease, transform 0.2s ease;
+}
+
+.triggerButton:hover,
+.triggerButton:focus-visible {
+  background: var(--color-primary-soft);
+  border-color: #c4d4f8;
+  transform: translateY(-1px);
+  outline: none;
+}
+
+.triggerButtonActive {
+  background: rgba(59, 130, 246, 0.14);
+  border-color: rgba(59, 130, 246, 0.5);
+  color: var(--color-primary-dark);
+}
+
+.countSegment {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.countSegmentPositive {
+  color: #047857;
+}
+
+.countSegmentNegative {
+  color: #b91c1c;
+}
+
+.countArrow {
+  font-size: 0.75rem;
+  line-height: 1;
+}
+
+.countValue {
+  font-size: 0.95rem;
+}
+
+.countDivider {
+  width: 1px;
+  height: 1.25rem;
+  background: var(--color-border-subtle);
+  margin: 0 0.25rem;
+}
+
+.dropdown {
+  position: absolute;
+  top: calc(100% + 0.6rem);
+  right: 0;
+  width: min(380px, calc(100vw - 2.4rem));
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
+  padding: 0.9rem 1rem 1rem;
+  border-radius: 18px;
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface);
+  box-shadow: 0 22px 48px rgba(15, 23, 42, 0.18);
+  z-index: 40;
 }
 
-.list {
+.dropdownHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.8rem;
+}
+
+.dropdownTitle {
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.refreshButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.25rem 0.75rem;
+  border-radius: 999px;
+  border: 1px solid rgba(59, 130, 246, 0.55);
+  background: rgba(59, 130, 246, 0.12);
+  color: #1d4ed8;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+}
+
+.refreshButton:hover:not(:disabled) {
+  background: rgba(59, 130, 246, 0.22);
+  border-color: rgba(59, 130, 246, 0.65);
+}
+
+.refreshButtonDisabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.dropdownBody {
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: 0.6rem;
+  max-height: 460px;
+  overflow-y: auto;
+  padding-right: 0.25rem;
+}
+
+.metaLine {
+  font-size: 0.75rem;
+  color: var(--color-text-tertiary);
+}
+
+.loading {
+  font-size: 0.78rem;
+  color: var(--color-text-secondary);
 }
 
 .fetchError {
   font-size: 0.78rem;
   color: #b91c1c;
-  padding: 0 0.2rem;
-}
-
-.refreshMeta {
-  font-size: 0.72rem;
-  color: var(--color-text-tertiary);
-  padding: 0 0.2rem;
 }
 
 .empty {
-  padding: 1rem 0.8rem;
+  padding: 0.8rem 0.6rem;
   text-align: center;
   font-size: 0.82rem;
   color: var(--color-text-tertiary);
   border: 1px dashed rgba(148, 163, 184, 0.45);
   border-radius: var(--radius-md);
   background: rgba(226, 232, 240, 0.35);
+}
+
+.serviceList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
 }
 
 .serviceItem {
@@ -100,32 +226,6 @@
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-}
-
-.serviceRowMetrics {
-  display: flex;
-  align-items: center;
-  gap: 0.65rem;
-  flex: 1 1 320px;
-  min-width: 0;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-}
-
-.serviceRowMetric {
-  flex: 0 0 auto;
-  font-size: 0.76rem;
-  color: var(--color-text-secondary);
-  white-space: nowrap;
-}
-
-.serviceRowMetadata {
-  width: 100%;
-  font-size: 0.74rem;
-  color: var(--color-text-tertiary);
-  line-height: 1.4;
-  white-space: normal;
-  text-align: left;
 }
 
 .statusBadge {
@@ -297,12 +397,17 @@
 }
 
 @media (max-width: 860px) {
+  .dropdown {
+    left: 0;
+    right: auto;
+    width: min(360px, calc(100vw - 1.6rem));
+  }
+
   .serviceRowHeader {
     gap: 0.6rem;
   }
 
-  .serviceRowMetrics {
-    justify-content: flex-start;
-    gap: 0.55rem;
+  .serviceRowTitle {
+    flex: 1 1 160px;
   }
 }
