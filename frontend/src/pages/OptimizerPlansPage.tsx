@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import LoadingIndicator from '@components/layout/LoadingIndicator';
 import RouteError from '@components/layout/RouteError';
 import OptimizerPlanList from '@features/optimizerPlans/OptimizerPlanList';
 import OptimizerPlanDetail from '@features/optimizerPlans/OptimizerPlanDetail';
 import OptimizerPlanReportsModal from '@features/optimizerPlans/OptimizerPlanReportsModal';
+import type { OptimizerPlanDetailReportView } from '@features/optimizerPlans/types';
+import { buildOptimizerPlanReportViews } from '@features/optimizerPlans/selectors';
 import useOptimizerJobsSync from '@features/optimizer/hooks/useOptimizerJobsSync';
 import PageHeader from './components/PageHeader';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
@@ -35,6 +37,7 @@ function OptimizerPlansPage() {
   const reportsStatus = useAppSelector((state) => state.optimizerPlans.reportsStatus);
   const runStatus = useAppSelector((state) => state.optimizerPlans.runStatus);
   const stopTaskStatus = useAppSelector((state) => state.optimizerPlans.stopTaskStatus);
+  const jobs = useAppSelector((state) => state.optimizer.jobs);
   const combinationAggregatesMap = useAppSelector(
     (state) => state.optimizerPlans.combinationAggregates
   );
@@ -54,6 +57,10 @@ function OptimizerPlansPage() {
 
   const selectedPlan = plans.find((plan) => plan.id === selectedId) ?? null;
   const reports = selectedId ? reportsMap[selectedId] ?? [] : [];
+  const reportViews = useMemo<OptimizerPlanDetailReportView[]>(
+    () => buildOptimizerPlanReportViews(reports, jobs),
+    [jobs, reports]
+  );
   const combinationAggregates = selectedId ? combinationAggregatesMap[selectedId] ?? null : null;
   const combinationAggregatesStatus = selectedId
     ? combinationAggregatesStatusMap[selectedId] ?? 'idle'
@@ -117,7 +124,7 @@ function OptimizerPlansPage() {
         />
         <OptimizerPlanDetail
           plan={selectedPlan}
-          reports={reports}
+          reportViews={reportViews}
           reportsStatus={reportsStatus}
           runStatus={runStatus}
           stopTaskStatus={stopTaskStatus}
@@ -127,8 +134,13 @@ function OptimizerPlansPage() {
           onRefreshReports={selectedId ? () => { void handleRefreshReports(); } : undefined}
           onRefreshCombinationAggregates={
             selectedId
-              ? () => {
-                  void dispatch(loadOptimizerPlanCombinationAggregates({ planId: selectedId }));
+              ? (options) => {
+                  void dispatch(
+                    loadOptimizerPlanCombinationAggregates({
+                      planId: selectedId,
+                      ...(options ?? {})
+                    })
+                  );
                 }
               : undefined
           }
@@ -157,7 +169,7 @@ function OptimizerPlansPage() {
             open={reportsModalOpen}
             onClose={() => setReportsModalOpen(false)}
             plan={selectedPlan}
-            reports={reports}
+            reportViews={reportViews}
             reportsStatus={reportsStatus}
             onRefresh={handleRefreshReports}
           />

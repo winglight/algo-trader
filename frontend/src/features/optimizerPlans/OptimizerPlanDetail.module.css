@@ -197,6 +197,148 @@
   padding-left: 18px;
 }
 
+.combinationContent {
+  overflow: hidden;
+  transition: max-height 0.3s ease, opacity 0.3s ease, transform 0.3s ease;
+  transform-origin: top;
+}
+
+.combinationExpanded {
+  max-height: 1600px;
+  opacity: 1;
+  transform: translateY(0);
+  padding-top: 12px;
+}
+
+.combinationCollapsed {
+  max-height: 0;
+  opacity: 0;
+  transform: translateY(-4px);
+  padding-top: 0;
+}
+
+.combinationOverview {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.combinationCard {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px;
+  border-radius: 8px;
+  background-color: rgba(148, 163, 184, 0.12);
+}
+
+.combinationLabel {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.combinationValue {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.combinationHint {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.chunkSection {
+  margin-bottom: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.chunkHeading {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.chunkList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.chunkItem {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 8px;
+  background-color: rgba(255, 255, 255, 0.7);
+  box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.15);
+}
+
+.chunkHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.chunkIndex {
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.chunkStatus {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.chunkStatusCompleted {
+  background-color: rgba(22, 163, 74, 0.12);
+  color: #15803d;
+}
+
+.chunkStatusRunning {
+  background-color: rgba(59, 130, 246, 0.12);
+  color: #1d4ed8;
+}
+
+.chunkStatusPending {
+  background-color: rgba(148, 163, 184, 0.12);
+  color: var(--color-text-secondary);
+}
+
+.chunkMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.chunkActions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.chunkError {
+  font-size: 12px;
+  color: #dc2626;
+}
+
 .placeholder {
   margin: 0;
   padding: 12px 0;
