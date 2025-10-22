@@ -16,6 +16,9 @@ import type {
   OptimizerPlanCombinationAggregateEntry,
   OptimizerPlanParameters,
   OptimizerPlanReport,
+  OptimizerPlanReportChunks,
+  OptimizerPlanReportChunkProgress,
+  OptimizerPlanReportChunkResult,
   OptimizerPlanRunResult
 } from '@features/optimizerPlans/types';
 import { resolveRequestUrl } from './config.js';
@@ -210,6 +213,7 @@ export interface OptimizerPlanListResponsePayload {
 
 export interface OptimizerPlanReportPayload {
   task_id?: string;
+  job_id?: string | null;
   state?: string;
   created_at?: string | null;
   completed_at?: string | null;
@@ -283,6 +287,26 @@ export interface GenerateOptimizerStrategyResult {
   filePath: string | null;
   strategyName: string | null;
   status: string | null;
+}
+
+export interface StreamedCombinationSampleOptions {
+  limit?: number;
+  chunk?: number | string;
+  signal?: AbortSignal;
+}
+
+export type StreamedCombinationDownloadFormat = 'json' | 'csv';
+
+export interface StreamedCombinationDownloadOptions {
+  format: StreamedCombinationDownloadFormat;
+  chunk?: number | string;
+  signal?: AbortSignal;
+}
+
+export interface StreamedCombinationDownloadResult {
+  blob: Blob;
+  filename: string | null;
+  contentType: string | null;
 }
 
 export interface OptimizerPlanParameterMutation {
@@ -691,6 +715,241 @@ const extractPlanCombinations = (
     .filter((entry): entry is OptimizerCombinationResult => Boolean(entry));
 };
 
+const pickString = (value: unknown): string | null => {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed ? trimmed : null;
+  }
+  return null;
+};
+
+const pickFirstString = (value: unknown): string | null => {
+  const direct = pickString(value);
+  if (direct) {
+    return direct;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const candidate = pickString(item);
+      if (candidate) {
+        return candidate;
+      }
+    }
+  }
+  return null;
+};
+
+const mapChunkCombinations = (
+  value: unknown
+): OptimizerCombinationResult[] => {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value
+    .map((entry, index) => mapCombinationEntry(entry, index + 1))
+    .filter((entry): entry is OptimizerCombinationResult => Boolean(entry));
+};
+
+const mapChunkResult = (
+  value: unknown,
+  fallbackIndex: number | null
+): OptimizerPlanReportChunkResult | null => {
+  if (!value || typeof value !== 'object') {
+    return null;
+  }
+  const record = normalizeRecord(value);
+  const summary = normalizeRecord(record.summary ?? {});
+  const combinations = mapChunkCombinations(
+    record.combinations ?? record.combinations_json ?? []
+  );
+  const combinationsUri =
+    pickFirstString(record.combinations_uri) ??
+    pickFirstString(record.combinationsUri);
+  const completedAt = normalizeTimestamp(
+    record.completed_at ?? record.completedAt
+  );
+  const samples = toNullableNumber(record.samples);
+  const horizonsRaw = record.horizons;
+  let horizons: Record<string, OptimizerMetricSet> | undefined;
+  if (horizonsRaw && typeof horizonsRaw === 'object' && !Array.isArray(horizonsRaw)) {
+    horizons = {};
+    for (const [horizon, payload] of Object.entries(
+      horizonsRaw as Record<string, unknown>
+    )) {
+      if (!horizon) {
+        continue;
+      }
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+        continue;
+      }
+      const metrics = mapMetricSet(payload, toNumber((payload as Record<string, unknown>).score, 0));
+      horizons[horizon] = metrics;
+    }
+  }
+  return {
+    index: fallbackIndex,
+    summary,
+    samples,
+    combinationsUri,
+    combinations,
+    completedAt,
+    horizons
+  };
+};
+
+const mapChunkResultMap = (
+  value: unknown
+): Record<string, OptimizerPlanReportChunkResult> => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return {};
+  }
+  const record = value as Record<string, unknown>;
+  const results: Record<string, OptimizerPlanReportChunkResult> = {};
+  for (const [key, payload] of Object.entries(record)) {
+    const index = Number.isFinite(Number(key)) ? Number(key) : null;
+    const mapped = mapChunkResult(payload, index);
+    if (mapped) {
+      results[key] = mapped;
+    }
+  }
+  return results;
+};
+
+const mapChunkProgressEntry = (
+  value: unknown
+): OptimizerPlanReportChunkProgress | null => {
+  if (!value || typeof value !== 'object') {
+    return null;
+  }
+  const record = normalizeRecord(value);
+  const chunk = toNullableNumber(record.chunk);
+  const index = toNullableNumber(record.index);
+  const total = toNullableNumber(record.total ?? record.chunks);
+  const samples = toNullableNumber(record.samples ?? record.evaluated);
+  const rawPercent = toNullableNumber(record.percent ?? record.progress);
+  let percent = rawPercent;
+  if (percent != null && percent <= 1) {
+    percent = percent * 100;
+  }
+  const status = pickString(record.status);
+  const updatedAt = normalizeTimestamp(
+    record.updated_at ?? record.updatedAt
+  );
+  const combinationsUri =
+    pickFirstString(record.combinations_uri) ??
+    pickFirstString(record.combinationsUri);
+  const message = pickString(record.message);
+  return {
+    chunk,
+    index,
+    total,
+    percent,
+    status,
+    updatedAt,
+    samples,
+    combinationsUri,
+    message
+  };
+};
+
+const mapChunkProgressMap = (
+  value: unknown
+): Record<string, OptimizerPlanReportChunkProgress> => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return {};
+  }
+  const record = value as Record<string, unknown>;
+  const progress: Record<string, OptimizerPlanReportChunkProgress> = {};
+  for (const [key, payload] of Object.entries(record)) {
+    const mapped = mapChunkProgressEntry(payload);
+    if (mapped) {
+      progress[key] = mapped;
+    }
+  }
+  return progress;
+};
+
+const mapReportChunks = (value: unknown): OptimizerPlanReportChunks | null => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return null;
+  }
+  const record = value as Record<string, unknown>;
+  const count = toNullableNumber(record.count);
+  const completed = toNullableNumber(record.completed);
+  const size = toNullableNumber(record.size);
+  const completedChunks = Array.isArray(record.completed_chunks)
+    ? (record.completed_chunks as unknown[])
+        .map((entry) => toNullableNumber(entry))
+        .filter((entry): entry is number => entry != null)
+    : [];
+  const staging = mapChunkResult(record.staging, null);
+  const results = mapChunkResultMap(record.results);
+  const progress = mapChunkProgressMap(record.progress);
+  const combinationsUri =
+    pickFirstString(record.combinations_uri) ??
+    pickFirstString(record.combinationsUri);
+  return {
+    count,
+    completed,
+    size,
+    completedChunks,
+    staging,
+    results,
+    progress,
+    combinationsUri
+  };
+};
+
+const mapLastProgress = (value: unknown): Record<string, unknown> | null => {
+  if (!value || typeof value !== 'object') {
+    return null;
+  }
+  return normalizeRecord(value);
+};
+
+const mapReportSummary = (value: unknown): Record<string, unknown> => {
+  if (!value || typeof value !== 'object') {
+    return {};
+  }
+  return normalizeRecord(value);
+};
+
+const extractCombinationArray = (value: unknown): unknown[] => {
+  if (Array.isArray(value)) {
+    return value;
+  }
+  if (!value || typeof value !== 'object') {
+    return [];
+  }
+  const record = value as Record<string, unknown>;
+  for (const key of ['combinations', 'items', 'data', 'rows']) {
+    const candidate = record[key];
+    if (Array.isArray(candidate)) {
+      return candidate;
+    }
+  }
+  return [];
+};
+
+const parseContentDispositionFilename = (value: string | null): string | null => {
+  if (!value) {
+    return null;
+  }
+  const utf8Match = value.match(/filename\*=UTF-8''([^;]+)/i);
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1]);
+    } catch (error) {
+      return utf8Match[1];
+    }
+  }
+  const plainMatch = value.match(/filename="?([^";]+)"?/i);
+  if (plainMatch?.[1]) {
+    return plainMatch[1];
+  }
+  return null;
+};
+
 const mapResult = (payload: OptimizerJobResultPayload | null | undefined): OptimizerJobResultSnapshot | null => {
   if (!payload) {
     return null;
@@ -1055,15 +1314,43 @@ const mapPlanPayload = (payload: OptimizerPlanPayload): OptimizerPlan => {
 };
 
 const mapPlanReportPayload = (payload: OptimizerPlanReportPayload): OptimizerPlanReport => {
+  const reportRecord = payload.report ? normalizeRecord(payload.report) : null;
+  const runtimeRecord = payload.runtime ? normalizeRecord(payload.runtime) : null;
+  const summarySource = reportRecord?.summary ?? runtimeRecord?.summary;
+  const summary = mapReportSummary(summarySource);
+  const chunkPayload =
+    mapReportChunks(reportRecord?.chunks) ?? mapReportChunks(runtimeRecord?.chunks);
+  const lastProgressSource =
+    runtimeRecord?.['_last_progress'] ??
+    runtimeRecord?.last_progress ??
+    runtimeRecord?.lastProgress ??
+    reportRecord?.['_last_progress'] ??
+    reportRecord?.last_progress ??
+    reportRecord?.lastProgress ??
+    null;
+  const lastProgress = mapLastProgress(lastProgressSource);
+  const directUri = pickFirstString(
+    reportRecord?.combinations_uri ?? reportRecord?.combinationsUri
+  );
+  const summaryUri =
+    pickFirstString(summary['combinations_uri']) ??
+    pickFirstString(summary['combinationsUri']);
+  const chunkUri = chunkPayload?.combinationsUri ?? null;
+  const combinationsUri = directUri ?? summaryUri ?? chunkUri ?? null;
   return {
     taskId: normalizeString(payload.task_id) ?? 'unknown-task',
     state: normalizeString(payload.state) ?? 'unknown',
+    jobId: normalizeString(payload.job_id) ?? null,
     createdAt: normalizeTimestamp(payload.created_at) ?? new Date().toISOString(),
     completedAt: normalizeTimestamp(payload.completed_at),
-    report: payload.report ? normalizeRecord(payload.report) : null,
-    runtime: payload.runtime ? normalizeRecord(payload.runtime) : null,
+    report: reportRecord,
+    runtime: runtimeRecord,
     message: normalizeString(payload.message),
     combinations: extractPlanCombinations(payload.report ?? null),
+    summary,
+    combinationsUri,
+    chunks: chunkPayload,
+    lastProgress,
   };
 };
 
@@ -1733,4 +2020,107 @@ export const generateOptimizerStrategy = async (
     ? response.status.trim()
     : null;
   return { filePath, strategyName, status };
+};
+
+export const fetchStreamedCombinationsSample = async (
+  token: string,
+  uri: string,
+  options: StreamedCombinationSampleOptions = {}
+): Promise<OptimizerCombinationResult[]> => {
+  const trimmed = uri.trim();
+  if (!trimmed) {
+    return [];
+  }
+  const url = new URL(resolveRequestUrl(trimmed));
+  if (typeof options.limit === 'number' && Number.isFinite(options.limit)) {
+    url.searchParams.set('limit', String(Math.max(1, Math.trunc(options.limit))));
+  }
+  if (options.chunk !== undefined && options.chunk !== null) {
+    url.searchParams.set('chunk', String(options.chunk));
+  }
+  const response = await fetch(url.toString(), {
+    method: 'GET',
+    headers: {
+      Accept: 'application/json',
+      Authorization: `Bearer ${token}`
+    },
+    signal: options.signal
+  });
+  if (response.status === 401) {
+    throw new OptimizerApiError('认证信息无效，请重新登录后再试。', response.status);
+  }
+  if (!response.ok) {
+    let detail = '获取组合样本失败';
+    try {
+      const payload = await response.json();
+      if (payload && typeof payload === 'object' && typeof payload.detail === 'string') {
+        detail = payload.detail;
+      }
+    } catch (error) {
+      // ignore parsing errors
+    }
+    throw new OptimizerApiError(detail, response.status);
+  }
+  let data: unknown = null;
+  try {
+    data = await response.json();
+  } catch (error) {
+    data = null;
+  }
+  const combinations = extractCombinationArray(data);
+  return combinations
+    .map((entry, index) => mapCombinationEntry(entry, index + 1))
+    .filter((entry): entry is OptimizerCombinationResult => Boolean(entry));
+};
+
+export const downloadStreamedCombinationsDataset = async (
+  token: string,
+  uri: string,
+  options: StreamedCombinationDownloadOptions
+): Promise<StreamedCombinationDownloadResult> => {
+  const trimmed = uri.trim();
+  if (!trimmed) {
+    throw new OptimizerApiError('缺少可下载的组合数据地址');
+  }
+  const url = new URL(resolveRequestUrl(trimmed));
+  if (options.format) {
+    url.searchParams.set('format', options.format);
+  }
+  if (options.chunk !== undefined && options.chunk !== null) {
+    url.searchParams.set('chunk', String(options.chunk));
+  }
+  const response = await fetch(url.toString(), {
+    method: 'GET',
+    headers: {
+      Accept: options.format === 'csv' ? 'text/csv,application/octet-stream' : 'application/json,application/octet-stream',
+      Authorization: `Bearer ${token}`
+    },
+    signal: options.signal
+  });
+  if (response.status === 401) {
+    throw new OptimizerApiError('认证信息无效，请重新登录后再试。', response.status);
+  }
+  if (!response.ok) {
+    let detail = '下载组合数据失败';
+    try {
+      const payload = await response.json();
+      if (payload && typeof payload === 'object' && typeof payload.detail === 'string') {
+        detail = payload.detail;
+      }
+    } catch (error) {
+      try {
+        const text = await response.text();
+        if (text) {
+          detail = text;
+        }
+      } catch (inner) {
+        // ignore secondary parse errors
+      }
+    }
+    throw new OptimizerApiError(detail, response.status);
+  }
+  const blob = await response.blob();
+  const filename = parseContentDispositionFilename(response.headers.get('content-disposition'));
+  const contentType = response.headers.get('content-type');
+  return { blob, filename, contentType };
 };
