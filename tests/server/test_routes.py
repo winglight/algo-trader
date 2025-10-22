@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import uuid
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -18,6 +19,7 @@ pytest.importorskip("fastapi")
 pytest.importorskip("anyio")
 
 import anyio
+from fastapi import Request
 from fastapi.testclient import TestClient
 
 from server import (
@@ -29,6 +31,7 @@ from server import (
     ServiceStatus,
     create_app,
 )
+import server.routes.account as account_routes
 from server.discovery import ServiceDiscoveryError, ServiceInstance
 from server.account import (
     AccountPosition,
@@ -3299,6 +3302,149 @@ def test_account_proxy_unavailable() -> None:
     assert response.headers["X-Account-Service-Status"] == "Account service request failed"
 
 
+def test_account_client_recovers_after_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hosts: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        hosts.append(request.url.host or "")
+        if request.url.host == "account-old.local":
+            raise httpx.ReadTimeout("timeout", request=request)
+        return httpx.Response(
+            200,
+            json={
+                "account": "DU789",
+                "currency": "USD",
+                "updated_at": datetime(2024, 5, 1, tzinfo=timezone.utc).isoformat(),
+                "fields": {},
+                "metrics": {},
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+
+    class PatchedAccountServiceClient(AccountServiceClient):
+        def __init__(self, base_url: str, *, timeout: float = 5.0) -> None:
+            super().__init__(base_url, timeout=timeout, transport=transport)
+
+    monkeypatch.setattr(account_routes, "AccountServiceClient", PatchedAccountServiceClient)
+
+    resolve_calls = {"count": 0}
+
+    async def fake_resolve(request: Request) -> tuple[str | None, float, str | None]:
+        resolve_calls["count"] += 1
+        if resolve_calls["count"] == 1:
+            return "http://account-old.local", 5.0, None
+        return "http://account-new.local", 5.0, None
+
+    monkeypatch.setattr(account_routes, "_resolve_account_service_url", fake_resolve)
+
+    original_invalidate = account_routes._invalidate_account_client
+    invalidate_calls = {"count": 0}
+
+    async def tracking_invalidate(request: Request) -> None:
+        invalidate_calls["count"] += 1
+        await original_invalidate(request)
+
+    monkeypatch.setattr(account_routes, "_invalidate_account_client", tracking_invalidate)
+
+    settings = AppSettings(account_service_url=None)
+    application = create_app(settings=settings, resources=AppResources())
+
+    with TestClient(application) as client:
+        client.app.state.account_client = None
+        client.app.state.account_client_url = None
+        client.app.state.account_client_timeout = None
+        token = _login_token(client)
+        headers = {"Authorization": f"Bearer {token}"}
+
+        first = client.get("/account/summary", headers=headers)
+        assert first.status_code == 200
+        assert first.json()["account"] == "DEMO"
+        assert hosts and hosts[0] == "account-old.local"
+        assert invalidate_calls["count"] == 1
+        assert client.app.state.account_client is None
+
+        second = client.get("/account/summary", headers=headers)
+        assert second.status_code == 200
+        assert hosts[-1] == "account-new.local"
+        assert resolve_calls["count"] >= 2
+        rebuilt_client = client.app.state.account_client
+        assert rebuilt_client is not None
+        assert rebuilt_client.base_url == "http://account-new.local"
+        assert second.json()["account"] == "DU789"
+
+
+def test_account_client_rebuilds_when_url_changes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hosts: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        hosts.append(request.url.host or "")
+        if request.url.host == "account-one.local":
+            payload = {
+                "account": "DU111",
+                "currency": "USD",
+                "updated_at": datetime(2024, 5, 1, tzinfo=timezone.utc).isoformat(),
+                "fields": {},
+                "metrics": {},
+            }
+        else:
+            payload = {
+                "account": "DU222",
+                "currency": "USD",
+                "updated_at": datetime(2024, 5, 1, tzinfo=timezone.utc).isoformat(),
+                "fields": {},
+                "metrics": {},
+            }
+        return httpx.Response(200, json=payload)
+
+    transport = httpx.MockTransport(handler)
+
+    class PatchedAccountServiceClient(AccountServiceClient):
+        def __init__(self, base_url: str, *, timeout: float = 5.0) -> None:
+            super().__init__(base_url, timeout=timeout, transport=transport)
+
+    monkeypatch.setattr(account_routes, "AccountServiceClient", PatchedAccountServiceClient)
+
+    settings = AppSettings(
+        account_service_url="http://account-one.local",
+        account_request_timeout=1.0,
+    )
+    application = create_app(settings=settings, resources=AppResources())
+
+    with TestClient(application) as client:
+        token = _login_token(client)
+        headers = {"Authorization": f"Bearer {token}"}
+
+        first = client.get("/account/summary", headers=headers)
+        assert first.status_code == 200
+        assert first.json()["account"] == "DU111"
+        assert hosts[0] == "account-one.local"
+        first_client = client.app.state.account_client
+        assert first_client is not None
+        assert first_client.base_url == "http://account-one.local"
+        assert client.app.state.account_client_timeout == 1.0
+
+        client.app.state.settings = replace(
+            client.app.state.settings,
+            account_service_url="http://account-two.local",
+            account_request_timeout=2.0,
+        )
+
+        second = client.get("/account/summary", headers=headers)
+        assert second.status_code == 200
+        assert second.json()["account"] == "DU222"
+        assert hosts[-1] == "account-two.local"
+        second_client = client.app.state.account_client
+        assert second_client is not None
+        assert second_client.base_url == "http://account-two.local"
+        assert client.app.state.account_client_timeout == 2.0
+        assert second_client is not first_client
+
+
 def test_account_proxy_uses_service_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
     instance = ServiceInstance(name="account", url="http://discovered-account")
 
@@ -3757,3 +3903,146 @@ def test_websocket_json_safe_converts_datetime_and_nested_structures() -> None:
     assert result["nested"]["values"][1]["at"] == timestamp.isoformat()
     assert sorted(result["set_values"]) == ["alpha", "beta"]
     assert result["identifier"] == str(identifier)
+
+def test_account_client_recovers_after_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hosts: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        hosts.append(request.url.host or "")
+        if request.url.host == "account-old.local":
+            raise httpx.ReadTimeout("timeout", request=request)
+        return httpx.Response(
+            200,
+            json={
+                "account": "DU789",
+                "currency": "USD",
+                "updated_at": datetime(2024, 5, 1, tzinfo=timezone.utc).isoformat(),
+                "fields": {},
+                "metrics": {},
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+
+    class PatchedAccountServiceClient(AccountServiceClient):
+        def __init__(self, base_url: str, *, timeout: float = 5.0) -> None:
+            super().__init__(base_url, timeout=timeout, transport=transport)
+
+    monkeypatch.setattr(account_routes, "AccountServiceClient", PatchedAccountServiceClient)
+
+    resolve_calls = {"count": 0}
+
+    async def fake_resolve(request: Request) -> tuple[str | None, float, str | None]:
+        resolve_calls["count"] += 1
+        if resolve_calls["count"] == 1:
+            return "http://account-old.local", 5.0, None
+        return "http://account-new.local", 5.0, None
+
+    monkeypatch.setattr(account_routes, "_resolve_account_service_url", fake_resolve)
+
+    original_invalidate = account_routes._invalidate_account_client
+    invalidate_calls = {"count": 0}
+
+    async def tracking_invalidate(request: Request) -> None:
+        invalidate_calls["count"] += 1
+        await original_invalidate(request)
+
+    monkeypatch.setattr(account_routes, "_invalidate_account_client", tracking_invalidate)
+
+    settings = AppSettings(account_service_url=None)
+    application = create_app(settings=settings, resources=AppResources())
+
+    with TestClient(application) as client:
+        client.app.state.account_client = None
+        client.app.state.account_client_url = None
+        client.app.state.account_client_timeout = None
+        token = _login_token(client)
+        headers = {"Authorization": f"Bearer {token}"}
+
+        first = client.get("/account/summary", headers=headers)
+        assert first.status_code == 200
+        assert first.json()["account"] == "DEMO"
+        assert hosts and hosts[0] == "account-old.local"
+        assert invalidate_calls["count"] == 1
+        assert client.app.state.account_client is None
+
+        second = client.get("/account/summary", headers=headers)
+        assert second.status_code == 200
+        assert hosts[-1] == "account-new.local"
+        assert resolve_calls["count"] >= 2
+        rebuilt_client = client.app.state.account_client
+        assert rebuilt_client is not None
+        assert rebuilt_client.base_url == "http://account-new.local"
+        assert second.json()["account"] == "DU789"
+
+
+def test_account_client_rebuilds_when_url_changes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hosts: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        hosts.append(request.url.host or "")
+        if request.url.host == "account-one.local":
+            payload = {
+                "account": "DU111",
+                "currency": "USD",
+                "updated_at": datetime(2024, 5, 1, tzinfo=timezone.utc).isoformat(),
+                "fields": {},
+                "metrics": {},
+            }
+        else:
+            payload = {
+                "account": "DU222",
+                "currency": "USD",
+                "updated_at": datetime(2024, 5, 1, tzinfo=timezone.utc).isoformat(),
+                "fields": {},
+                "metrics": {},
+            }
+        return httpx.Response(200, json=payload)
+
+    transport = httpx.MockTransport(handler)
+
+    class PatchedAccountServiceClient(AccountServiceClient):
+        def __init__(self, base_url: str, *, timeout: float = 5.0) -> None:
+            super().__init__(base_url, timeout=timeout, transport=transport)
+
+    monkeypatch.setattr(account_routes, "AccountServiceClient", PatchedAccountServiceClient)
+
+    settings = AppSettings(
+        account_service_url="http://account-one.local",
+        account_request_timeout=1.0,
+    )
+    application = create_app(settings=settings, resources=AppResources())
+
+    with TestClient(application) as client:
+        token = _login_token(client)
+        headers = {"Authorization": f"Bearer {token}"}
+
+        first = client.get("/account/summary", headers=headers)
+        assert first.status_code == 200
+        assert first.json()["account"] == "DU111"
+        assert hosts[0] == "account-one.local"
+        first_client = client.app.state.account_client
+        assert first_client is not None
+        assert first_client.base_url == "http://account-one.local"
+        assert client.app.state.account_client_timeout == 1.0
+
+        client.app.state.settings = replace(
+            client.app.state.settings,
+            account_service_url="http://account-two.local",
+            account_request_timeout=2.0,
+        )
+
+        second = client.get("/account/summary", headers=headers)
+        assert second.status_code == 200
+        assert second.json()["account"] == "DU222"
+        assert hosts[-1] == "account-two.local"
+        second_client = client.app.state.account_client
+        assert second_client is not None
+        assert second_client.base_url == "http://account-two.local"
+        assert client.app.state.account_client_timeout == 2.0
+        assert second_client is not first_client
+
