@@ -1158,13 +1158,39 @@ async def get_performance(
 
 
 @router.get("/{strategy_id:int}/metrics", summary="Fetch latest realtime metrics")
-async def get_realtime_metrics(strategy_id: int, request: Request) -> dict[str, Any]:
+async def get_realtime_metrics(
+    strategy_id: int,
+    request: Request,
+    period: str = Query("day", description="Aggregation period (day, week, month, year, all)"),
+) -> dict[str, Any]:
     repository = _get_repository(request)
+    performance = _get_performance(request)
 
     record = await _require_strategy_record(repository, strategy_id)
+    resolved_period = (period or "day").strip()
+    if not resolved_period:
+        resolved_period = "day"
 
-    # Implementation would fetch real-time metrics for the strategy
-    return {"strategy_id": strategy_id, "id": record.id, "name": record.name, "metrics": {}}
+    snapshot = await performance.metrics_snapshot(record.id, resolved_period)
+    metrics = dict(snapshot.get("metrics", {}))
+    updated_at = snapshot.get("generated_at") or snapshot.get("last_updated_at")
+    if metrics:
+        await performance.publish_realtime_metrics(record.id, metrics)
+    if updated_at is None:
+        updated_at = _current_time_iso(performance)
+
+    payload: dict[str, Any] = {
+        "strategy_id": strategy_id,
+        "id": record.id,
+        "name": record.name,
+        "metrics": metrics,
+        "period": resolved_period,
+        "updated_at": updated_at,
+    }
+    last_updated_at = snapshot.get("last_updated_at")
+    if last_updated_at is not None:
+        payload["last_updated_at"] = last_updated_at
+    return payload
 
 
 @router.get("/{strategy_id:int}/risk-settings", summary="Fetch strategy risk controls")
