@@ -354,10 +354,10 @@ class RedisDomService:
             if symbol_candidates:
                 known_symbols = {symbol_key for symbol_key in symbol_candidates if symbol_key}
                 if known_symbols and known_symbols.isdisjoint(self._symbols.keys()):
-                    LOGGER.debug(
-                        "Ignoring DOM payload for unsubscribed symbols: %s",
-                        ", ".join(sorted(known_symbols)),
-                    )
+                    # LOGGER.debug(
+                    #     "Ignoring DOM payload for unsubscribed symbols: %s",
+                    #     ", ".join(sorted(known_symbols)),
+                    # )
                     return
             LOGGER.warning(
                 "Received DOM payload for unknown identifiers: symbol=%r subscription_id=%r metadata.symbol=%r metadata.subscription_id=%r",
