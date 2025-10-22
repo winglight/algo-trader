@@ -281,6 +281,7 @@ class AccountDataService:
         self._subscription_count = 0
         self._publisher_task: asyncio.Task[None] | None = None
         self._publisher_stop = asyncio.Event()
+        self._latest_pnl: dict[str, float] = {}
 
         prefix = settings.redis_channel_prefix or ""
         self._account_channel = f"{prefix}{settings.redis_account_channel}"
@@ -351,14 +352,42 @@ class AccountDataService:
         self,
     ) -> tuple[AccountSnapshot, tuple[PositionSnapshot, ...]]:
         client = await self._ensure_ib_client()
+        pnl_snapshot: dict[str, float | None] | None = None
         async with self._refresh_lock:
             try:
                 summary = await client.get_account_summary()
+                account_id = next(
+                    (item.account for item in summary if item.account),
+                    None,
+                )
+                if account_id:
+                    try:
+                        pnl_snapshot = await client.get_account_pnl(account_id)
+                    except Exception:  # pragma: no cover - runtime errors
+                        LOGGER.exception("Failed to retrieve live PnL snapshot")
                 positions = await client.get_positions()
             except Exception as exc:  # pragma: no cover - network/runtime errors
                 raise AccountDataUnavailable("Failed to retrieve account data") from exc
 
+        pnl_metrics: dict[str, float] = {}
+        if pnl_snapshot is not None:
+            updates: dict[str, float] = {}
+            for key in ("RealizedPnL", "UnrealizedPnL"):
+                value = pnl_snapshot.get(key) if pnl_snapshot else None
+                if value is not None:
+                    numeric = float(value)
+                    pnl_metrics[key] = numeric
+                    updates[key] = numeric
+            if updates:
+                self._latest_pnl.update(updates)
+            elif self._latest_pnl:
+                pnl_metrics.update(self._latest_pnl)
+        elif self._latest_pnl:
+            pnl_metrics.update(self._latest_pnl)
+
         account_snapshot = AccountSnapshot.from_summary(summary)
+        if pnl_metrics:
+            account_snapshot.metrics.update(pnl_metrics)
         position_snapshots = tuple(
             PositionSnapshot.from_ib(
                 item,
