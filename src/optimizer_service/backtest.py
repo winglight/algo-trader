@@ -14,6 +14,7 @@ import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
 
 from .models import OptimizerJobResult, OptimizerTaskDefinition, ParameterCombination
+from .streaming_sink import CombinationStreamingSink
 
 __all__ = [
     "BacktestDataset",
@@ -594,6 +595,147 @@ def _compute_metrics(
 
 
 
+class _RunningStatistic:
+    """Track count, min/max and average for streaming values."""
+
+    __slots__ = ("count", "_sum", "_min", "_max")
+
+    def __init__(self) -> None:
+        self.count = 0
+        self._sum = 0.0
+        self._min: float | None = None
+        self._max: float | None = None
+
+    def add(self, value: object) -> None:
+        try:
+            numeric = float(value)
+        except (TypeError, ValueError):
+            return
+        if math.isnan(numeric) or math.isinf(numeric):
+            return
+        self.count += 1
+        self._sum += numeric
+        if self._min is None or numeric < self._min:
+            self._min = numeric
+        if self._max is None or numeric > self._max:
+            self._max = numeric
+
+    def as_dict(self) -> Mapping[str, float]:
+        if self.count == 0:
+            return {"count": 0}
+        average = self._sum / self.count
+        payload: dict[str, float] = {
+            "count": float(self.count),
+            "average": average,
+        }
+        if self._min is not None:
+            payload["minimum"] = self._min
+        if self._max is not None:
+            payload["maximum"] = self._max
+        return payload
+
+
+class _HorizonAggregate:
+    """Aggregate per-horizon statistics as combinations stream in."""
+
+    def __init__(self) -> None:
+        self._values: dict[str, dict[str, _RunningStatistic]] = {}
+
+    def add(self, horizon_metrics: Mapping[str, Mapping[str, object]] | None) -> None:
+        if not isinstance(horizon_metrics, Mapping):
+            return
+        for horizon, metrics in horizon_metrics.items():
+            if not isinstance(metrics, Mapping):
+                continue
+            registry = self._values.setdefault(str(horizon), {})
+            for key, value in metrics.items():
+                stats = registry.setdefault(str(key), _RunningStatistic())
+                stats.add(value)
+
+    def as_dict(self) -> Mapping[str, Mapping[str, float]]:
+        aggregates: dict[str, dict[str, float]] = {}
+        for horizon, metrics in self._values.items():
+            serialised: dict[str, float] = {}
+            sample_count = 0.0
+            for key, stats in metrics.items():
+                data = stats.as_dict()
+                if not data or data.get("count", 0) == 0:
+                    continue
+                serialised[key] = data
+                sample_count = max(sample_count, data.get("count", 0.0))
+            if serialised:
+                serialised["samples"] = sample_count
+                aggregates[horizon] = serialised
+        return aggregates
+
+
+class _RankingAccumulator:
+    """Build ranking indices without retaining full combination payloads."""
+
+    def __init__(self) -> None:
+        self._metrics: dict[str, list[tuple[int, float]]] = {
+            "sharpe_ratio": [],
+            "total_return": [],
+            "max_drawdown": [],
+        }
+        self._horizons: dict[str, dict[str, list[tuple[int, float]]]] = {}
+
+    def add(self, index: int, metrics: Mapping[str, object]) -> None:
+        for metric in ("sharpe_ratio", "total_return", "max_drawdown"):
+            value = metrics.get(metric)
+            try:
+                numeric = float(value)
+            except (TypeError, ValueError):
+                continue
+            if math.isnan(numeric) or math.isinf(numeric):
+                continue
+            self._metrics[metric].append((index, numeric))
+
+        horizon_metrics = metrics.get("horizon_statistics")
+        if not isinstance(horizon_metrics, Mapping):
+            return
+        for horizon, values in horizon_metrics.items():
+            if not isinstance(values, Mapping):
+                continue
+            store = self._horizons.setdefault(
+                str(horizon), {"return": [], "hit_rate": []}
+            )
+            average_return = values.get("average_return")
+            hit_rate = values.get("hit_rate")
+            try:
+                avg_numeric = float(average_return)
+            except (TypeError, ValueError):
+                avg_numeric = math.nan
+            if not math.isnan(avg_numeric) and not math.isinf(avg_numeric):
+                store["return"].append((index, avg_numeric))
+            try:
+                hit_numeric = float(hit_rate)
+            except (TypeError, ValueError):
+                hit_numeric = math.nan
+            if not math.isnan(hit_numeric) and not math.isinf(hit_numeric):
+                store["hit_rate"].append((index, hit_numeric))
+
+    def build(self) -> Mapping[str, object]:
+        def _sort(entries: list[tuple[int, float]], *, reverse: bool) -> list[int]:
+            ordered = sorted(entries, key=lambda item: item[1], reverse=reverse)
+            return [index for index, _ in ordered]
+
+        rankings: dict[str, object] = {
+            "sharpe_ratio": _sort(self._metrics["sharpe_ratio"], reverse=True),
+            "total_return": _sort(self._metrics["total_return"], reverse=True),
+            "max_drawdown": _sort(self._metrics["max_drawdown"], reverse=False),
+        }
+
+        horizon_rankings: dict[str, dict[str, list[int]]] = {}
+        for horizon, metrics in self._horizons.items():
+            horizon_rankings[horizon] = {
+                "return": _sort(metrics.get("return", []), reverse=True),
+                "hit_rate": _sort(metrics.get("hit_rate", []), reverse=True),
+            }
+        rankings["horizon"] = horizon_rankings
+        return rankings
+
+
 class GridSearchBacktestEngine:
     """Optimizer engine that evaluates parameter grids via historical backtests."""
 
@@ -639,8 +781,12 @@ class GridSearchBacktestEngine:
             combinations = [ParameterCombination(feature=None, parameters={})]
         total = len(combinations)
         objective = (task.objective or "sharpe").lower()
-        evaluations: list[MutableMapping[str, object]] = []
-        combination_summaries: list[MutableMapping[str, object]] = []
+        sink = CombinationStreamingSink()
+        rankings = _RankingAccumulator()
+        horizon_aggregates = _HorizonAggregate()
+        score_statistics = _RunningStatistic()
+        success_count = 0
+        failure_count = 0
         runs = simulator.run_many(dataset, [combo.parameters for combo in combinations])
         if len(runs) != len(combinations):
             raise RuntimeError("vectorized simulator returned unexpected result count")
@@ -649,13 +795,6 @@ class GridSearchBacktestEngine:
 
         for index, (combo, run) in enumerate(zip(combinations, runs), start=1):
             score = self._score(run.metrics, objective)
-            evaluations.append(
-                {
-                    "parameters": dict(run.parameters),
-                    "metrics": dict(run.metrics),
-                    "score": score,
-                }
-            )
             combination_summary: MutableMapping[str, object] = {
                 "index": index,
                 "feature": combo.feature,
@@ -666,13 +805,24 @@ class GridSearchBacktestEngine:
                     "total_return": float(run.metrics.get("total_return", 0.0)),
                     "threshold": float(run.metrics.get("threshold", 0.0)),
                     "window": float(run.metrics.get("window", 0.0)),
+                    "evaluation_mode": run.metrics.get("evaluation_mode", "vectorized"),
                     "horizon_statistics": dict(
                         run.metrics.get("horizon_statistics", {})
                     ),
                 },
                 "score": score,
             }
-            combination_summaries.append(combination_summary)
+            try:
+                sink.emit(combination_summary)
+            except Exception:  # pragma: no cover - defensive guard
+                failure_count += 1
+            else:
+                rankings.add(index, combination_summary["metrics"])
+                horizon_aggregates.add(
+                    combination_summary["metrics"].get("horizon_statistics")
+                )
+                score_statistics.add(score)
+                success_count += 1
             if reporter is not None:
                 progress = 0.1 + 0.8 * (index / total)
                 await reporter.report(
@@ -695,12 +845,15 @@ class GridSearchBacktestEngine:
         metrics: MutableMapping[str, object] = dict(best_run.metrics)
         metrics["objective"] = objective
         metrics["best_score"] = best_score if best_score is not None else 0.0
-        metrics["evaluations"] = evaluations
-        metrics["combinations"] = combination_summaries
-        metrics["combination_count"] = len(combination_summaries)
-        metrics["rankings"] = self._build_rankings(combination_summaries)
+        metrics["combination_count"] = len(combinations)
+        metrics["rankings"] = rankings.build()
         metrics["samples"] = float(len(combinations))
+        metrics["success_count"] = success_count
+        metrics["failure_count"] = failure_count
+        metrics["score_statistics"] = score_statistics.as_dict()
+        metrics["horizon_aggregates"] = horizon_aggregates.as_dict()
         metrics.setdefault("horizon_statistics", best_run.metrics.get("horizon_statistics", {}))
+        metrics["combinations_uri"] = sink.finalize()
 
         return OptimizerJobResult(
             id=task.id,

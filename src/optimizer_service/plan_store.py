@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Mapping, Sequence
 from uuid import uuid4
 
 from . import combinations_store
+from .streaming_sink import load_streamed_combinations
 
 __all__ = [
     "OptimizerPlan",
@@ -433,6 +434,10 @@ class OptimizerPlanStore:
             combo_list = [dict(combo) if isinstance(combo, Mapping) else combo for combo in combinations]
         else:
             combo_list = []
+        if not combo_list:
+            uri = metrics_map.get("combinations_uri")
+            if isinstance(uri, str) and uri:
+                combo_list = load_streamed_combinations(uri)
         sharpe_value = metrics_map.get("sharpe_ratio")
         if sharpe_value is None:
             sharpe_value = metrics_map.get("best_sharpe")

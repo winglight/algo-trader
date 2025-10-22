@@ -25,7 +25,9 @@ def _create_app_with_resources(settings: OptimizerServiceSettings):
     async def setup_schema() -> None:
         async with engine.begin() as session:
             await session.execute(OPTIMIZER_JOBS_SCHEMA)
-            await session.execute(OPTIMIZER_PLANS_SCHEMA)
+            await session.execute(
+                OPTIMIZER_PLANS_SCHEMA.replace("AUTO_INCREMENT", "AUTOINCREMENT")
+            )
 
     asyncio.run(setup_schema())
 
