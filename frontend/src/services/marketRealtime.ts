@@ -24,6 +24,7 @@ import {
 import { updatePositionPricing } from '@store/slices/accountSlice';
 import { logout } from '@store/slices/authSlice';
 import { addToast } from '@store/slices/toastSlice';
+import { normalizeTimestampToUtc } from '@utils/timezone';
 import {
   normalizeBarEventPayload,
   normalizeDepthPayload,
@@ -127,7 +128,7 @@ const HEARTBEAT_TIMEOUT_MS = MANAGED_WS_HEARTBEAT_INTERVAL_MS + HEARTBEAT_TIMEOU
 const RECONNECT_BASE_DELAY_MS = 1000;
 const RECONNECT_MAX_DELAY_MS = 30000;
 const LOG_PREFIX = '[MarketRealtime]';
-const DEBUG_LOGGING_ENABLED = import.meta.env.DEV;
+const DEBUG_LOGGING_ENABLED = Boolean(import.meta?.env?.DEV);
 
 type TimerHost = Pick<
   typeof globalThis,
@@ -1057,7 +1058,7 @@ export class MarketRealtimeClient {
       return null;
     }
     const record = value as Record<string, unknown>;
-    const timestamp = this.coerceString(record['timestamp']);
+    const timestamp = normalizeTimestampToUtc(this.coerceString(record['timestamp']));
     if (!timestamp) {
       return null;
     }

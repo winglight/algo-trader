@@ -9,7 +9,8 @@
       "@store/*": ["store/*"],
       "@styles/*": ["styles/*"],
       "@features/*": ["features/*"],
-      "@services/*": ["services/*"]
+      "@services/*": ["services/*"],
+      "@utils/*": ["utils/*"]
     }
   }
 }

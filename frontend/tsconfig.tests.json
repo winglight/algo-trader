@@ -8,7 +8,7 @@
     "moduleResolution": "Node",
     "declaration": false,
     "incremental": false,
-    "types": []
+    "types": ["vite/client"]
   },
   "include": [
     "src/services/config.test.ts",
