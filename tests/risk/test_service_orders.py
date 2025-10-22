@@ -146,3 +146,24 @@ async def test_risk_service_includes_position_metadata_in_orders(
     assert submission.exchange == "CME"
     assert submission.currency == "USD"
     assert submission.account == "DU12345"
+
+
+@pytest.mark.anyio("asyncio")
+async def test_risk_service_deduplicates_orders_per_rule(risk_settings_factory) -> None:
+    client = _StubOrdersClient()
+    service = RiskService(settings=risk_settings_factory(), orders_client=client)
+    service.engine.upsert_rule(
+        RiskRule(
+            id="risk-rule",
+            symbol="ES",
+            notes="ES Risk Rule",
+            rule_type="composite",
+        )
+    )
+
+    event1 = _sample_event()
+    event2 = _sample_event()
+
+    await service._handle_events((event1, event2))
+
+    assert len(client.submissions) == 1
