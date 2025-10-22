@@ -296,7 +296,7 @@ const runSelectedStrategyRefreshScenario = async () => {
           signals: []
         };
       },
-      getStrategyMetricsSnapshot: async () => null,
+      getStrategyMetricsSnapshot: async (_token, _params) => null,
       listStrategiesMapped: async () => {
         listCalls += 1;
         return state.strategies.items;
@@ -475,7 +475,7 @@ const runDashboardModalRefreshScenario = async () => {
       getStrategyCandlesSnapshot: async () => {
         throw new Error('candles should not be fetched when no request exists');
       },
-      getStrategyMetricsSnapshot: async () => null,
+      getStrategyMetricsSnapshot: async (_token, _params) => null,
       listStrategiesMapped: async () => state.strategies.items
     }
   });

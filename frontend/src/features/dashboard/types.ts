@@ -179,6 +179,7 @@ export interface StrategyMetricsSnapshot {
   metrics: Record<string, number | string>;
   updatedAt?: string | null;
   period?: string | null;
+  lastUpdatedAt?: string | null;
 }
 
 export interface StrategyOrderItem {

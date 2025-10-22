@@ -66,7 +66,7 @@ function StrategiesPage() {
       return;
     }
     void dispatch(loadStrategyPerformance({ strategyId: selectedId, period: 'day', page: 1, pageSize: 50 }));
-    void dispatch(loadStrategyMetrics({ strategyId: selectedId }));
+    void dispatch(loadStrategyMetrics({ strategyId: selectedId, period: 'day' }));
   }, [dispatch, selectedId, token]);
 
   useEffect(() => {
@@ -213,7 +213,7 @@ function StrategiesPage() {
                 return;
               }
               void dispatch(loadStrategyPerformance({ strategyId: selectedId, period: 'day', page: 1, pageSize: 50 }));
-              void dispatch(loadStrategyMetrics({ strategyId: selectedId }));
+              void dispatch(loadStrategyMetrics({ strategyId: selectedId, period: 'day' }));
             }
           }
         ]}

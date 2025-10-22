@@ -593,11 +593,15 @@ async def get_strategy_performance(
 async def get_strategy_metrics(
     strategy_id: str,
     request: Request,
+    period: str = Query(
+        "day",
+        description="Aggregation period applied when computing metrics",
+    ),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyMetricsPayload:
     client = _get_strategy_client(request)
     try:
-        return await client.get_realtime_metrics(strategy_id)
+        return await client.get_realtime_metrics(strategy_id, period=period)
     except StrategyServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -843,9 +847,18 @@ async def legacy_get_performance(
 async def legacy_get_metrics(
     strategy_id: str,
     request: Request,
+    period: str = Query(
+        "day",
+        description="Aggregation period applied when computing metrics",
+    ),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyMetricsPayload:
-    return await get_strategy_metrics(strategy_id=strategy_id, request=request, user=user)
+    return await get_strategy_metrics(
+        strategy_id=strategy_id,
+        request=request,
+        period=period,
+        user=user,
+    )
 
 
 @legacy_router.get("/{strategy_id}/risk-settings")
