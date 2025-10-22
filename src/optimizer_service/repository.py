@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 from uuid import uuid4
 import math
 
@@ -88,12 +88,21 @@ def _serialize_parameter_space(parameter_space: OptimizerParameterSpace) -> str:
 def _serialize_result(result: OptimizerJobResult | None) -> str | None:
     if result is None:
         return None
-    payload = {
+    payload: dict[str, Any] = {
         "best_parameters": dict(result.best_parameters),
-        "metrics": dict(result.metrics),
+        "summary": dict(result.summary),
         "samples": result.samples,
         "completed_at": _serialize_datetime(result.completed_at),
     }
+    if result.horizons:
+        payload["horizons"] = {
+            str(horizon): dict(values)
+            for horizon, values in result.horizons.items()
+        }
+    if result.combinations:
+        payload["combinations"] = [dict(entry) for entry in result.combinations]
+    if result.combinations_uri:
+        payload["combinations_uri"] = result.combinations_uri
     payload = _sanitize_json(payload)
     return json.dumps(payload, allow_nan=False)
 
@@ -127,6 +136,41 @@ def _deserialize_parameter_space(raw: Any) -> OptimizerParameterSpace:
     return OptimizerParameterSpace.from_raw(payload)
 
 
+def _normalise_horizons(raw: Any) -> dict[str, dict[str, Any]]:
+    if not isinstance(raw, Mapping):
+        return {}
+    cleaned: dict[str, dict[str, Any]] = {}
+    for horizon, values in raw.items():
+        if isinstance(values, Mapping):
+            cleaned[str(horizon)] = dict(values)
+    return cleaned
+
+
+def _normalise_combinations(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, Sequence):
+        return []
+    combinations: list[dict[str, Any]] = []
+    for entry in raw:
+        if isinstance(entry, Mapping):
+            combinations.append(dict(entry))
+    return combinations
+
+
+def _convert_legacy_metrics(
+    metrics: Mapping[str, Any]
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]], list[dict[str, Any]], str | None]:
+    metrics_map = dict(metrics)
+    combinations_uri_raw = metrics_map.pop("combinations_uri", None)
+    combinations_uri = (
+        str(combinations_uri_raw)
+        if isinstance(combinations_uri_raw, str) and combinations_uri_raw
+        else None
+    )
+    combinations = _normalise_combinations(metrics_map.pop("combinations", []))
+    horizons = _normalise_horizons(metrics_map.pop("horizon_statistics", {}))
+    return metrics_map, horizons, combinations, combinations_uri
+
+
 def _deserialize_result(
     raw: Any,
     *,
@@ -147,9 +191,34 @@ def _deserialize_result(
     best_parameters = payload.get("best_parameters") or {}
     if not isinstance(best_parameters, Mapping):
         best_parameters = {}
-    metrics = payload.get("metrics") or {}
-    if not isinstance(metrics, Mapping):
-        metrics = {}
+    summary = payload.get("summary") or {}
+    if not isinstance(summary, Mapping):
+        summary = {}
+    summary_map = dict(summary)
+    horizons = _normalise_horizons(payload.get("horizons"))
+    combinations = _normalise_combinations(payload.get("combinations"))
+    combinations_uri_raw = payload.get("combinations_uri")
+    combinations_uri = (
+        str(combinations_uri_raw)
+        if isinstance(combinations_uri_raw, str) and combinations_uri_raw
+        else None
+    )
+    if not summary_map:
+        legacy_metrics = payload.get("metrics")
+        if isinstance(legacy_metrics, Mapping):
+            (
+                legacy_summary,
+                legacy_horizons,
+                legacy_combinations,
+                legacy_uri,
+            ) = _convert_legacy_metrics(legacy_metrics)
+            summary_map = legacy_summary
+            if not horizons:
+                horizons = legacy_horizons
+            if not combinations:
+                combinations = legacy_combinations
+            if combinations_uri is None and legacy_uri is not None:
+                combinations_uri = legacy_uri
     samples = payload.get("samples")
     try:
         samples_int = int(samples)
@@ -161,7 +230,10 @@ def _deserialize_result(
         id=str(job_id),
         legacy_job_id=legacy_job_id,
         best_parameters=dict(best_parameters),
-        metrics=dict(metrics),
+        summary=summary_map,
+        horizons=horizons,
+        combinations=combinations,
+        combinations_uri=combinations_uri,
         samples=samples_int,
         completed_at=completed_at,
     )

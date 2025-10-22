@@ -231,9 +231,21 @@ class OptimizerJobResultPayload(BaseModel):
         default_factory=dict,
         description="Parameter set that achieved the best score",
     )
-    metrics: dict[str, Any] = Field(
+    summary: dict[str, Any] = Field(
         default_factory=dict,
-        description="Evaluation metrics reported by the optimizer",
+        description="Aggregated metrics reported by the optimizer",
+    )
+    horizons: dict[str, dict[str, Any]] = Field(
+        default_factory=dict,
+        description="Per-horizon statistics for the best combination",
+    )
+    combinations: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Sampled combinations included directly in the payload",
+    )
+    combinations_uri: str | None = Field(
+        None,
+        description="Optional URI referencing the persisted combinations dataset",
     )
     samples: int = Field(..., ge=0, description="Number of samples evaluated")
     completed_at: datetime = Field(
