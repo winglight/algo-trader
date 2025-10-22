@@ -862,12 +862,10 @@ class RiskService:
         await self._process_order_queue(client)
 
         close_rule_ids: set[str] = set()
-        exit_action_types = {
-            RiskActionType.CLOSE_POSITION,
-            RiskActionType.REDUCE_POSITION,
-        }
         for event in events:
-            if any(action.action in exit_action_types for action in event.actions):
+            if event.rule_id and any(
+                action.action is RiskActionType.CLOSE_POSITION for action in event.actions
+            ):
                 close_rule_ids.add(event.rule_id)
         for rule_id in close_rule_ids:
             await self._deactivate_rule_after_exit(rule_id)
