@@ -329,6 +329,9 @@ const createStatusResult = (entryOverrides: Partial<ManagedServiceStatusEntry> =
     await flushPromises();
   });
 
+  const triggerButton = view.getByLabelText('服务状态');
+  await user.click(triggerButton);
+
   const serviceName = await view.findByText('风控引擎');
   assert(serviceName, 'service name should be rendered');
   assert(view.getByText('在线'), 'status badge should render online label');
