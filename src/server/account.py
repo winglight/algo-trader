@@ -66,6 +66,14 @@ class AccountPosition(BaseModel):
     price_scale_source: str | None = Field(
         None, description="Origin of the price normalisation rule"
     )
+    market_price: float | None = Field(
+        None,
+        description="Latest normalised market price for the position",
+    )
+    mark_price: float | None = Field(
+        None,
+        description="Latest normalised mark price for the position",
+    )
 
 
 class AccountPositionsResponse(BaseModel):
