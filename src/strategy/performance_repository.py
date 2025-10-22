@@ -92,8 +92,8 @@ class OrderPageResult:
 class StrategyPerformanceRepository:
     """Query helper that maps order rows into performance artefacts."""
 
-    _ORDER_SORT_ASC = "ORDER BY executed_at ASC NULLS LAST, created_at ASC, id ASC"
-    _ORDER_SORT_DESC = "ORDER BY executed_at DESC NULLS LAST, created_at DESC, id DESC"
+    _ORDER_SORT_ASC = "ORDER BY executed_at IS NULL, executed_at ASC, created_at ASC, id ASC"
+    _ORDER_SORT_DESC = "ORDER BY executed_at IS NULL, executed_at DESC, created_at DESC, id DESC"
 
     def __init__(self, session_factory, retry_policy=None) -> None:
         self._orders = OrderRepository(session_factory, retry_policy)
@@ -247,7 +247,7 @@ class StrategyPerformanceRepository:
         sql = "SELECT executed_at, created_at FROM orders"
         if where_sql:
             sql += f" WHERE {where_sql}"
-        sql += " ORDER BY executed_at DESC NULLS LAST, created_at DESC, id DESC LIMIT 1"
+        sql += " ORDER BY executed_at IS NULL, executed_at DESC, created_at DESC, id DESC LIMIT 1"
         rows = await self._orders.fetch_all(sql, params)
         if not rows:
             return None
