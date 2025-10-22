@@ -127,6 +127,7 @@ const HEARTBEAT_TIMEOUT_MS = MANAGED_WS_HEARTBEAT_INTERVAL_MS + HEARTBEAT_TIMEOU
 const RECONNECT_BASE_DELAY_MS = 1000;
 const RECONNECT_MAX_DELAY_MS = 30000;
 const LOG_PREFIX = '[MarketRealtime]';
+const DEBUG_LOGGING_ENABLED = import.meta.env.DEV;
 
 type TimerHost = Pick<
   typeof globalThis,
@@ -1759,6 +1760,9 @@ export class MarketRealtimeClient {
   }
 
   private log(message: string, ...args: unknown[]) {
+    if (!DEBUG_LOGGING_ENABLED) {
+      return;
+    }
     if (typeof console !== 'undefined' && typeof console.info === 'function') {
       console.info(`${LOG_PREFIX} ${message}`, ...args);
     }

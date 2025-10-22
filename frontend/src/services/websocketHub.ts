@@ -1,6 +1,7 @@
 import { resolveWsUrl } from './config.js';
 
 export const MANAGED_WS_HEARTBEAT_INTERVAL_MS = 30000;
+const DEBUG_LOGGING_ENABLED = import.meta.env.DEV;
 
 const AUTH_FAILURE_CLOSE_CODES = new Set([1008, 4401, 4403]);
 const AUTH_FAILURE_REASON_PATTERN = /token (?:expired|invalid)|authentication failed/i;
@@ -464,6 +465,9 @@ class ManagedWebSocket {
   }
 
   private log(message: string, ...args: unknown[]) {
+    if (!DEBUG_LOGGING_ENABLED) {
+      return;
+    }
     if (typeof console !== 'undefined' && console.info) {
       console.info(`[WebSocket:${this.name}] ${message}`, ...args);
     }
@@ -474,12 +478,16 @@ class WebSocketHub {
   private readonly connections = new Map<string, ManagedWebSocket>();
 
   subscribe(options: SubscribeOptions): WebSocketSubscription {
-    console.info('[WebSocketHub] subscribe called', options.name, options.path);
+    if (DEBUG_LOGGING_ENABLED) {
+      console.info('[WebSocketHub] subscribe called', options.name, options.path);
+    }
     const path = options.path ?? '/ws/events';
     const name = options.name || 'ws';
     let connection = this.connections.get(name);
     if (!connection) {
-      console.info('[WebSocketHub] creating ManagedWebSocket for', name, 'with path', path);
+      if (DEBUG_LOGGING_ENABLED) {
+        console.info('[WebSocketHub] creating ManagedWebSocket for', name, 'with path', path);
+      }
       connection = new ManagedWebSocket(name, path);
       this.connections.set(name, connection);
     }
@@ -489,10 +497,14 @@ class WebSocketHub {
       onMessage: options.onMessage,
       onError: options.onError,
       onClose: (event) => {
-        console.info('[WebSocketHub] received close callback for', name, event);
+        if (DEBUG_LOGGING_ENABLED) {
+          console.info('[WebSocketHub] received close callback for', name, event);
+        }
         options.onClose?.(event);
         if (!connection?.hasSubscribers()) {
-          console.info('[WebSocketHub] deleting ManagedWebSocket for', name, 'after close');
+          if (DEBUG_LOGGING_ENABLED) {
+            console.info('[WebSocketHub] deleting ManagedWebSocket for', name, 'after close');
+          }
           this.connections.delete(name);
         }
       }
@@ -501,10 +513,14 @@ class WebSocketHub {
       send: subscription.send,
       isOpen: subscription.isOpen,
       dispose: () => {
-        console.info('[WebSocketHub] disposing subscription for', name);
+        if (DEBUG_LOGGING_ENABLED) {
+          console.info('[WebSocketHub] disposing subscription for', name);
+        }
         subscription.dispose();
         if (!connection?.hasSubscribers()) {
-          console.info('[WebSocketHub] deleting ManagedWebSocket for', name, 'after dispose');
+          if (DEBUG_LOGGING_ENABLED) {
+            console.info('[WebSocketHub] deleting ManagedWebSocket for', name, 'after dispose');
+          }
           this.connections.delete(name);
         }
       }
