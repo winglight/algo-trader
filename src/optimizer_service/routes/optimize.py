@@ -26,6 +26,7 @@ from ..plan_store import (
     OptimizerPlan,
     OptimizerPlanStore,
 )
+from ..streaming_sink import load_streamed_combinations
 from ..schemas import (
     OptimizerMetadataResponse,
     PlanCombinationEntry,
@@ -470,17 +471,13 @@ async def list_parameter_groups(request: Request) -> OptimizerParameterGroupsRes
 
     for plan in plans:
         reports = await store.list_reports(plan.id)
-        latest_report = next(
-            (
-                report
-                for report in reports
-                if isinstance(report.report, Mapping) and report.report.get("combinations")
-            ),
-            None,
-        )
-        if latest_report is None or not isinstance(latest_report.report, Mapping):
-            continue
-        combinations = _extract_combinations(latest_report.report)
+        combinations: list[Mapping[str, Any]] = []
+        for report in reports:
+            if not isinstance(report.report, Mapping):
+                continue
+            combinations = _extract_combinations(report.report)
+            if combinations:
+                break
         if not combinations:
             continue
 
@@ -556,6 +553,10 @@ def _extract_combinations(report: Mapping[str, Any]) -> list[Mapping[str, Any]]:
         metrics_combos = metrics.get("combinations")
         if isinstance(metrics_combos, Sequence):
             combinations = [combo for combo in metrics_combos if isinstance(combo, Mapping)]
+        if not combinations:
+            uri = metrics.get("combinations_uri")
+            if isinstance(uri, str) and uri:
+                combinations = load_streamed_combinations(uri)
     return combinations
 
 
