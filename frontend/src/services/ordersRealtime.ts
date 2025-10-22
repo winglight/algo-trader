@@ -48,11 +48,26 @@ const parseOrdersSnapshot = (
     return null;
   }
   const record = payload as Record<string, unknown>;
-  const rawItems = Array.isArray(record.items) ? record.items : [];
+  const rawItems = Array.isArray(record.items)
+    ? record.items
+    : Array.isArray(record.orders)
+      ? record.orders
+      : [];
   const items = rawItems
     .filter((item): item is OrderRecordPayload => !!item && typeof item === 'object')
     .map((item) => mapOrderRecord(item));
-  const total = typeof record.total === 'number' ? record.total : items.length;
+  const metadata =
+    record.metadata && typeof record.metadata === 'object'
+      ? (record.metadata as Record<string, unknown>)
+      : undefined;
+  const totalMetadata =
+    metadata && typeof metadata.total === 'number' ? metadata.total : undefined;
+  const total =
+    typeof record.total === 'number'
+      ? record.total
+      : totalMetadata !== undefined
+        ? totalMetadata
+        : items.length;
   const page = typeof record.page === 'number' ? record.page : 1;
   const pageSizeCandidate =
     typeof record.page_size === 'number'
@@ -61,18 +76,30 @@ const parseOrdersSnapshot = (
         ? record.pageSize
         : items.length;
   const pageSize = pageSizeCandidate > 0 ? pageSizeCandidate : items.length;
+  const hasNextMetadata =
+    metadata && typeof metadata.has_next === 'boolean'
+      ? metadata.has_next
+      : metadata && typeof metadata.hasNext === 'boolean'
+        ? metadata.hasNext
+        : undefined;
   const hasNext =
     typeof record.has_next === 'boolean'
       ? record.has_next
       : typeof record.hasNext === 'boolean'
         ? record.hasNext
-        : false;
+        : hasNextMetadata !== undefined
+          ? hasNextMetadata
+          : false;
+  const metadataTimestamp =
+    metadata && typeof metadata.timestamp === 'string'
+      ? metadata.timestamp
+      : undefined;
   const receivedAtCandidate =
     typeof record.received_at === 'string'
       ? record.received_at
       : typeof record.receivedAt === 'string'
         ? record.receivedAt
-        : undefined;
+        : metadataTimestamp;
   const receivedAt = receivedAtCandidate ?? fallbackTimestamp ?? new Date().toISOString();
   return {
     items,
