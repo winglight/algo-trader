@@ -1,18 +1,21 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   OptimizerPlan,
   OptimizerPlanCombinationAggregate,
   OptimizerPlanCombinationAggregateEntry,
   OptimizerPlanCombinationFieldValue,
   OptimizerPlanDetailReportView,
-  OptimizerPlanReport
+  OptimizerPlanReport,
+  OptimizerPlanReportChunkEntry
 } from './types';
 import type { OptimizerCombinationResult, OptimizerMetricSet } from '@features/optimizer/types';
 import type { RequestStatus } from '@store/slices/optimizerSlice';
 import { downloadCombinationsAsCsv, downloadCombinationsAsJson } from '@features/optimizer/utils/export';
+import { downloadStreamedCombinationsDataset } from '@services/optimizerApi';
 import { useAppSelector } from '@store/hooks';
 import { usePlanRangeStats } from './usePlanRangeStats';
 import styles from './OptimizerPlanDetail.module.css';
+import { buildReportChunkEntries } from './utils/chunks';
 
 interface OptimizerPlanDetailProps {
   plan: OptimizerPlan | null;
@@ -24,7 +27,7 @@ interface OptimizerPlanDetailProps {
   combinationAggregatesStatus: RequestStatus;
   combinationAggregatesError?: string;
   onRefreshReports?: () => void;
-  onRefreshCombinationAggregates?: () => void;
+  onRefreshCombinationAggregates?: (options?: CombinationAggregatesRequestOptions) => Promise<void> | void;
   onViewReports?: () => void;
   onStart?: () => void;
   onStop?: () => void;
@@ -34,7 +37,16 @@ interface OptimizerPlanDetailProps {
   onEdit?: () => void;
 }
 
+interface CombinationAggregatesRequestOptions {
+  page?: number;
+  pageSize?: number;
+  sortKey?: string;
+  sortOrder?: 'asc' | 'desc';
+}
+
 const PAGE_SIZE = 10;
+
+const CombinationTableRows = lazy(() => import('./OptimizerPlanCombinationTableRows'));
 
 const formatTimestamp = (value: string | null): string => {
   if (!value) {
@@ -219,6 +231,44 @@ type CombinationSortCandidate =
   | { type: 'summary'; field: string }
   | { type: 'horizon'; horizon: string; field: string };
 
+const buildSortKeyFromState = (state: CombinationSortState): string => {
+  if (state.type === 'metric') {
+    return `metrics.${state.field}`;
+  }
+  if (state.type === 'summary') {
+    return `summary.${state.field}`;
+  }
+  return `horizons.${state.horizon}.${state.field}`;
+};
+
+const parseSortStateFromAggregate = (
+  sortBy: string | null | undefined,
+  sortOrder: 'asc' | 'desc'
+): CombinationSortState | null => {
+  if (!sortBy) {
+    return null;
+  }
+  const normalized = sortBy.trim();
+  if (!normalized) {
+    return null;
+  }
+  if (normalized.startsWith('metrics.')) {
+    const field = normalized.slice('metrics.'.length);
+    return field ? { type: 'metric', field, direction: sortOrder } : null;
+  }
+  if (normalized.startsWith('summary.')) {
+    const field = normalized.slice('summary.'.length);
+    return field ? { type: 'summary', field, direction: sortOrder } : null;
+  }
+  if (normalized.startsWith('horizons.')) {
+    const [, horizon, field] = normalized.split('.', 3);
+    if (horizon && field) {
+      return { type: 'horizon', horizon, field, direction: sortOrder };
+    }
+  }
+  return null;
+};
+
 function OptimizerPlanDetail({
   plan,
   reportViews,
@@ -256,9 +306,17 @@ function OptimizerPlanDetail({
   const featureParameters = plan ? formatFeatureParameters(plan.parameters.features) : [];
   const isActive = plan?.isActive === true;
   const [isMetricsExpanded, setIsMetricsExpanded] = useState(false);
-  const [currentPage, setCurrentPage] = useState(1);
-  const [sortState, setSortState] = useState<CombinationSortState | null>(null);
   const [isParametersExpanded, setIsParametersExpanded] = useState(false);
+  const [isCombinationExpanded, setIsCombinationExpanded] = useState(false);
+  const [tablePage, setTablePage] = useState(1);
+  const [tablePageSize, setTablePageSize] = useState(PAGE_SIZE);
+  const [tableSortState, setTableSortState] = useState<CombinationSortState | null>(null);
+  const [hasRequestedCombinations, setHasRequestedCombinations] = useState(false);
+  const [isTableLoading, setIsTableLoading] = useState(false);
+  const [tableError, setTableError] = useState<string | null>(null);
+  const [chunkDownloadState, setChunkDownloadState] = useState<Record<number, boolean>>({});
+  const [chunkDownloadError, setChunkDownloadError] = useState<Record<number, string | null>>({});
+  const lastRequestedOptionsRef = useRef<CombinationAggregatesRequestOptions | null>(null);
 
   const {
     stats: rangeStats,
@@ -292,24 +350,113 @@ function OptimizerPlanDetail({
   useEffect(() => {
     setIsMetricsExpanded(false);
     setIsParametersExpanded(false);
+    setIsCombinationExpanded(false);
+    setTablePage(1);
+    setTablePageSize(PAGE_SIZE);
+    setTableSortState(null);
+    setHasRequestedCombinations(false);
+    setIsTableLoading(false);
+    setTableError(null);
+    setChunkDownloadState({});
+    setChunkDownloadError({});
+    lastRequestedOptionsRef.current = null;
   }, [plan?.id]);
 
   useEffect(() => {
-    setCurrentPage(1);
-    setSortState(null);
-  }, [plan?.id]);
+    if (!combinationAggregates) {
+      return;
+    }
+    const limit = combinationAggregates.limit > 0 ? combinationAggregates.limit : tablePageSize;
+    if (limit !== tablePageSize) {
+      setTablePageSize(limit);
+    }
+    const nextPage = limit > 0 ? Math.floor(combinationAggregates.offset / limit) + 1 : 1;
+    if (Number.isFinite(nextPage) && nextPage > 0 && nextPage !== tablePage) {
+      setTablePage(nextPage);
+    }
+    const nextSort = parseSortStateFromAggregate(combinationAggregates.sortBy, combinationAggregates.sortOrder);
+    if (nextSort) {
+      const currentKey = tableSortState ? buildSortKeyFromState(tableSortState) : null;
+      const nextKey = buildSortKeyFromState(nextSort);
+      if (!tableSortState || currentKey !== nextKey || tableSortState.direction !== nextSort.direction) {
+        setTableSortState(nextSort);
+      }
+    }
+  }, [combinationAggregates, tablePage, tablePageSize, tableSortState]);
 
-  const combinationRefreshKey = useMemo(
-    () =>
-      combinationEntries
-        .map((item) => `${item.taskId}:${item.combinationIndex ?? ''}:${item.completedAt ?? ''}`)
-        .join('|'),
-    [combinationEntries]
+  useEffect(() => {
+    if (!hasRequestedCombinations && combinationAggregatesStatus === 'idle') {
+      return;
+    }
+    if (combinationAggregatesStatus === 'loading') {
+      setIsTableLoading(true);
+      setTableError(null);
+    } else if (combinationAggregatesStatus === 'failed') {
+      setIsTableLoading(false);
+      setTableError(combinationAggregatesError ?? '加载组合结果失败');
+    } else if (combinationAggregatesStatus === 'succeeded') {
+      setIsTableLoading(false);
+      setTableError(null);
+    }
+  }, [
+    combinationAggregatesStatus,
+    combinationAggregatesError,
+    hasRequestedCombinations
+  ]);
+
+  const buildCurrentRequestOptions = useCallback((): CombinationAggregatesRequestOptions => {
+    const sortKey = tableSortState ? buildSortKeyFromState(tableSortState) : undefined;
+    return {
+      page: tablePage,
+      pageSize: tablePageSize,
+      sortKey,
+      sortOrder: tableSortState?.direction ?? undefined
+    };
+  }, [tablePage, tablePageSize, tableSortState]);
+
+  const requestCombinationAggregates = useCallback(
+    (options?: CombinationAggregatesRequestOptions) => {
+      if (!onRefreshCombinationAggregates) {
+        return Promise.resolve();
+      }
+      const base = buildCurrentRequestOptions();
+      const payload: CombinationAggregatesRequestOptions = {
+        ...base,
+        ...options,
+        page: options?.page ?? base.page,
+        pageSize: options?.pageSize ?? base.pageSize,
+        sortKey: options?.sortKey ?? base.sortKey,
+        sortOrder: options?.sortOrder ?? base.sortOrder
+      };
+      lastRequestedOptionsRef.current = payload;
+      setHasRequestedCombinations(true);
+      if (payload.page && payload.page !== tablePage) {
+        setTablePage(payload.page);
+      }
+      if (payload.pageSize && payload.pageSize !== tablePageSize) {
+        setTablePageSize(payload.pageSize);
+      }
+      setIsTableLoading(true);
+      setTableError(null);
+      try {
+        const result = onRefreshCombinationAggregates(payload);
+        if (result && typeof (result as Promise<unknown>).then === 'function') {
+          return (result as Promise<unknown>).then(() => undefined);
+        }
+        return Promise.resolve();
+      } catch (error) {
+        setIsTableLoading(false);
+        setTableError(error instanceof Error ? error.message : '加载组合结果失败');
+        return Promise.reject(error);
+      }
+    },
+    [
+      buildCurrentRequestOptions,
+      onRefreshCombinationAggregates,
+      tablePage,
+      tablePageSize
+    ]
   );
-
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [combinationRefreshKey]);
 
   const handleToggleMetrics = () => {
     setIsMetricsExpanded((previous) => !previous);
@@ -317,6 +464,16 @@ function OptimizerPlanDetail({
 
   const handleToggleParameters = () => {
     setIsParametersExpanded((previous) => !previous);
+  };
+
+  const handleToggleCombination = () => {
+    setIsCombinationExpanded((previous) => {
+      const next = !previous;
+      if (!previous && !hasRequestedCombinations) {
+        void requestCombinationAggregates(buildCurrentRequestOptions());
+      }
+      return next;
+    });
   };
 
   const activeTaskId = activeReport?.taskId ?? null;
@@ -377,13 +534,50 @@ function OptimizerPlanDetail({
       ? '执行任务失败'
       : undefined;
 
+  const chunkSourceReport = useMemo(() => {
+    if (activeReport) {
+      return activeReport;
+    }
+    for (const item of reports) {
+      if (buildReportChunkEntries(item).length > 0) {
+        return item;
+      }
+    }
+    return null;
+  }, [activeReport, reports]);
+
+  const chunkEntries = useMemo<OptimizerPlanReportChunkEntry[]>(() => {
+    if (!chunkSourceReport) {
+      return [];
+    }
+    return buildReportChunkEntries(chunkSourceReport);
+  }, [chunkSourceReport]);
+
+  const latestCompletion = useMemo(() => {
+    let latest: string | null = null;
+    combinationEntries.forEach((entry) => {
+      if (entry.completedAt) {
+        if (!latest) {
+          latest = entry.completedAt;
+          return;
+        }
+        const currentTime = new Date(entry.completedAt).getTime();
+        const latestTime = new Date(latest).getTime();
+        if (Number.isFinite(currentTime) && (!Number.isFinite(latestTime) || currentTime > latestTime)) {
+          latest = entry.completedAt;
+        }
+      }
+    });
+    return latest;
+  }, [combinationEntries]);
+
   const exportableCombinations = useMemo<OptimizerCombinationResult[]>(() => {
     return combinationEntries.map((entry) => toExportableCombination(entry));
   }, [combinationEntries]);
 
   const hasCombinationAggregates = combinationEntries.length > 0;
-  const isSummaryLoading = combinationAggregatesStatus === 'loading';
-  const isSummaryFailed = combinationAggregatesStatus === 'failed';
+  const isSummaryLoading = isTableLoading;
+  const isSummaryFailed = Boolean(tableError);
 
   const handleExportJson = () => {
     if (!plan || !hasCombinationAggregates) {
@@ -400,102 +594,188 @@ function OptimizerPlanDetail({
   };
 
   const handleSort = (candidate: CombinationSortCandidate) => {
-    setCurrentPage(1);
-    setSortState((previous) => {
-      if (
-        previous &&
-        previous.type === candidate.type &&
-        (candidate.type === 'horizon'
-          ? previous.type === 'horizon' &&
-            previous.horizon === candidate.horizon &&
-            previous.field === candidate.field
-          : previous.type !== 'horizon' && previous.field === candidate.field)
-      ) {
-        return { ...previous, direction: previous.direction === 'asc' ? 'desc' : 'asc' };
-      }
-      return { ...candidate, direction: 'desc' };
+    const current = tableSortState;
+    let next: CombinationSortState;
+    if (
+      current &&
+      current.type === candidate.type &&
+      (candidate.type === 'horizon'
+        ? current.type === 'horizon' &&
+          current.horizon === candidate.horizon &&
+          current.field === candidate.field
+        : current.type !== 'horizon' && current.field === candidate.field)
+    ) {
+      next = { ...current, direction: current.direction === 'asc' ? 'desc' : 'asc' };
+    } else if (candidate.type === 'metric') {
+      next = { type: 'metric', field: candidate.field, direction: 'desc' };
+    } else if (candidate.type === 'summary') {
+      next = { type: 'summary', field: candidate.field, direction: 'desc' };
+    } else {
+      next = { type: 'horizon', horizon: candidate.horizon, field: candidate.field, direction: 'desc' };
+    }
+    setTableSortState(next);
+    void requestCombinationAggregates({
+      page: 1,
+      pageSize: tablePageSize,
+      sortKey: buildSortKeyFromState(next),
+      sortOrder: next.direction
     });
   };
 
-  const sortedCombinations = useMemo(() => {
-    if (!sortState) {
-      return combinationEntries;
-    }
-    const sorted = [...combinationEntries];
-    sorted.sort((a, b) => {
-      const resolveValue = (entry: OptimizerPlanCombinationAggregateEntry): number | null => {
-        if (sortState.type === 'metric') {
-          if (sortState.field === 'score' && typeof entry.score === 'number') {
-            return entry.score;
-          }
-          return toNumericValue(entry.metrics[sortState.field] ?? null);
-        }
-        if (sortState.type === 'summary') {
-          return toNumericValue(entry.summary[sortState.field] ?? null);
-        }
-        const horizonMetrics = entry.horizons[sortState.horizon] ?? {};
-        return toNumericValue(horizonMetrics[sortState.field] ?? null);
-      };
-      const aValue = resolveValue(a);
-      const bValue = resolveValue(b);
-      if (aValue === null && bValue === null) {
-        return 0;
-      }
-      if (aValue === null) {
-        return 1;
-      }
-      if (bValue === null) {
-        return -1;
-      }
-      return sortState.direction === 'asc' ? aValue - bValue : bValue - aValue;
-    });
-    return sorted;
-  }, [combinationEntries, sortState]);
+  const totalCombinations = combinationAggregates?.total ?? 0;
+  const remoteLimit = combinationAggregates?.limit ?? tablePageSize;
+  const remoteOffset = combinationAggregates?.offset ?? (tablePage - 1) * tablePageSize;
+  const displayPage = remoteLimit > 0 ? Math.floor(remoteOffset / remoteLimit) + 1 : tablePage;
+  const totalPages = remoteLimit > 0 ? Math.ceil(totalCombinations / remoteLimit) : 0;
+  const pageStartItem = totalCombinations === 0 ? 0 : Math.min(totalCombinations, remoteOffset + 1);
+  const pageEndItem = totalCombinations === 0
+    ? 0
+    : Math.min(totalCombinations, remoteOffset + combinationEntries.length);
+  const canGoPrevious = displayPage > 1;
+  const canGoNext = totalPages > 0 && displayPage < totalPages;
 
-  const totalPages = sortedCombinations.length > 0 ? Math.ceil(sortedCombinations.length / PAGE_SIZE) : 0;
-  const pageStartIndex = (currentPage - 1) * PAGE_SIZE;
-  const pageEndIndex = pageStartIndex + PAGE_SIZE;
-  const paginatedCombinations = sortedCombinations.slice(pageStartIndex, pageEndIndex);
-  const pageStartItem = pageStartIndex + 1;
-  const pageEndItem = Math.min(pageEndIndex, sortedCombinations.length);
-  const canGoPrevious = currentPage > 1;
-  const canGoNext = totalPages > 0 && currentPage < totalPages;
+  const displayPageSize = remoteLimit > 0 ? remoteLimit : tablePageSize;
+  const safeDisplayPage = totalPages > 0 ? Math.min(displayPage, totalPages) : 0;
 
-  useEffect(() => {
-    if (sortedCombinations.length === 0) {
-      setCurrentPage(1);
-      return;
-    }
-    if (totalPages > 0 && currentPage > totalPages) {
-      setCurrentPage(totalPages);
-    }
-  }, [sortedCombinations, totalPages, currentPage]);
+  const overviewCards = useMemo(
+    () => [
+      {
+        label: '组合总数',
+        value: formatStatNumber(totalCombinations),
+        hint: latestCompletion ? `最近完成：${formatTimestamp(latestCompletion)}` : undefined
+      },
+      {
+        label: '当前页',
+        value: totalPages > 0 ? `第 ${safeDisplayPage} / ${totalPages} 页` : '—',
+        hint: totalCombinations > 0 ? `偏移 ${formatStatNumber(remoteOffset)}` : undefined
+      },
+      {
+        label: '每页条数',
+        value: formatStatNumber(displayPageSize),
+        hint: `已加载 ${formatStatNumber(combinationEntries.length)} 条`
+      }
+    ],
+    [
+      combinationEntries.length,
+      displayPageSize,
+      latestCompletion,
+      remoteOffset,
+      safeDisplayPage,
+      totalCombinations,
+      totalPages
+    ]
+  );
+
+  const tableColumnCount = useMemo(() => {
+    const horizonColumns = horizonKeys.reduce((count, key) => {
+      const fields = horizonFieldMap[key] ?? [];
+      return count + fields.length;
+    }, 0);
+    return 2 + metricFields.length + summaryFields.length + horizonColumns;
+  }, [horizonFieldMap, horizonKeys, metricFields.length, summaryFields.length]);
 
   const isActiveSort = (candidate: CombinationSortCandidate) => {
-    if (!sortState) {
+    if (!tableSortState) {
       return false;
     }
-    if (candidate.type !== sortState.type) {
+    if (candidate.type !== tableSortState.type) {
       return false;
     }
-    if (candidate.type === 'horizon' && sortState.type === 'horizon') {
-      return candidate.horizon === sortState.horizon && candidate.field === sortState.field;
+    if (candidate.type === 'horizon' && tableSortState.type === 'horizon') {
+      return candidate.horizon === tableSortState.horizon && candidate.field === tableSortState.field;
     }
-    if (candidate.type !== 'horizon' && sortState.type !== 'horizon') {
-      return candidate.field === sortState.field;
+    if (candidate.type !== 'horizon' && tableSortState.type !== 'horizon') {
+      return candidate.field === tableSortState.field;
     }
     return false;
   };
 
   const renderSortIndicator = (candidate: CombinationSortCandidate) => {
-    if (!isActiveSort(candidate) || !sortState) {
+    if (!isActiveSort(candidate) || !tableSortState) {
       return <span className={styles.sortIndicator} aria-hidden>↕</span>;
     }
     return (
       <span className={styles.sortIndicator} aria-hidden>
-        {sortState.direction === 'asc' ? '↑' : '↓'}
+        {tableSortState.direction === 'asc' ? '↑' : '↓'}
       </span>
     );
+  };
+
+  const handlePageChange = (nextPage: number) => {
+    const normalized = Math.max(1, nextPage);
+    void requestCombinationAggregates({
+      page: normalized,
+      pageSize: tablePageSize
+    });
+  };
+
+  const handleRefreshCombinationData = () => {
+    const payload = lastRequestedOptionsRef.current ?? buildCurrentRequestOptions();
+    void requestCombinationAggregates(payload);
+  };
+
+  const formatChunkStatusLabel = (status: OptimizerPlanReportChunkEntry['status']): string => {
+    switch (status) {
+      case 'completed':
+        return '已完成';
+      case 'running':
+        return '运行中';
+      default:
+        return '等待中';
+    }
+  };
+
+  const formatChunkPercent = (value: number | null): string => {
+    if (value === null || value === undefined || Number.isNaN(value)) {
+      return '—';
+    }
+    if (!Number.isFinite(value)) {
+      return '—';
+    }
+    if (value <= 0 || value >= 100) {
+      return `${Math.round(value)}%`;
+    }
+    return `${value.toFixed(1)}%`;
+  };
+
+  const handleDownloadChunk = async (entry: OptimizerPlanReportChunkEntry) => {
+    if (!plan || !entry.combinationsUri) {
+      setChunkDownloadError((previous) => ({
+        ...previous,
+        [entry.index]: entry.combinationsUri ? null : '无可下载的数据'
+      }));
+      return;
+    }
+    if (!token) {
+      setChunkDownloadError((previous) => ({
+        ...previous,
+        [entry.index]: '缺少访问令牌'
+      }));
+      return;
+    }
+    setChunkDownloadState((previous) => ({ ...previous, [entry.index]: true }));
+    setChunkDownloadError((previous) => ({ ...previous, [entry.index]: null }));
+    try {
+      const result = await downloadStreamedCombinationsDataset(token, entry.combinationsUri, {
+        format: 'json',
+        chunk: entry.index
+      });
+      const blobUrl = URL.createObjectURL(result.blob);
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download =
+        result.filename ?? `${plan.id}-chunk-${entry.index}.${result.contentType?.includes('csv') ? 'csv' : 'json'}`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(blobUrl);
+      setChunkDownloadState((previous) => ({ ...previous, [entry.index]: false }));
+      void requestCombinationAggregates(lastRequestedOptionsRef.current ?? buildCurrentRequestOptions());
+    } catch (error) {
+      setChunkDownloadState((previous) => ({ ...previous, [entry.index]: false }));
+      const message = error instanceof Error ? error.message : '下载失败';
+      setChunkDownloadError((previous) => ({ ...previous, [entry.index]: message }));
+    }
   };
 
   return (
@@ -805,15 +1085,29 @@ function OptimizerPlanDetail({
 
           <section className={styles.section}>
             <div className={styles.sectionHeader}>
-              <h3 className={styles.sectionTitle}>组合结果</h3>
+              <button
+                type="button"
+                className={styles.sectionToggle}
+                onClick={handleToggleCombination}
+                aria-expanded={isCombinationExpanded}
+                aria-controls={plan ? `combination-results-${plan.id}` : 'combination-results'}
+              >
+                <span className={`${styles.sectionTitle} ${styles.sectionToggleTitle}`}>组合结果</span>
+                <span
+                  className={`${styles.sectionToggleIcon} ${
+                    isCombinationExpanded ? styles.sectionToggleIconOpen : ''
+                  }`}
+                  aria-hidden
+                />
+              </button>
               <div className={styles.sectionActions}>
                 <button
                   type="button"
                   className={styles.actionButton}
-                  onClick={() => onRefreshCombinationAggregates?.()}
+                  onClick={handleRefreshCombinationData}
                   disabled={isSummaryLoading || !onRefreshCombinationAggregates}
                 >
-                  刷新
+                  {isSummaryLoading ? '加载中...' : '刷新'}
                 </button>
                 <button
                   type="button"
@@ -831,194 +1125,238 @@ function OptimizerPlanDetail({
                 >
                   导出 CSV
                 </button>
+                <span className={styles.statusLabel}>
+                  {isSummaryLoading
+                    ? '加载中'
+                    : totalCombinations > 0
+                      ? `共 ${formatStatNumber(totalCombinations)} 条`
+                      : '暂无数据'}
+                </span>
               </div>
             </div>
-            {isSummaryFailed ? (
-              <div className={styles.errorBox} role="alert">
-                <p className={styles.errorMessage}>
-                  加载组合结果失败：{combinationAggregatesError ?? '请稍后重试。'}
-                </p>
-                {onRefreshCombinationAggregates ? (
-                  <button
-                    type="button"
-                    className={styles.errorAction}
-                    onClick={() => onRefreshCombinationAggregates()}
-                    disabled={isSummaryLoading}
-                  >
-                    重试
-                  </button>
-                ) : null}
+            <div
+              id={plan ? `combination-results-${plan.id}` : 'combination-results'}
+              className={`${styles.combinationContent} ${
+                isCombinationExpanded ? styles.combinationExpanded : styles.combinationCollapsed
+              }`}
+            >
+              <div className={styles.combinationOverview}>
+                {overviewCards.map((card) => (
+                  <div key={card.label} className={styles.combinationCard}>
+                    <span className={styles.combinationLabel}>{card.label}</span>
+                    <span className={styles.combinationValue}>{card.value}</span>
+                    {card.hint ? <span className={styles.combinationHint}>{card.hint}</span> : null}
+                  </div>
+                ))}
               </div>
-            ) : isSummaryLoading && !hasCombinationAggregates ? (
-              <p className={styles.placeholder}>组合结果加载中...</p>
-            ) : !hasCombinationAggregates ? (
-              <p className={styles.placeholder}>当前暂无组合评估结果。</p>
-            ) : (
+              <div className={styles.chunkSection}>
+                <h4 className={styles.chunkHeading}>Chunk 列表</h4>
+                {chunkEntries.length === 0 ? (
+                  <p className={styles.placeholder}>暂无 chunk 数据，等待任务执行或刷新。</p>
+                ) : (
+                  <ul className={styles.chunkList}>
+                    {chunkEntries.map((entry) => {
+                      const downloading = Boolean(chunkDownloadState[entry.index]);
+                      const errorMessage = chunkDownloadError[entry.index] ?? null;
+                      return (
+                        <li key={entry.index} className={styles.chunkItem}>
+                          <div className={styles.chunkHeader}>
+                            <span className={styles.chunkIndex}>Chunk {entry.index}</span>
+                            <span
+                              className={`${styles.chunkStatus} ${
+                                entry.status === 'completed'
+                                  ? styles.chunkStatusCompleted
+                                  : entry.status === 'running'
+                                    ? styles.chunkStatusRunning
+                                    : styles.chunkStatusPending
+                              }`}
+                            >
+                              {formatChunkStatusLabel(entry.status)}
+                            </span>
+                          </div>
+                          <div className={styles.chunkMeta}>
+                            <span>进度：{formatChunkPercent(entry.percent)}</span>
+                            <span>样本：{formatStatNumber(entry.samples ?? null)}</span>
+                            <span>更新时间：{formatTimestamp(entry.updatedAt)}</span>
+                          </div>
+                          <div className={styles.chunkActions}>
+                            <button
+                              type="button"
+                              className={styles.actionButton}
+                              onClick={() => handleDownloadChunk(entry)}
+                              disabled={downloading || !entry.combinationsUri}
+                            >
+                              {downloading ? '下载中...' : '下载 JSON'}
+                            </button>
+                            {errorMessage ? <span className={styles.chunkError}>{errorMessage}</span> : null}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
               <div className={styles.tableWrapper}>
-                <table className={styles.combinationTable}>
-                  <thead>
-                    <tr>
-                      <th
-                        rowSpan={horizonKeys.length > 0 ? 2 : 1}
-                        className={`${styles.headerCell} ${styles.indexColumn}`}
-                      >
-                        组合
-                      </th>
-                      <th
-                        rowSpan={horizonKeys.length > 0 ? 2 : 1}
-                        className={`${styles.headerCell} ${styles.taskColumn}`}
-                      >
-                        任务
-                      </th>
-                      {metricFields.map((field) => {
-                        const className = `${styles.headerCell} ${
-                          field === 'score' ? styles.scoreColumn : ''
-                        }`;
-                        const label = formatFieldLabel(field);
-                        return (
-                          <th key={`metric-${field}`} rowSpan={horizonKeys.length > 0 ? 2 : 1} className={className}>
-                            <button
-                              type="button"
-                              className={styles.sortableHeader}
-                              onClick={() => handleSort({ type: 'metric', field })}
-                              aria-label={`总体 ${label}排序`}
-                            >
-                              {label}
-                              {renderSortIndicator({ type: 'metric', field })}
-                            </button>
-                          </th>
-                        );
-                      })}
-                      {summaryFields.map((field) => {
-                        const label = formatFieldLabel(field);
-                        return (
-                          <th key={`summary-${field}`} rowSpan={horizonKeys.length > 0 ? 2 : 1} className={styles.headerCell}>
-                            <button
-                              type="button"
-                              className={styles.sortableHeader}
-                              onClick={() => handleSort({ type: 'summary', field })}
-                              aria-label={`汇总 ${label}排序`}
-                            >
-                              {label}
-                              {renderSortIndicator({ type: 'summary', field })}
-                            </button>
-                          </th>
-                        );
-                      })}
-                      {horizonKeys.map((horizon) => {
-                        const fields = horizonFieldMap[horizon] ?? [];
-                        return fields.length > 0 ? (
+                {isSummaryFailed ? (
+                  <div className={styles.errorBox} role="alert">
+                    <p className={styles.errorMessage}>加载组合结果失败：{tableError}</p>
+                    <button
+                      type="button"
+                      className={styles.errorAction}
+                      onClick={handleRefreshCombinationData}
+                      disabled={isSummaryLoading}
+                    >
+                      重试
+                    </button>
+                  </div>
+                ) : !hasRequestedCombinations && !hasCombinationAggregates ? (
+                  <p className={styles.placeholder}>展开后将加载最近的组合结果。</p>
+                ) : isSummaryLoading && !hasCombinationAggregates ? (
+                  <p className={styles.placeholder}>组合结果加载中...</p>
+                ) : !hasCombinationAggregates ? (
+                  <p className={styles.placeholder}>当前暂无组合评估结果。</p>
+                ) : (
+                  <>
+                    <table className={styles.combinationTable}>
+                      <thead>
+                        <tr>
                           <th
-                            key={`group-${horizon}`}
-                            className={styles.horizonGroupHeader}
-                            colSpan={fields.length}
+                            rowSpan={horizonKeys.length > 0 ? 2 : 1}
+                            className={`${styles.headerCell} ${styles.indexColumn}`}
                           >
-                            {horizon}
+                            组合
                           </th>
-                        ) : null;
-                      })}
-                    </tr>
-                    {horizonKeys.length > 0 ? (
-                      <tr>
-                        {horizonKeys.flatMap((horizon) => {
-                          const fields = horizonFieldMap[horizon] ?? [];
-                          return fields.map((field) => {
+                          <th
+                            rowSpan={horizonKeys.length > 0 ? 2 : 1}
+                            className={`${styles.headerCell} ${styles.taskColumn}`}
+                          >
+                            任务
+                          </th>
+                          {metricFields.map((field) => {
+                            const className = `${styles.headerCell} ${
+                              field === 'score' ? styles.scoreColumn : ''
+                            }`;
                             const label = formatFieldLabel(field);
                             return (
-                              <th key={`${horizon}-${field}`} className={styles.headerCell}>
+                              <th key={`metric-${field}`} rowSpan={horizonKeys.length > 0 ? 2 : 1} className={className}>
                                 <button
                                   type="button"
-                                  className={`${styles.sortableHeader} ${styles.horizonHeaderButton}`}
-                                  onClick={() => handleSort({ type: 'horizon', horizon, field })}
-                                  aria-label={`${horizon} ${label}排序`}
+                                  className={styles.sortableHeader}
+                                  onClick={() => handleSort({ type: 'metric', field })}
+                                  aria-label={`总体 ${label}排序`}
                                 >
                                   {label}
-                                  {renderSortIndicator({ type: 'horizon', horizon, field })}
+                                  {renderSortIndicator({ type: 'metric', field })}
                                 </button>
                               </th>
                             );
-                          });
-                        })}
-                      </tr>
-                    ) : null}
-                  </thead>
-                  <tbody>
-                    {paginatedCombinations.map((combo) => (
-                      <tr
-                        key={`${combo.taskId}-${combo.combinationIndex ?? 'n/a'}-${combo.completedAt ?? 'pending'}`}
-                      >
-                        <td className={`${styles.dataCell} ${styles.indexColumn}`}>
-                          {combo.combinationIndex ?? '—'}
-                        </td>
-                        <td className={`${styles.dataCell} ${styles.taskColumn}`}>{combo.taskId}</td>
-                        {metricFields.map((field) => {
-                          const value =
-                            field === 'score' && typeof combo.score === 'number'
-                              ? combo.score
-                              : combo.metrics[field] ?? null;
-                          return (
-                            <td
-                              key={`${combo.taskId}-${combo.combinationIndex ?? 'n/a'}-metric-${field}`}
-                              className={`${styles.dataCell} ${styles.numericCell}`}
-                            >
-                              {formatCombinationValue(value ?? null)}
-                            </td>
-                          );
-                        })}
-                        {summaryFields.map((field) => (
-                          <td
-                            key={`${combo.taskId}-${combo.combinationIndex ?? 'n/a'}-summary-${field}`}
-                            className={`${styles.dataCell} ${styles.numericCell}`}
+                          })}
+                          {summaryFields.map((field) => {
+                            const label = formatFieldLabel(field);
+                            return (
+                              <th key={`summary-${field}`} rowSpan={horizonKeys.length > 0 ? 2 : 1} className={styles.headerCell}>
+                                <button
+                                  type="button"
+                                  className={styles.sortableHeader}
+                                  onClick={() => handleSort({ type: 'summary', field })}
+                                  aria-label={`汇总 ${label}排序`}
+                                >
+                                  {label}
+                                  {renderSortIndicator({ type: 'summary', field })}
+                                </button>
+                              </th>
+                            );
+                          })}
+                          {horizonKeys.map((horizon) => {
+                            const fields = horizonFieldMap[horizon] ?? [];
+                            return fields.length > 0 ? (
+                              <th
+                                key={`group-${horizon}`}
+                                className={styles.horizonGroupHeader}
+                                colSpan={fields.length}
+                              >
+                                {horizon}
+                              </th>
+                            ) : null;
+                          })}
+                        </tr>
+                        {horizonKeys.length > 0 ? (
+                          <tr>
+                            {horizonKeys.flatMap((horizon) => {
+                              const fields = horizonFieldMap[horizon] ?? [];
+                              return fields.map((field) => {
+                                const label = formatFieldLabel(field);
+                                return (
+                                  <th key={`${horizon}-${field}`} className={styles.headerCell}>
+                                    <button
+                                      type="button"
+                                      className={`${styles.sortableHeader} ${styles.horizonHeaderButton}`}
+                                      onClick={() => handleSort({ type: 'horizon', horizon, field })}
+                                      aria-label={`${horizon} ${label}排序`}
+                                    >
+                                      {label}
+                                      {renderSortIndicator({ type: 'horizon', horizon, field })}
+                                    </button>
+                                  </th>
+                                );
+                              });
+                            })}
+                          </tr>
+                        ) : null}
+                      </thead>
+                      <tbody>
+                        <Suspense
+                          fallback={
+                            <tr>
+                              <td className={styles.dataCell} colSpan={Math.max(tableColumnCount, 3)}>
+                                正在加载组合数据...
+                              </td>
+                            </tr>
+                          }
+                        >
+                          <CombinationTableRows
+                            entries={combinationEntries}
+                            metricFields={metricFields}
+                            summaryFields={summaryFields}
+                            horizonKeys={horizonKeys}
+                            horizonFieldMap={horizonFieldMap}
+                            formatValue={formatCombinationValue}
+                          />
+                        </Suspense>
+                      </tbody>
+                    </table>
+                    {totalPages > 1 ? (
+                      <div className={styles.pagination}>
+                        <span className={styles.paginationInfo}>
+                          第 {pageStartItem} - {pageEndItem} 条 / 共 {formatStatNumber(totalCombinations)} 条
+                        </span>
+                        <div className={styles.paginationControls}>
+                          <button
+                            type="button"
+                            className={styles.actionButton}
+                            onClick={() => handlePageChange(displayPage - 1)}
+                            disabled={!canGoPrevious || isSummaryLoading}
                           >
-                            {formatCombinationValue(combo.summary[field] ?? null)}
-                          </td>
-                        ))}
-                        {horizonKeys.flatMap((horizon) => {
-                          const fields = horizonFieldMap[horizon] ?? [];
-                          const metrics = combo.horizons[horizon] ?? {};
-                          return fields.map((field) => (
-                            <td
-                              key={`${combo.taskId}-${combo.combinationIndex ?? 'n/a'}-${horizon}-${field}`}
-                              className={`${styles.dataCell} ${styles.numericCell}`}
-                            >
-                              {formatCombinationValue(metrics[field] ?? null)}
-                            </td>
-                          ));
-                        })}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-                {sortedCombinations.length > PAGE_SIZE ? (
-                  <div className={styles.pagination}>
-                    <span className={styles.paginationInfo}>
-                      第 {pageStartItem} - {pageEndItem} 条 / 共 {sortedCombinations.length} 条
-                    </span>
-                    <div className={styles.paginationControls}>
-                      <button
-                        type="button"
-                        className={styles.actionButton}
-                        onClick={() => setCurrentPage((page) => Math.max(1, page - 1))}
-                        disabled={!canGoPrevious}
-                      >
-                        上一页
-                      </button>
-                      <span className={styles.paginationStatus}>
-                        第 {currentPage} / {totalPages} 页
-                      </span>
-                      <button
-                        type="button"
-                        className={styles.actionButton}
-                        onClick={() => setCurrentPage((page) => Math.min(totalPages, page + 1))}
-                        disabled={!canGoNext}
-                      >
-                        下一页
-                      </button>
-                    </div>
-                  </div>
-                ) : null}
+                            上一页
+                          </button>
+                          <span className={styles.paginationStatus}>
+                            第 {safeDisplayPage} / {totalPages} 页
+                          </span>
+                          <button
+                            type="button"
+                            className={styles.actionButton}
+                            onClick={() => handlePageChange(displayPage + 1)}
+                            disabled={!canGoNext || isSummaryLoading}
+                          >
+                            下一页
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
+                  </>
+                )}
               </div>
-            )}
+            </div>
           </section>
         </div>
       )}
