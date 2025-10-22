@@ -192,7 +192,26 @@ const dependenciesFactory = () => {
         volume: 8
       }
     ],
-    signals: []
+    signals: [
+      {
+        timestamp: '2024-05-01T00:02:00Z',
+        side: 'BUY',
+        price: 4208,
+        pnl: 12
+      },
+      {
+        timestamp: '2024-05-01T00:06:00Z',
+        side: 'sell',
+        price: 4212,
+        pnl: -4
+      },
+      {
+        timestamp: '2024-05-01T00:07:30Z',
+        side: 'Open',
+        price: 4210,
+        pnl: null
+      }
+    ]
   };
 
   const detail: StrategyDetailSummary = {
@@ -421,7 +440,7 @@ const dependenciesFactory = () => {
     }
   });
 
-  const renderPanel = (initialTab: 'summary' | 'visual' | 'orders' = 'summary') => {
+  const renderPanel = (initialTab: 'summary' | 'visual' | 'orders' | 'candles' = 'summary') => {
     const state = storeBase.getState();
     const strategy = state.strategies.items[0] ?? null;
     const metrics = strategy ? state.strategies.metrics[strategy.id] ?? null : null;
@@ -446,6 +465,7 @@ const dependenciesFactory = () => {
   };
 
   const renderVisualPanel = () => renderPanel('visual');
+  const renderCandlesPanel = () => renderPanel('candles');
   const renderOrdersPanel = () => renderPanel('orders');
 
   const initialSummaryHtml = renderPanel();
@@ -477,6 +497,21 @@ const dependenciesFactory = () => {
   const initialVisualHtml = renderVisualPanel();
   const initialPath = extractFirstPath(initialVisualHtml);
   assert(initialPath !== '', 'Visual tab should render an initial sparkline path');
+  const initialCandlesHtml = renderCandlesPanel();
+  const polygons = initialCandlesHtml.match(/<polygon[^>]*>/g) ?? [];
+  assert(polygons.length >= 3, 'Candlestick chart should render polygons for candle signals');
+  assert(
+    polygons.some((polygon) => /fill="#27ae60"/.test(polygon)),
+    'Signal arrows should render green polygons for positive PnL'
+  );
+  assert(
+    polygons.some((polygon) => /fill="#eb5757"/.test(polygon)),
+    'Signal arrows should render red polygons for negative PnL'
+  );
+  assert(
+    polygons.some((polygon) => /fill="#2f80ed"/.test(polygon)),
+    'Signal arrows should render blue polygons for neutral or open signals'
+  );
 
   const initialOrdersHtml = renderOrdersPanel();
   assert(
