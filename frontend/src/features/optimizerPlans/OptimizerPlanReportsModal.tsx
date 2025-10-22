@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import Modal from '@components/modals/Modal';
 import type { OptimizerCombinationResult, OptimizerMetricSet } from '@features/optimizer/types';
-import type { OptimizerPlan, OptimizerPlanReport } from './types';
+import type {
+  OptimizerPlan,
+  OptimizerPlanDetailReportView,
+  OptimizerPlanReport,
+  OptimizerPlanReportChunkEntry
+} from './types';
 import type { RequestStatus } from '@store/slices/optimizerSlice';
 import { useAppSelector } from '@store/hooks';
 import {
@@ -10,13 +15,14 @@ import {
   generateOptimizerStrategy,
   stopOptimizerTask
 } from '@services/optimizerApi';
+import { toNumber } from './utils/reportChunks';
 import styles from './OptimizerPlanReportsModal.module.css';
 
 interface OptimizerPlanReportsModalProps {
   open: boolean;
   onClose: () => void;
   plan: OptimizerPlan;
-  reports: OptimizerPlanReport[];
+  reportViews: OptimizerPlanDetailReportView[];
   reportsStatus: RequestStatus;
   onRefresh: () => Promise<unknown> | unknown;
 }
@@ -51,38 +57,8 @@ interface CombinationPayload {
   features: Record<string, Record<string, unknown>>;
 }
 
-interface ChunkEntry {
-  index: number;
-  status: 'completed' | 'running' | 'pending';
-  percent: number | null;
-  samples: number | null;
-  updatedAt: string | null;
-  completedAt: string | null;
-  summary: Record<string, unknown>;
-  combinationsUri: string | null;
-}
-
 const isRecord = (value: unknown): value is Record<string, unknown> => {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-};
-
-const toNumber = (value: unknown): number | null => {
-  if (typeof value === 'number') {
-    return Number.isFinite(value) ? value : null;
-  }
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (!trimmed) {
-      return null;
-    }
-    const normalized = trimmed.endsWith('%') ? trimmed.slice(0, -1) : trimmed;
-    const parsed = Number(normalized);
-    return Number.isFinite(parsed) ? parsed : null;
-  }
-  if (typeof value === 'boolean') {
-    return value ? 1 : 0;
-  }
-  return null;
 };
 
 const toPositiveNumber = (value: unknown): number | null => {
@@ -268,8 +244,11 @@ const pickRuntimeSummary = (report: OptimizerPlanReport): RuntimeSummary | null 
   };
 };
 
-const resolveSummary = (report: OptimizerPlanReport): Record<string, unknown> => {
-  return report.summary ?? {};
+const resolveSummary = (view: OptimizerPlanDetailReportView): Record<string, unknown> => {
+  if (view.jobSummary && Object.keys(view.jobSummary).length > 0) {
+    return view.jobSummary;
+  }
+  return view.report.summary ?? {};
 };
 
 const getFailReasons = (report: OptimizerPlanReport): string[] => {
@@ -341,7 +320,7 @@ const distributionConfigs: DistributionConfig[] = [
   }
 ];
 
-const chunkStatusLabels: Record<ChunkEntry['status'], string> = {
+const chunkStatusLabels: Record<OptimizerPlanReportChunkEntry['status'], string> = {
   completed: '已完成',
   running: '进行中',
   pending: '等待中'
@@ -381,110 +360,6 @@ const calculateHistogramTicks = (counts: number[]): number[] => {
     ticks.push(0);
   }
   return ticks;
-};
-
-const buildChunkEntries = (report: OptimizerPlanReport): ChunkEntry[] => {
-  const { chunks, lastProgress, combinationsUri } = report;
-  if (!chunks) {
-    return [];
-  }
-  const progressMap = chunks.progress ?? {};
-  const resultsMap = chunks.results ?? {};
-  const completedSet = new Set<number>(chunks.completedChunks ?? []);
-  const countCandidates: number[] = [];
-  if (typeof chunks.count === 'number' && Number.isFinite(chunks.count)) {
-    countCandidates.push(Math.max(0, Math.trunc(chunks.count)));
-  }
-  for (const key of Object.keys(progressMap)) {
-    const numeric = toNumber(key);
-    if (numeric != null) {
-      countCandidates.push(Math.max(0, Math.trunc(numeric)));
-    }
-  }
-  for (const key of Object.keys(resultsMap)) {
-    const numeric = toNumber(key);
-    if (numeric != null) {
-      countCandidates.push(Math.max(0, Math.trunc(numeric)));
-    }
-  }
-  completedSet.forEach((value) => countCandidates.push(Math.max(0, Math.trunc(value))));
-  const total = countCandidates.length ? Math.max(...countCandidates) : 0;
-  if (total <= 0) {
-    return [];
-  }
-  const lastProgressRecord = lastProgress ?? null;
-  const activeChunk = lastProgressRecord ? toNumber(lastProgressRecord.chunk ?? lastProgressRecord.current_chunk ?? lastProgressRecord.active) : null;
-
-  const entries: ChunkEntry[] = [];
-  for (let index = 1; index <= total; index += 1) {
-    const key = String(index);
-    const result = resultsMap[key] ?? null;
-    const progress = progressMap[key] ?? null;
-    const chunkUri =
-      result?.combinationsUri ??
-      progress?.combinationsUri ??
-      chunks.combinationsUri ??
-      combinationsUri ??
-      null;
-
-    const isActive = activeChunk === index;
-    let percent = progress?.percent ?? null;
-    if ((percent === null || percent === undefined) && isActive && lastProgressRecord) {
-      const percentCandidate = toNumber(lastProgressRecord.percent ?? lastProgressRecord.progress);
-      if (percentCandidate != null) {
-        percent = percentCandidate <= 1 ? percentCandidate * 100 : percentCandidate;
-      } else {
-        const currentIndex = toNumber(lastProgressRecord.index);
-        const totalCount = toNumber(lastProgressRecord.total ?? lastProgressRecord.chunks);
-        if (currentIndex != null && totalCount) {
-          percent = (currentIndex / totalCount) * 100;
-        }
-      }
-    }
-    if ((percent === null || percent === undefined) && result) {
-      percent = 100;
-    }
-    if (percent != null) {
-      percent = Math.max(0, Math.min(100, percent));
-    }
-
-    const updatedCandidate =
-      progress?.updatedAt ??
-      (isActive && lastProgressRecord
-        ? typeof lastProgressRecord.updated_at === 'string'
-          ? lastProgressRecord.updated_at
-          : typeof lastProgressRecord.updatedAt === 'string'
-            ? lastProgressRecord.updatedAt
-            : null
-        : null);
-
-    const samplesCandidate =
-      progress?.samples ??
-      (isActive && lastProgressRecord
-        ? toNumber(lastProgressRecord.samples ?? lastProgressRecord.evaluated)
-        : null) ??
-      result?.samples ??
-      null;
-
-    const status: ChunkEntry['status'] = result || completedSet.has(index)
-      ? 'completed'
-      : progress || isActive
-        ? 'running'
-        : 'pending';
-
-    entries.push({
-      index,
-      status,
-      percent: percent ?? null,
-      samples: samplesCandidate != null ? samplesCandidate : null,
-      updatedAt: typeof updatedCandidate === 'string' ? updatedCandidate : null,
-      completedAt: result?.completedAt ?? null,
-      summary: result?.summary ?? {},
-      combinationsUri: chunkUri
-    });
-  }
-
-  return entries;
 };
 
 const SuccessfulCombinationCard = ({
@@ -583,7 +458,7 @@ const SuccessfulCombinationCard = ({
 
 
 const ReportCard = ({
-  report,
+  view,
   plan,
   token,
   onStopTask,
@@ -591,7 +466,7 @@ const ReportCard = ({
   onCopy,
   onGenerate
 }: {
-  report: OptimizerPlanReport;
+  view: OptimizerPlanDetailReportView;
   plan: OptimizerPlan;
   token: string | null;
   onStopTask: () => Promise<void>;
@@ -599,10 +474,11 @@ const ReportCard = ({
   onCopy: (payload: CombinationPayload, type: 'base' | 'feature') => Promise<void>;
   onGenerate: (payload: CombinationPayload, options: { defaultName: string; taskId: string }) => Promise<void>;
 }) => {
-  const summary = resolveSummary(report);
+  const { report, chunks, effectiveCombinationsUri } = view;
+  const summary = resolveSummary(view);
   const runtime = pickRuntimeSummary(report);
   const failReasons = getFailReasons(report);
-  const chunkEntries = useMemo(() => buildChunkEntries(report), [report]);
+  const chunkEntries = chunks;
   const hasSummary = Object.keys(summary).length > 0;
 
   const [combosExpanded, setCombosExpanded] = useState(false);
@@ -634,11 +510,11 @@ const ReportCard = ({
     try {
       if (initialCombos.length) {
         setTopCombos(initialCombos);
-      } else if (report.combinationsUri) {
+      } else if (effectiveCombinationsUri) {
         if (!token) {
           throw new Error('缺少访问令牌，无法加载组合。');
         }
-        const combos = await fetchStreamedCombinationsSample(token, report.combinationsUri, { limit: 6 });
+        const combos = await fetchStreamedCombinationsSample(token, effectiveCombinationsUri, { limit: 6 });
         setTopCombos(combos);
       } else {
         setTopCombos([]);
@@ -651,7 +527,7 @@ const ReportCard = ({
     } finally {
       setTopLoading(false);
     }
-  }, [initialCombos, report.combinationsUri, token, topLoaded, topLoading]);
+  }, [effectiveCombinationsUri, initialCombos, token, topLoaded, topLoading]);
 
   useEffect(() => {
     if (combosExpanded) {
@@ -716,7 +592,7 @@ const ReportCard = ({
         }
         return;
       }
-      const sourceUri = uriOverride ?? report.combinationsUri;
+      const sourceUri = uriOverride ?? effectiveCombinationsUri;
       if (!sourceUri) {
         if (typeof window !== 'undefined') {
           window.alert('当前任务暂无可下载的组合数据。');
@@ -744,7 +620,7 @@ const ReportCard = ({
         setDownloadState((prev) => ({ ...prev, [key]: false }));
       }
     },
-    [plan.id, report.combinationsUri, report.taskId, token]
+    [effectiveCombinationsUri, plan.id, report.taskId, token]
   );
 
   const isDownloading = useCallback((key: string) => Boolean(downloadState[key]), [downloadState]);
@@ -836,7 +712,7 @@ const ReportCard = ({
         <section className={styles.chunkSection}>
           <div className={styles.sectionHeader}>
             <h4>任务进度</h4>
-            {report.combinationsUri ? (
+            {effectiveCombinationsUri ? (
               <div className={styles.downloadGroup}>
                 <button
                   type="button"
@@ -875,7 +751,7 @@ const ReportCard = ({
               });
               const chunkKeyJson = `chunk-${entry.index}-json`;
               const chunkKeyCsv = `chunk-${entry.index}-csv`;
-              const chunkDownloadable = Boolean(entry.combinationsUri ?? report.combinationsUri);
+              const chunkDownloadable = Boolean(entry.combinationsUri ?? effectiveCombinationsUri);
               return (
                 <li key={entry.index} className={styles.chunkCard}>
                   <div className={styles.chunkHeader}>
@@ -1091,7 +967,14 @@ const ReportCard = ({
   );
 };
 
-const OptimizerPlanReportsModal = ({ open, onClose, plan, reports, reportsStatus, onRefresh }: OptimizerPlanReportsModalProps) => {
+const OptimizerPlanReportsModal = ({
+  open,
+  onClose,
+  plan,
+  reportViews,
+  reportsStatus,
+  onRefresh
+}: OptimizerPlanReportsModalProps) => {
   const token = useAppSelector((state) => state.auth.token);
   const [stopping, setStopping] = useState<Record<string, boolean>>({});
 
@@ -1194,8 +1077,8 @@ const OptimizerPlanReportsModal = ({ open, onClose, plan, reports, reportsStatus
     if (reportsStatus === 'failed') {
       return '加载失败';
     }
-    return `${reports.length} 条记录`;
-  }, [reports.length, reportsStatus]);
+    return `${reportViews.length} 条记录`;
+  }, [reportViews.length, reportsStatus]);
 
   const headerActions = (
     <button type="button" className={styles.headerButton} onClick={handleRefresh} disabled={reportsStatus === 'loading'}>
@@ -1217,20 +1100,20 @@ const OptimizerPlanReportsModal = ({ open, onClose, plan, reports, reportsStatus
           <span className={styles.statusLabel}>{statusLabel}</span>
           <span className={styles.statusHint}>执行记录会按时间倒序展示，最新任务位于最前。</span>
         </div>
-        {reports.length === 0 ? (
+        {reportViews.length === 0 ? (
           <div className={styles.emptyState}>
             <p>暂无报告记录，尝试运行计划后再查看。</p>
           </div>
         ) : (
           <div className={styles.reportList}>
-            {reports.map((report) => (
+            {reportViews.map((view) => (
               <ReportCard
-                key={report.taskId}
-                report={report}
+                key={view.report.taskId}
+                view={view}
                 plan={plan}
                 token={token}
-                onStopTask={() => handleStopTask(report.taskId)}
-                stopLoading={Boolean(stopping[report.taskId])}
+                onStopTask={() => handleStopTask(view.report.taskId)}
+                stopLoading={Boolean(stopping[view.report.taskId])}
                 onCopy={handleCopy}
                 onGenerate={handleGenerate}
               />

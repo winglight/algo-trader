@@ -9,6 +9,7 @@ import OptimizerPlanDetail from './OptimizerPlanDetail';
 import type {
   OptimizerPlan,
   OptimizerPlanCombinationAggregate,
+  OptimizerPlanDetailReportView,
   OptimizerPlanReport
 } from './types';
 
@@ -101,6 +102,13 @@ const report: OptimizerPlanReport = {
   chunks: null,
   lastProgress: null
 };
+
+const createReportView = (report: OptimizerPlanReport): OptimizerPlanDetailReportView => ({
+  report,
+  jobSummary: report.summary ?? null,
+  effectiveCombinationsUri: report.combinationsUri,
+  chunks: []
+});
 
 interface LegacyCombinationSummaryItem {
   planId: string;
@@ -213,7 +221,7 @@ const html = renderToString(
   <Provider store={createStore()}>
     <OptimizerPlanDetail
       plan={plan}
-      reports={[report]}
+      reportViews={[createReportView(report)]}
       reportsStatus="succeeded"
       runStatus="idle"
       stopTaskStatus="idle"
@@ -248,7 +256,7 @@ assert(
 
 await (async () => {
   const baseProps = {
-    reports: [report],
+    reportViews: [createReportView(report)],
     reportsStatus: 'succeeded' as const,
     runStatus: 'idle' as const,
     stopTaskStatus: 'idle' as const,
@@ -406,6 +414,8 @@ await (async () => {
     ]
   };
 
+  const complexReportView = createReportView(complexReport);
+
   const complexSummary: LegacyCombinationSummaryItem[] = complexReport.combinations.map((combo) => ({
     planId: plan.id,
     taskId: complexReport.taskId,
@@ -444,7 +454,7 @@ await (async () => {
     <Provider store={store}>
       <OptimizerPlanDetail
         plan={plan}
-        reports={[complexReport]}
+        reportViews={[complexReportView]}
         reportsStatus="succeeded"
         runStatus="idle"
         stopTaskStatus="idle"
@@ -548,6 +558,8 @@ await (async () => {
       completedAt: null
     };
 
+    const runningReportView = createReportView(runningReport);
+
     const user = userEvent.setup({ document: window.document });
 
     const onRunCalls: number[] = [];
@@ -561,7 +573,7 @@ await (async () => {
       <Provider store={store}>
         <OptimizerPlanDetail
           plan={plan}
-          reports={[runningReport]}
+          reportViews={[runningReportView]}
           reportsStatus="succeeded"
           runStatus="idle"
           stopTaskStatus="idle"
@@ -595,13 +607,15 @@ await (async () => {
       completedAt: null
     };
 
+    const runningReportView = createReportView(runningReport);
+
     ensureDocument();
 
     const view = render(
       <Provider store={createStore()}>
         <OptimizerPlanDetail
           plan={plan}
-          reports={[runningReport]}
+          reportViews={[runningReportView]}
           reportsStatus="succeeded"
           runStatus="idle"
           stopTaskStatus="loading"
