@@ -15,7 +15,7 @@ import {
   generateOptimizerStrategy,
   stopOptimizerTask
 } from '@services/optimizerApi';
-import { toNumber } from './utils/reportChunks';
+import { toNumber } from './utils/chunks';
 import styles from './OptimizerPlanReportsModal.module.css';
 
 interface OptimizerPlanReportsModalProps {
