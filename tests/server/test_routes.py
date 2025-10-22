@@ -962,18 +962,34 @@ def strategy_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
     }
 
     candles_payload = {
-        "candles": [
-            {
-                "timestamp": 1714557600,
-                "open": 100.0,
-                "high": 105.0,
-                "low": 99.5,
-                "close": 104.0,
-                "volume": 1200,
-            }
-        ],
-        "dom": [],
-        "trend": [],
+        "strategy_id": 101,
+        "id": 101,
+        "name": "mean-reversion",
+        "symbol": "MNQ",
+        "candles": {
+            "symbol": "MNQ",
+            "interval": "5m",
+            "interval_seconds": 300,
+            "duration_seconds": 86400,
+            "candles": [
+                {
+                    "timestamp": "2024-05-01T09:00:00+00:00",
+                    "open": 100.0,
+                    "high": 105.0,
+                    "low": 99.5,
+                    "close": 104.0,
+                    "volume": 1200,
+                }
+            ],
+            "signals": [],
+            "source": {
+                "symbol": "MNQ",
+                "timeframe": "1m",
+                "interval_seconds": 300,
+                "duration_seconds": 86400,
+                "count": 1,
+            },
+        },
     }
 
     captured: list[dict[str, Any]] = []
@@ -1053,8 +1069,8 @@ def strategy_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
         if request.url.path == "/strategies/101/candles":
             params = entry["params"]
             assert params["interval"] == "5m"
-            assert params.get("dom") == "true"
-            assert params.get("trend") == "true"
+            assert "dom" not in params
+            assert "trend" not in params
             return httpx.Response(200, json=candles_payload)
         if request.url.path == "/strategies/101" and request.method == "DELETE":
             return httpx.Response(200, json={"status": "deleted"})
@@ -1355,7 +1371,7 @@ def test_login_and_me_endpoint(app: TestClient) -> None:
     assert me_response.status_code == 200
     payload = me_response.json()
     assert payload["username"] == "admin"
-    assert payload["roles"] == []
+    assert payload["roles"] == ["admin"]
 
 
 def test_request_id_middleware_sets_header(app: TestClient) -> None:
@@ -1794,11 +1810,13 @@ def test_strategy_proxy_routes(
 
     candles = client.get(
         "/strategy/101/candles",
-        params={"interval": "5m", "dom": "true", "trend": "true"},
+        params={"interval": "5m"},
         headers=headers,
     )
     assert candles.status_code == 200
-    assert candles.json()["candles"][0]["open"] == 100.0
+    candle_payload = candles.json()["candles"]
+    assert candle_payload["candles"][0]["open"] == 100.0
+    assert candle_payload["symbol"] == "MNQ"
 
     stop_response = client.post(
         "/strategy/101/stop",
@@ -1833,11 +1851,13 @@ def test_strategy_proxy_routes(
 
     legacy_candles = client.get(
         "/strategies/101/candles",
-        params={"interval": "5m", "dom": "true", "trend": "true"},
+        params={"interval": "5m"},
         headers=headers,
     )
     assert legacy_candles.status_code == 200
-    assert legacy_candles.json()["candles"][0]["open"] == 100.0
+    legacy_payload = legacy_candles.json()["candles"]
+    assert legacy_payload["candles"][0]["open"] == 100.0
+    assert legacy_payload["symbol"] == "MNQ"
 
     legacy_templates = client.get("/strategies/templates", headers=headers)
     assert legacy_templates.status_code == 200

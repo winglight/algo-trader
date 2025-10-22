@@ -167,6 +167,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
                             ),
                             expires_at=datetime.fromtimestamp(expires_at, tz=timezone.utc),
                         )
+                        request.state.auth_error = None
+        else:
+            request.state.auth_error = "Not authenticated"
 
         response = await call_next(request)
         return response
