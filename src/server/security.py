@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Iterable
 
-from fastapi import Request
+from fastapi import HTTPException, Request, status
 
 __all__ = [
     "AuthenticatedUser",
@@ -140,17 +140,18 @@ def parse_authorization_header(header: str | None) -> str | None:
 async def get_current_user(request: Request) -> AuthenticatedUser:
     """Dependency that resolves the current authenticated user."""
 
+    auth_error = getattr(request.state, "auth_error", None)
+    if auth_error:
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED,
+            detail=str(auth_error),
+        )
+
     user = getattr(request.state, "user", None)
     if isinstance(user, AuthenticatedUser) and not user.is_expired:
         return user
 
-    now = datetime.now(timezone.utc)
-    default_user = AuthenticatedUser(
-        username="guest",
-        roles=("admin",),
-        issued_at=now,
-        expires_at=now + timedelta(days=365 * 10),
+    raise HTTPException(
+        status.HTTP_401_UNAUTHORIZED,
+        detail="Not authenticated",
     )
-
-    request.state.user = default_user
-    return default_user

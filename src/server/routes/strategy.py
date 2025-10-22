@@ -663,18 +663,11 @@ async def get_strategy_candles(
     strategy_id: str,
     request: Request,
     interval: str = Query("5m", description="Requested candle interval"),
-    dom: bool = Query(False, description="Include DOM ladder data"),
-    trend: bool = Query(False, description="Include derived trend series"),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     client = _get_strategy_client(request)
     try:
-        return await client.get_candles(
-            strategy_id,
-            interval=interval,
-            include_dom=dom,
-            include_trend=trend,
-        )
+        return await client.get_candles(strategy_id, interval=interval)
     except StrategyServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -889,16 +882,12 @@ async def legacy_get_candles(
     strategy_id: str,
     request: Request,
     interval: str = Query("5m", description="Requested candle interval"),
-    dom: bool = Query(False, description="Include DOM ladder data"),
-    trend: bool = Query(False, description="Include derived trend series"),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     return await get_strategy_candles(
         strategy_id=strategy_id,
         request=request,
         interval=interval,
-        dom=dom,
-        trend=trend,
         user=user,
     )
 
