@@ -96,6 +96,7 @@ const dependenciesFactory = () => {
   const basePerformance: StrategyPerformanceSnapshot = {
     summary: {
       total_pnl: 420,
+      commission_total: 36,
       win_rate: 0.55,
       max_drawdown: -120,
       sharpe: 1.1,

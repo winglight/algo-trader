@@ -71,6 +71,22 @@ const KPI_CONFIG: Array<{
   format?: 'currency' | 'percent' | 'number' | 'duration';
 }> = [
   { label: 'PnL', keys: ['total_pnl', 'pnl', 'net_pnl'], format: 'currency' },
+  {
+    label: 'Commission',
+    keys: [
+      'commission_total',
+      'total_commission',
+      'total_commissions',
+      'commissions_total',
+      'commission',
+      'commissions',
+      'total_fees',
+      'fees_total',
+      'total_fee',
+      'fees'
+    ],
+    format: 'currency'
+  },
   { label: 'Win Rate', keys: ['win_rate', 'winRate'], format: 'percent' },
   { label: 'Max Drawdown', keys: ['max_drawdown', 'drawdown_max'], format: 'currency' },
   { label: 'Sharpe', keys: ['sharpe', 'sharpe_ratio'], format: 'number' },
