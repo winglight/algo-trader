@@ -20,7 +20,7 @@ from ..risk.strategy_manager import (
 )
 from ..redis_client.pubsub import PubSubChannel
 from .base import BaseStrategy
-from .metrics import FillEvent, StrategyPerformanceService
+from .metrics import StrategyPerformanceService
 from .types import StrategyIdentifier, normalize_strategy_identifier
 
 __all__ = [
@@ -847,17 +847,7 @@ class OrdersEventBridge:
         symbol = info.get("symbol")
         if symbol:
             metadata["symbol"] = symbol
-        fill_event = FillEvent(
-            strategy_id=strategy_id,
-            timestamp=timestamp,
-            quantity=abs(quantity),
-            price=price or 0.0,
-            side=str(side).upper(),
-            pnl=0.0,
-            metadata=metadata,
-            strategy_name=strategy_name,
-        )
-        await self._performance.update_on_fill(strategy_id, fill_event)
+        await self._performance.refresh_from_database(strategy_id)
         risk_manager = self._risk_manager
         if risk_manager is not None and symbol:
             side_norm = str(side).upper()
