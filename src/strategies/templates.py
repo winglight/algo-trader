@@ -844,11 +844,19 @@ class DomStructureStrategy(StrategyTemplate):
 
     # ------------------------------------------------------------------
     async def generate_orders(self) -> Sequence[Mapping[str, Any]]:
-        if not self._signals:
+        pending_signals = len(self._signals)
+        if not pending_signals:
+            self.logger.debug("No pending DOM signals to convert into orders")
             return []
         orders: list[Mapping[str, Any]] = []
         while self._signals:
-            orders.append(self._signals.popleft().as_dict())
+            signal = self._signals.popleft()
+            order = signal.as_dict()
+            orders.append(order)
+            self.logger.debug("Converted DOM signal to order payload: %s", order)
+        self.logger.info(
+            "Generated %d order(s) from DOM signals", len(orders)
+        )
         return orders
 
     # ------------------------------------------------------------------
