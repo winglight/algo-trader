@@ -17,7 +17,7 @@ const job: OptimizerJobItem = {
   parameterSpace: { base: {}, features: {} },
   result: {
     bestParameters: {},
-    metrics: {},
+    summary: {},
     samples: 100,
     completedAt: '2024-06-14T00:05:00.000Z',
     combinations: [
@@ -28,6 +28,7 @@ const job: OptimizerJobItem = {
         metrics: { sharpeRatio: 1.5, maxDrawdown: 0.1, totalReturn: 0.2, score: 95, horizons: {} }
       }
     ],
+    combinationsUri: null,
     rankings: {
       sharpeRatio: { overall: [], horizons: {} },
       totalReturn: { overall: [], horizons: {} },

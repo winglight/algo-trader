@@ -69,7 +69,10 @@ async def test_repository_persists_and_recovers_jobs() -> None:
         id=stored.id,
         legacy_job_id=stored.legacy_job_id,
         best_parameters={"alpha": 0.1},
-        metrics={"score": 42},
+        summary={"score": 42, "objective": "sharpe"},
+        horizons={"5m": {"return": 0.12}},
+        combinations=[{"index": 1, "score": 1.2}],
+        combinations_uri="file:///tmp/combinations",
         samples=7,
         completed_at=datetime.now(timezone.utc),
     )
@@ -82,6 +85,9 @@ async def test_repository_persists_and_recovers_jobs() -> None:
     assert stored.status is OptimizerJobStatus.COMPLETED
     assert stored.result is not None
     assert stored.result.best_parameters["alpha"] == 0.1
+    assert stored.result.summary["score"] == 42
+    assert stored.result.horizons["5m"]["return"] == 0.12
+    assert stored.result.combinations_uri == "file:///tmp/combinations"
     assert stored.id == primary_id
     assert stored.plan_id == "plan-123"
     assert stored.metadata["legacy_job_id"] == "job-1"

@@ -312,7 +312,7 @@ function OptimizerJobDetail({
                 <div>
                   <h4 className={styles.subTitle}>绩效指标</h4>
                   <ul className={styles.list}>
-                    {Object.entries(job.result.metrics)
+                    {Object.entries(job.result.summary)
                       .filter(([, value]) => typeof value !== 'object')
                       .map(([key, value]) => (
                         <li key={key}>
