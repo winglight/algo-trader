@@ -294,10 +294,10 @@ class RedisDomService:
                         if normalized_value:
                             owner_candidates.add(normalized_value)
             if owner_candidates and self._owner_id not in owner_candidates:
-                LOGGER.debug(
-                    "Ignoring DOM payload for non-matching owner metadata: %s",
-                    owner_candidates,
-                )
+                # LOGGER.debug(
+                #     "Ignoring DOM payload for non-matching owner metadata: %s",
+                #     owner_candidates,
+                # )
                 return
         if isinstance(metadata_raw, Mapping):
             metadata_symbol_raw = metadata_raw.get("symbol")

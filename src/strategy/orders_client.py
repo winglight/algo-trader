@@ -276,6 +276,7 @@ class StrategyOrderExecutor:
         self, strategy: BaseStrategy, orders: list[Mapping[str, Any]]
     ) -> None:
         for order in orders:
+            self.logger.info("handle_orders: order %s", order)
             telemetry = getattr(strategy, "runtime_telemetry", None)
             strategy_identifier: StrategyIdentifier | None = None
             if telemetry is not None:
