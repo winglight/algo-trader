@@ -141,9 +141,9 @@ class QueueWorker:
     async def _handle_empty_queue(self, worker_id: int, queue_name: str) -> None:
         """Handle empty queue results without spamming error logs."""
 
-        LOGGER.debug(
-            "Queue %s worker %s found no messages", queue_name, worker_id
-        )
+        # LOGGER.debug(
+        #     "Queue %s worker %s found no messages", queue_name, worker_id
+        # )
         if not self._running.is_set():
             LOGGER.debug(
                 "Queue %s worker %s stopping after empty dequeue",
