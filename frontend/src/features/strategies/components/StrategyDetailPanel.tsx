@@ -812,47 +812,122 @@ const CandlestickChart = ({ snapshot }: { snapshot: StrategyCandlesSnapshot | nu
   );
 };
 
-const CalendarView = ({ calendar }: { calendar: StrategyPnLCalendar | null }) => {
-  if (!calendar || !calendar.months.length) {
+const deriveReferenceDate = (
+  period: string,
+  calendar: StrategyPnLCalendar | null
+): Date => {
+  const now = new Date();
+  const fallback = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  if (!calendar) {
+    return fallback;
+  }
+
+  if (period === 'all') {
+    if (calendar.start) {
+      const startDate = new Date(calendar.start);
+      if (!Number.isNaN(startDate.getTime())) {
+        return new Date(Date.UTC(startDate.getUTCFullYear(), startDate.getUTCMonth(), 1));
+      }
+    }
+    if (calendar.months?.length) {
+      const first = calendar.months[0];
+      const [firstYearRaw, firstMonthRaw] = first.month.split('-');
+      const firstYear = Number(firstYearRaw);
+      const firstMonthIndex = Number(firstMonthRaw) - 1;
+      if (Number.isFinite(firstYear) && Number.isFinite(firstMonthIndex)) {
+        return new Date(Date.UTC(firstYear, firstMonthIndex, 1));
+      }
+    }
+  }
+
+  if (calendar.end) {
+    const endDate = new Date(calendar.end);
+    if (!Number.isNaN(endDate.getTime())) {
+      return new Date(Date.UTC(endDate.getUTCFullYear(), endDate.getUTCMonth(), 1));
+    }
+  }
+
+  if (calendar.months?.length) {
+    const last = calendar.months[calendar.months.length - 1];
+    const [lastYearRaw, lastMonthRaw] = last.month.split('-');
+    const lastYear = Number(lastYearRaw);
+    const lastMonthIndex = Number(lastMonthRaw) - 1;
+    if (Number.isFinite(lastYear) && Number.isFinite(lastMonthIndex)) {
+      return new Date(Date.UTC(lastYear, lastMonthIndex, 1));
+    }
+  }
+
+  return fallback;
+};
+
+const CalendarView = ({
+  calendar,
+  selectedPeriod
+}: {
+  calendar: StrategyPnLCalendar | null;
+  selectedPeriod: string;
+}) => {
+  const target = useMemo(() => {
+    const reference = deriveReferenceDate(selectedPeriod, calendar);
+    const safeReference = Number.isNaN(reference.getTime()) ? new Date() : reference;
+    const year = safeReference.getUTCFullYear();
+    const monthIndex = safeReference.getUTCMonth();
+    const monthKey = `${year}-${String(monthIndex + 1).padStart(2, '0')}`;
+    const monthEntry = calendar?.months?.find((item) => item.month === monthKey) ?? null;
+    return {
+      label: `${year}年${String(monthIndex + 1).padStart(2, '0')}月`,
+      year,
+      monthIndex,
+      days: monthEntry?.days ?? []
+    };
+  }, [calendar, selectedPeriod]);
+
+  const cells = useMemo(
+    () =>
+      buildMonthCells({
+        year: target.year,
+        month: target.monthIndex + 1,
+        days: target.days
+      }),
+    [target.days, target.monthIndex, target.year]
+  );
+
+  if (!calendar) {
     return <div className={styles.calendarPlaceholder}>暂无日历数据。</div>;
   }
+
   return (
     <div className={styles.calendarGrid}>
-      {calendar.months.map((month) => {
-        const cells = buildMonthCells(month);
-        return (
-          <div key={month.month} className={styles.calendarMonth}>
-            <div className={styles.calendarMonthHeader}>{month.month}</div>
-            <div className={styles.calendarWeekdays}>
-              {['日', '一', '二', '三', '四', '五', '六'].map((day) => (
-                <span key={day}>{day}</span>
-              ))}
-            </div>
-            <div className={styles.calendarDays}>
-              {cells.map((cell, index) => {
-                if (cell.type === 'empty') {
-                  return <span key={`empty-${month.month}-${index}`} className={styles.calendarDayEmpty} />;
-                }
-                const positive = (cell.pnl ?? 0) > 0;
-                const negative = (cell.pnl ?? 0) < 0;
-                return (
-                  <span
-                    key={`day-${month.month}-${cell.day}`}
-                    className={clsx(
-                      styles.calendarDay,
-                      positive && styles.calendarDayPositive,
-                      negative && styles.calendarDayNegative
-                    )}
-                  >
-                    <strong>{cell.day}</strong>
-                    <em>{cell.pnl === null ? '—' : cell.pnl.toFixed(0)}</em>
-                  </span>
-                );
-              })}
-            </div>
-          </div>
-        );
-      })}
+      <div className={styles.calendarMonth}>
+        <div className={styles.calendarMonthHeader}>{target.label}</div>
+        <div className={styles.calendarWeekdays}>
+          {['日', '一', '二', '三', '四', '五', '六'].map((day) => (
+            <span key={day}>{day}</span>
+          ))}
+        </div>
+        <div className={styles.calendarDays}>
+          {cells.map((cell, index) => {
+            if (cell.type === 'empty') {
+              return <span key={`empty-${index}`} className={styles.calendarDayEmpty} />;
+            }
+            const positive = (cell.pnl ?? 0) > 0;
+            const negative = (cell.pnl ?? 0) < 0;
+            return (
+              <span
+                key={`day-${target.year}-${target.monthIndex + 1}-${cell.day}`}
+                className={clsx(
+                  styles.calendarDay,
+                  positive && styles.calendarDayPositive,
+                  negative && styles.calendarDayNegative
+                )}
+              >
+                <strong>{cell.day}</strong>
+                <em>{cell.pnl === null ? '—' : cell.pnl.toFixed(0)}</em>
+              </span>
+            );
+          })}
+        </div>
+      </div>
     </div>
   );
 };
@@ -2813,7 +2888,7 @@ function StrategyDetailPanel({
                 加载日历失败：{calendarError}
               </div>
             ) : null}
-            <CalendarView calendar={calendarData} />
+            <CalendarView calendar={calendarData} selectedPeriod={selectedPeriod} />
           </div>
         ) : null}
 
