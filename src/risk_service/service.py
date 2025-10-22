@@ -635,11 +635,17 @@ class RiskService:
         self._request_market_data_refresh()
 
     async def evaluate_order(self, context: OrderEvaluationContext) -> RiskDecision:
+        decision: RiskDecision
+        events_to_handle: Sequence[RiskEvent] = ()
         async with self._lock:
             decision = self.engine.evaluate_order(context)
             if not decision.permitted and decision.events:
-                await self._handle_events(decision.events)
-            return decision
+                events_to_handle = tuple(decision.events)
+
+        if events_to_handle:
+            await self._handle_events(events_to_handle)
+
+        return decision
 
     async def resolve_current_position(self, symbol: str) -> float | None:
         store = self._state_store
@@ -699,31 +705,35 @@ class RiskService:
             if context.symbol:
                 await self.deactivate_rules_for_symbols([context.symbol])
             return ()
+        matched_rules: Sequence[str] = ()
+        events: Sequence[RiskEvent] = ()
         async with self._lock:
-            matched_rules = [
+            matched_rules = tuple(
                 rule.id
                 for rule in self.engine.list_rules()
                 if rule.enabled and rule.matches(context.symbol)
-            ]
-            events = self.engine.evaluate_position(context)
-            if events:
-                for event in events:
-                    LOGGER.info(
-                        "Position rule triggered | symbol=%s rule_id=%s message=%s metrics=%s checked_rules=%s",
-                        context.symbol,
-                        event.rule_id,
-                        event.message,
-                        event.metrics,
-                        matched_rules,
-                    )
-                await self._handle_events(events)
-            else:
-                LOGGER.debug(
-                    "Position evaluation complete | symbol=%s 规则未触发 checked_rules=%s",
+            )
+            events = tuple(self.engine.evaluate_position(context))
+
+        if events:
+            for event in events:
+                LOGGER.info(
+                    "Position rule triggered | symbol=%s rule_id=%s message=%s metrics=%s checked_rules=%s",
                     context.symbol,
+                    event.rule_id,
+                    event.message,
+                    event.metrics,
                     matched_rules,
                 )
-            return events
+            await self._handle_events(events)
+        else:
+            LOGGER.debug(
+                "Position evaluation complete | symbol=%s 规则未触发 checked_rules=%s",
+                context.symbol,
+                matched_rules,
+            )
+
+        return events
 
     async def list_recent_events(self, limit: int | None = None) -> Sequence[RiskEvent]:
         async with self._lock:
@@ -746,19 +756,28 @@ class RiskService:
             return self._tracker.snapshot()
 
     async def _handle_events(self, events: Sequence[RiskEvent]) -> None:
-        self._tracker.observe(events)
+        if not events:
+            await self._dispatch_order_actions(events)
+            return
+
+        metrics_snapshot: RiskPerformanceSnapshot | None = None
+        async with self._lock:
+            self._tracker.observe(events)
+            if self._publisher is not None and self.settings.publish_metrics:
+                metrics_snapshot = self._tracker.snapshot()
+
         if self._publisher is not None:
             for event in events:
                 await self._publisher.publish(
                     self.settings.alerts_channel,
                     self._serialize_event(event),
                 )
-            if self.settings.publish_metrics:
-                snapshot = self._tracker.snapshot()
+            if self.settings.publish_metrics and metrics_snapshot is not None:
                 await self._publisher.publish(
                     self.settings.metrics_channel,
-                    self._serialize_snapshot(snapshot),
+                    self._serialize_snapshot(metrics_snapshot),
                 )
+
         await self._dispatch_order_actions(events)
 
     def _serialize_event(self, event: RiskEvent) -> Mapping[str, object]:
@@ -862,12 +881,10 @@ class RiskService:
         await self._process_order_queue(client)
 
         close_rule_ids: set[str] = set()
-        exit_action_types = {
-            RiskActionType.CLOSE_POSITION,
-            RiskActionType.REDUCE_POSITION,
-        }
         for event in events:
-            if any(action.action in exit_action_types for action in event.actions):
+            if event.rule_id and any(
+                action.action is RiskActionType.CLOSE_POSITION for action in event.actions
+            ):
                 close_rule_ids.add(event.rule_id)
         for rule_id in close_rule_ids:
             await self._deactivate_rule_after_exit(rule_id)
