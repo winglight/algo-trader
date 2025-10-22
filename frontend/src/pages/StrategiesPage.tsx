@@ -21,7 +21,7 @@ import {
   type SaveStrategyArgs
 } from '@store/thunks/strategies';
 import { resetStrategySave, selectStrategy } from '@store/slices/strategiesSlice';
-import type { StrategyItem } from '@features/dashboard/types';
+import type { StrategyItem, StrategyPerformanceSnapshot } from '@features/dashboard/types';
 import PageHeader from './components/PageHeader';
 import styles from './PageLayout.module.css';
 
@@ -34,7 +34,7 @@ function StrategiesPage() {
   const error = useAppSelector((state) => state.strategies.error);
   const selectedId = useAppSelector((state) => state.strategies.selectedId);
   const metricsMap = useAppSelector((state) => state.strategies.metrics);
-  const performanceMap = useAppSelector((state) => state.strategies.performance);
+  const performanceState = useAppSelector((state) => state.strategies.performance);
   const operations = useAppSelector((state) => state.strategies.operations);
   const fallbackMode = useAppSelector((state) => state.strategies.fallbackMode);
   const strategyTemplates = useAppSelector((state) => state.strategies.templates);
@@ -48,6 +48,19 @@ function StrategiesPage() {
   const realtimeRef = useRef<StrategyRealtimeClient | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingStrategy, setEditingStrategy] = useState<StrategyItem | null>(null);
+
+  const performanceMap = useMemo<Record<string, StrategyPerformanceSnapshot | null>>(() => {
+    const result: Record<string, StrategyPerformanceSnapshot | null> = {};
+    for (const [id, periods] of Object.entries(performanceState)) {
+      if (!periods) {
+        result[id] = null;
+        continue;
+      }
+      const preferred = periods['day'] ?? Object.values(periods).find((snapshot) => snapshot) ?? null;
+      result[id] = preferred ?? null;
+    }
+    return result;
+  }, [performanceState]);
 
   useEffect(() => {
     if (status === 'idle' && token) {
@@ -65,7 +78,7 @@ function StrategiesPage() {
     if (!selectedId || !token) {
       return;
     }
-    void dispatch(loadStrategyPerformance({ strategyId: selectedId, period: 'day', page: 1, pageSize: 50 }));
+    void dispatch(loadStrategyPerformance({ strategyId: selectedId, period: 'day', page: 1, pageSize: 10 }));
     void dispatch(loadStrategyMetrics({ strategyId: selectedId, period: 'day' }));
   }, [dispatch, selectedId, token]);
 
@@ -212,7 +225,7 @@ function StrategiesPage() {
               if (!selectedId) {
                 return;
               }
-              void dispatch(loadStrategyPerformance({ strategyId: selectedId, period: 'day', page: 1, pageSize: 50 }));
+              void dispatch(loadStrategyPerformance({ strategyId: selectedId, period: 'day', page: 1, pageSize: 10 }));
               void dispatch(loadStrategyMetrics({ strategyId: selectedId, period: 'day' }));
             }
           }
