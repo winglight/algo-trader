@@ -13,6 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from ..app_logging.environment import build_logging_config
 from ..app_logging.setup import setup_logging
+from ..common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
 from ..common.service_config import (
     ServiceConfigMetadata,
     ServiceRedisConfig,
@@ -22,16 +23,18 @@ from ..common.service_config import (
 )
 from ..ib.client import IBAsyncClient
 from ..ib.config import IBGatewaySettings
-from ..redis_client.manager import RedisDependencyError
-from ..redis_client.manager import RedisClientManager
+from ..redis_client.manager import RedisClientManager, RedisDependencyError
+from ..redis_client.pubsub import PubSubChannel
 from ..redis_client.settings import RedisSettings
 from ..redis_client.service_registry import (
     ServiceRegistrar,
     ServiceRegistrationConfig,
     ServiceRegistrationError,
 )
+from ..server.discovery import RedisServiceDiscovery
 from ..server.docs_ui import configure_redoc_docs
 from ..server.middleware import RequestIdMiddleware
+from ..shared import ServiceConfigResolver
 
 from .config import (
     AccountServiceSettings,
@@ -270,11 +273,15 @@ def create_app(
                 "IB client factory is not configured explicitly and automatic setup failed"
             )
 
+    if resources.pubsub is None and resources.redis_manager is not None:
+        resources.pubsub = PubSubChannel(resources.redis_manager)
+
     account_service = AccountDataService(
         settings,
         ib_client_factory=resources.ib_client_factory,
         redis_manager=resources.redis_manager,
         command_queue=subscription_queue,
+        pubsub=resources.pubsub,
     )
 
     @asynccontextmanager
@@ -286,6 +293,10 @@ def create_app(
 
         redis_client = None
         registrar: ServiceRegistrar | None = None
+        discovery_helper = resources.service_discovery
+        market_data_bootstrapper = resources.market_data_bootstrapper
+        market_data_pubsub = resources.market_data_pubsub or resources.pubsub
+        market_data_config_resolver = resources.market_data_config_resolver
         if resources.redis_manager is not None:
             try:
                 redis_client = await resources.redis_manager.init_pool()
@@ -315,6 +326,22 @@ def create_app(
                     LOGGER.warning(
                         "Redis manager does not expose get_client(); skipping service discovery registration",
                     )
+            if discovery_helper is None and settings.service_discovery_enabled:
+                discovery_helper = RedisServiceDiscovery(
+                    resources.redis_manager,
+                    registry_key=settings.service_discovery_registry_key,
+                )
+                resources.service_discovery = discovery_helper
+            elif discovery_helper is not None:
+                resources.service_discovery = discovery_helper
+            if resources.pubsub is None:
+                resources.pubsub = PubSubChannel(resources.redis_manager)
+            if market_data_pubsub is None:
+                market_data_pubsub = PubSubChannel(resources.redis_manager)
+                resources.market_data_pubsub = market_data_pubsub
+
+        if discovery_helper is not None:
+            app.state.service_discovery = discovery_helper
 
         app.state.queues = dict(resources.queues)
 
@@ -324,6 +351,85 @@ def create_app(
             app.state.database_engine = database_engine
 
         app.state.account_service = account_service
+
+        discovery_for_resolvers = (
+            discovery_helper if settings.service_discovery_enabled else None
+        )
+        market_data_channels = {
+            key: value
+            for key, value in {"ticker": settings.market_data_ticker_channel}.items()
+            if value
+        }
+        if market_data_config_resolver is None:
+            market_data_config_resolver = ServiceConfigResolver(
+                settings.market_data_service_name,
+                discovery=discovery_for_resolvers,
+                metadata_keys=(
+                    "market_data_base_url",
+                    "rest_base_url",
+                    "api_url",
+                    "url",
+                ),
+                explicit_base_url=settings.market_data_rest_base_url,
+                explicit_channel_prefix=settings.market_data_channel_prefix,
+                explicit_channels=market_data_channels,
+            )
+            resources.market_data_config_resolver = market_data_config_resolver
+        else:
+            market_data_config_resolver.update_explicit(
+                base_url=settings.market_data_rest_base_url,
+                channel_prefix=settings.market_data_channel_prefix,
+                channels=market_data_channels,
+            )
+
+        market_data_config = await market_data_config_resolver.resolve(force=True)
+        market_data_endpoint = market_data_config_resolver.endpoint
+        resolved_base_url = market_data_config.base_url or settings.market_data_rest_base_url
+        if resolved_base_url:
+            resolved_base_url = resolved_base_url.rstrip("/")
+        resolved_prefix = (
+            market_data_config.redis.channel_prefix
+            if market_data_config.redis.channel_prefix is not None
+            else settings.market_data_channel_prefix
+        )
+        resolved_ticker_channel = (
+            market_data_config.redis.channels.get("ticker")
+            or settings.market_data_ticker_channel
+        )
+
+        if market_data_bootstrapper is None and resolved_base_url:
+            market_data_bootstrapper = MarketDataSubscriptionBootstrapper(
+                resolved_base_url,
+                timeout=settings.market_data_rest_timeout,
+                base_url_resolver=(
+                    market_data_endpoint.resolve if market_data_endpoint else None
+                ),
+            )
+            resources.market_data_bootstrapper = market_data_bootstrapper
+        elif market_data_bootstrapper is not None and market_data_endpoint is not None:
+            market_data_bootstrapper.set_base_url_resolver(
+                market_data_endpoint.resolve
+            )
+
+        throttles: dict[str, float | None] = {
+            "ticker": settings.market_data_ticker_throttle_seconds
+        }
+
+        account_service.configure_market_data(
+            bootstrapper=market_data_bootstrapper,
+            pubsub=market_data_pubsub or resources.pubsub,
+            channel_prefix=resolved_prefix,
+            ticker_channel=resolved_ticker_channel,
+            subscription_owner=settings.market_data_subscription_owner,
+            throttles=throttles,
+        )
+
+        if market_data_bootstrapper is not None:
+            app.state.market_data_bootstrapper = market_data_bootstrapper
+        if market_data_config_resolver is not None:
+            app.state.market_data_config_resolver = market_data_config_resolver
+        if market_data_pubsub is not None:
+            app.state.market_data_pubsub = market_data_pubsub
 
         await account_service.startup()
 

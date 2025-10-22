@@ -14,12 +14,14 @@ except Exception:  # pragma: no cover - executed when redis is unavailable
     redis_exceptions = None  # type: ignore[assignment]
 
 from ..ib.client import AccountSummaryItem, IBAsyncClient, PositionItem
+from ..common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
 from ..market_data.pricing import PriceNormalizationContext, PriceNormalizer
 from ..queue_manager.queue import QueueMessage, TaskQueue
 from ..queue_manager.worker import QueueWorker
 from ..redis_client.manager import RedisClientManager
 from ..redis_client.pubsub import PubSubChannel
 from .config import AccountServiceSettings
+from .market_data import AccountMarketDataManager
 
 LOGGER = logging.getLogger(__name__)
 
@@ -150,6 +152,7 @@ class PositionSnapshot:
     price_scale_source: str
     market_price: float | None = None
     mark_price: float | None = None
+    unrealized_pnl: float | None = None
 
     @classmethod
     def from_ib(
@@ -188,6 +191,8 @@ class PositionSnapshot:
             "marketPrice": self.market_price,
             "mark_price": self.mark_price,
             "markPrice": self.mark_price,
+            "unrealized_pnl": self.unrealized_pnl,
+            "unrealizedPnl": self.unrealized_pnl,
         }
 
 
@@ -308,11 +313,17 @@ class AccountDataService:
         ib_client_factory: Callable[[], IBAsyncClient] | None,
         redis_manager: RedisClientManager | None = None,
         command_queue: TaskQueue | None = None,
+        pubsub: PubSubChannel | None = None,
     ) -> None:
         self._settings = settings
         self._ib_factory = ib_client_factory
         self._redis_manager = redis_manager
-        self._pubsub = PubSubChannel(redis_manager) if redis_manager else None
+        if pubsub is not None:
+            self._pubsub = pubsub
+        elif redis_manager is not None:
+            self._pubsub = PubSubChannel(redis_manager)
+        else:
+            self._pubsub = None
         self._event_queue: TaskQueue | None = command_queue
         self._scheduler: _SubscriptionScheduler | None = None
         if command_queue is not None:
@@ -329,17 +340,11 @@ class AccountDataService:
         self._publisher_task: asyncio.Task[None] | None = None
         self._publisher_stop = asyncio.Event()
         self._latest_pnl: dict[str, float] = {}
-        self._latest_prices: dict[str, float] = {}
-        self._positions_by_symbol: dict[str, tuple[PositionSnapshot, ...]] = {}
-        self._price_state_lock = asyncio.Lock()
-        self._price_listener_lock = asyncio.Lock()
-        self._price_listener_tasks: dict[str, asyncio.Task[None]] = {}
-        self._price_listener_disabled = False
+        self._market_data_manager: AccountMarketDataManager | None = None
 
         prefix = settings.redis_channel_prefix or ""
         self._account_channel = f"{prefix}{settings.redis_account_channel}"
         self._positions_channel = f"{prefix}{settings.redis_positions_channel}"
-        self._ticker_channel_prefix = f"{prefix}market.ticker"
         self._price_normalizer = PriceNormalizer(
             rules=settings.price_normalization_rules
         )
@@ -361,7 +366,47 @@ class AccountDataService:
         text = str(symbol).strip()
         return text or None
 
+    def configure_market_data(
+        self,
+        *,
+        bootstrapper: MarketDataSubscriptionBootstrapper | None,
+        pubsub: PubSubChannel | None,
+        channel_prefix: str | None,
+        ticker_channel: str | None,
+        subscription_owner: str | None,
+        throttles: Mapping[str, float | None] | None,
+    ) -> None:
+        prefix = (channel_prefix or "").strip()
+        channel = (ticker_channel or "").strip()
+        pattern: str | None = None
+        if channel:
+            base = f"{prefix}{channel}"
+            if any(token in channel for token in ("*", "?")):
+                pattern = base
+            else:
+                separator = "" if base.endswith("-") else "-"
+                pattern = f"{base}{separator}*"
+        owner = (subscription_owner or self._settings.market_data_subscription_owner).strip()
+        throttle_map: dict[str, float | None] = {}
+        for key, value in (throttles or {}).items():
+            if value is None:
+                throttle_map[str(key)] = None
+            else:
+                throttle_map[str(key)] = float(value)
+        manager_pubsub = pubsub or self._pubsub
+        self._market_data_manager = AccountMarketDataManager(
+            bootstrapper=bootstrapper,
+            pubsub=manager_pubsub,
+            ticker_pattern=pattern,
+            owner_id=owner or self._settings.market_data_subscription_owner,
+            throttles=throttle_map,
+            normalizer=self._price_normalizer,
+        )
+
     async def startup(self) -> None:
+        manager = self._market_data_manager
+        if manager is not None:
+            await manager.start()
         if not self._settings.publish_on_startup:
             return
 
@@ -379,7 +424,9 @@ class AccountDataService:
             await self._publish(account, positions)
 
     async def shutdown(self) -> None:
-        await self._stop_price_listeners()
+        manager = self._market_data_manager
+        if manager is not None:
+            await manager.stop()
         await self._stop_publisher()
         client = self._ib_client
         self._ib_client = None
@@ -457,18 +504,12 @@ class AccountDataService:
             )
             for item in positions
         ]
-        async with self._price_state_lock:
-            for snapshot in position_list:
-                symbol_key = self._normalise_symbol(snapshot.symbol)
-                if symbol_key is None:
-                    continue
-                price = self._latest_prices.get(symbol_key)
-                if price is not None:
-                    snapshot.market_price = price
-                    snapshot.mark_price = price
         position_snapshots = tuple(position_list)
+        manager = self._market_data_manager
+        if manager is not None:
+            await manager.sync_positions(position_snapshots)
+            manager.annotate_positions(position_snapshots)
         await self._cache.update(account_snapshot, position_snapshots)
-        await self._sync_price_state(position_snapshots)
         return account_snapshot, position_snapshots
 
     async def subscribe(self) -> dict[str, Any]:
@@ -548,6 +589,9 @@ class AccountDataService:
     ) -> None:
         if self._pubsub is None:
             return
+        manager = self._market_data_manager
+        if manager is not None:
+            manager.annotate_positions(positions)
         payload = account.to_dict()
         if not await self._publish_with_timeout(self._account_channel, payload):
             return
@@ -577,6 +621,9 @@ class AccountDataService:
                 exc,
             )
             self._pubsub = None
+            manager = self._market_data_manager
+            if manager is not None:
+                manager.mark_pubsub_unavailable()
             return False
         except _REDIS_FAILURE_EXCEPTIONS as exc:
             LOGGER.warning(
@@ -586,219 +633,11 @@ class AccountDataService:
                 exc_info=True,
             )
             self._pubsub = None
+            manager = self._market_data_manager
+            if manager is not None:
+                manager.mark_pubsub_unavailable()
             return False
         return True
-
-    async def _sync_price_state(
-        self, positions: Sequence[PositionSnapshot]
-    ) -> None:
-        symbol_map: dict[str, list[PositionSnapshot]] = {}
-        for snapshot in positions:
-            symbol_key = self._normalise_symbol(snapshot.symbol)
-            if symbol_key is None:
-                continue
-            symbol_map.setdefault(symbol_key, []).append(snapshot)
-        snapshot_map = {
-            symbol: tuple(entries) for symbol, entries in symbol_map.items()
-        }
-        async with self._price_state_lock:
-            self._positions_by_symbol = snapshot_map
-        if self._pubsub is None:
-            return
-        await self._ensure_price_listeners(set(snapshot_map.keys()))
-
-    async def _ensure_price_listeners(self, symbols: set[str]) -> None:
-        if self._pubsub is None or self._price_listener_disabled:
-            return
-        to_await: list[tuple[str, asyncio.Task[None]]] = []
-        async with self._price_listener_lock:
-            active_symbols = set(self._price_listener_tasks.keys())
-            for symbol in active_symbols - symbols:
-                task = self._price_listener_tasks.pop(symbol, None)
-                if task is None:
-                    continue
-                task.cancel()
-                to_await.append((symbol, task))
-            for symbol in symbols - active_symbols:
-                self._start_price_listener(symbol)
-        for symbol, task in to_await:
-            try:
-                await task
-            except asyncio.CancelledError:
-                continue
-            except Exception:  # pragma: no cover - defensive cleanup
-                LOGGER.exception("Price listener task failed to stop: %s", symbol)
-
-    def _start_price_listener(self, symbol: str) -> None:
-        if self._pubsub is None or self._price_listener_disabled:
-            return
-        task = asyncio.create_task(
-            self._price_listener(symbol),
-            name=f"account-price-listener-{symbol}",
-        )
-        self._price_listener_tasks[symbol] = task
-        task.add_done_callback(lambda t, sym=symbol: self._on_price_listener_done(sym, t))
-
-    def _on_price_listener_done(
-        self, symbol: str, task: asyncio.Task[None]
-    ) -> None:
-        if self._price_listener_tasks.get(symbol) is task:
-            self._price_listener_tasks.pop(symbol, None)
-        if task.cancelled():
-            return
-        exc = task.exception()
-        if exc is not None:
-            if isinstance(exc, AttributeError):
-                self._price_listener_disabled = True
-                LOGGER.warning(
-                    "Disabling price listeners due to unsupported Redis client", exc_info=True
-                )
-                return
-            LOGGER.warning(
-                "Price listener task exited with error for %s: %s", symbol, exc
-            )
-        if self._price_listener_disabled:
-            return
-        asyncio.create_task(self._maybe_restart_price_listener(symbol))
-
-    async def _maybe_restart_price_listener(self, symbol: str) -> None:
-        if self._pubsub is None or self._price_listener_disabled:
-            return
-        async with self._price_state_lock:
-            should_listen = symbol in self._positions_by_symbol
-        if not should_listen:
-            return
-        async with self._price_listener_lock:
-            if symbol in self._price_listener_tasks:
-                return
-            self._start_price_listener(symbol)
-
-    async def _price_listener(self, symbol: str) -> None:
-        pubsub = self._pubsub
-        if pubsub is None:
-            return
-        channel = self._ticker_channel_for_symbol(symbol)
-        try:
-            listener = await pubsub.listen(channel)
-            async for payload in listener:
-                if not isinstance(payload, Mapping):
-                    continue
-                await self._apply_price_update(symbol, payload)
-        except asyncio.CancelledError:
-            raise
-        except AttributeError:
-            self._price_listener_disabled = True
-            LOGGER.warning(
-                "Disabling price listeners: Redis client does not support subscriptions",
-                exc_info=True,
-            )
-        except Exception:
-            LOGGER.exception("Price listener failed for symbol %s", symbol)
-            raise
-
-    async def _apply_price_update(
-        self, symbol: str, payload: Mapping[str, Any]
-    ) -> None:
-        async with self._price_state_lock:
-            snapshots = self._positions_by_symbol.get(symbol)
-            sec_type = None
-            if snapshots:
-                sec_type = next(
-                    (snapshot.sec_type for snapshot in snapshots if snapshot.sec_type),
-                    None,
-                )
-        price = self._extract_tick_price(symbol, sec_type, payload)
-        if price is None:
-            return
-        async with self._price_state_lock:
-            self._latest_prices[symbol] = price
-            snapshots = self._positions_by_symbol.get(symbol)
-            if not snapshots:
-                return
-            for snapshot in snapshots:
-                snapshot.market_price = price
-                snapshot.mark_price = price
-
-    def _extract_tick_price(
-        self,
-        symbol: str,
-        sec_type: str | None,
-        payload: Mapping[str, Any],
-    ) -> float | None:
-        context, apply_scale = self._resolve_tick_normalization(symbol, sec_type, payload)
-        candidates = (
-            "mark",
-            "mark_price",
-            "markPrice",
-            "market_price",
-            "marketPrice",
-            "last",
-            "last_price",
-            "lastPrice",
-            "mid_price",
-            "midPrice",
-            "price",
-            "bid",
-            "ask",
-            "close",
-        )
-        for key in candidates:
-            numeric = _parse_float(payload.get(key))
-            if numeric is None:
-                continue
-            return context.apply(numeric) if apply_scale else numeric
-        best_bid = payload.get("best_bid")
-        if isinstance(best_bid, Mapping):
-            numeric = _parse_float(best_bid.get("price"))
-            if numeric is not None:
-                return context.apply(numeric) if apply_scale else numeric
-        best_ask = payload.get("best_ask")
-        if isinstance(best_ask, Mapping):
-            numeric = _parse_float(best_ask.get("price"))
-            if numeric is not None:
-                return context.apply(numeric) if apply_scale else numeric
-        return None
-
-    def _resolve_tick_normalization(
-        self,
-        symbol: str,
-        sec_type: str | None,
-        payload: Mapping[str, Any],
-    ) -> tuple[PriceNormalizationContext, bool]:
-        metadata: dict[str, Any] = {}
-        raw_metadata = payload.get("metadata")
-        if isinstance(raw_metadata, Mapping):
-            metadata.update(raw_metadata)
-        for key in (
-            "price_scale",
-            "price_scale_source",
-            "price_multiplier",
-            "price_factor",
-            "price_tick_scale",
-            "price_tick_multiplier",
-            "price_divisor",
-            "price_denominator",
-            "legacy_price_payload",
-        ):
-            if key not in metadata and key in payload:
-                metadata[key] = payload[key]
-        apply_scale_flag = _coerce_bool(metadata.get("legacy_price_payload"))
-        apply_scale = apply_scale_flag is True
-        scale = _parse_float(metadata.get("price_scale"))
-        source = _coerce_str(metadata.get("price_scale_source"))
-        if scale is not None:
-            context = PriceNormalizationContext(
-                scale=scale,
-                source=source or "payload.price_scale",
-            )
-            return context, apply_scale
-        context = self._price_normalizer.resolve(symbol, sec_type, metadata)
-        if source and context.source == "default":
-            context = PriceNormalizationContext(scale=context.scale, source=source)
-        return context, apply_scale
-
-    def _ticker_channel_for_symbol(self, symbol: str) -> str:
-        return f"{self._ticker_channel_prefix}-{symbol}"
 
     async def _stop_publisher(self) -> None:
         scheduler = self._scheduler
@@ -817,23 +656,6 @@ class AccountDataService:
             except Exception:  # pragma: no cover - defensive cleanup
                 LOGGER.exception("Publisher task failed during shutdown")
         self._publisher_stop.clear()
-
-    async def _stop_price_listeners(self) -> None:
-        tasks: list[tuple[str, asyncio.Task[None]]] = []
-        async with self._price_listener_lock:
-            for symbol, task in list(self._price_listener_tasks.items()):
-                task.cancel()
-                tasks.append((symbol, task))
-            self._price_listener_tasks.clear()
-        for symbol, task in tasks:
-            try:
-                await task
-            except asyncio.CancelledError:
-                continue
-            except Exception:  # pragma: no cover - defensive cleanup
-                LOGGER.exception("Price listener task failed during shutdown: %s", symbol)
-        async with self._price_state_lock:
-            self._positions_by_symbol = {}
 
     async def _queue_event(self, action: str, payload: Mapping[str, Any] | None = None) -> None:
         queue = self._event_queue

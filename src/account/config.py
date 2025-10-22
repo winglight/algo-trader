@@ -50,6 +50,15 @@ class AccountServiceSettings:
     service_registry_restart_mode: str | None = None
     service_registry_docker_container: str | None = None
     service_registry_docker_host: str | None = None
+    service_discovery_enabled: bool = True
+    service_discovery_registry_key: str = "services:registry"
+    market_data_service_name: str = "market-data"
+    market_data_rest_base_url: str | None = "http://127.0.0.1:8102"
+    market_data_rest_timeout: float = 5.0
+    market_data_channel_prefix: str = ""
+    market_data_ticker_channel: str = "market.ticker"
+    market_data_subscription_owner: str = "account-service"
+    market_data_ticker_throttle_seconds: float | None = 0.25
     price_normalization_rules: Mapping[str, float] = field(
         default_factory=lambda: dict(DEFAULT_PRICE_NORMALIZATION_RULES)
     )
@@ -65,6 +74,15 @@ def _coerce_bool(value: str | None, *, default: bool) -> bool:
     if value is None:
         return default
     return value.lower() in {"1", "true", "yes", "on"}
+
+
+def _coerce_optional_float(value: str | None, *, default: float | None) -> float | None:
+    if value is None or value.strip() == "":
+        return default
+    try:
+        return float(value)
+    except ValueError:
+        return default
 
 
 def _stringify_env_value(value: object) -> str:
@@ -118,6 +136,17 @@ def load_account_example_defaults() -> dict[str, str]:
         "ACCOUNT_SERVICE_REGISTRY_RESTART_MODE": defaults.service_registry_restart_mode,
         "ACCOUNT_SERVICE_REGISTRY_DOCKER_CONTAINER": defaults.service_registry_docker_container,
         "ACCOUNT_SERVICE_REGISTRY_DOCKER_HOST": defaults.service_registry_docker_host,
+        "ACCOUNT_SERVICE_DISCOVERY_ENABLED": defaults.service_discovery_enabled,
+        "ACCOUNT_SERVICE_DISCOVERY_REGISTRY_KEY": defaults.service_discovery_registry_key,
+        "ACCOUNT_MARKET_DATA_SERVICE_NAME": defaults.market_data_service_name,
+        "ACCOUNT_MARKET_DATA_REST_BASE_URL": defaults.market_data_rest_base_url,
+        "ACCOUNT_MARKET_DATA_REST_TIMEOUT": defaults.market_data_rest_timeout,
+        "ACCOUNT_MARKET_DATA_CHANNEL_PREFIX": defaults.market_data_channel_prefix,
+        "ACCOUNT_MARKET_DATA_TICKER_CHANNEL": defaults.market_data_ticker_channel,
+        "ACCOUNT_MARKET_DATA_SUBSCRIPTION_OWNER": defaults.market_data_subscription_owner,
+        "ACCOUNT_MARKET_DATA_TICKER_THROTTLE_SECONDS": (
+            defaults.market_data_ticker_throttle_seconds
+        ),
     }
 
     if defaults.price_normalization_rules:
@@ -250,6 +279,45 @@ def load_account_settings(env: Mapping[str, object] | None = None) -> AccountSer
         defaults.service_registry_docker_host or "",
     ) or None
 
+    service_discovery_enabled = _coerce_bool(
+        env_map.get("ACCOUNT_SERVICE_DISCOVERY_ENABLED"),
+        default=defaults.service_discovery_enabled,
+    )
+    service_discovery_registry_key = env_map.get(
+        "ACCOUNT_SERVICE_DISCOVERY_REGISTRY_KEY",
+        defaults.service_discovery_registry_key,
+    )
+    market_data_service_name = env_map.get(
+        "ACCOUNT_MARKET_DATA_SERVICE_NAME", defaults.market_data_service_name
+    )
+    market_data_rest_base_url = (
+        env_map.get("ACCOUNT_MARKET_DATA_REST_BASE_URL", "") or ""
+    ).strip()
+    if not market_data_rest_base_url:
+        market_data_rest_base_url = defaults.market_data_rest_base_url
+    market_data_rest_timeout = float(
+        env_map.get(
+            "ACCOUNT_MARKET_DATA_REST_TIMEOUT",
+            str(defaults.market_data_rest_timeout),
+        )
+    )
+    market_data_channel_prefix = env_map.get(
+        "ACCOUNT_MARKET_DATA_CHANNEL_PREFIX",
+        defaults.market_data_channel_prefix,
+    )
+    market_data_ticker_channel = env_map.get(
+        "ACCOUNT_MARKET_DATA_TICKER_CHANNEL",
+        defaults.market_data_ticker_channel,
+    )
+    market_data_subscription_owner = env_map.get(
+        "ACCOUNT_MARKET_DATA_SUBSCRIPTION_OWNER",
+        defaults.market_data_subscription_owner,
+    )
+    market_data_ticker_throttle_seconds = _coerce_optional_float(
+        env_map.get("ACCOUNT_MARKET_DATA_TICKER_THROTTLE_SECONDS"),
+        default=defaults.market_data_ticker_throttle_seconds,
+    )
+
     price_normalization_rules = _parse_price_normalization_rules(
         env_map.get("ACCOUNT_PRICE_NORMALIZATION_RULES"),
         default=defaults.price_normalization_rules,
@@ -285,6 +353,15 @@ def load_account_settings(env: Mapping[str, object] | None = None) -> AccountSer
         service_registry_restart_mode=service_registry_restart_mode,
         service_registry_docker_container=service_registry_docker_container,
         service_registry_docker_host=service_registry_docker_host,
+        service_discovery_enabled=service_discovery_enabled,
+        service_discovery_registry_key=service_discovery_registry_key,
+        market_data_service_name=market_data_service_name,
+        market_data_rest_base_url=market_data_rest_base_url,
+        market_data_rest_timeout=market_data_rest_timeout,
+        market_data_channel_prefix=market_data_channel_prefix,
+        market_data_ticker_channel=market_data_ticker_channel,
+        market_data_subscription_owner=market_data_subscription_owner,
+        market_data_ticker_throttle_seconds=market_data_ticker_throttle_seconds,
         price_normalization_rules=price_normalization_rules,
     )
 
