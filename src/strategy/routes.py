@@ -18,11 +18,13 @@ from .repository import (
     StrategyRecord,
     StrategyRepository,
     StrategyRiskSettingsModel,
+    StrategyRiskSettingsRecord,
     StrategyRiskSettingsRepository,
 )
 from .runner import StrategyRunner
 from .base import BaseStrategy, StrategyError, StrategyManager, StrategyRegistrationError
 from .resources import StrategyServiceResources
+from ..risk.strategy_manager import StrategyRiskConfig
 
 __all__ = ["router", "include_routes"]
 
@@ -318,6 +320,35 @@ def _serialize_risk_settings(
         "created_at": _isoformat(settings.created_at),
         "updated_at": _isoformat(settings.updated_at),
     }
+
+
+def _risk_record_to_config(
+    record: StrategyRiskSettingsRecord,
+) -> StrategyRiskConfig:
+    max_position = (
+        float(record.max_position)
+        if record.max_position is not None
+        else None
+    )
+    max_daily_loss = (
+        float(record.loss_threshold)
+        if record.loss_threshold is not None
+        else None
+    )
+    stop_timeout = None
+    if record.loss_duration_minutes is not None:
+        try:
+            stop_timeout = float(record.loss_duration_minutes) * 60.0
+        except (TypeError, ValueError):  # pragma: no cover - defensive
+            stop_timeout = None
+    return StrategyRiskConfig(
+        strategy_id=record.strategy_ref_id,
+        max_position=max_position,
+        max_trade_quantity=max_position,
+        max_daily_loss=max_daily_loss,
+        allow_add_ons=not record.forbid_pyramiding,
+        stop_timeout=stop_timeout,
+    )
 
 
 def _snapshot_config_from_strategy(strategy: BaseStrategy) -> StrategyConfigModel:
@@ -1221,11 +1252,15 @@ async def save_strategy_risk_settings(
     record = await _require_strategy_record(repository, strategy_id)
 
     settings = payload.to_model(strategy_id)
-    saved_settings = await risk_repository.save(settings)
+    saved_record = await risk_repository.save(settings)
+    saved_settings = saved_record.to_model()
     payload: dict[str, Any] = {"risk_settings": None}
     serialised = _serialize_risk_settings(saved_settings)
     if serialised is not None:
         payload["risk_settings"] = serialised
+    resources = _get_resources(request)
+    if resources is not None and resources.risk_manager is not None:
+        resources.risk_manager.register_strategy(_risk_record_to_config(saved_record))
     return payload
 
 
