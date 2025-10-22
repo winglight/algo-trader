@@ -2298,6 +2298,7 @@ function StrategyDetailPanel({
             <div className={styles.formActions}>
               <button
                 type="button"
+                className={clsx(styles.formButton, styles.formButtonSecondary)}
                 onClick={() => {
                   setRiskMaxPosition(baselineRisk.maxPosition);
                   setRiskLossThreshold(baselineRisk.lossThreshold);
@@ -2311,6 +2312,7 @@ function StrategyDetailPanel({
               </button>
               <button
                 type="button"
+                className={clsx(styles.formButton, styles.formButtonPrimary)}
                 onClick={() => {
                   if (!strategy?.id) {
                     return;
