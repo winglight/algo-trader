@@ -1938,6 +1938,17 @@ export interface ListOptimizerPlanCombinationOptions {
   signal?: AbortSignal;
 }
 
+export interface StreamedCombinationPageOptions {
+  page?: number;
+  pageSize?: number;
+  offset?: number;
+  limit?: number;
+  sortBy?: string;
+  order?: 'asc' | 'desc';
+  chunk?: number;
+  signal?: AbortSignal;
+}
+
 const buildCombinationQuery = (
   options: ListOptimizerPlanCombinationOptions
 ): URLSearchParams | null => {
@@ -1964,6 +1975,44 @@ const buildCombinationQuery = (
   }
   if (options.sortOrder) {
     params.set('sort_order', options.sortOrder);
+  }
+
+  return params.toString() ? params : null;
+};
+
+const buildStreamedCombinationQuery = (
+  options: StreamedCombinationPageOptions
+): URLSearchParams | null => {
+  const params = new URLSearchParams();
+
+  const limitCandidate =
+    options.limit ??
+    (options.pageSize && Number.isFinite(options.pageSize) ? Math.trunc(options.pageSize) : undefined);
+  if (limitCandidate !== undefined) {
+    const normalized = Math.max(1, Math.abs(limitCandidate));
+    params.set('limit', String(normalized));
+  }
+
+  const offsetCandidate =
+    options.offset ??
+    (options.page !== undefined && options.pageSize
+      ? (Math.max(1, Math.trunc(options.page)) - 1) * Math.max(1, Math.trunc(options.pageSize))
+      : undefined);
+  if (offsetCandidate !== undefined) {
+    const normalized = Math.max(0, Math.trunc(offsetCandidate));
+    params.set('offset', String(normalized));
+  }
+
+  if (options.sortBy) {
+    params.set('sort_by', options.sortBy);
+  }
+
+  if (options.order) {
+    params.set('order', options.order);
+  }
+
+  if (options.chunk !== undefined && options.chunk !== null) {
+    params.set('chunk', String(options.chunk));
   }
 
   return params.toString() ? params : null;
@@ -2116,6 +2165,61 @@ export const fetchStreamedCombinationsSample = async (
   return combinations
     .map((entry, index) => mapCombinationEntry(entry, index + 1))
     .filter((entry): entry is OptimizerCombinationResult => Boolean(entry));
+};
+
+export const fetchStreamedCombinationsPage = async (
+  token: string,
+  uri: string,
+  options: StreamedCombinationPageOptions = {}
+): Promise<OptimizerPlanCombinationAggregate> => {
+  const trimmed = uri.trim();
+  if (!trimmed) {
+    throw new OptimizerApiError('缺少可查询的组合数据地址');
+  }
+  const url = new URL(resolveRequestUrl(trimmed));
+  const params = buildStreamedCombinationQuery(options);
+  if (params) {
+    params.forEach((value, key) => {
+      url.searchParams.set(key, value);
+    });
+  }
+  const response = await fetch(url.toString(), {
+    method: 'GET',
+    headers: {
+      Accept: 'application/json',
+      Authorization: `Bearer ${token}`
+    },
+    signal: options.signal
+  });
+  if (response.status === 401) {
+    throw new OptimizerApiError('认证信息无效，请重新登录后再试。', response.status);
+  }
+  if (!response.ok) {
+    let detail = '加载组合结果失败';
+    try {
+      const payload = await response.json();
+      if (payload && typeof payload === 'object' && typeof payload.detail === 'string') {
+        detail = payload.detail;
+      }
+    } catch (error) {
+      try {
+        const text = await response.text();
+        if (text) {
+          detail = text;
+        }
+      } catch (inner) {
+        // ignore secondary parse errors
+      }
+    }
+    throw new OptimizerApiError(detail, response.status);
+  }
+  let payload: unknown = null;
+  try {
+    payload = await response.json();
+  } catch (error) {
+    payload = null;
+  }
+  return mapPlanCombinationAggregate((payload ?? {}) as OptimizerPlanCombinationListResponsePayload);
 };
 
 export const downloadStreamedCombinationsDataset = async (
