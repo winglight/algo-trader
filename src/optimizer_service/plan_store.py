@@ -328,8 +328,9 @@ class OptimizerPlanStore:
                         for horizon, values in horizons_payload.items()
                         if isinstance(values, Mapping)
                     }
-                combinations_uri = result.get("combinations_uri")
-                if isinstance(combinations_uri, str) and combinations_uri:
+                combinations_uri_raw = result.get("combinations_uri")
+                combinations_uri = _select_combination_uri(combinations_uri_raw)
+                if combinations_uri:
                     report_payload["combinations_uri"] = combinations_uri
                 report.report = report_payload
                 metrics = report_payload.get("details", {})
@@ -361,32 +362,61 @@ class OptimizerPlanStore:
                     completed_at_value = completed_at_result
                 elif report.completed_at is not None:
                     completed_at_value = report.completed_at
-                if combinations:
-                    if not combinations_store.is_pyarrow_available():
-                        _LOGGER.warning(
-                            "Skipping persistence of optimizer combinations for plan %s task %s: pyarrow is not available.",
+                chunk_index = _safe_int(result.get("chunk_index"))
+                if chunk_index is None:
+                    chunk_index = _safe_int(result.get("chunk"))
+
+                persisted = False
+                if not combinations_store.is_pyarrow_available():
+                    _LOGGER.warning(
+                        "Skipping persistence of optimizer combinations for plan %s task %s: pyarrow is not available.",
+                        report.plan_id,
+                        report.task_id,
+                    )
+                else:
+                    persist_kwargs = {
+                        "plan_id": report.plan_id,
+                        "task_id": report.task_id,
+                        "result": result,
+                        "job_id": report.job_id,
+                        "completed_at": completed_at_value,
+                        "summary": summary,
+                        "score": summary.get("best_score") if summary else None,
+                    }
+                    try:
+                        if chunk_index is not None and combinations:
+                            combinations_store.write_task_combinations(
+                                combinations=combinations,
+                                chunk_index=chunk_index,
+                                **persist_kwargs,
+                            )
+                            persisted = True
+                            if normalised_state in {"completed", "stopped"}:
+                                merged = combinations_store.merge_task_combination_chunks(
+                                    report.plan_id, report.task_id
+                                )
+                                if merged is not None:
+                                    persisted = True
+                        elif combinations:
+                            combinations_store.write_task_combinations(
+                                combinations=combinations,
+                                **persist_kwargs,
+                            )
+                            persisted = True
+                        elif combinations_uri:
+                            combinations_store.write_task_combinations(
+                                parquet_uri=combinations_uri,
+                                **persist_kwargs,
+                            )
+                            persisted = True
+                    except Exception:  # pragma: no cover - log unexpected errors
+                        _LOGGER.exception(
+                            "Failed to persist optimizer combinations for plan %s task %s",
                             report.plan_id,
                             report.task_id,
                         )
-                    else:
-                        try:
-                            combinations_store.write_task_combinations(
-                                report.plan_id,
-                                report.task_id,
-                                result,
-                                job_id=report.job_id,
-                                combinations=combinations,
-                                completed_at=completed_at_value,
-                                summary=summary,
-                                score=summary.get("best_score") if summary else None,
-                            )
-                        except Exception:  # pragma: no cover - log unexpected errors
-                            _LOGGER.exception(
-                                "Failed to persist optimizer combinations for plan %s task %s",
-                                report.plan_id,
-                                report.task_id,
-                            )
-                else:
+
+                if not persisted:
                     _LOGGER.warning(
                         "Skipping persistence of optimizer combinations for plan %s task %s: no combinations available in result.",
                         report.plan_id,
@@ -537,6 +567,16 @@ def _safe_int(value: Any) -> int | None:
         return int(value)
     except (TypeError, ValueError):
         return None
+
+
+def _select_combination_uri(value: Any) -> str | None:
+    if isinstance(value, str) and value:
+        return value
+    if isinstance(value, Sequence):
+        for item in value:
+            if isinstance(item, str) and item:
+                return item
+    return None
 
 
 def _safe_float(value: Any) -> float | None:
