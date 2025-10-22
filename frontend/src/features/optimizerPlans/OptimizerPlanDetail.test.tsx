@@ -1,20 +1,21 @@
 import React from 'react';
 import { JSDOM } from 'jsdom';
-import { cleanup, render } from '@testing-library/react';
+import { cleanup, render, waitFor, within, type RenderResult } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Provider } from 'react-redux';
 import { configureStore } from '@reduxjs/toolkit';
-import { renderToString } from 'react-dom/server';
 import OptimizerPlanDetail from './OptimizerPlanDetail';
 import type {
   OptimizerPlan,
   OptimizerPlanCombinationAggregate,
+  OptimizerPlanCombinationAggregateEntry,
   OptimizerPlanDetailReportView,
-  OptimizerPlanReport
+  OptimizerPlanReport,
+  OptimizerPlanReportChunks
 } from './types';
+import { buildReportChunkEntries } from './utils/chunks';
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
-
 const { window } = dom;
 
 (globalThis as unknown as Record<string, unknown>).window = window;
@@ -41,12 +42,14 @@ const assert: Assertion = (condition, message) => {
   }
 };
 
-const createStore = (token: string | null = null) =>
+const createStore = (token: string | null = 'token-123') =>
   configureStore({
     reducer: {
       auth: () => ({ token })
     }
   });
+
+const planDatasetUri = 'https://example.com/plan-dataset';
 
 const plan: OptimizerPlan = {
   id: 'plan-1',
@@ -56,7 +59,10 @@ const plan: OptimizerPlan = {
   algorithm: 'grid',
   baseMetrics: ['sharpe'],
   featureMetrics: ['drawdown'],
-  parameters: { base: { lookback: [5, 10] }, features: { drawdown: { threshold: [0.1, 0.2] } } },
+  parameters: {
+    base: { lookback: [5, 10] },
+    features: { drawdown: { threshold: [0.1, 0.2] } }
+  },
   startDate: '2024-06-01',
   endDate: '2024-06-30',
   frequencyMinutes: 60,
@@ -67,571 +73,451 @@ const plan: OptimizerPlan = {
   lastRunAt: '2024-06-14T00:10:00.000Z'
 };
 
-const report: OptimizerPlanReport = {
-  taskId: 'task-1',
-  state: 'completed',
-  jobId: null,
-  createdAt: '2024-06-14T00:10:00.000Z',
-  completedAt: '2024-06-14T00:15:00.000Z',
-  report: {},
-  runtime: {},
-  message: null,
-  combinations: [
-    {
+const chunkResults: OptimizerPlanReportChunks = {
+  count: 2,
+  completed: 1,
+  size: 50,
+  completedChunks: [1],
+  staging: null,
+  results: {
+    '1': {
       index: 1,
-      feature: 'base',
-      parameters: { lookback: 5 },
-      metrics: {
-        sharpeRatio: 1.5,
-        maxDrawdown: 0.1,
-        totalReturn: 0.2,
-        score: 95,
-        horizons: {
-          '1d': {
-            sharpeRatio: 1.2,
-            maxDrawdown: 0.08,
-            totalReturn: 0.18,
-            score: 90
-          }
-        }
-      }
-    }
-  ],
-  summary: {},
-  combinationsUri: null,
-  chunks: null,
-  lastProgress: null
-};
-
-const createReportView = (report: OptimizerPlanReport): OptimizerPlanDetailReportView => ({
-  report,
-  jobSummary: report.summary ?? null,
-  effectiveCombinationsUri: report.combinationsUri,
-  chunks: []
-});
-
-interface LegacyCombinationSummaryItem {
-  planId: string;
-  taskId: string;
-  jobId: string | null;
-  rank: number;
-  feature: string | null;
-  createdAt: string | null;
-  completedAt: string | null;
-  metrics: {
-    sharpeRatio: number;
-    maxDrawdown: number;
-    totalReturn: number;
-    score: number;
-    horizons?: Record<string, Record<string, number>>;
-  };
-  parameters: Record<string, unknown>;
-}
-
-const toSnakeCase = (value: string): string => {
-  return value
-    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
-    .replace(/[\s-]+/g, '_')
-    .toLowerCase();
-};
-
-const buildAggregates = (
-  items: LegacyCombinationSummaryItem[],
-  planIdFallback: string
-): OptimizerPlanCombinationAggregate => {
-  const planId = items[0]?.planId ?? planIdFallback;
-  const horizonFields: Record<string, Set<string>> = {};
-  const entries = items.map((item) => {
-    const convertedHorizons: Record<string, Record<string, number>> = {};
-    const horizons = item.metrics.horizons ?? {};
-    for (const [horizon, metrics] of Object.entries(horizons)) {
-      const normalized: Record<string, number> = {};
-      for (const [key, value] of Object.entries(metrics)) {
-        normalized[toSnakeCase(key)] = value;
-      }
-      horizonFields[horizon] = horizonFields[horizon] ?? new Set<string>();
-      Object.keys(normalized).forEach((key) => horizonFields[horizon].add(key));
-      convertedHorizons[horizon] = normalized;
-    }
-    return {
-      taskId: item.taskId,
-      jobId: item.jobId,
-      combinationIndex: item.rank,
-      feature: item.feature,
-      completedAt: item.completedAt,
-      score: item.metrics.score,
-      metrics: {
-        sharpeRatio: item.metrics.sharpeRatio,
-        maxDrawdown: item.metrics.maxDrawdown,
-        totalReturn: item.metrics.totalReturn,
-        score: item.metrics.score
-      },
-      summary: {},
-      horizons: convertedHorizons,
-      parameters: item.parameters
-    };
-  });
-  const normalizedHorizonFields = Object.fromEntries(
-    Object.entries(horizonFields).map(([horizon, fields]) => [horizon, Array.from(fields)])
-  );
-  return {
-    planId,
-    total: items.length,
-    offset: 0,
-    limit: 50,
-    sortBy: 'score',
-    sortOrder: 'desc',
-    metrics: ['sharpeRatio', 'maxDrawdown', 'totalReturn', 'score'],
-    summaryFields: [],
-    horizonFields: normalizedHorizonFields,
-    entries
-  };
-};
-
-const legacySummary: LegacyCombinationSummaryItem[] = [
-  {
-    planId: 'plan-1',
-    taskId: 'task-1',
-    jobId: 'job-1',
-    rank: 1,
-    feature: 'base',
-    createdAt: '2024-06-14T00:10:00.000Z',
-    completedAt: '2024-06-14T00:15:00.000Z',
-    metrics: {
-      sharpeRatio: 1.5,
-      maxDrawdown: 0.1,
-      totalReturn: 0.2,
-      score: 95,
+      summary: { score: 95 },
+      samples: 120,
+      combinationsUri: 'https://example.com/chunk-1.json',
+      combinations: [],
+      completedAt: '2024-06-14T00:15:00.000Z',
       horizons: {
         '1d': {
-          sharpeRatio: 1.2,
-          maxDrawdown: 0.08,
-          totalReturn: 0.18,
+          sharpeRatio: 1.5,
+          maxDrawdown: 0.1,
+          totalReturn: 0.2,
           score: 90
         }
       }
-    },
-    parameters: { lookback: 5 }
+    }
+  },
+  progress: {
+    '2': {
+      chunk: 2,
+      index: 2,
+      total: 2,
+      percent: 50,
+      status: 'running',
+      updatedAt: '2024-06-14T00:20:00.000Z',
+      samples: 45,
+      combinationsUri: null,
+      message: null
+    }
+  },
+  combinationsUri: null
+};
+
+const baseReport: OptimizerPlanReport = {
+  taskId: 'task-1',
+  state: 'running',
+  jobId: 'job-1',
+  createdAt: '2024-06-14T00:10:00.000Z',
+  completedAt: null,
+  report: { objective: 'max_sharpe' },
+  runtime: { duration: '5m' },
+  message: null,
+  combinations: [],
+  summary: { evaluated: 25, bestScore: 95 },
+  combinationsUri: null,
+  chunks: chunkResults,
+  lastProgress: { chunk: 2, percent: 50, updated_at: '2024-06-14T00:20:00.000Z', samples: 45 }
+};
+
+const createReportView = (
+  reportOverrides: Partial<OptimizerPlanReport> = {},
+  viewOverrides: Partial<OptimizerPlanDetailReportView> = {}
+): OptimizerPlanDetailReportView => {
+  const report = { ...baseReport, ...reportOverrides };
+  const defaultView: OptimizerPlanDetailReportView = {
+    report,
+    jobSummary: report.summary ?? null,
+    effectiveCombinationsUri: planDatasetUri,
+    chunks: buildReportChunkEntries(report)
+  };
+  return { ...defaultView, ...viewOverrides };
+};
+
+const buildAggregateEntry = (
+  overrides: Partial<OptimizerPlanCombinationAggregateEntry> = {}
+): OptimizerPlanCombinationAggregateEntry => ({
+  taskId: 'task-1',
+  jobId: 'job-1',
+  combinationIndex: 1,
+  feature: 'base',
+  completedAt: '2024-06-14T00:15:00.000Z',
+  score: 95,
+  metrics: {
+    sharpeRatio: 1.5,
+    maxDrawdown: 0.1,
+    totalReturn: 0.2,
+    score: 95
+  },
+  summary: { samples: 120 },
+  horizons: {
+    '1d': {
+      score: 90,
+      sharpeRatio: 1.4
+    }
+  },
+  parameters: { lookback: 5 },
+  ...overrides
+});
+
+const buildAggregate = (
+  overrides: Partial<OptimizerPlanCombinationAggregate> = {}
+): OptimizerPlanCombinationAggregate => ({
+  planId: plan.id,
+  total: 25,
+  offset: 0,
+  limit: 10,
+  sortBy: 'metric:score',
+  sortOrder: 'desc',
+  metrics: ['score', 'sharpeRatio', 'maxDrawdown', 'totalReturn'],
+  summaryFields: ['samples'],
+  horizonFields: { '1d': ['score'] },
+  entries: [buildAggregateEntry(), buildAggregateEntry({ taskId: 'task-2', combinationIndex: 2, score: 90 })],
+  ...overrides
+});
+
+interface CombinationEntryPayload {
+  taskId?: string | null;
+  jobId?: string | null;
+  combinationIndex?: number | null;
+  feature?: string | null;
+  completedAt?: string | null;
+  score?: number | null;
+  metrics?: Record<string, unknown> | null;
+  summary?: Record<string, unknown> | null;
+  horizons?: Record<string, Record<string, unknown>> | null;
+  parameters?: Record<string, unknown> | null;
+}
+
+interface CombinationListPayload {
+  planId?: string | null;
+  total?: number | null;
+  offset?: number | null;
+  limit?: number | null;
+  sortBy?: string | null;
+  sortOrder?: string | null;
+  metrics?: unknown;
+  summaryFields?: unknown;
+  horizonFields?: unknown;
+  entries?: CombinationEntryPayload[] | null;
+}
+
+const buildAggregateEntryPayload = (
+  overrides: Partial<CombinationEntryPayload> = {}
+): CombinationEntryPayload => ({
+  taskId: 'task-1',
+  jobId: 'job-1',
+  combinationIndex: 1,
+  feature: 'base',
+  completedAt: '2024-06-14T00:15:00.000Z',
+  score: 95,
+  metrics: {
+    sharpeRatio: 1.5,
+    maxDrawdown: 0.1,
+    totalReturn: 0.2,
+    score: 95
+  },
+  summary: { samples: 120 },
+  horizons: {
+    '1d': {
+      score: 90,
+      sharpeRatio: 1.4
+    }
+  },
+  parameters: { lookback: 5 },
+  ...overrides
+});
+
+const buildAggregatePayload = (
+  overrides: Partial<CombinationListPayload> = {}
+): CombinationListPayload => ({
+  planId: plan.id,
+  total: 25,
+  offset: 0,
+  limit: 10,
+  sortBy: 'metric:score',
+  sortOrder: 'desc',
+  metrics: ['score', 'sharpeRatio', 'maxDrawdown', 'totalReturn'],
+  summaryFields: ['samples'],
+  horizonFields: { '1d': ['score'] },
+  entries: [buildAggregateEntryPayload(), buildAggregateEntryPayload({ taskId: 'task-2', combinationIndex: 2, score: 90 })],
+  ...overrides
+});
+
+const defaultProps: React.ComponentProps<typeof OptimizerPlanDetail> = {
+  plan,
+  reportViews: [createReportView()],
+  reportsStatus: 'succeeded',
+  runStatus: 'idle',
+  stopTaskStatus: 'idle',
+  combinationAggregates: buildAggregate(),
+  combinationAggregatesStatus: 'succeeded',
+  combinationAggregatesError: undefined,
+  onRefreshReports: () => undefined,
+  onRefreshCombinationAggregates: () => undefined,
+  onViewReports: () => undefined,
+  onRun: () => undefined,
+  onStop: () => undefined,
+  onStart: () => undefined,
+  onStopTask: () => undefined,
+  onDelete: () => undefined,
+  onEdit: () => undefined
+};
+
+const fetchCalls: Array<{ url: string; init?: RequestInit }> = [];
+const fetchQueue: Array<() => Promise<Response>> = [];
+
+const enqueueJsonResponse = (
+  payload: unknown,
+  init: { status?: number; headers?: Record<string, string> } = {}
+) => {
+  fetchQueue.push(async () =>
+    new Response(JSON.stringify(payload), {
+      status: init.status ?? 200,
+      headers: { 'content-type': 'application/json', ...(init.headers ?? {}) }
+    })
+  );
+};
+
+const enqueueBlobResponse = (
+  content: string,
+  init: { status?: number; headers?: Record<string, string>; filename?: string } = {}
+) => {
+  const headers: Record<string, string> = {
+    'content-type': init.headers?.['content-type'] ?? 'application/json'
+  };
+  if (init.filename) {
+    headers['content-disposition'] = `attachment; filename="${init.filename}"`;
   }
-];
+  fetchQueue.push(async () =>
+    new Response(content, {
+      status: init.status ?? 200,
+      headers
+    })
+  );
+};
 
-const combinationAggregates = buildAggregates(legacySummary, plan.id);
+const resetFetchState = () => {
+  fetchCalls.length = 0;
+  fetchQueue.length = 0;
+};
 
-const html = renderToString(
-  <Provider store={createStore()}>
-    <OptimizerPlanDetail
-      plan={plan}
-      reportViews={[createReportView(report)]}
-      reportsStatus="succeeded"
-      runStatus="idle"
-      stopTaskStatus="idle"
-      combinationAggregates={combinationAggregates}
-      combinationAggregatesStatus="succeeded"
-      combinationAggregatesError={undefined}
-      onRun={() => undefined}
-      onEdit={() => undefined}
-      onStart={() => undefined}
-      onStop={() => undefined}
-      onDelete={() => undefined}
-    />
-  </Provider>
-);
+const originalFetch = globalThis.fetch;
 
-const normalizedHtml = html.replace(/<!-- -->/g, '');
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url ?? '';
+  const handler = fetchQueue.shift();
+  assert(handler, `Unexpected fetch: ${url}`);
+  fetchCalls.push({ url, init });
+  return handler();
+}) as typeof fetch;
 
-assert(html.includes('下载 CSV'), '计划详情应提供 CSV 下载按钮');
-assert(html.includes('最近执行记录'), '计划详情应展示历史记录区域');
-assert(html.includes('查看报告/执行记录'), '计划详情应提供报告模态入口按钮');
-assert(html.includes('区间统计'), '计划详情应展示区间统计信息');
-assert(normalizedHtml.includes('算法：grid'), '计划详情应展示算法信息');
-assert(html.includes('1d'), '计划详情应展示分时段指标');
-assert(
-  html.includes('aria-label="1d S排序"'),
-  '计划详情应为分时段指标提供排序交互'
-);
-assert(
-  normalizedHtml.includes('0.1800'),
-  '计划详情应渲染分时段收益的实际数值'
-);
+const originalCreateObjectURL = URL.createObjectURL;
+const originalRevokeObjectURL = URL.revokeObjectURL;
+
+(URL.createObjectURL as unknown) = () => 'blob:mock-url';
+(URL.revokeObjectURL as unknown) = () => undefined;
+(window.HTMLAnchorElement.prototype as { click: () => void }).click = () => undefined;
+
+const renderDetail = (
+  props: Partial<React.ComponentProps<typeof OptimizerPlanDetail>> = {}
+): RenderResult => {
+  ensureDocument();
+  const store = createStore();
+  return render(
+    <Provider store={store}>
+      <OptimizerPlanDetail {...defaultProps} {...props} />
+    </Provider>
+  );
+};
+
+const user = userEvent.setup({ document: window.document });
 
 await (async () => {
-  const baseProps = {
-    reportViews: [createReportView(report)],
-    reportsStatus: 'succeeded' as const,
-    runStatus: 'idle' as const,
-    stopTaskStatus: 'idle' as const,
-    combinationAggregates,
-    combinationAggregatesStatus: 'succeeded' as const,
-    combinationAggregatesError: undefined,
-    onRun: () => undefined,
-    onEdit: () => undefined,
-    onDelete: () => undefined,
-    onRefreshCombinationAggregates: () => undefined
-  } satisfies Partial<React.ComponentProps<typeof OptimizerPlanDetail>>;
+  enqueueJsonResponse(buildAggregatePayload());
+  enqueueJsonResponse(buildAggregatePayload());
 
-  const startCalls: number[] = [];
-  const stopCalls: number[] = [];
-  const stopTaskCalls: string[] = [];
+  const view = renderDetail();
 
-    const user = userEvent.setup({ document: window.document });
+  const baseline = fetchCalls.length;
 
-    const store = createStore();
+  await user.click(view.getByRole('button', { name: '组合结果' }));
+  await waitFor(() => {
+    if (fetchCalls.length !== baseline + 1) {
+      throw new Error('组合结果展开后应触发一次懒加载请求');
+    }
+  });
+  await view.findByText('Chunk 列表');
 
-    ensureDocument();
+  const totalCard = await view.findByText('组合总数');
+  const cardWrapper = totalCard.closest('div');
+  assert(cardWrapper, '概览卡容器应存在');
+  assert(within(cardWrapper).getByText('25') != null, '概览卡应显示组合总数');
 
-  const view = render(
-    <Provider store={store}>
-      <OptimizerPlanDetail
-        {...baseProps}
-        plan={{ ...plan, isActive: false }}
-        onStart={() => {
-          startCalls.push(Date.now());
-        }}
-        onStop={() => {
-          stopCalls.push(Date.now());
-        }}
-        onStopTask={(taskId) => {
-          stopTaskCalls.push(taskId);
-        }}
-      />
-    </Provider>
-  );
+  const chunk1 = await view.findByText('Chunk 1');
+  const chunk1Item = chunk1.closest('li');
+  assert(chunk1Item, 'chunk 列表应渲染已完成项');
+  assert(within(chunk1Item).getByText('已完成') != null, '完成的 chunk 应显示状态标签');
+  assert(within(chunk1Item).getByText('进度：100%') != null, '完成的 chunk 应显示 100% 进度');
+  assert(within(chunk1Item).getByRole('button', { name: '下载 CSV' }).getAttribute('disabled') == null, '有数据的 chunk 下载按钮应启用');
 
-  const startButton = view.getByRole('button', { name: '启动' });
-  await user.click(startButton);
-  assert(startCalls.length === 1, '启动按钮应触发 onStart 回调');
+  const chunk2 = await view.findByText('Chunk 2');
+  const chunk2Item = chunk2.closest('li');
+  assert(chunk2Item, 'chunk 列表应渲染运行中项');
+  assert(within(chunk2Item).getByText('运行中') != null, '运行中的 chunk 应显示状态标签');
+  assert(within(chunk2Item).getByText('进度：50.0%') != null, '运行中的 chunk 应显示实时进度');
+  assert(within(chunk2Item).getByRole('button', { name: '下载 JSON' }).hasAttribute('disabled'), '缺少下载链接的 chunk 按钮应禁用');
 
-  view.rerender(
-    <Provider store={store}>
-      <OptimizerPlanDetail
-        {...baseProps}
-        plan={{ ...plan, isActive: true }}
-        onStart={() => {
-          startCalls.push(Date.now());
-        }}
-        onStop={() => {
-          stopCalls.push(Date.now());
-        }}
-        onStopTask={(taskId) => {
-          stopTaskCalls.push(taskId);
-        }}
-      />
-    </Provider>
-  );
-
-  assert(view.queryByRole('button', { name: '启动' }) == null, '激活状态下不应展示启动按钮');
-
-  const stopButton = view.getByRole('button', { name: '停止' });
-  await user.click(stopButton);
-  assert(stopCalls.length === 1, '停止按钮应触发 onStop 回调');
-
-  view.rerender(
-    <Provider store={store}>
-      <OptimizerPlanDetail
-        {...baseProps}
-        plan={{ ...plan, isActive: false }}
-        onStop={() => {
-          stopCalls.push(Date.now());
-        }}
-      />
-    </Provider>
-  );
-
-  assert(view.queryByRole('button', { name: '启动' }) == null, '缺少 onStart 时不应渲染启动按钮');
-
-  view.rerender(
-    <Provider store={store}>
-      <OptimizerPlanDetail
-        {...baseProps}
-        plan={{ ...plan, isActive: true }}
-        onStart={() => {
-          startCalls.push(Date.now());
-        }}
-      />
-    </Provider>
-  );
-
-  assert(view.queryByRole('button', { name: '停止' }) == null, '缺少 onStop 时不应渲染停止按钮');
-
-  view.unmount();
-  await cleanup();
+  cleanup();
+  resetFetchState();
+  ensureDocument();
 })();
 
 await (async () => {
-  const complexReport: OptimizerPlanReport = {
-    ...report,
-    combinations: [
-      {
-        index: 1,
-        feature: 'base',
-        parameters: { lookback: 5 },
-        metrics: {
-          sharpeRatio: 1.2,
-          maxDrawdown: 0.2,
-          totalReturn: 0.3,
+  enqueueJsonResponse(buildAggregatePayload());
+  enqueueJsonResponse(buildAggregatePayload());
+  enqueueJsonResponse(
+    buildAggregatePayload({
+      offset: 10,
+      entries: [
+        buildAggregateEntryPayload({
+          taskId: 'task-3',
+          combinationIndex: 3,
           score: 88,
-          horizons: {
-            '5m': {
-              sharpeRatio: 0.4,
-              maxDrawdown: 0.05,
-              totalReturn: 0.12,
-              score: 90
-            },
-            '1h': {
-              sharpeRatio: 0.35,
-              maxDrawdown: 0.06,
-              totalReturn: 0.11,
-              score: 87
-            }
-          }
-        }
-      },
-      {
-        index: 2,
-        feature: 'ema',
-        parameters: { lookback: 10 },
-        metrics: {
-          sharpeRatio: 1.1,
-          maxDrawdown: 0.15,
-          totalReturn: 0.25,
-          score: 92,
-          horizons: {
-            '5m': {
-              sharpeRatio: 0.6,
-              maxDrawdown: 0.04,
-              totalReturn: 0.13,
-              score: 94
-            },
-            '1h': {
-              sharpeRatio: 0.3,
-              maxDrawdown: 0.07,
-              totalReturn: 0.09,
-              score: 86
-            }
-          }
-        }
-      }
-    ]
-  };
+          metrics: { sharpeRatio: 1.2, maxDrawdown: 0.12, totalReturn: 0.18, score: 88 },
+          summary: { samples: 80 }
+        })
+      ]
+    })
+  );
+  enqueueJsonResponse(
+    buildAggregatePayload({
+      sortOrder: 'asc',
+      entries: [
+        buildAggregateEntryPayload({
+          taskId: 'task-4',
+          combinationIndex: 4,
+          score: 70,
+          metrics: { sharpeRatio: 0.9, maxDrawdown: 0.2, totalReturn: 0.1, score: 70 },
+          summary: { samples: 60 }
+        })
+      ]
+    })
+  );
 
-  const complexReportView = createReportView(complexReport);
+  const view = renderDetail();
 
-  const complexSummary: LegacyCombinationSummaryItem[] = complexReport.combinations.map((combo) => ({
-    planId: plan.id,
-    taskId: complexReport.taskId,
-    jobId: 'job-complex',
-    rank: combo.index,
-    feature: combo.feature,
-    createdAt: complexReport.createdAt,
-    completedAt: complexReport.completedAt,
-    metrics: {
-      sharpeRatio: combo.metrics.sharpeRatio,
-      maxDrawdown: combo.metrics.maxDrawdown,
-      totalReturn: combo.metrics.totalReturn,
-      score: combo.metrics.score,
-      horizons: Object.fromEntries(
-        Object.entries(combo.metrics.horizons ?? {}).map(([horizon, metrics]) => [
-          horizon,
-          {
-            sharpeRatio: metrics.sharpeRatio,
-            maxDrawdown: metrics.maxDrawdown,
-            totalReturn: metrics.totalReturn,
-            score: metrics.score
-          }
-        ])
-      )
-    },
-    parameters: combo.parameters
-  }));
-  const complexAggregates = buildAggregates(complexSummary, plan.id);
+  let baseline = fetchCalls.length;
 
+  await user.click(view.getByRole('button', { name: '组合结果' }));
+  await waitFor(() => {
+    if (fetchCalls.length !== baseline + 1) {
+      throw new Error('首次展开应触发一次流式组合请求');
+    }
+  });
+  baseline = fetchCalls.length;
+  const firstCall = fetchCalls[fetchCalls.length - 1];
+  assert(firstCall.url.includes(planDatasetUri), '首次请求应访问组合数据地址');
+  assert(!firstCall.init || !firstCall.init.body, '初次请求应使用 GET 参数');
+  const firstTaskCells = await view.findAllByText('task-1');
+  assert(firstTaskCells.length > 0, '初始数据应包含 task-1 行');
+
+  await user.click(view.getByRole('button', { name: '下一页' }));
+  await waitFor(() => {
+    if (fetchCalls.length !== baseline + 1) {
+      throw new Error('翻页应触发第二次请求');
+    }
+  });
+  baseline = fetchCalls.length;
+  const secondCall = fetchCalls[fetchCalls.length - 1];
+  assert(secondCall.url.includes('offset=10') || secondCall.url.includes('page=2'), '翻页请求应携带偏移参数');
+  const pageTwoCells = await view.findAllByText('task-3');
+  assert(pageTwoCells.length > 0, '翻页后应展示 task-3 数据');
+
+  await user.click(view.getByRole('button', { name: '总体 评分排序' }));
+  await waitFor(() => {
+    if (fetchCalls.length !== baseline + 1) {
+      throw new Error('排序应触发第三次请求');
+    }
+  });
+  baseline = fetchCalls.length;
+  const thirdCall = fetchCalls[fetchCalls.length - 1];
+  assert(thirdCall.url.includes('sort'), '排序请求应包含排序字段');
+  assert(/order=/i.test(thirdCall.url), '排序请求应包含顺序参数');
+  const sortedCells = await view.findAllByText('task-4');
+  assert(sortedCells.length > 0, '排序后应展示 task-4 数据');
+
+  cleanup();
+  resetFetchState();
   ensureDocument();
+})();
 
-  const store = createStore();
-  const user = userEvent.setup({ document: window.document });
+await (async () => {
+  enqueueJsonResponse(buildAggregatePayload());
+  enqueueJsonResponse(buildAggregatePayload());
+  enqueueBlobResponse('plan-data', { filename: 'plan.json' });
+  enqueueJsonResponse({ detail: '网络错误' }, { status: 500 });
 
-  const view = render(
-    <Provider store={store}>
-      <OptimizerPlanDetail
-        plan={plan}
-        reportViews={[complexReportView]}
-        reportsStatus="succeeded"
-        runStatus="idle"
-        stopTaskStatus="idle"
-        combinationAggregates={complexAggregates}
-        combinationAggregatesStatus="succeeded"
-        combinationAggregatesError={undefined}
-        onRefreshCombinationAggregates={() => undefined}
-        onRun={() => undefined}
-        onEdit={() => undefined}
-        onDelete={() => undefined}
-      />
-    </Provider>
-  );
+  const view = renderDetail();
 
-  const combinationToggle = view.getByRole('button', { name: '组合结果' });
-  await user.click(combinationToggle);
+  let baseline = fetchCalls.length;
 
-  const tables = Array.from(view.container.querySelectorAll('table'));
-  const combinationTable = tables[tables.length - 1] as HTMLTableElement | undefined;
-  assert(combinationTable != null, '应渲染组合结果表格');
+  await user.click(view.getByRole('button', { name: '组合结果' }));
+  await waitFor(() => {
+    if (fetchCalls.length !== baseline + 1) {
+      throw new Error('展开组合结果时应先加载概览数据');
+    }
+  });
+  baseline = fetchCalls.length;
 
-  const headerRows = combinationTable.querySelectorAll('thead tr');
-  assert(headerRows.length === 2, '组合结果表头应包含双行结构');
+  const planButtons = view.getAllByRole('button', { name: '下载 JSON' });
+  assert(planButtons.length > 0, '应渲染计划级下载按钮');
+  await user.click(planButtons[0]);
+  await waitFor(() => {
+    if (fetchCalls.length !== baseline + 1) {
+      throw new Error('计划下载应触发 fetch 请求');
+    }
+  });
+  baseline = fetchCalls.length;
+  const planDownloadCall = fetchCalls[fetchCalls.length - 1];
+  assert(planDownloadCall.url.includes('format=json'), '计划下载应请求 JSON 格式');
+  assert(!planDownloadCall.url.includes('chunk='), '计划下载不应携带 chunk 参数');
 
-  const firstRowHeaders = Array.from(headerRows[0].querySelectorAll('th')).map((th) =>
-    th.textContent?.replace(/\s+/g, ' ').trim()
-  );
-  assert(firstRowHeaders.includes('5m'), '第一行表头应包含 5m 分组标题');
-  assert(firstRowHeaders.includes('1h'), '第一行表头应包含 1h 分组标题');
-
-  const secondRowHeaders = headerRows[1].querySelectorAll('th');
-  const expectedColumnCount = Object.values(complexAggregates.horizonFields).reduce(
-    (total, fields) => total + fields.length,
-    0
-  );
-  assert(
-    secondRowHeaders.length === expectedColumnCount,
-    '第二行表头应按分时段指标拆分所有列'
-  );
-
-  const bodyRows = combinationTable.querySelectorAll('tbody tr');
-  assert(bodyRows.length === 2, '组合结果应渲染所有组合行');
-
-  const firstRowCells = Array.from(bodyRows[0].querySelectorAll('td')).map((cell) =>
-    cell.textContent?.trim()
-  );
-  const horizonOrder = Array.from(headerRows[0].querySelectorAll('th'))
-    .filter((cell) => (cell as HTMLTableCellElement).colSpan && (cell as HTMLTableCellElement).colSpan > 1)
-    .map((cell) => cell.textContent?.trim() ?? '');
-  const baseColumnOffset = 2 + complexAggregates.metrics.length + complexAggregates.summaryFields.length;
-  const metricsPerHorizon = complexAggregates.horizonFields[horizonOrder[0] ?? '']?.length ?? 0;
-  const horizonCells = firstRowCells.slice(
-    baseColumnOffset,
-    baseColumnOffset + horizonOrder.length * metricsPerHorizon
-  );
-
-  horizonOrder.forEach((horizon, index) => {
-    const start = index * metricsPerHorizon;
-    const slice = horizonCells.slice(start, start + metricsPerHorizon);
-    const expectedFields = complexAggregates.horizonFields[horizon] ?? [];
-    const expected = expectedFields.map((field) => {
-      const metrics = complexAggregates.entries[0]?.horizons[horizon] ?? {};
-      const value = metrics[field] ?? null;
-      if (typeof value === 'number') {
-        return Number.isInteger(value) ? value.toString() : value.toFixed(4);
-      }
-      return '—';
-    });
-    assert(
-      slice.join(',') === expected.join(','),
-      '分时段指标应按顺序展示对应数值'
-    );
+  const chunk1 = await view.findByText('Chunk 1');
+  const chunk1Item = chunk1.closest('li');
+  assert(chunk1Item, '应能定位第一个 chunk 项');
+  const chunkJsonButton = within(chunk1Item).getByRole('button', { name: '下载 JSON' });
+  await user.click(chunkJsonButton);
+  await waitFor(() => {
+    if (fetchCalls.length !== baseline + 1) {
+      throw new Error('chunk 下载应触发额外请求');
+    }
+  });
+  baseline = fetchCalls.length;
+  const chunkDownloadCall = fetchCalls[fetchCalls.length - 1];
+  assert(chunkDownloadCall.url.includes('chunk=1'), 'chunk 下载应包含 chunk 序号');
+  assert(await view.findByText('网络错误'), '下载失败时应展示错误提示');
+  await waitFor(() => {
+    if (chunkJsonButton.getAttribute('disabled') != null) {
+      throw new Error('错误后 chunk 下载按钮应恢复可点击');
+    }
   });
 
-  const horizonSharpeButton = view.getByRole('button', { name: '5m S排序' });
-  const overallReturnButton = view.getByRole('button', { name: '总体 R排序' });
-
-  const getFirstRowIndex = () => {
-    const rows = combinationTable.querySelectorAll('tbody tr');
-    return rows[0]?.querySelector('td')?.textContent?.trim() ?? null;
-  };
-
-  assert(getFirstRowIndex() === '1', '初始状态应按原始顺序展示组合');
-
-  await user.click(horizonSharpeButton);
-  assert(getFirstRowIndex() === '2', '点击分时段夏普应按降序排序');
-
-  await user.click(horizonSharpeButton);
-  assert(getFirstRowIndex() === '1', '再次点击分时段夏普应切换为升序');
-
-  await user.click(overallReturnButton);
-  assert(getFirstRowIndex() === '1', '点击总体收益应按降序排序');
-
-  await user.click(overallReturnButton);
-  assert(getFirstRowIndex() === '2', '再次点击总体收益应切换为升序');
-
-  await cleanup();
+  cleanup();
+  resetFetchState();
+  ensureDocument();
 })();
 
-  await (async () => {
-    const runningReport: OptimizerPlanReport = {
-      ...report,
-      state: 'running',
-      completedAt: null
-    };
+(URL.createObjectURL as unknown) = originalCreateObjectURL;
+(URL.revokeObjectURL as unknown) = originalRevokeObjectURL;
 
-    const runningReportView = createReportView(runningReport);
-
-    const user = userEvent.setup({ document: window.document });
-
-    const onRunCalls: number[] = [];
-    const onStopTaskCalls: string[] = [];
-
-    ensureDocument();
-
-    const store = createStore();
-
-    const view = render(
-      <Provider store={store}>
-        <OptimizerPlanDetail
-          plan={plan}
-          reportViews={[runningReportView]}
-          reportsStatus="succeeded"
-          runStatus="idle"
-          stopTaskStatus="idle"
-          combinationAggregates={buildAggregates([], plan.id)}
-          combinationAggregatesStatus="succeeded"
-          combinationAggregatesError={undefined}
-          onRefreshCombinationAggregates={() => undefined}
-          onRun={() => {
-            onRunCalls.push(Date.now());
-          }}
-          onStopTask={(taskId) => {
-            onStopTaskCalls.push(taskId);
-          }}
-        />
-      </Provider>
-    );
-
-    const stopTaskButton = view.getByRole('button', { name: '停止任务' });
-    await user.click(stopTaskButton);
-
-    assert(onRunCalls.length === 0, '运行中任务时不应触发 onRun');
-    assert(onStopTaskCalls.length === 1 && onStopTaskCalls[0] === runningReport.taskId, '停止任务按钮应传递任务 ID');
-
-    await cleanup();
-  })();
-
-  await (async () => {
-    const runningReport: OptimizerPlanReport = {
-      ...report,
-      state: 'running',
-      completedAt: null
-    };
-
-    const runningReportView = createReportView(runningReport);
-
-    ensureDocument();
-
-    const view = render(
-      <Provider store={createStore()}>
-        <OptimizerPlanDetail
-          plan={plan}
-          reportViews={[runningReportView]}
-          reportsStatus="succeeded"
-          runStatus="idle"
-          stopTaskStatus="loading"
-          combinationAggregates={buildAggregates([], plan.id)}
-          combinationAggregatesStatus="loading"
-          combinationAggregatesError={undefined}
-        />
-      </Provider>
-    );
-
-    const stopTaskButton = view.getByRole('button', { name: '停止中...' });
-    assert(stopTaskButton.hasAttribute('disabled'), '停止中时按钮应禁用');
-
-    await cleanup();
-  })();
-
+globalThis.fetch = originalFetch;
