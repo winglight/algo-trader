@@ -916,6 +916,18 @@ function OptimizerPlanDetail({
     }
   };
 
+  const resolveChunkStatusTone = (
+    status: OptimizerPlanReportChunkEntry['status']
+  ): 'completed' | 'running' | 'pending' => {
+    if (status === 'completed') {
+      return 'completed';
+    }
+    if (status === 'running') {
+      return 'running';
+    }
+    return 'pending';
+  };
+
   const formatChunkPercent = (value: number | null): string => {
     if (value === null || value === undefined || Number.isNaN(value)) {
       return '—';
@@ -1262,21 +1274,23 @@ function OptimizerPlanDetail({
                 </button>
                 <button
                   type="button"
-                  className={styles.actionButton}
+                  className={`${styles.actionButton} ${styles.downloadButton}`}
                   onClick={() =>
                     handleDownloadDataset({ scope: 'plan', format: 'json', uri: planDownloadUri })
                   }
                   disabled={planJsonBusy || !planDownloadUri}
+                  data-busy={planJsonBusy ? 'true' : undefined}
                 >
                   {planJsonBusy ? '下载中...' : '下载 JSON'}
                 </button>
                 <button
                   type="button"
-                  className={styles.actionButton}
+                  className={`${styles.actionButton} ${styles.downloadButton}`}
                   onClick={() =>
                     handleDownloadDataset({ scope: 'plan', format: 'csv', uri: planDownloadUri })
                   }
                   disabled={planCsvBusy || !planDownloadUri}
+                  data-busy={planCsvBusy ? 'true' : undefined}
                 >
                   {planCsvBusy ? '下载中...' : '下载 CSV'}
                 </button>
@@ -1298,12 +1312,12 @@ function OptimizerPlanDetail({
                 isCombinationExpanded ? styles.combinationExpanded : styles.combinationCollapsed
               }`}
             >
-              <div className={styles.combinationOverview}>
+              <div className={styles.overviewGrid}>
                 {overviewCards.map((card) => (
-                  <div key={card.label} className={styles.combinationCard}>
-                    <span className={styles.combinationLabel}>{card.label}</span>
-                    <span className={styles.combinationValue}>{card.value}</span>
-                    {card.hint ? <span className={styles.combinationHint}>{card.hint}</span> : null}
+                  <div key={card.label} className={styles.overviewCard}>
+                    <span className={styles.overviewLabel}>{card.label}</span>
+                    <span className={styles.overviewValue}>{card.value}</span>
+                    {card.hint ? <span className={styles.overviewHint}>{card.hint}</span> : null}
                   </div>
                 ))}
               </div>
@@ -1322,59 +1336,88 @@ function OptimizerPlanDetail({
                       );
                       const errorMessage =
                         downloadErrorMap[buildDownloadScopeKey('chunk', entry.index)] ?? null;
+                      const statusTone = resolveChunkStatusTone(entry.status);
+                      const rawPercent = entry.percent ?? 0;
+                      const normalizedProgress = Number.isFinite(rawPercent)
+                        ? Math.min(Math.max(rawPercent, 0), 100)
+                        : 0;
                       return (
                         <li key={entry.index} className={styles.chunkItem}>
-                          <div className={styles.chunkHeader}>
-                            <span className={styles.chunkIndex}>Chunk {entry.index}</span>
-                            <span
-                              className={`${styles.chunkStatus} ${
-                                entry.status === 'completed'
-                                  ? styles.chunkStatusCompleted
-                                  : entry.status === 'running'
-                                    ? styles.chunkStatusRunning
-                                    : styles.chunkStatusPending
-                              }`}
+                          <span
+                            className={styles.chunkTimelineMarker}
+                            data-status={statusTone}
+                            aria-current={entry.status === 'running' ? 'step' : undefined}
+                            aria-label={`Chunk ${entry.index} 状态：${formatChunkStatusLabel(entry.status)}`}
+                          />
+                          <div className={styles.chunkContent}>
+                            <div className={styles.chunkHeader}>
+                              <span className={styles.chunkIndex}>Chunk {entry.index}</span>
+                              <span
+                                className={styles.chunkStatusBadge}
+                                data-status={statusTone}
+                                role="status"
+                                aria-live="polite"
+                              >
+                                {formatChunkStatusLabel(entry.status)}
+                              </span>
+                            </div>
+                            <div
+                              className={styles.chunkProgressBar}
+                              role="progressbar"
+                              aria-valuenow={Number.isFinite(rawPercent) ? Math.round(normalizedProgress) : 0}
+                              aria-valuemin={0}
+                              aria-valuemax={100}
+                              aria-label={`Chunk ${entry.index} 进度`}
+                              data-status={statusTone}
                             >
-                              {formatChunkStatusLabel(entry.status)}
-                            </span>
-                          </div>
-                          <div className={styles.chunkMeta}>
-                            <span>进度：{formatChunkPercent(entry.percent)}</span>
-                            <span>样本：{formatStatNumber(entry.samples ?? null)}</span>
-                            <span>更新时间：{formatTimestamp(entry.updatedAt)}</span>
-                          </div>
-                          <div className={styles.chunkActions}>
-                            <button
-                              type="button"
-                              className={styles.actionButton}
-                              onClick={() =>
-                                handleDownloadDataset({
-                                  scope: 'chunk',
-                                  format: 'json',
-                                  uri: entry.combinationsUri,
-                                  chunkIndex: entry.index
-                                })
-                              }
-                              disabled={jsonBusy || !entry.combinationsUri}
-                            >
-                              {jsonBusy ? '下载中...' : '下载 JSON'}
-                            </button>
-                            <button
-                              type="button"
-                              className={styles.actionButton}
-                              onClick={() =>
-                                handleDownloadDataset({
-                                  scope: 'chunk',
-                                  format: 'csv',
-                                  uri: entry.combinationsUri,
-                                  chunkIndex: entry.index
-                                })
-                              }
-                              disabled={csvBusy || !entry.combinationsUri}
-                            >
-                              {csvBusy ? '下载中...' : '下载 CSV'}
-                            </button>
-                            {errorMessage ? <span className={styles.chunkError}>{errorMessage}</span> : null}
+                              <span
+                                className={styles.chunkProgressFill}
+                                style={{
+                                  width: `${normalizedProgress}%`
+                                }}
+                                aria-hidden
+                              />
+                            </div>
+                            <div className={styles.chunkMeta}>
+                              <span>进度：{formatChunkPercent(entry.percent)}</span>
+                              <span>样本：{formatStatNumber(entry.samples ?? null)}</span>
+                              <span>更新时间：{formatTimestamp(entry.updatedAt)}</span>
+                            </div>
+                            <div className={styles.chunkActions}>
+                              <button
+                                type="button"
+                                className={`${styles.actionButton} ${styles.downloadButton}`}
+                                onClick={() =>
+                                  handleDownloadDataset({
+                                    scope: 'chunk',
+                                    format: 'json',
+                                    uri: entry.combinationsUri,
+                                    chunkIndex: entry.index
+                                  })
+                                }
+                                disabled={jsonBusy || !entry.combinationsUri}
+                                data-busy={jsonBusy ? 'true' : undefined}
+                              >
+                                {jsonBusy ? '下载中...' : '下载 JSON'}
+                              </button>
+                              <button
+                                type="button"
+                                className={`${styles.actionButton} ${styles.downloadButton}`}
+                                onClick={() =>
+                                  handleDownloadDataset({
+                                    scope: 'chunk',
+                                    format: 'csv',
+                                    uri: entry.combinationsUri,
+                                    chunkIndex: entry.index
+                                  })
+                                }
+                                disabled={csvBusy || !entry.combinationsUri}
+                                data-busy={csvBusy ? 'true' : undefined}
+                              >
+                                {csvBusy ? '下载中...' : '下载 CSV'}
+                              </button>
+                              {errorMessage ? <span className={styles.chunkError}>{errorMessage}</span> : null}
+                            </div>
                           </div>
                         </li>
                       );
@@ -1398,7 +1441,9 @@ function OptimizerPlanDetail({
                 ) : !hasRequestedCombinations && !hasCombinationAggregates ? (
                   <p className={styles.placeholder}>展开后将加载最近的组合结果。</p>
                 ) : isSummaryLoading && !hasCombinationAggregates ? (
-                  <p className={styles.placeholder}>组合结果加载中...</p>
+                  <div className={styles.placeholderStack}>
+                    <p className={styles.placeholder}>组合结果加载中...</p>
+                  </div>
                 ) : !hasCombinationAggregates ? (
                   <p className={styles.placeholder}>当前暂无组合评估结果。</p>
                 ) : (
@@ -1406,25 +1451,16 @@ function OptimizerPlanDetail({
                     <table className={styles.combinationTable}>
                       <thead>
                         <tr>
-                          <th
-                            rowSpan={horizonKeys.length > 0 ? 2 : 1}
-                            className={`${styles.headerCell} ${styles.indexColumn}`}
-                          >
+                          <th rowSpan={horizonKeys.length > 0 ? 2 : 1} className={styles.headerCell}>
                             组合
                           </th>
-                          <th
-                            rowSpan={horizonKeys.length > 0 ? 2 : 1}
-                            className={`${styles.headerCell} ${styles.taskColumn}`}
-                          >
+                          <th rowSpan={horizonKeys.length > 0 ? 2 : 1} className={styles.headerCell}>
                             任务
                           </th>
                           {metricFields.map((field) => {
-                            const className = `${styles.headerCell} ${
-                              field === 'score' ? styles.scoreColumn : ''
-                            }`;
                             const label = formatFieldLabel(field);
                             return (
-                              <th key={`metric-${field}`} rowSpan={horizonKeys.length > 0 ? 2 : 1} className={className}>
+                              <th key={`metric-${field}`} rowSpan={horizonKeys.length > 0 ? 2 : 1} className={styles.headerCell}>
                                 <button
                                   type="button"
                                   className={styles.sortableHeader}
@@ -1493,9 +1529,13 @@ function OptimizerPlanDetail({
                       <tbody>
                         <Suspense
                           fallback={
-                            <tr>
+                            <tr className={styles.tableSkeletonRow}>
                               <td className={styles.dataCell} colSpan={Math.max(tableColumnCount, 3)}>
-                                正在加载组合数据...
+                                <div className={styles.tableSkeleton}>
+                                  <span className={styles.tableSkeletonBar} />
+                                  <span className={styles.tableSkeletonBar} />
+                                  <span className={styles.tableSkeletonBar} />
+                                </div>
                               </td>
                             </tr>
                           }
