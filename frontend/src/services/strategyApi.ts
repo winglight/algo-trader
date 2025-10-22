@@ -151,6 +151,7 @@ export interface StrategyMetricsResponse {
   metrics?: Record<string, unknown> | null;
   period?: string | null;
   updated_at?: string | null;
+  last_updated_at?: string | null;
 }
 
 export interface StrategyPerformanceParams {
@@ -162,6 +163,7 @@ export interface StrategyPerformanceParams {
 
 export interface StrategyMetricsParams {
   strategyId: number | string;
+  period?: string;
 }
 
 export interface StrategyCandlesParams {
@@ -676,10 +678,17 @@ const mapMetricsSnapshot = (
     (payload as StrategyMetricsResponse).updated_at ??
     (payload as StrategyRecordPayload).metrics_updated_at ??
     null;
+  const lastUpdatedAt =
+    (payload as StrategyMetricsResponse).last_updated_at ??
+    null;
   const period = (payload as StrategyMetricsResponse).period ?? fallbackPeriod ?? null;
   return {
     metrics: normalized,
     updatedAt: typeof updatedAt === 'string' ? normalizeTimestampToUtc(updatedAt) ?? null : null,
+    lastUpdatedAt:
+      typeof lastUpdatedAt === 'string'
+        ? normalizeTimestampToUtc(lastUpdatedAt) ?? null
+        : null,
     period
   };
 };
@@ -1457,7 +1466,13 @@ export const fetchStrategyMetrics = async (
   params: StrategyMetricsParams
 ): Promise<StrategyMetricsResponse> => {
   const strategyKey = ensureStrategyId(params.strategyId);
-  return requestJson<StrategyMetricsResponse>(`/strategy/${strategyKey}/metrics`, token);
+  const searchParams = new URLSearchParams();
+  if (params.period) {
+    searchParams.set('period', params.period);
+  }
+  const query = searchParams.toString();
+  const endpoint = `/strategy/${strategyKey}/metrics${query ? `?${query}` : ''}`;
+  return requestJson<StrategyMetricsResponse>(endpoint, token);
 };
 
 export const fetchStrategyDetail = async (
@@ -1786,7 +1801,7 @@ export const getStrategyMetricsSnapshot = async (
   params: StrategyMetricsParams
 ): Promise<StrategyMetricsSnapshot | null> => {
   const payload = await fetchStrategyMetrics(token, params);
-  return mapStrategyMetrics(payload, payload.period ?? undefined);
+  return mapStrategyMetrics(payload, params.period ?? payload.period ?? undefined);
 };
 
 export const getStrategyCandlesSnapshot = async (
