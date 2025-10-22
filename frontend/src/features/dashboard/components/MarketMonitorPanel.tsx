@@ -19,6 +19,10 @@ import DomTrendChart from './DomTrendChart';
 import SymbolCombobox from './SymbolCombobox';
 import styles from './MarketMonitorPanel.module.css';
 import { formatPriceWithTick } from '../utils/priceFormatting';
+import {
+  directionalOffsetFromPrice,
+  priceFromDirectionalOffset
+} from '../../../utils/riskDefaults';
 import { formatTime as formatChartTime } from './ChartArea';
 
 interface MarketMonitorPanelProps {
@@ -342,7 +346,11 @@ export const resolveRiskPrice = (
   if (offset == null || Number.isNaN(offset)) {
     return null;
   }
-  return base + offset;
+  const direction = position?.direction;
+  if (direction !== 'long' && direction !== 'short') {
+    return null;
+  }
+  return priceFromDirectionalOffset(base, offset, direction);
 };
 
 interface DistributionMarker {
@@ -898,8 +906,15 @@ function MarketMonitorPanel({
       return;
     }
     const avg = position.avgPrice ?? 0;
-    const stopLossOffset = stopLossPrice != null ? stopLossPrice - avg : null;
-    const takeProfitOffset = takeProfitPrice != null ? takeProfitPrice - avg : null;
+    const direction = position.direction;
+    const stopLossOffset =
+      stopLossPrice != null && (direction === 'long' || direction === 'short')
+        ? directionalOffsetFromPrice(avg, stopLossPrice, direction)
+        : null;
+    const takeProfitOffset =
+      takeProfitPrice != null && (direction === 'long' || direction === 'short')
+        ? directionalOffsetFromPrice(avg, takeProfitPrice, direction)
+        : null;
     onSaveRiskRule({
       ruleId: riskRule.id,
       symbol: riskRule.symbol ?? selectedSymbol,

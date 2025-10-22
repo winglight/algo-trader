@@ -265,8 +265,8 @@ export const mapRiskRule = (
     symbol: payload.symbol ?? null,
     type,
     enabled: payload.enabled,
-    stopLossOffset: payload.stop_loss_offset ?? null,
-    takeProfitOffset: payload.take_profit_offset ?? null,
+    stopLossOffset: normalizeDirectionalOffset(payload.stop_loss_offset),
+    takeProfitOffset: normalizeDirectionalOffset(payload.take_profit_offset),
     trailingDistance: trailing?.price_distance ?? null,
     trailingPercent: trailing?.percent ?? null,
     atrMultiplier,
@@ -441,6 +441,22 @@ const hasPositiveFiniteValue = (value: number | null | undefined): boolean => {
   return value != null && Number.isFinite(value) && value > 0;
 };
 
+const normalizeDirectionalOffset = (
+  value: number | string | null | undefined
+): number | null => {
+  if (value == null || value === '') {
+    return null;
+  }
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) {
+    return null;
+  }
+  if (numeric === 0) {
+    return 0;
+  }
+  return numeric;
+};
+
 const serializeRiskRuleRequest = (input: UpsertRiskRuleInput): RiskRulePayload => {
   const positionLimit = normalizeLimitPayload({
     max_net: input.positionLimit?.maxNet,
@@ -500,8 +516,10 @@ const serializeRiskRuleRequest = (input: UpsertRiskRuleInput): RiskRulePayload =
     enabled: input.enabled,
     position_limit: positionLimit,
     loss_limit: lossLimit,
-    stop_loss_offset: input.type === 'fixed' ? input.stopLossOffset ?? null : null,
-    take_profit_offset: input.type === 'fixed' ? input.takeProfitOffset ?? null : null,
+    stop_loss_offset:
+      input.type === 'fixed' ? normalizeDirectionalOffset(input.stopLossOffset) : null,
+    take_profit_offset:
+      input.type === 'fixed' ? normalizeDirectionalOffset(input.takeProfitOffset) : null,
     trailing_stop: trailing,
     atr_params: input.type === 'atr_trailing' ? atrParams : null,
     max_time_span: parseTimeSpanToMinutes(input.maxTimeSpan ?? null),
