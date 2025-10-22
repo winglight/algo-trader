@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import (
     Any,
@@ -65,6 +66,53 @@ def _is_accumulated_key(key: str) -> bool:
         }
     )
 
+
+@dataclass(slots=True)
+class _ChunkAccumulator:
+    """Track partial chunk results before final job completion."""
+
+    count: int = 0
+    results: dict[int, OptimizerJobResult] = field(default_factory=dict)
+    combination_entries: dict[int, list[Mapping[str, Any]]] = field(default_factory=dict)
+    combination_uris: dict[int, str] = field(default_factory=dict)
+
+    def record(self, index: int, result: OptimizerJobResult) -> None:
+        self.results[index] = result
+        if result.combinations_uri:
+            self.combination_uris[index] = result.combinations_uri
+            self.combination_entries.pop(index, None)
+        elif result.combinations:
+            entries: list[Mapping[str, Any]] = [
+                dict(entry)
+                for entry in result.combinations
+                if isinstance(entry, Mapping)
+            ]
+            self.combination_entries[index] = entries
+            self.combination_uris.pop(index, None)
+        else:
+            self.combination_entries.pop(index, None)
+            self.combination_uris.pop(index, None)
+
+    def ordered_results(self) -> list[OptimizerJobResult]:
+        return [self.results[index] for index in sorted(self.results)]
+
+    def ordered_combinations(self) -> list[Mapping[str, Any]]:
+        combined: list[Mapping[str, Any]] = []
+        for index in sorted(self.combination_entries):
+            combined.extend(self.combination_entries[index])
+        if not combined:
+            for result in self.ordered_results():
+                for entry in result.combinations:
+                    if isinstance(entry, Mapping):
+                        combined.append(dict(entry))
+        return combined
+
+    def ordered_combination_uris(self) -> list[str]:
+        return [
+            uri
+            for _, uri in sorted(self.combination_uris.items())
+            if isinstance(uri, str) and uri
+        ]
 
 class Publisher(Protocol):  # pragma: no cover - typing protocol
     async def publish(self, channel: str, message: Mapping[str, object]) -> int:
@@ -145,7 +193,7 @@ class OptimizerService:
         self._repository = repository
         self._generator = generator or StrategyGenerator.from_settings(self.settings)
         self._jobs: dict[str, OptimizerJobEntity] = {}
-        self._chunk_results: dict[str, dict[int, OptimizerJobResult]] = {}
+        self._chunk_results: dict[str, _ChunkAccumulator] = {}
         self._lock = asyncio.Lock()
         self._job_result_handlers: list[
             Callable[[OptimizerJobSnapshot, Mapping[str, object] | None], Awaitable[None]]
@@ -311,7 +359,7 @@ class OptimizerService:
                     )
                     task_payloads.append(chunk_task.to_payload())
                 task_payload_list = task_payloads
-                self._chunk_results[key] = {}
+                self._chunk_results[key] = _ChunkAccumulator(count=chunk_count)
             else:
                 task_payload_list = [record.to_task_definition().to_payload()]
 
@@ -490,52 +538,17 @@ class OptimizerService:
                 LOGGER.warning("Chunk result received for unknown job %s", job_id)
                 return
 
-            metadata = dict(record.metadata)
-            chunk_state: dict[str, object] = dict(metadata.get("_chunks") or {})
-            completed_chunks = set(
-                int(value)
-                for value in chunk_state.get("completed_chunks", [])
-                if isinstance(value, (int, float))
+            (
+                job_id,
+                metadata,
+                progress_fraction,
+                completed,
+            ) = self._accumulate_chunk_result(
+                job_id, record, chunk_index, chunk_count, result
             )
-            completed_chunks.add(int(chunk_index))
-            chunk_state["completed_chunks"] = sorted(completed_chunks)
-            chunk_state["count"] = int(chunk_state.get("count", chunk_count))
-            chunk_state["completed"] = len(completed_chunks)
-            if "size" not in chunk_state:
-                chunk_state["size"] = self.settings.chunk_max_combinations
-            metadata["_chunks"] = chunk_state
-
-            last_progress = metadata.get("_last_progress")
-            if isinstance(last_progress, Mapping):
-                detail = dict(last_progress)
-                detail.setdefault("chunk", chunk_index)
-                detail.setdefault("chunks", chunk_state["count"])
-                metadata["_last_progress"] = detail
-
             record.metadata = metadata
-            if chunk_state["count"]:
-                try:
-                    fraction = float(chunk_state["completed"]) / float(chunk_state["count"])
-                except (TypeError, ZeroDivisionError):
-                    fraction = record.progress
-            else:
-                fraction = record.progress
-            record.progress = max(record.progress, min(fraction, 0.99))
+            record.progress = max(record.progress, min(progress_fraction, 0.99))
             record.updated_at = datetime.now(timezone.utc)
-
-            chunk_results = self._chunk_results.get(job_id)
-            if chunk_results is None and record.id and record.id in self._chunk_results:
-                job_id = record.id
-                chunk_results = self._chunk_results.setdefault(job_id, {})
-            if chunk_results is None and record.legacy_job_id:
-                legacy_key = str(record.legacy_job_id)
-                if legacy_key in self._chunk_results:
-                    job_id = legacy_key
-                    chunk_results = self._chunk_results.setdefault(job_id, {})
-            if chunk_results is None:
-                chunk_results = self._chunk_results.setdefault(job_id, {})
-            chunk_results[int(chunk_index)] = result
-            completed = len(chunk_results) >= max(1, int(chunk_state.get("count", chunk_count)))
             record_ref = record
 
         if repository is not None:
@@ -545,6 +558,10 @@ class OptimizerService:
 
         async with self._lock:
             key = updated.id or updated.legacy_job_id or job_id
+            if key != job_id:
+                accumulator = self._chunk_results.pop(job_id, None)
+                if accumulator is not None:
+                    self._chunk_results[key] = accumulator
             self._jobs[key] = updated
             job_id = key
 
@@ -555,23 +572,19 @@ class OptimizerService:
             await self._mark_completed(final_result)
 
     def _finalize_chunk_results(self, job_id: str) -> OptimizerJobResult:
-        chunk_results = self._chunk_results.pop(job_id, {})
-        if not chunk_results:
+        accumulator = self._chunk_results.pop(job_id, None)
+        if accumulator is None or not accumulator.results:
             raise RuntimeError(f"No chunk results recorded for job {job_id}")
-        ordered = [chunk_results[index] for index in sorted(chunk_results)]
-        best = self._select_best_chunk_result(ordered)
-        summary = self._merge_chunk_summaries(ordered, best)
-        horizons = self._merge_chunk_horizons(ordered)
-        combinations: list[Mapping[str, Any]] = []
-        for entry in ordered:
-            for item in entry.combinations:
-                if isinstance(item, Mapping):
-                    combinations.append(dict(item))
-        samples = sum(result.samples for result in ordered)
-        combinations_uri = next(
-            (result.combinations_uri for result in ordered if result.combinations_uri),
-            None,
-        )
+        (
+            ordered,
+            best,
+            summary,
+            horizons,
+            combinations,
+            combination_uris,
+            samples,
+        ) = self._summarize_chunk_results(accumulator)
+        combinations_uri = next((uri for uri in combination_uris if uri), None)
         completed_at = max(result.completed_at for result in ordered)
         return OptimizerJobResult(
             id=best.id,
@@ -584,6 +597,144 @@ class OptimizerService:
             samples=samples,
             completed_at=completed_at,
         )
+
+    def _ensure_chunk_accumulator(
+        self, job_id: str, record: OptimizerJobEntity
+    ) -> tuple[str, _ChunkAccumulator]:
+        accumulator = self._chunk_results.get(job_id)
+        if accumulator is None and record.id and record.id in self._chunk_results:
+            job_id = record.id
+            accumulator = self._chunk_results[job_id]
+        if (
+            accumulator is None
+            and record.legacy_job_id
+            and record.legacy_job_id in self._chunk_results
+        ):
+            job_id = str(record.legacy_job_id)
+            accumulator = self._chunk_results[job_id]
+        if accumulator is None:
+            accumulator = _ChunkAccumulator()
+            self._chunk_results[job_id] = accumulator
+        return job_id, accumulator
+
+    def _summarize_chunk_results(
+        self, accumulator: _ChunkAccumulator
+    ) -> tuple[
+        list[OptimizerJobResult],
+        OptimizerJobResult,
+        Mapping[str, Any],
+        Mapping[str, Mapping[str, Any]],
+        list[Mapping[str, Any]],
+        list[str],
+        int,
+    ]:
+        ordered = accumulator.ordered_results()
+        if not ordered:
+            raise RuntimeError("chunk accumulator contains no results")
+        best = self._select_best_chunk_result(ordered)
+        summary = self._merge_chunk_summaries(ordered, best)
+        horizons = self._merge_chunk_horizons(ordered)
+        combinations = accumulator.ordered_combinations()
+        combination_uris = accumulator.ordered_combination_uris()
+        samples = sum(result.samples for result in ordered)
+        return ordered, best, summary, horizons, combinations, combination_uris, samples
+
+    def _accumulate_chunk_result(
+        self,
+        job_id: str,
+        record: OptimizerJobEntity,
+        chunk_index: int,
+        chunk_count: int,
+        result: OptimizerJobResult,
+    ) -> tuple[str, Mapping[str, Any], float, bool]:
+        job_key, accumulator = self._ensure_chunk_accumulator(job_id, record)
+        chunk_total = chunk_count or 0
+        if chunk_total <= 0:
+            metadata_chunks = record.metadata.get("_chunks") if isinstance(
+                record.metadata, Mapping
+            ) else None
+            if isinstance(metadata_chunks, Mapping):
+                existing_count = metadata_chunks.get("count")
+                if isinstance(existing_count, (int, float)):
+                    chunk_total = int(existing_count)
+        accumulator.count = max(accumulator.count, chunk_total or accumulator.count, 1)
+        accumulator.record(int(chunk_index), result)
+
+        (
+            ordered,
+            best,
+            summary,
+            horizons,
+            combinations,
+            combination_uris,
+            samples,
+        ) = self._summarize_chunk_results(accumulator)
+
+        metadata = dict(record.metadata)
+        chunk_state: dict[str, Any] = dict(metadata.get("_chunks") or {})
+        count = accumulator.count or chunk_total or len(ordered)
+        count = max(1, int(count))
+        chunk_state["count"] = count
+        completed_chunks = sorted(accumulator.results)
+        chunk_state["completed_chunks"] = completed_chunks
+        chunk_state["completed"] = len(completed_chunks)
+        chunk_state.setdefault("size", self.settings.chunk_max_combinations)
+
+        last_progress = metadata.get("_last_progress")
+        if isinstance(last_progress, Mapping):
+            detail = dict(last_progress)
+            detail.setdefault("chunk", int(chunk_index))
+            detail.setdefault("chunks", count)
+            metadata["_last_progress"] = detail
+            progress_map: dict[str, Any] = dict(chunk_state.get("progress") or {})
+            progress_map[str(chunk_index)] = dict(detail)
+            chunk_state["progress"] = progress_map
+
+        results_payload = chunk_state.setdefault("results", {})
+        chunk_payload: dict[str, Any] = {
+            "best_parameters": dict(result.best_parameters),
+            "summary": dict(result.summary or {}),
+            "samples": result.samples,
+            "completed_at": result.completed_at.isoformat(),
+        }
+        if result.horizons:
+            chunk_payload["horizons"] = {
+                str(horizon): dict(values)
+                for horizon, values in result.horizons.items()
+            }
+        if result.combinations_uri:
+            chunk_payload["combinations_uri"] = result.combinations_uri
+        elif result.combinations:
+            chunk_payload["combinations"] = [
+                dict(entry)
+                for entry in result.combinations
+                if isinstance(entry, Mapping)
+            ]
+        results_payload[str(chunk_index)] = chunk_payload
+
+        staging: dict[str, Any] = {
+            "best_parameters": dict(best.best_parameters),
+            "summary": dict(summary),
+            "samples": samples,
+        }
+        if horizons:
+            staging["horizons"] = {
+                str(horizon): dict(values)
+                for horizon, values in horizons.items()
+            }
+        if combinations:
+            staging["combinations"] = combinations
+        if combination_uris:
+            staging["combinations_uri"] = combination_uris
+        chunk_state["staging"] = staging
+
+        metadata["_chunks"] = chunk_state
+
+        fraction = record.progress
+        if count:
+            fraction = float(len(completed_chunks)) / float(count)
+        completed = len(accumulator.results) >= count
+        return job_key, metadata, fraction, completed
 
     @staticmethod
     def _select_best_chunk_result(
