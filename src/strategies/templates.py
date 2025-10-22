@@ -791,6 +791,7 @@ class DomStructureStrategy(StrategyTemplate):
         self, signal: StrategySignal, snapshot: DomSnapshot
     ) -> None:
         dispatcher = self.event_dispatcher or getattr(self, "event_dispatcher", None)
+        self.logger.info("dispatcher %s", dispatcher)
         if dispatcher is None:
             return
         timestamp = snapshot.received_at
@@ -826,8 +827,10 @@ class DomStructureStrategy(StrategyTemplate):
                 event[key] = value
         try:
             result = dispatcher(self.name, event)
+            self.logger.info("dispatcher result %s", result)
             if asyncio.iscoroutine(result):
                 await result
+                self.logger.info("DOM structure signal event dispatched successfully")
         except Exception:
             self.logger.exception("Failed to dispatch DOM structure signal event")
 
