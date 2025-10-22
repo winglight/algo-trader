@@ -4,13 +4,14 @@ import type { OptimizerCombinationResult, OptimizerMetricSet } from '@features/o
 import type {
   OptimizerPlan,
   OptimizerPlanDetailReportView,
+  OptimizerPlanDownloadReference,
   OptimizerPlanReport,
   OptimizerPlanReportChunkEntry
 } from './types';
 import type { RequestStatus } from '@store/slices/optimizerSlice';
 import { useAppSelector } from '@store/hooks';
 import {
-  downloadStreamedCombinationsDataset,
+  downloadOptimizerPlanDataset,
   fetchStreamedCombinationsSample,
   generateOptimizerStrategy,
   stopOptimizerTask
@@ -474,7 +475,7 @@ const ReportCard = ({
   onCopy: (payload: CombinationPayload, type: 'base' | 'feature') => Promise<void>;
   onGenerate: (payload: CombinationPayload, options: { defaultName: string; taskId: string }) => Promise<void>;
 }) => {
-  const { report, chunks, effectiveCombinationsUri } = view;
+  const { report, chunks, effectiveDownload } = view;
   const summary = resolveSummary(view);
   const runtime = pickRuntimeSummary(report);
   const failReasons = getFailReasons(report);
@@ -488,10 +489,6 @@ const ReportCard = ({
   const [topError, setTopError] = useState<string | null>(null);
   const [generatingIndex, setGeneratingIndex] = useState<number | null>(null);
   const [downloadState, setDownloadState] = useState<Record<string, boolean>>({});
-
-  const initialCombos = useMemo(() => {
-    return report.chunks?.staging?.combinations ?? [];
-  }, [report.chunks?.staging?.combinations]);
 
   useEffect(() => {
     setCombosExpanded(false);
@@ -508,17 +505,20 @@ const ReportCard = ({
     }
     setTopLoading(true);
     try {
-      if (initialCombos.length) {
-        setTopCombos(initialCombos);
-      } else if (effectiveCombinationsUri) {
-        if (!token) {
-          throw new Error('缺少访问令牌，无法加载组合。');
-        }
-        const combos = await fetchStreamedCombinationsSample(token, effectiveCombinationsUri, { limit: 6 });
-        setTopCombos(combos);
-      } else {
+      const sourceUri = effectiveDownload?.uri ?? null;
+      if (!sourceUri) {
         setTopCombos([]);
+        setTopLoaded(true);
+        return;
       }
+      if (!token) {
+        throw new Error('缺少访问令牌，无法加载组合。');
+      }
+      const combos = await fetchStreamedCombinationsSample(token, sourceUri, {
+        limit: 6,
+        downloadId: effectiveDownload?.id ?? undefined
+      });
+      setTopCombos(combos);
       setTopError(null);
       setTopLoaded(true);
     } catch (error) {
@@ -527,7 +527,7 @@ const ReportCard = ({
     } finally {
       setTopLoading(false);
     }
-  }, [effectiveCombinationsUri, initialCombos, token, topLoaded, topLoading]);
+  }, [effectiveDownload?.id, effectiveDownload?.uri, token, topLoaded, topLoading]);
 
   useEffect(() => {
     if (combosExpanded) {
@@ -584,30 +584,44 @@ const ReportCard = ({
       .filter((entry): entry is DistributionData => Boolean(entry));
   }, [summary]);
 
+  const getDownloadKey = useCallback(
+    (format: 'json' | 'csv', reference?: OptimizerPlanDownloadReference | null) => {
+      const target = reference ?? effectiveDownload ?? null;
+      if (target?.chunk != null) {
+        return `chunk-${target.chunk}-${format}`;
+      }
+      return `overall-${format}-${target?.id ?? 'default'}`;
+    },
+    [effectiveDownload]
+  );
+
   const handleDownload = useCallback(
-    async (format: 'json' | 'csv', chunkIndex?: number, uriOverride?: string | null) => {
+    async (
+      format: 'json' | 'csv',
+      downloadOverride?: OptimizerPlanDownloadReference | null
+    ) => {
       if (!token) {
         if (typeof window !== 'undefined') {
           window.alert('缺少访问令牌，无法下载组合数据。');
         }
         return;
       }
-      const sourceUri = uriOverride ?? effectiveCombinationsUri;
-      if (!sourceUri) {
+      const sourceDownload = downloadOverride ?? effectiveDownload ?? null;
+      if (!sourceDownload?.uri) {
         if (typeof window !== 'undefined') {
           window.alert('当前任务暂无可下载的组合数据。');
         }
         return;
       }
-      const key = chunkIndex ? `chunk-${chunkIndex}-${format}` : `overall-${format}`;
+      const key = getDownloadKey(format, sourceDownload);
       setDownloadState((prev) => ({ ...prev, [key]: true }));
       try {
-        const result = await downloadStreamedCombinationsDataset(token, sourceUri, {
+        const result = await downloadOptimizerPlanDataset(token, sourceDownload, {
           format,
-          chunk: chunkIndex ?? undefined
+          chunk: sourceDownload.chunk ?? undefined
         });
-        const fallbackName = chunkIndex
-          ? `${plan.id}-${report.taskId}-chunk-${chunkIndex}.${format}`
+        const fallbackName = sourceDownload.chunk != null
+          ? `${plan.id}-${report.taskId}-chunk-${sourceDownload.chunk}.${format}`
           : `${plan.id}-${report.taskId}-combinations.${format}`;
         const filename = result.filename ?? fallbackName;
         triggerBlobDownload(result.blob, filename);
@@ -620,10 +634,16 @@ const ReportCard = ({
         setDownloadState((prev) => ({ ...prev, [key]: false }));
       }
     },
-    [effectiveCombinationsUri, plan.id, report.taskId, token]
+    [effectiveDownload, getDownloadKey, plan.id, report.taskId, token]
   );
 
-  const isDownloading = useCallback((key: string) => Boolean(downloadState[key]), [downloadState]);
+  const isDownloading = useCallback(
+    (format: 'json' | 'csv', reference?: OptimizerPlanDownloadReference | null) => {
+      const key = getDownloadKey(format, reference);
+      return Boolean(downloadState[key]);
+    },
+    [downloadState, getDownloadKey]
+  );
 
   const sectionTitle = runtime?.status === 'running' ? '运行进度' : '运行效率';
 
@@ -712,23 +732,23 @@ const ReportCard = ({
         <section className={styles.chunkSection}>
           <div className={styles.sectionHeader}>
             <h4>任务进度</h4>
-            {effectiveCombinationsUri ? (
+            {effectiveDownload?.uri ? (
               <div className={styles.downloadGroup}>
                 <button
                   type="button"
                   className={styles.inlineButton}
                   onClick={() => handleDownload('json')}
-                  disabled={isDownloading('overall-json')}
+                  disabled={isDownloading('json')}
                 >
-                  {isDownloading('overall-json') ? '下载中…' : '下载 JSON'}
+                  {isDownloading('json') ? '下载中…' : '下载 JSON'}
                 </button>
                 <button
                   type="button"
                   className={styles.inlineButton}
                   onClick={() => handleDownload('csv')}
-                  disabled={isDownloading('overall-csv')}
+                  disabled={isDownloading('csv')}
                 >
-                  {isDownloading('overall-csv') ? '下载中…' : '下载 CSV'}
+                  {isDownloading('csv') ? '下载中…' : '下载 CSV'}
                 </button>
               </div>
             ) : null}
@@ -751,7 +771,7 @@ const ReportCard = ({
               });
               const chunkKeyJson = `chunk-${entry.index}-json`;
               const chunkKeyCsv = `chunk-${entry.index}-csv`;
-              const chunkDownloadable = Boolean(entry.combinationsUri ?? effectiveCombinationsUri);
+              const chunkDownloadable = Boolean(entry.download?.uri ?? effectiveDownload?.uri);
               return (
                 <li key={entry.index} className={styles.chunkCard}>
                   <div className={styles.chunkHeader}>
@@ -794,18 +814,18 @@ const ReportCard = ({
                     <button
                       type="button"
                       className={styles.inlineButton}
-                      onClick={() => handleDownload('json', entry.index, entry.combinationsUri)}
-                      disabled={!chunkDownloadable || isDownloading(chunkKeyJson)}
+                      onClick={() => handleDownload('json', entry.download)}
+                      disabled={!chunkDownloadable || isDownloading('json', entry.download)}
                     >
-                      {isDownloading(chunkKeyJson) ? '下载中…' : 'JSON'}
+                      {isDownloading('json', entry.download) ? '下载中…' : 'JSON'}
                     </button>
                     <button
                       type="button"
                       className={styles.inlineButton}
-                      onClick={() => handleDownload('csv', entry.index, entry.combinationsUri)}
-                      disabled={!chunkDownloadable || isDownloading(chunkKeyCsv)}
+                      onClick={() => handleDownload('csv', entry.download)}
+                      disabled={!chunkDownloadable || isDownloading('csv', entry.download)}
                     >
-                      {isDownloading(chunkKeyCsv) ? '下载中…' : 'CSV'}
+                      {isDownloading('csv', entry.download) ? '下载中…' : 'CSV'}
                     </button>
                   </div>
                 </li>

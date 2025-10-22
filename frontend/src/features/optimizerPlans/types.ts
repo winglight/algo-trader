@@ -1,6 +1,12 @@
 import type { OptimizerCombinationResult, OptimizerMetricSet } from '@features/optimizer/types';
 export type { OptimizerCombinationResult } from '@features/optimizer/types';
 
+export interface OptimizerPlanDownloadReference {
+  uri: string | null;
+  id: string | null;
+  chunk?: number | null;
+}
+
 export interface OptimizerPlanParameters {
   base: Record<string, unknown>;
   features: Record<string, Record<string, unknown>>;
@@ -29,8 +35,7 @@ export interface OptimizerPlanReportChunkResult {
   index: number | null;
   summary: Record<string, unknown>;
   samples: number | null;
-  combinationsUri: string | null;
-  combinations: OptimizerCombinationResult[];
+  download: OptimizerPlanDownloadReference | null;
   completedAt: string | null;
   horizons?: Record<string, OptimizerMetricSet>;
 }
@@ -43,7 +48,7 @@ export interface OptimizerPlanReportChunkProgress {
   status: string | null;
   updatedAt: string | null;
   samples: number | null;
-  combinationsUri: string | null;
+  download: OptimizerPlanDownloadReference | null;
   message?: string | null;
 }
 
@@ -55,7 +60,7 @@ export interface OptimizerPlanReportChunks {
   staging: OptimizerPlanReportChunkResult | null;
   results: Record<string, OptimizerPlanReportChunkResult>;
   progress: Record<string, OptimizerPlanReportChunkProgress>;
-  combinationsUri: string | null;
+  download: OptimizerPlanDownloadReference | null;
 }
 
 export interface OptimizerPlanReport {
@@ -67,9 +72,8 @@ export interface OptimizerPlanReport {
   report: Record<string, unknown> | null;
   runtime: Record<string, unknown> | null;
   message: string | null;
-  combinations: OptimizerCombinationResult[];
   summary: Record<string, unknown>;
-  combinationsUri: string | null;
+  download: OptimizerPlanDownloadReference | null;
   chunks: OptimizerPlanReportChunks | null;
   lastProgress: Record<string, unknown> | null;
 }
@@ -89,13 +93,13 @@ export interface OptimizerPlanReportChunkEntry {
   updatedAt: string | null;
   completedAt: string | null;
   summary: Record<string, unknown>;
-  combinationsUri: string | null;
+  download: OptimizerPlanDownloadReference | null;
 }
 
 export interface OptimizerPlanDetailReportView {
   report: OptimizerPlanReport;
   jobSummary: Record<string, unknown> | null;
-  effectiveCombinationsUri: string | null;
+  effectiveDownload: OptimizerPlanDownloadReference | null;
   chunks: OptimizerPlanReportChunkEntry[];
 }
 
