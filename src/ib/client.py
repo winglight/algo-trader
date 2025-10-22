@@ -377,11 +377,17 @@ class IBAsyncClient:
                 LOGGER.debug("Unable to determine account for reqPnL snapshot")
                 return None
 
+            cancel_account: str | None = None
+            cancel_model = ""
+
             try:
                 if model_code is not None:
                     subscription = method(target, model_code)
+                    cancel_account = target
+                    cancel_model = model_code
                 else:
                     subscription = method(target)
+                    cancel_account = target
             except Exception:  # pragma: no cover - capability/runtime issues
                 LOGGER.exception("Failed to subscribe to PnL updates via reqPnL")
                 return None
@@ -431,9 +437,9 @@ class IBAsyncClient:
                     with suppress(Exception):  # pragma: no cover - cleanup
                         remove_callback()
                 cancel = getattr(ib, "cancelPnL", None)
-                if callable(cancel):
+                if callable(cancel) and cancel_account:
                     with suppress(Exception):  # pragma: no cover - cleanup
-                        cancel(subscription)
+                        cancel(cancel_account, cancel_model)
 
         return await self._run_with_ib_async(fetch)
 
