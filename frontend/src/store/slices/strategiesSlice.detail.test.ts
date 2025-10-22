@@ -184,7 +184,10 @@ const savedRisk: StrategyRiskSettings = {
 };
 
 const candleSnapshot = {
+  symbol: 'ESM4',
   interval: '5m',
+  intervalSeconds: 300,
+  refreshedAt: '2024-05-01T00:05:00Z',
   candles: [
     {
       timestamp: '2024-05-01T00:00:00Z',
@@ -524,7 +527,7 @@ const candlesPending = reducer(
 assert(getStatus(candlesPending.candlesStatus, canonicalId) === 'loading', 'candles status should be loading while requesting');
 assertDeepEqual(
   candlesPending.candlesRequest[canonicalId],
-  { interval: '5m', dom: false, trend: false },
+  { interval: '5m', intervalSeconds: null },
   'candles request should snapshot pending parameters'
 );
 
@@ -539,7 +542,7 @@ assert(getStatus(candlesFulfilled.candlesStatus, canonicalId) === 'succeeded', '
 assertDeepEqual(candlesFulfilled.candles[canonicalId], candleSnapshot, 'candles snapshot should store fulfilled payload');
 assertDeepEqual(
   candlesFulfilled.candlesRequest[canonicalId],
-  { interval: '5m', dom: false, trend: false },
+  { interval: '5m', intervalSeconds: 300 },
   'candles request should persist after fulfillment'
 );
 
@@ -554,7 +557,7 @@ assert(getStatus(candlesRejected.candlesStatus, canonicalId) === 'failed', 'cand
 assert(candlesRejected.candlesError[canonicalId] === 'candles failed', 'candles error should store rejection message');
 assertDeepEqual(
   candlesRejected.candlesRequest[canonicalId],
-  { interval: '5m', dom: false, trend: false },
+  { interval: '5m', intervalSeconds: 300 },
   'candles request should remain intact on rejection'
 );
 
@@ -563,29 +566,29 @@ const realtimeCandles = reducer(
   setStrategyCandles({
     id: canonicalId,
     candles: {
+      symbol: 'ESM4',
       interval: '1m',
       candles: candleSnapshot.candles,
-      signals: [],
-      trend: [],
-      dom: []
+      intervalSeconds: 60,
+      signals: []
     },
-    request: { interval: '1m', dom: true, trend: false }
+    request: { interval: '1m', intervalSeconds: 60 }
   })
 );
 assertDeepEqual(
   realtimeCandles.candles[canonicalId],
   {
+    symbol: 'ESM4',
     interval: '1m',
     candles: candleSnapshot.candles,
-    signals: [],
-    trend: [],
-    dom: []
+    intervalSeconds: 60,
+    signals: []
   },
   'setStrategyCandles should replace the cached snapshot'
 );
 assertDeepEqual(
   realtimeCandles.candlesRequest[canonicalId],
-  { interval: '1m', dom: true, trend: false },
+  { interval: '1m', intervalSeconds: 60 },
   'setStrategyCandles should store the associated request parameters'
 );
 

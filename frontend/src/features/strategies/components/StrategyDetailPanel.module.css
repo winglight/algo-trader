@@ -1145,6 +1145,14 @@
   color: var(--color-text-secondary);
 }
 
+.candlesMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 0.8rem;
+  color: var(--color-text-secondary);
+}
+
 .candlesControls select {
   background: #f6f8ff;
   border: 1px solid rgba(148, 163, 184, 0.24);
