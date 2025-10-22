@@ -374,6 +374,7 @@ def create_app(
                 if risk_repository is None:
                     risk_repository = StrategyRiskSettingsRepository(session_factory)
                     resources.risk_repository = risk_repository
+                resources.initialise(settings)
             else:
                 LOGGER.warning(
                     "Strategy repository was not provided and automatic configuration failed",

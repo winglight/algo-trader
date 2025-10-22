@@ -167,13 +167,12 @@ class StrategyPerformanceRepository:
             fills.append(fill)
             if last_fill is None or timestamp > last_fill:
                 last_fill = timestamp
-        if LOGGER.isEnabledFor(logging.DEBUG):
-            LOGGER.debug(
-                "Fetched %d fills for strategy=%s (start=%s)",
-                len(fills),
-                strategy_id,
-                start.isoformat() if start else None,
-            )
+        LOGGER.info(
+            "Fetched %d fills for strategy=%s (start=%s)",
+            len(fills),
+            strategy_id,
+            start.isoformat() if start else None,
+        )
         return FillQueryResult(fills=fills, last_fill_at=last_fill)
 
     async def fetch_orders_page(
