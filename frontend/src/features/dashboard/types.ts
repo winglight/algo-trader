@@ -263,11 +263,13 @@ export interface StrategyCandleSignal {
 }
 
 export interface StrategyCandlesSnapshot {
+  symbol?: string | null;
   interval: string;
+  intervalSeconds?: number | null;
+  durationSeconds?: number | null;
+  refreshedAt?: string | null;
   candles: StrategyCandlePoint[];
   signals: StrategyCandleSignal[];
-  trend?: StrategyPerformancePoint[];
-  dom?: Array<Record<string, unknown>>;
 }
 
 export interface StrategyItem {

@@ -174,7 +174,10 @@ const dependenciesFactory = () => {
   };
 
   const baseCandles: StrategyCandlesSnapshot = {
+    symbol: 'ESM4',
     interval: '5m',
+    intervalSeconds: 300,
+    refreshedAt: '2024-05-01T00:05:00Z',
     candles: [
       {
         timestamp: '2024-05-01T00:00:00Z',
@@ -382,7 +385,10 @@ const dependenciesFactory = () => {
   };
 
   const updatedCandles: StrategyCandlesSnapshot = {
+    symbol: 'ESM4',
     interval: '5m',
+    intervalSeconds: 300,
+    refreshedAt: '2024-05-01T00:10:00Z',
     candles: [
       {
         timestamp: '2024-05-01T00:00:00Z',
@@ -428,7 +434,7 @@ const dependenciesFactory = () => {
     setStrategyCandles({
       id: canonicalId,
       candles: baseCandles,
-      request: { interval: '5m', dom: false, trend: true }
+      request: { interval: '5m', intervalSeconds: 300 }
     })
   );
   storeBase.dispatch({
@@ -502,19 +508,21 @@ const dependenciesFactory = () => {
   const initialPath = extractFirstPath(initialVisualHtml);
   assert(initialPath !== '', 'Visual tab should render an initial sparkline path');
   const initialCandlesHtml = renderCandlesPanel();
-  const polygons = initialCandlesHtml.match(/<polygon[^>]*>/g) ?? [];
-  assert(polygons.length >= 3, 'Candlestick chart should render polygons for candle signals');
+  const normalizedCandlesHtml = initialCandlesHtml.toLowerCase();
   assert(
-    polygons.some((polygon) => /fill="#27ae60"/.test(polygon)),
-    'Signal arrows should render green polygons for positive PnL'
+    normalizedCandlesHtml.includes('aria-label="k线图"'),
+    'Candles tab should render the shared candlestick chart SVG'
   );
   assert(
-    polygons.some((polygon) => /fill="#eb5757"/.test(polygon)),
-    'Signal arrows should render red polygons for negative PnL'
+    normalizedCandlesHtml.includes('符号：') && normalizedCandlesHtml.includes('esm4') &&
+      normalizedCandlesHtml.includes('周期：') && normalizedCandlesHtml.includes('5m'),
+    'Candles metadata should display the symbol and interval text'
   );
   assert(
-    polygons.some((polygon) => /fill="#2f80ed"/.test(polygon)),
-    'Signal arrows should render blue polygons for neutral or open signals'
+    normalizedCandlesHtml.includes('latest signals') &&
+      normalizedCandlesHtml.includes('buy') &&
+      normalizedCandlesHtml.includes('sell'),
+    'Candles tab should list recent strategy signals beneath the chart'
   );
 
   const initialOrdersHtml = renderOrdersPanel();

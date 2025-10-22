@@ -549,15 +549,16 @@ export class StrategyRealtimeClient {
           try {
             const candles = await this.dependencies.getStrategyCandlesSnapshot(token, {
               strategyId: selectedId,
-              interval: candlesRequest.interval,
-              dom: candlesRequest.dom,
-              trend: candlesRequest.trend
+              interval: candlesRequest.interval
             });
             this.dispatch(
               setStrategyCandles({
                 id: selectedId,
                 candles,
-                request: candlesRequest
+                request: {
+                  interval: candlesRequest.interval,
+                  intervalSeconds: candles.intervalSeconds ?? candlesRequest.intervalSeconds ?? null
+                }
               })
             );
           } catch (error) {
@@ -634,15 +635,16 @@ export class StrategyRealtimeClient {
     try {
       const candles = await this.dependencies.getStrategyCandlesSnapshot(token, {
         strategyId: id,
-        interval: candlesRequest.interval,
-        dom: candlesRequest.dom,
-        trend: candlesRequest.trend
+        interval: candlesRequest.interval
       });
       this.dispatch(
         setStrategyCandles({
           id,
           candles,
-          request: candlesRequest
+          request: {
+            interval: candlesRequest.interval,
+            intervalSeconds: candles.intervalSeconds ?? candlesRequest.intervalSeconds ?? null
+          }
         })
       );
     } catch (error) {
