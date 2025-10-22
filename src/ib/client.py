@@ -1308,6 +1308,17 @@ class IBAsyncClient:
 
         trade: Any | None = None
         fill: Any | None = None
+        standalone_report: Any | None = None
+
+        def _looks_like_commission_report(value: Any) -> bool:
+            if value is None:
+                return False
+            if hasattr(value, "orderStatus") or hasattr(value, "execution"):
+                return False
+            for field in ("commission", "realizedPNL", "unrealizedPNL"):
+                if hasattr(value, field):
+                    return True
+            return False
 
         for arg in args:
             if trade is None and hasattr(arg, "orderStatus"):
@@ -1317,15 +1328,30 @@ class IBAsyncClient:
                 hasattr(arg, "execution") or hasattr(arg, "commissionReport")
             ):
                 fill = arg
+                continue
+            if standalone_report is None and _looks_like_commission_report(arg):
+                standalone_report = arg
 
         if trade is None:
             return
 
-        update = _trade_to_update(trade, "commissionReportEvent", fill=fill)
-
         status = getattr(trade, "orderStatus", None)
         commission_report = getattr(trade, "commissionReport", None)
         fill_report = getattr(fill, "commissionReport", None) if fill is not None else None
+
+        if standalone_report is not None:
+            if commission_report is None:
+                commission_report = standalone_report
+            if fill_report is None:
+                fill_report = standalone_report
+
+        update = _trade_to_update(
+            trade,
+            "commissionReportEvent",
+            fill=fill,
+            commission_report=commission_report,
+            fill_commission_report=fill_report,
+        )
 
         def _has_numeric(container: Any, attr: str) -> bool:
             return _optional_float(_safe_get(container, attr)) is not None
@@ -1577,11 +1603,20 @@ def _is_trade_done(trade: Any) -> bool:
     return False
 
 
-def _trade_to_update(trade: Any, source: str, fill: Any | None = None) -> TradeUpdate:
+def _trade_to_update(
+    trade: Any,
+    source: str,
+    *,
+    fill: Any | None = None,
+    commission_report: Any | None = None,
+    fill_commission_report: Any | None = None,
+) -> TradeUpdate:
     status = getattr(trade, "orderStatus", None)
     order = getattr(trade, "order", None)
     contract = getattr(trade, "contract", None)
-    commission_report = getattr(trade, "commissionReport", None)
+    commission_report_data = (
+        commission_report if commission_report is not None else getattr(trade, "commissionReport", None)
+    )
 
     ib_order_id_raw = _safe_get(order, "orderId") or _safe_get(status, "orderId")
     ib_order_id_int = _optional_int(ib_order_id_raw)
@@ -1615,7 +1650,7 @@ def _trade_to_update(trade: Any, source: str, fill: Any | None = None) -> TradeU
         "order": _order_to_dict(order),
         "status": _order_status_to_dict(status),
         "contract": _contract_to_dict(contract),
-        "commissionReport": _commission_report_to_dict(commission_report),
+        "commissionReport": _commission_report_to_dict(commission_report_data),
     }
 
     perm_id = _safe_get(order, "permId") or _safe_get(order, "orderId")
@@ -1663,17 +1698,25 @@ def _trade_to_update(trade: Any, source: str, fill: Any | None = None) -> TradeU
             update.rejection_reason = "; ".join(deduped)
 
     update.commission = _add_optional_numbers(
-        update.commission, _optional_float(_safe_get(commission_report, "commission"))
+        update.commission, _optional_float(_safe_get(commission_report_data, "commission"))
     )
     update.realized_pnl = _add_optional_numbers(
-        update.realized_pnl, _optional_float(_safe_get(commission_report, "realizedPNL"))
+        update.realized_pnl, _optional_float(_safe_get(commission_report_data, "realizedPNL"))
     )
     update.unrealized_pnl = _add_optional_numbers(
-        update.unrealized_pnl, _optional_float(_safe_get(commission_report, "unrealizedPNL"))
+        update.unrealized_pnl, _optional_float(_safe_get(commission_report_data, "unrealizedPNL"))
     )
 
     if fill is not None:
-        update = _fill_to_update(trade, fill, source=source, base_update=update, message=message)
+        update = _fill_to_update(
+            trade,
+            fill,
+            source=source,
+            base_update=update,
+            message=message,
+            commission_report=fill_commission_report,
+            base_commission_report=commission_report_data,
+        )
     else:
         update.message = message
 
@@ -1687,6 +1730,8 @@ def _fill_to_update(
     source: str,
     base_update: TradeUpdate | None = None,
     message: dict[str, Any] | None = None,
+    commission_report: Any | None = None,
+    base_commission_report: Any | None = None,
 ) -> TradeUpdate:
     update = base_update or _trade_to_update(trade, source)
     payload = message or (dict(update.message) if update.message else {})
@@ -1714,16 +1759,19 @@ def _fill_to_update(
         with suppress(Exception):
             update.event_time = _parse_ib_datetime(timestamp)
 
-    fill_report = getattr(fill, "commissionReport", None)
-    update.commission = _add_optional_numbers(
-        update.commission, _optional_float(_safe_get(fill_report, "commission"))
-    )
-    update.realized_pnl = _add_optional_numbers(
-        update.realized_pnl, _optional_float(_safe_get(fill_report, "realizedPNL"))
-    )
-    update.unrealized_pnl = _add_optional_numbers(
-        update.unrealized_pnl, _optional_float(_safe_get(fill_report, "unrealizedPNL"))
-    )
+    fill_report = commission_report if commission_report is not None else getattr(fill, "commissionReport", None)
+    if fill_report is not None and fill_report is base_commission_report:
+        pass
+    else:
+        update.commission = _add_optional_numbers(
+            update.commission, _optional_float(_safe_get(fill_report, "commission"))
+        )
+        update.realized_pnl = _add_optional_numbers(
+            update.realized_pnl, _optional_float(_safe_get(fill_report, "realizedPNL"))
+        )
+        update.unrealized_pnl = _add_optional_numbers(
+            update.unrealized_pnl, _optional_float(_safe_get(fill_report, "unrealizedPNL"))
+        )
 
     payload["fill"] = {
         "time": timestamp,
