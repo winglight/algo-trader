@@ -1,4 +1,5 @@
 import type { OptimizerCombinationResult, OptimizerMetricSet } from '@features/optimizer/types';
+export type { OptimizerCombinationResult } from '@features/optimizer/types';
 
 export interface OptimizerPlanParameters {
   base: Record<string, unknown>;
@@ -24,15 +25,53 @@ export interface OptimizerPlan {
   lastRunAt: string | null;
 }
 
+export interface OptimizerPlanReportChunkResult {
+  index: number | null;
+  summary: Record<string, unknown>;
+  samples: number | null;
+  combinationsUri: string | null;
+  combinations: OptimizerCombinationResult[];
+  completedAt: string | null;
+  horizons?: Record<string, OptimizerMetricSet>;
+}
+
+export interface OptimizerPlanReportChunkProgress {
+  chunk: number | null;
+  index: number | null;
+  total: number | null;
+  percent: number | null;
+  status: string | null;
+  updatedAt: string | null;
+  samples: number | null;
+  combinationsUri: string | null;
+  message?: string | null;
+}
+
+export interface OptimizerPlanReportChunks {
+  count: number | null;
+  completed: number | null;
+  size: number | null;
+  completedChunks: number[];
+  staging: OptimizerPlanReportChunkResult | null;
+  results: Record<string, OptimizerPlanReportChunkResult>;
+  progress: Record<string, OptimizerPlanReportChunkProgress>;
+  combinationsUri: string | null;
+}
+
 export interface OptimizerPlanReport {
   taskId: string;
   state: string;
+  jobId: string | null;
   createdAt: string;
   completedAt: string | null;
   report: Record<string, unknown> | null;
   runtime: Record<string, unknown> | null;
   message: string | null;
   combinations: OptimizerCombinationResult[];
+  summary: Record<string, unknown>;
+  combinationsUri: string | null;
+  chunks: OptimizerPlanReportChunks | null;
+  lastProgress: Record<string, unknown> | null;
 }
 
 export interface OptimizerPlanRunResult {
