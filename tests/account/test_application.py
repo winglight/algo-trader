@@ -70,11 +70,15 @@ class DummyIBClient:
         self,
         summary_items: list[AccountSummaryItem],
         position_items: list[PositionItem],
+        *,
+        pnl_snapshots: list[dict[str, float | None] | None] | None = None,
     ) -> None:
         self.summary_items = summary_items
         self.position_items = position_items
         self.summary_calls = 0
         self.positions_calls = 0
+        self.pnl_calls = 0
+        self._pnl_snapshots = list(pnl_snapshots or [])
         self.disconnected = False
 
     async def get_account_summary(self) -> list[AccountSummaryItem]:
@@ -85,8 +89,19 @@ class DummyIBClient:
         self.positions_calls += 1
         return list(self.position_items)
 
+    async def get_account_pnl(
+        self, account: str | None = None
+    ) -> dict[str, float | None] | None:
+        self.pnl_calls += 1
+        if self._pnl_snapshots:
+            return self._pnl_snapshots.pop(0)
+        return None
+
     async def disconnect(self) -> None:
         self.disconnected = True
+
+    def queue_pnl_snapshot(self, snapshot: dict[str, float | None] | None) -> None:
+        self._pnl_snapshots.append(snapshot)
 
 
 @pytest.mark.anyio("asyncio")
@@ -258,7 +273,12 @@ def _build_positions(account: str) -> list[PositionItem]:
 async def test_account_endpoint_uses_cache(tmp_path, account_settings_factory) -> None:
     redis_manager = DummyRedisManager()
     account_id = "DU111111"
-    ib_client = DummyIBClient(_build_summary(account_id), _build_positions(account_id))
+    pnl_values = {"RealizedPnL": 1250.5, "UnrealizedPnL": -42.0}
+    ib_client = DummyIBClient(
+        _build_summary(account_id),
+        _build_positions(account_id),
+        pnl_snapshots=[pnl_values],
+    )
 
     resources = AccountServiceResources(
         redis_manager=redis_manager,
@@ -280,18 +300,41 @@ async def test_account_endpoint_uses_cache(tmp_path, account_settings_factory) -
         assert payload["account"] == account_id
         assert payload["fields"]["NetLiquidation"]["value"] == "100000"
         assert payload["metrics"]["NetLiquidation"] == pytest.approx(100000.0)
+        assert payload["metrics"]["RealizedPnL"] == pytest.approx(pnl_values["RealizedPnL"])
+        assert payload["metrics"]["UnrealizedPnL"] == pytest.approx(
+            pnl_values["UnrealizedPnL"]
+        )
         assert ib_client.summary_calls == 1
         assert ib_client.positions_calls == 1
+        assert ib_client.pnl_calls == 1
 
         cached = client.get("/account")
         assert cached.status_code == 200
         assert ib_client.summary_calls == 1
 
+        summary_response = client.get("/account/summary")
+        assert summary_response.status_code == 200
+        summary_payload = summary_response.json()
+        assert summary_payload["metrics"]["RealizedPnL"] == pytest.approx(
+            pnl_values["RealizedPnL"]
+        )
+        assert summary_payload["metrics"]["UnrealizedPnL"] == pytest.approx(
+            pnl_values["UnrealizedPnL"]
+        )
+
         ib_client.summary_items = _build_summary(account_id, value="120000")
+        ib_client.queue_pnl_snapshot(None)
         refreshed = client.get("/account", params={"refresh": "true"})
         assert refreshed.status_code == 200
         assert ib_client.summary_calls == 2
         assert refreshed.json()["metrics"]["NetLiquidation"] == pytest.approx(120000.0)
+        assert refreshed.json()["metrics"]["RealizedPnL"] == pytest.approx(
+            pnl_values["RealizedPnL"]
+        )
+        assert refreshed.json()["metrics"]["UnrealizedPnL"] == pytest.approx(
+            pnl_values["UnrealizedPnL"]
+        )
+        assert ib_client.pnl_calls == 2
 
 
 @pytest.mark.anyio("asyncio")
