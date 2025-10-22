@@ -138,7 +138,7 @@
   padding: 0.85rem 1rem;
   border-radius: 12px;
   border: 1px solid rgba(96, 165, 250, 0.45);
-  background: rgba(30, 64, 175, 0.18);
+  background: rgba(219, 234, 254, 0.85);
 }
 
 .protectiveHeader {
@@ -151,9 +151,9 @@
   align-self: flex-start;
   padding: 0.15rem 0.55rem;
   border-radius: 999px;
-  background: rgba(59, 130, 246, 0.35);
-  border: 1px solid rgba(59, 130, 246, 0.5);
-  color: #bfdbfe;
+  background: rgba(191, 219, 254, 0.95);
+  border: 1px solid rgba(59, 130, 246, 0.6);
+  color: #1d4ed8;
   font-size: 0.7rem;
   font-weight: 600;
   letter-spacing: 0.08em;
@@ -164,7 +164,7 @@
   margin: 0;
   font-size: 0.75rem;
   line-height: 1.45;
-  color: rgba(30, 41, 59, 0.85);
+  color: #1f2937;
 }
 
 .protectiveMetrics {
@@ -179,20 +179,20 @@
   gap: 0.35rem;
   padding: 0.25rem 0.65rem;
   border-radius: 999px;
-  background: rgba(37, 99, 235, 0.18);
-  border: 1px solid rgba(96, 165, 250, 0.35);
+  background: rgba(219, 234, 254, 0.9);
+  border: 1px solid rgba(96, 165, 250, 0.45);
   font-size: 0.74rem;
-  color: rgba(191, 219, 254, 0.95);
+  color: #1d4ed8;
 }
 
 .protectiveMetric strong {
   font-weight: 600;
-  color: #e0f2fe;
+  color: #1e3a8a;
 }
 
 .protectiveMetricMuted {
   font-size: 0.74rem;
-  color: rgba(148, 163, 184, 0.82);
+  color: #64748b;
 }
 
 .protectiveActions {
@@ -205,24 +205,29 @@
 .protectiveApplyButton {
   padding: 0.45rem 0.9rem;
   border-radius: 999px;
-  border: 1px solid rgba(96, 165, 250, 0.6);
-  background: rgba(30, 64, 175, 0.35);
-  color: #e0f2fe;
+  border: 1px solid rgba(29, 78, 216, 0.9);
+  background: #1d4ed8;
+  color: #ffffff;
   font-size: 0.78rem;
   font-weight: 600;
   letter-spacing: 0.02em;
   cursor: pointer;
-  transition: background 0.2s ease, border-color 0.2s ease, opacity 0.2s ease;
+  transition: background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease, opacity 0.2s ease;
 }
 
 .protectiveApplyButton:hover:not(:disabled) {
-  background: rgba(59, 130, 246, 0.42);
-  border-color: rgba(96, 165, 250, 0.85);
+  background: #1e40af;
+  border-color: rgba(29, 78, 216, 1);
+  box-shadow: 0 8px 16px rgba(30, 64, 175, 0.25);
 }
 
 .protectiveApplyButton:disabled {
-  opacity: 0.55;
+  background: rgba(191, 219, 254, 0.9);
+  border-color: rgba(148, 163, 184, 0.6);
+  color: rgba(100, 116, 139, 0.9);
+  opacity: 1;
   cursor: not-allowed;
+  box-shadow: none;
 }
 
 .protectiveCheckbox {
@@ -230,13 +235,13 @@
   align-items: center;
   gap: 0.45rem;
   font-size: 0.75rem;
-  color: rgba(226, 232, 240, 0.78);
+  color: #334155;
 }
 
 .protectiveCheckbox input {
   width: 16px;
   height: 16px;
-  accent-color: #60a5fa;
+  accent-color: #2563eb;
 }
 
 .protectiveHint {
@@ -257,31 +262,47 @@
   gap: 0.45rem;
 }
 
+
 .label {
   font-size: 0.78rem;
   font-weight: 500;
-  color: rgba(226, 232, 240, 0.82);
+  color: #1f2937;
 }
+
 
 .input,
 .select,
 .textarea {
   width: 100%;
   border-radius: 10px;
-  border: 1px solid rgba(148, 163, 184, 0.2);
-  background: rgba(15, 23, 42, 0.85);
-  color: #f8fafc;
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  background: #ffffff;
+  color: #0f172a;
   padding: 0.5rem 0.75rem;
   font-size: 0.85rem;
-  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
 }
 
 .input:focus,
 .select:focus,
 .textarea:focus {
   outline: none;
-  border-color: rgba(99, 102, 241, 0.65);
-  box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.25);
+  border-color: rgba(59, 130, 246, 0.6);
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.2);
+}
+
+.input::placeholder,
+.select::placeholder,
+.textarea::placeholder {
+  color: rgba(100, 116, 139, 0.8);
+}
+
+.input:disabled,
+.select:disabled,
+.textarea:disabled {
+  background: rgba(241, 245, 249, 0.8);
+  color: rgba(100, 116, 139, 0.8);
+  cursor: not-allowed;
 }
 
 .hint {
@@ -304,30 +325,31 @@
   display: flex;
   flex-direction: column;
   gap: 0.45rem;
-  background: rgba(30, 41, 59, 0.9);
-  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: #ffffff;
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05);
 }
 
 .previewLoss {
-  border-color: rgba(248, 113, 113, 0.55);
-  background: rgba(185, 28, 28, 0.2);
+  border-color: rgba(248, 113, 113, 0.6);
+  background: rgba(254, 226, 226, 0.95);
 }
 
 .previewProfit {
-  border-color: rgba(74, 222, 128, 0.45);
-  background: rgba(22, 163, 74, 0.18);
+  border-color: rgba(74, 222, 128, 0.55);
+  background: rgba(240, 253, 244, 0.95);
 }
 
 .previewLabel {
   font-size: 0.72rem;
-  color: rgba(226, 232, 240, 0.8);
+  color: #475569;
   letter-spacing: 0.04em;
 }
 
 .previewValue {
   font-size: 1.05rem;
   font-weight: 600;
-  color: #f8fafc;
+  color: #0f172a;
 }
 
 .previewValuePositive {
@@ -339,7 +361,7 @@
 }
 
 .previewValueNeutral {
-  color: rgba(226, 232, 240, 0.75);
+  color: #64748b;
 }
 
 .pricePreviewRow {
@@ -352,11 +374,12 @@
 .pricePreviewCard {
   padding: 0.75rem 0.95rem;
   border-radius: 14px;
-  border: 1px solid rgba(148, 163, 184, 0.2);
-  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  background: #ffffff;
   display: flex;
   flex-direction: column;
   gap: 0.4rem;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05);
 }
 
 .notesField {
@@ -371,9 +394,9 @@
 .error {
   padding: 0.75rem 1rem;
   border-radius: 12px;
-  background: rgba(185, 28, 28, 0.25);
+  background: rgba(254, 226, 226, 0.85);
   border: 1px solid rgba(248, 113, 113, 0.55);
-  color: #fecaca;
+  color: #b91c1c;
   font-size: 0.82rem;
 }
 
@@ -397,11 +420,12 @@
 .cancelButton {
   background: transparent;
   border-color: rgba(148, 163, 184, 0.35);
-  color: rgba(226, 232, 240, 0.85);
+  color: #334155;
 }
 
 .cancelButton:hover {
   box-shadow: 0 0 0 2px rgba(148, 163, 184, 0.25);
+  background: rgba(226, 232, 240, 0.35);
 }
 
 .submitButton {
