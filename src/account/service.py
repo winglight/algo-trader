@@ -8,6 +8,11 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence
 
+try:  # pragma: no cover - optional redis dependency
+    from redis import exceptions as redis_exceptions
+except Exception:  # pragma: no cover - executed when redis is unavailable
+    redis_exceptions = None  # type: ignore[assignment]
+
 from ..ib.client import AccountSummaryItem, IBAsyncClient, PositionItem
 from ..market_data.pricing import PriceNormalizationContext, PriceNormalizer
 from ..queue_manager.queue import QueueMessage, TaskQueue
@@ -17,6 +22,16 @@ from ..redis_client.pubsub import PubSubChannel
 from .config import AccountServiceSettings
 
 LOGGER = logging.getLogger(__name__)
+
+_REDIS_PUBLISH_TIMEOUT = 1.0
+
+if redis_exceptions is not None:  # pragma: no branch - small tuple creation
+    _REDIS_FAILURE_EXCEPTIONS: tuple[type[BaseException], ...] = (
+        ConnectionError,
+        redis_exceptions.RedisError,
+    )
+else:  # pragma: no cover - executed when redis is unavailable
+    _REDIS_FAILURE_EXCEPTIONS = (ConnectionError,)
 
 __all__ = [
     "AccountSnapshot",
@@ -413,8 +428,11 @@ class AccountDataService:
             await scheduler_to_start.start()
         await self._queue_event("subscribe")
         await self._publish(account, positions)
+        status = "subscribed"
+        if self._redis_manager is not None and self._pubsub is None:
+            status = "degraded"
         return {
-            "status": "subscribed",
+            "status": status,
             "subscriptions": self._subscription_count,
         }
 
@@ -473,13 +491,45 @@ class AccountDataService:
         if self._pubsub is None:
             return
         payload = account.to_dict()
-        await self._pubsub.publish(self._account_channel, payload)
+        if not await self._publish_with_timeout(self._account_channel, payload):
+            return
         positions_payload = {
             "account": account.account,
             "updated_at": account.updated_at.isoformat(),
             "positions": [position.to_dict() for position in positions],
         }
-        await self._pubsub.publish(self._positions_channel, positions_payload)
+        await self._publish_with_timeout(self._positions_channel, positions_payload)
+
+    async def _publish_with_timeout(
+        self, channel: str, payload: Mapping[str, Any]
+    ) -> bool:
+        pubsub = self._pubsub
+        if pubsub is None:
+            return False
+        try:
+            await asyncio.wait_for(
+                pubsub.publish(channel, payload), timeout=_REDIS_PUBLISH_TIMEOUT
+            )
+        except asyncio.CancelledError:
+            raise
+        except asyncio.TimeoutError as exc:
+            LOGGER.warning(
+                "Redis publish timed out on channel %s: %s - disabling pubsub",
+                channel,
+                exc,
+            )
+            self._pubsub = None
+            return False
+        except _REDIS_FAILURE_EXCEPTIONS as exc:
+            LOGGER.warning(
+                "Redis publish failed on channel %s: %s - disabling pubsub",
+                channel,
+                exc,
+                exc_info=True,
+            )
+            self._pubsub = None
+            return False
+        return True
 
     async def _stop_publisher(self) -> None:
         scheduler = self._scheduler

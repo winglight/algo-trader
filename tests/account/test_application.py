@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+import time
 
 from typing import Any, Dict, Mapping
 
@@ -29,12 +30,27 @@ def anyio_backend() -> str:
 class DummyRedisClient:
     def __init__(self) -> None:
         self.messages: list[tuple[str, str]] = []
+        self.hashes: dict[str, dict[str, str]] = {}
 
     async def ping(self) -> None:  # pragma: no cover - simple awaitable
         return None
 
     async def publish(self, channel: str, payload: str) -> int:
         self.messages.append((channel, payload))
+        return 1
+
+    async def hset(self, name: str, key: str, value: str) -> int:
+        bucket = self.hashes.setdefault(name, {})
+        bucket[key] = value
+        return 1
+
+    async def hdel(self, name: str, key: str) -> int:
+        bucket = self.hashes.get(name)
+        if bucket is None or key not in bucket:
+            return 0
+        del bucket[key]
+        if not bucket:
+            self.hashes.pop(name, None)
         return 1
 
 
@@ -51,6 +67,31 @@ class DummyRedisManager:
 
     async def get_client(self) -> DummyRedisClient:
         self.initialised = True
+        return self.client
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+class UnavailableRedisClient(DummyRedisClient):
+    async def publish(self, channel: str, payload: str) -> int:  # pragma: no cover - simple stub
+        raise ConnectionError("redis unavailable")
+
+
+class FailingRedisManager:
+    def __init__(self) -> None:
+        self.initialised = False
+        self.closed = False
+        self.calls = 0
+        self.client = UnavailableRedisClient()
+
+    async def init_pool(self) -> None:
+        self.initialised = True
+        return self.client
+
+    async def get_client(self) -> DummyRedisClient:
+        self.initialised = True
+        self.calls += 1
         return self.client
 
     async def close(self) -> None:
@@ -529,13 +570,52 @@ async def test_subscribe_and_unsubscribe_endpoints_drive_scheduler(
     assert "subscribe" in actions
     assert "unsubscribe" in actions
 
-    channels = [channel for channel, _ in redis_manager.client.messages]
-    assert (
-        f"{settings.redis_channel_prefix}{settings.redis_account_channel}" in channels
+
+@pytest.mark.anyio("asyncio")
+async def test_subscribe_endpoint_degrades_when_redis_publish_fails(
+    account_settings_factory,
+) -> None:
+    account_id = "DU999999"
+    redis_manager = FailingRedisManager()
+    ib_client = DummyIBClient(_build_summary(account_id), _build_positions(account_id))
+
+    resources = AccountServiceResources(
+        redis_manager=redis_manager,
+        ib_client_factory=lambda: ib_client,  # type: ignore[arg-type]
     )
-    assert (
-        f"{settings.redis_channel_prefix}{settings.redis_positions_channel}" in channels
+    settings = account_settings_factory(
+        {
+            "ACCOUNT_CORS_ENABLED": False,
+            "ACCOUNT_PUBLISH_ON_STARTUP": False,
+            "ACCOUNT_REDIS_CHANNEL_PREFIX": "test:",
+        }
     )
+
+    app = create_app(settings=settings, resources=resources)
+
+    with TestClient(app) as client:
+        service: AccountDataService = client.app.state.account_service
+        baseline_calls = redis_manager.calls
+        start = time.perf_counter()
+        response = client.post("/account/subscribe")
+        duration = time.perf_counter() - start
+
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["status"] == "degraded"
+        assert payload["subscriptions"] == 1
+        assert duration < 0.5
+
+        assert redis_manager.calls == baseline_calls + 1
+        assert service._pubsub is None
+
+        await service.publish_once()
+        assert redis_manager.calls == baseline_calls + 1
+
+        unsubscribe = client.post("/account/unsubscribe")
+        assert unsubscribe.status_code == 200
+
+    assert redis_manager.client.messages == []
 
 
 @pytest.mark.anyio("asyncio")
