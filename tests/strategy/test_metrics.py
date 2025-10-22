@@ -252,6 +252,41 @@ def test_refresh_from_database_updates_cached_summary():
     assert snapshot["summary"]["trade_count"] == 2
 
 
+def test_metrics_snapshot_returns_summary_and_metadata():
+    base_time = datetime(2024, 5, 2, 18, 0, 0, tzinfo=timezone.utc)
+
+    async def scenario():
+        engine, session_factory, repository = await _create_repository()
+        try:
+            await _insert_order(
+                session_factory,
+                executed_at=base_time - timedelta(minutes=15),
+                quantity=2,
+                price=112.5,
+                pnl=18.0,
+                strategy_id=204,
+                strategy_name="delta",
+            )
+
+            redis_manager = _StubRedisManager()
+            store = RedisMetricsStore(redis_manager)
+
+            def clock():
+                return base_time
+
+            service = StrategyPerformanceService(store, repository, clock=clock)
+            snapshot = await service.metrics_snapshot(204, "day")
+            return snapshot
+        finally:
+            await engine.dispose()
+
+    snapshot = asyncio.run(scenario())
+    assert snapshot["metrics"]["trade_count"] == 1
+    assert snapshot["metrics"]["total_pnl"] == 18.0
+    assert snapshot["generated_at"] == "2024-05-02T18:00:00+00:00"
+    assert snapshot["last_updated_at"] is not None
+
+
 def test_metrics_scheduler_refreshes_realtime_metrics():
     base_time = datetime(2024, 6, 1, 9, 0, 0, tzinfo=timezone.utc)
 
