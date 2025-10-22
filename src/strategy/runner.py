@@ -111,12 +111,24 @@ class StrategyRunner:
     # ------------------------------------------------------------------
     async def dispatch_market_event(self, strategy_id: str, event: StrategyEvent) -> None:
         strategy = self._manager.get(strategy_id)
+        queue = self._event_queues.get(strategy_id)
+        task = self._tasks.get(strategy_id)
+        loop_running = task is not None and not task.done()
+        if queue is None or not loop_running:
+            event_type = None
+            event_getter = getattr(event, "get", None)
+            if callable(event_getter):
+                event_type = event_getter("type")
+            if not event_type:
+                event_type = type(event).__name__
+            LOGGER.warning(
+                "Dropping market event for strategy %s (event type: %s); no active consumer",
+                strategy_id,
+                event_type,
+            )
+            return
         if not strategy.active:
             return
-        queue = self._event_queues.get(strategy_id)
-        if queue is None:
-            queue = asyncio.Queue()
-            self._event_queues[strategy_id] = queue
         LOGGER.debug(
             "Queueing market event for strategy %s: %s", strategy_id, event
         )
