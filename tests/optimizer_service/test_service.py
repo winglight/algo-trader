@@ -1,6 +1,7 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from typing import Mapping
 
 import pytest
 
@@ -45,16 +46,29 @@ class StubEngine(OptimizerEngine):
 
     async def evaluate(self, task, reporter=None):
         self.invocations.append(task.id)
+        combinations = list(task.iter_parameter_combinations())
+        combo_count = len(combinations) or 1
         if reporter is not None:
-            await reporter.report(0.55, {"stage": "backtest", "evaluations": 1})
+            await reporter.report(
+                0.55, {"stage": "backtest", "evaluations": combo_count}
+            )
             self.reported.append(0.55)
+        best_parameters: Mapping[str, object]
+        if combinations:
+            best_parameters = dict(combinations[0].parameters)
+        else:
+            best_parameters = dict(task.parameter_space.first_parameters())
         return OptimizerJobResult(
             id=task.id,
             legacy_job_id=task.legacy_job_id,
-            best_parameters=dict(task.parameter_space.first_parameters()),
-            summary={"score": 42, "objective": task.objective},
+            best_parameters=best_parameters,
+            summary={
+                "score": 42,
+                "objective": task.objective,
+                "evaluations": combo_count,
+            },
             horizons={},
-            samples=7,
+            samples=combo_count,
             completed_at=datetime.now(timezone.utc),
         )
 
@@ -125,6 +139,130 @@ async def test_submit_job_enqueues_task() -> None:
     assert message.payload["metadata"]["plan_id"] == "plan-basic"
     await service.queue.ack(message.id)
 
+
+@pytest.mark.anyio("asyncio")
+async def test_submit_job_chunks_large_parameter_space() -> None:
+    settings = OptimizerServiceSettings(
+        chunk_combination_threshold=1, chunk_max_combinations=2
+    )
+    service = OptimizerService(settings=settings)
+    request = OptimizerJobRequest(
+        strategy_id="mean-reversion",
+        parameter_space=OptimizerParameterSpace(
+            base={"alpha": [0.1, 0.2, 0.3]},
+            features={},
+        ),
+        metadata={"window": 25},
+        plan_id="plan-chunk",
+    )
+
+    snapshot = await service.submit_job(request)
+
+    assert "_chunks" in snapshot.metadata
+    chunk_info = snapshot.metadata["_chunks"]
+    assert chunk_info["count"] == 2
+    assert chunk_info["total_combinations"] == 3
+
+    assert service.queue.size() == 2
+    payloads: list[Mapping[str, object]] = []
+    for _ in range(2):
+        message = await service.queue.dequeue()
+        payloads.append(dict(message.payload))
+        await service.queue.ack(message.id)
+
+    chunk_indices = {payload.get("chunk_index") for payload in payloads}
+    assert chunk_indices == {1, 2}
+    for payload in payloads:
+        assert payload["chunk_count"] == 2
+        assert len(payload.get("combinations", [])) <= 2
+        assert payload.get("combination_start") is not None
+        assert payload.get("combination_stop") is not None
+        assert payload.get("metadata", {}).get("_chunks", {}).get("count") == 2
+
+
+class ChunkingEngine(OptimizerEngine):
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    async def evaluate(self, task, reporter=None):
+        self.calls.append(task.id)
+        combinations = list(task.iter_parameter_combinations())
+        chunk_index = task.chunk_index or 1
+        if reporter is not None:
+            await reporter.report(0.25 + 0.1 * chunk_index, {"evaluations": len(combinations)})
+        summary = {
+            "score": float(chunk_index),
+            "tested_combinations": len(combinations),
+            "successful_combinations": len(combinations),
+        }
+        combination_entries = [
+            {
+                "index": (task.combination_start or 0) + position,
+                "parameters": dict(combo.parameters),
+                "chunk": chunk_index,
+            }
+            for position, combo in enumerate(combinations, start=1)
+        ]
+        return OptimizerJobResult(
+            id=task.id,
+            legacy_job_id=task.legacy_job_id,
+            best_parameters={"chunk": chunk_index},
+            summary=summary,
+            combinations=combination_entries,
+            samples=len(combinations),
+            completed_at=datetime.now(timezone.utc) + timedelta(seconds=chunk_index),
+        )
+
+
+@pytest.mark.anyio("asyncio")
+async def test_chunked_job_requires_all_chunks_before_completion() -> None:
+    engine = ChunkingEngine()
+    settings = OptimizerServiceSettings(
+        chunk_combination_threshold=1, chunk_max_combinations=2
+    )
+    service = OptimizerService(settings=settings, engine=engine)
+    request = OptimizerJobRequest(
+        strategy_id="mean-reversion",
+        parameter_space=OptimizerParameterSpace(
+            base={"alpha": [0.1, 0.2, 0.3, 0.4]},
+            features={},
+        ),
+        metadata={"window": 30},
+        plan_id="plan-progress",
+    )
+
+    snapshot = await service.submit_job(request)
+
+    first = await service.queue.dequeue()
+    await service.handle_queue_message(first)
+    await service.queue.ack(first.id)
+
+    interim = await service.get_job(snapshot.id)
+    assert interim is not None
+    assert interim.status is OptimizerJobStatus.RUNNING
+    assert interim.metadata.get("_chunks", {}).get("completed") == 1
+    progress_detail = interim.metadata.get("_last_progress")
+    assert isinstance(progress_detail, Mapping)
+    assert progress_detail.get("chunk") == 1
+    assert progress_detail.get("chunks") == 2
+
+    second = await service.queue.dequeue()
+    await service.handle_queue_message(second)
+    await service.queue.ack(second.id)
+
+    completed = await service.get_job(snapshot.id)
+    assert completed is not None
+    assert completed.status is OptimizerJobStatus.COMPLETED
+    assert completed.result is not None
+    assert completed.result.best_parameters == {"chunk": 2}
+    assert completed.result.summary["tested_combinations"] == 4
+    assert completed.result.summary["successful_combinations"] == 4
+    assert completed.result.summary["score"] == pytest.approx(2.0)
+    assert completed.result.samples == 4
+    assert len(completed.result.combinations) == 4
+    assert completed.metadata.get("_chunks", {}).get("completed") == 2
+    assert "_last_progress" not in completed.metadata
+    assert service.queue.size() == 0
 
 @pytest.mark.anyio("asyncio")
 async def test_worker_processes_job_and_publishes_progress() -> None:
