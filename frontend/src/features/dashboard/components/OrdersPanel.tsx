@@ -2,6 +2,7 @@ import PanelCard, { PanelAction } from './PanelCard';
 import styles from './OrdersPanel.module.css';
 import OrderSummaryCard from '@components/OrderSummaryCard';
 import type { OrderItem } from '../types';
+import { formatLocalDateTime } from '../../../utils/dateTime';
 
 interface OrdersPanelProps {
   orders: OrderItem[];
@@ -38,21 +39,9 @@ function OrdersPanel({
     onRefresh ? { label: '刷新', onClick: onRefresh } : null
   ].filter(Boolean) as PanelAction[];
 
-  const formattedUpdated = (() => {
-    if (!lastUpdated) {
-      return '—';
-    }
-    const date = new Date(lastUpdated);
-    if (Number.isNaN(date.getTime())) {
-      return lastUpdated;
-    }
-    return date.toLocaleString(undefined, {
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit'
-    });
-  })();
+  const formattedUpdated = lastUpdated
+    ? formatLocalDateTime(lastUpdated)
+    : '—';
 
   return (
     <PanelCard title="订单列表" actions={actions} className={styles.card}>

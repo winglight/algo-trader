@@ -1,6 +1,7 @@
 import clsx from 'clsx';
 import type { OrderItem } from '@features/dashboard/types';
 import { resolveOrderSourceLabel, resolveOrderStrategyLabel } from '../utils/orderLabels';
+import { formatLocalDateTime } from '../utils/dateTime';
 import styles from './OrderSummaryCard.module.css';
 
 interface OrderSummaryCardProps {
@@ -44,21 +45,8 @@ const formatSignedNumber = (value: number | null | undefined): string => {
   return '0.00';
 };
 
-const formatShortDateTime = (value: string | null | undefined): string => {
-  if (!value) {
-    return '—';
-  }
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) {
-    return value;
-  }
-  return parsed.toLocaleString(undefined, {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit'
-  });
-};
+const formatShortDateTime = (value: string | null | undefined): string =>
+  formatLocalDateTime(value);
 
 const buildLineItems = (
   items: Array<{ key: string; text: string; className?: string } | null | undefined>
