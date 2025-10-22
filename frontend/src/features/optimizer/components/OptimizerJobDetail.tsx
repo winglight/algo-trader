@@ -1,4 +1,3 @@
-import { useMemo, useState } from 'react';
 import PanelCard, { PanelAction } from '@features/dashboard/components/PanelCard';
 import type {
   OptimizerDomCoverageEntry,
@@ -6,7 +5,6 @@ import type {
   OptimizerMetricSet
 } from '@features/optimizer/types';
 import type { RequestStatus } from '@store/slices/optimizerSlice';
-import { downloadCombinationsAsCsv, downloadCombinationsAsJson } from '@features/optimizer/utils/export';
 import styles from './OptimizerJobDetail.module.css';
 
 interface OptimizerJobDetailProps {
@@ -173,59 +171,6 @@ function OptimizerJobDetail({
     return latestCoverage.status || '未知';
   })();
 
-  const [sortMetric, setSortMetric] = useState<'sharpeRatio' | 'totalReturn' | 'maxDrawdown'>('sharpeRatio');
-  const [featureFilter, setFeatureFilter] = useState<string>('all');
-
-  const availableFeatures = useMemo(() => {
-    if (!job?.result?.combinations) {
-      return [];
-    }
-    const features = new Set<string>();
-    job.result.combinations.forEach((combo) => {
-      features.add(combo.feature ?? 'base');
-    });
-    return Array.from(features);
-  }, [job?.result?.combinations]);
-
-  const filteredCombinations = useMemo(() => {
-    if (!job?.result?.combinations) {
-      return [];
-    }
-    return job.result.combinations.filter((combo) => {
-      if (featureFilter === 'all') {
-        return true;
-      }
-      const featureKey = combo.feature ?? 'base';
-      return featureKey === featureFilter;
-    });
-  }, [job?.result?.combinations, featureFilter]);
-
-  const sortedCombinations = useMemo(() => {
-    const direction = sortMetric === 'maxDrawdown' ? 1 : -1;
-    return [...filteredCombinations].sort((a, b) => {
-      const left = a.metrics[sortMetric];
-      const right = b.metrics[sortMetric];
-      if (left === right) {
-        return a.index - b.index;
-      }
-      return direction * (left - right);
-    });
-  }, [filteredCombinations, sortMetric]);
-
-  const handleExportJson = () => {
-    if (!sortedCombinations.length) {
-      return;
-    }
-    downloadCombinationsAsJson(sortedCombinations, `${job?.id ?? 'optimizer-combinations'}.json`);
-  };
-
-  const handleExportCsv = () => {
-    if (!sortedCombinations.length) {
-      return;
-    }
-    downloadCombinationsAsCsv(sortedCombinations, `${job?.id ?? 'optimizer-combinations'}.csv`);
-  };
-
   return (
     <PanelCard title="任务详情" actions={actions.length ? actions : undefined}>
       {!job ? (
@@ -383,90 +328,6 @@ function OptimizerJobDetail({
                     <p className={styles.placeholder}>暂无分时段统计。</p>
                   ) : (
                     renderHorizonSummary(job.result.horizonMetrics)
-                  )}
-                </div>
-                <div className={styles.combinationSection}>
-                  <div className={styles.combinationHeader}>
-                    <h4 className={styles.subTitle}>组合评估（共 {job.result.combinationCount} 组）</h4>
-                    <div className={styles.combinationControls}>
-                      <label className={styles.inlineControl}>
-                        排序依据
-                        <select
-                          value={sortMetric}
-                          onChange={(event) => setSortMetric(event.target.value as typeof sortMetric)}
-                        >
-                          <option value="sharpeRatio">夏普比率（高优先）</option>
-                          <option value="totalReturn">总收益率（高优先）</option>
-                          <option value="maxDrawdown">最大回撤（低优先）</option>
-                        </select>
-                      </label>
-                      <label className={styles.inlineControl}>
-                        特征筛选
-                        <select
-                          value={featureFilter}
-                          onChange={(event) => setFeatureFilter(event.target.value)}
-                        >
-                          <option value="all">全部</option>
-                          <option value="base">基础</option>
-                          {availableFeatures
-                            .filter((feature) => feature !== 'base')
-                            .map((feature) => (
-                              <option key={feature} value={feature}>
-                                {feature}
-                              </option>
-                            ))}
-                        </select>
-                      </label>
-                      <div className={styles.exportGroup}>
-                        <button type="button" className={styles.exportButton} onClick={handleExportJson}>
-                          导出 JSON
-                        </button>
-                        <button type="button" className={styles.exportButton} onClick={handleExportCsv}>
-                          导出 CSV
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                  {sortedCombinations.length === 0 ? (
-                    <p className={styles.placeholder}>当前筛选条件下暂无组合结果。</p>
-                  ) : (
-                    <div className={styles.tableWrapper}>
-                      <table className={styles.combinationTable}>
-                        <thead>
-                          <tr>
-                            <th>序号</th>
-                            <th>特征</th>
-                            <th>夏普比率</th>
-                            <th>最大回撤</th>
-                            <th>总收益率</th>
-                          <th>评分</th>
-                          <th>分时段指标</th>
-                          <th>参数</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {sortedCombinations.map((combo) => (
-                            <tr key={`${combo.index}-${combo.feature ?? 'base'}`}>
-                              <td>{combo.index}</td>
-                              <td>{combo.feature ?? '基础'}</td>
-                              <td>{combo.metrics.sharpeRatio.toFixed(4)}</td>
-                              <td>{combo.metrics.maxDrawdown.toFixed(4)}</td>
-                              <td>{combo.metrics.totalReturn.toFixed(4)}</td>
-                              <td>{combo.metrics.score.toFixed(4)}</td>
-                              <td>{renderHorizonSummary(combo.metrics.horizons)}</td>
-                              <td className={styles.parametersCell}>
-                                {Object.entries(combo.parameters).map(([key, value]) => (
-                                  <div key={key}>
-                                    <span className={styles.key}>{key}</span>
-                                    <span className={styles.value}>{formatValue(value)}</span>
-                                  </div>
-                                ))}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
                   )}
                 </div>
                 <div className={styles.resultFooter}>
