@@ -1928,14 +1928,59 @@ export const listOptimizerPlanReports = async (
   return reports.map((item) => mapPlanReportPayload(item ?? {}));
 };
 
+export interface ListOptimizerPlanCombinationOptions {
+  page?: number;
+  pageSize?: number;
+  offset?: number;
+  limit?: number;
+  sortKey?: string;
+  sortOrder?: 'asc' | 'desc';
+  signal?: AbortSignal;
+}
+
+const buildCombinationQuery = (
+  options: ListOptimizerPlanCombinationOptions
+): URLSearchParams | null => {
+  const params = new URLSearchParams();
+  const limitCandidate =
+    options.limit ?? (options.pageSize && Number.isFinite(options.pageSize) ? options.pageSize : undefined);
+  if (limitCandidate !== undefined) {
+    const normalized = Math.max(1, Math.trunc(limitCandidate));
+    params.set('limit', String(normalized));
+  }
+
+  const offsetCandidate =
+    options.offset ??
+    (options.page !== undefined && options.pageSize
+      ? (Math.max(1, Math.trunc(options.page)) - 1) * Math.max(1, Math.trunc(options.pageSize))
+      : undefined);
+  if (offsetCandidate !== undefined) {
+    const normalized = Math.max(0, Math.trunc(offsetCandidate));
+    params.set('offset', String(normalized));
+  }
+
+  if (options.sortKey) {
+    params.set('sort_by', options.sortKey);
+  }
+  if (options.sortOrder) {
+    params.set('sort_order', options.sortOrder);
+  }
+
+  return params.toString() ? params : null;
+};
+
 export const listOptimizerPlanCombinations = async (
   token: string,
-  planId: string
+  planId: string,
+  options: ListOptimizerPlanCombinationOptions = {}
 ): Promise<OptimizerPlanCombinationAggregate> => {
-  const response = await requestJson<OptimizerPlanCombinationListResponsePayload>(
-    `/optimizer/plans/${encodeURIComponent(planId)}/combinations`,
-    token
-  );
+  const searchParams = buildCombinationQuery(options);
+  const endpoint = searchParams
+    ? `/optimizer/plans/${encodeURIComponent(planId)}/combinations?${searchParams.toString()}`
+    : `/optimizer/plans/${encodeURIComponent(planId)}/combinations`;
+  const response = await requestJson<OptimizerPlanCombinationListResponsePayload>(endpoint, token, {
+    signal: options.signal
+  });
   return mapPlanCombinationAggregate(response);
 };
 
