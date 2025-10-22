@@ -479,8 +479,11 @@ class RiskEngine:
         tolerance = 1e-9
         if quantity > 0:
             stop_candidates: list[float] = []
-            if offset_loss is not None:
-                stop_candidates.append(context.avg_cost - offset_loss)
+            stop_from_offset = self._apply_directional_offset(
+                context.avg_cost, offset_loss, quantity
+            )
+            if stop_from_offset is not None:
+                stop_candidates.append(stop_from_offset)
             if stop_loss_price is not None:
                 stop_candidates.append(stop_loss_price)
             if stop_candidates:
@@ -512,8 +515,11 @@ class RiskEngine:
                     if event is not None:
                         return event
             profit_candidates: list[float] = []
-            if offset_profit is not None:
-                profit_candidates.append(context.avg_cost + offset_profit)
+            profit_from_offset = self._apply_directional_offset(
+                context.avg_cost, offset_profit, quantity
+            )
+            if profit_from_offset is not None:
+                profit_candidates.append(profit_from_offset)
             if take_profit_price is not None:
                 profit_candidates.append(take_profit_price)
             if profit_candidates:
@@ -547,8 +553,11 @@ class RiskEngine:
                         return event
         else:
             stop_candidates = []
-            if offset_loss is not None:
-                stop_candidates.append(context.avg_cost + offset_loss)
+            stop_from_offset = self._apply_directional_offset(
+                context.avg_cost, offset_loss, quantity
+            )
+            if stop_from_offset is not None:
+                stop_candidates.append(stop_from_offset)
             if stop_loss_price is not None:
                 stop_candidates.append(stop_loss_price)
             if stop_candidates:
@@ -580,8 +589,11 @@ class RiskEngine:
                     if event is not None:
                         return event
             profit_candidates = []
-            if offset_profit is not None:
-                profit_candidates.append(context.avg_cost - offset_profit)
+            profit_from_offset = self._apply_directional_offset(
+                context.avg_cost, offset_profit, quantity
+            )
+            if profit_from_offset is not None:
+                profit_candidates.append(profit_from_offset)
             if take_profit_price is not None:
                 profit_candidates.append(take_profit_price)
             if profit_candidates:
@@ -977,17 +989,48 @@ class RiskEngine:
             )
         return tuple(events), True
 
+    def _apply_directional_offset(
+        self,
+        base_price: float | None,
+        offset: float | int | None,
+        quantity: float,
+    ) -> float | None:
+        if base_price is None:
+            return None
+        numeric_offset = self._coerce_float(offset)
+        if numeric_offset is None:
+            return None
+        sign = self._position_sign(quantity)
+        if sign == 0:
+            return None
+        return base_price + numeric_offset * sign
+
+    def _position_sign(self, quantity: float) -> int:
+        if math.isclose(quantity, 0.0, abs_tol=self._position_epsilon):
+            return 0
+        return 1 if quantity > 0 else -1
+
     @staticmethod
-    def _coerce_positive(value: float | int | None) -> float | None:
+    def _coerce_float(value: float | int | None) -> float | None:
         if value is None:
             return None
         try:
             numeric = float(value)
         except (TypeError, ValueError):
             return None
-        if not math.isfinite(numeric) or numeric <= 0:
+        if not math.isfinite(numeric):
             return None
         return numeric
+
+    @staticmethod
+    def _coerce_positive(value: float | int | None) -> float | None:
+        numeric = RiskEngine._coerce_float(value)
+        if numeric is None:
+            return None
+        magnitude = abs(numeric)
+        if magnitude <= 0:
+            return None
+        return magnitude
 
     def _resolve_trailing_threshold(
         self, *candidates: float | int | None
