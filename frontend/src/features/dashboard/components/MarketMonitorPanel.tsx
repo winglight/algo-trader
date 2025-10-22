@@ -374,10 +374,13 @@ const DISTRIBUTION_SORT_WEIGHT: Record<DistributionMarker['key'], number> = {
   high: 3
 };
 
+type MarkerAlignment = 'center' | 'left' | 'right' | 'farLeft' | 'farRight';
+
 type EnrichedDistributionMarker = DistributionMarker & {
   displayValue: string;
   accessibleLabel: string;
   tooltip: string;
+  alignment: MarkerAlignment;
 };
 
 const clampPercent = (value: number | null, fallback: number): number => {
@@ -795,7 +798,7 @@ function MarketMonitorPanel({
         }
         return DISTRIBUTION_SORT_WEIGHT[a.key] - DISTRIBUTION_SORT_WEIGHT[b.key];
       });
-      return sorted.map((marker) => {
+      const enriched = sorted.map<EnrichedDistributionMarker>((marker) => {
         let value: string;
         if (marker.key === 'low') {
           value = formattedLow;
@@ -814,9 +817,49 @@ function MarketMonitorPanel({
           ...marker,
           displayValue: value,
           accessibleLabel: `${markerLabel} ${tooltipValue}`,
-          tooltip: `${markerLabel}: ${tooltipValue}`
+          tooltip: `${markerLabel}: ${tooltipValue}`,
+          alignment: 'center'
         };
       });
+
+      const percentGroups = new Map<string, number[]>();
+      enriched.forEach((marker, index) => {
+        const key = marker.percent.toFixed(4);
+        const group = percentGroups.get(key);
+        if (group) {
+          group.push(index);
+        } else {
+          percentGroups.set(key, [index]);
+        }
+      });
+
+      percentGroups.forEach((indexes) => {
+        if (indexes.length <= 1) {
+          return;
+        }
+
+        const alignments: MarkerAlignment[] = (() => {
+          switch (indexes.length) {
+            case 2:
+              return ['left', 'right'];
+            case 3:
+              return ['farLeft', 'center', 'farRight'];
+            case 4:
+              return ['farLeft', 'left', 'right', 'farRight'];
+            default:
+              return new Array(indexes.length).fill('center');
+          }
+        })();
+
+        indexes.forEach((markerIndex, orderIndex) => {
+          enriched[markerIndex] = {
+            ...enriched[markerIndex],
+            alignment: alignments[orderIndex] ?? 'center'
+          };
+        });
+      });
+
+      return enriched;
     },
     [
       distribution.markers,
@@ -966,10 +1009,14 @@ function MarketMonitorPanel({
                         marker.key.charAt(0).toUpperCase() + marker.key.slice(1)
                       }` as keyof typeof styles;
                       const variantClass = styles[variantKey] ?? '';
+                      const alignmentKey = `rangeMarkerAlign${
+                        marker.alignment.charAt(0).toUpperCase() + marker.alignment.slice(1)
+                      }` as keyof typeof styles;
+                      const alignmentClass = styles[alignmentKey] ?? '';
                       return (
                         <div
                           key={marker.key}
-                          className={`${styles.rangeMarker} ${styles.toolbarRangeMarker} ${variantClass}`.trim()}
+                          className={`${styles.rangeMarker} ${styles.toolbarRangeMarker} ${variantClass} ${alignmentClass}`.trim()}
                           style={{ left: `${markerPercent}%` }}
                           aria-label={marker.accessibleLabel}
                           title={marker.tooltip}
