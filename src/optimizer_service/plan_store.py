@@ -309,18 +309,26 @@ class OptimizerPlanStore:
                 )
                 if total is not None:
                     runtime["actual_total_combinations"] = total
+            chunk_payload: dict[str, Any] | None = None
             if result is not None:
-                summary, combinations = self._build_report_summary(result, report.last_progress)
+                (
+                    summary,
+                    combinations,
+                    summary_combinations_uri,
+                ) = self._build_report_summary(result, report.last_progress)
                 details_payload = result.get("summary")
                 if not isinstance(details_payload, Mapping):
                     details_payload = result.get("metrics")
                 details = dict(details_payload or {})
+                chunk_payload = _normalise_chunks(result.get("chunks"))
                 report_payload: dict[str, Any] = {
                     "summary": summary,
                     "combinations": combinations,
                     "best_parameters": dict(result.get("best_parameters", {})),
                     "details": details,
                 }
+                if chunk_payload:
+                    report_payload["chunks"] = chunk_payload
                 horizons_payload = result.get("horizons")
                 if isinstance(horizons_payload, Mapping) and horizons_payload:
                     report_payload["horizons"] = {
@@ -328,8 +336,18 @@ class OptimizerPlanStore:
                         for horizon, values in horizons_payload.items()
                         if isinstance(values, Mapping)
                     }
-                combinations_uri_raw = result.get("combinations_uri")
-                combinations_uri = _select_combination_uri(combinations_uri_raw)
+                candidate_uris: list[str | None] = []
+                selected_summary_uri = _select_combination_uri(summary_combinations_uri)
+                if selected_summary_uri:
+                    candidate_uris.append(selected_summary_uri)
+                candidate_uris.extend(
+                    _collect_candidate_combination_uris(
+                        result,
+                        details,
+                        chunk_payload,
+                    )
+                )
+                combinations_uri = next((uri for uri in candidate_uris if uri), None)
                 if combinations_uri:
                     report_payload["combinations_uri"] = combinations_uri
                 report.report = report_payload
@@ -379,27 +397,32 @@ class OptimizerPlanStore:
                         "task_id": report.task_id,
                         "result": result,
                         "job_id": report.job_id,
-                        "completed_at": completed_at_value,
                         "summary": summary,
                         "score": summary.get("best_score") if summary else None,
                     }
+                    if completed_at_value is not None:
+                        persist_kwargs["completed_at"] = completed_at_value
+                    persist_kwargs.setdefault(
+                        "base_path", combinations_store.OPTIMIZER_DATA_ROOT
+                    )
+                    chunk_count = _safe_int(result.get("chunk_count"))
+                    remaining = None
+                    if (
+                        chunk_index is not None
+                        and chunk_count is not None
+                        and chunk_count > 0
+                    ):
+                        remaining = chunk_count - chunk_index
                     try:
-                        if chunk_index is not None and combinations:
+                        if (
+                            chunk_index is not None
+                            and remaining is not None
+                            and remaining > 0
+                            and combinations
+                        ):
                             combinations_store.write_task_combinations(
                                 combinations=combinations,
                                 chunk_index=chunk_index,
-                                **persist_kwargs,
-                            )
-                            persisted = True
-                            if normalised_state in {"completed", "stopped"}:
-                                merged = combinations_store.merge_task_combination_chunks(
-                                    report.plan_id, report.task_id
-                                )
-                                if merged is not None:
-                                    persisted = True
-                        elif combinations:
-                            combinations_store.write_task_combinations(
-                                combinations=combinations,
                                 **persist_kwargs,
                             )
                             persisted = True
@@ -408,6 +431,62 @@ class OptimizerPlanStore:
                                 parquet_uri=combinations_uri,
                                 **persist_kwargs,
                             )
+                            persisted = True
+                            if chunk_index is not None:
+                                combinations_store.cleanup_task_chunk_files(
+                                    report.plan_id,
+                                    report.task_id,
+                                    base_path=persist_kwargs.get("base_path"),
+                                )
+                        elif combinations:
+                            if (
+                                chunk_index is not None
+                                and remaining is not None
+                                and remaining <= 0
+                            ):
+                                combinations_store.write_task_combinations(
+                                    combinations=combinations,
+                                    chunk_index=chunk_index,
+                                    **persist_kwargs,
+                                )
+                                merged = combinations_store.merge_task_combination_chunks(
+                                    report.plan_id,
+                                    report.task_id,
+                                    base_path=persist_kwargs.get("base_path"),
+                                )
+                                if merged is not None:
+                                    persisted = True
+                                else:
+                                    combinations_store.write_task_combinations(
+                                        combinations=combinations,
+                                        **persist_kwargs,
+                                    )
+                                    persisted = True
+                            else:
+                                combinations_store.write_task_combinations(
+                                    combinations=combinations,
+                                    **persist_kwargs,
+                                )
+                                persisted = True
+                                if chunk_index is not None and normalised_state in {
+                                    "completed",
+                                    "stopped",
+                                }:
+                                    combinations_store.cleanup_task_chunk_files(
+                                        report.plan_id,
+                                        report.task_id,
+                                        base_path=persist_kwargs.get("base_path"),
+                                    )
+                        elif (
+                            chunk_index is not None
+                            and normalised_state in {"completed", "stopped"}
+                            and combinations_store.merge_task_combination_chunks(
+                                report.plan_id,
+                                report.task_id,
+                                base_path=persist_kwargs.get("base_path"),
+                            )
+                            is not None
+                        ):
                             persisted = True
                     except Exception:  # pragma: no cover - log unexpected errors
                         _LOGGER.exception(
@@ -424,6 +503,8 @@ class OptimizerPlanStore:
                     )
             if message is not None:
                 report.message = message
+            if chunk_payload:
+                runtime["chunks"] = chunk_payload
             report.runtime = runtime
             if normalised_state == "deleted":
                 try:
@@ -461,6 +542,10 @@ class OptimizerPlanStore:
                 ]
             if snapshot.result.combinations_uri:
                 payload_dict["combinations_uri"] = snapshot.result.combinations_uri
+            chunk_meta = snapshot.metadata.get("_chunks")
+            chunk_payload = _normalise_chunks(chunk_meta)
+            if chunk_payload:
+                payload_dict["chunks"] = chunk_payload
             payload = payload_dict
         else:
             payload = None
@@ -483,7 +568,7 @@ class OptimizerPlanStore:
     def _build_report_summary(
         result: Mapping[str, Any],
         last_progress: Mapping[str, Any] | None,
-    ) -> tuple[dict[str, Any], list[Mapping[str, Any]]]:
+    ) -> tuple[dict[str, Any], list[Mapping[str, Any]], str | None]:
         summary_payload = result.get("summary")
         metrics_map = dict(summary_payload) if isinstance(summary_payload, Mapping) else {}
         if not metrics_map:
@@ -498,17 +583,18 @@ class OptimizerPlanStore:
             ]
         else:
             combo_list = []
-        if not combo_list:
-            legacy_combinations = metrics_map.get("combinations")
-            if isinstance(legacy_combinations, Sequence):
-                combo_list = [
-                    dict(combo) if isinstance(combo, Mapping) else combo
-                    for combo in legacy_combinations
-                ]
-        if not combo_list:
-            uri = result.get("combinations_uri") or metrics_map.get("combinations_uri")
-            if isinstance(uri, str) and uri:
-                combo_list = load_streamed_combinations(uri)
+        chunk_payload = _normalise_chunks(result.get("chunks"))
+        if not combo_list and chunk_payload:
+            chunk_combos = _extract_chunk_combinations(chunk_payload)
+            if chunk_combos:
+                combo_list = chunk_combos
+        candidate_uris = _collect_candidate_combination_uris(result, metrics_map, chunk_payload)
+        combination_uri = next((uri for uri in candidate_uris if uri), None)
+        if not combo_list and combination_uri:
+            try:
+                combo_list = load_streamed_combinations(combination_uri)
+            except Exception:  # pragma: no cover - defensive fallback
+                combo_list = []
         sharpe_value = metrics_map.get("sharpe_ratio")
         if sharpe_value is None:
             sharpe_value = metrics_map.get("best_sharpe")
@@ -533,7 +619,7 @@ class OptimizerPlanStore:
             summary["best_score"] = metrics_map["best_score"]
         if "rankings" in metrics_map:
             summary["rankings"] = metrics_map["rankings"]
-        return summary, combo_list
+        return summary, combo_list, combination_uri
 
     @staticmethod
     def _normalise_date(value: Any) -> str | None:
@@ -586,3 +672,67 @@ def _safe_float(value: Any) -> float | None:
         return float(value)
     except (TypeError, ValueError):
         return None
+
+
+def _normalise_chunks(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, Mapping):
+        return None
+
+    def _convert(entry: Any) -> Any:
+        if isinstance(entry, Mapping):
+            return {str(key): _convert(val) for key, val in entry.items()}
+        if isinstance(entry, Sequence) and not isinstance(entry, (str, bytes, bytearray)):
+            return [_convert(item) for item in entry]
+        if isinstance(entry, datetime):
+            return entry.isoformat()
+        return entry
+
+    return _convert(value)
+
+
+def _extract_chunk_combinations(chunk_payload: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    combos: list[Mapping[str, Any]] = []
+    staging = chunk_payload.get("staging")
+    if isinstance(staging, Mapping):
+        staging_combos = staging.get("combinations")
+        if isinstance(staging_combos, Sequence):
+            combos.extend(
+                dict(entry)
+                for entry in staging_combos
+                if isinstance(entry, Mapping)
+            )
+    if combos:
+        return combos
+    results = chunk_payload.get("results")
+    if isinstance(results, Mapping):
+        for entry in results.values():
+            if not isinstance(entry, Mapping):
+                continue
+            chunk_combos = entry.get("combinations")
+            if isinstance(chunk_combos, Sequence):
+                combos.extend(
+                    dict(item) for item in chunk_combos if isinstance(item, Mapping)
+                )
+    return combos
+
+
+def _collect_candidate_combination_uris(
+    result: Mapping[str, Any],
+    metrics: Mapping[str, Any],
+    chunk_payload: Mapping[str, Any] | None,
+) -> list[str | None]:
+    candidates: list[str | None] = [result.get("combinations_uri"), metrics.get("combinations_uri")]
+    if chunk_payload:
+        staging = chunk_payload.get("staging")
+        if isinstance(staging, Mapping):
+            candidates.append(staging.get("combinations_uri"))
+        results = chunk_payload.get("results")
+        if isinstance(results, Mapping):
+            for entry in results.values():
+                if isinstance(entry, Mapping):
+                    candidates.append(entry.get("combinations_uri"))
+    return [
+        _select_combination_uri(candidate)
+        for candidate in candidates
+        if candidate not in {None, ""}
+    ]
