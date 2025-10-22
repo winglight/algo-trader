@@ -75,7 +75,11 @@ const KPI_CONFIG: Array<{
   { label: 'Max Drawdown', keys: ['max_drawdown', 'drawdown_max'], format: 'currency' },
   { label: 'Sharpe', keys: ['sharpe', 'sharpe_ratio'], format: 'number' },
   { label: 'Trades', keys: ['trade_count', 'trades'], format: 'number' },
-  { label: 'Avg Duration', keys: ['avg_trade_duration', 'avg_duration_seconds'], format: 'duration' }
+  {
+    label: 'Avg Duration',
+    keys: ['avg_trade_duration', 'avg_trade_duration_seconds', 'avg_duration_seconds'],
+    format: 'duration'
+  }
 ];
 
 const DATA_SOURCE_LABELS: Record<string, string> = {
@@ -1516,6 +1520,14 @@ function StrategyDetailPanel({
     setOrdersPage((prev) => prev + 1);
   }, [hasNextOrdersPage, ordersSectionLoading]);
 
+  const runtimeSummaryMetrics = useMemo<Record<string, number | string | null>>(() => {
+    const summary = runtimeDetail?.snapshot?.summary;
+    if (summary && typeof summary === 'object') {
+      return summary as Record<string, number | string | null>;
+    }
+    return {};
+  }, [runtimeDetail?.snapshot?.summary]);
+
   const totalTriggers = useMemo(() => {
     if (runtimeDetail?.triggerCount != null) {
       return runtimeDetail.triggerCount;
@@ -1523,11 +1535,26 @@ function StrategyDetailPanel({
     if (detail?.triggerCount != null) {
       return detail.triggerCount;
     }
-    return strategy?.triggerCount ?? null;
-  }, [runtimeDetail?.triggerCount, detail?.triggerCount, strategy?.triggerCount]);
-
-  const runtimeSummaryMetrics: Record<string, number | string | null> =
-    (runtimeDetail?.snapshot.summary as Record<string, number | string | null> | null) ?? {};
+    if (strategy?.triggerCount != null) {
+      return strategy.triggerCount;
+    }
+    const keys = ['trigger_count', 'total_triggers', 'execution_count', 'trade_count', 'total_trades'];
+    const performanceValue = resolveMetricValue(performanceSummary, keys);
+    if (performanceValue !== null && performanceValue !== undefined) {
+      return performanceValue;
+    }
+    const runtimeValue = resolveMetricValue(runtimeSummaryMetrics, keys);
+    if (runtimeValue !== null && runtimeValue !== undefined) {
+      return runtimeValue;
+    }
+    return null;
+  }, [
+    runtimeDetail?.triggerCount,
+    detail?.triggerCount,
+    strategy?.triggerCount,
+    performanceSummary,
+    runtimeSummaryMetrics
+  ]);
   const totalTrades = useMemo<MetricValue>(() => {
     const keys = ['trade_count', 'trades', 'total_trades', 'execution_count', 'executions'];
     const performanceValue = resolveMetricValue(performanceSummary, keys);
@@ -2099,9 +2126,7 @@ function StrategyDetailPanel({
             <div className={styles.metaItem}>
               <span className={styles.metaLabel}>Total Triggers</span>
               <span className={styles.metaValue}>
-                {totalTriggers !== null && totalTriggers !== undefined
-                  ? formatNumber(totalTriggers, 0)
-                  : formatNumber(resolveMetricValue(performanceSummary, ['trigger_count', 'total_triggers']), 0)}
+                {formatNumber(totalTriggers, 0)}
               </span>
             </div>
             <div className={styles.metaItem}>
