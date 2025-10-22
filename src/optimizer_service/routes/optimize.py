@@ -20,6 +20,7 @@ except ImportError:  # pragma: no cover - pyarrow not installed
     ds = None  # type: ignore[assignment]
 
 from .. import combinations_store
+from ..chunk_utils import extract_chunk_combinations, normalise_chunk_payload
 from ..metadata import describe_dom_storage, list_dom_symbols
 from ..models import OptimizerJobRequest, OptimizerParameterSpace
 from ..plan_store import (
@@ -543,6 +544,11 @@ async def list_parameter_groups(request: Request) -> OptimizerParameterGroupsRes
 
 def _extract_combinations(report: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     combinations: list[Mapping[str, Any]] = []
+    chunk_payload = normalise_chunk_payload(report.get("chunks"))
+    if chunk_payload:
+        chunk_combos = extract_chunk_combinations(chunk_payload)
+        if chunk_combos:
+            return chunk_combos
     direct = report.get("combinations")
     if isinstance(direct, Sequence):
         combinations = [combo for combo in direct if isinstance(combo, Mapping)]
@@ -564,13 +570,9 @@ def _extract_combinations(report: Mapping[str, Any]) -> list[Mapping[str, Any]]:
         return combinations
     metrics = report.get("metrics")
     if isinstance(metrics, Mapping):
-        metrics_combos = metrics.get("combinations")
-        if isinstance(metrics_combos, Sequence):
-            combinations = [combo for combo in metrics_combos if isinstance(combo, Mapping)]
-        if not combinations:
-            uri = metrics.get("combinations_uri")
-            if isinstance(uri, str) and uri:
-                combinations = load_streamed_combinations(uri)
+        uri = metrics.get("combinations_uri")
+        if isinstance(uri, str) and uri:
+            combinations = load_streamed_combinations(uri)
     return combinations
 
 

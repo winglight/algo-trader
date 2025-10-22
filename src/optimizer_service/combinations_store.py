@@ -20,6 +20,8 @@ except ImportError:  # pragma: no cover - pyarrow not installed
     pa = None  # type: ignore[assignment]
     pq = None  # type: ignore[assignment]
 
+from .chunk_utils import extract_chunk_combinations, normalise_chunk_payload
+
 __all__ = [
     "OPTIMIZER_DATA_ROOT",
     "delete_plan_data",
@@ -258,6 +260,13 @@ def _resolve_combinations(
         return list(combinations)
     if not isinstance(result, Mapping):
         return []
+
+    chunk_payload = normalise_chunk_payload(result.get("chunks"))
+    if chunk_payload:
+        chunk_combos = extract_chunk_combinations(chunk_payload)
+        if chunk_combos:
+            return chunk_combos
+
     direct = result.get("combinations")
     if isinstance(direct, Sequence):
         resolved_direct = [dict(entry) for entry in direct if isinstance(entry, Mapping)]

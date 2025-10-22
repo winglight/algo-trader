@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Mapping, Sequence
 from uuid import uuid4
 
 from . import combinations_store
+from .chunk_utils import extract_chunk_combinations, normalise_chunk_payload
 from .streaming_sink import load_streamed_combinations
 
 __all__ = [
@@ -320,7 +321,7 @@ class OptimizerPlanStore:
                 if not isinstance(details_payload, Mapping):
                     details_payload = result.get("metrics")
                 details = dict(details_payload or {})
-                chunk_payload = _normalise_chunks(result.get("chunks"))
+                chunk_payload = normalise_chunk_payload(result.get("chunks"))
                 report_payload: dict[str, Any] = {
                     "summary": summary,
                     "combinations": combinations,
@@ -543,7 +544,7 @@ class OptimizerPlanStore:
             if snapshot.result.combinations_uri:
                 payload_dict["combinations_uri"] = snapshot.result.combinations_uri
             chunk_meta = snapshot.metadata.get("_chunks")
-            chunk_payload = _normalise_chunks(chunk_meta)
+            chunk_payload = normalise_chunk_payload(chunk_meta)
             if chunk_payload:
                 payload_dict["chunks"] = chunk_payload
             payload = payload_dict
@@ -576,6 +577,7 @@ class OptimizerPlanStore:
             if isinstance(legacy_metrics, Mapping):
                 metrics_map = dict(legacy_metrics)
         combinations_payload = result.get("combinations")
+        chunk_payload = normalise_chunk_payload(result.get("chunks"))
         if isinstance(combinations_payload, Sequence):
             combo_list = [
                 dict(combo) if isinstance(combo, Mapping) else combo
@@ -583,9 +585,8 @@ class OptimizerPlanStore:
             ]
         else:
             combo_list = []
-        chunk_payload = _normalise_chunks(result.get("chunks"))
         if not combo_list and chunk_payload:
-            chunk_combos = _extract_chunk_combinations(chunk_payload)
+            chunk_combos = extract_chunk_combinations(chunk_payload)
             if chunk_combos:
                 combo_list = chunk_combos
         candidate_uris = _collect_candidate_combination_uris(result, metrics_map, chunk_payload)
@@ -672,50 +673,6 @@ def _safe_float(value: Any) -> float | None:
         return float(value)
     except (TypeError, ValueError):
         return None
-
-
-def _normalise_chunks(value: Any) -> dict[str, Any] | None:
-    if not isinstance(value, Mapping):
-        return None
-
-    def _convert(entry: Any) -> Any:
-        if isinstance(entry, Mapping):
-            return {str(key): _convert(val) for key, val in entry.items()}
-        if isinstance(entry, Sequence) and not isinstance(entry, (str, bytes, bytearray)):
-            return [_convert(item) for item in entry]
-        if isinstance(entry, datetime):
-            return entry.isoformat()
-        return entry
-
-    return _convert(value)
-
-
-def _extract_chunk_combinations(chunk_payload: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-    combos: list[Mapping[str, Any]] = []
-    staging = chunk_payload.get("staging")
-    if isinstance(staging, Mapping):
-        staging_combos = staging.get("combinations")
-        if isinstance(staging_combos, Sequence):
-            combos.extend(
-                dict(entry)
-                for entry in staging_combos
-                if isinstance(entry, Mapping)
-            )
-    if combos:
-        return combos
-    results = chunk_payload.get("results")
-    if isinstance(results, Mapping):
-        for entry in results.values():
-            if not isinstance(entry, Mapping):
-                continue
-            chunk_combos = entry.get("combinations")
-            if isinstance(chunk_combos, Sequence):
-                combos.extend(
-                    dict(item) for item in chunk_combos if isinstance(item, Mapping)
-                )
-    return combos
-
-
 def _collect_candidate_combination_uris(
     result: Mapping[str, Any],
     metrics: Mapping[str, Any],
