@@ -12,7 +12,8 @@ const aliasEntries = [
   ['@router/', 'router/'],
   ['@services/', 'services/'],
   ['@store/', 'store/'],
-  ['@styles/', 'styles/']
+  ['@styles/', 'styles/'],
+  ['@utils/', 'utils/']
 ];
 
 const resolveWithExtension = (filePath) => {

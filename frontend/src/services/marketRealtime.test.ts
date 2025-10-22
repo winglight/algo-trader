@@ -515,6 +515,86 @@ await (async () => {
   assert(bar.volume === 123, 'normalized bar should retain volume');
 })();
 
+await (async () => {
+  const dispatched: AnyAction[] = [];
+  const dispatch: AppDispatch = ((action: Parameters<AppDispatch>[0]) => {
+    if (typeof action === 'function') {
+      throw new Error('Thunk actions are not supported in this test harness');
+    }
+    dispatched.push(action as AnyAction);
+    return action;
+  }) as AppDispatch;
+
+  const client = new MarketRealtimeClient({
+    dispatch,
+    tokenProvider: () => 'token',
+    symbolProvider: () => 'MNQM4',
+    timeframeProvider: () => '1m'
+  });
+
+  const duplicateBars = [
+    {
+      timestamp: '2024-05-01T12:00:00Z',
+      open: 14789.5,
+      high: 14795.75,
+      low: 14788.25,
+      close: 14794,
+      volume: 123
+    },
+    {
+      timestamp: '2024-05-01T12:00:00+00:00',
+      open: 14789.5,
+      high: 14795.75,
+      low: 14788.25,
+      close: 14794,
+      volume: 123
+    }
+  ];
+
+  const result = (client as unknown as {
+    ingestAckSnapshot: (payload: unknown) => {
+      depthApplied: boolean;
+      tickerApplied: boolean;
+      barApplied: boolean;
+      historyApplied: boolean;
+    };
+  }).ingestAckSnapshot({
+    snapshots: {
+      kline: {
+        symbol: 'MNQM4',
+        timeframe: '1m',
+        items: duplicateBars
+      }
+    }
+  });
+
+  assert(
+    result.historyApplied,
+    'historical snapshot should be applied when kline items are provided'
+  );
+
+  const action = dispatched.find((item) => item?.type === 'market/setMarketKlineSnapshot');
+  if (!action) {
+    throw new Error('historical snapshot ingestion should dispatch setMarketKlineSnapshot');
+  }
+  const snapshot = action.payload;
+  if (!snapshot) {
+    throw new Error('setMarketKlineSnapshot action should include payload');
+  }
+
+  assert(Array.isArray(snapshot.bars), 'historical snapshot should include bars array');
+  assert(
+    snapshot.bars.length === 1,
+    'historical snapshot should deduplicate bars with equivalent timestamps'
+  );
+  const [dedupedBar] = snapshot.bars;
+  assert(dedupedBar, 'historical snapshot should include at least one bar');
+  assert(
+    dedupedBar.timestamp === '2024-05-01T12:00:00.000Z',
+    'historical bar timestamp should be normalized to UTC'
+  );
+})();
+
 void (async () => {
   const dispatched: AnyAction[] = [];
   const dispatch: AppDispatch = ((action: Parameters<AppDispatch>[0]) => {
