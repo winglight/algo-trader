@@ -36,7 +36,7 @@ class RepositoryWithIds:
 
 @pytest.mark.anyio("asyncio")
 async def test_complete_task_persists_combinations_and_cleanup(tmp_path, monkeypatch) -> None:
-    pytest.importorskip("pyarrow")
+    pyarrow = pytest.importorskip("pyarrow")
     from pyarrow import parquet as pq
 
     repository = RepositoryWithIds()
@@ -56,44 +56,63 @@ async def test_complete_task_persists_combinations_and_cleanup(tmp_path, monkeyp
 
     report = await store.run_plan(plan.id, job_id="job-123")
 
-    combinations = [
+    source_rows = [
         {
-            "index": 1,
-            "parameters": {"alpha": 0.1},
-            "score": 0.88,
-            "metrics": {
-                "sharpe_ratio": 1.2,
-                "max_drawdown": -0.05,
-                "total_return": 0.25,
-                "win_rate": 0.6,
-                "horizon_statistics": {
-                    "5m": {"average_return": 0.02, "total_return": 0.14},
-                    "1h": {"average_return": 0.03, "total_return": 0.30},
-                },
-            },
+            "plan_id": plan.id,
+            "task_id": report.task_id,
+            "job_id": "job-123",
+            "combination_index": 1,
+            "parameters_json": json.dumps({"alpha": 0.1}),
+            "metric_score": 0.88,
+            "metric_hit_rate": 0.6,
+            "metric_sharpe_ratio": 1.2,
+            "metric_total_return": 0.25,
+            "summary_best_score": 0.95,
+            "summary_successful_combinations": 2,
+            "summary_tested_combinations": 2,
+            "summary_best_sharpe": 1.2,
+            "summary_best_max_drawdown": -0.05,
+            "task_best_score": 0.95,
+            "5m-average_return": 0.02,
+            "1h-total_return": 0.30,
         },
         {
-            "index": 2,
-            "parameters": {"alpha": 0.2},
-            "metrics": {
-                "sharpe_ratio": 1.0,
-                "max_drawdown": -0.03,
-                "total_return": 0.35,
-                "win_rate": 0.55,
-                "horizon_statistics": {
-                    "5m": {"average_return": 0.018, "total_return": 0.12},
-                    "1h": {"average_return": 0.028, "total_return": 0.24},
-                },
-            },
+            "plan_id": plan.id,
+            "task_id": report.task_id,
+            "job_id": "job-123",
+            "combination_index": 2,
+            "parameters_json": json.dumps({"alpha": 0.2}),
+            "metric_score": 0.8,
+            "metric_sharpe_ratio": 1.0,
+            "metric_total_return": 0.35,
+            "summary_best_score": 0.95,
+            "summary_successful_combinations": 2,
+            "summary_tested_combinations": 2,
+            "summary_best_sharpe": 1.2,
+            "summary_best_max_drawdown": -0.05,
+            "task_best_score": 0.95,
+            "5m-average_return": 0.018,
+            "1h-total_return": 0.24,
         },
     ]
+
+    source_path = tmp_path / "aggregated.parquet"
+    pq.write_table(pyarrow.Table.from_pylist(source_rows), source_path)
 
     result = {
         "summary": {
             "best_score": 0.95,
-            "combination_count": len(combinations),
+            "best_sharpe": 1.2,
+            "best_max_drawdown": -0.05,
+            "tested_combinations": 2,
+            "successful_combinations": 2,
+            "combination_count": 2,
         },
-        "combinations": combinations,
+        "horizons": {
+            "5m": {"average_return": 0.02},
+            "1h": {"total_return": 0.3},
+        },
+        "combinations_uri": source_path.as_uri(),
         "completed_at": datetime.now(timezone.utc),
     }
 
@@ -130,7 +149,7 @@ async def test_complete_task_persists_combinations_and_cleanup(tmp_path, monkeyp
 
 @pytest.mark.anyio("asyncio")
 async def test_complete_task_preserves_zero_metric_summary(tmp_path, monkeypatch) -> None:
-    pytest.importorskip("pyarrow")
+    pyarrow = pytest.importorskip("pyarrow")
     from pyarrow import parquet as pq
 
     repository = RepositoryWithIds()
@@ -150,24 +169,36 @@ async def test_complete_task_preserves_zero_metric_summary(tmp_path, monkeypatch
 
     report = await store.run_plan(plan.id, job_id="job-zero")
 
+    source_rows = [
+        {
+            "plan_id": plan.id,
+            "task_id": report.task_id,
+            "job_id": "job-zero",
+            "combination_index": 1,
+            "parameters_json": json.dumps({"alpha": 0.1}),
+            "metric_sharpe_ratio": 0.0,
+            "metric_max_drawdown": 0.0,
+            "summary_best_sharpe": 0.0,
+            "summary_best_max_drawdown": 0.0,
+            "summary_successful_combinations": 1,
+            "summary_tested_combinations": 1,
+        }
+    ]
+
+    source_path = tmp_path / "zero.parquet"
+    pq.write_table(pyarrow.Table.from_pylist(source_rows), source_path)
+
     result = {
         "summary": {
-            "sharpe_ratio": 0.0,
-            "max_drawdown": 0.0,
-            "combination_count": 1,
+            "best_sharpe": 0.0,
+            "best_max_drawdown": 0.0,
             "best_score": 0.0,
+            "tested_combinations": 1,
+            "successful_combinations": 1,
+            "combination_count": 1,
         },
-        "combinations": [
-            {
-                "index": 1,
-                "parameters": {"alpha": 0.1},
-                "metrics": {
-                    "sharpe_ratio": 0.0,
-                    "max_drawdown": 0.0,
-                },
-            }
-        ],
         "samples": 1,
+        "combinations_uri": source_path.as_uri(),
         "completed_at": datetime.now(timezone.utc),
     }
 
@@ -250,6 +281,11 @@ async def test_complete_task_appends_and_merges_chunks(tmp_path, monkeypatch) ->
 
     report = await store.run_plan(plan.id, job_id="chunk-job")
 
+    first_combination = {
+        "index": 1,
+        "parameters": {"alpha": 0.1},
+        "metrics": {"sharpe_ratio": 1.0},
+    }
     first_result = {
         "summary": {
             "best_score": 0.5,
@@ -257,16 +293,32 @@ async def test_complete_task_appends_and_merges_chunks(tmp_path, monkeypatch) ->
             "successful_combinations": 1,
             "combination_count": 1,
         },
-        "combinations": [
-            {
-                "index": 1,
-                "parameters": {"alpha": 0.1},
-                "metrics": {"sharpe_ratio": 1.0},
-            }
-        ],
+        "combinations": [first_combination],
         "chunk_index": 1,
         "chunk_count": 2,
         "completed_at": datetime.now(timezone.utc),
+        "chunks": {
+            "count": 2,
+            "completed": 1,
+            "completed_chunks": [1],
+            "results": {
+                "1": {
+                    "summary": {"best_score": 0.5},
+                    "samples": 1,
+                    "completed_at": datetime.now(timezone.utc).isoformat(),
+                    "combinations": [first_combination],
+                }
+            },
+            "staging": {
+                "summary": {
+                    "best_score": 0.5,
+                    "tested_combinations": 1,
+                    "successful_combinations": 1,
+                },
+                "samples": 1,
+                "combinations": [first_combination],
+            },
+        },
     }
 
     await store.complete_task(
@@ -288,6 +340,20 @@ async def test_complete_task_appends_and_merges_chunks(tmp_path, monkeypatch) ->
     final_path = chunk_dir / f"{report.task_id}.parquet"
     assert not final_path.exists()
 
+    interim_reports = await store.list_reports(plan.id)
+    interim_report = next(item for item in interim_reports if item.task_id == report.task_id)
+    assert interim_report.runtime is not None
+    chunks_runtime = interim_report.runtime.get("chunks") if interim_report.runtime else None
+    assert isinstance(chunks_runtime, dict)
+    assert chunks_runtime.get("completed") == 1
+    assert chunks_runtime.get("results", {}).get("1", {}).get("summary", {}).get("best_score") == pytest.approx(0.5)
+
+    second_combination = {
+        "index": 2,
+        "parameters": {"alpha": 0.2},
+        "metrics": {"sharpe_ratio": 1.5},
+        "score": 0.8,
+    }
     second_result = {
         "summary": {
             "best_score": 0.8,
@@ -295,17 +361,38 @@ async def test_complete_task_appends_and_merges_chunks(tmp_path, monkeypatch) ->
             "successful_combinations": 2,
             "combination_count": 2,
         },
-        "combinations": [
-            {
-                "index": 2,
-                "parameters": {"alpha": 0.2},
-                "metrics": {"sharpe_ratio": 1.5},
-                "score": 0.8,
-            }
-        ],
+        "combinations": [second_combination],
         "chunk_index": 2,
         "chunk_count": 2,
         "completed_at": datetime.now(timezone.utc),
+        "chunks": {
+            "count": 2,
+            "completed": 2,
+            "completed_chunks": [1, 2],
+            "results": {
+                "1": {
+                    "summary": {"best_score": 0.5},
+                    "samples": 1,
+                    "completed_at": datetime.now(timezone.utc).isoformat(),
+                    "combinations": [first_combination],
+                },
+                "2": {
+                    "summary": {"best_score": 0.8},
+                    "samples": 1,
+                    "completed_at": datetime.now(timezone.utc).isoformat(),
+                    "combinations": [second_combination],
+                },
+            },
+            "staging": {
+                "summary": {
+                    "best_score": 0.8,
+                    "tested_combinations": 2,
+                    "successful_combinations": 2,
+                },
+                "samples": 2,
+                "combinations": [first_combination, second_combination],
+            },
+        },
     }
 
     await store.complete_task(
@@ -340,6 +427,19 @@ async def test_complete_task_appends_and_merges_chunks(tmp_path, monkeypatch) ->
     assert stored_report.state == "completed"
     assert stored_report.report is not None
     assert stored_report.report["summary"]["successful_combinations"] == 2
+    assert stored_report.runtime is not None
+    chunks_runtime = stored_report.runtime.get("chunks") if stored_report.runtime else None
+    assert isinstance(chunks_runtime, dict)
+    assert chunks_runtime.get("completed") == 2
+    assert chunks_runtime.get("results", {}).get("2", {}).get("summary", {}).get("best_score") == pytest.approx(0.8)
+
+    await store.startup()
+    reloaded_reports = await store.list_reports(plan.id)
+    reloaded_report = next(item for item in reloaded_reports if item.task_id == report.task_id)
+    assert reloaded_report.runtime is not None
+    reloaded_chunks = reloaded_report.runtime.get("chunks") if reloaded_report.runtime else None
+    assert isinstance(reloaded_chunks, dict)
+    assert reloaded_chunks.get("completed") == 2
 
 
 def test_write_task_combinations_accepts_parquet_uri(tmp_path) -> None:
