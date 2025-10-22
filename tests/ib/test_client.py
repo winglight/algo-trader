@@ -1062,6 +1062,43 @@ def test_commission_report_event_emits_update():
     assert update.message and update.message["commissionReport"]["commission"] == pytest.approx(0.75)
 
 
+def test_commission_report_event_with_standalone_report():
+    client = IBAsyncClient(IBGatewaySettings())
+    updates: list[TradeUpdate] = []
+    client._dispatch_trade_update = updates.append  # type: ignore[assignment]
+
+    status = SimpleNamespace(orderId="2001", status="Filled")
+    order = SimpleNamespace(orderId="2001")
+    contract = SimpleNamespace(conId=8, symbol="CL", secType="FUT", currency="USD")
+    trade = SimpleNamespace(
+        orderStatus=status,
+        order=order,
+        contract=contract,
+        commissionReport=None,
+    )
+
+    fill = SimpleNamespace(
+        execution=SimpleNamespace(orderId=2001, price=82.5, shares=1),
+        commissionReport=None,
+    )
+
+    commission_report = SimpleNamespace(
+        commission=0.42,
+        realizedPNL=1.23,
+        unrealizedPNL=0.0,
+        currency="USD",
+    )
+
+    client._on_commission_report_event(trade, fill, commission_report)
+
+    assert updates, "Standalone commission report should dispatch an update"
+    update = updates[-1]
+    assert update.ib_order_id == 2001
+    assert update.commission == pytest.approx(0.42)
+    assert update.realized_pnl == pytest.approx(1.23)
+    assert update.message and update.message["commissionReport"]["commission"] == pytest.approx(0.42)
+
+
 def test_commission_report_event_ignores_missing_values():
     client = IBAsyncClient(IBGatewaySettings())
     updates: list[TradeUpdate] = []
