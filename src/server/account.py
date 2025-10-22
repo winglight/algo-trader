@@ -121,10 +121,7 @@ class AccountServiceClient:
         timeout: float = 5.0,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
-        normalized = base_url.rstrip("/")
-        if normalized.lower().endswith("/account"):
-            normalized = normalized[: -len("/account")]
-        self._base_url = normalized or "/"
+        self._base_url = self.normalize_base_url(base_url)
         self._timeout = timeout
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
@@ -135,6 +132,18 @@ class AccountServiceClient:
         if self._client is not None:
             await self._client.aclose()
             self._client = None
+
+    @property
+    def base_url(self) -> str:
+        """Return the normalized base URL for the downstream service."""
+
+        return self._base_url
+
+    async def reset(self) -> None:
+        """Close the cached client and transport so the instance can be reused."""
+
+        await self.aclose()
+        self._transport = None
 
     async def fetch_summary(self, *, refresh: bool = False) -> AccountSummaryResponse:
         """Fetch the latest account summary snapshot."""
@@ -244,3 +253,10 @@ class AccountServiceClient:
         if detail is None:
             detail = f"Account service responded with status {response.status_code}"
         return detail
+
+    @staticmethod
+    def normalize_base_url(base_url: str) -> str:
+        normalized = base_url.rstrip("/")
+        if normalized.lower().endswith("/account"):
+            normalized = normalized[: -len("/account")]
+        return normalized or "/"
