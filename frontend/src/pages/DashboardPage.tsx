@@ -70,7 +70,7 @@ import {
 import styles from './DashboardPage.module.css';
 import { resetOrderCreation } from '@store/slices/ordersSlice';
 import { resetRiskRuleSave } from '@store/slices/riskSlice';
-import { resetStrategySave } from '@store/slices/strategiesSlice';
+import { resetStrategySave, selectStrategy } from '@store/slices/strategiesSlice';
 import { setMonitorActive as setMonitorActiveAction } from '@store/slices/monitorSlice';
 import type { UpsertRiskRuleInput } from '@services/riskApi';
 import { computeRiskTargets } from '../utils/riskDefaults';
@@ -1050,6 +1050,7 @@ function DashboardPage() {
     (strategy: typeof strategies[number]) => {
       setStrategyDetailId(strategy.id);
       setStrategyModalOpen(true);
+      dispatch(selectStrategy(strategy.id));
       void dispatch(loadStrategyPerformance({ strategyId: strategy.id, period: 'day', page: 1, pageSize: 50 }));
       void dispatch(loadStrategyMetrics({ strategyId: strategy.id }));
     },
