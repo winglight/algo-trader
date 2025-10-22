@@ -171,8 +171,6 @@ export interface StrategyMetricsParams {
 export interface StrategyCandlesParams {
   strategyId: number | string;
   interval?: string;
-  dom?: boolean;
-  trend?: boolean;
 }
 
 export interface StrategyConfigResponsePayload {
@@ -237,11 +235,13 @@ export interface StrategyRuntimeResponsePayload {
 }
 
 export interface StrategyCandlesResponse {
+  symbol?: string | null;
   interval?: string | null;
+  interval_seconds?: number | string | null;
+  duration_seconds?: number | string | null;
+  refreshed_at?: string | null;
   candles?: Array<Record<string, unknown>> | null;
   signals?: Array<Record<string, unknown>> | null;
-  trend?: Array<Record<string, unknown>> | null;
-  dom?: Array<Record<string, unknown>> | null;
 }
 
 export interface StrategySummaryUpdateResponse {
@@ -907,17 +907,20 @@ const mapCandlesSnapshot = (payload: StrategyCandlesResponse): StrategyCandlesSn
     signals.push(formatted);
   }
 
-  const trendSource = Array.isArray(payload.trend) ? payload.trend : [];
-  const trend = trendSource
-    .map((entry) => mapPerformancePoint(entry))
-    .filter((entry): entry is StrategyPerformancePoint => Boolean(entry));
+  const symbol = typeof payload.symbol === 'string' ? payload.symbol : null;
+  const intervalSeconds = toNumber(payload.interval_seconds);
+  const durationSeconds = toNumber(payload.duration_seconds);
+  const refreshedAtRaw = typeof payload.refreshed_at === 'string' ? payload.refreshed_at : null;
+  const refreshedAt = refreshedAtRaw ? normalizeTimestampToUtc(refreshedAtRaw) : null;
 
   return {
+    symbol,
     interval,
+    intervalSeconds: intervalSeconds ?? null,
+    durationSeconds: durationSeconds ?? null,
+    refreshedAt,
     candles,
-    signals,
-    trend: trend.length ? trend : undefined,
-    dom: Array.isArray(payload.dom) ? payload.dom : undefined
+    signals
   };
 };
 
@@ -1497,12 +1500,6 @@ export const fetchStrategyCandles = async (
   const searchParams = new URLSearchParams();
   if (params.interval) {
     searchParams.set('interval', params.interval);
-  }
-  if (params.dom) {
-    searchParams.set('dom', 'true');
-  }
-  if (params.trend) {
-    searchParams.set('trend', 'true');
   }
   const query = searchParams.toString();
   const endpoint = `/strategy/${strategyKey}/candles${query ? `?${query}` : ''}`;
