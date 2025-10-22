@@ -714,6 +714,29 @@ class MarketDataService:
                 owners[owner_key] = previous_count + 1
                 owner_added = previous_count == 0
                 config.contract = existing_handle.contract or existing_config.contract
+                existing_sec_type = (existing_config.sec_type or "STK").upper()
+                current_sec_type = (config.sec_type or "STK").upper()
+                if current_sec_type == "STK":
+                    metadata_sources: list[Mapping[str, Any]] = []
+                    existing_metadata = existing_config.metadata
+                    if isinstance(existing_metadata, Mapping):
+                        metadata_sources.append(existing_metadata)
+                    new_metadata = config.metadata
+                    if isinstance(new_metadata, Mapping):
+                        metadata_sources.append(new_metadata)
+                    merged_metadata: dict[str, Any] = {}
+                    for metadata in metadata_sources:
+                        merged_metadata.update(metadata)
+                    contract = existing_handle.contract or existing_config.contract
+                    contract_sec_type = _string_upper(getattr(contract, "secType", None))
+                    sec_type_hint = contract_sec_type or (
+                        existing_sec_type if existing_sec_type != "STK" else None
+                    )
+                    config.sec_type = _infer_security_type(
+                        config.symbol,
+                        sec_type_hint,
+                        merged_metadata,
+                    )
                 if _config_signature(existing_config) == _config_signature(config):
                     disable_requested = (
                         existing_config.enable_dom and not config.enable_dom
@@ -2240,6 +2263,7 @@ class MarketDataService:
         enriched.setdefault("timestamp", payload.get("timestamp"))
         enriched.setdefault("symbol", handle.config.symbol)
         enriched.setdefault("subscription_id", handle.config.subscription_id)
+        enriched.setdefault("sec_type", handle.config.sec_type)
         return enriched
 
     async def _publish(self, channel: str, payload: Mapping[str, Any]) -> None:
