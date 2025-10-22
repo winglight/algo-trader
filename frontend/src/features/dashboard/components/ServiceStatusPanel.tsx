@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import clsx from 'clsx';
-import PanelCard from './PanelCard';
 import styles from './ServiceStatusPanel.module.css';
 import {
   SystemApiError,
@@ -111,7 +110,25 @@ function ServiceStatusPanel() {
   const [countdown, setCountdown] = useState<number | null>(null);
   const [restartStates, setRestartStates] = useState<Record<string, ServiceRestartState>>({});
   const [expandedServices, setExpandedServices] = useState<Record<string, boolean>>({});
+  const [isOpen, setIsOpen] = useState<boolean>(false);
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const socketHandleRef = useRef<WebSocketSubscription | null>(null);
+
+  const closeDropdown = useCallback(() => {
+    setIsOpen(false);
+  }, []);
+
+  const toggleDropdown = useCallback(() => {
+    setIsOpen((value) => !value);
+  }, []);
+
+  const onlineCount = useMemo(() => services.filter((service) => service.status === 'online').length, [
+    services
+  ]);
+  const offlineCount = useMemo(() => Math.max(services.length - onlineCount, 0), [
+    services.length,
+    onlineCount
+  ]);
 
   useEffect(() => {
     tokenRef.current = token;
@@ -146,6 +163,33 @@ function ServiceStatusPanel() {
     }
     setLoading(false);
   }, []);
+
+  useEffect(() => {
+    if (!isOpen) {
+      return;
+    }
+
+    const handleDocumentClick = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (target && containerRef.current?.contains(target)) {
+        return;
+      }
+      closeDropdown();
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        closeDropdown();
+      }
+    };
+
+    document.addEventListener('mousedown', handleDocumentClick);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleDocumentClick);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [closeDropdown, isOpen]);
 
   const handleSocketMessage = useCallback(
     (raw: string) => {
@@ -182,6 +226,7 @@ function ServiceStatusPanel() {
       setServices([]);
       setFetchError('未登录，无法获取服务状态');
       setLoading(false);
+      closeDropdown();
       socketHandleRef.current?.dispose();
       socketHandleRef.current = null;
       return;
@@ -355,35 +400,67 @@ function ServiceStatusPanel() {
     setLoading(true);
   }, [loading, manualCooldown]);
 
+  const dropdownId = useId();
+  const manualRefreshDisabled = loading || manualCooldown > 0;
+  const isInitialLoading = loading && services.length === 0;
+
   return (
-    <PanelCard
-      title="服务状态"
-      actions={[
-        {
-          label: '刷新',
-          onClick: handleManualRefresh,
-          disabled: loading || manualCooldown > 0
-        }
-      ]}
-    >
-      <div className={styles.panel}>
-        <div className={styles.list}>
-          {fetchError && !loading ? <div className={styles.fetchError}>{fetchError}</div> : null}
-          {countdown != null ? (
-            <div className={styles.refreshMeta}>下次刷新约 {countdown}s</div>
-          ) : null}
-          {manualCooldown > 0 ? (
-            <div className={styles.refreshMeta}>手动刷新冷却中（{manualCooldown}s）</div>
-          ) : null}
-          {services.length === 0 && !loading && !fetchError ? (
-            <div className={styles.empty}>暂无托管服务</div>
-          ) : null}
-          {services.map((service, index) => {
-            const restartInfo = service.restart;
-            const restartState = restartStates[service.name];
-            const restartButtonLabel = restartState?.status === 'loading' ? '重启中…' : '重启服务';
-            const restartButtonClass = clsx(
-              styles.restartButton,
+    <div className={styles.dropdownContainer} ref={containerRef}>
+      <button
+        type="button"
+        className={clsx(styles.triggerButton, isOpen && styles.triggerButtonActive)}
+        onClick={toggleDropdown}
+        aria-haspopup="menu"
+        aria-expanded={isOpen}
+        aria-controls={dropdownId}
+        aria-label="服务状态"
+      >
+        <span className={clsx(styles.countSegment, styles.countSegmentPositive)}>
+          <span className={styles.countArrow} aria-hidden="true">
+            ▲
+          </span>
+          <span className={styles.countValue}>{onlineCount}</span>
+        </span>
+        <span className={styles.countDivider} aria-hidden="true" />
+        <span className={clsx(styles.countSegment, styles.countSegmentNegative)}>
+          <span className={styles.countArrow} aria-hidden="true">
+            ▼
+          </span>
+          <span className={styles.countValue}>{offlineCount}</span>
+        </span>
+      </button>
+      {isOpen ? (
+        <div className={styles.dropdown} id={dropdownId} role="menu">
+          <div className={styles.dropdownHeader}>
+            <div className={styles.dropdownTitle}>服务状态</div>
+            <button
+              type="button"
+              className={clsx(styles.refreshButton, manualRefreshDisabled && styles.refreshButtonDisabled)}
+              onClick={handleManualRefresh}
+              disabled={manualRefreshDisabled}
+            >
+              {loading && manualCooldown === 0 ? '同步中…' : '刷新'}
+            </button>
+          </div>
+          <div className={styles.dropdownBody}>
+            {fetchError && !loading ? <div className={styles.fetchError}>{fetchError}</div> : null}
+            {countdown != null ? (
+              <div className={styles.metaLine}>下次刷新约 {countdown}s</div>
+            ) : null}
+            {manualCooldown > 0 ? (
+              <div className={styles.metaLine}>手动刷新冷却中（{manualCooldown}s）</div>
+            ) : null}
+            {isInitialLoading ? <div className={styles.loading}>正在加载服务状态…</div> : null}
+            {services.length === 0 && !loading && !fetchError ? (
+              <div className={styles.empty}>暂无托管服务</div>
+            ) : null}
+            <div className={styles.serviceList}>
+              {services.map((service, index) => {
+                const restartInfo = service.restart;
+                const restartState = restartStates[service.name];
+                const restartButtonLabel = restartState?.status === 'loading' ? '重启中…' : '重启服务';
+                const restartButtonClass = clsx(
+                  styles.restartButton,
               restartState?.status === 'loading' && styles.restartButtonLoading
             );
             const restartDetail = restartState?.detail ?? describeRestartResult(restartState?.result ?? null);
@@ -408,11 +485,11 @@ function ServiceStatusPanel() {
             const metadataEntries = Object.entries(service.metadata ?? {});
             const isExpanded = expandedServices[service.name] ?? false;
             const detailId = `service-details-${index}`;
-            return (
-              <div
-                key={service.name}
-                className={clsx(styles.serviceItem, isExpanded && styles.serviceItemExpanded)}
-              >
+                return (
+                  <div
+                    key={service.name}
+                    className={clsx(styles.serviceItem, isExpanded && styles.serviceItemExpanded)}
+                  >
                 <button
                   type="button"
                   className={clsx(styles.serviceRow, isExpanded && styles.serviceRowActive)}
@@ -505,11 +582,13 @@ function ServiceStatusPanel() {
                   </div>
                 ) : null}
               </div>
-            );
-          })}
+                );
+              })}
+            </div>
+          </div>
         </div>
-      </div>
-    </PanelCard>
+      ) : null}
+    </div>
   );
 }
 
