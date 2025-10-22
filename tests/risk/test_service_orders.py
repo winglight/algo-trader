@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import pytest
 
 from src.orders.models import OrderSide, OrderSource
+from src.risk.engine import PositionRiskContext
 from src.risk.models import RiskAction, RiskActionType, RiskEvent, RiskEventLevel, RiskRule
 from src.risk_service.service import RiskService
 from src.risk_service.state import RiskStateStore
@@ -27,7 +28,12 @@ class _StubOrdersClient:
         return {"order": {"id": "test"}}
 
 
-def _sample_event(quantity: float = 1.0, symbol: str = "ES") -> RiskEvent:
+def _sample_event(
+    quantity: float = 1.0,
+    symbol: str = "ES",
+    *,
+    action_type: RiskActionType = RiskActionType.REDUCE_POSITION,
+) -> RiskEvent:
     return RiskEvent(
         rule_id="risk-rule",
         symbol=symbol,
@@ -37,7 +43,7 @@ def _sample_event(quantity: float = 1.0, symbol: str = "ES") -> RiskEvent:
         metrics=None,
         actions=(
             RiskAction(
-                action=RiskActionType.REDUCE_POSITION,
+                action=action_type,
                 symbol=symbol,
                 side=OrderSide.SELL,
                 quantity=quantity,
@@ -77,7 +83,7 @@ async def test_risk_service_dispatches_orders_when_actions_present(
     assert not service._order_queue
     stored_rule = service.engine.get_rule("risk-rule")
     assert stored_rule is not None
-    assert not stored_rule.enabled
+    assert stored_rule.enabled
 
 
 @pytest.mark.anyio("asyncio")
@@ -99,6 +105,40 @@ async def test_risk_service_retries_orders_on_transient_failure(
     assert len(client.submissions) == 1
     assert client.submissions[0].quantity == pytest.approx(2.0)
     assert not service._order_queue
+
+
+@pytest.mark.anyio("asyncio")
+async def test_risk_service_deactivates_rule_after_close_event(
+    risk_settings_factory,
+) -> None:
+    client = _StubOrdersClient()
+    service = RiskService(settings=risk_settings_factory(), orders_client=client)
+    rule = RiskRule(
+        id="risk-rule",
+        symbol="ES",
+        notes="ES Max Exposure Limit",
+        rule_type="exposure",
+    )
+    service.engine.upsert_rule(rule)
+
+    close_event = _sample_event(action_type=RiskActionType.CLOSE_POSITION)
+
+    def _mock_evaluate_position(_: PositionRiskContext) -> tuple[RiskEvent, ...]:
+        return (close_event,)
+
+    service.engine.evaluate_position = _mock_evaluate_position  # type: ignore[method-assign]
+
+    context = PositionRiskContext(symbol="ES", quantity=5.0, avg_cost=100.0)
+
+    events = await service.evaluate_position(context)
+
+    assert events == (close_event,)
+    assert client.submissions
+    assert not service._order_queue
+
+    stored_rule = service.engine.get_rule("risk-rule")
+    assert stored_rule is not None
+    assert not stored_rule.enabled
 
 
 @pytest.mark.anyio("asyncio")
