@@ -1,4 +1,5 @@
 import asyncio
+from unittest.mock import AsyncMock
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -7,6 +8,7 @@ from src.database.engine import create_async_engine, create_session_factory
 from src.database.settings import DatabaseSettings
 from src.orders.models import OrderSide
 from src.risk.strategy_manager import StrategyOrderRequest
+from src.server.market_data import MarketDataServiceUnavailable
 from src.strategy.registry import StrategyConfigModel
 from src.strategy.resources import StrategyServiceResources
 from src.strategy.repository import (
@@ -272,11 +274,28 @@ def test_strategy_routes_persist_configuration() -> None:
         assert "calendar" in performance_body
 
         candles_response = client.get(
-            f"/strategies/{record_id}/candles", params={"interval": "5m", "trend": "true"}
+            f"/strategies/{record_id}/candles", params={"interval": "5m"}
         )
         assert candles_response.status_code == 200
         candles_body = candles_response.json()
-        assert "candles" in candles_body
+        assert candles_body["symbol"] == "NQZ4"
+        candle_payload = candles_body["candles"]
+        assert candle_payload["interval"] == "5m"
+        assert candle_payload["symbol"] == "NQZ4"
+        assert "dom" not in candle_payload
+        assert "trend" not in candle_payload
+
+        performance_service = resources.performance_service
+        assert performance_service is not None
+        original_get_candles = performance_service.get_candles
+        performance_service.get_candles = AsyncMock(
+            side_effect=MarketDataServiceUnavailable("market data unavailable")
+        )
+        try:
+            unavailable = client.get(f"/strategies/{record_id}/candles")
+            assert unavailable.status_code == 503
+        finally:
+            performance_service.get_candles = original_get_candles
 
         detail_after_updates = client.get(f"/strategies/{record_id}")
         assert detail_after_updates.status_code == 200

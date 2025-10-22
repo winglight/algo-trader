@@ -25,6 +25,10 @@ from .runner import StrategyRunner
 from .base import BaseStrategy, StrategyError, StrategyManager, StrategyRegistrationError
 from .resources import StrategyServiceResources
 from ..risk.strategy_manager import StrategyRiskConfig
+from ..server.market_data import (
+    MarketDataServiceResponseError,
+    MarketDataServiceUnavailable,
+)
 
 __all__ = ["router", "include_routes"]
 
@@ -1269,28 +1273,52 @@ async def get_strategy_candles(
     strategy_id: int,
     request: Request,
     interval: str = Query("5m", description="Requested candle interval"),
-    dom: bool = Query(False, description="Include DOM ladder data"),
-    trend: bool = Query(False, description="Include derived trend series"),
 ) -> dict[str, Any]:
     repository = _get_repository(request)
     performance = _get_performance(request)
 
     record = await _require_strategy_record(repository, strategy_id)
     runtime_name = record.name
+    symbol = _resolve_record_symbol(record)
+    market_endpoint = getattr(request.app.state, "market_data_endpoint", None)
 
-    candles = await performance.get_candles(
-        record.id,
-        interval=interval,
-        include_dom=dom,
-        include_trend=trend,
-    )
+    try:
+        candles = await performance.get_candles(
+            record.id,
+            symbol=symbol,
+            interval=interval,
+            market_data_endpoint=market_endpoint,
+        )
+    except MarketDataServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except MarketDataServiceResponseError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
 
     return {
         "strategy_id": strategy_id,
         "id": record.id,
         "name": runtime_name,
+        "symbol": symbol,
         "candles": candles,
     }
+
+
+def _resolve_record_symbol(record: StrategyRecord) -> str | None:
+    symbol = (record.primary_symbol or "").strip()
+    if symbol:
+        return symbol
+    parameters = record.parameters or {}
+    candidate = parameters.get("symbol") or parameters.get("instrument")
+    if candidate is None:
+        return None
+    text = str(candidate).strip()
+    return text or None
 
 
 def include_routes(app) -> None:
