@@ -22,6 +22,7 @@
     "src/services/strategyRealtime.integration.test.ts",
     "src/utils/timezone.test.ts",
     "src/utils/dateTime.test.ts",
+    "src/store/thunks/initializeDashboard.test.ts",
     "src/store/thunks/optimizer.domCoverage.test.ts",
     "src/store/thunks/optimizerPlans.test.ts",
     "src/store/slices/ordersSlice.test.ts",

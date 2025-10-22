@@ -135,6 +135,56 @@ const normalizePositionsWithSymbols = (
   return mutated ? normalized : positions;
 };
 
+const normaliseSymbolCandidate = (value: string | null | undefined): string | null => {
+  if (typeof value !== 'string') {
+    return null;
+  }
+  const trimmed = value.trim();
+  return trimmed ? trimmed : null;
+};
+
+const pickFirstSymbol = <T extends { symbol?: string | null }>(items: T[]): string | null => {
+  for (const item of items) {
+    const candidate = normaliseSymbolCandidate(item?.symbol);
+    if (candidate) {
+      return candidate;
+    }
+  }
+  return null;
+};
+
+interface InitialSymbolInput {
+  preferredSymbol: string | null;
+  symbols: SymbolInfo[];
+  positions: PositionItem[];
+  orders: DashboardData['orders'];
+  strategies: DashboardData['strategies'];
+}
+
+const resolveInitialSymbol = ({
+  preferredSymbol,
+  symbols,
+  positions,
+  orders,
+  strategies
+}: InitialSymbolInput): string | null => {
+  const candidates: Array<string | null> = [
+    normaliseSymbolCandidate(preferredSymbol),
+    pickFirstSymbol(positions),
+    pickFirstSymbol(orders),
+    pickFirstSymbol(strategies),
+    normaliseSymbolCandidate(symbols[0]?.symbol)
+  ];
+
+  for (const candidate of candidates) {
+    if (candidate) {
+      return candidate;
+    }
+  }
+
+  return null;
+};
+
 export interface DashboardInitializationPayload {
   snapshot: DashboardData;
   user: SessionUser;
@@ -230,10 +280,12 @@ export const initializeDashboard = createAsyncThunk<DashboardInitializationPaylo
 
     let symbols: SymbolInfo[] = [];
     let timeframes: TimeframeOption[] = [];
+    let directoryPreferredSymbol: string | null = null;
     try {
       const directory = await fetchMarketDirectory(token);
       symbols = directory.symbols;
       timeframes = ensureAllowedTimeframes(directory.timeframes);
+      directoryPreferredSymbol = directory.preferredSymbol ?? null;
     } catch (error) {
       console.warn('加载行情目录失败，将使用默认周期选项：', error);
     }
@@ -244,14 +296,18 @@ export const initializeDashboard = createAsyncThunk<DashboardInitializationPaylo
       timeframes = ensureAllowedTimeframes(timeframes);
     }
 
-    const candidateSymbol =
-      symbols[0]?.symbol ??
-      positions[0]?.symbol ??
-      orders[0]?.symbol ??
-      strategies[0]?.symbol ??
-      null;
+    const selectedSymbol = resolveInitialSymbol({
+      preferredSymbol: directoryPreferredSymbol,
+      symbols,
+      positions,
+      orders,
+      strategies
+    });
 
-    symbols = ensureSymbolList(symbols, candidateSymbol);
+    const ensuredSymbol =
+      selectedSymbol ?? directoryPreferredSymbol ?? symbols[0]?.symbol ?? null;
+
+    symbols = ensureSymbolList(symbols, ensuredSymbol);
 
     const normalizedPositions = normalizePositionsWithSymbols(positions, symbols);
     if (normalizedPositions !== positions) {
@@ -260,7 +316,6 @@ export const initializeDashboard = createAsyncThunk<DashboardInitializationPaylo
 
     thunkAPI.dispatch(setPositions(positions));
 
-    const selectedSymbol = candidateSymbol ?? symbols[0]?.symbol ?? null;
     const selectedTimeframe =
       timeframes.find((item) => item.value === preferredDefaultTimeframe)?.value ??
       timeframes[0]?.value ??
@@ -313,3 +368,7 @@ export const initializeDashboard = createAsyncThunk<DashboardInitializationPaylo
     return { snapshot, user, notificationsOverview };
   }
 );
+
+export const __TESTING__ = {
+  resolveInitialSymbol
+};
