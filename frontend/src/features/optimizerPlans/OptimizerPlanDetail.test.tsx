@@ -69,6 +69,7 @@ const plan: OptimizerPlan = {
 const report: OptimizerPlanReport = {
   taskId: 'task-1',
   state: 'completed',
+  jobId: null,
   createdAt: '2024-06-14T00:10:00.000Z',
   completedAt: '2024-06-14T00:15:00.000Z',
   report: {},
@@ -94,7 +95,11 @@ const report: OptimizerPlanReport = {
         }
       }
     }
-  ]
+  ],
+  summary: {},
+  combinationsUri: null,
+  chunks: null,
+  lastProgress: null
 };
 
 interface LegacyCombinationSummaryItem {
