@@ -35,7 +35,7 @@ interface WebSocketEventPayload {
   action?: string;
 }
 
-const DEFAULT_POLL_INTERVAL = 15000;
+const DEFAULT_POLL_INTERVAL = 2500;
 
 export interface AccountRealtimeDependencies {
   subscribeAccount: typeof subscribeAccount;
@@ -239,6 +239,7 @@ export class AccountRealtimeClient {
         });
       }
     }, this.pollIntervalMs);
+    void this.pollOnce();
   }
 
   private stopPolling() {
