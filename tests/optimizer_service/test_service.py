@@ -13,7 +13,12 @@ from src.optimizer_service import (
     OptimizerService,
     OptimizerServiceSettings,
 )
-from src.optimizer_service.models import OptimizerJobResult, OptimizerParameterSpace
+from src.optimizer_service.models import (
+    OptimizerJobEntity,
+    OptimizerJobResult,
+    OptimizerJobSnapshot,
+    OptimizerParameterSpace,
+)
 from src.optimizer_service.plan_store import OptimizerPlanStore
 from src.optimizer_service.routes.optimize import (
     _SIMULATOR_STRATEGY_ID,
@@ -72,6 +77,26 @@ class StubEngine(OptimizerEngine):
             completed_at=datetime.now(timezone.utc),
         )
 
+
+class RecordingRepository:
+    def __init__(self) -> None:
+        self.created: list[OptimizerJobSnapshot] = []
+        self.updated: list[OptimizerJobSnapshot] = []
+        self._counter = 0
+
+    async def create(self, record: OptimizerJobEntity) -> OptimizerJobEntity:
+        self._counter += 1
+        if record.id is None:
+            record.id = f"job-{self._counter}"
+        self.created.append(record.snapshot())
+        return record
+
+    async def update(self, record: OptimizerJobEntity) -> OptimizerJobEntity:
+        self.updated.append(record.snapshot())
+        return record
+
+    async def list_jobs(self) -> list[OptimizerJobEntity]:
+        return []
 
 class InMemoryPlanRepository:
     def __init__(self) -> None:
@@ -240,11 +265,20 @@ async def test_chunked_job_requires_all_chunks_before_completion() -> None:
     interim = await service.get_job(snapshot.id)
     assert interim is not None
     assert interim.status is OptimizerJobStatus.RUNNING
-    assert interim.metadata.get("_chunks", {}).get("completed") == 1
+    chunk_meta = interim.metadata.get("_chunks", {})
+    assert chunk_meta.get("completed") == 1
     progress_detail = interim.metadata.get("_last_progress")
     assert isinstance(progress_detail, Mapping)
     assert progress_detail.get("chunk") == 1
     assert progress_detail.get("chunks") == 2
+    progress_map = chunk_meta.get("progress", {})
+    assert progress_map.get("1", {}).get("chunk") == 1
+    staging = chunk_meta.get("staging")
+    assert isinstance(staging, Mapping)
+    assert staging.get("samples") == 2
+    assert staging.get("summary", {}).get("tested_combinations") == 2
+    results_meta = chunk_meta.get("results", {})
+    assert results_meta.get("1", {}).get("samples") == 2
 
     second = await service.queue.dequeue()
     await service.handle_queue_message(second)
@@ -260,9 +294,54 @@ async def test_chunked_job_requires_all_chunks_before_completion() -> None:
     assert completed.result.summary["score"] == pytest.approx(2.0)
     assert completed.result.samples == 4
     assert len(completed.result.combinations) == 4
-    assert completed.metadata.get("_chunks", {}).get("completed") == 2
+    chunk_meta = completed.metadata.get("_chunks", {})
+    assert chunk_meta.get("completed") == 2
+    progress_map = chunk_meta.get("progress", {})
+    assert progress_map.get("1", {}).get("chunk") == 1
+    assert progress_map.get("2", {}).get("chunk") == 2
+    staging = chunk_meta.get("staging", {})
+    assert staging.get("summary", {}).get("tested_combinations") == 4
+    assert len(staging.get("combinations", [])) == 4
     assert "_last_progress" not in completed.metadata
     assert service.queue.size() == 0
+
+
+@pytest.mark.anyio("asyncio")
+async def test_chunk_metadata_persisted_to_repository() -> None:
+    engine = ChunkingEngine()
+    repository = RecordingRepository()
+    settings = OptimizerServiceSettings(
+        chunk_combination_threshold=1, chunk_max_combinations=2
+    )
+    service = OptimizerService(
+        settings=settings, engine=engine, repository=repository
+    )
+    request = OptimizerJobRequest(
+        strategy_id="mean-reversion",
+        parameter_space=OptimizerParameterSpace(
+            base={"alpha": [0.1, 0.2, 0.3, 0.4]},
+            features={},
+        ),
+        metadata={"window": 30},
+        plan_id="plan-progress",
+    )
+
+    await service.submit_job(request)
+
+    first = await service.queue.dequeue()
+    await service.handle_queue_message(first)
+    await service.queue.ack(first.id)
+
+    assert repository.updated, "expected repository to persist chunk metadata"
+    stored = repository.updated[-1]
+    assert stored.status is OptimizerJobStatus.RUNNING
+    chunk_meta = stored.metadata.get("_chunks", {})
+    assert chunk_meta.get("completed") == 1
+    assert chunk_meta.get("progress", {}).get("1", {}).get("chunk") == 1
+    staging = chunk_meta.get("staging", {})
+    assert staging.get("summary", {}).get("tested_combinations") == 2
+    assert chunk_meta.get("results", {}).get("1", {}).get("samples") == 2
+
 
 @pytest.mark.anyio("asyncio")
 async def test_worker_processes_job_and_publishes_progress() -> None:
