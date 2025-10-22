@@ -1,7 +1,7 @@
 import { resolveWsUrl } from './config.js';
 
 export const MANAGED_WS_HEARTBEAT_INTERVAL_MS = 30000;
-const DEBUG_LOGGING_ENABLED = import.meta.env.DEV;
+const DEBUG_LOGGING_ENABLED = Boolean(import.meta?.env?.DEV);
 
 const AUTH_FAILURE_CLOSE_CODES = new Set([1008, 4401, 4403]);
 const AUTH_FAILURE_REASON_PATTERN = /token (?:expired|invalid)|authentication failed/i;

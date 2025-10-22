@@ -14,7 +14,8 @@ export default defineConfig({
       '@store': path.resolve(__dirname, 'src/store'),
       '@styles': path.resolve(__dirname, 'src/styles'),
       '@features': path.resolve(__dirname, 'src/features'),
-      '@services': path.resolve(__dirname, 'src/services')
+      '@services': path.resolve(__dirname, 'src/services'),
+      '@utils': path.resolve(__dirname, 'src/utils')
     }
   },
   server: {
