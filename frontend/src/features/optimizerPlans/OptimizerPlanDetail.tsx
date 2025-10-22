@@ -1,17 +1,15 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
 import type {
   OptimizerPlan,
   OptimizerPlanCombinationAggregate,
-  OptimizerPlanCombinationAggregateEntry,
   OptimizerPlanCombinationFieldValue,
   OptimizerPlanDetailReportView,
   OptimizerPlanReport,
   OptimizerPlanReportChunkEntry
 } from './types';
-import type { OptimizerCombinationResult, OptimizerMetricSet } from '@features/optimizer/types';
+import type { OptimizerMetricSet } from '@features/optimizer/types';
 import type { RequestStatus } from '@store/slices/optimizerSlice';
-import { downloadCombinationsAsCsv, downloadCombinationsAsJson } from '@features/optimizer/utils/export';
-import { downloadStreamedCombinationsDataset } from '@services/optimizerApi';
+import { downloadStreamedCombinationsDataset, fetchStreamedCombinationsPage } from '@services/optimizerApi';
 import { useAppSelector } from '@store/hooks';
 import { usePlanRangeStats } from './usePlanRangeStats';
 import styles from './OptimizerPlanDetail.module.css';
@@ -46,7 +44,20 @@ interface CombinationAggregatesRequestOptions {
 
 const PAGE_SIZE = 10;
 
-const CombinationTableRows = lazy(() => import('./OptimizerPlanCombinationTableRows'));
+import CombinationTableRowsSsr from './OptimizerPlanCombinationTableRows';
+
+const CombinationTableRowsLazy = lazy(() => import('./OptimizerPlanCombinationTableRows'));
+
+const CombinationTableRows = (props: ComponentProps<typeof CombinationTableRowsSsr>) => {
+  const isBrowser =
+    typeof window !== 'undefined' && typeof (window as Window & typeof globalThis).document !== 'undefined';
+  const isJsdom =
+    typeof navigator !== 'undefined' && /jsdom/i.test((navigator as Navigator & { userAgent?: string }).userAgent ?? '');
+  if (!isBrowser || isJsdom) {
+    return <CombinationTableRowsSsr {...props} />;
+  }
+  return <CombinationTableRowsLazy {...props} />;
+};
 
 const formatTimestamp = (value: string | null): string => {
   if (!value) {
@@ -190,25 +201,6 @@ const buildMetricSet = (
   score: pickMetricValue(source, ['score'])
 });
 
-const toExportableCombination = (
-  entry: OptimizerPlanCombinationAggregateEntry
-): OptimizerCombinationResult => {
-  const horizons: Record<string, OptimizerMetricSet> = {};
-  for (const [horizon, metrics] of Object.entries(entry.horizons)) {
-    horizons[horizon] = buildMetricSet(metrics);
-  }
-  const baseMetrics = buildMetricSet(entry.metrics);
-  return {
-    index: entry.combinationIndex ?? 0,
-    feature: entry.feature,
-    parameters: entry.parameters,
-    metrics: {
-      ...baseMetrics,
-      horizons
-    }
-  };
-};
-
 const formatStatNumber = (value: number | null): string => {
   return value != null && Number.isFinite(value) ? value.toLocaleString() : '--';
 };
@@ -290,18 +282,6 @@ function OptimizerPlanDetail({
 }: OptimizerPlanDetailProps) {
   const token = useAppSelector((state) => state.auth?.token ?? null);
   const reports = useMemo(() => reportViews.map((view) => view.report), [reportViews]);
-  const combinationEntries = combinationAggregates?.entries ?? [];
-  const metricFields = combinationAggregates?.metrics ?? [];
-  const rawSummaryFields = combinationAggregates?.summaryFields ?? [];
-  const horizonFieldMap = combinationAggregates?.horizonFields ?? {};
-  const horizonKeys = useMemo(() => {
-    return Object.keys(horizonFieldMap)
-      .filter((key) => Array.isArray(horizonFieldMap[key]) && horizonFieldMap[key].length > 0)
-      .sort((a, b) => a.localeCompare(b, 'en', { numeric: true, sensitivity: 'base' }));
-  }, [horizonFieldMap]);
-  const summaryFields = useMemo(() => {
-    return rawSummaryFields.filter((field) => !EXCLUDED_SUMMARY_FIELDS.has(normalizeFieldKey(field)));
-  }, [rawSummaryFields]);
   const baseParameters = plan ? formatBaseParameters(plan.parameters.base) : [];
   const featureParameters = plan ? formatFeatureParameters(plan.parameters.features) : [];
   const isActive = plan?.isActive === true;
@@ -314,8 +294,12 @@ function OptimizerPlanDetail({
   const [hasRequestedCombinations, setHasRequestedCombinations] = useState(false);
   const [isTableLoading, setIsTableLoading] = useState(false);
   const [tableError, setTableError] = useState<string | null>(null);
-  const [chunkDownloadState, setChunkDownloadState] = useState<Record<number, boolean>>({});
-  const [chunkDownloadError, setChunkDownloadError] = useState<Record<number, string | null>>({});
+  const [downloadBusyMap, setDownloadBusyMap] = useState<Record<string, boolean>>({});
+  const [downloadErrorMap, setDownloadErrorMap] = useState<Record<string, string | null>>({});
+  const [streamedCombinationAggregate, setStreamedCombinationAggregate] =
+    useState<OptimizerPlanCombinationAggregate | null>(null);
+  const lastStreamedCombinationRef = useRef<OptimizerPlanCombinationAggregate | null>(null);
+  const combinationRequestAbortRef = useRef<AbortController | null>(null);
   const lastRequestedOptionsRef = useRef<CombinationAggregatesRequestOptions | null>(null);
 
   const {
@@ -347,6 +331,39 @@ function OptimizerPlanDetail({
     return report.completedAt == null;
   });
 
+  const planCombinationsUri = useMemo(() => {
+    const activeView = reportViews.find((view) => view.report.taskId === activeReport?.taskId);
+    if (activeView?.effectiveCombinationsUri) {
+      return activeView.effectiveCombinationsUri;
+    }
+    for (const view of reportViews) {
+      if (view.effectiveCombinationsUri) {
+        return view.effectiveCombinationsUri;
+      }
+      const chunkWithUri = view.chunks.find((chunk) => chunk.combinationsUri);
+      if (chunkWithUri?.combinationsUri) {
+        return chunkWithUri.combinationsUri;
+      }
+    }
+    return null;
+  }, [activeReport?.taskId, reportViews]);
+
+  const useStreamedCombinations = Boolean(token && planCombinationsUri);
+  const previousPlanUriRef = useRef<string | null>(planCombinationsUri ?? null);
+
+  useEffect(() => {
+    if (previousPlanUriRef.current === planCombinationsUri) {
+      return;
+    }
+    previousPlanUriRef.current = planCombinationsUri ?? null;
+    if (!planCombinationsUri) {
+      setStreamedCombinationAggregate(null);
+      lastStreamedCombinationRef.current = null;
+      return;
+    }
+    setStreamedCombinationAggregate(null);
+  }, [planCombinationsUri]);
+
   useEffect(() => {
     setIsMetricsExpanded(false);
     setIsParametersExpanded(false);
@@ -357,24 +374,45 @@ function OptimizerPlanDetail({
     setHasRequestedCombinations(false);
     setIsTableLoading(false);
     setTableError(null);
-    setChunkDownloadState({});
-    setChunkDownloadError({});
+    setDownloadBusyMap({});
+    setDownloadErrorMap({});
+    setStreamedCombinationAggregate(null);
+    lastStreamedCombinationRef.current = null;
+    combinationRequestAbortRef.current?.abort();
+    combinationRequestAbortRef.current = null;
     lastRequestedOptionsRef.current = null;
-  }, [plan?.id]);
+    previousPlanUriRef.current = planCombinationsUri ?? null;
+  }, [plan?.id, planCombinationsUri]);
 
   useEffect(() => {
-    if (!combinationAggregates) {
+    return () => {
+      combinationRequestAbortRef.current?.abort();
+    };
+  }, []);
+
+  const effectiveCombinationAggregate = useMemo(() => {
+    if (useStreamedCombinations) {
+      return streamedCombinationAggregate ?? lastStreamedCombinationRef.current ?? combinationAggregates ?? null;
+    }
+    return combinationAggregates ?? null;
+  }, [combinationAggregates, streamedCombinationAggregate, useStreamedCombinations]);
+
+  useEffect(() => {
+    if (!effectiveCombinationAggregate) {
       return;
     }
-    const limit = combinationAggregates.limit > 0 ? combinationAggregates.limit : tablePageSize;
+    const limit = effectiveCombinationAggregate.limit > 0 ? effectiveCombinationAggregate.limit : tablePageSize;
     if (limit !== tablePageSize) {
       setTablePageSize(limit);
     }
-    const nextPage = limit > 0 ? Math.floor(combinationAggregates.offset / limit) + 1 : 1;
+    const nextPage = limit > 0 ? Math.floor(effectiveCombinationAggregate.offset / limit) + 1 : 1;
     if (Number.isFinite(nextPage) && nextPage > 0 && nextPage !== tablePage) {
       setTablePage(nextPage);
     }
-    const nextSort = parseSortStateFromAggregate(combinationAggregates.sortBy, combinationAggregates.sortOrder);
+    const nextSort = parseSortStateFromAggregate(
+      effectiveCombinationAggregate.sortBy,
+      effectiveCombinationAggregate.sortOrder
+    );
     if (nextSort) {
       const currentKey = tableSortState ? buildSortKeyFromState(tableSortState) : null;
       const nextKey = buildSortKeyFromState(nextSort);
@@ -382,9 +420,12 @@ function OptimizerPlanDetail({
         setTableSortState(nextSort);
       }
     }
-  }, [combinationAggregates, tablePage, tablePageSize, tableSortState]);
+  }, [effectiveCombinationAggregate, tablePage, tablePageSize, tableSortState]);
 
   useEffect(() => {
+    if (useStreamedCombinations) {
+      return;
+    }
     if (!hasRequestedCombinations && combinationAggregatesStatus === 'idle') {
       return;
     }
@@ -401,7 +442,8 @@ function OptimizerPlanDetail({
   }, [
     combinationAggregatesStatus,
     combinationAggregatesError,
-    hasRequestedCombinations
+    hasRequestedCombinations,
+    useStreamedCombinations
   ]);
 
   const buildCurrentRequestOptions = useCallback((): CombinationAggregatesRequestOptions => {
@@ -416,9 +458,6 @@ function OptimizerPlanDetail({
 
   const requestCombinationAggregates = useCallback(
     (options?: CombinationAggregatesRequestOptions) => {
-      if (!onRefreshCombinationAggregates) {
-        return Promise.resolve();
-      }
       const base = buildCurrentRequestOptions();
       const payload: CombinationAggregatesRequestOptions = {
         ...base,
@@ -436,8 +475,64 @@ function OptimizerPlanDetail({
       if (payload.pageSize && payload.pageSize !== tablePageSize) {
         setTablePageSize(payload.pageSize);
       }
-      setIsTableLoading(true);
       setTableError(null);
+
+      if (useStreamedCombinations) {
+        if (!token || !planCombinationsUri) {
+          setIsTableLoading(false);
+          setTableError('缺少可查询的组合数据地址');
+          return Promise.resolve();
+        }
+        setIsTableLoading(true);
+        combinationRequestAbortRef.current?.abort();
+        const controller = new AbortController();
+        combinationRequestAbortRef.current = controller;
+        const limit = payload.pageSize;
+        const offset =
+          payload.page && payload.pageSize
+            ? (Math.max(1, payload.page) - 1) * Math.max(1, payload.pageSize)
+            : payload.page === 1
+              ? 0
+              : undefined;
+        return fetchStreamedCombinationsPage(token, planCombinationsUri, {
+          limit,
+          offset,
+          sortBy: payload.sortKey,
+          order: payload.sortOrder,
+          signal: controller.signal
+        })
+          .then((result) => {
+            setStreamedCombinationAggregate(result);
+            lastStreamedCombinationRef.current = result;
+            setIsTableLoading(false);
+            setTableError(null);
+            if (combinationRequestAbortRef.current === controller) {
+              combinationRequestAbortRef.current = null;
+            }
+          })
+          .catch((error) => {
+            if (error instanceof DOMException && error.name === 'AbortError') {
+              if (combinationRequestAbortRef.current === controller) {
+                combinationRequestAbortRef.current = null;
+              }
+              return;
+            }
+            setIsTableLoading(false);
+            const message = error instanceof Error ? error.message : '加载组合结果失败';
+            setTableError(message);
+            if (combinationRequestAbortRef.current === controller) {
+              combinationRequestAbortRef.current = null;
+            }
+            throw error;
+          });
+      }
+
+      if (!onRefreshCombinationAggregates) {
+        setIsTableLoading(false);
+        return Promise.resolve();
+      }
+
+      setIsTableLoading(true);
       try {
         const result = onRefreshCombinationAggregates(payload);
         if (result && typeof (result as Promise<unknown>).then === 'function') {
@@ -453,10 +548,55 @@ function OptimizerPlanDetail({
     [
       buildCurrentRequestOptions,
       onRefreshCombinationAggregates,
+      planCombinationsUri,
       tablePage,
-      tablePageSize
+      tablePageSize,
+      token,
+      useStreamedCombinations
     ]
   );
+
+  const combinationEntries = effectiveCombinationAggregate?.entries ?? [];
+  const displayCombinationEntries = useMemo(() => {
+    if (!tableSortState) {
+      return combinationEntries;
+    }
+    const entries = [...combinationEntries];
+    const direction = tableSortState.direction === 'asc' ? 1 : -1;
+    const resolveValue = (entry: OptimizerPlanCombinationAggregate['entries'][number]) => {
+      if (tableSortState.type === 'metric') {
+        if (tableSortState.field === 'score') {
+          return entry.score ?? null;
+        }
+        return entry.metrics[tableSortState.field] ?? null;
+      }
+      if (tableSortState.type === 'summary') {
+        return entry.summary[tableSortState.field] ?? null;
+      }
+      const horizonMetrics = entry.horizons[tableSortState.horizon] ?? {};
+      return horizonMetrics[tableSortState.field] ?? null;
+    };
+    entries.sort((a, b) => {
+      const left = toNumericValue(resolveValue(a)) ?? Number.NEGATIVE_INFINITY;
+      const right = toNumericValue(resolveValue(b)) ?? Number.NEGATIVE_INFINITY;
+      if (left === right) {
+        return 0;
+      }
+      return direction * (left - right);
+    });
+    return entries;
+  }, [combinationEntries, tableSortState]);
+  const metricFields = effectiveCombinationAggregate?.metrics ?? [];
+  const rawSummaryFields = effectiveCombinationAggregate?.summaryFields ?? [];
+  const horizonFieldMap = effectiveCombinationAggregate?.horizonFields ?? {};
+  const horizonKeys = useMemo(() => {
+    return Object.keys(horizonFieldMap)
+      .filter((key) => Array.isArray(horizonFieldMap[key]) && horizonFieldMap[key].length > 0)
+      .sort((a, b) => a.localeCompare(b, 'en', { numeric: true, sensitivity: 'base' }));
+  }, [horizonFieldMap]);
+  const summaryFields = useMemo(() => {
+    return rawSummaryFields.filter((field) => !EXCLUDED_SUMMARY_FIELDS.has(normalizeFieldKey(field)));
+  }, [rawSummaryFields]);
 
   const handleToggleMetrics = () => {
     setIsMetricsExpanded((previous) => !previous);
@@ -571,27 +711,78 @@ function OptimizerPlanDetail({
     return latest;
   }, [combinationEntries]);
 
-  const exportableCombinations = useMemo<OptimizerCombinationResult[]>(() => {
-    return combinationEntries.map((entry) => toExportableCombination(entry));
-  }, [combinationEntries]);
-
   const hasCombinationAggregates = combinationEntries.length > 0;
   const isSummaryLoading = isTableLoading;
   const isSummaryFailed = Boolean(tableError);
 
-  const handleExportJson = () => {
-    if (!plan || !hasCombinationAggregates) {
+  const buildDownloadBusyKey = (
+    scope: 'plan' | 'chunk',
+    format: 'json' | 'csv',
+    index?: number
+  ): string => (scope === 'plan' ? `plan-${format}` : `chunk-${index ?? 'unknown'}-${format}`);
+
+  const buildDownloadScopeKey = (scope: 'plan' | 'chunk', index?: number): string =>
+    scope === 'plan' ? 'plan' : `chunk-${index ?? 'unknown'}`;
+
+  const handleDownloadDataset = async ({
+    scope,
+    format,
+    uri,
+    chunkIndex
+  }: {
+    scope: 'plan' | 'chunk';
+    format: 'json' | 'csv';
+    uri: string | null;
+    chunkIndex?: number;
+  }) => {
+    if (!plan) {
       return;
     }
-    downloadCombinationsAsJson(exportableCombinations, `${plan.id}-combinations.json`);
+    const scopeKey = buildDownloadScopeKey(scope, chunkIndex);
+    if (!uri) {
+      setDownloadErrorMap((previous) => ({ ...previous, [scopeKey]: '无可下载的数据' }));
+      return;
+    }
+    if (!token) {
+      setDownloadErrorMap((previous) => ({ ...previous, [scopeKey]: '缺少访问令牌' }));
+      return;
+    }
+    const busyKey = buildDownloadBusyKey(scope, format, chunkIndex);
+    setDownloadBusyMap((previous) => ({ ...previous, [busyKey]: true }));
+    setDownloadErrorMap((previous) => ({ ...previous, [scopeKey]: null }));
+    try {
+      const result = await downloadStreamedCombinationsDataset(token, uri, {
+        format,
+        chunk: scope === 'chunk' ? chunkIndex : undefined
+      });
+      const blobUrl = URL.createObjectURL(result.blob);
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      const fallbackName =
+        result.filename ??
+        `${plan.id}-${scope === 'plan' ? 'combinations' : `chunk-${chunkIndex ?? 'all'}`}.${
+          format === 'csv' ? 'csv' : 'json'
+        }`;
+      link.download = fallbackName;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(blobUrl);
+      if (scope === 'chunk') {
+        void requestCombinationAggregates(lastRequestedOptionsRef.current ?? buildCurrentRequestOptions());
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '下载失败';
+      setDownloadErrorMap((previous) => ({ ...previous, [scopeKey]: message }));
+    } finally {
+      setDownloadBusyMap((previous) => ({ ...previous, [busyKey]: false }));
+    }
   };
 
-  const handleExportCsv = () => {
-    if (!plan || !hasCombinationAggregates) {
-      return;
-    }
-    downloadCombinationsAsCsv(exportableCombinations, `${plan.id}-combinations.csv`);
-  };
+  const planDownloadUri = planCombinationsUri;
+  const planJsonBusy = Boolean(downloadBusyMap[buildDownloadBusyKey('plan', 'json')]);
+  const planCsvBusy = Boolean(downloadBusyMap[buildDownloadBusyKey('plan', 'csv')]);
+  const planDownloadError = downloadErrorMap[buildDownloadScopeKey('plan')] ?? null;
 
   const handleSort = (candidate: CombinationSortCandidate) => {
     const current = tableSortState;
@@ -622,9 +813,9 @@ function OptimizerPlanDetail({
     });
   };
 
-  const totalCombinations = combinationAggregates?.total ?? 0;
-  const remoteLimit = combinationAggregates?.limit ?? tablePageSize;
-  const remoteOffset = combinationAggregates?.offset ?? (tablePage - 1) * tablePageSize;
+  const totalCombinations = effectiveCombinationAggregate?.total ?? 0;
+  const remoteLimit = effectiveCombinationAggregate?.limit ?? tablePageSize;
+  const remoteOffset = effectiveCombinationAggregate?.offset ?? (tablePage - 1) * tablePageSize;
   const displayPage = remoteLimit > 0 ? Math.floor(remoteOffset / remoteLimit) + 1 : tablePage;
   const totalPages = remoteLimit > 0 ? Math.ceil(totalCombinations / remoteLimit) : 0;
   const pageStartItem = totalCombinations === 0 ? 0 : Math.min(totalCombinations, remoteOffset + 1);
@@ -736,46 +927,6 @@ function OptimizerPlanDetail({
       return `${Math.round(value)}%`;
     }
     return `${value.toFixed(1)}%`;
-  };
-
-  const handleDownloadChunk = async (entry: OptimizerPlanReportChunkEntry) => {
-    if (!plan || !entry.combinationsUri) {
-      setChunkDownloadError((previous) => ({
-        ...previous,
-        [entry.index]: entry.combinationsUri ? null : '无可下载的数据'
-      }));
-      return;
-    }
-    if (!token) {
-      setChunkDownloadError((previous) => ({
-        ...previous,
-        [entry.index]: '缺少访问令牌'
-      }));
-      return;
-    }
-    setChunkDownloadState((previous) => ({ ...previous, [entry.index]: true }));
-    setChunkDownloadError((previous) => ({ ...previous, [entry.index]: null }));
-    try {
-      const result = await downloadStreamedCombinationsDataset(token, entry.combinationsUri, {
-        format: 'json',
-        chunk: entry.index
-      });
-      const blobUrl = URL.createObjectURL(result.blob);
-      const link = document.createElement('a');
-      link.href = blobUrl;
-      link.download =
-        result.filename ?? `${plan.id}-chunk-${entry.index}.${result.contentType?.includes('csv') ? 'csv' : 'json'}`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      URL.revokeObjectURL(blobUrl);
-      setChunkDownloadState((previous) => ({ ...previous, [entry.index]: false }));
-      void requestCombinationAggregates(lastRequestedOptionsRef.current ?? buildCurrentRequestOptions());
-    } catch (error) {
-      setChunkDownloadState((previous) => ({ ...previous, [entry.index]: false }));
-      const message = error instanceof Error ? error.message : '下载失败';
-      setChunkDownloadError((previous) => ({ ...previous, [entry.index]: message }));
-    }
   };
 
   return (
@@ -1112,18 +1263,22 @@ function OptimizerPlanDetail({
                 <button
                   type="button"
                   className={styles.actionButton}
-                  onClick={handleExportJson}
-                  disabled={!hasCombinationAggregates}
+                  onClick={() =>
+                    handleDownloadDataset({ scope: 'plan', format: 'json', uri: planDownloadUri })
+                  }
+                  disabled={planJsonBusy || !planDownloadUri}
                 >
-                  导出 JSON
+                  {planJsonBusy ? '下载中...' : '下载 JSON'}
                 </button>
                 <button
                   type="button"
                   className={styles.actionButton}
-                  onClick={handleExportCsv}
-                  disabled={!hasCombinationAggregates}
+                  onClick={() =>
+                    handleDownloadDataset({ scope: 'plan', format: 'csv', uri: planDownloadUri })
+                  }
+                  disabled={planCsvBusy || !planDownloadUri}
                 >
-                  导出 CSV
+                  {planCsvBusy ? '下载中...' : '下载 CSV'}
                 </button>
                 <span className={styles.statusLabel}>
                   {isSummaryLoading
@@ -1132,6 +1287,9 @@ function OptimizerPlanDetail({
                       ? `共 ${formatStatNumber(totalCombinations)} 条`
                       : '暂无数据'}
                 </span>
+                {planDownloadError ? (
+                  <span className={styles.chunkError}>{planDownloadError}</span>
+                ) : null}
               </div>
             </div>
             <div
@@ -1156,8 +1314,14 @@ function OptimizerPlanDetail({
                 ) : (
                   <ul className={styles.chunkList}>
                     {chunkEntries.map((entry) => {
-                      const downloading = Boolean(chunkDownloadState[entry.index]);
-                      const errorMessage = chunkDownloadError[entry.index] ?? null;
+                      const jsonBusy = Boolean(
+                        downloadBusyMap[buildDownloadBusyKey('chunk', 'json', entry.index)]
+                      );
+                      const csvBusy = Boolean(
+                        downloadBusyMap[buildDownloadBusyKey('chunk', 'csv', entry.index)]
+                      );
+                      const errorMessage =
+                        downloadErrorMap[buildDownloadScopeKey('chunk', entry.index)] ?? null;
                       return (
                         <li key={entry.index} className={styles.chunkItem}>
                           <div className={styles.chunkHeader}>
@@ -1183,10 +1347,32 @@ function OptimizerPlanDetail({
                             <button
                               type="button"
                               className={styles.actionButton}
-                              onClick={() => handleDownloadChunk(entry)}
-                              disabled={downloading || !entry.combinationsUri}
+                              onClick={() =>
+                                handleDownloadDataset({
+                                  scope: 'chunk',
+                                  format: 'json',
+                                  uri: entry.combinationsUri,
+                                  chunkIndex: entry.index
+                                })
+                              }
+                              disabled={jsonBusy || !entry.combinationsUri}
                             >
-                              {downloading ? '下载中...' : '下载 JSON'}
+                              {jsonBusy ? '下载中...' : '下载 JSON'}
+                            </button>
+                            <button
+                              type="button"
+                              className={styles.actionButton}
+                              onClick={() =>
+                                handleDownloadDataset({
+                                  scope: 'chunk',
+                                  format: 'csv',
+                                  uri: entry.combinationsUri,
+                                  chunkIndex: entry.index
+                                })
+                              }
+                              disabled={csvBusy || !entry.combinationsUri}
+                            >
+                              {csvBusy ? '下载中...' : '下载 CSV'}
                             </button>
                             {errorMessage ? <span className={styles.chunkError}>{errorMessage}</span> : null}
                           </div>
@@ -1315,7 +1501,7 @@ function OptimizerPlanDetail({
                           }
                         >
                           <CombinationTableRows
-                            entries={combinationEntries}
+                            entries={displayCombinationEntries}
                             metricFields={metricFields}
                             summaryFields={summaryFields}
                             horizonKeys={horizonKeys}
