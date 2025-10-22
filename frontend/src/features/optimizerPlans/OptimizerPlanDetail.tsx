@@ -4,6 +4,7 @@ import type {
   OptimizerPlanCombinationAggregate,
   OptimizerPlanCombinationAggregateEntry,
   OptimizerPlanCombinationFieldValue,
+  OptimizerPlanDetailReportView,
   OptimizerPlanReport
 } from './types';
 import type { OptimizerCombinationResult, OptimizerMetricSet } from '@features/optimizer/types';
@@ -15,7 +16,7 @@ import styles from './OptimizerPlanDetail.module.css';
 
 interface OptimizerPlanDetailProps {
   plan: OptimizerPlan | null;
-  reports: OptimizerPlanReport[];
+  reportViews: OptimizerPlanDetailReportView[];
   reportsStatus: RequestStatus;
   runStatus: RequestStatus;
   stopTaskStatus?: RequestStatus;
@@ -220,7 +221,7 @@ type CombinationSortCandidate =
 
 function OptimizerPlanDetail({
   plan,
-  reports,
+  reportViews,
   reportsStatus,
   runStatus,
   stopTaskStatus = 'idle',
@@ -238,6 +239,7 @@ function OptimizerPlanDetail({
   onEdit
 }: OptimizerPlanDetailProps) {
   const token = useAppSelector((state) => state.auth?.token ?? null);
+  const reports = useMemo(() => reportViews.map((view) => view.report), [reportViews]);
   const combinationEntries = combinationAggregates?.entries ?? [];
   const metricFields = combinationAggregates?.metrics ?? [];
   const rawSummaryFields = combinationAggregates?.summaryFields ?? [];

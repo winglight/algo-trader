@@ -3,7 +3,12 @@ import { cleanup, render } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Provider } from 'react-redux';
 import { configureStore } from '@reduxjs/toolkit';
-import type { OptimizerPlan, OptimizerPlanReport, OptimizerCombinationResult } from './types';
+import type {
+  OptimizerPlan,
+  OptimizerPlanReport,
+  OptimizerCombinationResult,
+  OptimizerPlanDetailReportView
+} from './types';
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
 
@@ -81,6 +86,13 @@ const sampleCombination: OptimizerCombinationResult = {
   }
 };
 
+const createReportView = (report: OptimizerPlanReport): OptimizerPlanDetailReportView => ({
+  report,
+  jobSummary: report.summary ?? null,
+  effectiveCombinationsUri: report.combinationsUri,
+  chunks: []
+});
+
 const buildReport = (overrides: Partial<OptimizerPlanReport> = {}): OptimizerPlanReport => ({
   taskId: 'task-1',
   state: 'completed',
@@ -148,7 +160,7 @@ await (async () => {
         open
         onClose={() => undefined}
         plan={plan}
-        reports={[report]}
+        reportViews={[createReportView(report)]}
         reportsStatus="succeeded"
         onRefresh={() => undefined}
       />
@@ -194,7 +206,7 @@ await (async () => {
         open
         onClose={() => undefined}
         plan={plan}
-        reports={[report]}
+        reportViews={[createReportView(report)]}
         reportsStatus="succeeded"
         onRefresh={() => undefined}
       />
@@ -250,7 +262,7 @@ await (async () => {
         open
         onClose={() => undefined}
         plan={plan}
-        reports={[report]}
+        reportViews={[createReportView(report)]}
         reportsStatus="succeeded"
         onRefresh={() => undefined}
       />
