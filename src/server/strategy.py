@@ -503,14 +503,8 @@ class StrategyServiceClient:
         strategy_id: StrategyIdentifier,
         *,
         interval: str = "5m",
-        include_dom: bool = False,
-        include_trend: bool = False,
     ) -> Mapping[str, Any]:
         params: dict[str, Any] = {"interval": interval}
-        if include_dom:
-            params["dom"] = "true"
-        if include_trend:
-            params["trend"] = "true"
         payload = await self._request(
             "GET",
             f"/strategies/{self._encode_id(strategy_id)}/candles",

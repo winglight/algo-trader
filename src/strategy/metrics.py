@@ -22,6 +22,11 @@ from typing import (
     Tuple,
 )
 
+from src.server.market_data import (
+    MarketDataKlineResponse,
+    MarketDataServiceClient,
+)
+
 if TYPE_CHECKING:  # pragma: no cover - typing import only
     from .performance_repository import StrategyPerformanceRepository
 
@@ -232,6 +237,9 @@ class StrategyPerformanceService:
     """Aggregate fill events into performance metrics."""
 
     DEFAULT_PERIODS: Tuple[str, ...] = ("day", "week", "month", "year", "all")
+    DEFAULT_MARKET_INTERVAL: str = "5m"
+    DEFAULT_MARKET_DURATION_SECONDS: int = 24 * 60 * 60
+    MARKET_DATA_TIMEOUT: float = 20.0
 
     def __init__(
         self,
@@ -575,13 +583,13 @@ class StrategyPerformanceService:
         self,
         strategy_id: int | str,
         *,
-        interval: str = "5m",
-        include_dom: bool = False,
-        include_trend: bool = False,
+        symbol: str | None = None,
+        interval: str = DEFAULT_MARKET_INTERVAL,
+        duration_seconds: int | None = None,
+        market_data_endpoint: Any | None = None,
     ) -> Mapping[str, Any]:
         fills_result = await self._repository.fetch_fills(strategy_id)
         fills = sorted(fills_result.fills, key=lambda item: item.timestamp)
-        candles = self._build_candles(fills, interval)
         signals = [
             {
                 "timestamp": fill.timestamp.isoformat(),
@@ -591,15 +599,37 @@ class StrategyPerformanceService:
             }
             for fill in fills
         ]
+        interval_seconds = self._interval_seconds(interval)
+        requested_duration = duration_seconds or self.DEFAULT_MARKET_DURATION_SECONDS
+        requested_duration = max(requested_duration, interval_seconds)
+        market_source: Dict[str, Any] | None = None
+        candles: List[Dict[str, Any]] = []
+        if symbol:
+            market_response = await self._load_market_candles(
+                symbol,
+                interval_seconds=interval_seconds,
+                duration_seconds=requested_duration,
+                endpoint=market_data_endpoint,
+            )
+            if market_response is not None:
+                candles = self._map_market_candles(market_response)
+                market_source = {
+                    "symbol": market_response.symbol,
+                    "timeframe": market_response.timeframe,
+                    "interval_seconds": market_response.interval_seconds,
+                    "duration_seconds": market_response.duration_seconds,
+                    "count": market_response.count,
+                }
         payload: Dict[str, Any] = {
+            "symbol": symbol,
             "interval": interval,
+            "interval_seconds": interval_seconds,
+            "duration_seconds": requested_duration,
             "candles": candles,
             "signals": signals,
         }
-        if include_dom:
-            payload["dom"] = []
-        if include_trend:
-            payload["trend"] = self._compute_trend_lines(candles)
+        if market_source is not None:
+            payload["source"] = market_source
         return payload
 
     @staticmethod
@@ -706,6 +736,79 @@ class StrategyPerformanceService:
             return timedelta(days=int(interval[:-1]))
         raise ValueError(f"Unsupported interval: {interval}")
 
+    def _interval_seconds(self, interval: str) -> int:
+        delta = self._parse_interval(interval)
+        return max(1, int(delta.total_seconds()))
+
+    async def _load_market_candles(
+        self,
+        symbol: str,
+        *,
+        interval_seconds: int,
+        duration_seconds: int,
+        endpoint: Any | None,
+    ) -> MarketDataKlineResponse | None:
+        client, should_close = await self._build_market_data_client(endpoint)
+        if client is None:
+            return None
+        try:
+            return await client.fetch_kline(
+                symbol=symbol,
+                interval_seconds=interval_seconds,
+                duration_seconds=duration_seconds,
+            )
+        finally:
+            if should_close:
+                await client.aclose()
+
+    async def _build_market_data_client(
+        self, endpoint: Any | None
+    ) -> Tuple[MarketDataServiceClient | None, bool]:
+        if endpoint is None:
+            return None, False
+        if isinstance(endpoint, MarketDataServiceClient):
+            return endpoint, False
+        base_url: str | None = None
+        resolver = getattr(endpoint, "resolve", None)
+        current = getattr(endpoint, "current", None)
+        if isinstance(endpoint, str):
+            base_url = endpoint.strip() or None
+            resolver = None
+        elif callable(resolver):
+            base_url = await resolver()
+        elif callable(current):
+            base_url = current()
+            resolver = None
+        if not base_url:
+            return None, False
+        client = MarketDataServiceClient(
+            base_url,
+            timeout=self.MARKET_DATA_TIMEOUT,
+            base_url_resolver=resolver if callable(resolver) else None,
+        )
+        return client, True
+
+    @staticmethod
+    def _map_market_candles(response: MarketDataKlineResponse) -> List[Dict[str, Any]]:
+        mapped: List[Dict[str, Any]] = []
+        for item in response.items:
+            timestamp = item.timestamp
+            if timestamp.tzinfo is None:
+                timestamp = timestamp.replace(tzinfo=timezone.utc)
+            else:
+                timestamp = timestamp.astimezone(timezone.utc)
+            mapped.append(
+                {
+                    "timestamp": timestamp.isoformat(),
+                    "open": item.open,
+                    "high": item.high,
+                    "low": item.low,
+                    "close": item.close,
+                    "volume": item.volume or 0.0,
+                }
+            )
+        return mapped
+
     @classmethod
     def _build_candles(cls, fills: Sequence[FillEvent], interval: str) -> List[Dict[str, Any]]:
         if not fills:
@@ -745,26 +848,6 @@ class StrategyPerformanceService:
                 }
             )
         return result
-
-    @staticmethod
-    def _compute_trend_lines(candles: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
-        if not candles:
-            return []
-        trend: List[Dict[str, Any]] = []
-        rolling: List[float] = []
-        window = 5
-        for candle in candles:
-            close = float(candle.get("close", 0.0))
-            rolling.append(close)
-            if len(rolling) > window:
-                rolling.pop(0)
-            trend.append(
-                {
-                    "timestamp": candle.get("timestamp"),
-                    "value": sum(rolling) / len(rolling),
-                }
-            )
-        return trend
 
 
 class StrategyMetricsScheduler:
