@@ -2383,10 +2383,10 @@ function StrategyDetailPanel({
           <div className={styles.ordersSection}>
             <div className={styles.ordersMeta}>
               <span>
-                共 {performance?.totalOrders ?? performance?.orders.length ?? 0} 条 · 当前页{' '}
+                共 {performance?.totalOrders ?? performance?.orders?.length ?? 0} 条 · 当前页{' '}
                 {performance?.page ?? 1}
               </span>
-              <span>每页 {performance?.pageSize ?? performance?.orders.length ?? 0} 条</span>
+              <span>每页 {performance?.pageSize ?? performance?.orders?.length ?? 0} 条</span>
             </div>
             <div className={styles.tableWrapper}>
               <table className={styles.table}>
@@ -2406,7 +2406,7 @@ function StrategyDetailPanel({
                   </tr>
                 </thead>
                 <tbody>
-                  {performance?.orders.length ? (
+                  {performance?.orders?.length ? (
                     performance.orders.map((order) => (
                       <tr key={order.id}>
                         <td>{order.id}</td>
