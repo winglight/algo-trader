@@ -89,7 +89,7 @@ const sampleCombination: OptimizerCombinationResult = {
 const createReportView = (report: OptimizerPlanReport): OptimizerPlanDetailReportView => ({
   report,
   jobSummary: report.summary ?? null,
-  effectiveCombinationsUri: report.combinationsUri,
+  effectiveDownload: report.download,
   chunks: []
 });
 
@@ -109,7 +109,6 @@ const buildReport = (overrides: Partial<OptimizerPlanReport> = {}): OptimizerPla
     actual_total_combinations: 200
   },
   message: null,
-  combinations: [],
   summary: {
     best_score: 1.23,
     best_sharpe: 1.5,
@@ -117,7 +116,7 @@ const buildReport = (overrides: Partial<OptimizerPlanReport> = {}): OptimizerPla
     successful_combinations: 80,
     tested_combinations: 120
   },
-  combinationsUri: 'http://example.com/stream',
+  download: { uri: 'http://example.com/stream', id: null, chunk: null },
   chunks: {
     count: 2,
     completed: 2,
@@ -129,21 +128,19 @@ const buildReport = (overrides: Partial<OptimizerPlanReport> = {}): OptimizerPla
         index: 1,
         summary: { best_score: 0.8, best_sharpe: 1.1 },
         samples: 20,
-        combinationsUri: 'http://example.com/stream?chunk=1',
-        combinations: [],
+        download: { uri: 'http://example.com/stream', id: null, chunk: 1 },
         completedAt: '2024-06-14T00:05:00.000Z'
       },
       '2': {
         index: 2,
         summary: { best_score: 1.0, best_sharpe: 1.2 },
         samples: 25,
-        combinationsUri: 'http://example.com/stream?chunk=2',
-        combinations: [],
+        download: { uri: 'http://example.com/stream', id: null, chunk: 2 },
         completedAt: '2024-06-14T00:10:00.000Z'
       }
     },
     progress: {},
-    combinationsUri: null
+    download: null
   },
   lastProgress: null,
   ...overrides
@@ -179,25 +176,16 @@ await (async () => {
 await (async () => {
   ensureDocument();
   const store = createStore('token-123');
-  const report = buildReport({
-    chunks: {
-      count: 1,
-      completed: 1,
-      size: null,
-      completedChunks: [1],
-      staging: {
-        index: 1,
-        summary: { best_score: 1.05 },
-        samples: 10,
-        combinationsUri: null,
-        combinations: [sampleCombination],
-        completedAt: null
-      },
-      results: {},
-      progress: {},
-      combinationsUri: null
-    }
-  });
+  const report = buildReport();
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    ({
+      status: 200,
+      ok: true,
+      json: async () => ({ combinations: [sampleCombination] }),
+      headers: { get: () => null }
+    })) as unknown as typeof fetch;
 
   const user = userEvent.setup({ document: window.document });
   const view = render(
@@ -221,6 +209,8 @@ await (async () => {
 
   view.unmount();
   await cleanup();
+
+  globalThis.fetch = originalFetch;
 })();
 
 await (async () => {

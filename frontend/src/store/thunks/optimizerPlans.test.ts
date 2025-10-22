@@ -45,9 +45,8 @@ const sampleReport: OptimizerPlanReport = {
   report: null,
   runtime: null,
   message: null,
-  combinations: [],
   summary: {},
-  combinationsUri: null,
+  download: null,
   chunks: null,
   lastProgress: null
 };

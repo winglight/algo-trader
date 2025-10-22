@@ -84,8 +84,7 @@ const chunkResults: OptimizerPlanReportChunks = {
       index: 1,
       summary: { score: 95 },
       samples: 120,
-      combinationsUri: 'https://example.com/chunk-1.json',
-      combinations: [],
+      download: { uri: 'https://example.com/chunk-1.json', id: null, chunk: 1 },
       completedAt: '2024-06-14T00:15:00.000Z',
       horizons: {
         '1d': {
@@ -106,11 +105,11 @@ const chunkResults: OptimizerPlanReportChunks = {
       status: 'running',
       updatedAt: '2024-06-14T00:20:00.000Z',
       samples: 45,
-      combinationsUri: null,
+      download: null,
       message: null
     }
   },
-  combinationsUri: null
+  download: null
 };
 
 const baseReport: OptimizerPlanReport = {
@@ -122,9 +121,8 @@ const baseReport: OptimizerPlanReport = {
   report: { objective: 'max_sharpe' },
   runtime: { duration: '5m' },
   message: null,
-  combinations: [],
   summary: { evaluated: 25, bestScore: 95 },
-  combinationsUri: null,
+  download: { uri: planDatasetUri, id: null, chunk: null },
   chunks: chunkResults,
   lastProgress: { chunk: 2, percent: 50, updated_at: '2024-06-14T00:20:00.000Z', samples: 45 }
 };
@@ -137,7 +135,7 @@ const createReportView = (
   const defaultView: OptimizerPlanDetailReportView = {
     report,
     jobSummary: report.summary ?? null,
-    effectiveCombinationsUri: planDatasetUri,
+    effectiveDownload: report.download,
     chunks: buildReportChunkEntries(report)
   };
   return { ...defaultView, ...viewOverrides };
