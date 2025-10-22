@@ -23,7 +23,9 @@ const createSymbolInfo = (symbol: string): SymbolInfo => ({
   symbol,
   description: symbol,
   exchange: '—',
-  tickSize: null
+  tickSize: null,
+  secType: null,
+  domCapable: null
 });
 
 const createPosition = (symbol: string): PositionItem => ({

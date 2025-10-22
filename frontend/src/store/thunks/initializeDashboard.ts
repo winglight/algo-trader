@@ -83,7 +83,9 @@ const ensureSymbolList = (symbols: SymbolInfo[], fallbackSymbol: string | null):
       symbol: fallbackSymbol,
       description: fallbackSymbol,
       exchange: '—',
-      tickSize: resolveTickSize(fallbackSymbol)
+      tickSize: resolveTickSize(fallbackSymbol),
+      secType: null,
+      domCapable: null
     },
     ...symbols
   ];

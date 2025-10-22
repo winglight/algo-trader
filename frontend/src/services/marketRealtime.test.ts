@@ -380,12 +380,154 @@ await (async () => {
     return action;
   }) as AppDispatch;
 
+  const sendPayloads: Record<string, unknown>[] = [];
+  const client = new MarketRealtimeClient({
+    dispatch,
+    tokenProvider: () => 'token',
+    symbolProvider: () => 'AAPL',
+    timeframeProvider: () => '1m',
+    symbolMetadataProvider: () => ({
+      symbol: 'AAPL',
+      description: 'Apple Inc.',
+      exchange: 'NASDAQ',
+      tickSize: 0.01,
+      secType: 'STK',
+      domCapable: false
+    })
+  });
+
+  const internal = client as unknown as Record<string, unknown>;
+  internal['socketHandle'] = {
+    isOpen: () => true,
+    send: (payload: Record<string, unknown>) => {
+      sendPayloads.push(payload);
+      return true;
+    },
+    dispose: () => {
+      /* noop */
+    }
+  };
+
+  const events: MarketRealtimeMetricEvent[] = [];
+  const unsubscribe = subscribeMarketRealtimeMetrics((event) => {
+    events.push(event);
+  });
+
+  try {
+    client.refreshSubscription();
+    assert(sendPayloads.length === 1, 'equity subscription should send a single subscribe payload');
+    const firstPayload = sendPayloads[0] as Record<string, unknown>;
+    const topics = firstPayload['topics'] as string[];
+    assert(Array.isArray(topics), 'subscription payload should include topics array');
+    assert(
+      topics.length === 2,
+      `equity subscription should request two topics, received ${topics.length}`
+    );
+    assert(
+      topics.includes('market.ticker-AAPL') && topics.includes('market.bar-AAPL'),
+      'equity subscription should retain ticker and bar topics'
+    );
+    assert(
+      !topics.some((topic) => topic.startsWith('market.dom-') || topic.startsWith('market.depth-')),
+      'equity subscription should omit DOM topics when metadata indicates no entitlement'
+    );
+    const metrics = events.filter((event) => event.type === 'market.realtime.subscribe.requested');
+    assert(metrics.length === 1, 'subscription telemetry should emit for equity symbol');
+    const [metric] = metrics;
+    assert(metric?.topics?.length === 2, 'subscription telemetry should record filtered topics');
+  } finally {
+    unsubscribe();
+  }
+})();
+
+await (async () => {
+  const dispatched: AnyAction[] = [];
+  const dispatch: AppDispatch = ((action: Parameters<AppDispatch>[0]) => {
+    if (typeof action === 'function') {
+      throw new Error('Thunk actions are not supported in this test harness');
+    }
+    dispatched.push(action as AnyAction);
+    return action;
+  }) as AppDispatch;
+
+  const sendPayloads: Record<string, unknown>[] = [];
+  const client = new MarketRealtimeClient({
+    dispatch,
+    tokenProvider: () => 'token',
+    symbolProvider: () => 'ESM4',
+    timeframeProvider: () => '1m',
+    symbolMetadataProvider: () => ({
+      symbol: 'ESM4',
+      description: 'E-mini S&P 500 Jun 2024',
+      exchange: 'CME',
+      tickSize: 0.25,
+      secType: 'FUT',
+      domCapable: null
+    })
+  });
+
+  const internal = client as unknown as Record<string, unknown>;
+  internal['socketHandle'] = {
+    isOpen: () => true,
+    send: (payload: Record<string, unknown>) => {
+      sendPayloads.push(payload);
+      return true;
+    },
+    dispose: () => {
+      /* noop */
+    }
+  };
+
+  const events: MarketRealtimeMetricEvent[] = [];
+  const unsubscribe = subscribeMarketRealtimeMetrics((event) => {
+    events.push(event);
+  });
+
+  try {
+    client.refreshSubscription();
+    assert(sendPayloads.length === 1, 'futures subscription should send a single subscribe payload');
+    const firstPayload = sendPayloads[0] as Record<string, unknown>;
+    const topics = firstPayload['topics'] as string[];
+    assert(Array.isArray(topics), 'subscription payload should include topics array');
+    assert(
+      topics.includes('market.dom-ESM4') && topics.includes('market.depth-ESM4'),
+      'futures subscription should continue requesting DOM topics'
+    );
+    const metrics = events.filter((event) => event.type === 'market.realtime.subscribe.requested');
+    assert(metrics.length === 1, 'subscription telemetry should emit for futures symbol');
+    const [metric] = metrics;
+    assert(
+      metric?.topics?.includes('market.dom-ESM4') ?? false,
+      'subscription telemetry should record DOM topic for futures symbol'
+    );
+  } finally {
+    unsubscribe();
+  }
+})();
+
+await (async () => {
+  const dispatched: AnyAction[] = [];
+  const dispatch: AppDispatch = ((action: Parameters<AppDispatch>[0]) => {
+    if (typeof action === 'function') {
+      throw new Error('Thunk actions are not supported in this test harness');
+    }
+    dispatched.push(action as AnyAction);
+    return action;
+  }) as AppDispatch;
+
   const client = new MarketRealtimeClient({
     dispatch,
     tokenProvider: () => 'token',
     symbolProvider: () => 'MNQM4',
     timeframeProvider: () => '1m',
-    symbolMetadataProvider: () => ({ tickSize: 0.25 })
+    symbolMetadataProvider: () => ({
+      symbol: 'MNQM4',
+      description: 'MNQM4',
+      exchange: 'CME',
+      tickSize: 0.25,
+      secType: 'FUT',
+      domCapable: true
+    })
   });
 
   const ackBar = {
