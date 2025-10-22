@@ -814,6 +814,8 @@ class RiskService:
         if client is None:
             return
 
+        dedupe_keys: set[tuple[str, RiskActionType]] = set()
+
         for event in events:
             for action in event.actions:
                 if action.action not in {
@@ -821,6 +823,17 @@ class RiskService:
                     RiskActionType.REDUCE_POSITION,
                 }:
                     continue
+                if event.rule_id:
+                    dedupe_key = (event.rule_id, action.action)
+                    if dedupe_key in dedupe_keys:
+                        LOGGER.debug(
+                            "Skipping duplicate risk order action | rule_id=%s action=%s event_id=%s",
+                            event.rule_id,
+                            action.action.value,
+                            event.id,
+                        )
+                        continue
+                    dedupe_keys.add(dedupe_key)
                 position: PositionState | None = None
                 store = self._state_store
                 if store is not None and action.symbol:
@@ -849,8 +862,12 @@ class RiskService:
         await self._process_order_queue(client)
 
         close_rule_ids: set[str] = set()
+        exit_action_types = {
+            RiskActionType.CLOSE_POSITION,
+            RiskActionType.REDUCE_POSITION,
+        }
         for event in events:
-            if any(action.action is RiskActionType.CLOSE_POSITION for action in event.actions):
+            if any(action.action in exit_action_types for action in event.actions):
                 close_rule_ids.add(event.rule_id)
         for rule_id in close_rule_ids:
             await self._deactivate_rule_after_exit(rule_id)
