@@ -28,7 +28,7 @@ const assertDeepEqual = (left: unknown, right: unknown, message: string): void =
 };
 
 import type { RootState } from '@store/index';
-import type { StrategyItem } from '@features/dashboard/types';
+import type { StrategyItem, StrategyPerformanceSnapshot } from '@features/dashboard/types';
 import { StrategyRealtimeClient } from './strategyRealtime';
 
 interface CloseEventLike {
@@ -104,7 +104,7 @@ const createBaseRootState = (): RootState => {
       selectedId: 'alpha-id',
       metrics: { 'alpha-id': null },
       performance: {
-        'alpha-id': basePerformanceSnapshot
+        'alpha-id': { [basePerformanceSnapshot.period]: basePerformanceSnapshot }
       },
       operations: {},
       fallbackMode: 'websocket',
@@ -165,8 +165,17 @@ const recordDispatch = (state: RootState, actions: RecordedAction[]): ((action: 
         break;
       }
       case 'strategies/setStrategyPerformance': {
-        const payload = action.payload as { id: string; performance: unknown };
-        state.strategies.performance[payload.id] = payload.performance as never;
+        const payload = action.payload as {
+          id: string;
+          performance: StrategyPerformanceSnapshot | null;
+          period?: string;
+        };
+        const period = payload.period ?? payload.performance?.period ?? 'day';
+        const entry = (state.strategies.performance[payload.id] ??= {} as never) as Record<
+          string,
+          StrategyPerformanceSnapshot | null
+        >;
+        entry[period] = payload.performance ?? null;
         break;
       }
       case 'strategies/setStrategyCandles': {
@@ -360,7 +369,8 @@ const runSelectedStrategyRefreshScenario = async () => {
 
   await client.disconnect();
 
-  const finalPerformance = state.strategies.performance['alpha-id'];
+  const finalPerformanceMap = state.strategies.performance['alpha-id'] ?? {};
+  const finalPerformance = finalPerformanceMap['month'];
   assert(finalPerformance !== undefined, 'state should keep refreshed performance');
   assertDeepEqual(
     finalPerformance,
@@ -434,7 +444,9 @@ const runDashboardModalRefreshScenario = async () => {
     charts: { cumulativePnl: [], drawdown: [], distribution: [], winLoss: [] },
     calendar: null
   };
-  state.strategies.performance['beta-id'] = basePerformance as never;
+  state.strategies.performance['beta-id'] = {
+    [basePerformance.period]: basePerformance
+  } as never;
   state.strategies.details['beta-id'] = null as never;
 
   const { subscribeWebSocket, subscribeInvocations } = dependenciesFactory();
@@ -501,7 +513,8 @@ const runDashboardModalRefreshScenario = async () => {
 
   assert(performanceCalls === 1, 'detail modal should trigger performance refresh without selection');
 
-  const modalPerformance = state.strategies.performance['beta-id'];
+  const modalPerformanceMap = state.strategies.performance['beta-id'] ?? {};
+  const modalPerformance = modalPerformanceMap['day'];
   assertDeepEqual(
     modalPerformance,
     {

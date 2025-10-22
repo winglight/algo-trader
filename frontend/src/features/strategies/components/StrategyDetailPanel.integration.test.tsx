@@ -362,7 +362,9 @@ const dependenciesFactory = () => {
 
   storeBase.dispatch(setStrategies([baseStrategy]));
   storeBase.dispatch(selectStrategy(canonicalId));
-  storeBase.dispatch(setStrategyPerformance({ id: canonicalId, performance: basePerformance }));
+  storeBase.dispatch(
+    setStrategyPerformance({ id: canonicalId, period: basePerformance.period, performance: basePerformance })
+  );
   storeBase.dispatch(setStrategyMetrics({ id: canonicalId, metrics: baseMetrics }));
   storeBase.dispatch(
     setStrategyCandles({
@@ -385,7 +387,12 @@ const dependenciesFactory = () => {
     const state = storeBase.getState();
     const strategy = state.strategies.items[0] ?? null;
     const metrics = strategy ? state.strategies.metrics[strategy.id] ?? null : null;
-    const performance = strategy ? state.strategies.performance[strategy.id] ?? null : null;
+    const performanceByPeriod = strategy
+      ? (state.strategies.performance[strategy.id] as Record<string, StrategyPerformanceSnapshot | null> | undefined)
+      : undefined;
+    const performance = performanceByPeriod && Object.keys(performanceByPeriod).length > 0
+      ? performanceByPeriod['day'] ?? Object.values(performanceByPeriod)[0] ?? null
+      : strategy?.performanceSnapshot ?? null;
     const fallbackMode = state.strategies.fallbackMode;
     return renderToString(
       <Provider store={storeBase as unknown as AppStore}>

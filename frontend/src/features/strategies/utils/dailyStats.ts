@@ -71,13 +71,13 @@ export const getStrategyDailyStats = (
     'daily_order_count'
   ];
 
-  let dailyPnl = isDailyPerformance
-    ? pickNumericValue(isDailyPerformance.summary as Record<string, number | string | null>, pnlKeys)
-    : null;
+  const dailySummary = isDailyPerformance?.summary as
+    | Record<string, number | string | null | undefined>
+    | undefined;
 
-  let dailyTrades = isDailyPerformance
-    ? pickNumericValue(isDailyPerformance.summary as Record<string, number | string | null>, tradesKeys)
-    : null;
+  let dailyPnl = isDailyPerformance ? pickNumericValue(dailySummary, pnlKeys) : null;
+
+  let dailyTrades = isDailyPerformance ? pickNumericValue(dailySummary, tradesKeys) : null;
 
   if (dailyTrades === null && typeof isDailyPerformance?.totalOrders === 'number') {
     dailyTrades = isDailyPerformance.totalOrders;
