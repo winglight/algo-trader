@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import logging
 from typing import Mapping, Protocol, Sequence
 
 from src.strategy.types import StrategyIdentifier, normalize_strategy_identifier
@@ -85,12 +86,16 @@ class _StrategyState:
     unrealized_pnl: float = 0.0
     last_update: datetime | None = None
     stop_task: asyncio.Task[None] | None = None
+    loss_stop_requested: bool = False
 
     def cancel_stop(self) -> None:
         task = self.stop_task
         if task is not None and not task.done():
             task.cancel()
         self.stop_task = None
+
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class StrategyRiskManager:
@@ -195,16 +200,18 @@ class StrategyRiskManager:
             unrealized = request.unrealized_pnl or 0.0
             total_pnl = realized + unrealized
             if total_pnl <= -abs(max_loss) - 1e-9:
-                violations.append(
-                    StrategyViolation(
-                        code="max_daily_loss",
-                        message=(
-                            f"Total PnL {total_pnl:.2f} breaches daily loss limit "
-                            f"-{abs(max_loss):.2f}"
-                        ),
+                current_abs = abs(request.current_position)
+                projected_abs = abs(projected)
+                if projected_abs > current_abs + 1e-9:
+                    violations.append(
+                        StrategyViolation(
+                            code="max_daily_loss",
+                            message=(
+                                f"Total PnL {total_pnl:.2f} breaches daily loss limit "
+                                f"-{abs(max_loss):.2f}"
+                            ),
+                        )
                     )
-                )
-
         permitted = not violations
         return StrategyRiskDecision(permitted=permitted, violations=tuple(violations))
 
@@ -224,6 +231,8 @@ class StrategyRiskManager:
         if config is None:
             return None
 
+        trigger: tuple[StopHandler, StrategyIdentifier, str, str] | None = None
+
         async with self._lock:
             state = self._state.setdefault(key, _StrategyState())
             state.symbol = symbol
@@ -236,16 +245,37 @@ class StrategyRiskManager:
 
             if abs(state.net_position) < 1e-9:
                 state.cancel_stop()
+                state.loss_stop_requested = False
                 return None
 
-            if config.stop_timeout is None or config.stop_timeout <= 0:
-                return None
+            max_loss = config.max_daily_loss
+            if max_loss is not None:
+                total_pnl = state.realized_pnl + state.unrealized_pnl
+                if (
+                    total_pnl <= -abs(max_loss) - 1e-9
+                    and not state.loss_stop_requested
+                    and state.symbol is not None
+                ):
+                    state.loss_stop_requested = True
+                    handler = self._stop_handler
+                    if handler is not None:
+                        trigger = (handler, key, state.symbol, "loss_breach")
 
             state.cancel_stop()
-            loop = asyncio.get_running_loop()
-            state.stop_task = loop.create_task(
-                self._issue_scheduled_stop(key, config, state.symbol)
-            )
+            if config.stop_timeout is not None and config.stop_timeout > 0:
+                loop = asyncio.get_running_loop()
+                state.stop_task = loop.create_task(
+                    self._issue_scheduled_stop(key, config, state.symbol)
+                )
+
+        if trigger is not None:
+            handler, strategy_key, stop_symbol, reason = trigger
+            try:
+                await handler.trigger_stop(strategy_key, stop_symbol, reason)
+            except Exception:  # pragma: no cover - defensive
+                _LOGGER.exception(
+                    "Stop handler failed for strategy %s (%s)", strategy_key, reason
+                )
 
     async def _issue_scheduled_stop(
         self,
@@ -286,6 +316,7 @@ class StrategyRiskManager:
             "unrealized_pnl": state.unrealized_pnl,
             "last_update": state.last_update.isoformat() if state.last_update else None,
             "stop_pending": state.stop_task is not None and not state.stop_task.done(),
+            "loss_stop_requested": state.loss_stop_requested,
         }
 
     @staticmethod
