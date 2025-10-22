@@ -271,21 +271,50 @@ class StrategyOrderExecutor:
         self._risk_evaluator = risk_evaluator
         self._metadata_provider = metadata_provider or (lambda strategy: {})
         self._position_provider = position_provider
+        self._logger = LOGGER.getChild("StrategyOrderExecutor")
+
+    @property
+    def logger(self) -> logging.Logger:
+        return self._logger
 
     async def handle_orders(
         self, strategy: BaseStrategy, orders: list[Mapping[str, Any]]
     ) -> None:
-        for order in orders:
-            self.logger.info("handle_orders: order %s", order)
+        order_count = len(orders)
+        if not order_count:
+            self.logger.debug(
+                "Received empty order batch for strategy %s", strategy.name
+            )
+            return
+        self.logger.info(
+            "Processing %d order(s) for strategy %s", order_count, strategy.name
+        )
+        for index, order in enumerate(orders, start=1):
+            self.logger.debug(
+                "Handling order %d/%d for %s: %s",
+                index,
+                order_count,
+                strategy.name,
+                order,
+            )
             telemetry = getattr(strategy, "runtime_telemetry", None)
             strategy_identifier: StrategyIdentifier | None = None
             if telemetry is not None:
                 strategy_identifier = _strategy_identifier(strategy)
             submission = self._build_submission(strategy, order)
             if submission is None:
+                self.logger.debug(
+                    "Skipping order %d/%d for %s after submission build returned None",
+                    index,
+                    order_count,
+                    strategy.name,
+                )
                 continue
 
             if not await self._passes_risk(strategy, submission, order):
+                self.logger.info(
+                    "Order %d/%d for %s blocked by risk checks", index, order_count, strategy.name
+                )
                 continue
 
             try:
@@ -381,6 +410,11 @@ class StrategyOrderExecutor:
         submission: OrderSubmissionRequest,
         order: Mapping[str, Any],
     ) -> bool:
+        self.logger.debug(
+            "Evaluating risk for strategy %s order: %s",
+            strategy.name,
+            order,
+        )
         permitted = True
         reason: str | None = None
 
@@ -453,6 +487,13 @@ class StrategyOrderExecutor:
                 permitted = getattr(decision, "permitted", bool(decision))
                 reason = getattr(decision, "reason", reason)
 
+        self.logger.debug(
+            "Risk evaluation result for %s: permitted=%s reason=%s position=%s",
+            strategy.name,
+            permitted,
+            reason,
+            current_position,
+        )
         if not permitted:
             self._log_violation(strategy, reason, order)
             return False
