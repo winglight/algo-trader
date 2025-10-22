@@ -1,6 +1,5 @@
 import clsx from 'clsx';
 import type { OrderItem } from '@features/dashboard/types';
-import { resolveOrderSourceLabel, resolveOrderStrategyLabel } from '../utils/orderLabels';
 import { formatLocalDateTime } from '../utils/dateTime';
 import styles from './OrderSummaryCard.module.css';
 
@@ -99,9 +98,6 @@ function OrderSummaryCard({
     entryPrice === null || entryPrice === undefined
       ? typeLabel
       : `${typeLabel}@${formatNumber(entryPrice, 2)}`;
-  const sourceLabel = resolveOrderSourceLabel(order);
-  const strategyLabel = resolveOrderStrategyLabel(order);
-
   const lineOne = buildLineItems([
     { key: 'summary', text: `${sideText} ${quantityValue} ${symbolLabel}` },
     { key: 'type', text: typeSummary }
@@ -110,11 +106,6 @@ function OrderSummaryCard({
   const lineTwo = buildLineItems([
     { key: 'pnl', text: `PnL ${formatSignedNumber(order.pnl)}`, className: pnlClass },
     { key: 'commission', text: `手续费 ${formatNumber(order.commission, 2)}` }
-  ]);
-
-  const lineThree = buildLineItems([
-    { key: 'source', text: `来源 ${sourceLabel}` },
-    { key: 'strategy', text: `策略 ${strategyLabel}` }
   ]);
 
   const lineMeta = buildLineItems([
@@ -187,16 +178,6 @@ function OrderSummaryCard({
       {lineTwo.length ? (
         <div className={styles.line}>
           {lineTwo.map(({ key, text, className }) => (
-            <span key={key} className={clsx(styles.item, className)}>
-              {text}
-            </span>
-          ))}
-        </div>
-      ) : null}
-
-      {lineThree.length ? (
-        <div className={styles.line}>
-          {lineThree.map(({ key, text, className }) => (
             <span key={key} className={clsx(styles.item, className)}>
               {text}
             </span>
