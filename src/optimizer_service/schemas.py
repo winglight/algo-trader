@@ -50,6 +50,8 @@ __all__ = [
     "OptimizerChunkStateModel",
     "OptimizerChunkResultModel",
     "OptimizerChunkStagingModel",
+    "OptimizerTaskChunkProgressModel",
+    "OptimizerTaskChunkListResponse",
 ]
 
 
@@ -209,6 +211,31 @@ class OptimizerChunkStateModel(BaseModel):
     @classmethod
     def from_raw(cls, value: Any) -> "OptimizerChunkStateModel | None":
         return _load_chunk_state(value)
+
+
+class OptimizerTaskChunkProgressModel(BaseModel):
+    """Represents progress information for a single chunk."""
+
+    chunk_id: int = Field(alias="chunkId")
+    status: Literal["pending", "running", "completed"]
+    detail: Mapping[str, Any] = Field(default_factory=dict)
+    result: OptimizerChunkResultModel | None = None
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class OptimizerTaskChunkListResponse(BaseModel):
+    """Aggregated chunk execution progress for an optimizer task."""
+
+    job_id: str = Field(alias="jobId")
+    plan_id: str = Field(alias="planId")
+    total_chunks: int = Field(alias="totalChunks")
+    completed: int
+    completed_chunks: Sequence[int] = Field(default_factory=list, alias="completedChunks")
+    chunks: Sequence[OptimizerTaskChunkProgressModel]
+    staging: OptimizerChunkStagingModel | None = None
+
+    model_config = ConfigDict(populate_by_name=True)
 
 class OptimizerParameterSpaceModel(BaseModel):
     """Structured parameter space with shared and feature-specific ranges."""
