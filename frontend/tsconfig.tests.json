@@ -21,6 +21,7 @@
     "src/services/marketDirectoryApi.test.ts",
     "src/services/strategyRealtime.integration.test.ts",
     "src/utils/timezone.test.ts",
+    "src/utils/dateTime.test.ts",
     "src/store/thunks/optimizer.domCoverage.test.ts",
     "src/store/thunks/optimizerPlans.test.ts",
     "src/store/slices/ordersSlice.test.ts",
@@ -35,10 +36,12 @@
     "src/features/optimizerPlans/utils.test.ts",
     "src/features/strategies/components/StrategyDetailPanel.integration.test.tsx",
     "src/features/dashboard/components/MarketMonitorPanel.test.tsx",
+    "src/features/dashboard/components/OrdersPanel.test.tsx",
     "src/features/strategies/components/runtimeMetrics.test.ts",
     "src/features/strategies/components/visualUtils.test.ts",
     "src/pages/__tests__/DashboardPage.test.tsx",
     "src/pages/__tests__/OptimizerPlansPage.test.tsx",
+    "src/components/OrderSummaryCard.test.tsx",
     "types/**/*.d.ts"
   ],
   "exclude": []
