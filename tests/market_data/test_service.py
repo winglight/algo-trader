@@ -16,7 +16,11 @@ from src.market_data import (
     MarketDataSubscription,
     RealTimeDataUnavailableError,
 )
-from src.market_data.service import _infer_future_expiry, _format_ib_timestamp
+from src.market_data.service import (
+    _SubscriptionHandle,
+    _infer_future_expiry,
+    _format_ib_timestamp,
+)
 from src.ib.client import _build_realtime_price
 from src.ib.exceptions import IBMarketDataError
 from src.ib.market_data import DOMLevel, DOMSnapshot, HistoricalBar, RealTimePrice
@@ -429,6 +433,47 @@ async def test_upsert_subscription_infers_future_identifier(
 
 
 @pytest.mark.anyio
+async def test_upsert_subscription_preserves_future_sec_type_on_reupsert(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {"MARKET_DATA_AUTO_RESTART": False}
+    )
+    fake_ib = FakeIBClient()
+    service = MarketDataService(
+        settings,
+        ib_client_factory=lambda: fake_ib,
+    )
+
+    initial = MarketDataSubscription(
+        symbol="MNQ",
+        exchange="SMART",
+        enable_dom=False,
+        enable_ticker=False,
+    )
+
+    first_result = await service.upsert_subscription(initial)
+    assert first_result.subscription_id == "MNQ"
+    assert initial.sec_type == "FUT"
+
+    updated = MarketDataSubscription(
+        symbol="MNQ",
+        exchange="SMART",
+        enable_dom=False,
+        enable_ticker=False,
+    )
+
+    second_result = await service.upsert_subscription(updated)
+    assert second_result.subscription_id == "MNQ"
+    assert updated.sec_type == "FUT"
+
+    active_configs = await service.list_active()
+    assert [config.sec_type for config in active_configs] == ["FUT"]
+
+    await service.shutdown()
+
+
+@pytest.mark.anyio
 async def test_market_data_service_publishes_depth_and_price(
     market_data_service_settings_factory,
 ) -> None:
@@ -521,6 +566,7 @@ async def test_market_data_service_publishes_depth_and_price(
     assert dom_channel == expected_dom_channel
     assert dom_payload["subscription_id"] == dom_id
     assert dom_payload["symbol"] == "ES"
+    assert dom_payload["sec_type"] == "FUT"
     assert dom_payload["best_bid"]["price"] == 4520.25
     assert dom_payload["best_ask"]["price"] == 4520.75
     assert dom_payload["mid_price"] == pytest.approx((4520.25 + 4520.75) / 2)
@@ -552,6 +598,39 @@ async def test_market_data_service_publishes_depth_and_price(
     assert latest_price == price_payload
 
     await service.shutdown()
+
+
+def test_compute_dom_metrics_includes_sec_type(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory()
+    service = MarketDataService(settings)
+    subscription = MarketDataSubscription(symbol="MNQ", sec_type="FUT")
+    handle = _SubscriptionHandle(service, subscription, contract=None)
+    payload = {
+        "subscription_id": subscription.subscription_id,
+        "symbol": subscription.symbol,
+        "sec_type": subscription.sec_type,
+        "exchange": subscription.exchange,
+        "currency": subscription.currency,
+        "timestamp": "2024-05-21T00:00:00+00:00",
+        "bids": [{"price": 100.0, "size": 1.0}],
+        "asks": [{"price": 100.5, "size": 2.0}],
+        "best_bid": {"price": 100.0, "size": 1.0},
+        "best_ask": {"price": 100.5, "size": 2.0},
+        "mid_price": 100.25,
+        "spread": 0.5,
+        "total_bid_size": 1.0,
+        "total_ask_size": 2.0,
+        "metadata": {},
+        "exchanges": [],
+    }
+
+    metrics = service._compute_dom_metrics(handle, payload)
+
+    assert metrics
+    assert metrics["sec_type"] == "FUT"
+    assert metrics["subscription_id"] == subscription.subscription_id
 
 
 @pytest.mark.anyio
