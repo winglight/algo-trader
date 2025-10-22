@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from contextlib import suppress
 from typing import Any, Awaitable, Callable, Dict, List, Mapping
 
 from .base import BaseStrategy, StrategyError, StrategyManager
 
 __all__ = ["StrategyRunner", "StrategyEvent"]
+
+
+LOGGER = logging.getLogger(__name__)
 
 
 StrategyEvent = Mapping[str, Any]
@@ -113,6 +117,9 @@ class StrategyRunner:
         if queue is None:
             queue = asyncio.Queue()
             self._event_queues[strategy_id] = queue
+        LOGGER.debug(
+            "Queueing market event for strategy %s: %s", strategy_id, event
+        )
         await queue.put(event)
 
     # ------------------------------------------------------------------
@@ -133,11 +140,33 @@ class StrategyRunner:
                 event = await queue.get()
                 if event.get("__stop__"):
                     break
+                LOGGER.debug(
+                    "Strategy %s dequeued market event: %s", strategy.name, event
+                )
                 await strategy.on_market_event(event)
                 orders = await strategy.generate_orders()
-                if orders and self._order_handlers:
-                    payload = list(orders)
+                if not orders:
+                    LOGGER.debug(
+                        "Strategy %s generated no orders for event: %s",
+                        strategy.name,
+                        event,
+                    )
+                    continue
+                payload = list(orders)
+                LOGGER.debug(
+                    "Strategy %s generated %d order(s): %s",
+                    strategy.name,
+                    len(payload),
+                    payload,
+                )
+                if self._order_handlers:
                     for handler in self._order_handlers:
+                        LOGGER.debug(
+                            "Dispatching %d order(s) from %s to handler %s",
+                            len(payload),
+                            strategy.name,
+                            getattr(handler, "__qualname__", repr(handler)),
+                        )
                         await handler(strategy, list(payload))
         except Exception as exc:  # pragma: no cover - defensive logging
             strategy.logger.exception("Strategy loop crashed: %s", exc)
