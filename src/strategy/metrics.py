@@ -3,12 +3,27 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 from collections import defaultdict
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import math
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Sequence, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Mapping,
+    MutableMapping,
+    Sequence,
+    Tuple,
+)
+
+if TYPE_CHECKING:  # pragma: no cover - typing import only
+    from .performance_repository import StrategyPerformanceRepository
 
 __all__ = [
     "FillEvent",
@@ -85,22 +100,41 @@ class StrategyMetricsStore:
     ) -> Mapping[str, Any] | None:
         raise NotImplementedError
 
-    async def set_performance_summary(
-        self, strategy_id: int | str, period: str, summary: Mapping[str, Any]
+    async def set_period_snapshot(
+        self,
+        strategy_id: int | str,
+        period: str,
+        payload: Mapping[str, Any],
     ) -> None:
         raise NotImplementedError
 
-    async def get_performance_summary(
+    async def get_period_snapshot(
         self, strategy_id: int | str, period: str
     ) -> Mapping[str, Any] | None:
         raise NotImplementedError
 
-    async def append_fill(self, strategy_id: int | str, fill: FillEvent) -> None:
+    async def set_order_page(
+        self,
+        strategy_id: int | str,
+        period: str,
+        page: int,
+        page_size: int,
+        payload: Mapping[str, Any],
+    ) -> None:
         raise NotImplementedError
 
-    async def list_fills(
-        self, strategy_id: int | str, *, start: datetime | None = None
-    ) -> List[FillEvent]:
+    async def get_order_page(
+        self,
+        strategy_id: int | str,
+        period: str,
+        page: int,
+        page_size: int,
+    ) -> Mapping[str, Any] | None:
+        raise NotImplementedError
+
+    async def clear_period_cache(
+        self, strategy_id: int | str, period: str
+    ) -> None:
         raise NotImplementedError
 
 
@@ -109,12 +143,14 @@ class InMemoryMetricsStore(StrategyMetricsStore):
 
     def __init__(self) -> None:
         self.realtime: Dict[str, Dict[str, Any]] = {}
-        self.performance: Dict[str, Dict[str, Dict[str, Any]]] = {}
-        self.fills: Dict[str, List[FillEvent]] = {}
         self.runtime: Dict[str, Dict[str, Any]] = {}
+        self.periods: Dict[str, Dict[str, Any]] = {}
 
     def _key(self, strategy_id: int | str) -> str:
         return _normalise_strategy_key(strategy_id)
+
+    def _period_key(self, strategy_id: int | str, period: str) -> str:
+        return f"{self._key(strategy_id)}::{period.lower()}"
 
     async def set_realtime_metrics(
         self, strategy_id: int | str, metrics: Mapping[str, Any]
@@ -136,40 +172,79 @@ class InMemoryMetricsStore(StrategyMetricsStore):
     ) -> Mapping[str, Any] | None:
         return self.runtime.get(self._key(strategy_id))
 
-    async def set_performance_summary(
-        self, strategy_id: int | str, period: str, summary: Mapping[str, Any]
+    async def set_period_snapshot(
+        self,
+        strategy_id: int | str,
+        period: str,
+        payload: Mapping[str, Any],
     ) -> None:
-        key = self._key(strategy_id)
-        self.performance.setdefault(key, {})[period] = dict(summary)
+        self.periods[self._period_key(strategy_id, period)] = copy.deepcopy(dict(payload))
 
-    async def get_performance_summary(
+    async def get_period_snapshot(
         self, strategy_id: int | str, period: str
     ) -> Mapping[str, Any] | None:
-        return self.performance.get(self._key(strategy_id), {}).get(period)
+        stored = self.periods.get(self._period_key(strategy_id, period))
+        if stored is None:
+            return None
+        return copy.deepcopy(stored)
 
-    async def append_fill(self, strategy_id: int | str, fill: FillEvent) -> None:
-        self.fills.setdefault(self._key(strategy_id), []).append(fill)
+    async def set_order_page(
+        self,
+        strategy_id: int | str,
+        period: str,
+        page: int,
+        page_size: int,
+        payload: Mapping[str, Any],
+    ) -> None:
+        key = self._period_key(strategy_id, period)
+        data = self.periods.setdefault(key, {})
+        order_pages: MutableMapping[str, Any] = data.setdefault("order_pages", {})
+        order_pages[self._order_page_field(page, page_size)] = copy.deepcopy(dict(payload))
 
-    async def list_fills(
-        self, strategy_id: int | str, *, start: datetime | None = None
-    ) -> List[FillEvent]:
-        events = self.fills.get(self._key(strategy_id), [])
-        if start is None:
-            return list(events)
-        return [event for event in events if event.timestamp >= start]
+    async def get_order_page(
+        self,
+        strategy_id: int | str,
+        period: str,
+        page: int,
+        page_size: int,
+    ) -> Mapping[str, Any] | None:
+        key = self._period_key(strategy_id, period)
+        data = self.periods.get(key)
+        if not data:
+            return None
+        order_pages = data.get("order_pages") or {}
+        page_payload = order_pages.get(self._order_page_field(page, page_size))
+        if page_payload is None:
+            return None
+        return copy.deepcopy(page_payload)
+
+    async def clear_period_cache(
+        self, strategy_id: int | str, period: str
+    ) -> None:
+        self.periods.pop(self._period_key(strategy_id, period), None)
+
+    @staticmethod
+    def _order_page_field(page: int, page_size: int) -> str:
+        return f"page={page}:size={page_size}"
 
 
 class StrategyPerformanceService:
     """Aggregate fill events into performance metrics."""
 
+    DEFAULT_PERIODS: Tuple[str, ...] = ("day", "week", "month", "year", "all")
+
     def __init__(
         self,
         store: StrategyMetricsStore,
+        repository: "StrategyPerformanceRepository",
         *,
         clock: Callable[[], datetime] | None = None,
+        periods: Sequence[str] | None = None,
     ) -> None:
         self._store = store
+        self._repository = repository
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._periods = tuple(periods or self.DEFAULT_PERIODS)
 
     def current_time(self) -> datetime:
         """Expose the clock used for metrics calculations."""
@@ -177,30 +252,57 @@ class StrategyPerformanceService:
         return self._clock()
 
     async def update_on_fill(self, strategy_id: int | str, fill: FillEvent) -> None:
-        await self._store.append_fill(strategy_id, fill)
+        await self.refresh_from_database(strategy_id)
+
+    async def refresh_from_database(
+        self,
+        strategy_id: int | str,
+        periods: Sequence[str] | None = None,
+    ) -> Dict[str, Mapping[str, Any]]:
+        refreshed: Dict[str, Mapping[str, Any]] = {}
+        for period in periods or self._periods:
+            snapshot = await self._refresh_period(strategy_id, period)
+            refreshed[period] = dict(snapshot.get("summary", {}))
+        return refreshed
 
     async def summarize(self, strategy_id: int | str, period: str) -> Mapping[str, Any]:
-        start = self._period_start(period)
-        fills = await self._store.list_fills(strategy_id, start=start)
-        summary = self._compute_summary(fills)
-        await self._store.set_performance_summary(strategy_id, period, summary)
-        return summary
+        snapshot = await self._ensure_period_snapshot(strategy_id, period)
+        return dict(snapshot.get("summary", {}))
 
     async def list_orders(
         self, strategy_id: int | str, period: str, page: int = 1, page_size: int = 50
     ) -> Mapping[str, Any]:
+        snapshot = await self._ensure_period_snapshot(strategy_id, period)
+        latest_marker = self._parse_cached_timestamp(snapshot.get("last_updated_at"))
+        cached = await self._store.get_order_page(strategy_id, period, page, page_size)
+        if cached is not None:
+            cached_marker = self._parse_cached_timestamp(cached.get("last_updated_at"))
+            if latest_marker is None or (
+                cached_marker is not None and cached_marker >= latest_marker
+            ):
+                response = dict(cached)
+                response.pop("last_updated_at", None)
+                return response
         start = self._period_start(period)
-        fills = await self._store.list_fills(strategy_id, start=start)
-        fills.sort(key=lambda event: event.timestamp, reverse=True)
-        offset = (page - 1) * page_size
-        page_items = fills[offset : offset + page_size]
-        return {
-            "items": [event.as_dict() for event in page_items],
-            "total": len(fills),
-            "page": page,
-            "page_size": page_size,
-            "has_next": offset + page_size < len(fills),
+        page_result = await self._repository.fetch_orders_page(
+            strategy_id,
+            start=start,
+            page=page,
+            page_size=page_size,
+        )
+        last_updated = page_result.last_fill_at or latest_marker
+        payload = {
+            "items": list(page_result.items),
+            "total": int(page_result.total),
+            "page": page_result.page,
+            "page_size": page_result.page_size,
+            "has_next": page_result.page * page_result.page_size < page_result.total,
+            "last_updated_at": self._serialize_timestamp(last_updated),
         }
+        cache_payload = dict(payload)
+        await self._store.set_order_page(strategy_id, period, page, page_size, cache_payload)
+        payload.pop("last_updated_at", None)
+        return payload
 
     async def get_realtime_metrics(
         self, strategy_id: int | str
@@ -258,6 +360,134 @@ class StrategyPerformanceService:
             return now - timedelta(weeks=weeks)
         raise ValueError(f"Unsupported period: {period}")
 
+    async def _ensure_period_snapshot(
+        self, strategy_id: int | str, period: str
+    ) -> Mapping[str, Any]:
+        snapshot = await self._store.get_period_snapshot(strategy_id, period)
+        start = self._period_start(period)
+        cached_marker = (
+            self._parse_cached_timestamp(snapshot.get("last_updated_at"))
+            if snapshot is not None
+            else None
+        )
+        latest = await self._repository.latest_fill_timestamp(
+            strategy_id, start=start
+        )
+        if snapshot is not None and self._is_cache_fresh(cached_marker, latest):
+            return snapshot
+        return await self._refresh_period(
+            strategy_id,
+            period,
+            start=start,
+            latest=latest,
+        )
+
+    async def _refresh_period(
+        self,
+        strategy_id: int | str,
+        period: str,
+        *,
+        start: datetime | None = None,
+        latest: datetime | None = None,
+    ) -> Mapping[str, Any]:
+        if start is None:
+            start = self._period_start(period)
+        fills_result = await self._repository.fetch_fills(
+            strategy_id, start=start
+        )
+        summary = self._compute_summary(fills_result.fills)
+        charts = self._build_visual_payload(fills_result.fills)
+        calendar = self._build_calendar_payload(fills_result.fills)
+        last_updated = fills_result.last_fill_at or latest
+        payload = {
+            "summary": summary,
+            "charts": charts,
+            "calendar": calendar,
+            "generated_at": self._serialize_timestamp(self._clock()),
+            "last_updated_at": self._serialize_timestamp(last_updated),
+            "order_pages": {},
+        }
+        await self._store.set_period_snapshot(strategy_id, period, payload)
+        stored = await self._store.get_period_snapshot(strategy_id, period)
+        return stored or payload
+
+    @staticmethod
+    def _is_cache_fresh(
+        cached_marker: datetime | None, latest: datetime | None
+    ) -> bool:
+        if latest is None:
+            return True
+        if cached_marker is None:
+            return False
+        return cached_marker >= latest
+
+    def _build_visual_payload(self, fills: Sequence[FillEvent]) -> Dict[str, Any]:
+        ordered = sorted(fills, key=lambda item: item.timestamp)
+        cumulative = self._build_cumulative_pnl(ordered)
+        drawdown = self._build_drawdown_series(cumulative)
+        distribution = self._build_distribution_series(ordered)
+        win_loss = [
+            {"label": "win", "value": len([fill for fill in ordered if fill.pnl > 0])},
+            {"label": "loss", "value": len([fill for fill in ordered if fill.pnl < 0])},
+        ]
+        return {
+            "cumulative_pnl": cumulative,
+            "drawdown": drawdown,
+            "distribution": distribution,
+            "win_loss": win_loss,
+        }
+
+    def _build_calendar_payload(self, fills: Sequence[FillEvent]) -> Dict[str, Any]:
+        ordered = sorted(fills, key=lambda item: item.timestamp)
+        if not ordered:
+            return {"months": [], "start": None, "end": None}
+        daily_totals: Dict[str, float] = defaultdict(float)
+        for fill in ordered:
+            date = fill.timestamp.date()
+            daily_totals[date.isoformat()] += fill.pnl
+        months: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+        for day in sorted(daily_totals):
+            month = day[:7]
+            months[month].append({"date": day, "pnl": daily_totals[day]})
+        ordered_months = [
+            {"month": month, "days": entries}
+            for month, entries in sorted(months.items(), key=lambda item: item[0])
+        ]
+        return {
+            "months": ordered_months,
+            "start": min(daily_totals),
+            "end": max(daily_totals),
+        }
+
+    @staticmethod
+    def _serialize_timestamp(value: datetime | None) -> str | None:
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc).isoformat()
+
+    @staticmethod
+    def _parse_cached_timestamp(value: Any) -> datetime | None:
+        if value in (None, "", b""):
+            return None
+        if isinstance(value, datetime):
+            return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return None
+            if text.endswith("Z"):
+                text = text[:-1] + "+00:00"
+            try:
+                parsed = datetime.fromisoformat(text)
+            except ValueError:
+                return None
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed
+        return None
+
     @staticmethod
     def _compute_summary(fills: Iterable[FillEvent]) -> Dict[str, Any]:
         fills = sorted(list(fills), key=lambda item: item.timestamp)
@@ -313,51 +543,16 @@ class StrategyPerformanceService:
         self, strategy_id: int | str, period: str
     ) -> Mapping[str, Any]:
         start = self._period_start(period)
-        fills = await self._store.list_fills(strategy_id, start=start)
-        fills = sorted(fills, key=lambda item: item.timestamp)
-        cumulative = self._build_cumulative_pnl(fills)
-        drawdown = self._build_drawdown_series(cumulative)
-        distribution = self._build_distribution_series(fills)
-        win_loss = [
-            {"label": "win", "value": len([fill for fill in fills if fill.pnl > 0])},
-            {"label": "loss", "value": len([fill for fill in fills if fill.pnl < 0])},
-        ]
-        return {
-            "cumulative_pnl": cumulative,
-            "drawdown": drawdown,
-            "distribution": distribution,
-            "win_loss": win_loss,
-        }
+        snapshot = await self._ensure_period_snapshot(strategy_id, period)
+        charts = snapshot.get("charts")
+        return dict(charts or {})
 
     async def get_pnl_calendar(
         self, strategy_id: int | str, period: str
     ) -> Mapping[str, Any]:
-        start = self._period_start(period)
-        fills = await self._store.list_fills(strategy_id, start=start)
-        fills = sorted(fills, key=lambda item: item.timestamp)
-        if not fills:
-            return {"months": [], "start": None, "end": None}
-
-        daily_totals: Dict[str, float] = defaultdict(float)
-        for fill in fills:
-            date = fill.timestamp.date()
-            daily_totals[date.isoformat()] += fill.pnl
-
-        months: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
-        for day in sorted(daily_totals):
-            month = day[:7]
-            months[month].append({"date": day, "pnl": daily_totals[day]})
-
-        ordered_months = [
-            {"month": month, "days": entries}
-            for month, entries in sorted(months.items(), key=lambda item: item[0])
-        ]
-
-        return {
-            "months": ordered_months,
-            "start": min(daily_totals),
-            "end": max(daily_totals),
-        }
+        snapshot = await self._ensure_period_snapshot(strategy_id, period)
+        calendar = snapshot.get("calendar")
+        return dict(calendar or {"months": [], "start": None, "end": None})
 
     async def get_candles(
         self,
@@ -367,8 +562,8 @@ class StrategyPerformanceService:
         include_dom: bool = False,
         include_trend: bool = False,
     ) -> Mapping[str, Any]:
-        fills = await self._store.list_fills(strategy_id)
-        fills = sorted(fills, key=lambda item: item.timestamp)
+        fills_result = await self._repository.fetch_fills(strategy_id)
+        fills = sorted(fills_result.fills, key=lambda item: item.timestamp)
         candles = self._build_candles(fills, interval)
         signals = [
             {

@@ -15,6 +15,8 @@ from .metrics import (
     StrategyMetricsScheduler,
     StrategyPerformanceService,
 )
+from .metrics_store import RedisMetricsStore
+from .performance_repository import StrategyPerformanceRepository
 from .runtime import DomRuntimeTelemetryService
 from .playback import PlaybackEvent, StrategyPlaybackEngine, StrategyPlaybackReport
 
@@ -43,6 +45,8 @@ __all__ = [
     "InMemoryMetricsStore",
     "StrategyMetricsScheduler",
     "StrategyPerformanceService",
+    "StrategyPerformanceRepository",
+    "RedisMetricsStore",
     "DomRuntimeTelemetryService",
 ]
 

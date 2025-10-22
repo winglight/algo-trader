@@ -11,10 +11,15 @@ from typing import Any, Callable, Mapping, TYPE_CHECKING
 
 from .discovery import discover_strategy_templates
 from .metrics import (
-    FillEvent,
     InMemoryMetricsStore,
     StrategyMetricsScheduler,
     StrategyPerformanceService,
+)
+from .metrics_store import RedisMetricsStore
+from .performance_repository import (
+    FillQueryResult,
+    OrderPageResult,
+    StrategyPerformanceRepository,
 )
 from .runtime import DomRuntimeTelemetryService
 from .dom_service import RedisDomService
@@ -52,6 +57,42 @@ _MARKET_DATA_OWNER_ID = "strategy-service"
 
 if TYPE_CHECKING:  # pragma: no cover - import only for typing
     from src.strategy_service.config import StrategyServiceSettings
+
+
+class _EmptyPerformanceRepository:
+    """Fallback repository used when no database is configured."""
+
+    async def fetch_fills(
+        self,
+        strategy_id: int | str,
+        *,
+        start: datetime | None = None,
+    ) -> FillQueryResult:
+        return FillQueryResult(fills=[], last_fill_at=None)
+
+    async def fetch_orders_page(
+        self,
+        strategy_id: int | str,
+        *,
+        start: datetime | None = None,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> OrderPageResult:
+        return OrderPageResult(
+            items=[],
+            total=0,
+            page=page,
+            page_size=page_size,
+            last_fill_at=None,
+        )
+
+    async def latest_fill_timestamp(
+        self,
+        strategy_id: int | str,
+        *,
+        start: datetime | None = None,
+    ) -> datetime | None:
+        return None
 
 
 def _normalise_symbol(symbol: str | None) -> str | None:
@@ -328,6 +369,7 @@ class StrategyServiceResources:
     manager: StrategyManager = field(default_factory=StrategyManager)
     registry: StrategyRegistry = field(default_factory=StrategyRegistry)
     performance_service: StrategyPerformanceService | None = None
+    performance_repository: StrategyPerformanceRepository | None = None
     metrics_scheduler: StrategyMetricsScheduler | None = None
     runner_factory: Callable[[StrategyManager], StrategyRunner] | None = None
     shared_dependencies: dict[str, Any] = field(default_factory=dict)
@@ -414,9 +456,35 @@ class StrategyServiceResources:
                 "market_data_bootstrapper", self.market_data_bootstrapper
             )
 
+        session_factory = None
+        if self.repository is not None:
+            session_factory = self.repository.session_factory
+        elif self.risk_repository is not None:
+            session_factory = self.risk_repository.session_factory
+
+        if (
+            self.performance_repository is None
+            and session_factory is not None
+        ):
+            self.performance_repository = StrategyPerformanceRepository(
+                session_factory
+            )
+
+        metrics_repository = (
+            self.performance_repository
+            if self.performance_repository is not None
+            else _EmptyPerformanceRepository()
+        )
+
         if self.performance_service is None:
-            store = InMemoryMetricsStore()
-            self.performance_service = StrategyPerformanceService(store)
+            if self.redis_manager is not None and session_factory is not None:
+                store = RedisMetricsStore(self.redis_manager)
+            else:
+                store = InMemoryMetricsStore()
+            self.performance_service = StrategyPerformanceService(
+                store,
+                metrics_repository,
+            )
         if self.metrics_scheduler is None:
             self.metrics_scheduler = StrategyMetricsScheduler(self.performance_service)
         if self.runtime_telemetry is None:
@@ -807,45 +875,7 @@ class StrategyServiceResources:
             identifier if identifier is not None else strategy.name
         )
 
-        timestamp = datetime.now(timezone.utc)
-        for index, order in enumerate(orders):
-            try:
-                quantity = float(order.get("quantity", 0.0))
-            except (TypeError, ValueError):
-                continue
-            if quantity == 0:
-                continue
-
-            side = str(order.get("side", "BUY")) or "BUY"
-            price_raw = order.get("price") or order.get("last_price")
-            try:
-                price = float(price_raw) if price_raw is not None else 0.0
-            except (TypeError, ValueError):
-                price = 0.0
-
-            pnl_raw = order.get("pnl")
-            try:
-                pnl = float(pnl_raw) if pnl_raw is not None else 0.0
-            except (TypeError, ValueError):
-                pnl = 0.0
-
-            metadata = {
-                key: value
-                for key, value in order.items()
-                if key not in {"side", "quantity", "price", "pnl"}
-            }
-
-            fill = FillEvent(
-                strategy_id=strategy_identifier,
-                timestamp=timestamp,
-                quantity=quantity,
-                price=price,
-                side=side.upper(),
-                pnl=pnl,
-                metadata=metadata or None,
-                strategy_name=strategy.name,
-            )
-            await self.performance_service.update_on_fill(strategy_identifier, fill)
+        await self.performance_service.refresh_from_database(strategy_identifier)
 
     def _ensure_dom_service(self) -> None:
         if self.dom_service is not None:
