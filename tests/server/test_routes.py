@@ -1088,7 +1088,7 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
         "parameter_space": {"base": {"lookback": [5, 10]}, "features": {}},
         "result": {
             "best_parameters": {"lookback": 5},
-            "metrics": {"sharpe": 1.5},
+            "summary": {"sharpe": 1.5},
             "samples": 20,
             "completed_at": "2024-06-14T00:05:00+00:00",
         },

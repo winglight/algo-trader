@@ -45,7 +45,11 @@ export interface OptimizerJobPayload {
 
 export interface OptimizerJobResultPayload {
   best_parameters?: Record<string, unknown> | null;
-  metrics?: Record<string, unknown> | null;
+  summary?: Record<string, unknown> | null;
+  horizons?: Record<string, Record<string, unknown>> | null;
+  combinations?: unknown[] | null;
+  combinations_uri?: string | null;
+  metrics?: Record<string, unknown> | null; // legacy fallback
   samples?: number | string | null;
   completed_at?: string | null;
 }
@@ -692,35 +696,53 @@ const mapResult = (payload: OptimizerJobResultPayload | null | undefined): Optim
     return null;
   }
   const bestParameters = normalizeRecord(payload.best_parameters ?? {});
-  const metrics = normalizeRecord(payload.metrics ?? {});
-  const horizonMetrics = mapHorizonMetrics(
-    metrics.horizon_statistics ?? metrics.horizons ?? metrics.horizon_metrics ?? metrics
+  const summary = normalizeRecord(payload.summary ?? payload.metrics ?? {});
+  const horizonsRaw = normalizeRecord(
+    payload.horizons ??
+      summary.horizons ??
+      summary.horizon_statistics ??
+      summary.horizonMetrics ??
+      {}
   );
+  const horizonMetrics = mapHorizonMetrics(horizonsRaw);
   if (Object.keys(horizonMetrics).length > 0) {
-    metrics.horizons = horizonMetrics;
+    summary.horizons = horizonMetrics;
   }
-  const combinationsRaw = Array.isArray(metrics.combinations)
-    ? (metrics.combinations as unknown[])
+  const combinationsSource = Array.isArray(payload.combinations)
+    ? (payload.combinations as unknown[])
+    : Array.isArray(summary.combinations)
+    ? (summary.combinations as unknown[])
     : [];
-  const combinations: OptimizerCombinationResult[] = combinationsRaw
+  const combinations: OptimizerCombinationResult[] = combinationsSource
     .map((entry, index) => mapCombinationEntry(entry, index + 1))
     .filter((entry): entry is OptimizerCombinationResult => Boolean(entry));
-  const rankings = normalizeRankings(metrics.rankings);
+  const rankings = normalizeRankings(summary.rankings);
   const combinationCount = Math.max(
     combinations.length,
-    Math.trunc(toNumber(metrics.combination_count ?? metrics.combinationCount, combinations.length))
+    Math.trunc(
+      toNumber(
+        summary.combination_count ?? summary.combinationCount,
+        combinations.length
+      )
+    )
   );
   const samples = Math.max(0, Math.trunc(toNumber(payload.samples, 0)));
   const completedAtRaw = payload.completed_at ?? null;
   const completedAt = typeof completedAtRaw === 'string' && completedAtRaw
     ? completedAtRaw
     : new Date().toISOString();
+  const combinationsUri = typeof payload.combinations_uri === 'string' && payload.combinations_uri
+    ? payload.combinations_uri
+    : typeof summary.combinations_uri === 'string' && summary.combinations_uri
+    ? (summary.combinations_uri as string)
+    : null;
   return {
     bestParameters,
-    metrics,
+    summary,
     samples,
     completedAt,
     combinations,
+    combinationsUri,
     rankings,
     horizonMetrics,
     combinationCount

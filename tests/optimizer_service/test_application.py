@@ -63,7 +63,8 @@ class ImmediateEngine(OptimizerEngine):
             id=task.id,
             legacy_job_id=task.legacy_job_id,
             best_parameters=dict(task.parameter_space.first_parameters()),
-            metrics={"score": combos, "objective": task.objective},
+            summary={"score": combos, "objective": task.objective},
+            horizons={},
             samples=combos,
         )
 
@@ -143,7 +144,7 @@ def test_optimizer_application_endpoints() -> None:
         assert result_response.status_code == 200
         result_data = result_response.json()
         assert result_data.get("job_id", job_id) == job_id
-        assert result_data["result"]["metrics"]["score"] == 6
+        assert result_data["result"]["summary"]["score"] == 6
         assert result_data["plan_id"] == "app-plan"
 
         delete_response = client.delete(f"/optimizer/tasks/{job_id}")

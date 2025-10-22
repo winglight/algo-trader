@@ -49,26 +49,26 @@ async def test_grid_search_engine_selects_best_combo(dataset: BacktestDataset) -
 
     assert result.samples == len(combos)
     assert result.best_parameters == best_run.parameters
-    assert result.metrics["objective"] == "sharpe"
-    assert result.metrics["combination_count"] == len(combos)
-    assert "evaluations" not in result.metrics
-    assert "combinations" not in result.metrics
-    assert result.metrics["success_count"] == len(combos)
-    assert result.metrics["failure_count"] == 0
-    stats = result.metrics["score_statistics"]
+    assert result.summary["objective"] == "sharpe"
+    assert result.summary["combination_count"] == len(combos)
+    assert "evaluations" not in result.summary
+    assert "combinations" not in result.summary
+    assert result.summary["success_count"] == len(combos)
+    assert result.summary["failure_count"] == 0
+    stats = result.summary["score_statistics"]
     assert pytest.approx(stats.get("count", 0.0)) == len(combos)
-    combinations_uri = result.metrics["combinations_uri"]
+    combinations_uri = result.combinations_uri
     combinations = load_streamed_combinations(combinations_uri)
     assert len(combinations) == len(combos)
     assert combinations[0]["metrics"]["evaluation_mode"] == "vectorized"
-    horizon_stats = result.metrics["horizon_statistics"]
+    horizon_stats = result.horizons
     assert set(horizon_stats) == {"5m", "10m", "30m", "1h", "2h"}
     first_horizon = combinations[0]["metrics"]["horizon_statistics"]["5m"]
     assert "hit_rate" in first_horizon
     assert "sharpe_ratio" in first_horizon
     assert "max_drawdown" in first_horizon
-    assert "return" in result.metrics["rankings"]["horizon"]["5m"]
-    aggregates = result.metrics["horizon_aggregates"]
+    assert "return" in result.summary["rankings"]["horizon"]["5m"]
+    aggregates = result.summary["horizon_aggregates"]
     assert "5m" in aggregates
     assert pytest.approx(aggregates["5m"]["samples"]) == len(combos)
 
@@ -96,7 +96,7 @@ async def test_grid_search_engine_derives_thresholds_from_dom_fields(
 
     result = await engine.evaluate(task)
 
-    combinations = load_streamed_combinations(result.metrics["combinations_uri"])
+    combinations = load_streamed_combinations(result.combinations_uri)
     assert len(combinations) == 2
     threshold_by_feature = {
         combo.get("feature"): combo["metrics"].get("threshold", 0.0)
@@ -148,9 +148,9 @@ async def test_grid_search_engine_supports_minimization_objective(dataset: Backt
 
     assert result.samples == len(combos)
     assert result.best_parameters == best_run.parameters
-    assert pytest.approx(result.metrics["best_score"], rel=1e-6) == best_score
-    assert result.metrics["objective"] == "max_drawdown"
-    combinations = load_streamed_combinations(result.metrics["combinations_uri"])
+    assert pytest.approx(result.summary["best_score"], rel=1e-6) == best_score
+    assert result.summary["objective"] == "max_drawdown"
+    combinations = load_streamed_combinations(result.combinations_uri)
     assert combinations[0]["metrics"]["evaluation_mode"] == "vectorized"
 
 
@@ -175,8 +175,8 @@ async def test_grid_search_engine_supports_vector_signal_strategy(
     result = await engine.evaluate(task)
 
     assert result.samples == parameter_space.combinations_count()
-    assert result.metrics["objective"] == "sharpe"
-    combinations = load_streamed_combinations(result.metrics["combinations_uri"])
+    assert result.summary["objective"] == "sharpe"
+    combinations = load_streamed_combinations(result.combinations_uri)
     assert combinations[0]["metrics"]["evaluation_mode"] == "vectorized"
 
 
@@ -256,12 +256,12 @@ async def test_grid_search_engine_expands_feature_combinations(dataset: Backtest
 
     combinations = list(parameter_space.iter_combinations())
     assert result.samples == len(combinations)
-    assert result.metrics["combination_count"] == len(combinations)
-    assert len(result.metrics["rankings"]["sharpe_ratio"]) == len(combinations)
-    streamed = load_streamed_combinations(result.metrics["combinations_uri"])
+    assert result.summary["combination_count"] == len(combinations)
+    assert len(result.summary["rankings"]["sharpe_ratio"]) == len(combinations)
+    streamed = load_streamed_combinations(result.combinations_uri)
     features_in_results = {entry.get("feature") for entry in streamed}
     assert features_in_results == {"alpha", "beta"}
-    horizon_rankings = result.metrics["rankings"]["horizon"]
+    horizon_rankings = result.summary["rankings"]["horizon"]
     assert set(horizon_rankings) == {"5m", "10m", "30m", "1h", "2h"}
     assert all("return" in stats and "hit_rate" in stats for stats in horizon_rankings.values())
 
