@@ -505,7 +505,13 @@ export class StrategyRealtimeClient {
       return;
     }
     const state = this.stateProvider();
-    if (state.strategies.selectedId !== id) {
+    const selectedId = state.strategies.selectedId;
+    const hasPerformanceEntry = Object.prototype.hasOwnProperty.call(
+      state.strategies.performance,
+      id
+    );
+    const hasDetailEntry = Object.prototype.hasOwnProperty.call(state.strategies.details, id);
+    if (selectedId !== id && !hasPerformanceEntry && !hasDetailEntry) {
       return;
     }
     const currentPerformance = state.strategies.performance[id];
