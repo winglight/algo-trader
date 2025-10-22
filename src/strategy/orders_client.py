@@ -7,7 +7,7 @@ from contextlib import suppress
 from dataclasses import dataclass, fields
 from datetime import datetime, timezone
 import logging
-from typing import Any, Awaitable, Callable, Mapping, MutableMapping
+from typing import Any, Awaitable, Callable, Mapping, MutableMapping, Sequence
 
 import httpx
 
@@ -900,11 +900,30 @@ class OrdersEventBridge:
                 self._positions.pop(position_key, None)
             else:
                 self._positions[position_key] = net
+            realized_pnl = _extract_pnl_metric(
+                payload,
+                (
+                    "realized_pnl",
+                    "realizedPnl",
+                    "realizedPNL",
+                    "pnl",
+                ),
+            )
+            unrealized_pnl = _extract_pnl_metric(
+                payload,
+                (
+                    "unrealized_pnl",
+                    "unrealizedPnl",
+                    "unrealizedPNL",
+                ),
+            )
             try:
                 await risk_manager.record_execution(
                     strategy_id,
                     symbol=str(symbol),
                     net_position=net,
+                    realized_pnl=realized_pnl,
+                    unrealized_pnl=unrealized_pnl,
                 )
             except Exception:  # pragma: no cover - defensive logging
                 LOGGER.exception(
@@ -951,6 +970,19 @@ def _coerce_float(value: Any) -> float | None:
         return float(value)
     except (TypeError, ValueError):
         return None
+
+
+def _extract_pnl_metric(
+    payload: Mapping[str, Any], keys: Sequence[str]
+) -> float | None:
+    for key in keys:
+        if key not in payload:
+            continue
+        value = payload.get(key)
+        result = _coerce_float(value)
+        if result is not None:
+            return result
+    return None
 
 
 def _coerce_optional_int(value: Any) -> int | None:
