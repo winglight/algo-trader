@@ -38,6 +38,7 @@ class StrategyRunner:
         self._stop_signals: Dict[str, asyncio.Event] = {}
         self._on_started: List[Callable[[BaseStrategy], Awaitable[None] | None]] = []
         self._on_stopped: List[Callable[[BaseStrategy], Awaitable[None] | None]] = []
+        self._starting: set[str] = set()
 
     # ------------------------------------------------------------------
     def add_order_handler(self, handler: OrderHandler) -> None:
@@ -79,6 +80,8 @@ class StrategyRunner:
     async def start_strategy(self, strategy_id: str, *, ignore_schedule: bool = False) -> None:
         if strategy_id in self._tasks:
             return
+        if strategy_id in self._starting:
+            return
         strategy = self._manager.get(strategy_id)
         started = self._manager.start(strategy_id, ignore_schedule=ignore_schedule)
         if not started and not strategy.active:
@@ -87,10 +90,17 @@ class StrategyRunner:
         self._event_queues[strategy_id] = queue
         stop_event = asyncio.Event()
         self._stop_signals[strategy_id] = stop_event
-        if started:
-            await self._dispatch_started(strategy)
-        task = asyncio.create_task(self._strategy_loop(strategy, queue, stop_event))
-        self._tasks[strategy_id] = task
+        self._starting.add(strategy_id)
+        try:
+            if started:
+                await self._dispatch_started(strategy)
+            task = asyncio.create_task(self._strategy_loop(strategy, queue, stop_event))
+            self._tasks[strategy_id] = task
+        finally:
+            self._starting.discard(strategy_id)
+            if strategy_id not in self._tasks:
+                self._event_queues.pop(strategy_id, None)
+                self._stop_signals.pop(strategy_id, None)
 
     # ------------------------------------------------------------------
     async def stop_strategy(self, strategy_id: str) -> None:
@@ -114,7 +124,8 @@ class StrategyRunner:
         queue = self._event_queues.get(strategy_id)
         task = self._tasks.get(strategy_id)
         loop_running = task is not None and not task.done()
-        if queue is None or not loop_running:
+        is_starting = strategy_id in self._starting
+        if queue is None or (not loop_running and not is_starting):
             event_type = None
             event_getter = getattr(event, "get", None)
             if callable(event_getter):
