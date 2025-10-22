@@ -13,6 +13,17 @@ import {
   listOptimizerJobs,
   type OptimizerJobResultResponseData
 } from '@services/optimizerApi';
+import {
+  getDemoOptimizerDomCoverage,
+  getDemoOptimizerJob,
+  getDemoOptimizerJobResult,
+  getDemoOptimizerJobs
+} from '@demo/optimizerData';
+import isDemoModeEnabled from '@utils/demoMode';
+import { isPublicSessionToken } from '@store/publicSession';
+
+const isPublicMode = (token: string | null | undefined): boolean =>
+  isDemoModeEnabled() || isPublicSessionToken(token);
 
 export const optimizerServiceAdapters = {
   fetchDomCoverage: fetchOptimizerDomCoverage
@@ -22,6 +33,9 @@ export const loadOptimizerJobs = createAsyncThunk<OptimizerJobItem[], void, { st
   'optimizer/loadJobs',
   async (_, thunkAPI) => {
     const token = thunkAPI.getState().auth.token;
+    if (isPublicMode(token)) {
+      return getDemoOptimizerJobs();
+    }
     if (!token) {
       throw new Error('缺少访问令牌，无法加载优化任务列表');
     }
@@ -33,6 +47,13 @@ export const refreshOptimizerJob = createAsyncThunk<OptimizerJobItem, { jobId: s
   'optimizer/refreshJob',
   async (params, thunkAPI) => {
     const token = thunkAPI.getState().auth.token;
+    if (isPublicMode(token)) {
+      const job = getDemoOptimizerJob(params.jobId);
+      if (!job) {
+        throw new Error('演示数据中未找到指定的优化任务');
+      }
+      return job;
+    }
     if (!token) {
       throw new Error('缺少访问令牌，无法刷新优化任务状态');
     }
@@ -46,6 +67,13 @@ export const loadOptimizerJobResult = createAsyncThunk<
   { state: RootState }
 >('optimizer/loadJobResult', async (params, thunkAPI) => {
   const token = thunkAPI.getState().auth.token;
+  if (isPublicMode(token)) {
+    const result = getDemoOptimizerJobResult(params.jobId);
+    if (!result) {
+      throw new Error('演示数据中未找到该任务结果');
+    }
+    return result;
+  }
   if (!token) {
     throw new Error('缺少访问令牌，无法查询优化任务结果');
   }
@@ -71,10 +99,6 @@ export const loadOptimizerDomCoverage = createAsyncThunk<
   { state: RootState }
 >('optimizer/loadDomCoverage', async ({ jobId, limit }, thunkAPI) => {
   const state = thunkAPI.getState();
-  const token = state.auth.token;
-  if (!token) {
-    throw new Error('缺少访问令牌，无法查询 DOM 覆盖信息');
-  }
   const job = state.optimizer.jobs.find((item) => item.id === jobId);
   if (!job) {
     throw new Error('未找到指定的优化任务，无法查询 DOM 覆盖信息');
@@ -84,6 +108,14 @@ export const loadOptimizerDomCoverage = createAsyncThunk<
     throw new Error('优化任务缺少 symbol 元数据，无法查询 DOM 覆盖信息');
   }
   const symbol = symbolCandidate.trim();
+  const token = state.auth.token;
+  if (isPublicMode(token)) {
+    const coverage = getDemoOptimizerDomCoverage(symbol);
+    return { jobId, symbol, coverage };
+  }
+  if (!token) {
+    throw new Error('缺少访问令牌，无法查询 DOM 覆盖信息');
+  }
   const coverage = await optimizerServiceAdapters.fetchDomCoverage(token, symbol, limit);
   return { jobId, symbol, coverage };
 });
@@ -94,6 +126,9 @@ export const deleteOptimizerJobThunk = createAsyncThunk<
   { state: RootState }
 >('optimizer/deleteJob', async ({ jobId }, thunkAPI) => {
   const token = thunkAPI.getState().auth.token;
+  if (isPublicMode(token)) {
+    throw new Error('演示模式下不支持删除优化任务');
+  }
   if (!token) {
     throw new Error('缺少访问令牌，无法删除优化任务');
   }

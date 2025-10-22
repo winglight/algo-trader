@@ -6,6 +6,7 @@ import type {
   SymbolInfo,
   TimeframeOption
 } from '@features/dashboard/types';
+import { dashboardMockData } from '@features/dashboard/data';
 import { resolveTickSize, normalizePriceByTick } from '@features/dashboard/utils/priceFormatting';
 import { fetchCurrentUser, SessionUser } from '@services/authApi';
 import {
@@ -35,7 +36,8 @@ import { listStrategiesMapped } from '@services/strategyApi';
 import { setAccountSummary, setPositions } from '@store/slices/accountSlice';
 import type { RootState } from '@store/index';
 import { setRiskEvents, setRiskMetrics } from '@store/slices/riskSlice';
-import { createPublicSessionUser } from '@store/publicSession';
+import { createPublicSessionUser, isPublicSessionToken } from '@store/publicSession';
+import isDemoModeEnabled from '@utils/demoMode';
 
 const fallbackTimeframes: TimeframeOption[] = [
   { value: '1m', label: '1分' },
@@ -202,9 +204,25 @@ export const initializeDashboard = createAsyncThunk<DashboardInitializationPaylo
   async (_, thunkAPI) => {
     const state = thunkAPI.getState();
     const token = state.auth.token;
+    const publicSession = isPublicSessionToken(token);
+    const demoMode = isDemoModeEnabled() || publicSession;
 
-    if (!token) {
-      throw new Error('未找到有效的访问令牌，请先登录。');
+    if (!token || demoMode) {
+      const snapshot = JSON.parse(JSON.stringify(dashboardMockData)) as DashboardData;
+      const user = state.auth.user ?? createPublicSessionUser();
+      const notifications = snapshot.notifications ?? [];
+      const unreadCount = notifications.filter((item) => !item.read).length;
+      thunkAPI.dispatch(setAccountSummary(snapshot.account));
+      thunkAPI.dispatch(setPositions(snapshot.positions));
+      return {
+        snapshot,
+        user,
+        notificationsOverview: {
+          total: notifications.length,
+          unread: unreadCount,
+          receivedAt: new Date().toISOString()
+        }
+      } satisfies DashboardInitializationPayload;
     }
 
     let user: SessionUser;

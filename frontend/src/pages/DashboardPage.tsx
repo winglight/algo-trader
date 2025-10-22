@@ -31,6 +31,7 @@ import {
   fetchOptimizerDomCoverageBatch,
   fetchOptimizerDomSymbols
 } from '@services/optimizerApi';
+import { getDemoOptimizerDomCoverageOverview } from '@demo/optimizerData';
 import { isOptimizerIntegrationEnabled } from '@services/config';
 import { RiskRealtimeClient } from '@services/riskRealtime';
 import NotificationsRealtimeClient from '@services/notificationsRealtime';
@@ -75,6 +76,8 @@ import type { UpsertRiskRuleInput } from '@services/riskApi';
 import { computeRiskTargets } from '../utils/riskDefaults';
 import { toUpsertInputFromRule } from '../utils/riskRules';
 import useOrdersRealtime from '../hooks/useOrdersRealtime';
+import isDemoModeEnabled from '@utils/demoMode';
+import { isPublicSessionToken } from '@store/publicSession';
 
 interface UseMarketCoverageOptions {
   token: string | null;
@@ -95,6 +98,8 @@ const useDashboardMarketCoverage = ({
   timeframe,
   pollIntervalMs = 60_000
 }: UseMarketCoverageOptions): UseMarketCoverageResult => {
+  const publicSession = isPublicSessionToken(token);
+  const demoMode = isDemoModeEnabled() || publicSession;
   const [assets, setAssets] = useState<MarketCoverageAsset[]>([]);
   const [status, setStatus] = useState<'idle' | 'loading' | 'succeeded' | 'failed'>('idle');
   const [error, setError] = useState<string | null>(null);
@@ -108,7 +113,7 @@ const useDashboardMarketCoverage = ({
   }, []);
 
   const loadCoverage = useCallback(async () => {
-    if (!token) {
+    if (!token && !demoMode) {
       if (isMountedRef.current) {
         setAssets([]);
         setStatus('idle');
@@ -118,7 +123,8 @@ const useDashboardMarketCoverage = ({
       return;
     }
 
-    if (!isOptimizerIntegrationEnabled()) {
+    const optimizerEnabled = demoMode || isOptimizerIntegrationEnabled();
+    if (!optimizerEnabled) {
       if (isMountedRef.current) {
         setAssets([]);
         setStatus('idle');
@@ -128,15 +134,17 @@ const useDashboardMarketCoverage = ({
       return;
     }
 
-    const currentToken = token;
+    const currentToken = token ?? '';
     if (isMountedRef.current) {
       setStatus('loading');
       setError(null);
     }
 
     try {
-      let coverage = await fetchOptimizerDomCoverageBatch(currentToken, { limit: 3 });
-      if (coverage.length === 0) {
+      let coverage = demoMode
+        ? getDemoOptimizerDomCoverageOverview()
+        : await fetchOptimizerDomCoverageBatch(currentToken, { limit: 3 });
+      if (!demoMode && coverage.length === 0) {
         const symbols = await fetchOptimizerDomSymbols(currentToken);
         if (symbols.length > 0) {
           coverage = await fetchOptimizerDomCoverageBatch(currentToken, { symbols, limit: 3 });
@@ -147,6 +155,9 @@ const useDashboardMarketCoverage = ({
       const fetchTimestamp = new Date();
       const availabilityResults = await Promise.all(
         uniqueSymbols.map(async (symbol) => {
+          if (demoMode) {
+            return { symbol, availability: null, error: null } as const;
+          }
           try {
             const payload = await fetchMarketAvailability(currentToken, {
               symbol,
@@ -170,7 +181,7 @@ const useDashboardMarketCoverage = ({
         })
       );
 
-      if (!isMountedRef.current || token !== currentToken) {
+      if (!isMountedRef.current || (!demoMode && token !== currentToken)) {
         return;
       }
 
@@ -194,7 +205,7 @@ const useDashboardMarketCoverage = ({
       setError(null);
       setLastUpdated(Date.now());
     } catch (coverageError) {
-      if (!isMountedRef.current || token !== currentToken) {
+      if (!isMountedRef.current || (!demoMode && token !== currentToken)) {
         return;
       }
       setStatus('failed');
@@ -204,10 +215,10 @@ const useDashboardMarketCoverage = ({
           : '获取 DOM 覆盖信息失败'
       );
     }
-  }, [timeframe, token]);
+  }, [demoMode, timeframe, token]);
 
   useEffect(() => {
-    if (!token) {
+    if (!token && !demoMode) {
       setAssets([]);
       setStatus('idle');
       setError(null);
@@ -331,6 +342,8 @@ function DashboardPage() {
   const domSeries = useAppSelector((state) => state.monitor.domSeries);
   const domSignals = useAppSelector((state) => state.monitor.signals);
   const token = useAppSelector((state) => state.auth.token);
+  const publicSession = isPublicSessionToken(token);
+  const demoMode = isDemoModeEnabled() || publicSession;
   const riskDefaults = useAppSelector((state) => state.system.info?.riskDefaults ?? null);
 
   const fallbackTimeframe = useMemo(
@@ -407,7 +420,7 @@ function DashboardPage() {
   const ordersReady = ordersState.status === 'succeeded' || ordersState.status === 'loading';
   const notificationsReady = notificationsStatus === 'succeeded' || notificationsStatus === 'loading';
 
-  useOrdersRealtime({ enabled: ordersReady });
+  useOrdersRealtime({ enabled: demoMode ? false : ordersReady });
 
   const chartTimeframeRef = useRef<string | null>(chartTimeframe || null);
   const chartDurationSecondsRef = useRef<number | null>(chartDurationSeconds ?? null);
@@ -445,13 +458,13 @@ function DashboardPage() {
   }, [chartDurationSeconds]);
 
   useEffect(() => {
-    if (accountStatus === 'idle' && token) {
+    if (accountStatus === 'idle' && (token || demoMode)) {
       void dispatch(initializeDashboard());
     }
-  }, [accountStatus, dispatch, token]);
+  }, [accountStatus, dispatch, demoMode, token]);
 
   useEffect(() => {
-    if (accountStatus !== 'succeeded' || marketStatus !== 'succeeded' || !token) {
+    if (demoMode || accountStatus !== 'succeeded' || marketStatus !== 'succeeded' || !token) {
       return;
     }
     const realtime = new AccountRealtimeClient({
@@ -569,7 +582,7 @@ function DashboardPage() {
   ]);
 
   useEffect(() => {
-    if (accountStatus !== 'succeeded' || !token) {
+    if (demoMode || accountStatus !== 'succeeded' || !token) {
       return;
     }
     const client = new RiskRealtimeClient({
@@ -582,7 +595,7 @@ function DashboardPage() {
       riskRealtimeRef.current = null;
       void client.disconnect();
     };
-  }, [accountStatus, dispatch, store, token]);
+  }, [accountStatus, demoMode, dispatch, store, token]);
 
   useEffect(() => {
     if (!strategyEditorOpen) {
@@ -614,7 +627,7 @@ function DashboardPage() {
   }, [dispatch, strategyEditorOpen, strategySaveStatus]);
 
   useEffect(() => {
-    if (!token || !notificationsReady) {
+    if (demoMode || !token || !notificationsReady) {
       if (notificationsRealtimeRef.current) {
         void notificationsRealtimeRef.current.disconnect();
         notificationsRealtimeRef.current = null;
@@ -636,10 +649,10 @@ function DashboardPage() {
         notificationsRealtimeRef.current = null;
       }
     };
-  }, [dispatch, notificationsReady, store, token]);
+  }, [demoMode, dispatch, notificationsReady, store, token]);
 
   useEffect(() => {
-    if (!token) {
+    if (demoMode || !token) {
       if (strategyRealtimeRef.current) {
         void strategyRealtimeRef.current.disconnect();
         strategyRealtimeRef.current = null;
@@ -665,10 +678,10 @@ function DashboardPage() {
         strategyRealtimeRef.current = null;
       }
     };
-  }, [dispatch, store, strategiesStatus, token]);
+  }, [demoMode, dispatch, store, strategiesStatus, token]);
 
   useEffect(() => {
-    if (!monitorActive || !selectedSymbol || !chartTimeframe || !token) {
+    if (!monitorActive || !selectedSymbol || !chartTimeframe || demoMode || !token) {
       return;
     }
     void dispatch(
@@ -679,13 +692,13 @@ function DashboardPage() {
         refreshAvailability: true
       })
     );
-  }, [chartDurationSeconds, chartTimeframe, dispatch, monitorActive, selectedSymbol, token]);
+  }, [chartDurationSeconds, chartTimeframe, demoMode, dispatch, monitorActive, selectedSymbol, token]);
 
   useEffect(() => {
-    if (notificationsStatus === 'idle' && token) {
+    if (notificationsStatus === 'idle' && !demoMode && token) {
       void dispatch(fetchNotifications({ limit: 30 }));
     }
-  }, [dispatch, notificationsStatus, token]);
+  }, [demoMode, dispatch, notificationsStatus, token]);
 
   useEffect(() => {
     if (!orderEntryOpen) {
