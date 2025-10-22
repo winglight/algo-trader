@@ -102,11 +102,30 @@ const dependenciesFactory = () => {
       trade_count: 12,
       avg_trade_duration: 1800
     },
-    orders: [],
-    totalOrders: 0,
+    orders: [
+      {
+        id: 'order-101',
+        timestamp: '2024-05-01T00:01:00Z',
+        side: 'BUY',
+        quantity: 1,
+        price: 4200,
+        pnl: 80,
+        metadata: { source: 'signal' }
+      },
+      {
+        id: 'order-102',
+        timestamp: '2024-05-01T00:03:00Z',
+        side: 'SELL',
+        quantity: 1,
+        price: 4210,
+        pnl: -20,
+        metadata: { source: 'signal' }
+      }
+    ],
+    totalOrders: 12,
     page: 1,
-    pageSize: 50,
-    hasNext: false,
+    pageSize: 10,
+    hasNext: true,
     updatedAt: '2024-05-01T00:00:00Z',
     period: 'day',
     charts: {
@@ -270,10 +289,29 @@ const dependenciesFactory = () => {
       trade_count: 18,
       avg_trade_duration: 2400
     },
-    orders: [],
-    totalOrders: 0,
-    page: 1,
-    pageSize: 50,
+    orders: [
+      {
+        id: 'order-201',
+        timestamp: '2024-05-01T00:07:00Z',
+        side: 'BUY',
+        quantity: 2,
+        price: 4225,
+        pnl: 120,
+        metadata: { source: 'replay' }
+      },
+      {
+        id: 'order-202',
+        timestamp: '2024-05-01T00:08:30Z',
+        side: 'SELL',
+        quantity: 2,
+        price: 4235,
+        pnl: 60,
+        metadata: { source: 'replay' }
+      }
+    ],
+    totalOrders: 12,
+    page: 2,
+    pageSize: 10,
     hasNext: false,
     updatedAt: '2024-05-01T00:01:00Z',
     period: 'day',
@@ -383,7 +421,7 @@ const dependenciesFactory = () => {
     }
   });
 
-  const renderPanel = (initialTab: 'summary' | 'visual' = 'summary') => {
+  const renderPanel = (initialTab: 'summary' | 'visual' | 'orders' = 'summary') => {
     const state = storeBase.getState();
     const strategy = state.strategies.items[0] ?? null;
     const metrics = strategy ? state.strategies.metrics[strategy.id] ?? null : null;
@@ -408,6 +446,7 @@ const dependenciesFactory = () => {
   };
 
   const renderVisualPanel = () => renderPanel('visual');
+  const renderOrdersPanel = () => renderPanel('orders');
 
   const initialSummaryHtml = renderPanel();
   assert(
@@ -438,6 +477,14 @@ const dependenciesFactory = () => {
   const initialVisualHtml = renderVisualPanel();
   const initialPath = extractFirstPath(initialVisualHtml);
   assert(initialPath !== '', 'Visual tab should render an initial sparkline path');
+
+  const initialOrdersHtml = renderOrdersPanel();
+  assert(
+    initialOrdersHtml.includes('order-101') &&
+      initialOrdersHtml.includes('共 <!-- -->12<!-- --> 条') &&
+      initialOrdersHtml.includes('第 <!-- -->1<!-- --> /'),
+    'Orders tab should render first page records with pagination label'
+  );
 
   const { subscribeWebSocket, invocations } = dependenciesFactory();
   let performanceRefreshes = 0;
@@ -493,6 +540,13 @@ const dependenciesFactory = () => {
   assert(
     refreshedPath !== '' && refreshedPath !== initialPath,
     'Sparkline path should change after realtime performance updates'
+  );
+
+  const refreshedOrdersHtml = renderOrdersPanel();
+  assert(
+    refreshedOrdersHtml.includes('order-201') &&
+      refreshedOrdersHtml.includes('第 <!-- -->2<!-- --> /'),
+    'Orders tab should render updated page results after realtime refresh'
   );
 
   subscription.onClose?.({ code: 1006, wasClean: false });
