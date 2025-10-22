@@ -34,6 +34,7 @@
     "src/features/optimizerPlans/OptimizerPlanList.test.tsx",
     "src/features/optimizerPlans/OptimizerPlanDetail.test.tsx",
     "src/features/optimizerPlans/OptimizerPlanForm.test.tsx",
+    "src/features/optimizerPlans/OptimizerPlanReportsModal.test.tsx",
     "src/features/optimizerPlans/utils.test.ts",
     "src/features/strategies/components/StrategyDetailPanel.integration.test.tsx",
     "src/features/dashboard/components/MarketMonitorPanel.test.tsx",
