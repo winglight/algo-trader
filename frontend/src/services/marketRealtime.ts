@@ -5,7 +5,8 @@ import type {
   MarketBar,
   MarketConnectionStatus,
   MarketKlineSnapshot,
-  MarketTickerSnapshot
+  MarketTickerSnapshot,
+  SymbolInfo
 } from '@features/dashboard/types';
 import { extractRootSymbol, normalizePriceByTick } from '@features/dashboard/utils/priceFormatting';
 
@@ -56,7 +57,7 @@ interface MarketRealtimeClientOptions {
   symbolProvider: () => string | null;
   timeframeProvider: () => string | null;
   durationProvider?: () => number | null;
-  symbolMetadataProvider?: (symbol: string | null) => { tickSize?: number | null } | null;
+  symbolMetadataProvider?: (symbol: string | null) => SymbolInfo | null;
 }
 
 interface WebSocketEventPayload {
@@ -108,6 +109,36 @@ const DEFAULT_SUBSCRIPTION_TOPICS = [
   'market.bar'
 ] as const;
 
+const DOM_TOPIC_BASES = ['market.dom', 'market.depth'] as const;
+const DOM_CAPABILITY_KEYS = [
+  'market.dom',
+  'market.depth',
+  'dom',
+  'depth',
+  'enable_dom',
+  'enable_depth',
+  'has_dom',
+  'has_depth',
+  'supports_dom',
+  'supports_depth'
+] as const;
+
+const DOM_TOPIC_BASE_SET = new Set<string>(DOM_TOPIC_BASES);
+const DOM_CAPABILITY_KEY_SET = new Set(DOM_CAPABILITY_KEYS.map((key) => key.toLowerCase()));
+const FUTURE_EXCHANGE_HINTS = new Set([
+  'CME',
+  'CBOT',
+  'NYMEX',
+  'COMEX',
+  'ICE',
+  'ICEUS',
+  'ICEEU',
+  'EUREX',
+  'SGX',
+  'CFE'
+]);
+const EQUITY_EXCHANGE_HINTS = new Set(['SMART', 'NASDAQ', 'NYSE', 'ARCA', 'BATS', 'IEX']);
+
 const KNOWN_TOPIC_BASES = [
   'market.dom',
   'market.depth',
@@ -141,7 +172,7 @@ export class MarketRealtimeClient {
   private readonly symbolProvider: () => string | null;
   private readonly timeframeProvider: () => string | null;
   private readonly durationProvider?: () => number | null;
-  private readonly symbolMetadataProvider?: (symbol: string | null) => { tickSize?: number | null } | null;
+  private readonly symbolMetadataProvider?: (symbol: string | null) => SymbolInfo | null;
   private socketHandle: WebSocketSubscription | null = null;
   private started = false;
   private lastSubscribedSymbol: string | null = null;
@@ -155,6 +186,8 @@ export class MarketRealtimeClient {
   private lastSubscribedTopics: string[] = [];
   private lastSubscriptionRequestedAt: number | null = null;
   private lastConnectionOpenedAt: number | null = null;
+  private lastSubscriptionCapabilities: Record<string, unknown> | null = null;
+  private lastCapabilitiesSymbol: string | null = null;
 
   constructor(options: MarketRealtimeClientOptions) {
     this.dispatch = options.dispatch;
@@ -198,6 +231,8 @@ export class MarketRealtimeClient {
     this.lastSubscribedTopics = this.getDefaultTopics(this.symbolProvider());
     this.lastSubscriptionRequestedAt = null;
     this.lastConnectionOpenedAt = null;
+    this.lastSubscriptionCapabilities = null;
+    this.lastCapabilitiesSymbol = null;
     emitMarketRealtimeMetric({ type: 'market.realtime.socket.closed', reason: 'manual' });
     this.dispatch(resetMarketSubscription());
   }
@@ -324,6 +359,176 @@ export class MarketRealtimeClient {
       this.warn('symbolMetadataProvider error', error);
       return null;
     }
+  }
+
+  private resolveDomPreferenceFromMetadata(metadata: SymbolInfo | null): boolean | null {
+    if (!metadata) {
+      return null;
+    }
+    if (typeof metadata.domCapable === 'boolean') {
+      return metadata.domCapable;
+    }
+    const secType = typeof metadata.secType === 'string' ? metadata.secType.trim().toUpperCase() : '';
+    if (secType) {
+      if (['STK', 'ETF', 'CFD'].includes(secType)) {
+        return false;
+      }
+      if (['FUT', 'FOP', 'FUTOPT', 'FWD', 'CMDTY'].includes(secType)) {
+        return true;
+      }
+    }
+    const exchange = typeof metadata.exchange === 'string' ? metadata.exchange.trim().toUpperCase() : '';
+    if (exchange) {
+      if (FUTURE_EXCHANGE_HINTS.has(exchange)) {
+        return true;
+      }
+      if (EQUITY_EXCHANGE_HINTS.has(exchange)) {
+        return false;
+      }
+    }
+    return null;
+  }
+
+  private parseCapabilityFlag(value: unknown): boolean | null {
+    if (typeof value === 'boolean') {
+      return value;
+    }
+    if (typeof value === 'number') {
+      if (!Number.isFinite(value)) {
+        return null;
+      }
+      if (value === 0) {
+        return false;
+      }
+      if (value === 1) {
+        return true;
+      }
+      return value > 0;
+    }
+    if (typeof value === 'string') {
+      const normalized = value.trim().toLowerCase();
+      if (!normalized) {
+        return null;
+      }
+      if (['true', '1', 'yes', 'y', 'enabled', 'on'].includes(normalized)) {
+        return true;
+      }
+      if (['false', '0', 'no', 'n', 'disabled', 'off'].includes(normalized)) {
+        return false;
+      }
+    }
+    if (Array.isArray(value)) {
+      let hasFalse = false;
+      for (const entry of value) {
+        const parsed = this.parseCapabilityFlag(entry);
+        if (parsed === true) {
+          return true;
+        }
+        if (parsed === false) {
+          hasFalse = true;
+        }
+      }
+      return hasFalse ? false : null;
+    }
+    if (this.isRecord(value)) {
+      let hasFalse = false;
+      for (const nested of Object.values(value)) {
+        const parsed = this.parseCapabilityFlag(nested);
+        if (parsed === true) {
+          return true;
+        }
+        if (parsed === false) {
+          hasFalse = true;
+        }
+      }
+      return hasFalse ? false : null;
+    }
+    return null;
+  }
+
+  private findCapabilityFlag(
+    source: unknown,
+    matcher: (key: string) => boolean,
+    visited = new Set<unknown>()
+  ): boolean | null {
+    if (!source || visited.has(source)) {
+      return null;
+    }
+    if (Array.isArray(source)) {
+      let hasFalse = false;
+      for (const entry of source) {
+        const parsed = this.findCapabilityFlag(entry, matcher, visited);
+        if (parsed === true) {
+          return true;
+        }
+        if (parsed === false) {
+          hasFalse = true;
+        }
+      }
+      return hasFalse ? false : null;
+    }
+    if (!this.isRecord(source)) {
+      return null;
+    }
+    visited.add(source);
+    let hasFalse = false;
+    for (const [key, value] of Object.entries(source)) {
+      const normalizedKey = key.trim().toLowerCase();
+      if (matcher(normalizedKey)) {
+        const parsed = this.parseCapabilityFlag(value);
+        if (parsed === true) {
+          return true;
+        }
+        if (parsed === false) {
+          hasFalse = true;
+        }
+      }
+      if (value && typeof value === 'object') {
+        const nested = this.findCapabilityFlag(value, matcher, visited);
+        if (nested === true) {
+          return true;
+        }
+        if (nested === false) {
+          hasFalse = true;
+        }
+      }
+    }
+    return hasFalse ? false : null;
+  }
+
+  private resolveDomPreferenceFromCapabilities(symbol: string | null): boolean | null {
+    if (!symbol) {
+      return null;
+    }
+    const normalized = symbol.trim().toUpperCase();
+    if (!normalized) {
+      return null;
+    }
+    if (!this.lastSubscriptionCapabilities) {
+      return null;
+    }
+    if ((this.lastCapabilitiesSymbol ?? '').toUpperCase() !== normalized) {
+      return null;
+    }
+    return this.findCapabilityFlag(this.lastSubscriptionCapabilities, (key) =>
+      DOM_CAPABILITY_KEY_SET.has(key)
+    );
+  }
+
+  private shouldIncludeDomTopicsForSymbol(symbol: string | null): boolean {
+    const metadata = this.resolveSymbolMetadata(symbol);
+    const metadataPreference = this.resolveDomPreferenceFromMetadata(metadata);
+    if (metadataPreference === false) {
+      return false;
+    }
+    if (metadataPreference === true) {
+      return true;
+    }
+    const capabilityPreference = this.resolveDomPreferenceFromCapabilities(symbol);
+    if (capabilityPreference !== null) {
+      return capabilityPreference;
+    }
+    return true;
   }
 
   private normalizeRealtimePrice(
@@ -556,6 +761,8 @@ export class MarketRealtimeClient {
       this.lastRequestedSymbol = null;
       this.lastRequestedTimeframe = null;
       this.lastSubscriptionRequestedAt = null;
+      this.lastSubscriptionCapabilities = null;
+      this.lastCapabilitiesSymbol = null;
       emitMarketRealtimeMetric({
         type: 'market.realtime.subscribe.failed',
         symbol: symbol ?? null,
@@ -614,6 +821,17 @@ export class MarketRealtimeClient {
       capabilities
     });
 
+    if (capabilities) {
+      const normalizedSymbol = (effectiveSymbol ?? this.symbolProvider() ?? '')
+        .trim()
+        .toUpperCase();
+      this.lastSubscriptionCapabilities = capabilities;
+      this.lastCapabilitiesSymbol = normalizedSymbol || null;
+    } else {
+      this.lastSubscriptionCapabilities = null;
+      this.lastCapabilitiesSymbol = null;
+    }
+
     const ackResult = this.ingestAckSnapshot(payload);
 
     const expectsDepth = this.shouldExpectDepthSnapshot(resolvedTopics, capabilities);
@@ -636,7 +854,10 @@ export class MarketRealtimeClient {
 
   private getDefaultTopics(rawSymbol?: string | null): string[] {
     const symbol = typeof rawSymbol === 'string' ? rawSymbol.trim() : '';
-    const uniqueTopics = Array.from(new Set(DEFAULT_SUBSCRIPTION_TOPICS));
+    const includeDom = this.shouldIncludeDomTopicsForSymbol(symbol || null);
+    const uniqueTopics = Array.from(new Set(DEFAULT_SUBSCRIPTION_TOPICS)).filter((topic) =>
+      DOM_TOPIC_BASE_SET.has(topic) ? includeDom : true
+    );
     if (!symbol) {
       return uniqueTopics;
     }
