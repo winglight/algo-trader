@@ -744,7 +744,7 @@ def risk_app() -> Iterator[TestClient]:
         "position_limit": {"max_net": 10},
         "stop_loss_price": 24500.0,
         "take_profit_price": 25500.0,
-        "stop_loss_offset": 100.0,
+        "stop_loss_offset": -100.0,
         "take_profit_offset": 150.0,
         "loss_limit": {"max_unrealized": -500.0},
         "trailing_stop": {"price_distance": 80.0, "percent": 0.02},
@@ -1535,7 +1535,7 @@ def test_risk_proxy_routes(risk_app: TestClient) -> None:
     assert list_payload["symbol"] == "MNQ"
     assert list_payload["stop_loss_price"] == pytest.approx(12250.0)
     assert list_payload["take_profit_price"] == pytest.approx(12750.0)
-    assert list_payload["stop_loss_offset"] == pytest.approx(50.0)
+    assert list_payload["stop_loss_offset"] == pytest.approx(-50.0)
     assert list_payload["take_profit_offset"] == pytest.approx(75.0)
     assert list_payload["loss_limit"]["max_unrealized"] == pytest.approx(-250.0)
     assert list_payload["trailing_stop"]["price_distance"] == pytest.approx(40.0)
