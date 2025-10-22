@@ -3,6 +3,7 @@ import Modal from './Modal';
 import styles from './OrderDetailModal.module.css';
 import type { OrderItem } from '@features/dashboard/types';
 import { resolveOrderSourceLabel, resolveOrderStrategyLabel } from '../../utils/orderLabels';
+import { formatLocalDateTime } from '../../utils/dateTime';
 
 interface OrderDetailModalProps {
   open: boolean;
@@ -10,20 +11,8 @@ interface OrderDetailModalProps {
   onClose: () => void;
 }
 
-const formatTimestamp = (value: string | null | undefined): string => {
-  if (!value) {
-    return '—';
-  }
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) {
-    return value;
-  }
-  return `${parsed.toLocaleDateString()} ${parsed.toLocaleTimeString([], {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit'
-  })}`;
-};
+const formatTimestamp = (value: string | null | undefined): string =>
+  formatLocalDateTime(value);
 
 const formatNumber = (value: number | null | undefined, fractionDigits = 2): string => {
   if (value === null || value === undefined || !Number.isFinite(value)) {
