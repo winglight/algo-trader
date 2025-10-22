@@ -149,90 +149,6 @@
   color: var(--color-text-secondary);
 }
 
-.combinationSection {
-  grid-column: 1 / -1;
-  border: 1px solid var(--color-border-subtle);
-  border-radius: 12px;
-  padding: 12px;
-  background: var(--color-surface-hover);
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.combinationHeader {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.combinationControls {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  align-items: center;
-}
-
-.inlineControl {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: 12px;
-  color: var(--color-text-secondary);
-}
-
-.inlineControl select {
-  padding: 4px 8px;
-  border-radius: 6px;
-  border: 1px solid var(--color-border-subtle);
-  background-color: var(--color-surface);
-  font-size: 12px;
-}
-
-.exportButton {
-  padding: 6px 14px;
-  border-radius: 6px;
-  border: 1px solid var(--color-primary);
-  background-color: var(--color-primary);
-  color: #ffffff;
-  font-size: 12px;
-  cursor: pointer;
-  transition: transform 0.2s ease, box-shadow 0.2s ease;
-}
-
-.exportButton:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 10px 22px rgba(59, 130, 246, 0.25);
-}
-
-.exportGroup {
-  display: flex;
-  gap: 8px;
-}
-
-.tableWrapper {
-  overflow-x: auto;
-}
-
-.combinationTable {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 12px;
-}
-
-.combinationTable th,
-.combinationTable td {
-  padding: 6px 8px;
-  text-align: left;
-  border-bottom: 1px solid var(--color-border-subtle);
-}
-
-.combinationTable thead {
-  background-color: rgba(59, 130, 246, 0.08);
-}
-
 .horizonList {
   list-style: none;
   margin: 0;
@@ -259,10 +175,6 @@
 
 .muted {
   color: var(--color-text-tertiary);
-}
-
-.parametersCell {
-  min-width: 160px;
 }
 
 .subTitle {
