@@ -1,7 +1,34 @@
 import type {
+  OptimizerPlanDownloadReference,
   OptimizerPlanReport,
   OptimizerPlanReportChunkEntry
 } from '../types';
+
+const mergeDownloadReferences = (
+  ...references: Array<OptimizerPlanDownloadReference | null | undefined>
+): OptimizerPlanDownloadReference | null => {
+  let uri: string | null = null;
+  let id: string | null = null;
+  let chunk: number | null = null;
+  for (const reference of references) {
+    if (!reference) {
+      continue;
+    }
+    if (!uri && reference.uri) {
+      uri = reference.uri;
+    }
+    if (!id && reference.id) {
+      id = reference.id;
+    }
+    if (chunk === null && reference.chunk !== undefined) {
+      chunk = reference.chunk ?? null;
+    }
+  }
+  if (!uri && !id) {
+    return null;
+  }
+  return { uri, id, chunk };
+};
 
 export const toNumber = (value: unknown): number | null => {
   if (typeof value === 'number') {
@@ -115,18 +142,10 @@ const collectTotalCount = (
   return countCandidates.length ? Math.max(...countCandidates) : 0;
 };
 
-const readStringField = (source: Record<string, unknown> | null, key: string): string | null => {
-  if (!source) {
-    return null;
-  }
-  const value = source[key];
-  return typeof value === 'string' && value ? value : null;
-};
-
 export const buildReportChunkEntries = (
   report: OptimizerPlanReport
 ): OptimizerPlanReportChunkEntry[] => {
-  const { chunks, lastProgress, combinationsUri } = report;
+  const { chunks, lastProgress, download: reportDownload } = report;
   if (!chunks) {
     return [];
   }
@@ -148,14 +167,19 @@ export const buildReportChunkEntries = (
     const progress = progressMap[key] ?? null;
     const resultRecord = (result as unknown as Record<string, unknown>) ?? null;
     const progressRecord = (progress as unknown as Record<string, unknown>) ?? null;
-    const chunkUri =
-      (typeof result?.combinationsUri === 'string' ? result.combinationsUri : null) ??
-      readStringField(resultRecord, 'combinations_uri') ??
-      (typeof progress?.combinationsUri === 'string' ? progress.combinationsUri : null) ??
-      readStringField(progressRecord, 'combinations_uri') ??
-      chunks.combinationsUri ??
-      combinationsUri ??
-      null;
+    const chunkDownload = mergeDownloadReferences(
+      result?.download ?? null,
+      progress?.download ?? null,
+      chunks.download ?? null,
+      reportDownload ?? null
+    );
+    const normalizedDownload = chunkDownload
+      ? {
+          uri: chunkDownload.uri,
+          id: chunkDownload.id,
+          chunk: chunkDownload.chunk ?? index
+        }
+      : null;
 
     const isActive = activeChunk === index;
     const percentSource = progressRecord
@@ -186,7 +210,7 @@ export const buildReportChunkEntries = (
       updatedAt,
       completedAt: (result?.completedAt as string | null | undefined) ?? null,
       summary: (result?.summary as Record<string, unknown> | null | undefined) ?? {},
-      combinationsUri: chunkUri ?? null
+      download: normalizedDownload
     });
   }
 
