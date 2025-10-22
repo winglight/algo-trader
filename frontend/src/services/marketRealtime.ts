@@ -1170,9 +1170,34 @@ export class MarketRealtimeClient {
   }
 
   private pickSnapshotValue(snapshot: Record<string, unknown>, keys: string[]): unknown {
+    const snapshotEntries = Object.entries(snapshot);
     for (const key of keys) {
       if (key in snapshot) {
         return snapshot[key];
+      }
+      const normalizedKey = typeof key === 'string' ? key.trim().toLowerCase() : '';
+      if (!normalizedKey) {
+        continue;
+      }
+      for (const [candidateKey, candidateValue] of snapshotEntries) {
+        if (typeof candidateKey !== 'string') {
+          continue;
+        }
+        const normalizedCandidate = candidateKey.trim().toLowerCase();
+        if (!normalizedCandidate) {
+          continue;
+        }
+        if (normalizedCandidate === normalizedKey) {
+          return candidateValue;
+        }
+        if (
+          normalizedCandidate.startsWith(`${normalizedKey}-`) ||
+          normalizedCandidate.startsWith(`${normalizedKey}:`) ||
+          normalizedCandidate.startsWith(`${normalizedKey}.`) ||
+          normalizedCandidate.startsWith(`${normalizedKey}_`)
+        ) {
+          return candidateValue;
+        }
       }
     }
     return undefined;
