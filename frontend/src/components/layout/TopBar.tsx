@@ -1,4 +1,5 @@
 import clsx from 'clsx';
+import ServiceStatusPanel from '@features/dashboard/components/ServiceStatusPanel';
 import { useAppSelector } from '@store/hooks';
 import styles from './TopBar.module.css';
 
@@ -48,6 +49,7 @@ function TopBar({ onOpenNotifications, onOpenLogs, onOpenConfiguration }: TopBar
         </div>
       </div>
       <div className={styles.rightGroup}>
+        <ServiceStatusPanel />
         <button type="button" className={styles.iconButton} onClick={onOpenConfiguration}>
           配置
         </button>

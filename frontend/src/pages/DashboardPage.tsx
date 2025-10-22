@@ -15,7 +15,6 @@ import OrdersPanel from '@features/dashboard/components/OrdersPanel';
 import RiskRulesPanel from '@features/dashboard/components/RiskRulesPanel';
 import StrategiesPanel from '@features/dashboard/components/StrategiesPanel';
 import MarketMonitorPanel from '@features/dashboard/components/MarketMonitorPanel';
-import ServiceStatusPanel from '@features/dashboard/components/ServiceStatusPanel';
 import LoadingIndicator from '@components/layout/LoadingIndicator';
 import RouteError from '@components/layout/RouteError';
 import StrategyDetailModal from '@components/modals/StrategyDetailModal';
@@ -1174,7 +1173,6 @@ function DashboardPage() {
     <div className={styles.page}>
       <div className={styles.layout}>
         <div className={styles.leftColumn}>
-          <ServiceStatusPanel />
           <AccountSummaryCard
             account={accountSummary}
             onRefresh={handleRefreshAccount}
