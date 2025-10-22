@@ -192,13 +192,20 @@ export interface StrategyOrderItem {
   metadata?: Record<string, unknown> | null;
 }
 
+export type StrategyPerformanceSection =
+  | 'summary'
+  | 'orders'
+  | 'charts'
+  | 'calendar'
+  | 'realtime';
+
 export interface StrategyPerformanceSnapshot {
-  summary: Record<string, number | string | null>;
-  orders: StrategyOrderItem[];
-  totalOrders: number;
-  page: number;
-  pageSize: number;
-  hasNext: boolean;
+  summary?: Record<string, number | string | null>;
+  orders?: StrategyOrderItem[];
+  totalOrders?: number;
+  page?: number;
+  pageSize?: number;
+  hasNext?: boolean;
   realtime?: Record<string, number | string | null> | null;
   updatedAt?: string | null;
   period: string;
