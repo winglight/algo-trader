@@ -12,6 +12,7 @@ import type {
   StrategyItem,
   StrategyParameterConfig,
   StrategyParameterOption,
+  StrategyPerformanceSnapshot,
   StrategyScheduleWindow
 } from '@features/dashboard/types';
 import {
@@ -111,6 +112,23 @@ const DEFAULT_POLL_INTERVAL = 20000;
 
 const timerHost: Pick<typeof globalThis, 'setInterval' | 'clearInterval'> =
   typeof window !== 'undefined' ? window : globalThis;
+
+const pickPerformanceSnapshot = (
+  performanceByPeriod: Record<string, StrategyPerformanceSnapshot | null> | undefined,
+  fallbackPeriod = 'day'
+): { period: string; snapshot: StrategyPerformanceSnapshot | null } => {
+  if (!performanceByPeriod) {
+    return { period: fallbackPeriod, snapshot: null };
+  }
+  if (Object.prototype.hasOwnProperty.call(performanceByPeriod, fallbackPeriod)) {
+    return { period: fallbackPeriod, snapshot: performanceByPeriod[fallbackPeriod] ?? null };
+  }
+  const [firstPeriod] = Object.keys(performanceByPeriod);
+  if (firstPeriod) {
+    return { period: firstPeriod, snapshot: performanceByPeriod[firstPeriod] ?? null };
+  }
+  return { period: fallbackPeriod, snapshot: null };
+};
 
 export class StrategyRealtimeClient {
   private readonly dispatch: AppDispatch;
@@ -504,17 +522,21 @@ export class StrategyRealtimeClient {
       const selectedId = state.strategies.selectedId;
       if (selectedId) {
         try {
-          const selectedPerformance = state.strategies.performance[selectedId];
-          const period = selectedPerformance?.period ?? 'day';
+          const performanceEntry = state.strategies.performance[selectedId];
+          const { period, snapshot: selectedPerformance } = pickPerformanceSnapshot(performanceEntry);
           const page = selectedPerformance?.page ?? 1;
-          const pageSize = selectedPerformance?.pageSize ?? 50;
-          const { performance, metrics } = await this.dependencies.getStrategyPerformanceSnapshot(token, {
-            strategyId: selectedId,
-            period,
-            page,
-            pageSize
-          });
-          this.dispatch(setStrategyPerformance({ id: selectedId, performance }));
+          const pageSize = selectedPerformance?.pageSize ?? 10;
+          const { performance, metrics } = await this.dependencies.getStrategyPerformanceSnapshot(
+            token,
+            {
+              strategyId: selectedId,
+              period,
+              page,
+              pageSize
+            },
+            selectedPerformance ?? null
+          );
+          this.dispatch(setStrategyPerformance({ id: selectedId, period, performance }));
           if (metrics) {
             this.dispatch(setStrategyMetrics({ id: selectedId, metrics }));
           }
@@ -579,18 +601,24 @@ export class StrategyRealtimeClient {
     if (selectedId !== id && !hasPerformanceEntry && !hasDetailEntry) {
       return;
     }
-    const currentPerformance = state.strategies.performance[id];
-    const period = currentPerformance?.period ?? 'day';
+    const currentPerformanceEntry = state.strategies.performance[id];
+    const { period, snapshot: currentPerformance } = pickPerformanceSnapshot(
+      currentPerformanceEntry
+    );
     const page = currentPerformance?.page ?? 1;
-    const pageSize = currentPerformance?.pageSize ?? 50;
+    const pageSize = currentPerformance?.pageSize ?? 10;
     try {
-      const { performance, metrics } = await this.dependencies.getStrategyPerformanceSnapshot(token, {
-        strategyId: id,
-        period,
-        page,
-        pageSize
-      });
-      this.dispatch(setStrategyPerformance({ id, performance }));
+      const { performance, metrics } = await this.dependencies.getStrategyPerformanceSnapshot(
+        token,
+        {
+          strategyId: id,
+          period,
+          page,
+          pageSize
+        },
+        currentPerformance ?? null
+      );
+      this.dispatch(setStrategyPerformance({ id, period, performance }));
       if (metrics) {
         this.dispatch(setStrategyMetrics({ id, metrics }));
       }

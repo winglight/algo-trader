@@ -4,6 +4,7 @@ import type {
   StrategyMetricsSnapshot,
   StrategyOrderItem,
   StrategyPerformanceSnapshot,
+  StrategyPerformanceSection,
   StrategyParameterConfig,
   StrategyScheduleConfig,
   StrategyScheduleWindow,
@@ -159,6 +160,7 @@ export interface StrategyPerformanceParams {
   period?: string;
   page?: number;
   pageSize?: number;
+  sections?: StrategyPerformanceSection[];
 }
 
 export interface StrategyMetricsParams {
@@ -1379,29 +1381,72 @@ const mapStrategyFile = (payload: StrategyFilePayload): StrategyFileItem => ({
 export const mapStrategyPerformance = (
   strategyId: string,
   payload: StrategyPerformanceResponse,
-  period: string
+  period: string,
+  existing?: StrategyPerformanceSnapshot | null,
+  sections?: StrategyPerformanceSection[]
 ): StrategyPerformanceSnapshot => {
-  const items = Array.isArray(payload.orders?.items) ? payload.orders?.items : [];
-  const orders: StrategyOrderItem[] = items.map((item, index) =>
-    mapOrderItem(item ?? {}, index, strategyId)
-  );
-  const summary = mapPerformanceSummary(payload.summary ?? null);
-  const realtime = payload.realtime ? mapPerformanceSummary(payload.realtime) : null;
-  const charts = mapPerformanceCharts(payload.charts ?? null);
-  const calendar = mapPnLCalendar(payload.calendar ?? null);
-  return {
-    summary,
-    orders,
-    totalOrders: payload.orders?.total ?? orders.length,
-    page: payload.orders?.page ?? 1,
-    pageSize: payload.orders?.page_size ?? orders.length,
-    hasNext: Boolean(payload.orders?.has_next),
-    realtime,
-    updatedAt: payload.updated_at ?? null,
-    period,
-    charts: charts ?? null,
-    calendar: calendar ?? null
+  const requestedSections = new Set(sections ?? []);
+  const previous = existing && existing.period === period ? existing : null;
+  const base: StrategyPerformanceSnapshot = previous ? { ...previous } : { period };
+
+  const result: StrategyPerformanceSnapshot = {
+    ...base,
+    period
   };
+
+  if (!previous && requestedSections.has('summary') && result.summary === undefined) {
+    result.summary = {};
+  }
+  if (!previous && requestedSections.has('orders')) {
+    result.orders = [];
+    result.totalOrders = 0;
+    result.page = 1;
+    result.pageSize = 0;
+    result.hasNext = false;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(payload, 'summary')) {
+    result.summary = mapPerformanceSummary(payload.summary ?? null);
+  }
+
+  if (Object.prototype.hasOwnProperty.call(payload, 'realtime')) {
+    result.realtime = payload.realtime ? mapPerformanceSummary(payload.realtime) : null;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(payload, 'updated_at')) {
+    result.updatedAt = payload.updated_at ?? null;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(payload, 'orders')) {
+    if (payload.orders) {
+      const items = Array.isArray(payload.orders.items) ? payload.orders.items : [];
+      const orders: StrategyOrderItem[] = items.map((item, index) =>
+        mapOrderItem(item ?? {}, index, strategyId)
+      );
+      result.orders = orders;
+      result.totalOrders = payload.orders.total ?? orders.length;
+      result.page = payload.orders.page ?? 1;
+      result.pageSize =
+        payload.orders.page_size ?? (orders.length > 0 ? orders.length : result.pageSize ?? 0);
+      result.hasNext = Boolean(payload.orders.has_next);
+    } else {
+      result.orders = [];
+      result.totalOrders = 0;
+      result.page = 1;
+      result.pageSize = 0;
+      result.hasNext = false;
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(payload, 'charts')) {
+    result.charts = mapPerformanceCharts(payload.charts ?? null);
+  }
+
+  if (Object.prototype.hasOwnProperty.call(payload, 'calendar')) {
+    result.calendar = mapPnLCalendar(payload.calendar ?? null);
+  }
+
+  return result;
 };
 
 export const mapStrategyMetrics = (
@@ -1435,7 +1480,10 @@ export const fetchStrategyPerformance = async (
   const searchParams = new URLSearchParams();
   searchParams.set('period', params.period ?? 'day');
   searchParams.set('page', String(params.page ?? 1));
-  searchParams.set('page_size', String(params.pageSize ?? 50));
+  searchParams.set('page_size', String(params.pageSize ?? 10));
+  if (params.sections && params.sections.length > 0) {
+    searchParams.set('sections', params.sections.join(','));
+  }
   const query = searchParams.toString();
   const endpoint = `/strategy/${strategyKey}/performance${query ? `?${query}` : ''}`;
   return requestJson<StrategyPerformanceResponse>(endpoint, token);
@@ -1781,11 +1829,20 @@ export const listStrategyFilesMapped = async (token: string): Promise<StrategyFi
 
 export const getStrategyPerformanceSnapshot = async (
   token: string,
-  params: StrategyPerformanceParams
+  params: StrategyPerformanceParams,
+  existing?: StrategyPerformanceSnapshot | null,
+  sectionsOverride?: StrategyPerformanceSection[]
 ): Promise<{ performance: StrategyPerformanceSnapshot; metrics: StrategyMetricsSnapshot | null }> => {
   const payload = await fetchStrategyPerformance(token, params);
   const strategyKey = ensureStrategyId(params.strategyId);
-  const performance = mapStrategyPerformance(strategyKey, payload, params.period ?? 'day');
+  const sections = sectionsOverride ?? params.sections;
+  const performance = mapStrategyPerformance(
+    strategyKey,
+    payload,
+    params.period ?? 'day',
+    existing,
+    sections
+  );
   const metrics = payload.realtime
     ? mapStrategyMetrics({
         metrics: payload.realtime,

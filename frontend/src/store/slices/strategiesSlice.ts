@@ -46,7 +46,7 @@ interface StrategiesState {
   error?: string;
   selectedId: string | null;
   metrics: Record<string, StrategyMetricsSnapshot | null>;
-  performance: Record<string, StrategyPerformanceSnapshot | null>;
+  performance: Record<string, Record<string, StrategyPerformanceSnapshot | null>>;
   operations: Record<string, RequestStatus>;
   fallbackMode: StrategyFallbackMode;
   templates: StrategyTemplateItem[];
@@ -253,9 +253,17 @@ const strategiesSlice = createSlice({
     },
     setStrategyPerformance(
       state,
-      action: PayloadAction<{ id: string; performance: StrategyPerformanceSnapshot | null }>
+      action: PayloadAction<{
+        id: string;
+        performance: StrategyPerformanceSnapshot | null;
+        period?: string;
+      }>
     ) {
-      state.performance[action.payload.id] = action.payload.performance ?? null;
+      const period = action.payload.period ?? action.payload.performance?.period ?? 'day';
+      if (!state.performance[action.payload.id]) {
+        state.performance[action.payload.id] = {};
+      }
+      state.performance[action.payload.id][period] = action.payload.performance ?? null;
       const index = state.items.findIndex((strategy) => strategy.id === action.payload.id);
       if (index !== -1) {
         state.items[index] = mergeStrategyItem(state.items[index], {
@@ -531,17 +539,21 @@ const strategiesSlice = createSlice({
         state.parameterError[id] = action.error.message ?? '更新策略参数失败';
       })
       .addCase(loadStrategyPerformance.fulfilled, (state, action) => {
-        state.performance[action.payload.id] = action.payload.performance;
-        const index = state.items.findIndex((strategy) => strategy.id === action.payload.id);
+        const { id, period, performance, metrics } = action.payload;
+        if (!state.performance[id]) {
+          state.performance[id] = {};
+        }
+        state.performance[id][period] = performance;
+        const index = state.items.findIndex((strategy) => strategy.id === id);
         if (index !== -1) {
           state.items[index] = mergeStrategyItem(state.items[index], {
-            id: action.payload.id,
-            performanceSnapshot: action.payload.performance,
-            metricsSnapshot: action.payload.metrics ?? state.items[index].metricsSnapshot ?? null
+            id,
+            performanceSnapshot: performance,
+            metricsSnapshot: metrics ?? state.items[index].metricsSnapshot ?? null
           });
         }
-        if (action.payload.metrics) {
-          state.metrics[action.payload.id] = action.payload.metrics;
+        if (metrics) {
+          state.metrics[id] = metrics;
         }
       })
       .addCase(loadStrategyPerformance.rejected, (state, action) => {
