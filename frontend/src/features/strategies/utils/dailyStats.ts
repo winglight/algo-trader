@@ -51,6 +51,7 @@ export const getStrategyDailyStats = (
   const isDailyPerformance = performanceSnapshot?.period === 'day' ? performanceSnapshot : null;
 
   const pnlKeys = [
+    'total_pnl',
     'dailyPnl',
     'daily_pnl',
     'intradayPnl',
@@ -60,6 +61,8 @@ export const getStrategyDailyStats = (
     'today_pnl'
   ];
   const tradesKeys = [
+    'trade_count',
+    'total_trades',
     'dailyTrades',
     'daily_trades',
     'intradayTrades',
