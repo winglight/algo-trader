@@ -4,12 +4,13 @@ import type {
   OptimizerPlanCombinationAggregate,
   OptimizerPlanCombinationFieldValue,
   OptimizerPlanDetailReportView,
+  OptimizerPlanDownloadReference,
   OptimizerPlanReport,
   OptimizerPlanReportChunkEntry
 } from './types';
 import type { OptimizerMetricSet } from '@features/optimizer/types';
 import type { RequestStatus } from '@store/slices/optimizerSlice';
-import { downloadStreamedCombinationsDataset, fetchStreamedCombinationsPage } from '@services/optimizerApi';
+import { downloadOptimizerPlanDataset, fetchStreamedCombinationsPage } from '@services/optimizerApi';
 import { useAppSelector } from '@store/hooks';
 import { usePlanRangeStats } from './usePlanRangeStats';
 import styles from './OptimizerPlanDetail.module.css';
@@ -331,38 +332,41 @@ function OptimizerPlanDetail({
     return report.completedAt == null;
   });
 
-  const planCombinationsUri = useMemo(() => {
+  const planDownload = useMemo(() => {
     const activeView = reportViews.find((view) => view.report.taskId === activeReport?.taskId);
-    if (activeView?.effectiveCombinationsUri) {
-      return activeView.effectiveCombinationsUri;
+    if (activeView?.effectiveDownload?.uri) {
+      return activeView.effectiveDownload;
     }
     for (const view of reportViews) {
-      if (view.effectiveCombinationsUri) {
-        return view.effectiveCombinationsUri;
+      if (view.effectiveDownload?.uri) {
+        return view.effectiveDownload;
       }
-      const chunkWithUri = view.chunks.find((chunk) => chunk.combinationsUri);
-      if (chunkWithUri?.combinationsUri) {
-        return chunkWithUri.combinationsUri;
+      const chunkWithDownload = view.chunks.find((chunk) => chunk.download?.uri);
+      if (chunkWithDownload?.download?.uri) {
+        return chunkWithDownload.download;
       }
     }
     return null;
   }, [activeReport?.taskId, reportViews]);
 
-  const useStreamedCombinations = Boolean(token && planCombinationsUri);
-  const previousPlanUriRef = useRef<string | null>(planCombinationsUri ?? null);
+  const useStreamedCombinations = Boolean(token && planDownload?.uri);
+  const previousPlanKeyRef = useRef<string | null>(
+    planDownload ? `${planDownload.uri ?? ''}|${planDownload.id ?? ''}` : null
+  );
 
   useEffect(() => {
-    if (previousPlanUriRef.current === planCombinationsUri) {
+    const nextKey = planDownload ? `${planDownload.uri ?? ''}|${planDownload.id ?? ''}` : null;
+    if (previousPlanKeyRef.current === nextKey) {
       return;
     }
-    previousPlanUriRef.current = planCombinationsUri ?? null;
-    if (!planCombinationsUri) {
+    previousPlanKeyRef.current = nextKey;
+    if (!planDownload?.uri) {
       setStreamedCombinationAggregate(null);
       lastStreamedCombinationRef.current = null;
       return;
     }
     setStreamedCombinationAggregate(null);
-  }, [planCombinationsUri]);
+  }, [planDownload]);
 
   useEffect(() => {
     setIsMetricsExpanded(false);
@@ -381,8 +385,10 @@ function OptimizerPlanDetail({
     combinationRequestAbortRef.current?.abort();
     combinationRequestAbortRef.current = null;
     lastRequestedOptionsRef.current = null;
-    previousPlanUriRef.current = planCombinationsUri ?? null;
-  }, [plan?.id, planCombinationsUri]);
+    previousPlanKeyRef.current = planDownload
+      ? `${planDownload.uri ?? ''}|${planDownload.id ?? ''}`
+      : null;
+  }, [plan?.id, planDownload]);
 
   useEffect(() => {
     return () => {
@@ -478,7 +484,7 @@ function OptimizerPlanDetail({
       setTableError(null);
 
       if (useStreamedCombinations) {
-        if (!token || !planCombinationsUri) {
+        if (!token || !planDownload?.uri) {
           setIsTableLoading(false);
           setTableError('缺少可查询的组合数据地址');
           return Promise.resolve();
@@ -494,11 +500,12 @@ function OptimizerPlanDetail({
             : payload.page === 1
               ? 0
               : undefined;
-        return fetchStreamedCombinationsPage(token, planCombinationsUri, {
+        return fetchStreamedCombinationsPage(token, planDownload.uri, {
           limit,
           offset,
           sortBy: payload.sortKey,
           order: payload.sortOrder,
+          downloadId: planDownload.id ?? undefined,
           signal: controller.signal
         })
           .then((result) => {
@@ -548,7 +555,7 @@ function OptimizerPlanDetail({
     [
       buildCurrentRequestOptions,
       onRefreshCombinationAggregates,
-      planCombinationsUri,
+      planDownload,
       tablePage,
       tablePageSize,
       token,
@@ -718,28 +725,30 @@ function OptimizerPlanDetail({
   const buildDownloadBusyKey = (
     scope: 'plan' | 'chunk',
     format: 'json' | 'csv',
-    index?: number
+    index?: number | null
   ): string => (scope === 'plan' ? `plan-${format}` : `chunk-${index ?? 'unknown'}-${format}`);
 
-  const buildDownloadScopeKey = (scope: 'plan' | 'chunk', index?: number): string =>
+  const buildDownloadScopeKey = (scope: 'plan' | 'chunk', index?: number | null): string =>
     scope === 'plan' ? 'plan' : `chunk-${index ?? 'unknown'}`;
 
   const handleDownloadDataset = async ({
     scope,
     format,
-    uri,
+    download,
     chunkIndex
   }: {
     scope: 'plan' | 'chunk';
     format: 'json' | 'csv';
-    uri: string | null;
+    download: OptimizerPlanDownloadReference | null;
     chunkIndex?: number;
   }) => {
     if (!plan) {
       return;
     }
-    const scopeKey = buildDownloadScopeKey(scope, chunkIndex);
-    if (!uri) {
+    const effectiveDownload = download ?? null;
+    const downloadChunk = effectiveDownload?.chunk ?? chunkIndex ?? null;
+    const scopeKey = buildDownloadScopeKey(scope, downloadChunk);
+    if (!effectiveDownload?.uri) {
       setDownloadErrorMap((previous) => ({ ...previous, [scopeKey]: '无可下载的数据' }));
       return;
     }
@@ -747,20 +756,20 @@ function OptimizerPlanDetail({
       setDownloadErrorMap((previous) => ({ ...previous, [scopeKey]: '缺少访问令牌' }));
       return;
     }
-    const busyKey = buildDownloadBusyKey(scope, format, chunkIndex);
+    const busyKey = buildDownloadBusyKey(scope, format, downloadChunk);
     setDownloadBusyMap((previous) => ({ ...previous, [busyKey]: true }));
     setDownloadErrorMap((previous) => ({ ...previous, [scopeKey]: null }));
     try {
-      const result = await downloadStreamedCombinationsDataset(token, uri, {
+      const result = await downloadOptimizerPlanDataset(token, effectiveDownload, {
         format,
-        chunk: scope === 'chunk' ? chunkIndex : undefined
+        chunk: scope === 'chunk' ? downloadChunk ?? undefined : undefined
       });
       const blobUrl = URL.createObjectURL(result.blob);
       const link = document.createElement('a');
       link.href = blobUrl;
       const fallbackName =
         result.filename ??
-        `${plan.id}-${scope === 'plan' ? 'combinations' : `chunk-${chunkIndex ?? 'all'}`}.${
+        `${plan.id}-${scope === 'plan' ? 'combinations' : `chunk-${downloadChunk ?? 'all'}`}.${
           format === 'csv' ? 'csv' : 'json'
         }`;
       link.download = fallbackName;
@@ -779,7 +788,7 @@ function OptimizerPlanDetail({
     }
   };
 
-  const planDownloadUri = planCombinationsUri;
+  const planDownloadRef = planDownload ?? null;
   const planJsonBusy = Boolean(downloadBusyMap[buildDownloadBusyKey('plan', 'json')]);
   const planCsvBusy = Boolean(downloadBusyMap[buildDownloadBusyKey('plan', 'csv')]);
   const planDownloadError = downloadErrorMap[buildDownloadScopeKey('plan')] ?? null;
@@ -1276,9 +1285,9 @@ function OptimizerPlanDetail({
                   type="button"
                   className={`${styles.actionButton} ${styles.downloadButton}`}
                   onClick={() =>
-                    handleDownloadDataset({ scope: 'plan', format: 'json', uri: planDownloadUri })
+                    handleDownloadDataset({ scope: 'plan', format: 'json', download: planDownloadRef })
                   }
-                  disabled={planJsonBusy || !planDownloadUri}
+                  disabled={planJsonBusy || !planDownloadRef?.uri}
                   data-busy={planJsonBusy ? 'true' : undefined}
                 >
                   {planJsonBusy ? '下载中...' : '下载 JSON'}
@@ -1287,9 +1296,9 @@ function OptimizerPlanDetail({
                   type="button"
                   className={`${styles.actionButton} ${styles.downloadButton}`}
                   onClick={() =>
-                    handleDownloadDataset({ scope: 'plan', format: 'csv', uri: planDownloadUri })
+                    handleDownloadDataset({ scope: 'plan', format: 'csv', download: planDownloadRef })
                   }
-                  disabled={planCsvBusy || !planDownloadUri}
+                  disabled={planCsvBusy || !planDownloadRef?.uri}
                   data-busy={planCsvBusy ? 'true' : undefined}
                 >
                   {planCsvBusy ? '下载中...' : '下载 CSV'}
@@ -1391,11 +1400,11 @@ function OptimizerPlanDetail({
                                   handleDownloadDataset({
                                     scope: 'chunk',
                                     format: 'json',
-                                    uri: entry.combinationsUri,
+                                    download: entry.download,
                                     chunkIndex: entry.index
                                   })
                                 }
-                                disabled={jsonBusy || !entry.combinationsUri}
+                                disabled={jsonBusy || !entry.download?.uri}
                                 data-busy={jsonBusy ? 'true' : undefined}
                               >
                                 {jsonBusy ? '下载中...' : '下载 JSON'}
@@ -1407,11 +1416,11 @@ function OptimizerPlanDetail({
                                   handleDownloadDataset({
                                     scope: 'chunk',
                                     format: 'csv',
-                                    uri: entry.combinationsUri,
+                                    download: entry.download,
                                     chunkIndex: entry.index
                                   })
                                 }
-                                disabled={csvBusy || !entry.combinationsUri}
+                                disabled={csvBusy || !entry.download?.uri}
                                 data-busy={csvBusy ? 'true' : undefined}
                               >
                                 {csvBusy ? '下载中...' : '下载 CSV'}

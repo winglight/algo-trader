@@ -1,6 +1,7 @@
 import type { OptimizerJobItem } from '@features/optimizer/types';
 import type {
   OptimizerPlanDetailReportView,
+  OptimizerPlanDownloadReference,
   OptimizerPlanReport
 } from './types';
 import { buildReportChunkEntries } from './utils/chunks';
@@ -94,10 +95,7 @@ export const buildOptimizerPlanReportViews = (
 
   return reports.map((report) => {
     const chunkEntries = buildReportChunkEntries(report);
-    const chunkUri =
-      report.chunks?.combinationsUri ??
-      chunkEntries.find((entry) => entry.combinationsUri)?.combinationsUri ??
-      null;
+    const firstChunkDownload = chunkEntries.find((entry) => entry.download)?.download ?? null;
 
     const job =
       (report.jobId ? jobById.get(report.jobId) ?? null : null) ??
@@ -115,19 +113,57 @@ export const buildOptimizerPlanReportViews = (
     }
     const mergedSummary = Object.keys(summarySource).length > 0 ? summarySource : null;
 
-    const effectiveCombinationsUri =
-      job?.result?.combinationsUri ??
-      report.combinationsUri ??
-      chunkUri ??
-      null;
+    const effectiveDownload = mergeDownloadReferences(
+      toDownloadReference(job?.result?.combinationsUri ?? null),
+      report.download ?? null,
+      report.chunks?.download ?? null,
+      firstChunkDownload
+    );
 
     const view: OptimizerPlanDetailReportView = {
       report,
       jobSummary: mergedSummary,
-      effectiveCombinationsUri,
+      effectiveDownload,
       chunks: chunkEntries
     };
 
     return view;
   });
 };
+const mergeDownloadReferences = (
+  ...references: Array<OptimizerPlanDownloadReference | null | undefined>
+): OptimizerPlanDownloadReference | null => {
+  let uri: string | null = null;
+  let id: string | null = null;
+  let chunk: number | null = null;
+  for (const reference of references) {
+    if (!reference) {
+      continue;
+    }
+    if (!uri && reference.uri) {
+      uri = reference.uri;
+    }
+    if (!id && reference.id) {
+      id = reference.id;
+    }
+    if (chunk === null && reference.chunk !== undefined) {
+      chunk = reference.chunk ?? null;
+    }
+  }
+  if (!uri && !id) {
+    return null;
+  }
+  return { uri, id, chunk };
+};
+
+const toDownloadReference = (uri: string | null | undefined): OptimizerPlanDownloadReference | null => {
+  if (typeof uri !== 'string') {
+    return null;
+  }
+  const trimmed = uri.trim();
+  if (!trimmed) {
+    return null;
+  }
+  return { uri: trimmed, id: null, chunk: null };
+};
+
