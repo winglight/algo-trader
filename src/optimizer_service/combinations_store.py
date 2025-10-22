@@ -5,11 +5,13 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import math
+import re
 import shutil
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping, Sequence
-import math
+from urllib.parse import unquote, urlparse
 
 try:  # pragma: no cover - optional dependency guard
     import pyarrow as pa
@@ -22,6 +24,9 @@ __all__ = [
     "OPTIMIZER_DATA_ROOT",
     "delete_plan_data",
     "delete_task_data",
+    "get_task_chunk_count",
+    "cleanup_task_chunk_files",
+    "merge_task_combination_chunks",
     "is_pyarrow_available",
     "write_task_combinations",
 ]
@@ -48,6 +53,8 @@ def write_task_combinations(
     summary: Mapping[str, Any] | None = None,
     score: float | None = None,
     base_path: Path | str | None = None,
+    chunk_index: int | None = None,
+    parquet_uri: str | Path | None = None,
 ) -> Path | None:
     """Persist optimizer combinations for a completed task.
 
@@ -75,6 +82,13 @@ def write_task_combinations(
     base_path:
         Optional override for the persistence directory, used primarily for
         testing.
+    chunk_index:
+        When provided the payload is stored as a temporary chunk file. Chunk
+        indices are 1-based and persisted as ``{task_id}.chunkNNNNN.parquet``.
+    parquet_uri:
+        Optional path or URI to a Parquet dataset that should be copied into
+        the final ``{task_id}.parquet`` file. Mutually exclusive with
+        ``chunk_index``.
     """
 
     if not is_pyarrow_available():
@@ -84,6 +98,29 @@ def write_task_combinations(
             task_id,
         )
         return None
+
+    if chunk_index is not None and parquet_uri is not None:
+        raise ValueError("chunk_index and parquet_uri cannot be used together")
+
+    target_root = Path(base_path) if base_path is not None else OPTIMIZER_DATA_ROOT
+    target_directory = target_root / plan_id
+    target_directory.mkdir(parents=True, exist_ok=True)
+    final_path = target_directory / f"{task_id}.parquet"
+
+    if parquet_uri is not None:
+        source = _resolve_parquet_uri(parquet_uri)
+        table = pq.read_table(str(source))  # type: ignore[union-attr]
+        pq.write_table(table, final_path)  # type: ignore[union-attr]
+        return final_path
+
+    normalised_chunk_index = None
+    if chunk_index is not None:
+        try:
+            normalised_chunk_index = int(chunk_index)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("chunk_index must be an integer") from exc
+        if normalised_chunk_index <= 0:
+            raise ValueError("chunk_index must be positive")
 
     combination_entries = _resolve_combinations(result, combinations)
     if not combination_entries:
@@ -112,12 +149,14 @@ def write_task_combinations(
         return None
 
     table = pa.Table.from_pylist(records)  # type: ignore[union-attr]
-    target_root = Path(base_path) if base_path is not None else OPTIMIZER_DATA_ROOT
-    target_directory = target_root / plan_id
-    target_directory.mkdir(parents=True, exist_ok=True)
-    target_path = target_directory / f"{task_id}.parquet"
-    pq.write_table(table, target_path)  # type: ignore[union-attr]
-    return target_path
+
+    if normalised_chunk_index is not None:
+        chunk_path = target_directory / _chunk_file_name(task_id, normalised_chunk_index)
+        pq.write_table(table, chunk_path)  # type: ignore[union-attr]
+        return chunk_path
+
+    pq.write_table(table, final_path)  # type: ignore[union-attr]
+    return final_path
 
 
 def delete_plan_data(plan_id: str, base_path: Path | str | None = None) -> None:
@@ -147,12 +186,68 @@ def delete_task_data(
     with contextlib.suppress(FileNotFoundError):
         task_path.unlink()
 
+    cleanup_task_chunk_files(plan_id, task_id, base_path=base_path)
+
     if plan_directory.is_dir():
         try:
             next(plan_directory.iterdir())
         except StopIteration:
             with contextlib.suppress(OSError):
                 plan_directory.rmdir()
+
+
+def get_task_chunk_count(
+    plan_id: str, task_id: str, *, base_path: Path | str | None = None
+) -> int:
+    """Return the number of persisted chunk files for ``task_id``."""
+
+    return len(_chunk_file_paths(plan_id, task_id, base_path=base_path))
+
+
+def cleanup_task_chunk_files(
+    plan_id: str, task_id: str, *, base_path: Path | str | None = None
+) -> int:
+    """Remove any temporary chunk files associated with ``task_id``."""
+
+    removed = 0
+    for _, path in _chunk_file_paths(plan_id, task_id, base_path=base_path):
+        with contextlib.suppress(FileNotFoundError):
+            path.unlink()
+            removed += 1
+    return removed
+
+
+def merge_task_combination_chunks(
+    plan_id: str,
+    task_id: str,
+    *,
+    base_path: Path | str | None = None,
+    cleanup: bool = True,
+) -> Path | None:
+    """Merge chunked combination files into the final Parquet dataset."""
+
+    if not is_pyarrow_available():
+        return None
+
+    chunk_entries = _chunk_file_paths(plan_id, task_id, base_path=base_path)
+    if not chunk_entries:
+        return None
+
+    tables = [pq.read_table(path) for _, path in chunk_entries]  # type: ignore[union-attr]
+    if not tables:
+        return None
+
+    combined = pa.concat_tables(tables)  # type: ignore[union-attr]
+    target_root = Path(base_path) if base_path is not None else OPTIMIZER_DATA_ROOT
+    plan_directory = target_root / plan_id
+    plan_directory.mkdir(parents=True, exist_ok=True)
+    final_path = plan_directory / f"{task_id}.parquet"
+    pq.write_table(combined, final_path)  # type: ignore[union-attr]
+
+    if cleanup:
+        cleanup_task_chunk_files(plan_id, task_id, base_path=base_path)
+
+    return final_path
 
 
 def _resolve_combinations(
@@ -255,3 +350,45 @@ def _safe_int(value: Any) -> int | None:
         return int(value)
     except (TypeError, ValueError):
         return None
+
+
+_CHUNK_PATTERN = re.compile(r"^(?P<task>.+)\.chunk(?P<index>\d+)\.parquet$")
+
+
+def _chunk_file_paths(
+    plan_id: str, task_id: str, *, base_path: Path | str | None = None
+) -> list[tuple[int, Path]]:
+    target_root = Path(base_path) if base_path is not None else OPTIMIZER_DATA_ROOT
+    plan_directory = target_root / plan_id
+    if not plan_directory.exists():
+        return []
+
+    matches: list[tuple[int, Path]] = []
+    for path in plan_directory.glob(f"{task_id}.chunk*.parquet"):
+        match = _CHUNK_PATTERN.match(path.name)
+        if not match:
+            continue
+        index_text = match.group("index")
+        try:
+            index = int(index_text)
+        except ValueError:
+            continue
+        matches.append((index, path))
+
+    matches.sort(key=lambda item: item[0])
+    return matches
+
+
+def _chunk_file_name(task_id: str, chunk_index: int) -> str:
+    return f"{task_id}.chunk{chunk_index:05d}.parquet"
+
+
+def _resolve_parquet_uri(parquet_uri: str | Path) -> Path:
+    if isinstance(parquet_uri, Path):
+        return parquet_uri
+    parsed = urlparse(str(parquet_uri))
+    if parsed.scheme in {"", "file"}:
+        if parsed.scheme == "file":
+            return Path(unquote(parsed.path))
+        return Path(parsed.path or parsed.geturl())
+    raise ValueError(f"unsupported parquet URI scheme: {parsed.scheme}")

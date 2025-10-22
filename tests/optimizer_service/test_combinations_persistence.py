@@ -215,11 +215,157 @@ async def test_complete_task_deleted_removes_persisted_file(tmp_path, monkeypatc
     plan_directory.mkdir(parents=True, exist_ok=True)
     target_path = plan_directory / f"{report.task_id}.parquet"
     target_path.write_text("placeholder")
+    chunk_path = plan_directory / f"{report.task_id}.chunk00001.parquet"
+    chunk_path.write_text("chunk")
 
     assert target_path.exists()
 
     await store.complete_task("job-123", state="deleted", job_id="job-123")
 
     assert not target_path.exists()
+    assert not chunk_path.exists()
     if plan_directory.exists():
         assert list(plan_directory.iterdir()) == []
+
+
+@pytest.mark.anyio("asyncio")
+async def test_complete_task_appends_and_merges_chunks(tmp_path, monkeypatch) -> None:
+    pytest.importorskip("pyarrow")
+    from pyarrow import parquet as pq
+
+    repository = RepositoryWithIds()
+    store = OptimizerPlanStore(repository)
+    await store.startup()
+
+    monkeypatch.setattr(combinations_store, "OPTIMIZER_DATA_ROOT", tmp_path)
+
+    plan = await store.create_plan(
+        {
+            "name": "Chunk Plan",
+            "symbol": "ES",
+            "algorithm": "grid",
+            "parameters": {"base": {"alpha": [0.1, 0.2]}},
+        }
+    )
+
+    report = await store.run_plan(plan.id, job_id="chunk-job")
+
+    first_result = {
+        "summary": {
+            "best_score": 0.5,
+            "tested_combinations": 1,
+            "successful_combinations": 1,
+            "combination_count": 1,
+        },
+        "combinations": [
+            {
+                "index": 1,
+                "parameters": {"alpha": 0.1},
+                "metrics": {"sharpe_ratio": 1.0},
+            }
+        ],
+        "chunk_index": 1,
+        "chunk_count": 2,
+        "completed_at": datetime.now(timezone.utc),
+    }
+
+    await store.complete_task(
+        report.task_id,
+        state="running",
+        job_id="chunk-job",
+        result=first_result,
+    )
+
+    chunk_dir = tmp_path / plan.id
+    first_chunk = chunk_dir / f"{report.task_id}.chunk00001.parquet"
+    assert first_chunk.exists()
+    assert (
+        combinations_store.get_task_chunk_count(
+            plan.id, report.task_id, base_path=tmp_path
+        )
+        == 1
+    )
+    final_path = chunk_dir / f"{report.task_id}.parquet"
+    assert not final_path.exists()
+
+    second_result = {
+        "summary": {
+            "best_score": 0.8,
+            "tested_combinations": 2,
+            "successful_combinations": 2,
+            "combination_count": 2,
+        },
+        "combinations": [
+            {
+                "index": 2,
+                "parameters": {"alpha": 0.2},
+                "metrics": {"sharpe_ratio": 1.5},
+                "score": 0.8,
+            }
+        ],
+        "chunk_index": 2,
+        "chunk_count": 2,
+        "completed_at": datetime.now(timezone.utc),
+    }
+
+    await store.complete_task(
+        report.task_id,
+        state="completed",
+        job_id="chunk-job",
+        result=second_result,
+    )
+
+    assert final_path.exists()
+    assert not first_chunk.exists()
+    table = pq.read_table(final_path)
+    rows = table.to_pylist()
+    assert len(rows) == 2
+    assert rows[0]["metric_sharpe_ratio"] == pytest.approx(1.0)
+    assert rows[1]["metric_sharpe_ratio"] == pytest.approx(1.5)
+    assert (
+        combinations_store.get_task_chunk_count(
+            plan.id, report.task_id, base_path=tmp_path
+        )
+        == 0
+    )
+    assert (
+        combinations_store.cleanup_task_chunk_files(
+            plan.id, report.task_id, base_path=tmp_path
+        )
+        == 0
+    )
+
+    reports = await store.list_reports(plan.id)
+    stored_report = next(item for item in reports if item.task_id == report.task_id)
+    assert stored_report.state == "completed"
+    assert stored_report.report is not None
+    assert stored_report.report["summary"]["successful_combinations"] == 2
+
+
+def test_write_task_combinations_accepts_parquet_uri(tmp_path) -> None:
+    pytest.importorskip("pyarrow")
+    import pyarrow as pa
+    from pyarrow import parquet as pq
+
+    source_table = pa.table(
+        {
+            "plan_id": ["plan-uri"],
+            "task_id": ["task-001"],
+            "metric_score": [1.23],
+        }
+    )
+    source_path = tmp_path / "input.parquet"
+    pq.write_table(source_table, source_path)
+
+    target_path = combinations_store.write_task_combinations(
+        "plan-uri",
+        "task-001",
+        result={},
+        parquet_uri=str(source_path),
+        base_path=tmp_path,
+    )
+
+    assert target_path == tmp_path / "plan-uri" / "task-001.parquet"
+    assert target_path.exists()
+    stored = pq.read_table(target_path)
+    assert stored.to_pylist() == source_table.to_pylist()
