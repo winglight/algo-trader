@@ -348,6 +348,95 @@ class IBAsyncClient:
 
         return await self._run_with_ib_async(fetch)
 
+    async def get_account_pnl(
+        self,
+        account: str | None = None,
+        *,
+        model_code: str | None = None,
+        timeout: float = 5.0,
+    ) -> dict[str, float | None] | None:
+        """Retrieve a single PnL snapshot using ``reqPnL``.
+
+        Some IB gateway versions do not expose the ``reqPnL`` endpoint. When the
+        capability is missing or a snapshot cannot be obtained, ``None`` is
+        returned so callers can fall back to cached values.
+        """
+
+        async def fetch(ib: IB) -> dict[str, float | None] | None:
+            method = getattr(ib, "reqPnL", None)
+            if not callable(method):
+                LOGGER.debug("IB client does not provide reqPnL; skipping live PnL")
+                return None
+
+            target = account
+            if not target:
+                accounts = ib.managedAccounts()
+                if accounts:
+                    target = accounts[0]
+            if not target:
+                LOGGER.debug("Unable to determine account for reqPnL snapshot")
+                return None
+
+            try:
+                if model_code is not None:
+                    subscription = method(target, model_code)
+                else:
+                    subscription = method(target)
+            except Exception:  # pragma: no cover - capability/runtime issues
+                LOGGER.exception("Failed to subscribe to PnL updates via reqPnL")
+                return None
+
+            loop = asyncio.get_running_loop()
+            future: asyncio.Future[dict[str, float | None]] = loop.create_future()
+
+            def _resolve(pnl_obj: Any) -> None:
+                if future.done():
+                    return
+                realized = _optional_float(getattr(pnl_obj, "realizedPnL", None))
+                unrealized = _optional_float(getattr(pnl_obj, "unrealizedPnL", None))
+                future.set_result(
+                    {
+                        "RealizedPnL": realized,
+                        "UnrealizedPnL": unrealized,
+                    }
+                )
+
+            update_event = getattr(subscription, "updateEvent", None)
+            remove_callback: Callable[[], Any] | None = None
+            if update_event is not None:
+                try:
+                    update_event += _resolve
+
+                    def _remove() -> None:
+                        try:
+                            update_event -= _resolve
+                        except Exception:  # pragma: no cover - cleanup failure
+                            LOGGER.debug("Failed to remove PnL update handler", exc_info=True)
+
+                    remove_callback = _remove
+                except Exception:  # pragma: no cover - event subscription failure
+                    LOGGER.exception("Failed to register PnL update handler")
+                    remove_callback = None
+
+            try:
+                return await asyncio.wait_for(future, timeout=timeout)
+            except asyncio.TimeoutError:
+                LOGGER.warning("Timed out waiting for PnL snapshot from reqPnL")
+                return None
+            except Exception:  # pragma: no cover - unexpected runtime failure
+                LOGGER.exception("Failed to retrieve PnL snapshot via reqPnL")
+                return None
+            finally:
+                if remove_callback is not None:
+                    with suppress(Exception):  # pragma: no cover - cleanup
+                        remove_callback()
+                cancel = getattr(ib, "cancelPnL", None)
+                if callable(cancel):
+                    with suppress(Exception):  # pragma: no cover - cleanup
+                        cancel(subscription)
+
+        return await self._run_with_ib_async(fetch)
+
     async def get_positions(self) -> list[PositionItem]:
         """Retrieve open positions for the connected account."""
 
