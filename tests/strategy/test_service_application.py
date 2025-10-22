@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timezone
 
 import httpx
 import pytest
@@ -11,7 +12,10 @@ from src.server.market_data import (
     MarketDataSubscriptionStopResponse,
 )
 from src.shared.service_config import ResolvedRedisConfig, ResolvedServiceConfig
-from src.strategy.repository import StrategyRiskSettingsRepository as BaseRiskRepository
+from src.strategy.repository import (
+    StrategyRecord,
+    StrategyRiskSettingsRepository as BaseRiskRepository,
+)
 from src.strategy_service.application import create_app
 from src.strategy.resources import StrategyServiceResources
 
@@ -261,6 +265,101 @@ async def test_strategy_application_bootstraps_market_data(
 
     assert stop_payloads == subscription_ids
     assert created_clients and created_clients[0].closed is True
+
+
+@pytest.mark.anyio("asyncio")
+async def test_restart_starts_persisted_dom_strategy(
+    strategy_settings_factory, anyio_backend
+) -> None:
+    if anyio_backend != "asyncio":
+        pytest.skip("Strategy restart test requires asyncio backend")
+    class _RecordingOrderExecutor:
+        def __init__(self) -> None:
+            self.orders: list[tuple[str, list[dict[str, object]]]] = []
+
+        async def handle_orders(self, strategy, orders) -> None:
+            payload = [dict(order) for order in orders]
+            self.orders.append((strategy.name, payload))
+
+    class _StubStrategyRepository:
+        session_factory = None
+
+        def __init__(self, records: list[StrategyRecord]) -> None:
+            self._records_by_name = {record.title: record for record in records}
+            self._records_by_id = {record.id: record for record in records}
+
+        async def list(self) -> list[StrategyRecord]:
+            return list(self._records_by_name.values())
+
+        async def get_record(self, key):
+            return self._records_by_name.get(key) or self._records_by_id.get(key)
+
+    class _StubRiskRepository:
+        session_factory = None
+
+        async def list(self):
+            return []
+
+    now = datetime.now(timezone.utc)
+    record = StrategyRecord(
+        id=1,
+        strategy_type="dom_momentum",
+        strategy_origin="internal",
+        title="Alpha",
+        description="Alpha DOM",
+        file_path=None,
+        enabled=True,
+        parameters={},
+        schedule=None,
+        primary_symbol="ES",
+        data_source=None,
+        trigger_count=0,
+        last_triggered_at=None,
+        created_at=now,
+        updated_at=now,
+    )
+    repository = _StubStrategyRepository([record])
+    risk_repository = _StubRiskRepository()
+    order_executor = _RecordingOrderExecutor()
+    pubsub = _StubPubSub()
+
+    resources = StrategyServiceResources(
+        repository=repository,
+        risk_repository=risk_repository,
+        order_executor=order_executor,
+    )
+    resources.set_market_data_dependencies(pubsub=pubsub)
+
+    settings = strategy_settings_factory(
+        {
+            "publish_status_events": False,
+            "publish_metric_events": False,
+            "service_registry_enabled": False,
+            "service_discovery_enabled": False,
+        }
+    )
+    app = create_app(settings=settings, resources=resources)
+
+    async with app.router.lifespan_context(app):
+        runner = app.state.strategy_runner
+        manager = app.state.strategy_manager
+        strategy = manager.get("Alpha")
+        assert strategy.active is True
+
+        await runner.dispatch_market_event(
+            "Alpha", {"bid_volume": 400, "ask_volume": 10}
+        )
+
+        async def _wait_for_orders() -> None:
+            while not order_executor.orders:
+                await asyncio.sleep(0.05)
+
+        await asyncio.wait_for(_wait_for_orders(), timeout=1.0)
+
+        recorded_name, recorded_orders = order_executor.orders[0]
+        assert recorded_name == "Alpha"
+        assert recorded_orders
+        assert recorded_orders[0]["side"] == "BUY"
 
 
 def _install_resolver_stub(monkeypatch, config_map):

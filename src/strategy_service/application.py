@@ -600,9 +600,25 @@ def create_app(
                 runner.register_config(strategy_id, config.model_dump())
             if loaded:
                 try:
-                    resources.manager.synchronize()
+                    actions = resources.manager.synchronize()
                 except StrategyRegistrationError:
                     LOGGER.exception("Failed to synchronize strategies on startup")
+                else:
+                    if runner is not None and actions:
+                        for strategy_name, action in actions.items():
+                            try:
+                                if action == "started":
+                                    await runner.start_strategy(
+                                        strategy_name, ignore_schedule=True
+                                    )
+                                elif action == "stopped":
+                                    await runner.stop_strategy(strategy_name)
+                            except Exception:  # pragma: no cover - defensive logging
+                                LOGGER.exception(
+                                    "Failed to %s strategy '%s' after synchronization",
+                                    action,
+                                    strategy_name,
+                                )
 
         app.state.strategy_manager = resources.manager
         app.state.strategy_registry = resources.registry
