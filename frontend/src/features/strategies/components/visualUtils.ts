@@ -1,11 +1,17 @@
 import type {
   StrategyPerformancePoint,
-  StrategyPnLCalendar
+  StrategyPnLCalendarDay
 } from '@features/dashboard/types';
 
 export type CalendarCell =
   | { type: 'empty' }
   | { type: 'day'; day: number; pnl: number | null };
+
+export interface BuildMonthCellsInput {
+  year: number;
+  month: number; // 1-based month index
+  days?: StrategyPnLCalendarDay[];
+}
 
 export const buildSparklinePath = (data: StrategyPerformancePoint[]): string => {
   if (data.length === 0) {
@@ -25,24 +31,25 @@ export const buildSparklinePath = (data: StrategyPerformancePoint[]): string => 
     .join(' ');
 };
 
-export const buildMonthCells = (
-  month: StrategyPnLCalendar['months'][number]
-): CalendarCell[] => {
-  const [yearRaw, monthRaw] = month.month.split('-');
-  const year = Number(yearRaw);
-  const monthIndex = Number(monthRaw) - 1;
+export const buildMonthCells = ({ year, month, days = [] }: BuildMonthCellsInput): CalendarCell[] => {
+  const monthIndex = month - 1;
   const firstDay = new Date(Date.UTC(year, monthIndex, 1));
   const totalDays = new Date(Date.UTC(year, monthIndex + 1, 0)).getUTCDate();
-  const dayMap = new Map(month.days.map((day) => [day.date, day.pnl]));
+  const formattedMonth = `${year}-${String(month).padStart(2, '0')}`;
+  const dayMap = new Map(days.map((day) => [day.date, day.pnl]));
   const cells: CalendarCell[] = [];
   const leading = firstDay.getUTCDay();
   for (let index = 0; index < leading; index += 1) {
     cells.push({ type: 'empty' });
   }
   for (let day = 1; day <= totalDays; day += 1) {
-    const dateKey = `${month.month}-${String(day).padStart(2, '0')}`;
+    const dateKey = `${formattedMonth}-${String(day).padStart(2, '0')}`;
     const pnl = dayMap.has(dateKey) ? (dayMap.get(dateKey) as number) : null;
     cells.push({ type: 'day', day, pnl });
+  }
+  const trailing = (7 - (cells.length % 7 || 7)) % 7;
+  for (let index = 0; index < trailing; index += 1) {
+    cells.push({ type: 'empty' });
   }
   return cells;
 };

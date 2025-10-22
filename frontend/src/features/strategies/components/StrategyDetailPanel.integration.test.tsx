@@ -440,7 +440,9 @@ const dependenciesFactory = () => {
     }
   });
 
-  const renderPanel = (initialTab: 'summary' | 'visual' | 'orders' | 'candles' = 'summary') => {
+  const renderPanel = (
+    initialTab: 'summary' | 'visual' | 'orders' | 'candles' | 'calendar' = 'summary'
+  ) => {
     const state = storeBase.getState();
     const strategy = state.strategies.items[0] ?? null;
     const metrics = strategy ? state.strategies.metrics[strategy.id] ?? null : null;
@@ -467,6 +469,7 @@ const dependenciesFactory = () => {
   const renderVisualPanel = () => renderPanel('visual');
   const renderCandlesPanel = () => renderPanel('candles');
   const renderOrdersPanel = () => renderPanel('orders');
+  const renderCalendarPanel = () => renderPanel('calendar');
 
   const initialSummaryHtml = renderPanel();
   assert(
@@ -519,6 +522,20 @@ const dependenciesFactory = () => {
       initialOrdersHtml.includes('共 <!-- -->12<!-- --> 条') &&
       initialOrdersHtml.includes('第 <!-- -->1<!-- --> /'),
     'Orders tab should render first page records with pagination label'
+  );
+
+  const initialCalendarHtml = renderCalendarPanel();
+  assert(
+    initialCalendarHtml.includes('2024年05月'),
+    'Calendar tab should render the resolved month header in Chinese format'
+  );
+  assert(
+    initialCalendarHtml.includes('calendarDayPositive'),
+    'Calendar tab should apply the positive day class for profitable results'
+  );
+  assert(
+    initialCalendarHtml.includes('calendarDayNegative'),
+    'Calendar tab should apply the negative day class for losing results'
   );
 
   const { subscribeWebSocket, invocations } = dependenciesFactory();
