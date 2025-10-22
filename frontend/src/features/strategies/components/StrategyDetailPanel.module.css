@@ -781,14 +781,57 @@
 .formActions {
   display: flex;
   gap: 12px;
+  flex-wrap: wrap;
 }
 
-.formActions button {
+.formButton {
   padding: 8px 16px;
   border-radius: var(--radius-sm);
-  border: 1px solid rgba(148, 163, 184, 0.3);
-  background: rgba(30, 41, 59, 0.6);
-  color: rgba(148, 163, 184, 0.9);
+  border: 1px solid transparent;
+  font-size: 0.85rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.2s ease;
+}
+
+.formButton:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.22);
+}
+
+.formButton:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
+}
+
+.formButton:not(:disabled):hover {
+  transform: translateY(-1px);
+}
+
+.formButtonPrimary {
+  background: rgba(37, 99, 235, 0.18);
+  border-color: rgba(37, 99, 235, 0.45);
+  color: #1d4ed8;
+}
+
+.formButtonPrimary:not(:disabled):hover {
+  background: rgba(37, 99, 235, 0.28);
+  border-color: rgba(37, 99, 235, 0.65);
+  color: #1e40af;
+}
+
+.formButtonSecondary {
+  background: rgba(148, 163, 184, 0.14);
+  border-color: rgba(148, 163, 184, 0.32);
+  color: var(--color-text-secondary);
+}
+
+.formButtonSecondary:not(:disabled):hover {
+  background: rgba(148, 163, 184, 0.24);
+  border-color: rgba(148, 163, 184, 0.48);
+  color: var(--color-text-primary);
 }
 
 .ordersSection {
