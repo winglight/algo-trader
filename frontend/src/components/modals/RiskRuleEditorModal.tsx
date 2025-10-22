@@ -5,7 +5,7 @@ import styles from './RiskRuleEditorModal.module.css';
 import type { RiskRuleItem } from '@features/dashboard/types';
 import type { UpsertRiskRuleInput } from '@services/riskApi';
 import { formatPriceWithTick } from '@features/dashboard/utils/priceFormatting';
-import { computeExpectedPnl } from '../../utils/riskDefaults';
+import { computeExpectedPnl, priceFromDirectionalOffset } from '../../utils/riskDefaults';
 
 export interface RiskRuleRecommendations {
   stopLossPrice?: number | null;
@@ -525,18 +525,28 @@ function RiskRuleEditorModal({
   }, [form.takeProfitOffset, form.type]);
 
   const stopLossPriceValue = useMemo(() => {
-    if (form.type !== 'fixed' || basePrice == null || stopLossOffsetValue == null) {
+    if (
+      form.type !== 'fixed' ||
+      basePrice == null ||
+      stopLossOffsetValue == null ||
+      (direction !== 'long' && direction !== 'short')
+    ) {
       return null;
     }
-    return basePrice + stopLossOffsetValue;
-  }, [basePrice, form.type, stopLossOffsetValue]);
+    return priceFromDirectionalOffset(basePrice, stopLossOffsetValue, direction);
+  }, [basePrice, direction, form.type, stopLossOffsetValue]);
 
   const takeProfitPriceValue = useMemo(() => {
-    if (form.type !== 'fixed' || basePrice == null || takeProfitOffsetValue == null) {
+    if (
+      form.type !== 'fixed' ||
+      basePrice == null ||
+      takeProfitOffsetValue == null ||
+      (direction !== 'long' && direction !== 'short')
+    ) {
       return null;
     }
-    return basePrice + takeProfitOffsetValue;
-  }, [basePrice, form.type, takeProfitOffsetValue]);
+    return priceFromDirectionalOffset(basePrice, takeProfitOffsetValue, direction);
+  }, [basePrice, direction, form.type, takeProfitOffsetValue]);
 
   const stopLossPricePreview = stopLossPriceValue ?? recommendedStopLossPrice ?? null;
   const takeProfitPricePreview = takeProfitPriceValue ?? recommendedTakeProfitPrice ?? null;
@@ -564,7 +574,12 @@ function RiskRuleEditorModal({
       Number.isFinite(quantity) &&
       (direction === 'long' || direction === 'short')
     ) {
-      return computeExpectedPnl(0, stopLossOffsetValue, quantity, direction, multiplier);
+      const absQuantity = Math.abs(quantity);
+      const effectiveMultiplier =
+        multiplier != null && Number.isFinite(multiplier) && Math.abs(multiplier) > 0
+          ? Math.abs(multiplier)
+          : 1;
+      return stopLossOffsetValue * absQuantity * effectiveMultiplier;
     }
     return stopLossOffsetValue;
   }, [
@@ -600,7 +615,12 @@ function RiskRuleEditorModal({
       Number.isFinite(quantity) &&
       (direction === 'long' || direction === 'short')
     ) {
-      return computeExpectedPnl(0, takeProfitOffsetValue, quantity, direction, multiplier);
+      const absQuantity = Math.abs(quantity);
+      const effectiveMultiplier =
+        multiplier != null && Number.isFinite(multiplier) && Math.abs(multiplier) > 0
+          ? Math.abs(multiplier)
+          : 1;
+      return takeProfitOffsetValue * absQuantity * effectiveMultiplier;
     }
     return takeProfitOffsetValue;
   }, [
