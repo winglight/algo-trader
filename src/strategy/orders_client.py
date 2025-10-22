@@ -821,23 +821,35 @@ class OrdersEventBridge:
         info = self._orders_by_id.setdefault(order_id, {})
         strategy_field = payload.get("strategy")
         identifier = normalize_strategy_identifier(payload.get("strategy_id"))
+        record_identifier: int | None = identifier if isinstance(identifier, int) else None
         strategy_name = _normalise_key(payload.get("strategy_name"))
         if isinstance(strategy_field, Mapping):
             if identifier is None:
-                identifier = normalize_strategy_identifier(strategy_field.get("id"))
+                candidate = normalize_strategy_identifier(strategy_field.get("id"))
+                if candidate is not None:
+                    identifier = candidate
+                    if isinstance(candidate, int):
+                        record_identifier = candidate
             strategy_name = strategy_name or _normalise_key(
                 strategy_field.get("name") or strategy_field.get("slug")
             )
         elif strategy_field is not None:
             strategy_name = strategy_name or _normalise_key(strategy_field)
-        if identifier is None:
-            identifier = normalize_strategy_identifier(strategy_name)
+        normalized_name = (
+            normalize_strategy_identifier(strategy_name) if strategy_name is not None else None
+        )
         if identifier is not None:
             info["strategy_id"] = identifier
             if isinstance(identifier, int):
-                info["strategy_record_id"] = identifier
-        elif strategy_name is not None:
-            info["strategy_id"] = strategy_name
+                record_identifier = identifier
+        elif normalized_name is not None:
+            existing_identifier = info.get("strategy_id")
+            if isinstance(normalized_name, int) or not isinstance(existing_identifier, int):
+                info["strategy_id"] = normalized_name
+            if isinstance(normalized_name, int):
+                record_identifier = normalized_name
+        if record_identifier is not None:
+            info["strategy_record_id"] = record_identifier
         if strategy_name is not None:
             info["strategy_name"] = strategy_name
         if payload.get("side"):
@@ -861,12 +873,15 @@ class OrdersEventBridge:
             info = self._orders_by_ib[ib_id]
         if not info:
             return
-        identifier = info.get("strategy_id")
         strategy_name = info.get("strategy_name")
-        strategy_id: StrategyIdentifier | None = (
-            identifier if identifier is not None else strategy_name
+        strategy_key: StrategyIdentifier | None = normalize_strategy_identifier(
+            info.get("strategy_record_id")
         )
-        if strategy_id is None:
+        if strategy_key is None:
+            strategy_key = normalize_strategy_identifier(info.get("strategy_id"))
+        if strategy_key is None:
+            strategy_key = normalize_strategy_identifier(strategy_name)
+        if strategy_key is None:
             return
         quantity = _coerce_float(payload.get("fill_delta"))
         if quantity is None or abs(quantity) < 1e-9:
@@ -889,12 +904,12 @@ class OrdersEventBridge:
         symbol = info.get("symbol")
         if symbol:
             metadata["symbol"] = symbol
-        await self._performance.refresh_from_database(strategy_id)
+        await self._performance.refresh_from_database(strategy_key)
         risk_manager = self._risk_manager
         if risk_manager is not None and symbol:
             side_norm = str(side).upper()
             signed = abs(quantity) if side_norm == "BUY" else -abs(quantity)
-            position_key = _strategy_position_key(identifier, strategy_name)
+            position_key = _strategy_position_key(strategy_key)
             net = self._positions.get(position_key, 0.0) + signed
             if abs(net) < 1e-9:
                 self._positions.pop(position_key, None)
@@ -919,7 +934,7 @@ class OrdersEventBridge:
             )
             try:
                 await risk_manager.record_execution(
-                    strategy_id,
+                    strategy_key,
                     symbol=str(symbol),
                     net_position=net,
                     realized_pnl=realized_pnl,
@@ -928,7 +943,7 @@ class OrdersEventBridge:
             except Exception:  # pragma: no cover - defensive logging
                 LOGGER.exception(
                     "Failed to record execution for strategy %s",
-                    strategy_name or strategy_id,
+                    strategy_name or strategy_key,
                 )
 
     def _channel(self, name: str) -> str:
@@ -1036,11 +1051,9 @@ def _parse_timestamp(value: Any) -> datetime:
     return timestamp
 
 
-def _strategy_position_key(
-    identifier: StrategyIdentifier | None, name: str | None
-) -> str:
-    if identifier is not None:
+def _strategy_position_key(identifier: StrategyIdentifier | None) -> str:
+    if isinstance(identifier, int):
         return f"id:{identifier}"
-    if name:
-        return f"name:{name}"
+    if isinstance(identifier, str) and identifier:
+        return f"name:{identifier}"
     return "unknown"
