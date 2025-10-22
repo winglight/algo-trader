@@ -134,7 +134,7 @@ def test_static_exit_enters_cooldown_window() -> None:
 
 
 def test_trailing_stop_generates_event_after_retrace() -> None:
-    settings = RiskEngineSettings(trailing_cooldown_seconds=0)
+    settings = RiskEngineSettings(trailing_cooldown_seconds=0, exit_cooldown_seconds=0)
     engine = RiskEngine(settings=settings)
     rule = RiskRule(
         id="trail",
@@ -245,7 +245,7 @@ def test_position_epsilon_triggers_close_for_meaningful_size() -> None:
 
 
 def test_trailing_stop_percent_tracks_profit_for_longs() -> None:
-    settings = RiskEngineSettings(trailing_cooldown_seconds=0)
+    settings = RiskEngineSettings(trailing_cooldown_seconds=0, exit_cooldown_seconds=0)
     engine = RiskEngine(settings=settings)
     rule = RiskRule(
         id="trail-percent",
@@ -297,12 +297,12 @@ def test_trailing_stop_percent_tracks_profit_for_longs() -> None:
 
 
 def test_trailing_state_tracks_long_stop_and_profit_levels() -> None:
-    settings = RiskEngineSettings(trailing_cooldown_seconds=0)
+    settings = RiskEngineSettings(trailing_cooldown_seconds=0, exit_cooldown_seconds=0)
     engine = RiskEngine(settings=settings)
     rule = RiskRule(
         id="trail-long-state",
         symbol="GC",
-        stop_loss_offset=5.0,
+        stop_loss_offset=-5.0,
         take_profit_offset=10.0,
         trailing_stop=TrailingStopConfig(price_distance=2.0, percent=0.1),
         loss_limit=LossLimit(max_unrealized=1000.0),
@@ -357,12 +357,12 @@ def test_trailing_state_tracks_long_stop_and_profit_levels() -> None:
 
 
 def test_trailing_state_tracks_short_stop_and_profit_levels() -> None:
-    settings = RiskEngineSettings(trailing_cooldown_seconds=0)
+    settings = RiskEngineSettings(trailing_cooldown_seconds=0, exit_cooldown_seconds=0)
     engine = RiskEngine(settings=settings)
     rule = RiskRule(
         id="trail-short-state",
         symbol="SI",
-        stop_loss_offset=4.0,
+        stop_loss_offset=-4.0,
         take_profit_offset=9.0,
         trailing_stop=TrailingStopConfig(price_distance=1.5, percent=0.1),
         loss_limit=LossLimit(max_unrealized=1000.0),
@@ -452,12 +452,12 @@ def test_trailing_rule_without_loss_limit_logs_warning(caplog: pytest.LogCapture
 
 
 def test_trailing_rule_respects_static_offsets() -> None:
-    settings = RiskEngineSettings(trailing_cooldown_seconds=0)
+    settings = RiskEngineSettings(trailing_cooldown_seconds=0, exit_cooldown_seconds=0)
     engine = RiskEngine(settings=settings)
     rule = RiskRule(
         id="hybrid",
         symbol="MNQ",
-        stop_loss_offset=20.0,
+        stop_loss_offset=-20.0,
         take_profit_offset=40.0,
         trailing_stop=TrailingStopConfig(price_distance=200.0),
         loss_limit=LossLimit(max_unrealized=5000.0),
@@ -633,6 +633,64 @@ def test_take_profit_uses_warning_level() -> None:
     event = events[0]
     assert event.level is RiskEventLevel.WARNING
     assert "gained" in event.message
+    assert event.actions[0].action is RiskActionType.CLOSE_POSITION
+
+
+def test_directional_stop_loss_offset_triggers_for_longs() -> None:
+    engine = RiskEngine()
+    rule = RiskRule(id="sl-long-offset", symbol="ES", stop_loss_offset=-6.0)
+    engine.upsert_rule(rule)
+
+    context = PositionRiskContext(
+        symbol="ES",
+        quantity=2,
+        avg_cost=100.0,
+        market_price=93.5,
+    )
+
+    events = engine.evaluate_position(context)
+    assert events
+    event = events[0]
+    assert event.actions[0].action is RiskActionType.CLOSE_POSITION
+    assert "stop threshold 94.00" in event.message
+
+
+def test_directional_stop_loss_offset_triggers_for_shorts() -> None:
+    engine = RiskEngine()
+    rule = RiskRule(id="sl-short-offset", symbol="ES", stop_loss_offset=-6.0)
+    engine.upsert_rule(rule)
+
+    context = PositionRiskContext(
+        symbol="ES",
+        quantity=-3,
+        avg_cost=100.0,
+        market_price=106.5,
+    )
+
+    events = engine.evaluate_position(context)
+    assert events
+    event = events[0]
+    assert event.actions[0].action is RiskActionType.CLOSE_POSITION
+    assert "stop threshold 106.00" in event.message
+
+
+def test_directional_take_profit_offset_triggers_for_shorts() -> None:
+    engine = RiskEngine()
+    rule = RiskRule(id="tp-short-offset", symbol="ES", take_profit_offset=8.0)
+    engine.upsert_rule(rule)
+
+    context = PositionRiskContext(
+        symbol="ES",
+        quantity=-1,
+        avg_cost=100.0,
+        market_price=91.5,
+    )
+
+    events = engine.evaluate_position(context)
+    assert events
+    event = events[0]
+    assert event.level is RiskEventLevel.WARNING
+    assert "take-profit threshold 92.00" in event.message
     assert event.actions[0].action is RiskActionType.CLOSE_POSITION
 
 
