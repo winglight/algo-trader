@@ -199,8 +199,13 @@ function OptimizerPlanDetailPage() {
         combinationAggregatesStatus={combinationAggregatesStatus}
         combinationAggregatesError={combinationAggregatesError}
         onRefreshReports={() => dispatch(loadOptimizerPlanReports({ planId }))}
-        onRefreshCombinationAggregates={() =>
-          dispatch(loadOptimizerPlanCombinationAggregates({ planId }))
+        onRefreshCombinationAggregates={(options) =>
+          dispatch(
+            loadOptimizerPlanCombinationAggregates({
+              planId,
+              ...(options ?? {})
+            })
+          )
         }
         onViewReports={() => setReportsModalOpen(true)}
         onRun={() => dispatch(runOptimizerPlanThunk({ planId }))}

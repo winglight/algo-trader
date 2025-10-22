@@ -3,7 +3,7 @@ import type {
   OptimizerPlanDetailReportView,
   OptimizerPlanReport
 } from './types';
-import { buildReportChunkEntries } from './utils/reportChunks';
+import { buildReportChunkEntries } from './utils/chunks';
 
 const normalizeKey = (value: unknown): string | null => {
   if (typeof value === 'string') {

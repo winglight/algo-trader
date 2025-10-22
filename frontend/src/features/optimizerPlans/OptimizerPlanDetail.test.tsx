@@ -469,6 +469,9 @@ await (async () => {
     </Provider>
   );
 
+  const combinationToggle = view.getByRole('button', { name: '组合结果' });
+  await user.click(combinationToggle);
+
   const tables = Array.from(view.container.querySelectorAll('table'));
   const combinationTable = tables[tables.length - 1] as HTMLTableElement | undefined;
   assert(combinationTable != null, '应渲染组合结果表格');
