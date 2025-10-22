@@ -10,7 +10,8 @@
       "@styles/*": ["styles/*"],
       "@features/*": ["features/*"],
       "@services/*": ["services/*"],
-      "@utils/*": ["utils/*"]
+      "@utils/*": ["utils/*"],
+      "@demo/*": ["demo/*"]
     }
   }
 }
