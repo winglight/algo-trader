@@ -1386,6 +1386,8 @@ const mapPlanReportPayload = (payload: OptimizerPlanReportPayload): OptimizerPla
   };
 };
 
+export const mapOptimizerPlanReportPayload = mapPlanReportPayload;
+
 const parseCombinationParameters = (value: unknown): Record<string, unknown> => {
   if (!value) {
     return {};
