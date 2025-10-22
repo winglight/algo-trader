@@ -226,9 +226,23 @@ class StrategyPerformancePayload(BaseModel):
 class StrategyMetricsPayload(BaseModel):
     """Envelope for realtime metrics responses."""
 
+    model_config = ConfigDict(extra="allow")
+
     metrics: Mapping[str, Any] = Field(
         default_factory=dict,
         description="Realtime metrics keyed by indicator name",
+    )
+    period: str | None = Field(
+        default=None,
+        description="Aggregation period used when computing the metrics snapshot",
+    )
+    updated_at: str | None = Field(
+        default=None,
+        description="Timestamp when the metrics snapshot was generated",
+    )
+    last_updated_at: str | None = Field(
+        default=None,
+        description="Timestamp of the most recent fill contributing to the snapshot",
     )
 
 
@@ -415,10 +429,16 @@ class StrategyServiceClient:
         return StrategyPerformancePayload.model_validate(payload)
 
     async def get_realtime_metrics(
-        self, strategy_id: StrategyIdentifier
+        self,
+        strategy_id: StrategyIdentifier,
+        *,
+        period: str | None = None,
     ) -> StrategyMetricsPayload:
+        params = {"period": period} if period else None
         payload = await self._request(
-            "GET", f"/strategies/{self._encode_id(strategy_id)}/metrics"
+            "GET",
+            f"/strategies/{self._encode_id(strategy_id)}/metrics",
+            params=params,
         )
         return StrategyMetricsPayload.model_validate(payload)
 
@@ -565,4 +585,3 @@ class StrategyServiceClient:
         if not text:
             raise ValueError("strategy identifier cannot be empty")
         return quote(text, safe="")
-

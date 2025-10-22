@@ -18,6 +18,7 @@ import type {
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import {
   loadStrategyPerformance,
+  loadStrategyMetrics,
   loadStrategyDetail,
   loadStrategyRuntime,
   updateStrategySummarySettings,
@@ -1065,6 +1066,26 @@ function StrategyDetailPanel({
     if (!strategy?.id) {
       return;
     }
+    if (metrics?.period === selectedPeriod) {
+      return;
+    }
+    void dispatch(
+      loadStrategyMetrics({
+        strategyId: strategy.id,
+        period: selectedPeriod
+      })
+    );
+  }, [dispatch, strategy?.id, selectedPeriod, metrics?.period]);
+
+  useEffect(() => {
+    if (!strategy?.id) {
+      return;
+    }
+    const needsPerformance =
+      activeTab === 'orders' || activeTab === 'visual' || activeTab === 'calendar';
+    if (!needsPerformance) {
+      return;
+    }
     void dispatch(
       loadStrategyPerformance({
         strategyId: strategy.id,
@@ -1073,7 +1094,7 @@ function StrategyDetailPanel({
         pageSize: 50
       })
     );
-  }, [dispatch, strategy?.id, selectedPeriod]);
+  }, [dispatch, strategy?.id, selectedPeriod, activeTab]);
 
   useEffect(() => {
     if (!strategy?.id || activeTab !== 'candles') {
@@ -1191,10 +1212,19 @@ function StrategyDetailPanel({
     resubscribeSymbol
   ]);
 
-  const performanceSummary = useMemo(
-    () => performance?.summary ?? {},
-    [performance?.summary]
-  );
+  const metricsSummary: Record<string, number | string | null> | null =
+    metrics?.metrics ?? null;
+  const metricsUpdatedAt = metrics?.updatedAt ?? null;
+  const metricsLastUpdatedAt = metrics?.lastUpdatedAt ?? null;
+
+  const performanceSummary = useMemo<Record<string, number | string | null>>(() => {
+    const base: Record<string, number | string | null> =
+      (performance?.summary as Record<string, number | string | null> | undefined) ?? {};
+    if (metricsSummary) {
+      return { ...base, ...metricsSummary };
+    }
+    return base;
+  }, [performance?.summary, metricsSummary]);
   const performanceCharts = performance?.charts ?? null;
   const calendarData = performance?.calendar ?? null;
 
@@ -1803,7 +1833,12 @@ function StrategyDetailPanel({
 
       <div className={styles.performanceMeta}>
         <span>数据来源：{performance?.updatedAt ? '实时统计' : '—'}</span>
-        <span>更新时间：{formatTimestamp(performance?.updatedAt ?? metrics?.updatedAt)}</span>
+        <span>
+          更新时间：
+          {formatTimestamp(
+            performance?.updatedAt ?? metricsUpdatedAt ?? metricsLastUpdatedAt
+          )}
+        </span>
       </div>
 
       {fallbackMode === 'http-polling' ? (

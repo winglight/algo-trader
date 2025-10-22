@@ -446,7 +446,7 @@ const dependenciesFactory = () => {
         performanceRefreshes += 1;
         return { performance: updatedPerformance, metrics: updatedMetrics };
       },
-      getStrategyMetricsSnapshot: async () => updatedMetrics,
+      getStrategyMetricsSnapshot: async (_token, _params) => updatedMetrics,
       getStrategyCandlesSnapshot: async () => updatedCandles
     }
   });

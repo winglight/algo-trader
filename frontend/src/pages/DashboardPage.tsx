@@ -1052,7 +1052,7 @@ function DashboardPage() {
       setStrategyModalOpen(true);
       dispatch(selectStrategy(strategy.id));
       void dispatch(loadStrategyPerformance({ strategyId: strategy.id, period: 'day', page: 1, pageSize: 50 }));
-      void dispatch(loadStrategyMetrics({ strategyId: strategy.id }));
+      void dispatch(loadStrategyMetrics({ strategyId: strategy.id, period: 'day' }));
     },
     [dispatch]
   );
@@ -1132,7 +1132,7 @@ function DashboardPage() {
       return;
     }
     void dispatch(loadStrategyPerformance({ strategyId: strategyDetailId, period: 'day', page: 1, pageSize: 50 }));
-    void dispatch(loadStrategyMetrics({ strategyId: strategyDetailId }));
+    void dispatch(loadStrategyMetrics({ strategyId: strategyDetailId, period: 'day' }));
   }, [dispatch, strategyDetailId]);
 
   const handleOpenAccountAnalytics = useCallback(() => {

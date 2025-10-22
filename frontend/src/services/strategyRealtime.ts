@@ -87,6 +87,7 @@ interface StrategyMetricEventPayload {
   metrics?: Record<string, unknown> | null;
   period?: string | null;
   updated_at?: string | null;
+  last_updated_at?: string | null;
 }
 
 const normalizeIdentifier = (
@@ -121,6 +122,7 @@ export class StrategyRealtimeClient {
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private pollingPromise: Promise<void> | null = null;
   private started = false;
+  private metricsRefreshPromises = new Map<string, Promise<void>>();
   private detailRefreshPromises = new Map<string, Promise<void>>();
 
   constructor(options: StrategyRealtimeClientOptions) {
@@ -144,6 +146,7 @@ export class StrategyRealtimeClient {
     }
     this.started = true;
     this.openSocket();
+    await this.prefetchInitialMetrics();
   }
 
   async disconnect() {
@@ -151,6 +154,7 @@ export class StrategyRealtimeClient {
     this.stopPolling();
     this.socketHandle?.dispose();
     this.socketHandle = null;
+    this.metricsRefreshPromises.clear();
     this.detailRefreshPromises.clear();
   }
 
@@ -187,6 +191,32 @@ export class StrategyRealtimeClient {
         }
       }
     });
+  }
+
+  private async prefetchInitialMetrics() {
+    if (!this.started) {
+      return;
+    }
+    const token = this.tokenProvider();
+    if (!token) {
+      return;
+    }
+    const state = this.stateProvider();
+    for (const item of state.strategies.items) {
+      const id = item.id;
+      if (!id) {
+        continue;
+      }
+      const snapshot = state.strategies.metrics[id];
+      if (
+        snapshot?.period === 'day' &&
+        snapshot.metrics &&
+        Object.keys(snapshot.metrics).length > 0
+      ) {
+        continue;
+      }
+      this.queueMetricsRefresh(id);
+    }
   }
 
   private handleMessage(raw: string) {
@@ -359,6 +389,7 @@ export class StrategyRealtimeClient {
     if (mapped.metricsSnapshot) {
       this.dispatch(setStrategyMetrics({ id: targetId, metrics: mapped.metricsSnapshot }));
     }
+    this.queueMetricsRefresh(targetId);
     this.queueDetailRefresh(targetId);
   }
 
@@ -383,13 +414,44 @@ export class StrategyRealtimeClient {
     const metricsPayload: StrategyMetricsResponse = {
       metrics: payload.metrics ?? null,
       period: payload.period ?? null,
-      updated_at: payload.updated_at ?? null
+      updated_at: payload.updated_at ?? null,
+      last_updated_at: payload.last_updated_at ?? null
     };
     const metrics = mapStrategyMetrics(metricsPayload);
     if (metrics) {
       this.dispatch(setStrategyMetrics({ id, metrics }));
     }
     this.queueDetailRefresh(id);
+  }
+
+  private queueMetricsRefresh(id: string, period: string = 'day') {
+    if (!this.started || this.metricsRefreshPromises.has(id)) {
+      return;
+    }
+    const refreshPromise = this.refreshMetrics(id, period).finally(() => {
+      if (this.metricsRefreshPromises.get(id) === refreshPromise) {
+        this.metricsRefreshPromises.delete(id);
+      }
+    });
+    this.metricsRefreshPromises.set(id, refreshPromise);
+  }
+
+  private async refreshMetrics(id: string, period: string) {
+    const token = this.tokenProvider();
+    if (!token) {
+      return;
+    }
+    try {
+      const metrics = await this.dependencies.getStrategyMetricsSnapshot(token, {
+        strategyId: id,
+        period
+      });
+      if (metrics) {
+        this.dispatch(setStrategyMetrics({ id, metrics }));
+      }
+    } catch (error) {
+      console.warn('刷新策略指标失败：', id, error);
+    }
   }
 
   private startPolling() {
@@ -426,7 +488,10 @@ export class StrategyRealtimeClient {
       await Promise.all(
         ids.map(async (id) => {
           try {
-            const metrics = await this.dependencies.getStrategyMetricsSnapshot(token, { strategyId: id });
+            const metrics = await this.dependencies.getStrategyMetricsSnapshot(token, {
+              strategyId: id,
+              period: 'day'
+            });
             if (metrics) {
               this.dispatch(setStrategyMetrics({ id, metrics }));
             }
