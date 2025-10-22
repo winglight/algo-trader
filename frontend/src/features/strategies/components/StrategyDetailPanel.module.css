@@ -1121,13 +1121,13 @@
 }
 
 .calendarDayPositive {
-  background: rgba(34, 197, 94, 0.15);
-  color: #34d399;
+  background: #dcfce7;
+  color: #166534;
 }
 
 .calendarDayNegative {
-  background: rgba(248, 113, 113, 0.15);
-  color: #fca5a5;
+  background: #fee2e2;
+  color: #b91c1c;
 }
 
 .candlesSection {
