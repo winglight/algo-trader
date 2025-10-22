@@ -1011,6 +1011,7 @@ def create_app(
         settings.market_data_path
     )
     app.state.market_data_catalog = catalog
+    app.state.market_data_preferred_symbol = settings.market_data_preferred_symbol
     resources.market_data_catalog = catalog
 
     backfill_queue = None
