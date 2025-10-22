@@ -36,8 +36,7 @@ export type RequestStatus = 'idle' | 'loading' | 'succeeded' | 'failed';
 
 interface StrategyCandlesRequestState {
   interval: string;
-  dom: boolean;
-  trend: boolean;
+  intervalSeconds?: number | null;
 }
 
 interface StrategiesState {
@@ -236,6 +235,13 @@ const strategiesSlice = createSlice({
       state.candlesError[action.payload.id] = undefined;
       if (action.payload.request) {
         state.candlesRequest[action.payload.id] = action.payload.request;
+      } else if (action.payload.candles) {
+        const existing = state.candlesRequest[action.payload.id];
+        state.candlesRequest[action.payload.id] = {
+          interval: action.payload.candles.interval ?? existing?.interval ?? '5m',
+          intervalSeconds:
+            action.payload.candles.intervalSeconds ?? existing?.intervalSeconds ?? null
+        };
       }
     },
     setStrategyMetrics(
@@ -492,10 +498,10 @@ const strategiesSlice = createSlice({
         const id = action.meta.arg.strategyId;
         state.candlesStatus[id] = 'loading';
         state.candlesError[id] = undefined;
+        const previous = state.candlesRequest[id];
         state.candlesRequest[id] = {
-          interval: action.meta.arg.interval ?? '5m',
-          dom: Boolean(action.meta.arg.dom),
-          trend: Boolean(action.meta.arg.trend)
+          interval: action.meta.arg.interval ?? previous?.interval ?? '5m',
+          intervalSeconds: previous?.intervalSeconds ?? null
         };
       })
       .addCase(loadStrategyCandles.fulfilled, (state, action) => {
@@ -505,9 +511,8 @@ const strategiesSlice = createSlice({
         state.candlesError[id] = undefined;
         const request = action.meta.arg;
         state.candlesRequest[id] = {
-          interval: request.interval ?? '5m',
-          dom: Boolean(request.dom),
-          trend: Boolean(request.trend)
+          interval: request.interval ?? candles.interval ?? '5m',
+          intervalSeconds: candles.intervalSeconds ?? null
         };
       })
       .addCase(loadStrategyCandles.rejected, (state, action) => {

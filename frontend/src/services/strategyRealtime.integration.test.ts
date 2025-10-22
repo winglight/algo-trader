@@ -130,7 +130,7 @@ const createBaseRootState = (): RootState => {
       candles: { 'alpha-id': null },
       candlesStatus: { 'alpha-id': 'succeeded' },
       candlesError: {},
-      candlesRequest: { 'alpha-id': { interval: '5m', dom: true, trend: false } }
+      candlesRequest: { 'alpha-id': { interval: '5m', intervalSeconds: 300 } }
     }
   } as unknown as RootState;
 };
@@ -182,7 +182,7 @@ const recordDispatch = (state: RootState, actions: RecordedAction[]): ((action: 
         const payload = action.payload as {
           id: string;
           candles: unknown;
-          request?: { interval: string; dom: boolean; trend: boolean } | null;
+          request?: { interval: string; intervalSeconds?: number | null } | null;
         };
         state.strategies.candles[payload.id] = payload.candles as never;
         if (payload.request) {
@@ -291,7 +291,10 @@ const runSelectedStrategyRefreshScenario = async () => {
       getStrategyCandlesSnapshot: async () => {
         candlesCalls += 1;
         return {
+          symbol: 'ESM4',
           interval: '5m',
+          intervalSeconds: 300,
+          refreshedAt: '2024-05-01T00:05:00Z',
           candles: [
             {
               timestamp: '2024-05-01T00:00:00Z',
@@ -401,7 +404,10 @@ const runSelectedStrategyRefreshScenario = async () => {
   assertDeepEqual(
     finalCandles,
     {
+      symbol: 'ESM4',
       interval: '5m',
+      intervalSeconds: 300,
+      refreshedAt: '2024-05-01T00:05:00Z',
       candles: [
         {
           timestamp: '2024-05-01T00:00:00Z',
