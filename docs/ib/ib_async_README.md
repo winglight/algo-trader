@@ -323,8 +323,14 @@ pnl.updateEvent += onPnL
 try:
     ib.run()  # Run until interrupted
 except KeyboardInterrupt:
-    ib.disconnect()
+ib.disconnect()
 ```
+
+> **Note**
+> The account service now issues a transient ``reqPnL`` subscription to obtain a
+> snapshot of ``realizedPnL`` and ``unrealizedPnL``. Gateways that do not support
+> this API will cause the helper to return ``None`` so downstream callers reuse
+> the last known values or fall back to missing metrics.
 
 ### Advanced Order Management
 
