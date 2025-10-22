@@ -57,12 +57,17 @@ const plan: OptimizerPlan = {
 const report: OptimizerPlanReport = {
   taskId: 'task-1',
   state: 'completed',
+  jobId: null,
   createdAt: '2024-06-14T00:10:00.000Z',
   completedAt: '2024-06-14T00:15:00.000Z',
   report: {},
   runtime: {},
   message: null,
-  combinations: []
+  combinations: [],
+  summary: {},
+  combinationsUri: null,
+  chunks: null,
+  lastProgress: null
 };
 
 const createStore = () => {
