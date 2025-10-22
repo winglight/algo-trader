@@ -18,6 +18,7 @@ import {
   stopOptimizerPlan,
   stopOptimizerTask,
   updateOptimizerPlan,
+  type ListOptimizerPlanCombinationOptions,
   type OptimizerPlanMutationParams
 } from '@services/optimizerApi';
 
@@ -224,15 +225,51 @@ export const loadOptimizerPlanReports = createAsyncThunk<
   return { planId, reports };
 });
 
+export interface LoadOptimizerPlanCombinationAggregatesParams {
+  planId: string;
+  page?: number;
+  pageSize?: number;
+  sortKey?: string;
+  sortOrder?: 'asc' | 'desc';
+  signal?: AbortSignal;
+}
+
+const toServiceOptions = (
+  params: LoadOptimizerPlanCombinationAggregatesParams
+): ListOptimizerPlanCombinationOptions => {
+  const options: ListOptimizerPlanCombinationOptions = {};
+  if (params.page !== undefined) {
+    options.page = params.page;
+  }
+  if (params.pageSize !== undefined) {
+    options.pageSize = params.pageSize;
+  }
+  if (params.sortKey) {
+    options.sortKey = params.sortKey;
+  }
+  if (params.sortOrder) {
+    options.sortOrder = params.sortOrder;
+  }
+  if (params.signal) {
+    options.signal = params.signal;
+  }
+  return options;
+};
+
 export const loadOptimizerPlanCombinationAggregates = createAsyncThunk<
   { planId: string; data: OptimizerPlanCombinationAggregate },
-  { planId: string },
+  LoadOptimizerPlanCombinationAggregatesParams,
   { state: RootState }
->('optimizerPlans/loadCombinationAggregates', async ({ planId }, thunkAPI) => {
+>('optimizerPlans/loadCombinationAggregates', async (params, thunkAPI) => {
   const token = thunkAPI.getState().auth.token;
   if (!token) {
     throw new Error('缺少访问令牌，无法加载组合汇总数据');
   }
-  const data = await optimizerPlanServiceAdapters.listCombinationAggregates(token, planId);
+  const { planId } = params;
+  const data = await optimizerPlanServiceAdapters.listCombinationAggregates(
+    token,
+    planId,
+    toServiceOptions(params)
+  );
   return { planId, data };
 });

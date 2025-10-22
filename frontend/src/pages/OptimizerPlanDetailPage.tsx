@@ -4,6 +4,8 @@ import LoadingIndicator from '@components/layout/LoadingIndicator';
 import RouteError from '@components/layout/RouteError';
 import OptimizerPlanDetail from '@features/optimizerPlans/OptimizerPlanDetail';
 import OptimizerPlanReportsModal from '@features/optimizerPlans/OptimizerPlanReportsModal';
+import type { OptimizerPlanDetailReportView } from '@features/optimizerPlans/types';
+import { buildOptimizerPlanReportViews } from '@features/optimizerPlans/selectors';
 import OptimizerJobList from '@features/optimizer/components/OptimizerJobList';
 import OptimizerJobDetail from '@features/optimizer/components/OptimizerJobDetail';
 import useOptimizerJobsSync from '@features/optimizer/hooks/useOptimizerJobsSync';
@@ -61,6 +63,11 @@ function OptimizerPlanDetailPage() {
   const jobDeletionError = useAppSelector((state) => state.optimizer.jobDeletionError);
   const selectedJobId = useAppSelector((state) => state.optimizer.selectedJobId);
   const [reportsModalOpen, setReportsModalOpen] = useState(false);
+
+  const reportViews = useMemo<OptimizerPlanDetailReportView[]>(
+    () => buildOptimizerPlanReportViews(reports, jobs),
+    [jobs, reports]
+  );
 
   const planJobs = useMemo(
     () => jobs.filter((job) => job.planId === planId),
@@ -184,7 +191,7 @@ function OptimizerPlanDetailPage() {
 
       <OptimizerPlanDetail
         plan={plan}
-        reports={reports}
+        reportViews={reportViews}
         reportsStatus={reportsStatus}
         runStatus={runStatus}
         stopTaskStatus={stopTaskStatus}
@@ -192,8 +199,13 @@ function OptimizerPlanDetailPage() {
         combinationAggregatesStatus={combinationAggregatesStatus}
         combinationAggregatesError={combinationAggregatesError}
         onRefreshReports={() => dispatch(loadOptimizerPlanReports({ planId }))}
-        onRefreshCombinationAggregates={() =>
-          dispatch(loadOptimizerPlanCombinationAggregates({ planId }))
+        onRefreshCombinationAggregates={(options) =>
+          dispatch(
+            loadOptimizerPlanCombinationAggregates({
+              planId,
+              ...(options ?? {})
+            })
+          )
         }
         onViewReports={() => setReportsModalOpen(true)}
         onRun={() => dispatch(runOptimizerPlanThunk({ planId }))}
@@ -214,7 +226,7 @@ function OptimizerPlanDetailPage() {
         open={reportsModalOpen}
         onClose={() => setReportsModalOpen(false)}
         plan={plan}
-        reports={reports}
+        reportViews={reportViews}
         reportsStatus={reportsStatus}
         onRefresh={() => dispatch(loadOptimizerPlanReports({ planId }))}
       />
