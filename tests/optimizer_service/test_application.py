@@ -167,7 +167,9 @@ def _build_persistent_resources(tmp_path: Path) -> tuple[OptimizerServiceSetting
         engine = create_async_engine(db_settings)
         async with engine.begin() as session:
             await session.execute(OPTIMIZER_JOBS_SCHEMA)
-            await session.execute(OPTIMIZER_PLANS_SCHEMA)
+            await session.execute(
+                OPTIMIZER_PLANS_SCHEMA.replace("AUTO_INCREMENT", "AUTOINCREMENT")
+            )
         await engine.dispose()
 
     asyncio.run(setup_schema())
