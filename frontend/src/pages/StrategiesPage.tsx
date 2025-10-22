@@ -78,7 +78,15 @@ function StrategiesPage() {
     if (!selectedId || !token) {
       return;
     }
-    void dispatch(loadStrategyPerformance({ strategyId: selectedId, period: 'day', page: 1, pageSize: 10 }));
+    void dispatch(
+      loadStrategyPerformance({
+        strategyId: selectedId,
+        period: 'day',
+        page: 1,
+        pageSize: 10,
+        sections: ['summary']
+      })
+    );
     void dispatch(loadStrategyMetrics({ strategyId: selectedId, period: 'day' }));
   }, [dispatch, selectedId, token]);
 

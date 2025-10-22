@@ -6,6 +6,7 @@ import type {
   StrategyItem,
   StrategyMetricsSnapshot,
   StrategyPerformanceSnapshot,
+  StrategyPerformanceSection,
   StrategyDetailSummary,
   StrategyParameterConfig,
   StrategyRiskSettings,
@@ -101,6 +102,8 @@ const CANDLE_INTERVAL_OPTIONS: Array<{ label: string; value: string }> = [
   { label: '15 Min', value: '15m' },
   { label: '1 Hour', value: '1h' }
 ];
+
+const ORDERS_PAGE_SIZE = 10;
 
 const STRATEGY_FILE_BASE = 'src/strategies';
 
@@ -784,6 +787,23 @@ function StrategyDetailPanel({
   const [candlesIncludeDom, setCandlesIncludeDom] = useState<boolean>(false);
   const [candlesIncludeTrend, setCandlesIncludeTrend] = useState<boolean>(true);
   const [resubscribePending, setResubscribePending] = useState<boolean>(false);
+  const [ordersPage, setOrdersPage] = useState<number>(1);
+  const [loadedRisk, setLoadedRisk] = useState<boolean>(false);
+  const [loadedSections, setLoadedSections] = useState<
+    Partial<Record<StrategyPerformanceSection, boolean>>
+  >({});
+  const [sectionLoading, setSectionLoading] = useState<
+    Partial<Record<StrategyPerformanceSection, boolean>>
+  >({});
+  const [sectionErrors, setSectionErrors] = useState<
+    Partial<Record<StrategyPerformanceSection, string | null>>
+  >({});
+  const [loadedOrdersPages, setLoadedOrdersPages] = useState<Record<number, boolean>>({});
+  const summaryLoading = Boolean(sectionLoading.summary);
+  const ordersSectionLoading = Boolean(sectionLoading.orders);
+  const chartsLoading = Boolean(sectionLoading.charts);
+  const calendarLoading = Boolean(sectionLoading.calendar);
+  const ordersPageLoaded = Boolean(loadedOrdersPages[ordersPage]);
 
   const detail: StrategyDetailSummary | null = useAppSelector((state) =>
     strategy?.id ? state.strategies.details[strategy.id] ?? null : null
@@ -1052,15 +1072,118 @@ function StrategyDetailPanel({
     setCandlesInterval('5m');
     setCandlesIncludeDom(false);
     setCandlesIncludeTrend(true);
+    setOrdersPage(1);
+    setLoadedRisk(false);
+    setLoadedSections({});
+    setSectionLoading({});
+    setSectionErrors({});
+    setLoadedOrdersPages({});
   }, [strategy?.id]);
+
+  useEffect(() => {
+    setLoadedSections({});
+    setSectionLoading({});
+    setSectionErrors({});
+    setLoadedOrdersPages({});
+    setOrdersPage(1);
+  }, [selectedPeriod]);
+
+  const requestPerformanceSection = useCallback(
+    async (
+      section: StrategyPerformanceSection,
+      options: { page?: number; pageSize?: number } = {}
+    ) => {
+      if (!strategy?.id) {
+        return;
+      }
+      const resolvedPage = section === 'orders' ? options.page ?? 1 : options.page;
+      const resolvedPageSize =
+        section === 'orders' ? options.pageSize ?? ORDERS_PAGE_SIZE : options.pageSize;
+
+      setSectionLoading((prev) => ({ ...prev, [section]: true }));
+      setSectionErrors((prev) => ({ ...prev, [section]: null }));
+
+      try {
+        await dispatch(
+          loadStrategyPerformance({
+            strategyId: strategy.id,
+            period: selectedPeriod,
+            sections: [section],
+            page: resolvedPage,
+            pageSize: resolvedPageSize
+          })
+        ).unwrap();
+
+        setLoadedSections((prev) => ({ ...prev, [section]: true }));
+        if (section === 'orders') {
+          const pageKey = resolvedPage ?? 1;
+          setLoadedOrdersPages((prev) => ({ ...prev, [pageKey]: true }));
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : '加载失败';
+        setSectionErrors((prev) => ({ ...prev, [section]: message }));
+        setLoadedSections((prev) => {
+          const next = { ...prev };
+          delete next[section];
+          return next;
+        });
+        if (section === 'orders') {
+          const pageKey = resolvedPage ?? 1;
+          setLoadedOrdersPages((prev) => {
+            const next = { ...prev };
+            delete next[pageKey];
+            return next;
+          });
+        }
+      } finally {
+        setSectionLoading((prev) => ({ ...prev, [section]: false }));
+      }
+    },
+    [dispatch, strategy?.id, selectedPeriod]
+  );
 
   useEffect(() => {
     if (!strategy?.id) {
       return;
     }
     void dispatch(loadStrategyDetail({ strategyId: strategy.id }));
-    void dispatch(loadStrategyRiskSettings({ strategyId: strategy.id }));
   }, [dispatch, strategy?.id]);
+
+  useEffect(() => {
+    if (!performance || performance.period !== selectedPeriod) {
+      return;
+    }
+    setLoadedSections((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      if (performance.summary && !next.summary) {
+        next.summary = true;
+        changed = true;
+      }
+      if (performance.orders && !next.orders) {
+        next.orders = true;
+        changed = true;
+      }
+      if (performance.charts && !next.charts) {
+        next.charts = true;
+        changed = true;
+      }
+      if (performance.calendar && !next.calendar) {
+        next.calendar = true;
+        changed = true;
+      }
+      return changed ? next : prev;
+    });
+    if (performance.orders) {
+      const pageKey = performance.page ?? 1;
+      setLoadedOrdersPages((prev) => {
+        if (prev[pageKey]) {
+          return prev;
+        }
+        return { ...prev, [pageKey]: true };
+      });
+    }
+  }, [performance, selectedPeriod]);
 
   useEffect(() => {
     if (!strategy?.id) {
@@ -1078,23 +1201,69 @@ function StrategyDetailPanel({
   }, [dispatch, strategy?.id, selectedPeriod, metrics?.period]);
 
   useEffect(() => {
+    if (!strategy?.id || loadedSections.summary || summaryLoading) {
+      return;
+    }
+    void requestPerformanceSection('summary');
+  }, [strategy?.id, loadedSections.summary, summaryLoading, requestPerformanceSection]);
+
+  useEffect(() => {
+    if (!strategy?.id || activeTab !== 'orders') {
+      return;
+    }
+    if (ordersPageLoaded || ordersSectionLoading) {
+      return;
+    }
+    void requestPerformanceSection('orders', { page: ordersPage, pageSize: ORDERS_PAGE_SIZE });
+  }, [
+    strategy?.id,
+    activeTab,
+    ordersPage,
+    ordersPageLoaded,
+    ordersSectionLoading,
+    requestPerformanceSection
+  ]);
+
+  useEffect(() => {
     if (!strategy?.id) {
       return;
     }
-    const needsPerformance =
-      activeTab === 'orders' || activeTab === 'visual' || activeTab === 'calendar';
-    if (!needsPerformance) {
+    if (activeTab === 'visual' && !loadedSections.charts && !chartsLoading) {
+      void requestPerformanceSection('charts');
+    }
+    if (activeTab === 'calendar' && !loadedSections.calendar && !calendarLoading) {
+      void requestPerformanceSection('calendar');
+    }
+  }, [
+    strategy?.id,
+    activeTab,
+    loadedSections.charts,
+    loadedSections.calendar,
+    chartsLoading,
+    calendarLoading,
+    requestPerformanceSection
+  ]);
+
+  useEffect(() => {
+    if (!strategy?.id || activeTab !== 'risk' || loadedRisk) {
       return;
     }
-    void dispatch(
-      loadStrategyPerformance({
-        strategyId: strategy.id,
-        period: selectedPeriod,
-        page: 1,
-        pageSize: 50
-      })
-    );
-  }, [dispatch, strategy?.id, selectedPeriod, activeTab]);
+    setLoadedRisk(true);
+    void dispatch(loadStrategyRiskSettings({ strategyId: strategy.id }))
+      .unwrap()
+      .catch(() => {
+        setLoadedRisk(false);
+      });
+  }, [dispatch, strategy?.id, activeTab, loadedRisk]);
+
+  useEffect(() => {
+    if (!performance?.page) {
+      return;
+    }
+    if (performance.page !== ordersPage) {
+      setOrdersPage(performance.page);
+    }
+  }, [performance?.page, ordersPage]);
 
   useEffect(() => {
     if (!strategy?.id || activeTab !== 'candles') {
@@ -1227,6 +1396,31 @@ function StrategyDetailPanel({
   }, [performance?.summary, metricsSummary]);
   const performanceCharts = performance?.charts ?? null;
   const calendarData = performance?.calendar ?? null;
+  const ordersSectionError = sectionErrors.orders ?? null;
+  const chartsError = sectionErrors.charts ?? null;
+  const calendarError = sectionErrors.calendar ?? null;
+  const resolvedOrdersPage = performance?.page ?? ordersPage;
+  const resolvedOrdersPageSize = performance?.pageSize ?? ORDERS_PAGE_SIZE;
+  const resolvedOrdersTotal = performance?.totalOrders ?? performance?.orders?.length ?? 0;
+  const ordersTotalPages =
+    resolvedOrdersPageSize > 0
+      ? Math.max(1, Math.ceil(resolvedOrdersTotal / resolvedOrdersPageSize))
+      : 1;
+  const hasNextOrdersPage =
+    performance?.hasNext ?? resolvedOrdersPage < ordersTotalPages;
+  const hasPreviousOrdersPage = resolvedOrdersPage > 1;
+  const goToPreviousOrdersPage = useCallback(() => {
+    if (!hasPreviousOrdersPage || ordersSectionLoading) {
+      return;
+    }
+    setOrdersPage((prev) => Math.max(1, prev - 1));
+  }, [hasPreviousOrdersPage, ordersSectionLoading]);
+  const goToNextOrdersPage = useCallback(() => {
+    if (!hasNextOrdersPage || ordersSectionLoading) {
+      return;
+    }
+    setOrdersPage((prev) => prev + 1);
+  }, [hasNextOrdersPage, ordersSectionLoading]);
 
   const totalTriggers = useMemo(() => {
     if (runtimeDetail?.triggerCount != null) {
@@ -1273,7 +1467,8 @@ function StrategyDetailPanel({
   const summarySucceeded = summaryStatus === 'succeeded';
   const summaryFailed = summaryStatus === 'failed';
   const runtimeLoading = runtimeStatus === 'loading';
-  const riskLoading = riskStatus === 'loading' && !riskSettings;
+  const riskLoading = riskStatus === 'loading';
+  const riskFailed = riskStatus === 'failed';
   const riskSaving = riskSaveStatus === 'loading';
   const riskSaveSucceeded = riskSaveStatus === 'succeeded';
   const riskSaveFailed = riskSaveStatus === 'failed';
@@ -1385,8 +1580,8 @@ function StrategyDetailPanel({
       ? riskSaveError ?? '保存风险设置失败'
       : riskSaveSucceeded
         ? '风险设置已更新'
-        : riskError
-          ? riskError
+        : riskFailed
+          ? riskError ?? '加载风险设置失败'
           : '配置策略级风险阈值以限制持仓和损失。';
   const candlesLoading = candlesStatus === 'loading';
   const candlesFailed = candlesStatus === 'failed';
@@ -2273,6 +2468,11 @@ function StrategyDetailPanel({
             {riskLoading ? (
               <div className={styles.formHint}>风险配置加载中...</div>
             ) : null}
+            {riskFailed ? (
+              <div className={clsx(styles.statusMessage, styles.statusError)}>
+                {riskError ?? '加载风险设置失败'}
+              </div>
+            ) : null}
             <div className={styles.formRow}>
               <label htmlFor="risk-max-position">Max Position Count</label>
               <input
@@ -2383,11 +2583,18 @@ function StrategyDetailPanel({
           <div className={styles.ordersSection}>
             <div className={styles.ordersMeta}>
               <span>
-                共 {performance?.totalOrders ?? performance?.orders?.length ?? 0} 条 · 当前页{' '}
-                {performance?.page ?? 1}
+                共 {resolvedOrdersTotal} 条 · 当前页 {resolvedOrdersPage}
               </span>
-              <span>每页 {performance?.pageSize ?? performance?.orders?.length ?? 0} 条</span>
+              <span>每页 {resolvedOrdersPageSize} 条</span>
             </div>
+            {ordersSectionLoading && performance?.orders?.length ? (
+              <div className={styles.statusMessage}>成交记录加载中...</div>
+            ) : null}
+            {ordersSectionError && performance?.orders?.length ? (
+              <div className={clsx(styles.statusMessage, styles.statusError)}>
+                加载订单失败：{ordersSectionError}
+              </div>
+            ) : null}
             <div className={styles.tableWrapper}>
               <table className={styles.table}>
                 <thead>
@@ -2429,38 +2636,89 @@ function StrategyDetailPanel({
                   ) : (
                     <tr>
                       <td colSpan={11} className={styles.emptyBody}>
-                        暂无成交记录。
+                        {ordersSectionError
+                          ? `加载订单失败：${ordersSectionError}`
+                          : ordersSectionLoading
+                            ? '成交记录加载中...'
+                            : '暂无成交记录。'}
                       </td>
                     </tr>
                   )}
                 </tbody>
               </table>
             </div>
+            <div className={styles.ordersPagination}>
+              <button
+                type="button"
+                onClick={goToPreviousOrdersPage}
+                disabled={!hasPreviousOrdersPage || ordersSectionLoading}
+                className={styles.paginationButton}
+              >
+                上一页
+              </button>
+              <span>
+                第 {resolvedOrdersPage} / {ordersTotalPages} 页
+              </span>
+              <button
+                type="button"
+                onClick={goToNextOrdersPage}
+                disabled={!hasNextOrdersPage || ordersSectionLoading}
+                className={styles.paginationButton}
+              >
+                下一页
+              </button>
+            </div>
           </div>
         ) : null}
 
         {activeTab === 'visual' ? (
-          <div className={styles.chartGrid}>
-            <div className={styles.chartCard}>
-              <div className={styles.chartHeader}>Cumulative PnL</div>
-              <SparklineChart data={performanceCharts?.cumulativePnl ?? []} color="#2f80ed" />
+          <div className={styles.visualSection}>
+            {chartsLoading && !performanceCharts ? (
+              <div className={styles.statusMessage}>图表数据加载中...</div>
+            ) : null}
+            {chartsError ? (
+              <div className={clsx(styles.statusMessage, styles.statusError)}>
+                加载图表失败：{chartsError}
+              </div>
+            ) : null}
+            <div className={styles.chartGrid}>
+              <div className={styles.chartCard}>
+                <div className={styles.chartHeader}>Cumulative PnL</div>
+                <SparklineChart data={performanceCharts?.cumulativePnl ?? []} color="#2f80ed" />
+              </div>
+              <div className={styles.chartCard}>
+                <div className={styles.chartHeader}>Drawdown</div>
+                <SparklineChart data={performanceCharts?.drawdown ?? []} color="#eb5757" />
+              </div>
+              <div className={styles.chartCard}>
+                <div className={styles.chartHeader}>PnL Distribution</div>
+                <DistributionChart data={performanceCharts?.distribution ?? []} />
+              </div>
+              <div className={styles.chartCard}>
+                <div className={styles.chartHeader}>Win/Loss Ratio</div>
+                {performanceCharts?.winLoss?.length ? (
+                  <WinLossSummary data={performanceCharts.winLoss} />
+                ) : chartsLoading ? (
+                  <div className={styles.chartPlaceholder}>图表数据加载中...</div>
+                ) : (
+                  <div className={styles.chartPlaceholder}>暂无数据</div>
+                )}
+              </div>
             </div>
-            <div className={styles.chartCard}>
-              <div className={styles.chartHeader}>Drawdown</div>
-              <SparklineChart data={performanceCharts?.drawdown ?? []} color="#eb5757" />
-            </div>
-            <div className={styles.chartCard}>
-              <div className={styles.chartHeader}>PnL Distribution</div>
-              <DistributionChart data={performanceCharts?.distribution ?? []} />
-            </div>
-            <div className={styles.chartCard}>
-              <div className={styles.chartHeader}>Win/Loss Ratio</div>
-              {performanceCharts?.winLoss?.length ? (
-                <WinLossSummary data={performanceCharts.winLoss} />
-              ) : (
-                <div className={styles.chartPlaceholder}>暂无数据</div>
-              )}
-            </div>
+          </div>
+        ) : null}
+
+        {activeTab === 'calendar' ? (
+          <div className={styles.calendarSection}>
+            {calendarLoading && !calendarData ? (
+              <div className={styles.statusMessage}>日历数据加载中...</div>
+            ) : null}
+            {calendarError ? (
+              <div className={clsx(styles.statusMessage, styles.statusError)}>
+                加载日历失败：{calendarError}
+              </div>
+            ) : null}
+            <CalendarView calendar={calendarData} />
           </div>
         ) : null}
 
@@ -2530,9 +2788,6 @@ function StrategyDetailPanel({
           </div>
         ) : null}
 
-        {activeTab === 'calendar' ? (
-          <CalendarView calendar={calendarData} />
-        ) : null}
       </section>
     </div>
   );

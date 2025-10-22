@@ -848,6 +848,37 @@
   color: var(--color-text-tertiary);
 }
 
+.ordersPagination {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 12px;
+  font-size: 0.85rem;
+  color: var(--color-text-secondary);
+}
+
+.paginationButton {
+  background: rgba(148, 163, 184, 0.14);
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  border-radius: var(--radius-sm);
+  padding: 6px 12px;
+  font-size: 0.8rem;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+}
+
+.paginationButton:not(:disabled):hover {
+  background: rgba(148, 163, 184, 0.24);
+  border-color: rgba(148, 163, 184, 0.48);
+  color: var(--color-text-primary);
+}
+
+.paginationButton:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .tableWrapper {
   border-radius: var(--radius-md);
   border: 1px solid rgba(148, 163, 184, 0.18);
@@ -882,6 +913,12 @@
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 20px;
+}
+
+.visualSection {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
 }
 
 .chartCard {
@@ -1020,6 +1057,12 @@
   background: #f6f8ff;
   border-radius: var(--radius-sm);
   padding: 8px 12px;
+}
+
+.calendarSection {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
 }
 
 .calendarGrid {
