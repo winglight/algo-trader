@@ -68,6 +68,12 @@ class _EmptyPerformanceRepository:
         *,
         start: datetime | None = None,
     ) -> FillQueryResult:
+        if LOGGER.isEnabledFor(logging.INFO):
+            LOGGER.info(
+                "Performance repository unavailable; returning empty fills for strategy=%s (start=%s)",
+                strategy_id,
+                start.isoformat() if start else None,
+            )
         return FillQueryResult(fills=[], last_fill_at=None)
 
     async def fetch_orders_page(
@@ -462,31 +468,34 @@ class StrategyServiceResources:
         elif self.risk_repository is not None:
             session_factory = self.risk_repository.session_factory
 
-        if (
-            self.performance_repository is None
-            and session_factory is not None
-        ):
-            self.performance_repository = StrategyPerformanceRepository(
-                session_factory
-            )
-
-        metrics_repository = (
-            self.performance_repository
-            if self.performance_repository is not None
-            else _EmptyPerformanceRepository()
-        )
-
-        if self.performance_service is None:
-            if self.redis_manager is not None and session_factory is not None:
+        if session_factory is not None:
+            self.performance_repository = StrategyPerformanceRepository(session_factory)
+            if self.redis_manager is not None:
                 store = RedisMetricsStore(self.redis_manager)
             else:
                 store = InMemoryMetricsStore()
             self.performance_service = StrategyPerformanceService(
                 store,
-                metrics_repository,
+                self.performance_repository,
             )
-        if self.metrics_scheduler is None:
             self.metrics_scheduler = StrategyMetricsScheduler(self.performance_service)
+        else:
+            metrics_repository = (
+                self.performance_repository
+                if self.performance_repository is not None
+                else _EmptyPerformanceRepository()
+            )
+            if self.performance_service is None:
+                if self.redis_manager is not None:
+                    store = RedisMetricsStore(self.redis_manager)
+                else:
+                    store = InMemoryMetricsStore()
+                self.performance_service = StrategyPerformanceService(
+                    store,
+                    metrics_repository,
+                )
+            if self.metrics_scheduler is None:
+                self.metrics_scheduler = StrategyMetricsScheduler(self.performance_service)
         if self.runtime_telemetry is None:
             self.runtime_telemetry = DomRuntimeTelemetryService()
         self.shared_dependencies.setdefault("runtime_telemetry", self.runtime_telemetry)
