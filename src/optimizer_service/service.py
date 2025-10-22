@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from datetime import datetime, timezone
 from typing import (
+    Any,
     Awaitable,
     Callable,
     Mapping,
@@ -25,6 +27,7 @@ from .models import (
     OptimizerJobResult,
     OptimizerJobSnapshot,
     OptimizerJobStatus,
+    ParameterCombination,
     OptimizerTaskDefinition,
 )
 from .generation import (
@@ -42,6 +45,25 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 __all__ = ["OptimizerService", "OptimizerEngine"]
 
 LOGGER = logging.getLogger(__name__)
+
+
+def _is_accumulated_key(key: str) -> bool:
+    lowered = key.lower()
+    return (
+        lowered.endswith("_count")
+        or lowered.endswith("_counts")
+        or lowered.endswith("_total")
+        or "combination" in lowered
+        or lowered in {
+            "samples",
+            "evaluations",
+            "success_count",
+            "failure_count",
+            "tested",
+            "tested_combinations",
+            "successful_combinations",
+        }
+    )
 
 
 class Publisher(Protocol):  # pragma: no cover - typing protocol
@@ -73,8 +95,14 @@ class SimpleOptimizerEngine:
         task: OptimizerTaskDefinition,
         reporter: ProgressReporter | None = None,
     ) -> OptimizerJobResult:
-        combos = max(1, task.parameter_space.combinations_count())
-        best_parameters: dict[str, object] = dict(task.parameter_space.first_parameters())
+        combinations = list(task.iter_parameter_combinations())
+        combos = len(combinations)
+        if combos == 0:
+            combos = max(1, task.parameter_space.combinations_count())
+        if combinations:
+            best_parameters = dict(combinations[0].parameters)
+        else:
+            best_parameters = dict(task.parameter_space.first_parameters())
         if reporter is not None:
             await reporter.report(
                 min(0.9, 0.1 + 0.8 * (1 / max(1, combos))),
@@ -117,6 +145,7 @@ class OptimizerService:
         self._repository = repository
         self._generator = generator or StrategyGenerator.from_settings(self.settings)
         self._jobs: dict[str, OptimizerJobEntity] = {}
+        self._chunk_results: dict[str, dict[int, OptimizerJobResult]] = {}
         self._lock = asyncio.Lock()
         self._job_result_handlers: list[
             Callable[[OptimizerJobSnapshot, Mapping[str, object] | None], Awaitable[None]]
@@ -204,6 +233,26 @@ class OptimizerService:
             metadata.setdefault("legacy_job_id", legacy_job_id)
         if self._repository is None and canonical_id is None:
             canonical_id = str(uuid4())
+        total_combinations = parameter_space.combinations_count()
+        chunk_threshold = max(0, self.settings.chunk_combination_threshold)
+        chunk_max = max(1, self.settings.chunk_max_combinations)
+        chunk_combinations: list[ParameterCombination] | None = None
+        chunk_count = 0
+
+        if total_combinations > chunk_threshold:
+            chunk_combinations = list(parameter_space.iter_combinations())
+            if not chunk_combinations:
+                chunk_combinations = [ParameterCombination(feature=None, parameters={})]
+            chunk_count = max(1, math.ceil(len(chunk_combinations) / chunk_max))
+            metadata = dict(metadata)
+            metadata["_chunks"] = {
+                "count": chunk_count,
+                "size": chunk_max,
+                "threshold": chunk_threshold,
+                "completed": 0,
+                "total_combinations": len(chunk_combinations),
+            }
+
         async with self._lock:
             existing_key = legacy_job_id if legacy_job_id is not None else canonical_id
             if existing_key and existing_key in self._jobs:
@@ -230,9 +279,47 @@ class OptimizerService:
             if key is None:
                 raise RuntimeError("Optimizer job did not receive an identifier")
             self._jobs[key] = record
-            task_payload = record.to_task_definition().to_payload()
+            if chunk_combinations is not None:
+                task_payloads: list[dict[str, object]] = []
+                for index in range(chunk_count):
+                    start = index * chunk_max
+                    stop = min(len(chunk_combinations), start + chunk_max)
+                    combinations_payload: list[Mapping[str, Any]] = []
+                    for offset, combo in enumerate(
+                        chunk_combinations[start:stop], start=start
+                    ):
+                        combination_payload: dict[str, Any] = {
+                            "index": offset + 1,
+                            "parameters": dict(combo.parameters),
+                        }
+                        if combo.feature is not None:
+                            combination_payload["feature"] = combo.feature
+                        combinations_payload.append(combination_payload)
+                    chunk_task = OptimizerTaskDefinition(
+                        id=record.id or record.legacy_job_id or "",
+                        strategy_id=record.strategy_id,
+                        objective=record.objective,
+                        metadata=dict(record.metadata),
+                        parameter_space=record.parameter_space.copy(),
+                        plan_id=record.plan_id,
+                        legacy_job_id=record.legacy_job_id,
+                        chunk_index=index + 1,
+                        chunk_count=chunk_count,
+                        combinations=combinations_payload,
+                        combination_start=start,
+                        combination_stop=stop,
+                    )
+                    task_payloads.append(chunk_task.to_payload())
+                task_payload_list = task_payloads
+                self._chunk_results[key] = {}
+            else:
+                task_payload_list = [record.to_task_definition().to_payload()]
 
-        await self._queue.enqueue(task_payload)
+        for chunk_index, payload in enumerate(task_payload_list, start=1):
+            message_id = None
+            if len(task_payload_list) > 1:
+                message_id = f"{key}:chunk:{chunk_index}"
+            await self._queue.enqueue(payload, message_id=message_id)
         await self._publish_progress(record)
         return record.snapshot()
 
@@ -327,8 +414,9 @@ class OptimizerService:
         """Process a queued optimizer task."""
 
         task = OptimizerTaskDefinition.from_payload(message.payload)
+        job_key = task.id or task.legacy_job_id or task.job_id or ""
         async with self._lock:
-            key = task.id or task.legacy_job_id
+            key = job_key or None
             record = self._jobs.get(key) if key is not None else None
             if record is None:
                 LOGGER.warning("Received task for unknown job %s", key)
@@ -341,17 +429,26 @@ class OptimizerService:
                 key = record.id or record.legacy_job_id
                 if key:
                     self._jobs[key] = record
+                    job_key = key
 
         await self._publish_progress(record)
 
         try:
-            reporter = _ServiceProgressReporter(self, key)
+            reporter = _ServiceProgressReporter(
+                self,
+                job_key if job_key else None,
+                chunk_index=task.chunk_index,
+                chunk_count=task.chunk_count,
+            )
             result = await self._engine.evaluate(task, reporter)
         except Exception as exc:  # pragma: no cover - exceptions propagated for nack
-            await self._mark_failed(key or "", str(exc))
+            await self._mark_failed(job_key or "", str(exc))
             raise
 
-        await self._mark_completed(result)
+        if (task.chunk_count and task.chunk_count > 0) or task.combinations is not None:
+            await self._record_chunk_result(job_key or "", task, result)
+        else:
+            await self._mark_completed(result)
 
     def create_worker(self) -> "OptimizerWorker":
         """Create an :class:`OptimizerWorker` bound to this service."""
@@ -364,6 +461,185 @@ class OptimizerService:
             poll_interval=self.settings.worker_poll_interval,
         )
 
+    async def _record_chunk_result(
+        self,
+        job_id: str,
+        task: OptimizerTaskDefinition,
+        result: OptimizerJobResult,
+    ) -> None:
+        repository = self._repository
+        chunk_index = task.chunk_index or 1
+        chunk_count = task.chunk_count or 1
+        if not job_id:
+            job_id = result.id or result.legacy_job_id or ""
+        if not job_id:
+            LOGGER.warning("Chunk result received without a job identifier")
+            return
+
+        async with self._lock:
+            record = self._jobs.get(job_id)
+            if record is None and result.id:
+                record = self._jobs.get(result.id)
+                if record is not None:
+                    job_id = result.id
+            if record is None and result.legacy_job_id:
+                record = self._jobs.get(result.legacy_job_id)
+                if record is not None:
+                    job_id = result.legacy_job_id
+            if record is None:
+                LOGGER.warning("Chunk result received for unknown job %s", job_id)
+                return
+
+            metadata = dict(record.metadata)
+            chunk_state: dict[str, object] = dict(metadata.get("_chunks") or {})
+            completed_chunks = set(
+                int(value)
+                for value in chunk_state.get("completed_chunks", [])
+                if isinstance(value, (int, float))
+            )
+            completed_chunks.add(int(chunk_index))
+            chunk_state["completed_chunks"] = sorted(completed_chunks)
+            chunk_state["count"] = int(chunk_state.get("count", chunk_count))
+            chunk_state["completed"] = len(completed_chunks)
+            if "size" not in chunk_state:
+                chunk_state["size"] = self.settings.chunk_max_combinations
+            metadata["_chunks"] = chunk_state
+
+            last_progress = metadata.get("_last_progress")
+            if isinstance(last_progress, Mapping):
+                detail = dict(last_progress)
+                detail.setdefault("chunk", chunk_index)
+                detail.setdefault("chunks", chunk_state["count"])
+                metadata["_last_progress"] = detail
+
+            record.metadata = metadata
+            if chunk_state["count"]:
+                try:
+                    fraction = float(chunk_state["completed"]) / float(chunk_state["count"])
+                except (TypeError, ZeroDivisionError):
+                    fraction = record.progress
+            else:
+                fraction = record.progress
+            record.progress = max(record.progress, min(fraction, 0.99))
+            record.updated_at = datetime.now(timezone.utc)
+
+            chunk_results = self._chunk_results.get(job_id)
+            if chunk_results is None and record.id and record.id in self._chunk_results:
+                job_id = record.id
+                chunk_results = self._chunk_results.setdefault(job_id, {})
+            if chunk_results is None and record.legacy_job_id:
+                legacy_key = str(record.legacy_job_id)
+                if legacy_key in self._chunk_results:
+                    job_id = legacy_key
+                    chunk_results = self._chunk_results.setdefault(job_id, {})
+            if chunk_results is None:
+                chunk_results = self._chunk_results.setdefault(job_id, {})
+            chunk_results[int(chunk_index)] = result
+            completed = len(chunk_results) >= max(1, int(chunk_state.get("count", chunk_count)))
+            record_ref = record
+
+        if repository is not None:
+            updated = await repository.update(record_ref)
+        else:
+            updated = record_ref
+
+        async with self._lock:
+            key = updated.id or updated.legacy_job_id or job_id
+            self._jobs[key] = updated
+            job_id = key
+
+        await self._publish_progress(updated)
+
+        if completed:
+            final_result = self._finalize_chunk_results(job_id)
+            await self._mark_completed(final_result)
+
+    def _finalize_chunk_results(self, job_id: str) -> OptimizerJobResult:
+        chunk_results = self._chunk_results.pop(job_id, {})
+        if not chunk_results:
+            raise RuntimeError(f"No chunk results recorded for job {job_id}")
+        ordered = [chunk_results[index] for index in sorted(chunk_results)]
+        best = self._select_best_chunk_result(ordered)
+        summary = self._merge_chunk_summaries(ordered, best)
+        horizons = self._merge_chunk_horizons(ordered)
+        combinations: list[Mapping[str, Any]] = []
+        for entry in ordered:
+            for item in entry.combinations:
+                if isinstance(item, Mapping):
+                    combinations.append(dict(item))
+        samples = sum(result.samples for result in ordered)
+        combinations_uri = next(
+            (result.combinations_uri for result in ordered if result.combinations_uri),
+            None,
+        )
+        completed_at = max(result.completed_at for result in ordered)
+        return OptimizerJobResult(
+            id=best.id,
+            legacy_job_id=best.legacy_job_id,
+            best_parameters=dict(best.best_parameters),
+            summary=summary,
+            horizons=horizons,
+            combinations=combinations,
+            combinations_uri=combinations_uri,
+            samples=samples,
+            completed_at=completed_at,
+        )
+
+    @staticmethod
+    def _select_best_chunk_result(
+        results: Sequence[OptimizerJobResult],
+    ) -> OptimizerJobResult:
+        def _score(result: OptimizerJobResult) -> float:
+            summary = result.summary or {}
+            for key in ("score", "best_score", "objective_score"):
+                value = summary.get(key)
+                if isinstance(value, (int, float)):
+                    return float(value)
+            return float(result.samples)
+
+        return max(results, key=_score)
+
+    @staticmethod
+    def _merge_chunk_summaries(
+        results: Sequence[OptimizerJobResult], best: OptimizerJobResult
+    ) -> Mapping[str, Any]:
+        summary: dict[str, Any] = {}
+        accumulated: dict[str, float] = {}
+        int_like: set[str] = set()
+
+        for result in results:
+            for key, value in (result.summary or {}).items():
+                if _is_accumulated_key(key) and isinstance(value, (int, float)):
+                    accumulated[key] = accumulated.get(key, 0.0) + float(value)
+                    if isinstance(value, int):
+                        int_like.add(key)
+                elif key not in summary:
+                    summary[key] = value
+
+        for key, value in accumulated.items():
+            if key in int_like and float(value).is_integer():
+                summary[key] = int(value)
+            else:
+                summary[key] = value
+
+        for key, value in (best.summary or {}).items():
+            if key in accumulated:
+                continue
+            summary[key] = value
+
+        return summary
+
+    @staticmethod
+    def _merge_chunk_horizons(
+        results: Sequence[OptimizerJobResult],
+    ) -> Mapping[str, Mapping[str, Any]]:
+        horizons: dict[str, dict[str, Any]] = {}
+        for result in results:
+            for horizon, values in (result.horizons or {}).items():
+                store = horizons.setdefault(str(horizon), {})
+                store.update(dict(values))
+        return horizons
+
     async def _mark_completed(self, result: OptimizerJobResult) -> None:
         async with self._lock:
             record = self._jobs.get(result.id) or (
@@ -372,6 +648,10 @@ class OptimizerService:
             if record is None:
                 LOGGER.warning("Result received for unknown job %s", result.id)
                 return
+            if record.id:
+                self._chunk_results.pop(record.id, None)
+            if record.legacy_job_id:
+                self._chunk_results.pop(record.legacy_job_id, None)
             record.status = OptimizerJobStatus.COMPLETED
             record.progress = 1.0
             record.result = result
@@ -402,6 +682,11 @@ class OptimizerService:
             if record is None:
                 LOGGER.warning("Failure recorded for unknown job %s", job_id)
                 return
+            self._chunk_results.pop(job_id, None)
+            if record.id:
+                self._chunk_results.pop(record.id, None)
+            if record.legacy_job_id:
+                self._chunk_results.pop(record.legacy_job_id, None)
             record.status = OptimizerJobStatus.FAILED
             record.progress = 1.0
             record.error = error
@@ -441,7 +726,21 @@ class OptimizerService:
             record.updated_at = datetime.now(timezone.utc)
             if detail is not None:
                 metadata = dict(record.metadata)
-                metadata["_last_progress"] = dict(detail)
+                detail_payload = dict(detail)
+                metadata["_last_progress"] = detail_payload
+                chunk_value = detail_payload.get("chunk")
+                chunk_total = detail_payload.get("chunks")
+                if chunk_value is not None and chunk_total is not None:
+                    chunk_state: dict[str, object] = dict(metadata.get("_chunks") or {})
+                    try:
+                        chunk_state["active"] = int(chunk_value)
+                    except (TypeError, ValueError):
+                        pass
+                    try:
+                        chunk_state["count"] = int(chunk_total)
+                    except (TypeError, ValueError):
+                        pass
+                    metadata["_chunks"] = chunk_state
                 record.metadata = metadata
             record_ref = record
         if repository is not None:
@@ -549,12 +848,31 @@ class OptimizerWorkerHandle:
 class _ServiceProgressReporter:
     """Bridge optimizer engine progress callbacks to the service state."""
 
-    def __init__(self, service: "OptimizerService", job_id: str | None) -> None:
+    def __init__(
+        self,
+        service: "OptimizerService",
+        job_id: str | None,
+        *,
+        chunk_index: int | None = None,
+        chunk_count: int | None = None,
+    ) -> None:
         self._service = service
         self._job_id = job_id
+        self._chunk_index = chunk_index
+        self._chunk_count = chunk_count
 
     async def report(
         self, progress: float, detail: Mapping[str, object] | None = None
     ) -> None:
-        if self._job_id is not None:
-            await self._service._update_progress(self._job_id, progress, detail)
+        if self._job_id is None:
+            return
+        detail_payload: Mapping[str, object] | None = detail
+        merged: dict[str, object] | None = None
+        if self._chunk_index is not None or self._chunk_count is not None:
+            merged = dict(detail or {})
+            if self._chunk_index is not None:
+                merged.setdefault("chunk", int(self._chunk_index))
+            if self._chunk_count is not None:
+                merged.setdefault("chunks", int(self._chunk_count))
+            detail_payload = merged
+        await self._service._update_progress(self._job_id, progress, detail_payload)

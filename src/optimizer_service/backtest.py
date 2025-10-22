@@ -776,7 +776,7 @@ class GridSearchBacktestEngine:
         if simulator is None:
             raise ValueError(f"no simulator registered for {task.strategy_id}")
 
-        combinations = list(task.parameter_space.iter_combinations())
+        combinations = list(task.iter_parameter_combinations())
         if not combinations:
             combinations = [ParameterCombination(feature=None, parameters={})]
         total = len(combinations)
