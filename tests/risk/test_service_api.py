@@ -13,6 +13,7 @@ from src.risk.repository import RiskRuleRepository
 from src.risk.engine import OrderEvaluationContext, PositionRiskContext
 from src.risk_service import create_app
 from src.risk_service.resources import RiskServiceResources
+from src.risk_service.schemas import RiskRulePayload
 from src.risk_service.service import RiskService
 from tests.risk.conftest import DummyPublisher
 from src.server.discovery import ServiceInstance
@@ -83,6 +84,27 @@ async def test_risk_service_rule_crud(risk_service: RiskService) -> None:
 
     await risk_service.remove_rule(stored_rule.id)
     assert await risk_service.get_rule(stored_rule.id) is None
+
+
+@pytest.mark.anyio("asyncio")
+async def test_risk_service_allows_updating_rule_with_numeric_identifier(
+    risk_service: RiskService,
+) -> None:
+    created = await risk_service.upsert_rule(
+        RiskRulePayload(symbol="MNQ", enabled=True).to_domain()
+    )
+    assert created.db_id is not None
+
+    updated = await risk_service.upsert_rule(
+        RiskRulePayload(
+            id=str(created.db_id),
+            symbol="MNQ",
+            enabled=False,
+        ).to_domain()
+    )
+
+    assert updated.db_id == created.db_id
+    assert updated.enabled is False
 
 
 @pytest.mark.anyio("asyncio")

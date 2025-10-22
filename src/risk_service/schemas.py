@@ -161,6 +161,12 @@ class RiskRulePayload(BaseModel):
             or (str(self.db_id) if self.db_id is not None else None)
             or (self.symbol or str(uuid4()))
         )
+        db_identifier = self.db_id
+        if db_identifier is None and identifier is not None:
+            try:
+                db_identifier = int(identifier)
+            except (TypeError, ValueError):
+                db_identifier = None
         return RiskRule(
             id=str(identifier),
             symbol=self.symbol,
@@ -178,7 +184,7 @@ class RiskRulePayload(BaseModel):
             atr_params=self.atr_params.to_domain() if self.atr_params else None,
             rule_type=self.rule_type,
             notes=self.notes,
-            db_id=self.db_id,
+            db_id=db_identifier,
         )
 
     @classmethod
