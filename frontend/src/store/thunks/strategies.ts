@@ -63,7 +63,12 @@ export const loadStrategies = createAsyncThunk<StrategyItem[], void, { state: Ro
 );
 
 export const loadStrategyPerformance = createAsyncThunk<
-  { id: string; performance: StrategyPerformanceSnapshot; metrics: StrategyMetricsSnapshot | null },
+  {
+    id: string;
+    period: string;
+    performance: StrategyPerformanceSnapshot;
+    metrics: StrategyMetricsSnapshot | null;
+  },
   StrategyPerformanceParams,
   { state: RootState }
 >('strategies/loadPerformance', async (params, thunkAPI) => {
@@ -71,9 +76,21 @@ export const loadStrategyPerformance = createAsyncThunk<
   if (!token) {
     throw new Error('缺少访问令牌，无法加载策略绩效');
   }
-  const { performance, metrics } = await getStrategyPerformanceSnapshot(token, params);
   const id = normalizeStrategyId(params.strategyId);
-  return { id, performance, metrics };
+  const period = params.period ?? 'day';
+  const existing = thunkAPI.getState().strategies.performance[id]?.[period] ?? null;
+  const nextParams: StrategyPerformanceParams = {
+    ...params,
+    pageSize: params.pageSize ?? 10
+  };
+  const sections = nextParams.sections;
+  const { performance, metrics } = await getStrategyPerformanceSnapshot(
+    token,
+    nextParams,
+    existing,
+    sections
+  );
+  return { id, period, performance, metrics };
 });
 
 export const loadStrategyDetail = createAsyncThunk<

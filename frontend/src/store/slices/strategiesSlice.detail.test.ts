@@ -30,6 +30,7 @@ const assertDeepEqual = (left: unknown, right: unknown, message: string): void =
 import reducer, {
   setStrategies,
   setStrategyCandles,
+  setStrategyPerformance,
   type RequestStatus
 } from '@store/slices/strategiesSlice';
 import {
@@ -38,6 +39,7 @@ import {
   updateStrategySummarySettings,
   saveStrategyRiskSettings,
   loadStrategyCandles,
+  loadStrategyPerformance,
   updateStrategyParameters
 } from '@store/thunks/strategies';
 import type {
@@ -198,6 +200,62 @@ const candleSnapshot = {
 
 const initial = createInitialState();
 const seeded = reducer(initial, setStrategies([baseStrategy]));
+
+const dayPerformance = {
+  summary: { totalPnl: 120 },
+  orders: [],
+  totalOrders: 0,
+  page: 1,
+  pageSize: 10,
+  hasNext: false,
+  period: 'day',
+  charts: null,
+  calendar: null
+};
+
+const weekPerformance = {
+  summary: { totalPnl: 720 },
+  orders: [],
+  totalOrders: 0,
+  page: 1,
+  pageSize: 10,
+  hasNext: false,
+  period: 'week',
+  charts: null,
+  calendar: null
+};
+
+const seededWithPerformance = reducer(
+  seeded,
+  setStrategyPerformance({ id: canonicalId, period: dayPerformance.period, performance: dayPerformance })
+);
+
+assertDeepEqual(
+  seededWithPerformance.performance[canonicalId]?.day,
+  dayPerformance,
+  'setStrategyPerformance should cache daily snapshot under period key'
+);
+
+const weekLoaded = reducer(
+  seededWithPerformance,
+  loadStrategyPerformance.fulfilled(
+    { id: canonicalId, period: 'week', performance: weekPerformance, metrics: null },
+    'req-perf',
+    { strategyId: canonicalId, period: 'week' }
+  )
+);
+
+assertDeepEqual(
+  weekLoaded.performance[canonicalId]?.day,
+  dayPerformance,
+  'loading week performance should retain existing day snapshot'
+);
+
+assertDeepEqual(
+  weekLoaded.performance[canonicalId]?.week,
+  weekPerformance,
+  'loading week performance should cache week snapshot separately'
+);
 
 const detailPending = reducer(seeded, loadStrategyDetail.pending('req-1', { strategyId: canonicalId }));
 
