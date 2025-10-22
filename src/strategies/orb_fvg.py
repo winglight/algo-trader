@@ -1,0 +1,443 @@
+"""Opening Range Breakout strategy with Fair Value Gap confirmation."""
+
+from __future__ import annotations
+
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import date, datetime, time as dtime, timedelta, timezone
+from typing import Any, Deque, Dict, Mapping, Optional
+
+try:  # pragma: no cover - Python 3.8 fallback
+    from zoneinfo import ZoneInfo
+except Exception:  # pragma: no cover - fallback for systems without zoneinfo
+    from backports.zoneinfo import ZoneInfo  # type: ignore[assignment]
+
+from .candle import CandleSubscriptionStrategy
+
+DEFAULT_INSTRUMENT_DETAILS: Dict[str, Dict[str, str]] = {
+    "ES": {"exchange": "CME", "sec_type": "FUT"},
+    "MES": {"exchange": "CME", "sec_type": "FUT"},
+    "NQ": {"exchange": "CME", "sec_type": "FUT"},
+    "MNQ": {"exchange": "CME", "sec_type": "FUT"},
+    "YM": {"exchange": "CBOT", "sec_type": "FUT"},
+    "MYM": {"exchange": "CBOT", "sec_type": "FUT"},
+    "RTY": {"exchange": "NYBOT", "sec_type": "FUT"},
+    "M2K": {"exchange": "NYBOT", "sec_type": "FUT"},
+    "VX": {"exchange": "CFE", "sec_type": "FUT"},
+}
+
+
+@dataclass
+class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy):
+    """Opening Range Breakout using 1m candles with FVG confirmation."""
+
+    name: str = "ORB FVG Breakout"
+    description: str = (
+        "基于15分钟开盘区间和1分钟FVG确认的顺势突破策略，自动计算风险与目标R倍数"
+    )
+    symbol: str = "NQ"
+    interval: str = "1m"
+    history_limit: int = 400
+    default_quantity: int = 1
+    session_open_time: str = "09:30"
+    session_timezone: str = "America/New_York"
+    opening_range_minutes: int = 15
+    trade_window_minutes: int = 120
+    risk_threshold_points: float = 30.0
+    cooldown_seconds: float = 180.0
+
+    _recent_candles: Deque[Dict[str, float]] = field(
+        default_factory=lambda: deque(maxlen=6), init=False, repr=False
+    )
+    _session_tz: ZoneInfo = field(init=False, repr=False)
+    _session_open_clock: dtime = field(init=False, repr=False)
+    _current_session: date | None = field(default=None, init=False, repr=False)
+    _session_open_dt: datetime | None = field(default=None, init=False, repr=False)
+    _range_end_local: datetime | None = field(default=None, init=False, repr=False)
+    _range_high: float | None = field(default=None, init=False, repr=False)
+    _range_low: float | None = field(default=None, init=False, repr=False)
+    _range_confirmed: bool = field(default=False, init=False, repr=False)
+    _last_signal_time: float = field(default=0.0, init=False, repr=False)
+    _long_triggered: bool = field(default=False, init=False, repr=False)
+    _short_triggered: bool = field(default=False, init=False, repr=False)
+
+    def __post_init__(self) -> None:  # noqa: D401 - defer to parent docstring
+        super().__post_init__()
+        self.default_quantity = max(1, int(self.default_quantity))
+        self.opening_range_minutes = max(1, int(self.opening_range_minutes))
+        self.trade_window_minutes = max(
+            self.opening_range_minutes + 1, int(self.trade_window_minutes)
+        )
+        self.risk_threshold_points = max(0.0, float(self.risk_threshold_points))
+        self.cooldown_seconds = max(0.0, float(self.cooldown_seconds))
+        self._session_tz = self._load_timezone(self.session_timezone)
+        self._session_open_clock = self._parse_session_open(self.session_open_time)
+        self.summary_points = [
+            "自动订阅1分钟K线并在本地构建15分钟开盘区间",
+            "突破区间后检测连续三根K线FVG形态并在第3根收盘触发入场",
+            "以FVG边界为止损，依据风险点数设置1R或2R止盈目标",
+        ]
+        self.file_path = "src/strategies/orb_fvg.py"
+        self._register_parameters()
+
+    # ------------------------------------------------------------------
+    def _register_parameters(self) -> None:
+        symbol_default = (self.symbol or "").upper()
+        definitions = {
+            "symbol": {
+                "type": "str",
+                "allow_null": True,
+                "default": symbol_default,
+                "label": "Symbol",
+            },
+            "default_quantity": {
+                "type": "int",
+                "default": self.default_quantity,
+                "min": 1,
+                "max": 200,
+                "label": "Order Quantity",
+            },
+            "session_open_time": {
+                "type": "str",
+                "default": self.session_open_time,
+                "label": "Session Open (HH:MM)",
+            },
+            "session_timezone": {
+                "type": "str",
+                "default": self.session_timezone,
+                "label": "Session Timezone",
+            },
+            "opening_range_minutes": {
+                "type": "int",
+                "default": self.opening_range_minutes,
+                "min": 5,
+                "max": 60,
+                "label": "Opening Range Minutes",
+            },
+            "trade_window_minutes": {
+                "type": "int",
+                "default": self.trade_window_minutes,
+                "min": 30,
+                "max": 240,
+                "label": "Trade Window Minutes",
+            },
+            "risk_threshold_points": {
+                "type": "float",
+                "default": self.risk_threshold_points,
+                "min": 1.0,
+                "max": 100.0,
+                "label": "Risk Threshold (points)",
+            },
+            "cooldown_seconds": {
+                "type": "float",
+                "default": self.cooldown_seconds,
+                "min": 0.0,
+                "max": 3600.0,
+                "label": "Signal Cooldown (s)",
+            },
+        }
+        self.set_parameter_definitions(definitions)
+
+    # ------------------------------------------------------------------
+    def _load_timezone(self, name: str) -> ZoneInfo:
+        try:
+            return ZoneInfo(name)
+        except Exception:  # pragma: no cover - fallback to UTC
+            self.logger.warning("Unknown timezone '%s', defaulting to UTC", name)
+            return ZoneInfo("UTC")
+
+    # ------------------------------------------------------------------
+    def _parse_session_open(self, value: str) -> dtime:
+        try:
+            hour_str, minute_str = value.strip().split(":", 1)
+            hour = max(0, min(23, int(hour_str)))
+            minute = max(0, min(59, int(minute_str)))
+            return dtime(hour=hour, minute=minute)
+        except Exception:  # pragma: no cover - fallback to 09:30
+            self.logger.warning(
+                "Invalid session_open_time '%s', falling back to 09:30", value
+            )
+            return dtime(hour=9, minute=30)
+
+    # ------------------------------------------------------------------
+    def _ensure_session_state(self, local_ts: datetime) -> None:
+        session_date = local_ts.date()
+        if self._current_session == session_date:
+            return
+        self._current_session = session_date
+        self._session_open_dt = datetime.combine(
+            session_date, self._session_open_clock, tzinfo=self._session_tz
+        )
+        self._range_end_local = self._session_open_dt + timedelta(
+            minutes=self.opening_range_minutes
+        )
+        self._range_high = None
+        self._range_low = None
+        self._range_confirmed = False
+        self._long_triggered = False
+        self._short_triggered = False
+        self._recent_candles.clear()
+        self.logger.info(
+            "Reset ORB session state session_date=%s open=%s range_end=%s",
+            session_date,
+            self._session_open_dt,
+            self._range_end_local,
+        )
+
+    # ------------------------------------------------------------------
+    def on_candle(self, candle: Mapping[str, Any]) -> None:  # noqa: D401 - event hook
+        if not bool(candle.get("is_closed", True)):
+            return
+        parsed = self._parse_timestamp(candle)
+        local_ts = parsed.astimezone(self._session_tz)
+        self._ensure_session_state(local_ts)
+        if self._session_open_dt is None or self._range_end_local is None:
+            return
+        if local_ts < self._session_open_dt:
+            return
+        close_price = self._safe_float(candle.get("close"))
+        high_price = self._safe_float(candle.get("high"))
+        low_price = self._safe_float(candle.get("low"))
+        open_price = self._safe_float(candle.get("open", close_price))
+        volume = self._safe_float(candle.get("volume", 0.0))
+        if close_price is None or high_price is None or low_price is None or open_price is None:
+            return
+        snapshot = {
+            "open": open_price,
+            "high": high_price,
+            "low": low_price,
+            "close": close_price,
+            "volume": volume,
+            "end_ts": parsed,
+        }
+        self._recent_candles.append(snapshot)
+        if local_ts < self._range_end_local:
+            self._range_high = max(self._range_high or high_price, high_price)
+            self._range_low = min(self._range_low or low_price, low_price)
+            return
+        if not self._range_confirmed:
+            if self._range_high is not None and self._range_low is not None:
+                self._range_confirmed = True
+                self.logger.info(
+                    "Opening range locked high=%.2f low=%.2f", self._range_high, self._range_low
+                )
+            else:
+                return
+        trade_window_end = self._session_open_dt + timedelta(
+            minutes=self.trade_window_minutes
+        )
+        if local_ts > trade_window_end:
+            return
+        if len(self._recent_candles) < 3:
+            return
+        last_three = list(self._recent_candles)[-3:]
+        now = time.time()
+        if self.cooldown_seconds > 0 and (now - self._last_signal_time) < self.cooldown_seconds:
+            return
+        if (
+            self._range_high is not None
+            and close_price > self._range_high
+            and not self._long_triggered
+        ):
+            if self._is_bullish_fvg(last_three):
+                self._handle_entry(
+                    side="BUY",
+                    candles=last_three,
+                    entry_price=close_price,
+                    range_boundary=self._range_high,
+                    candle_ts=parsed,
+                )
+                self._long_triggered = True
+                self._last_signal_time = now
+                return
+        if (
+            self._range_low is not None
+            and close_price < self._range_low
+            and not self._short_triggered
+        ):
+            if self._is_bearish_fvg(last_three):
+                self._handle_entry(
+                    side="SELL",
+                    candles=last_three,
+                    entry_price=close_price,
+                    range_boundary=self._range_low,
+                    candle_ts=parsed,
+                )
+                self._short_triggered = True
+                self._last_signal_time = now
+
+    # ------------------------------------------------------------------
+    def _handle_entry(
+        self,
+        *,
+        side: str,
+        candles: list[Mapping[str, float]],
+        entry_price: float,
+        range_boundary: float,
+        candle_ts: datetime,
+    ) -> None:
+        queue = getattr(self, "queue_manager", None)
+        if queue is None:
+            self.logger.warning("Queue manager dependency missing; skip order")
+            return
+        risk_manager = getattr(self, "risk_manager", None)
+        if risk_manager is not None:
+            checker = getattr(risk_manager, "check_circuit_breaker_before_new_order", None)
+            if callable(checker):
+                try:
+                    allowed, reason = checker()
+                except Exception:  # pragma: no cover - defensive
+                    self.logger.exception("Risk manager check failed")
+                    return
+                if not allowed:
+                    message = "Risk manager blocked ORB entry"
+                    if reason:
+                        message = f"{message}: {reason}"
+                    self.logger.warning(message)
+                    return
+        quantity = self._determine_quantity(entry_price)
+        if quantity <= 0:
+            return
+        stop_price = self._compute_stop(side, candles)
+        if stop_price is None:
+            return
+        risk = entry_price - stop_price if side == "BUY" else stop_price - entry_price
+        if risk <= 0:
+            return
+        target = self._compute_target(side, entry_price, risk)
+        exchange, sec_type = self._resolve_instrument(self.symbol)
+        payload = {
+            "strategy": self.name,
+            "symbol": self.symbol,
+            "action": side,
+            "qty": quantity,
+            "type": "MARKET",
+            "price": float(entry_price),
+            "exchange": exchange,
+            "sec_type": sec_type,
+            "meta": {
+                "stop_loss": float(stop_price),
+                "take_profit": float(target),
+                "range_high": float(self._range_high or 0.0),
+                "range_low": float(self._range_low or 0.0),
+                "range_boundary": float(range_boundary),
+                "risk_points": float(risk),
+                "risk_multiple": 2.0 if risk <= self.risk_threshold_points else 1.0,
+                "timestamp": candle_ts.astimezone(timezone.utc).isoformat(),
+            },
+        }
+        try:
+            task_id = queue.add_task("strategy_order", payload)
+        except Exception:  # pragma: no cover - queue failure
+            self.logger.exception("Failed to enqueue ORB order")
+            return
+        self.logger.info(
+            "ORB FVG order queued side=%s entry=%.2f stop=%.2f target=%.2f qty=%s",
+            side,
+            entry_price,
+            stop_price,
+            target,
+            quantity,
+        )
+        self.logger.debug("ORB payload: %s", payload)
+
+    # ------------------------------------------------------------------
+    def _compute_stop(self, side: str, candles: list[Mapping[str, float]]) -> Optional[float]:
+        if len(candles) < 3:
+            return None
+        if side == "BUY":
+            candidates = [
+                self._safe_float(candles[0].get("high")),
+                self._safe_float(candles[1].get("low")),
+                self._safe_float(candles[2].get("low")),
+            ]
+            levels = [value for value in candidates if value is not None]
+            return min(levels) if levels else None
+        candidates = [
+            self._safe_float(candles[0].get("low")),
+            self._safe_float(candles[1].get("high")),
+            self._safe_float(candles[2].get("high")),
+        ]
+        levels = [value for value in candidates if value is not None]
+        return max(levels) if levels else None
+
+    # ------------------------------------------------------------------
+    def _compute_target(self, side: str, entry: float, risk: float) -> float:
+        multiple = 2.0 if risk <= self.risk_threshold_points else 1.0
+        if side == "BUY":
+            return entry + risk * multiple
+        return entry - risk * multiple
+
+    # ------------------------------------------------------------------
+    def _determine_quantity(self, price: float) -> int:
+        return max(1, int(self.default_quantity))
+
+    # ------------------------------------------------------------------
+    def _resolve_instrument(self, symbol: str) -> tuple[str, str]:
+        base = symbol.upper()
+        if base in DEFAULT_INSTRUMENT_DETAILS:
+            details = DEFAULT_INSTRUMENT_DETAILS[base]
+            return details.get("exchange", "CME"), details.get("sec_type", "FUT")
+        for key, details in DEFAULT_INSTRUMENT_DETAILS.items():
+            if base.startswith(key):
+                return details.get("exchange", "CME"), details.get("sec_type", "FUT")
+        return "SMART", "STK"
+
+    def _parse_timestamp(self, candle: Mapping[str, Any]) -> datetime:
+        timestamp = candle.get("end") or candle.get("start")
+        if isinstance(timestamp, datetime):
+            ts = timestamp
+        elif isinstance(timestamp, str):
+            text = timestamp.strip()
+            if text.endswith("Z"):
+                text = text[:-1] + "+00:00"
+            try:
+                ts = datetime.fromisoformat(text)
+            except ValueError:
+                ts = datetime.now(timezone.utc)
+        else:
+            ts = datetime.now(timezone.utc)
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        return ts.astimezone(timezone.utc)
+
+    # ------------------------------------------------------------------
+    def _safe_float(self, value: Any) -> Optional[float]:
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+
+    # ------------------------------------------------------------------
+    def _is_bullish_fvg(self, candles: list[Mapping[str, float]]) -> bool:
+        if len(candles) < 3:
+            return False
+        c1, c2, c3 = candles
+        c1_high = self._safe_float(c1.get("high"))
+        c2_low = self._safe_float(c2.get("low"))
+        c3_low = self._safe_float(c3.get("low"))
+        c2_close = self._safe_float(c2.get("close"))
+        c2_open = self._safe_float(c2.get("open"))
+        if None in {c1_high, c2_low, c3_low, c2_close, c2_open}:
+            return False
+        if c2_close <= c2_open:
+            return False
+        return c1_high < min(c2_low, c3_low)
+
+    # ------------------------------------------------------------------
+    def _is_bearish_fvg(self, candles: list[Mapping[str, float]]) -> bool:
+        if len(candles) < 3:
+            return False
+        c1, c2, c3 = candles
+        c1_low = self._safe_float(c1.get("low"))
+        c2_high = self._safe_float(c2.get("high"))
+        c3_high = self._safe_float(c3.get("high"))
+        c2_close = self._safe_float(c2.get("close"))
+        c2_open = self._safe_float(c2.get("open"))
+        if None in {c1_low, c2_high, c3_high, c2_close, c2_open}:
+            return False
+        if c2_close >= c2_open:
+            return False
+        return c1_low > max(c2_high, c3_high)
+
