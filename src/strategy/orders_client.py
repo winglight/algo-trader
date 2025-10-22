@@ -640,10 +640,10 @@ class StrategyOrderExecutor:
             or strategy_identifier
         )
         strategy_name = runtime_name or fallback_name
-        if strategy_name:
-            submission.strategy = str(strategy_name)
-        elif strategy_identifier is not None:
+        if strategy_identifier is not None:
             submission.strategy = str(strategy_identifier)
+        elif strategy_name:
+            submission.strategy = str(strategy_name)
         submission.strategy_name = str(strategy_name) if strategy_name else None
         submission.client_order_id = order.get("client_order_id") or _get_metadata_value(order, "client_order_id")
         submission.command_id = order.get("command_id") or _get_metadata_value(order, "command_id")
