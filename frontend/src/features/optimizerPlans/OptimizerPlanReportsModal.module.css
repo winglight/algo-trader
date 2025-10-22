@@ -48,14 +48,15 @@
   box-shadow: 0 10px 32px rgba(15, 23, 42, 0.1);
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 20px;
 }
 
 .reportHeader {
   display: flex;
   justify-content: space-between;
-  gap: 16px;
   align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
 }
 
 .reportHeader h3 {
@@ -74,6 +75,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .statusPill {
@@ -118,10 +120,30 @@
   font-size: 13px;
   cursor: pointer;
   color: var(--color-text-primary);
+  transition: background 0.2s ease;
+}
+
+.inlineButton:hover:not(:disabled) {
+  background: rgba(59, 130, 246, 0.08);
 }
 
 .inlineButton:disabled {
   opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.headerButton {
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  border-radius: 6px;
+  padding: 6px 12px;
+  background: transparent;
+  color: var(--color-text-primary);
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.headerButton:disabled {
+  opacity: 0.6;
   cursor: not-allowed;
 }
 
@@ -142,21 +164,184 @@
   white-space: nowrap;
 }
 
-.reportActions {
+.summarySection {
   display: flex;
-  gap: 10px;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.summaryGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+}
+
+.summaryCard {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px;
+  border-radius: 10px;
+  background: rgba(248, 250, 252, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.summaryLabel {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.summaryValue {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.muted {
+  color: var(--color-text-tertiary);
+  font-size: 13px;
+}
+
+.runtimeGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px;
+}
+
+.runtimeCard {
+  border-radius: 10px;
+  padding: 12px;
+  background: rgba(248, 250, 252, 0.8);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.runtimeLabel {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.runtimeValue {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.chunkSection {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sectionHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.downloadGroup {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.chunkList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.chunkCard {
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: 12px;
+  background: rgba(248, 250, 252, 0.75);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.chunkHeader {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.chunkTitleGroup {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.chunkTitleGroup h5 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.progressBar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.progressTrack {
+  flex: 1;
+  height: 8px;
+  background: rgba(148, 163, 184, 0.25);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.progressValue {
+  height: 100%;
+  background: linear-gradient(90deg, rgba(59, 130, 246, 0.9), rgba(59, 130, 246, 0.6));
+  border-radius: 999px;
+  transition: width 0.3s ease;
+}
+
+.progressLabel {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  min-width: 48px;
+  text-align: right;
+}
+
+.chunkMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.chunkSummary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.chunkActions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .comboSection {
   display: flex;
   flex-direction: column;
   gap: 12px;
-}
-
-.comboSection h4 {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
 }
 
 .comboList {
@@ -175,6 +360,19 @@
   gap: 12px;
 }
 
+.comboHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.comboHeader h5 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
 .horizonBlock {
   border: 1px dashed rgba(148, 163, 184, 0.3);
   border-radius: 8px;
@@ -191,12 +389,6 @@
   gap: 4px;
 }
 
-.horizonList li {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
 .horizonLabel {
   font-weight: 600;
   color: var(--color-text-secondary);
@@ -204,23 +396,7 @@
 
 .horizonValues {
   color: var(--color-text-primary);
-}
-
-.muted {
-  color: var(--color-text-tertiary);
-}
-
-.comboHeader {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-}
-
-.comboHeader h5 {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
+  font-size: 12px;
 }
 
 .comboParams {
@@ -258,13 +434,30 @@
   gap: 8px;
 }
 
+.loadingState,
+.errorState {
+  padding: 12px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.loadingState {
+  background: rgba(59, 130, 246, 0.08);
+  color: rgba(37, 99, 235, 0.95);
+}
+
+.errorState {
+  background: rgba(248, 113, 113, 0.12);
+  color: #b91c1c;
+}
+
 .runtimeSection,
 .distributionSection,
 .conclusionSection,
 .failSection {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 12px;
 }
 
 .runtimeSection h4,
@@ -377,17 +570,17 @@
   color: var(--color-text-secondary);
 }
 
-.headerButton {
-  border: 1px solid rgba(148, 163, 184, 0.45);
-  border-radius: 6px;
-  padding: 6px 12px;
-  background: transparent;
-  color: var(--color-text-primary);
-  cursor: pointer;
-  font-size: 13px;
-}
+@media (max-width: 768px) {
+  .reportCard {
+    padding: 16px;
+  }
 
-.headerButton:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
+  .chunkHeader {
+    gap: 8px;
+  }
+
+  .progressLabel {
+    min-width: 40px;
+    font-size: 11px;
+  }
 }

@@ -39,12 +39,17 @@ const samplePlan: OptimizerPlan = {
 const sampleReport: OptimizerPlanReport = {
   taskId: 'task-1',
   state: 'running',
+  jobId: null,
   createdAt: '2024-06-14T00:05:00.000Z',
   completedAt: null,
   report: null,
   runtime: null,
   message: null,
-  combinations: []
+  combinations: [],
+  summary: {},
+  combinationsUri: null,
+  chunks: null,
+  lastProgress: null
 };
 
 const createState = (overrides?: Partial<RootState['optimizerPlans']>): RootState => {
