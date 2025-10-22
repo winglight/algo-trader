@@ -82,9 +82,14 @@
 }
 
 .section {
-  background-color: rgba(248, 250, 252, 0.7);
-  border-radius: 10px;
-  padding: 16px;
+  background-color: var(--color-surface-muted, rgba(248, 250, 252, 0.85));
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: 12px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.08);
 }
 
 .sectionTitle {
@@ -217,36 +222,38 @@
   padding-top: 0;
 }
 
-.combinationOverview {
+.overviewGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 16px;
   margin-bottom: 16px;
 }
 
-.combinationCard {
+.overviewCard {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 12px;
-  border-radius: 8px;
-  background-color: rgba(148, 163, 184, 0.12);
+  gap: 6px;
+  padding: 16px;
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: linear-gradient(180deg, rgba(248, 250, 252, 0.85) 0%, rgba(255, 255, 255, 0.9) 100%);
+  box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.08);
 }
 
-.combinationLabel {
+.overviewLabel {
   font-size: 12px;
   color: var(--color-text-secondary);
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
 
-.combinationValue {
-  font-size: 18px;
+.overviewValue {
+  font-size: 20px;
   font-weight: 600;
   color: var(--color-text-primary);
 }
 
-.combinationHint {
+.overviewHint {
   font-size: 12px;
   color: var(--color-text-secondary);
 }
@@ -266,26 +273,90 @@
 }
 
 .chunkList {
+  position: relative;
   list-style: none;
   margin: 0;
-  padding: 0;
+  padding: 4px 0 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.chunkItem {
+  position: relative;
+  display: grid;
+  grid-template-columns: 28px 1fr;
+  gap: 16px;
+  padding: 16px 16px 16px 12px;
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.92) 0%, rgba(248, 250, 252, 0.92) 100%);
+  box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.12);
+}
+
+.chunkItem::before {
+  content: '';
+  position: absolute;
+  top: 16px;
+  bottom: -12px;
+  left: 13px;
+  width: 2px;
+  background: linear-gradient(180deg, rgba(148, 163, 184, 0.18) 0%, rgba(148, 163, 184, 0.04) 100%);
+}
+
+.chunkItem:last-child::before {
+  bottom: 16px;
+}
+
+.chunkTimelineMarker {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-top: 4px;
+  border-radius: 999px;
+  border: 2px solid rgba(148, 163, 184, 0.4);
+  background-color: #ffffff;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
+}
+
+.chunkTimelineMarker::after {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background-color: rgba(148, 163, 184, 0.6);
+  transition: background-color 0.2s ease, transform 0.2s ease;
+}
+
+.chunkTimelineMarker[aria-current='step'] {
+  border-color: rgba(59, 130, 246, 0.7);
+  box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.12);
+}
+
+.chunkTimelineMarker[data-status='completed']::after {
+  background-color: rgba(22, 163, 74, 0.85);
+}
+
+.chunkTimelineMarker[data-status='running']::after {
+  background-color: rgba(59, 130, 246, 0.85);
+  transform: scale(1.15);
+}
+
+.chunkTimelineMarker[data-status='pending']::after {
+  background-color: rgba(148, 163, 184, 0.7);
+}
+
+.chunkContent {
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
 
-.chunkItem {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px;
-  border-radius: 8px;
-  background-color: rgba(255, 255, 255, 0.7);
-  box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.15);
-}
-
 .chunkHeader {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -296,28 +367,66 @@
   color: var(--color-text-primary);
 }
 
-.chunkStatus {
+.chunkStatusBadge {
   display: inline-flex;
   align-items: center;
-  padding: 2px 8px;
+  gap: 6px;
+  padding: 4px 10px;
   border-radius: 999px;
   font-size: 12px;
   font-weight: 600;
+  background-color: rgba(148, 163, 184, 0.14);
+  color: var(--color-text-secondary);
+  transition: background-color 0.2s ease, color 0.2s ease;
 }
 
-.chunkStatusCompleted {
-  background-color: rgba(22, 163, 74, 0.12);
+.chunkStatusBadge[data-status='completed'] {
+  background-color: rgba(22, 163, 74, 0.16);
   color: #15803d;
 }
 
-.chunkStatusRunning {
-  background-color: rgba(59, 130, 246, 0.12);
+.chunkStatusBadge[data-status='running'] {
+  background-color: rgba(59, 130, 246, 0.16);
   color: #1d4ed8;
 }
 
-.chunkStatusPending {
-  background-color: rgba(148, 163, 184, 0.12);
+.chunkStatusBadge[data-status='pending'] {
+  background-color: rgba(148, 163, 184, 0.16);
   color: var(--color-text-secondary);
+}
+
+.chunkProgressBar {
+  position: relative;
+  height: 8px;
+  border-radius: 999px;
+  background-color: rgba(148, 163, 184, 0.18);
+  overflow: hidden;
+}
+
+.chunkProgressBar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, rgba(148, 163, 184, 0.2), rgba(148, 163, 184, 0));
+  opacity: 0.7;
+  pointer-events: none;
+}
+
+.chunkProgressFill {
+  position: relative;
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(59, 130, 246, 0.75), rgba(59, 130, 246, 0.55));
+  transition: width 0.3s ease;
+}
+
+.chunkProgressBar[data-status='completed'] .chunkProgressFill {
+  background: linear-gradient(90deg, rgba(22, 163, 74, 0.8), rgba(22, 163, 74, 0.6));
+}
+
+.chunkProgressBar[data-status='pending'] .chunkProgressFill {
+  background: linear-gradient(90deg, rgba(148, 163, 184, 0.6), rgba(148, 163, 184, 0.4));
 }
 
 .chunkMeta {
@@ -330,6 +439,7 @@
 
 .chunkActions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
 }
@@ -485,22 +595,23 @@
 }
 
 .combinationTable {
-  table-layout: fixed;
-  min-width: 980px;
+  table-layout: auto;
+  min-width: 880px;
+  background-color: #ffffff;
 }
 
 .reportsTable th,
 .reportsTable td,
 .combinationTable th,
 .combinationTable td {
-  padding: 8px 10px;
+  padding: 10px 12px;
   border-bottom: 1px solid rgba(148, 163, 184, 0.2);
   text-align: left;
   vertical-align: middle;
 }
 
 .combinationTable thead th {
-  background-color: rgba(226, 232, 240, 0.35);
+  background-color: rgba(226, 232, 240, 0.45);
   font-weight: 600;
   text-align: center;
   color: var(--color-text-secondary);
@@ -530,19 +641,6 @@
 .numericCell {
   text-align: right;
   font-variant-numeric: tabular-nums;
-}
-
-.indexColumn {
-  width: 80px;
-}
-
-.taskColumn {
-  width: 160px;
-  word-break: break-all;
-}
-
-.scoreColumn {
-  width: 100px;
 }
 
 .sortableHeader {
@@ -597,10 +695,12 @@
 }
 
 .pagination {
-  margin-top: 12px;
+  margin-top: 16px;
   display: flex;
-  flex-direction: column;
-  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
 
 .paginationInfo {
@@ -647,4 +747,140 @@
 .errorAction:disabled {
   opacity: 0.65;
   cursor: not-allowed;
+}
+
+.tableWrapper {
+  margin-top: 16px;
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background-color: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.12);
+  padding: 4px;
+}
+
+.tableSkeletonRow td {
+  border-bottom: none;
+}
+
+.tableSkeleton {
+  display: grid;
+  gap: 8px;
+}
+
+.tableSkeletonBar {
+  height: 12px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(226, 232, 240, 0.6) 0%, rgba(148, 163, 184, 0.4) 50%, rgba(226, 232, 240, 0.6) 100%);
+  animation: table-skeleton-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes table-skeleton-pulse {
+  0% {
+    opacity: 0.4;
+  }
+  50% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0.4;
+  }
+}
+
+.downloadButton {
+  position: relative;
+  padding-left: 32px;
+  padding-right: 16px;
+}
+
+.downloadButton::before {
+  content: '⇩';
+  position: absolute;
+  left: 12px;
+  font-size: 14px;
+  opacity: 0.6;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.downloadButton[data-busy='true']::before {
+  content: '…';
+  opacity: 1;
+  animation: download-pulse 1s ease-in-out infinite;
+}
+
+.downloadButton:disabled::before {
+  opacity: 0.3;
+}
+
+.downloadButton:hover::before {
+  opacity: 1;
+  transform: translateY(1px);
+}
+
+@keyframes download-pulse {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(2px);
+  }
+}
+
+.placeholderStack {
+  display: grid;
+  gap: 8px;
+  padding: 16px 0;
+  color: var(--color-text-secondary);
+}
+
+@media (max-width: 960px) {
+  .section {
+    padding: 18px;
+  }
+
+  .overviewGrid {
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  }
+
+  .tableWrapper {
+    margin-left: -12px;
+    margin-right: -12px;
+    border-radius: 0;
+  }
+}
+
+@media (max-width: 640px) {
+  .header {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+  }
+
+  .actions {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .section {
+    padding: 16px;
+  }
+
+  .chunkItem {
+    grid-template-columns: 24px 1fr;
+    gap: 12px;
+  }
+
+  .chunkActions {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .combinationTable {
+    min-width: 720px;
+  }
+
+  .pagination {
+    flex-direction: column;
+    align-items: flex-start;
+  }
 }
