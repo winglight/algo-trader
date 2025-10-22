@@ -333,7 +333,10 @@ class OptimizerJobResult:
 
     id: str
     best_parameters: Mapping[str, Any]
-    metrics: Mapping[str, Any]
+    summary: Mapping[str, Any] = field(default_factory=dict)
+    horizons: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    combinations: Sequence[Mapping[str, Any]] = field(default_factory=list)
+    combinations_uri: str | None = None
     samples: int = 0
     completed_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     legacy_job_id: str | None = None
@@ -382,12 +385,24 @@ class OptimizerJobSnapshot:
         else:
             payload.setdefault("job_id", self.id)
         if self.result is not None:
-            payload["result"] = {
+            result_payload: MutableMapping[str, Any] = {
                 "best_parameters": dict(self.result.best_parameters),
-                "metrics": dict(self.result.metrics),
+                "summary": dict(self.result.summary),
                 "samples": self.result.samples,
                 "completed_at": self.result.completed_at.isoformat(),
             }
+            if self.result.horizons:
+                result_payload["horizons"] = {
+                    str(horizon): dict(values)
+                    for horizon, values in self.result.horizons.items()
+                }
+            if self.result.combinations:
+                result_payload["combinations"] = [
+                    dict(entry) for entry in self.result.combinations
+                ]
+            if self.result.combinations_uri:
+                result_payload["combinations_uri"] = self.result.combinations_uri
+            payload["result"] = result_payload
         if self.error:
             payload["error"] = self.error
         return payload

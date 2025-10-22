@@ -52,10 +52,11 @@ class StubEngine(OptimizerEngine):
             id=task.id,
             legacy_job_id=task.legacy_job_id,
             best_parameters=dict(task.parameter_space.first_parameters()),
-            metrics={"score": 42, "objective": task.objective},
+            summary={"score": 42, "objective": task.objective},
+            horizons={},
             samples=7,
             completed_at=datetime.now(timezone.utc),
-    )
+        )
 
 
 class InMemoryPlanRepository:
@@ -211,18 +212,19 @@ class CompletingEngine(OptimizerEngine):
                 "score": 1.1,
             },
         ]
-        metrics = {
+        summary = {
             "sharpe_ratio": 1.2,
             "max_drawdown": -0.05,
             "best_score": 1.2,
             "combination_count": 2,
-            "combinations": combinations,
         }
         return OptimizerJobResult(
             id=task.id,
             legacy_job_id=task.legacy_job_id,
             best_parameters={"alpha": 0.1},
-            metrics=metrics,
+            summary=summary,
+            horizons={},
+            combinations=combinations,
             samples=2,
             completed_at=datetime.now(timezone.utc) + timedelta(seconds=1),
         )

@@ -311,13 +311,28 @@ class OptimizerPlanStore:
                     runtime["actual_total_combinations"] = total
             if result is not None:
                 summary, combinations = self._build_report_summary(result, report.last_progress)
-                report.report = {
+                details_payload = result.get("summary")
+                if not isinstance(details_payload, Mapping):
+                    details_payload = result.get("metrics")
+                details = dict(details_payload or {})
+                report_payload: dict[str, Any] = {
                     "summary": summary,
                     "combinations": combinations,
                     "best_parameters": dict(result.get("best_parameters", {})),
-                    "metrics": dict(result.get("metrics", {})),
+                    "details": details,
                 }
-                metrics = report.report.get("metrics", {})
+                horizons_payload = result.get("horizons")
+                if isinstance(horizons_payload, Mapping) and horizons_payload:
+                    report_payload["horizons"] = {
+                        str(horizon): dict(values)
+                        for horizon, values in horizons_payload.items()
+                        if isinstance(values, Mapping)
+                    }
+                combinations_uri = result.get("combinations_uri")
+                if isinstance(combinations_uri, str) and combinations_uri:
+                    report_payload["combinations_uri"] = combinations_uri
+                report.report = report_payload
+                metrics = report_payload.get("details", {})
                 completed_at = result.get("completed_at")
                 if isinstance(completed_at, datetime):
                     duration = (completed_at - report.created_at).total_seconds()
@@ -336,7 +351,7 @@ class OptimizerPlanStore:
                 runtime["tests_per_second"] = (
                     total_combos / duration if duration > 0 else runtime.get("tests_per_second", 0.0)
                 )
-                if "objective" in metrics:
+                if isinstance(metrics, Mapping) and "objective" in metrics:
                     runtime.setdefault("objective", metrics.get("objective"))
                 completed_at_value = None
                 completed_at_result = (
@@ -399,12 +414,24 @@ class OptimizerPlanStore:
     ) -> None:
         payload: Mapping[str, Any] | None
         if snapshot.result is not None:
-            payload = {
+            payload_dict: dict[str, Any] = {
                 "best_parameters": dict(snapshot.result.best_parameters),
-                "metrics": dict(snapshot.result.metrics),
+                "summary": dict(snapshot.result.summary),
                 "samples": snapshot.result.samples,
                 "completed_at": snapshot.result.completed_at,
             }
+            if snapshot.result.horizons:
+                payload_dict["horizons"] = {
+                    str(horizon): dict(values)
+                    for horizon, values in snapshot.result.horizons.items()
+                }
+            if snapshot.result.combinations:
+                payload_dict["combinations"] = [
+                    dict(entry) for entry in snapshot.result.combinations
+                ]
+            if snapshot.result.combinations_uri:
+                payload_dict["combinations_uri"] = snapshot.result.combinations_uri
+            payload = payload_dict
         else:
             payload = None
         await self.complete_task(
@@ -427,15 +454,29 @@ class OptimizerPlanStore:
         result: Mapping[str, Any],
         last_progress: Mapping[str, Any] | None,
     ) -> tuple[dict[str, Any], list[Mapping[str, Any]]]:
-        metrics = result.get("metrics")
-        metrics_map = dict(metrics) if isinstance(metrics, Mapping) else {}
-        combinations = metrics_map.get("combinations")
-        if isinstance(combinations, Sequence):
-            combo_list = [dict(combo) if isinstance(combo, Mapping) else combo for combo in combinations]
+        summary_payload = result.get("summary")
+        metrics_map = dict(summary_payload) if isinstance(summary_payload, Mapping) else {}
+        if not metrics_map:
+            legacy_metrics = result.get("metrics")
+            if isinstance(legacy_metrics, Mapping):
+                metrics_map = dict(legacy_metrics)
+        combinations_payload = result.get("combinations")
+        if isinstance(combinations_payload, Sequence):
+            combo_list = [
+                dict(combo) if isinstance(combo, Mapping) else combo
+                for combo in combinations_payload
+            ]
         else:
             combo_list = []
         if not combo_list:
-            uri = metrics_map.get("combinations_uri")
+            legacy_combinations = metrics_map.get("combinations")
+            if isinstance(legacy_combinations, Sequence):
+                combo_list = [
+                    dict(combo) if isinstance(combo, Mapping) else combo
+                    for combo in legacy_combinations
+                ]
+        if not combo_list:
+            uri = result.get("combinations_uri") or metrics_map.get("combinations_uri")
             if isinstance(uri, str) and uri:
                 combo_list = load_streamed_combinations(uri)
         sharpe_value = metrics_map.get("sharpe_ratio")

@@ -64,7 +64,8 @@ def write_task_combinations(
         Identifier of the job instance that produced the result.
     combinations:
         Explicit combination payload extracted from ``result``. If omitted the
-        combinations will be collected from ``result['metrics']['combinations']``.
+        combinations will be collected from ``result['combinations']`` or the
+        legacy ``result['metrics']['combinations']`` field.
     completed_at:
         Timestamp describing when the task finished execution.
     summary:
@@ -162,17 +163,26 @@ def _resolve_combinations(
         return list(combinations)
     if not isinstance(result, Mapping):
         return []
+    direct = result.get("combinations")
+    if isinstance(direct, Sequence):
+        resolved_direct = [dict(entry) for entry in direct if isinstance(entry, Mapping)]
+        if resolved_direct:
+            return resolved_direct
+    summary = result.get("summary")
+    if isinstance(summary, Mapping):
+        summary_combos = summary.get("combinations")
+        if isinstance(summary_combos, Sequence):
+            resolved_summary = [
+                dict(entry) for entry in summary_combos if isinstance(entry, Mapping)
+            ]
+            if resolved_summary:
+                return resolved_summary
     metrics = result.get("metrics")
-    if not isinstance(metrics, Mapping):
-        return []
-    combo_entries = metrics.get("combinations")
-    if not isinstance(combo_entries, Sequence):
-        return []
-    resolved: list[Mapping[str, Any]] = []
-    for entry in combo_entries:
-        if isinstance(entry, Mapping):
-            resolved.append(entry)
-    return resolved
+    if isinstance(metrics, Mapping):
+        legacy_combos = metrics.get("combinations")
+        if isinstance(legacy_combos, Sequence):
+            return [dict(entry) for entry in legacy_combos if isinstance(entry, Mapping)]
+    return []
 
 
 def _build_record(

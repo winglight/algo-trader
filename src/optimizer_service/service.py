@@ -81,16 +81,17 @@ class SimpleOptimizerEngine:
                 {"evaluations": combos, "objective": task.objective},
             )
         score = float(combos)
-        metrics: dict[str, object] = {
+        summary: dict[str, object] = {
             "score": score,
-            "combinations": combos,
+            "combination_count": combos,
             "objective": task.objective,
         }
         return OptimizerJobResult(
             id=task.id,
             legacy_job_id=task.legacy_job_id,
             best_parameters=best_parameters,
-            metrics=metrics,
+            summary=summary,
+            horizons={},
             samples=combos,
         )
 
@@ -493,12 +494,24 @@ class OptimizerService:
         else:
             payload.setdefault("job_id", snapshot.id)
         if snapshot.result is not None:
-            payload["result"] = {
+            result_payload: MutableMapping[str, object] = {
                 "best_parameters": dict(snapshot.result.best_parameters),
-                "metrics": dict(snapshot.result.metrics),
+                "summary": dict(snapshot.result.summary),
                 "samples": snapshot.result.samples,
                 "completed_at": snapshot.result.completed_at.isoformat(),
             }
+            if snapshot.result.horizons:
+                result_payload["horizons"] = {
+                    str(horizon): dict(values)
+                    for horizon, values in snapshot.result.horizons.items()
+                }
+            if snapshot.result.combinations:
+                result_payload["combinations"] = [
+                    dict(entry) for entry in snapshot.result.combinations
+                ]
+            if snapshot.result.combinations_uri:
+                result_payload["combinations_uri"] = snapshot.result.combinations_uri
+            payload["result"] = result_payload
         if snapshot.error:
             payload["error"] = snapshot.error
         try:

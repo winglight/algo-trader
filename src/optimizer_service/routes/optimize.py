@@ -548,6 +548,20 @@ def _extract_combinations(report: Mapping[str, Any]) -> list[Mapping[str, Any]]:
         combinations = [combo for combo in direct if isinstance(combo, Mapping)]
     if combinations:
         return combinations
+    summary = report.get("summary")
+    if isinstance(summary, Mapping):
+        summary_combos = summary.get("combinations")
+        if isinstance(summary_combos, Sequence):
+            combinations = [combo for combo in summary_combos if isinstance(combo, Mapping)]
+    if combinations:
+        return combinations
+    combinations_uri = report.get("combinations_uri")
+    if not combinations_uri and isinstance(summary, Mapping):
+        combinations_uri = summary.get("combinations_uri")
+    if not combinations and isinstance(combinations_uri, str) and combinations_uri:
+        combinations = load_streamed_combinations(combinations_uri)
+    if combinations:
+        return combinations
     metrics = report.get("metrics")
     if isinstance(metrics, Mapping):
         metrics_combos = metrics.get("combinations")

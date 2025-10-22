@@ -842,24 +842,34 @@ class GridSearchBacktestEngine:
         if best_run is None:
             raise RuntimeError("grid search did not evaluate any combinations")
 
-        metrics: MutableMapping[str, object] = dict(best_run.metrics)
-        metrics["objective"] = objective
-        metrics["best_score"] = best_score if best_score is not None else 0.0
-        metrics["combination_count"] = len(combinations)
-        metrics["rankings"] = rankings.build()
-        metrics["samples"] = float(len(combinations))
-        metrics["success_count"] = success_count
-        metrics["failure_count"] = failure_count
-        metrics["score_statistics"] = score_statistics.as_dict()
-        metrics["horizon_aggregates"] = horizon_aggregates.as_dict()
-        metrics.setdefault("horizon_statistics", best_run.metrics.get("horizon_statistics", {}))
-        metrics["combinations_uri"] = sink.finalize()
+        summary: MutableMapping[str, object] = dict(best_run.metrics)
+        horizon_statistics = summary.pop("horizon_statistics", {})
+        horizons = (
+            {
+                str(horizon): dict(values)
+                for horizon, values in horizon_statistics.items()
+                if isinstance(values, Mapping)
+            }
+            if isinstance(horizon_statistics, Mapping)
+            else {}
+        )
+        summary["objective"] = objective
+        summary["best_score"] = best_score if best_score is not None else 0.0
+        summary["combination_count"] = len(combinations)
+        summary["rankings"] = rankings.build()
+        summary["samples"] = float(len(combinations))
+        summary["success_count"] = success_count
+        summary["failure_count"] = failure_count
+        summary["score_statistics"] = score_statistics.as_dict()
+        summary["horizon_aggregates"] = horizon_aggregates.as_dict()
 
         return OptimizerJobResult(
             id=task.id,
             legacy_job_id=task.legacy_job_id,
             best_parameters=dict(best_run.parameters),
-            metrics=metrics,
+            summary=summary,
+            horizons=horizons,
+            combinations_uri=sink.finalize(),
             samples=len(combinations),
         )
 

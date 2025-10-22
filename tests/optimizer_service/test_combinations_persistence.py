@@ -89,10 +89,11 @@ async def test_complete_task_persists_combinations_and_cleanup(tmp_path, monkeyp
     ]
 
     result = {
-        "metrics": {
-            "combinations": combinations,
+        "summary": {
             "best_score": 0.95,
+            "combination_count": len(combinations),
         },
+        "combinations": combinations,
         "completed_at": datetime.now(timezone.utc),
     }
 
@@ -150,22 +151,22 @@ async def test_complete_task_preserves_zero_metric_summary(tmp_path, monkeypatch
     report = await store.run_plan(plan.id, job_id="job-zero")
 
     result = {
-        "metrics": {
-            "combinations": [
-                {
-                    "index": 1,
-                    "parameters": {"alpha": 0.1},
-                    "metrics": {
-                        "sharpe_ratio": 0.0,
-                        "max_drawdown": 0.0,
-                    },
-                }
-            ],
+        "summary": {
             "sharpe_ratio": 0.0,
             "max_drawdown": 0.0,
             "combination_count": 1,
             "best_score": 0.0,
         },
+        "combinations": [
+            {
+                "index": 1,
+                "parameters": {"alpha": 0.1},
+                "metrics": {
+                    "sharpe_ratio": 0.0,
+                    "max_drawdown": 0.0,
+                },
+            }
+        ],
         "samples": 1,
         "completed_at": datetime.now(timezone.utc),
     }

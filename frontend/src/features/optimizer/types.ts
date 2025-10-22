@@ -42,12 +42,12 @@ export interface OptimizerResultRankings {
 
 export interface OptimizerJobResultSnapshot {
   bestParameters: Record<string, unknown>;
-  metrics: Record<string, unknown>;
+  summary: Record<string, unknown>;
   samples: number;
   completedAt: string;
   combinations: OptimizerCombinationResult[];
+  combinationsUri: string | null;
   rankings: OptimizerResultRankings;
-  /** Convenience alias for `metrics.horizons`. */
   horizonMetrics: Record<string, OptimizerMetricSet>;
   combinationCount: number;
 }
