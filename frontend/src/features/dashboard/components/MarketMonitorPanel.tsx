@@ -63,6 +63,8 @@ const DURATION_OPTIONS = [
   { value: '1M', label: '1 个月' }
 ];
 
+const DEBUG_MARKET_MONITOR = import.meta.env?.VITE_DEBUG_MARKET_MONITOR === 'true';
+
 const numberFormatter = new Intl.NumberFormat('en-US', {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2
@@ -568,14 +570,23 @@ function MarketMonitorPanel({
   }, [fixedRule, lastSavedRuleId, riskRule]);
 
   useEffect(() => {
+    if (!DEBUG_MARKET_MONITOR) {
+      return;
+    }
     console.info('[MarketMonitorPanel] subscription state updated', subscription);
   }, [subscription]);
 
   useEffect(() => {
+    if (!DEBUG_MARKET_MONITOR) {
+      return;
+    }
     console.info('[MarketMonitorPanel] ticker snapshot updated', ticker);
   }, [ticker]);
 
   useEffect(() => {
+    if (!DEBUG_MARKET_MONITOR) {
+      return;
+    }
     const latestBar = bars.length > 0 ? bars[bars.length - 1] : null;
     console.info('[MarketMonitorPanel] bars updated', { count: bars.length, latestBar });
   }, [bars]);
