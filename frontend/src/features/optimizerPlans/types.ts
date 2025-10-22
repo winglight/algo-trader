@@ -79,6 +79,26 @@ export interface OptimizerPlanRunResult {
   report: OptimizerPlanReport;
 }
 
+export type OptimizerPlanReportChunkStatus = 'completed' | 'running' | 'pending';
+
+export interface OptimizerPlanReportChunkEntry {
+  index: number;
+  status: OptimizerPlanReportChunkStatus;
+  percent: number | null;
+  samples: number | null;
+  updatedAt: string | null;
+  completedAt: string | null;
+  summary: Record<string, unknown>;
+  combinationsUri: string | null;
+}
+
+export interface OptimizerPlanDetailReportView {
+  report: OptimizerPlanReport;
+  jobSummary: Record<string, unknown> | null;
+  effectiveCombinationsUri: string | null;
+  chunks: OptimizerPlanReportChunkEntry[];
+}
+
 export type OptimizerPlanCombinationFieldValue = number | string | null;
 
 export interface OptimizerPlanCombinationAggregateEntry {
