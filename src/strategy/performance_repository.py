@@ -5,12 +5,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
+import logging
 from typing import Any
 
 from src.orders.models import OrderQuery, OrderRecord, OrderStatus
 from src.orders.repository import OrderRepository
 
 from .metrics import FillEvent
+
+LOGGER = logging.getLogger(__name__)
 
 __all__ = [
     "StrategyPerformanceRepository",
@@ -164,6 +167,13 @@ class StrategyPerformanceRepository:
             fills.append(fill)
             if last_fill is None or timestamp > last_fill:
                 last_fill = timestamp
+        if LOGGER.isEnabledFor(logging.DEBUG):
+            LOGGER.debug(
+                "Fetched %d fills for strategy=%s (start=%s)",
+                len(fills),
+                strategy_id,
+                start.isoformat() if start else None,
+            )
         return FillQueryResult(fills=fills, last_fill_at=last_fill)
 
     async def fetch_orders_page(
@@ -273,4 +283,3 @@ class StrategyPerformanceRepository:
             params.extend([formatted, formatted])
         combined = " AND ".join(conditions)
         return combined, params
-
