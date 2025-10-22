@@ -359,6 +359,7 @@
   font-weight: 600;
   color: var(--color-text-tertiary);
   letter-spacing: 0.08em;
+  text-align: center;
 }
 
 .rangeMarkerValue {
@@ -366,6 +367,31 @@
   font-weight: 600;
   color: var(--color-text-primary);
   white-space: nowrap;
+  text-align: center;
+}
+
+.rangeMarkerAlignLeft .rangeMarkerLabel,
+.rangeMarkerAlignLeft .rangeMarkerValue {
+  transform: translateX(-55%);
+  text-align: right;
+}
+
+.rangeMarkerAlignRight .rangeMarkerLabel,
+.rangeMarkerAlignRight .rangeMarkerValue {
+  transform: translateX(55%);
+  text-align: left;
+}
+
+.rangeMarkerAlignFarLeft .rangeMarkerLabel,
+.rangeMarkerAlignFarLeft .rangeMarkerValue {
+  transform: translateX(-90%);
+  text-align: right;
+}
+
+.rangeMarkerAlignFarRight .rangeMarkerLabel,
+.rangeMarkerAlignFarRight .rangeMarkerValue {
+  transform: translateX(90%);
+  text-align: left;
 }
 
 .toolbarRangeMarker {
