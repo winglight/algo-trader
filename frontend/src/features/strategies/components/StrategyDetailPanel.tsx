@@ -1771,7 +1771,7 @@ function StrategyDetailPanel({
       <header className={styles.panelHeader}>
         <div className={styles.headerMeta}>
           <h2 className={styles.panelTitle}>
-            {`${strategy?.name ?? ''} - ${strategy?.symbol ?? ''} - 策略python文件：${
+            {`${strategy?.name ?? ''} - ${strategy?.symbol ?? ''} - ${
               normalizedStrategyFilePath ?? '未配置'
             }`}
           </h2>
