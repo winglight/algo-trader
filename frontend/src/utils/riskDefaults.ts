@@ -91,6 +91,26 @@ export interface RiskTargetComputationResult {
   takeProfitRatio: number;
 }
 
+export const getDirectionSign = (direction: 'long' | 'short'): 1 | -1 => {
+  return direction === 'short' ? -1 : 1;
+};
+
+export const priceFromDirectionalOffset = (
+  basePrice: number,
+  offset: number,
+  direction: 'long' | 'short'
+): number => {
+  return basePrice + offset * getDirectionSign(direction);
+};
+
+export const directionalOffsetFromPrice = (
+  basePrice: number,
+  targetPrice: number,
+  direction: 'long' | 'short'
+): number => {
+  return (targetPrice - basePrice) * getDirectionSign(direction);
+};
+
 export const computeRiskTargets = (
   input: RiskTargetComputationInput,
   defaults?: RiskDefaults | null
@@ -110,8 +130,16 @@ export const computeRiskTargets = (
   const stopLossPrice = input.avgPrice * (1 - directionSign * stopLossPercent);
   const takeProfitPrice = input.avgPrice * (1 + directionSign * takeProfitPercent);
 
-  const stopLossOffset = stopLossPrice - input.avgPrice;
-  const takeProfitOffset = takeProfitPrice - input.avgPrice;
+  const stopLossOffset = directionalOffsetFromPrice(
+    input.avgPrice,
+    stopLossPrice,
+    input.direction
+  );
+  const takeProfitOffset = directionalOffsetFromPrice(
+    input.avgPrice,
+    takeProfitPrice,
+    input.direction
+  );
 
   return {
     stopLossPrice,
