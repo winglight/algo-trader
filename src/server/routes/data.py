@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import re
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -11,12 +12,16 @@ from pydantic import BaseModel, Field
 from ..market_data import (
     BackfillJobNotFound,
     BackfillManager,
+    CatalogEntry,
     MarketDataCatalog,
     MarketDataServiceClient,
 )
 from ..security import AuthenticatedUser, get_current_user
 
 router = APIRouter(prefix="/data/market", tags=["market-data"])
+
+
+_ENTITLEMENT_SAFE_ROOTS = ("MNQ", "MES", "M2K", "MYM", "ES", "NQ")
 
 
 class BackfillRequest(BaseModel):
@@ -59,6 +64,44 @@ def _get_market_data_client(request: Request) -> MarketDataServiceClient:
     return client
 
 
+def _normalise_symbol(value: str | None) -> str | None:
+    if not value:
+        return None
+    stripped = value.strip()
+    return stripped or None
+
+
+def _symbol_root(value: str) -> str:
+    return re.sub(r"\d+.*", "", value.upper())
+
+
+def _resolve_preferred_symbol(
+    entries: list[CatalogEntry], configured: str | None
+) -> str | None:
+    preferred = _normalise_symbol(configured)
+    if preferred:
+        return preferred
+
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for entry in entries:
+        symbol = _normalise_symbol(getattr(entry, "symbol", None))
+        if not symbol or symbol in seen:
+            continue
+        seen.add(symbol)
+        ordered.append(symbol)
+
+    if not ordered:
+        return None
+
+    for root in _ENTITLEMENT_SAFE_ROOTS:
+        for symbol in ordered:
+            if _symbol_root(symbol) == root:
+                return symbol
+
+    return ordered[0]
+
+
 @router.get("/ranges", summary="List available market data ranges")
 async def list_ranges(
     request: Request,
@@ -73,12 +116,16 @@ async def list_ranges(
         symbol=symbol,
         refresh=refresh,
     )
+    preferred_symbol = _resolve_preferred_symbol(
+        entries, getattr(request.app.state, "market_data_preferred_symbol", None)
+    )
     return {
         "items": [entry.to_dict() for entry in entries],
         "total": len(entries),
         "last_refreshed": catalog.last_refreshed.isoformat()
         if catalog.last_refreshed
         else None,
+        "preferred_symbol": preferred_symbol,
     }
 
 
@@ -90,12 +137,16 @@ async def refresh_catalog(
     catalog = _get_catalog(request)
     await catalog.refresh_catalog()
     entries = await catalog.list_entries()
+    preferred_symbol = _resolve_preferred_symbol(
+        entries, getattr(request.app.state, "market_data_preferred_symbol", None)
+    )
     return {
         "items": [entry.to_dict() for entry in entries],
         "total": len(entries),
         "last_refreshed": catalog.last_refreshed.isoformat()
         if catalog.last_refreshed
         else None,
+        "preferred_symbol": preferred_symbol,
     }
 
 

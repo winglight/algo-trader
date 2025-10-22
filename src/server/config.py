@@ -133,6 +133,7 @@ class AppSettings:
     service_status_refresh_interval: float = 30.0
     service_restart_timeout: float = 30.0
     market_data_path: str = "data/market-data"
+    market_data_preferred_symbol: str | None = None
     backfill_queue_name: str | None = None
     service_discovery_enabled: bool = True
     service_discovery_registry_key: str = "services:registry"
@@ -657,6 +658,16 @@ def load_app_settings(
     market_data_service_url = _service_url_from_discovery(
         "market-data", discovered_services, market_data_fallback
     )
+    market_data_preferred_symbol_raw = env.get("MARKET_DATA_DEFAULT_SYMBOL")
+    if market_data_preferred_symbol_raw is None:
+        market_data_preferred_symbol_raw = (
+            defaults.market_data_preferred_symbol or ""
+        )
+    if market_data_preferred_symbol_raw:
+        cleaned_symbol = market_data_preferred_symbol_raw.strip().upper()
+        market_data_preferred_symbol = cleaned_symbol or None
+    else:
+        market_data_preferred_symbol = None
     market_data_request_timeout = _coerce_float(
         env.get("MARKET_DATA_SERVICE_TIMEOUT"),
         defaults.market_data_request_timeout,
@@ -829,6 +840,7 @@ def load_app_settings(
         service_discovery_enabled=service_discovery_enabled,
         service_discovery_registry_key=service_discovery_registry_key,
         market_data_path=env.get("MARKET_DATA_PATH", defaults.market_data_path),
+        market_data_preferred_symbol=market_data_preferred_symbol,
         backfill_queue_name=(
             env.get("BACKFILL_QUEUE_NAME")
             or defaults.backfill_queue_name
