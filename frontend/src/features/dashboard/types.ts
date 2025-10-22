@@ -430,6 +430,8 @@ export interface SymbolInfo {
   description: string;
   exchange: string;
   tickSize?: number | null;
+  secType?: string | null;
+  domCapable?: boolean | null;
 }
 
 export interface TimeframeOption {

@@ -10,6 +10,19 @@ export interface MarketCatalogEntryPayload {
   path?: string;
   size_bytes?: number;
   updated_at?: string;
+  metadata?: Record<string, unknown> | null;
+  sec_type?: string | null;
+  secType?: string | null;
+  exchange?: string | null;
+  exchange_code?: string | null;
+  exchangeCode?: string | null;
+  tick_size?: number | string | null;
+  tickSize?: number | string | null;
+  dom?: unknown;
+  depth?: unknown;
+  enable_dom?: unknown;
+  has_dom?: unknown;
+  supports_dom?: unknown;
 }
 
 export interface MarketCatalogListResponse {
@@ -93,6 +106,13 @@ const timeframeLikePattern = /^(?:bar_)?\d+[smhdw]s?$/i;
 
 const hasAlphabeticCharacter = (value: string): boolean => /[A-Za-z]/.test(value);
 
+const toRecord = (value: unknown): Record<string, unknown> | null => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return null;
+  }
+  return value as Record<string, unknown>;
+};
+
 const normaliseSymbolValue = (value: string | null | undefined): string | null => {
   if (!value) {
     return null;
@@ -119,6 +139,25 @@ const splitPathSegments = (value: string): string[] =>
     .split('/')
     .map((segment) => segment.trim())
     .filter((segment) => Boolean(segment));
+
+const extractKeyFromPath = (path: string | null | undefined, key: string): string | null => {
+  if (!path) {
+    return null;
+  }
+  const normalizedKey = key.trim().toLowerCase();
+  const segments = splitPathSegments(path);
+  for (const segment of segments) {
+    const match = /^([A-Za-z0-9_\-]+)[:=](.+)$/.exec(segment);
+    if (!match) {
+      continue;
+    }
+    const [, rawKey, rawValue] = match;
+    if (rawKey && rawKey.trim().toLowerCase() === normalizedKey) {
+      return rawValue ?? null;
+    }
+  }
+  return null;
+};
 
 const extractSymbolFromPath = (path: string | null | undefined): string | null => {
   if (!path) {
@@ -169,11 +208,215 @@ const extractTimeframeFromPath = (path: string | null | undefined): string | nul
   return null;
 };
 
+const findValueByKey = (
+  source: unknown,
+  matcher: (key: string) => boolean,
+  visited = new Set<unknown>()
+): unknown => {
+  if (!source || typeof source !== 'object' || visited.has(source)) {
+    return null;
+  }
+  visited.add(source);
+  const record = source as Record<string, unknown>;
+  for (const [key, value] of Object.entries(record)) {
+    const normalizedKey = key.trim().toLowerCase();
+    if (matcher(normalizedKey)) {
+      return value;
+    }
+    if (value && typeof value === 'object') {
+      const nested = findValueByKey(value, matcher, visited);
+      if (nested !== null && nested !== undefined) {
+        return nested;
+      }
+    }
+  }
+  return null;
+};
+
+const parseNumber = (value: unknown): number | null => {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) {
+      return null;
+    }
+    const numeric = Number(trimmed);
+    return Number.isFinite(numeric) ? numeric : null;
+  }
+  return null;
+};
+
+const normalizeSecType = (value: unknown): string | null => {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed ? trimmed.toUpperCase() : null;
+  }
+  return null;
+};
+
+const normalizeExchange = (value: unknown): string | null => {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed ? trimmed.toUpperCase() : null;
+  }
+  return null;
+};
+
+const parseBooleanFlag = (value: unknown): boolean | null => {
+  if (typeof value === 'boolean') {
+    return value;
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      return null;
+    }
+    if (value === 0) {
+      return false;
+    }
+    if (value === 1) {
+      return true;
+    }
+    return value > 0;
+  }
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (!normalized) {
+      return null;
+    }
+    if (['true', '1', 'yes', 'y', 'enabled', 'on', '支持', '可用'].includes(normalized)) {
+      return true;
+    }
+    if (['false', '0', 'no', 'n', 'disabled', 'off', 'unsupported', '否', '不可用'].includes(normalized)) {
+      return false;
+    }
+  }
+  if (Array.isArray(value)) {
+    let hasFalse = false;
+    for (const entry of value) {
+      const parsed = parseBooleanFlag(entry);
+      if (parsed === true) {
+        return true;
+      }
+      if (parsed === false) {
+        hasFalse = true;
+      }
+    }
+    return hasFalse ? false : null;
+  }
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    let hasFalse = false;
+    for (const nested of Object.values(record)) {
+      const parsed = parseBooleanFlag(nested);
+      if (parsed === true) {
+        return true;
+      }
+      if (parsed === false) {
+        hasFalse = true;
+      }
+    }
+    return hasFalse ? false : null;
+  }
+  return null;
+};
+
+const resolveDomCapability = (
+  current: boolean | null | undefined,
+  next: boolean | null | undefined
+): boolean | null => {
+  if (next === true) {
+    return true;
+  }
+  if (next === false) {
+    if (current === true) {
+      return true;
+    }
+    return false;
+  }
+  return current ?? null;
+};
+
+const collectSymbolMetadata = (
+  entry: MarketCatalogEntryPayload
+): { tickSize?: number | null; secType?: string | null; exchange?: string | null; domCapable?: boolean | null } => {
+  const metadataRecord = toRecord(entry.metadata);
+  const secTypeCandidate =
+    normalizeSecType(
+      entry.sec_type ??
+        entry.secType ??
+        findValueByKey(metadataRecord, (key) => key === 'sec_type' || key === 'sectype') ??
+        extractKeyFromPath(entry.path, 'sec_type')
+    ) ?? null;
+  const exchangeCandidate =
+    normalizeExchange(
+      entry.exchange ??
+        entry.exchange_code ??
+        entry.exchangeCode ??
+        findValueByKey(
+          metadataRecord,
+          (key) => key === 'exchange' || key === 'primary_exchange' || key === 'listed_exchange' || key === 'exchange_code'
+        ) ??
+        extractKeyFromPath(entry.path, 'exchange')
+    ) ?? null;
+  const tickSizeCandidate =
+    parseNumber(entry.tick_size ?? entry.tickSize) ??
+    parseNumber(findValueByKey(metadataRecord, (key) => key === 'tick_size' || key === 'ticksize')) ??
+    parseNumber(extractKeyFromPath(entry.path, 'tick_size')) ??
+    null;
+  const domFlagCandidate =
+    parseBooleanFlag(
+      entry.dom ??
+        entry.depth ??
+        entry.enable_dom ??
+        entry.has_dom ??
+        entry.supports_dom ??
+        findValueByKey(
+          metadataRecord,
+          (key) =>
+            key === 'dom' ||
+            key === 'depth' ||
+            key === 'enable_dom' ||
+            key === 'has_dom' ||
+            key === 'supports_dom' ||
+            key === 'dom_capable'
+        ) ??
+        extractKeyFromPath(entry.path, 'dom')
+    );
+
+  return {
+    tickSize: tickSizeCandidate ?? null,
+    secType: secTypeCandidate,
+    exchange: exchangeCandidate,
+    domCapable: domFlagCandidate ?? null
+  };
+};
+
+const inferDomFromSecType = (secType: string | null | undefined): boolean | null => {
+  if (!secType) {
+    return null;
+  }
+  const normalized = secType.trim().toUpperCase();
+  if (!normalized) {
+    return null;
+  }
+  if (['STK', 'ETF', 'CFD'].includes(normalized)) {
+    return false;
+  }
+  if (['FUT', 'FOP', 'FUTOPT', 'FWD', 'CMDTY'].includes(normalized)) {
+    return true;
+  }
+  return null;
+};
+
 const toSymbolInfo = (symbol: string): SymbolInfo => ({
   symbol,
   description: symbol,
   exchange: '—',
-  tickSize: resolveTickSize(symbol)
+  tickSize: resolveTickSize(symbol),
+  secType: null,
+  domCapable: null
 });
 
 const toTimeframeOption = (value: string): TimeframeOption => ({
@@ -186,12 +429,30 @@ export const fetchMarketDirectory = async (token: string): Promise<MarketDirecto
   const entries = Array.isArray(payload.items) ? payload.items : [];
   const preferredSymbol = normaliseSymbolValue(payload.preferred_symbol) ?? null;
 
-  const symbolSet = new Set<string>();
+  const symbolMap = new Map<string, SymbolInfo>();
   const timeframeSet = new Set<string>();
   for (const entry of entries) {
     const symbolValue = normaliseSymbolValue(entry.symbol) ?? extractSymbolFromPath(entry.path);
     if (symbolValue) {
-      symbolSet.add(symbolValue);
+      const normalizedKey = symbolValue.toUpperCase();
+      const existing = symbolMap.get(normalizedKey);
+      const baseInfo = existing ?? toSymbolInfo(symbolValue);
+      if (!existing) {
+        baseInfo.symbol = symbolValue;
+        baseInfo.description = symbolValue;
+        symbolMap.set(normalizedKey, baseInfo);
+      }
+      const metadata = collectSymbolMetadata(entry);
+      if (metadata.tickSize != null) {
+        baseInfo.tickSize = metadata.tickSize;
+      }
+      if (metadata.exchange) {
+        baseInfo.exchange = metadata.exchange;
+      }
+      if (metadata.secType) {
+        baseInfo.secType = metadata.secType;
+      }
+      baseInfo.domCapable = resolveDomCapability(baseInfo.domCapable, metadata.domCapable);
     }
     const timeframeValue =
       normaliseTimeframeValue(entry.data_type) ?? extractTimeframeFromPath(entry.path);
@@ -201,12 +462,25 @@ export const fetchMarketDirectory = async (token: string): Promise<MarketDirecto
   }
 
   if (preferredSymbol) {
-    symbolSet.add(preferredSymbol);
+    const normalizedKey = preferredSymbol.toUpperCase();
+    if (!symbolMap.has(normalizedKey)) {
+      symbolMap.set(normalizedKey, toSymbolInfo(preferredSymbol));
+    }
   }
 
-  const symbols = Array.from(symbolSet)
-    .sort((a, b) => a.localeCompare(b))
-    .map(toSymbolInfo);
+  const symbols = Array.from(symbolMap.values())
+    .map((info) => {
+      const secType = info.secType ?? null;
+      const inferredDom = inferDomFromSecType(secType);
+      return {
+        ...info,
+        tickSize: info.tickSize ?? resolveTickSize(info.symbol),
+        exchange: info.exchange && info.exchange.trim() ? info.exchange : '—',
+        secType,
+        domCapable: resolveDomCapability(info.domCapable, inferredDom)
+      };
+    })
+    .sort((a, b) => a.symbol.localeCompare(b.symbol));
   const timeframes = Array.from(timeframeSet)
     .sort((a, b) => a.localeCompare(b))
     .map(toTimeframeOption);

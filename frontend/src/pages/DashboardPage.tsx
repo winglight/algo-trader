@@ -500,15 +500,22 @@ function DashboardPage() {
         }
         const normalized = fallbackSymbol.toUpperCase();
         const direct = symbolsList.find((item) => item.symbol.toUpperCase() === normalized);
-        if (direct?.tickSize) {
-          return { tickSize: direct.tickSize };
-        }
         const root = normalized.replace(/\d+.*/, '');
-        const fallback = symbolsList.find((item) => item.symbol.toUpperCase() === root);
-        if (fallback?.tickSize) {
-          return { tickSize: fallback.tickSize };
+        const fallback = root ? symbolsList.find((item) => item.symbol.toUpperCase() === root) : null;
+        if (!direct && !fallback) {
+          return null;
         }
-        return null;
+        if (direct && fallback && fallback !== direct) {
+          return {
+            ...fallback,
+            ...direct,
+            tickSize: direct.tickSize ?? fallback.tickSize ?? null,
+            secType: direct.secType ?? fallback.secType ?? null,
+            domCapable: direct.domCapable ?? fallback.domCapable ?? null,
+            exchange: direct.exchange || fallback.exchange
+          };
+        }
+        return direct ?? fallback ?? null;
       }
     });
     marketRealtimeRef.current = client;
