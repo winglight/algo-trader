@@ -134,8 +134,13 @@ function OptimizerPlansPage() {
           onRefreshReports={selectedId ? () => { void handleRefreshReports(); } : undefined}
           onRefreshCombinationAggregates={
             selectedId
-              ? () => {
-                  void dispatch(loadOptimizerPlanCombinationAggregates({ planId: selectedId }));
+              ? (options) => {
+                  void dispatch(
+                    loadOptimizerPlanCombinationAggregates({
+                      planId: selectedId,
+                      ...(options ?? {})
+                    })
+                  );
                 }
               : undefined
           }
