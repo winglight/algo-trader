@@ -257,3 +257,82 @@ const offlineResult: { data: AccountSubscriptionStatus; serviceStatus: string } 
 }
 
 console.log('accountRealtime offline handling tests passed');
+
+// Test: polling fallback performs immediate refresh to reduce latency
+{
+  const { dispatch } = createDispatch();
+  const timers = setupFakeTimers();
+  const summaryPayload: AccountSummaryPayload = {
+    account: 'DEMO',
+    currency: 'USD',
+    updated_at: '2024-05-01T00:00:00Z',
+    fields: {},
+    metrics: {}
+  };
+  const positionsPayload: AccountPositionsPayload = {
+    account: 'DEMO',
+    currency: 'USD',
+    updated_at: '2024-05-01T00:00:00Z',
+    positions: [],
+    count: 0
+  };
+  let summaryCalls = 0;
+  let positionsCalls = 0;
+  let client: AccountRealtimeClient | null = null;
+  let pollCompletedResolve: (() => void) | null = null;
+
+  const awaitPollCompletion = () =>
+    new Promise<void>((resolve) => {
+      pollCompletedResolve = resolve;
+    });
+
+  try {
+    accountRealtimeDependencies.subscribeAccount = async () => ({
+      data: { status: 'subscribed', subscriptions: 1 },
+      serviceStatus: null
+    });
+    accountRealtimeDependencies.fetchAccountSummary = async () => {
+      summaryCalls += 1;
+      return summaryPayload;
+    };
+    accountRealtimeDependencies.fetchAccountPositions = async () => {
+      positionsCalls += 1;
+      pollCompletedResolve?.();
+      pollCompletedResolve = null;
+      return positionsPayload;
+    };
+    accountRealtimeDependencies.subscribeWebSocket = (options) => {
+      options.onOpen?.(new Event('open'));
+      return {
+        send: () => true,
+        isOpen: () => true,
+        dispose: () => {
+          /* noop */
+        }
+      };
+    };
+
+    client = new AccountRealtimeClient({
+      dispatch,
+      tokenProvider: () => 'token',
+      pollIntervalMs: 25
+    });
+
+    await client.connect();
+    const pollCompleted = awaitPollCompletion();
+    (client as unknown as { startPolling: () => void }).startPolling();
+    await pollCompleted;
+
+    assert(summaryCalls === 1, 'Polling fallback should refresh account summary immediately');
+    assert(positionsCalls === 1, 'Polling fallback should refresh positions immediately');
+    assert(timers.intervals.length === 1, 'Polling fallback should schedule periodic refreshes');
+  } finally {
+    if (client) {
+      await client.disconnect();
+    }
+    restoreDependencies();
+    timers.restore();
+  }
+}
+
+console.log('accountRealtime polling fallback tests passed');
