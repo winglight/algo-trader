@@ -11,6 +11,8 @@ import OptimizerJobDetail from '@features/optimizer/components/OptimizerJobDetai
 import useOptimizerJobsSync from '@features/optimizer/hooks/useOptimizerJobsSync';
 import PageHeader from './components/PageHeader';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
+import isDemoModeEnabled from '@utils/demoMode';
+import { isPublicSessionToken } from '@store/publicSession';
 import {
   loadOptimizerPlans,
   loadOptimizerPlanReports,
@@ -38,6 +40,8 @@ function OptimizerPlanDetailPage() {
   const navigate = useNavigate();
 
   const token = useAppSelector((state) => state.auth.token);
+  const publicSession = isPublicSessionToken(token);
+  const demoMode = isDemoModeEnabled() || publicSession;
   const plans = useAppSelector((state) => state.optimizerPlans.plans);
   const status = useAppSelector((state) => state.optimizerPlans.status);
   const error = useAppSelector((state) => state.optimizerPlans.error);
@@ -94,10 +98,10 @@ function OptimizerPlanDetailPage() {
     : undefined;
 
   useEffect(() => {
-    if (status === 'idle' && token) {
+    if (status === 'idle' && (token || demoMode)) {
       void dispatch(loadOptimizerPlans());
     }
-  }, [dispatch, status, token]);
+  }, [demoMode, dispatch, status, token]);
 
   useEffect(() => {
     if (planId) {
@@ -153,7 +157,7 @@ function OptimizerPlanDetailPage() {
     return <RouteError status={400} message="缺少计划 ID" />;
   }
 
-  if ((status === 'loading' && plans.length === 0) || (status === 'idle' && !token)) {
+  if ((status === 'loading' && plans.length === 0) || (status === 'idle' && !token && !demoMode)) {
     return <LoadingIndicator message="正在加载优化计划详情..." />;
   }
 

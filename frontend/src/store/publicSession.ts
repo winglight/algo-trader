@@ -67,3 +67,10 @@ export const createPublicSession = (): { token: string; user: SessionUser } => (
   token: resolvePublicAccessToken(),
   user: createPublicSessionUser()
 });
+
+export const isPublicSessionToken = (token: string | null | undefined): boolean => {
+  if (token == null) {
+    return true;
+  }
+  return token === resolvePublicAccessToken();
+};

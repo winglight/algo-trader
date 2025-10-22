@@ -21,6 +21,16 @@ import {
   type ListOptimizerPlanCombinationOptions,
   type OptimizerPlanMutationParams
 } from '@services/optimizerApi';
+import {
+  getDemoOptimizerCombinationAggregate,
+  getDemoOptimizerPlanReports,
+  getDemoOptimizerPlans
+} from '@demo/optimizerData';
+import isDemoModeEnabled from '@utils/demoMode';
+import { isPublicSessionToken } from '@store/publicSession';
+
+const isPublicMode = (token: string | null | undefined): boolean =>
+  isDemoModeEnabled() || isPublicSessionToken(token);
 
 export const optimizerPlanServiceAdapters = {
   listPlans: listOptimizerPlans,
@@ -39,6 +49,9 @@ export const loadOptimizerPlans = createAsyncThunk<OptimizerPlan[], void, { stat
   'optimizerPlans/loadAll',
   async (_, thunkAPI) => {
     const token = thunkAPI.getState().auth.token;
+    if (isPublicMode(token)) {
+      return getDemoOptimizerPlans();
+    }
     if (!token) {
       throw new Error('缺少访问令牌，无法加载优化计划列表');
     }
@@ -52,6 +65,9 @@ export const createOptimizerPlanThunk = createAsyncThunk<
   { state: RootState }
 >('optimizerPlans/create', async (params, thunkAPI) => {
   const token = thunkAPI.getState().auth.token;
+  if (isPublicMode(token)) {
+    throw new Error('演示模式下不支持创建优化计划');
+  }
   if (!token) {
     throw new Error('缺少访问令牌，无法创建优化计划');
   }
@@ -69,6 +85,9 @@ export const updateOptimizerPlanThunk = createAsyncThunk<
   { state: RootState }
 >('optimizerPlans/update', async ({ planId, changes }, thunkAPI) => {
   const token = thunkAPI.getState().auth.token;
+  if (isPublicMode(token)) {
+    throw new Error('演示模式下不支持更新优化计划');
+  }
   if (!token) {
     throw new Error('缺少访问令牌，无法更新优化计划');
   }
@@ -77,7 +96,7 @@ export const updateOptimizerPlanThunk = createAsyncThunk<
 
 const ensureAuthToken = (thunkAPI: { getState: () => RootState }, message: string): string => {
   const token = thunkAPI.getState().auth.token;
-  if (!token) {
+  if (isPublicMode(token) || !token) {
     throw new Error(message);
   }
   return token;
@@ -99,6 +118,9 @@ export const deleteOptimizerPlanThunk = createAsyncThunk<
   { state: RootState }
 >('optimizerPlans/delete', async ({ planId }, thunkAPI) => {
   try {
+    if (isPublicMode(thunkAPI.getState().auth.token)) {
+      throw new Error('演示模式下不支持删除优化计划');
+    }
     const token = ensureAuthToken(thunkAPI, '缺少访问令牌，无法删除优化计划');
     const deleted = await optimizerPlanServiceAdapters.deletePlan(token, planId);
     if (!deleted) {
@@ -127,6 +149,9 @@ export const startOptimizerPlanThunk = createAsyncThunk<
   { state: RootState }
 >('optimizerPlans/start', async ({ planId }, thunkAPI) => {
   try {
+    if (isPublicMode(thunkAPI.getState().auth.token)) {
+      throw new Error('演示模式下不支持启动优化计划');
+    }
     const token = ensureAuthToken(thunkAPI, '缺少访问令牌，无法启动优化计划');
     const result = await optimizerPlanServiceAdapters.startPlan(token, planId);
     thunkAPI.dispatch(
@@ -152,6 +177,9 @@ export const stopOptimizerPlanThunk = createAsyncThunk<
   { state: RootState }
 >('optimizerPlans/stop', async ({ planId }, thunkAPI) => {
   try {
+    if (isPublicMode(thunkAPI.getState().auth.token)) {
+      throw new Error('演示模式下不支持停止优化计划');
+    }
     const token = ensureAuthToken(thunkAPI, '缺少访问令牌，无法停止优化计划');
     const result = await optimizerPlanServiceAdapters.stopPlan(token, planId);
     thunkAPI.dispatch(
@@ -177,6 +205,9 @@ export const stopOptimizerTaskThunk = createAsyncThunk<
   { state: RootState }
 >('optimizerPlans/stopTask', async ({ planId, taskId }, thunkAPI) => {
   const token = thunkAPI.getState().auth.token;
+  if (isPublicMode(token)) {
+    throw new Error('演示模式下不支持停止优化任务');
+  }
   if (!token) {
     throw new Error('缺少访问令牌，无法停止优化任务');
   }
@@ -193,6 +224,9 @@ export const runOptimizerPlanThunk = createAsyncThunk<
   { state: RootState }
 >('optimizerPlans/run', async ({ planId }, thunkAPI) => {
   try {
+    if (isPublicMode(thunkAPI.getState().auth.token)) {
+      throw new Error('演示模式下不支持执行优化计划');
+    }
     const token = ensureAuthToken(thunkAPI, '缺少访问令牌，无法执行优化计划');
     const result = await optimizerPlanServiceAdapters.runPlan(token, planId);
     thunkAPI.dispatch(
@@ -218,6 +252,9 @@ export const loadOptimizerPlanReports = createAsyncThunk<
   { state: RootState }
 >('optimizerPlans/loadReports', async ({ planId }, thunkAPI) => {
   const token = thunkAPI.getState().auth.token;
+  if (isPublicMode(token)) {
+    return { planId, reports: getDemoOptimizerPlanReports(planId) };
+  }
   if (!token) {
     throw new Error('缺少访问令牌，无法加载计划历史记录');
   }
@@ -261,11 +298,18 @@ export const loadOptimizerPlanCombinationAggregates = createAsyncThunk<
   LoadOptimizerPlanCombinationAggregatesParams,
   { state: RootState }
 >('optimizerPlans/loadCombinationAggregates', async (params, thunkAPI) => {
+  const { planId } = params;
   const token = thunkAPI.getState().auth.token;
+  if (isPublicMode(token)) {
+    const aggregate = getDemoOptimizerCombinationAggregate(planId);
+    if (!aggregate) {
+      throw new Error('演示数据中未找到对应的组合汇总');
+    }
+    return { planId, data: aggregate };
+  }
   if (!token) {
     throw new Error('缺少访问令牌，无法加载组合汇总数据');
   }
-  const { planId } = params;
   const data = await optimizerPlanServiceAdapters.listCombinationAggregates(
     token,
     planId,
