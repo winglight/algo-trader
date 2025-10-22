@@ -3066,7 +3066,11 @@ def test_account_proxy_routes() -> None:
         "fields": {
             "NetLiquidation": {"value": "100000", "currency": "USD"},
         },
-        "metrics": {"NetLiquidation": 100000.0},
+        "metrics": {
+            "NetLiquidation": 100000.0,
+            "RealizedPnL": 250.0,
+            "UnrealizedPnL": -40.0,
+        },
     }
     positions_payload = {
         "account": "DU123",
@@ -3121,6 +3125,8 @@ def test_account_proxy_routes() -> None:
         summary_response = client.get("/account/summary", headers=headers)
         assert summary_response.status_code == 200
         assert summary_response.json()["account"] == "DU123"
+        assert summary_response.json()["metrics"]["RealizedPnL"] == pytest.approx(250.0)
+        assert summary_response.json()["metrics"]["UnrealizedPnL"] == pytest.approx(-40.0)
         assert captured[0]["path"].endswith("/summary")
         assert captured[0]["params"] == {}
 
@@ -3188,6 +3194,47 @@ async def test_account_client_strips_account_suffix() -> None:
     response = await client.fetch_summary()
     assert response.account == "DU123"
     assert captured == ["/account/summary"]
+
+
+def test_account_proxy_forwards_pnl_metrics() -> None:
+    expected_metrics = {"RealizedPnL": 310.25, "UnrealizedPnL": -12.5}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/summary"):
+            return httpx.Response(
+                200,
+                json={
+                    "account": "DU321",
+                    "currency": "USD",
+                    "updated_at": "2024-05-02T00:00:00+00:00",
+                    "fields": {},
+                    "metrics": {
+                        "RealizedPnL": expected_metrics["RealizedPnL"],
+                        "UnrealizedPnL": expected_metrics["UnrealizedPnL"],
+                    },
+                },
+            )
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    resources = AppResources(
+        account_client=AccountServiceClient("http://account", transport=transport)
+    )
+    settings = AppSettings(account_service_url=None)
+    application = create_app(settings=settings, resources=resources)
+    with TestClient(application) as client:
+        token = _login_token(client)
+        headers = {"Authorization": f"Bearer {token}"}
+
+        response = client.get("/account/summary", headers=headers)
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["metrics"]["RealizedPnL"] == pytest.approx(
+            expected_metrics["RealizedPnL"]
+        )
+        assert payload["metrics"]["UnrealizedPnL"] == pytest.approx(
+            expected_metrics["UnrealizedPnL"]
+        )
 
 
 def test_account_proxy_error_response() -> None:
