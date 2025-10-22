@@ -125,17 +125,17 @@ class PubSubChannel:
                             if raw_data is None:
                                 continue
                             data = self._decoder(raw_data)
-                            if is_pattern and source_channel != channel:
-                                LOGGER.debug(
-                                    "Received message on %s via pattern %s: %s",
-                                    source_channel,
-                                    channel,
-                                    data,
-                                )
-                            else:
-                                LOGGER.debug(
-                                    "Received message on %s: %s", source_channel, data
-                                )
+                            # if is_pattern and source_channel != channel:
+                            #     LOGGER.debug(
+                            #         "Received message on %s via pattern %s: %s",
+                            #         source_channel,
+                            #         channel,
+                            #         data,
+                            #     )
+                            # else:
+                            #     LOGGER.debug(
+                            #         "Received message on %s: %s", source_channel, data
+                            #     )
                             yield data
                         break
                     except asyncio.CancelledError:  # pragma: no cover - cooperative cancel
