@@ -16,6 +16,7 @@ from .models import (
     OptimizerParameterSpace,
 )
 from .plan_store import OptimizerPlan, OptimizerPlanReport
+from .chunk_utils import normalise_chunk_payload
 
 __all__ = [
     "StrategyGenerationPayload",
@@ -46,6 +47,9 @@ __all__ = [
     "OptimizerStrategyCreation",
     "OptimizerTaskStopResponse",
     "OptimizerTaskDeleteResponse",
+    "OptimizerChunkStateModel",
+    "OptimizerChunkResultModel",
+    "OptimizerChunkStagingModel",
 ]
 
 
@@ -72,6 +76,139 @@ class ParameterSpaceModel(RootModel[Mapping[str, Sequence[Any]]]):
 def _empty_space() -> ParameterSpaceModel:
     return ParameterSpaceModel.model_validate({})
 
+
+def _load_chunk_state(value: Any) -> "OptimizerChunkStateModel | None":
+    if isinstance(value, OptimizerChunkStateModel):
+        return value
+    payload = normalise_chunk_payload(value)
+    if payload is None:
+        return None
+    return OptimizerChunkStateModel.model_validate(payload)
+
+
+class OptimizerChunkResultModel(BaseModel):
+    """Metadata describing a completed chunk result."""
+
+    best_parameters: Mapping[str, Any] = Field(default_factory=dict)
+    summary: Mapping[str, Any] = Field(default_factory=dict)
+    horizons: Mapping[str, Mapping[str, Any]] = Field(default_factory=dict)
+    samples: int | None = None
+    completed_at: datetime | None = None
+    combinations: Sequence[Mapping[str, Any]] = Field(default_factory=list)
+    combinations_uri: str | Sequence[str] | None = None
+
+    model_config = ConfigDict(extra="allow")
+
+    @field_validator("horizons", mode="before")
+    @classmethod
+    def _validate_horizons(cls, value: Any) -> Mapping[str, Mapping[str, Any]]:
+        if not isinstance(value, Mapping):
+            return {}
+        return {
+            str(horizon): dict(metrics)
+            for horizon, metrics in value.items()
+            if isinstance(metrics, Mapping)
+        }
+
+    @field_validator("combinations", mode="before")
+    @classmethod
+    def _validate_combinations(cls, value: Any) -> Sequence[Mapping[str, Any]]:
+        if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+            cleaned: list[Mapping[str, Any]] = []
+            for entry in value:
+                if isinstance(entry, Mapping):
+                    cleaned.append({str(key): val for key, val in entry.items()})
+            return cleaned
+        return []
+
+
+class OptimizerChunkStagingModel(BaseModel):
+    """Aggregated staging state for in-flight chunk processing."""
+
+    best_parameters: Mapping[str, Any] = Field(default_factory=dict)
+    summary: Mapping[str, Any] = Field(default_factory=dict)
+    horizons: Mapping[str, Mapping[str, Any]] = Field(default_factory=dict)
+    samples: int | None = None
+    combinations: Sequence[Mapping[str, Any]] = Field(default_factory=list)
+    combinations_uri: Sequence[str] | str | None = None
+
+    model_config = ConfigDict(extra="allow")
+
+    @field_validator("horizons", mode="before")
+    @classmethod
+    def _validate_horizons(cls, value: Any) -> Mapping[str, Mapping[str, Any]]:
+        if not isinstance(value, Mapping):
+            return {}
+        return {
+            str(horizon): dict(metrics)
+            for horizon, metrics in value.items()
+            if isinstance(metrics, Mapping)
+        }
+
+    @field_validator("combinations", mode="before")
+    @classmethod
+    def _validate_combinations(cls, value: Any) -> Sequence[Mapping[str, Any]]:
+        if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+            cleaned: list[Mapping[str, Any]] = []
+            for entry in value:
+                if isinstance(entry, Mapping):
+                    cleaned.append({str(key): val for key, val in entry.items()})
+            return cleaned
+        return []
+
+
+class OptimizerChunkStateModel(BaseModel):
+    """Structured representation of chunk execution state."""
+
+    count: int | None = None
+    completed: int | None = None
+    completed_chunks: Sequence[int] = Field(default_factory=list)
+    active: int | None = None
+    size: int | None = None
+    progress: Mapping[str, Mapping[str, Any]] = Field(default_factory=dict)
+    results: Mapping[str, OptimizerChunkResultModel] = Field(default_factory=dict)
+    staging: OptimizerChunkStagingModel | None = None
+
+    model_config = ConfigDict(extra="allow")
+
+    @field_validator("completed_chunks", mode="before")
+    @classmethod
+    def _validate_completed_chunks(cls, value: Any) -> Sequence[int]:
+        if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
+            return []
+        cleaned: list[int] = []
+        for entry in value:
+            try:
+                cleaned.append(int(entry))
+            except (TypeError, ValueError):
+                continue
+        return cleaned
+
+    @field_validator("progress", mode="before")
+    @classmethod
+    def _validate_progress(cls, value: Any) -> Mapping[str, Mapping[str, Any]]:
+        if not isinstance(value, Mapping):
+            return {}
+        cleaned: dict[str, Mapping[str, Any]] = {}
+        for key, entry in value.items():
+            if isinstance(entry, Mapping):
+                cleaned[str(key)] = dict(entry)
+        return cleaned
+
+    @field_validator("results", mode="before")
+    @classmethod
+    def _validate_results(cls, value: Any) -> Mapping[str, Mapping[str, Any]]:
+        if not isinstance(value, Mapping):
+            return {}
+        cleaned: dict[str, Mapping[str, Any]] = {}
+        for key, entry in value.items():
+            if isinstance(entry, Mapping):
+                cleaned[str(key)] = dict(entry)
+        return cleaned
+
+    @classmethod
+    def from_raw(cls, value: Any) -> "OptimizerChunkStateModel | None":
+        return _load_chunk_state(value)
 
 class OptimizerParameterSpaceModel(BaseModel):
     """Structured parameter space with shared and feature-specific ranges."""
@@ -165,13 +302,19 @@ class OptimizerJobResultModel(BaseModel):
     best_parameters: Mapping[str, Any]
     summary: Mapping[str, Any] = Field(default_factory=dict)
     horizons: Mapping[str, Mapping[str, Any]] = Field(default_factory=dict)
-    combinations: Sequence[Mapping[str, Any]] = Field(default_factory=list)
     combinations_uri: str | None = None
     samples: int
     completed_at: datetime
+    chunks: OptimizerChunkStateModel | None = None
 
     @classmethod
-    def from_domain(cls, result: OptimizerJobResult) -> "OptimizerJobResultModel":
+    def from_domain(
+        cls,
+        result: OptimizerJobResult,
+        *,
+        chunks: Any | None = None,
+    ) -> "OptimizerJobResultModel":
+        chunk_state = _load_chunk_state(chunks)
         return cls(
             best_parameters=dict(result.best_parameters),
             summary=dict(result.summary),
@@ -179,10 +322,10 @@ class OptimizerJobResultModel(BaseModel):
                 str(horizon): dict(values)
                 for horizon, values in result.horizons.items()
             },
-            combinations=[dict(entry) for entry in result.combinations],
             combinations_uri=result.combinations_uri,
             samples=result.samples,
             completed_at=result.completed_at,
+            chunks=chunk_state,
         )
 
 
@@ -202,14 +345,19 @@ class OptimizerJobModel(BaseModel):
     parameter_space: OptimizerParameterSpaceModel
     result: OptimizerJobResultModel | None = None
     error: str | None = None
+    chunks: OptimizerChunkStateModel | None = None
 
     @classmethod
     def from_snapshot(cls, snapshot: OptimizerJobSnapshot) -> "OptimizerJobModel":
-        result = (
-            OptimizerJobResultModel.from_domain(snapshot.result)
-            if snapshot.result is not None
-            else None
-        )
+        chunk_state = None
+        if isinstance(snapshot.metadata, Mapping):
+            chunk_state = _load_chunk_state(snapshot.metadata.get("_chunks"))
+        result = None
+        if snapshot.result is not None:
+            result = OptimizerJobResultModel.from_domain(
+                snapshot.result,
+                chunks=chunk_state,
+            )
         return cls(
             id=snapshot.id,
             legacy_job_id=snapshot.legacy_job_id,
@@ -226,6 +374,7 @@ class OptimizerJobModel(BaseModel):
             ),
             result=result,
             error=snapshot.error,
+            chunks=chunk_state,
         )
 
 
@@ -243,17 +392,25 @@ class OptimizerJobResultResponse(BaseModel):
     status: OptimizerJobStatus
     result: OptimizerJobResultModel
     error: str | None = None
+    chunks: OptimizerChunkStateModel | None = None
 
     @classmethod
     def from_snapshot(cls, snapshot: OptimizerJobSnapshot) -> "OptimizerJobResultResponse":
         if snapshot.result is None:
             raise ValueError("Snapshot does not contain a result")
+        chunk_state = None
+        if isinstance(snapshot.metadata, Mapping):
+            chunk_state = _load_chunk_state(snapshot.metadata.get("_chunks"))
         return cls(
             id=snapshot.id,
             plan_id=snapshot.plan_id,
             status=snapshot.status,
-            result=OptimizerJobResultModel.from_domain(snapshot.result),
+            result=OptimizerJobResultModel.from_domain(
+                snapshot.result,
+                chunks=chunk_state,
+            ),
             error=snapshot.error,
+            chunks=chunk_state,
         )
 
 
@@ -407,18 +564,44 @@ class OptimizerPlanReportModel(BaseModel):
     report: Mapping[str, Any] | None = None
     runtime: Mapping[str, Any] | None = None
     message: str | None = None
+    chunks: OptimizerChunkStateModel | None = None
 
     @classmethod
     def from_domain(cls, report: OptimizerPlanReport) -> "OptimizerPlanReportModel":
+        report_payload = dict(report.report) if report.report else None
+        runtime_payload = dict(report.runtime) if report.runtime else None
+
+        chunk_state = None
+        if runtime_payload and "chunks" in runtime_payload:
+            chunk_state = _load_chunk_state(runtime_payload.get("chunks"))
+        if chunk_state is None and report_payload and "chunks" in report_payload:
+            chunk_state = _load_chunk_state(report_payload.get("chunks"))
+        if chunk_state is not None:
+            chunk_dump = chunk_state.model_dump(mode="json")
+            if runtime_payload and "chunks" in runtime_payload:
+                runtime_payload["chunks"] = chunk_dump
+            if report_payload and "chunks" in report_payload:
+                report_payload["chunks"] = chunk_dump
+        else:
+            if runtime_payload and "chunks" in runtime_payload:
+                normalised_runtime = normalise_chunk_payload(runtime_payload.get("chunks"))
+                if normalised_runtime is not None:
+                    runtime_payload["chunks"] = normalised_runtime
+            if report_payload and "chunks" in report_payload:
+                normalised_report = normalise_chunk_payload(report_payload.get("chunks"))
+                if normalised_report is not None:
+                    report_payload["chunks"] = normalised_report
+
         return cls(
             task_id=report.task_id,
             state=report.state,
             job_id=report.job_id,
             created_at=report.created_at,
             completed_at=report.completed_at,
-            report=dict(report.report) if report.report else None,
-            runtime=dict(report.runtime) if report.runtime else None,
+            report=report_payload,
+            runtime=runtime_payload,
             message=report.message,
+            chunks=chunk_state,
         )
 
 
