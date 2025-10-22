@@ -32,7 +32,8 @@ assert(
 );
 
 const calendarCells = buildMonthCells({
-  month: '2024-05',
+  year: 2024,
+  month: 5,
   days: [
     { date: '2024-05-01', pnl: 1200 },
     { date: '2024-05-03', pnl: -400 }
@@ -50,5 +51,11 @@ if (thirdDay?.type === 'day') {
   assertEqual(thirdDay.day, 3, 'Third calendar entry should map to day 3');
   assertEqual(thirdDay.pnl, -400, 'Day 3 PnL should match the provided value');
 }
+
+assertEqual(
+  calendarCells.length % 7,
+  0,
+  'Calendar grid should contain a multiple of seven cells to fill the grid rows'
+);
 
 console.log('Strategy visual utils tests passed');
