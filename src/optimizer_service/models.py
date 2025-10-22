@@ -198,6 +198,11 @@ class OptimizerTaskDefinition:
     enqueued_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     id: str = ""
     job_id: str | None = None
+    chunk_index: int | None = None
+    chunk_count: int | None = None
+    combinations: Sequence[Mapping[str, Any]] | None = None
+    combination_start: int | None = None
+    combination_stop: int | None = None
 
     def to_payload(self) -> dict[str, Any]:
         """Convert the task definition into a serialisable mapping."""
@@ -218,6 +223,16 @@ class OptimizerTaskDefinition:
             payload.setdefault("job_id", self.job_id)
         else:
             payload.setdefault("job_id", identifier)
+        if self.chunk_index is not None:
+            payload["chunk_index"] = int(self.chunk_index)
+        if self.chunk_count is not None:
+            payload["chunk_count"] = int(self.chunk_count)
+        if self.combinations is not None:
+            payload["combinations"] = [dict(entry) for entry in self.combinations]
+        if self.combination_start is not None:
+            payload["combination_start"] = int(self.combination_start)
+        if self.combination_stop is not None:
+            payload["combination_stop"] = int(self.combination_stop)
         return payload
 
     def __post_init__(self) -> None:
@@ -227,6 +242,32 @@ class OptimizerTaskDefinition:
             self.id = str(self.job_id)
         if self.job_id and not self.legacy_job_id:
             self.legacy_job_id = str(self.job_id)
+        if self.chunk_index is not None:
+            try:
+                self.chunk_index = int(self.chunk_index)
+            except (TypeError, ValueError):
+                self.chunk_index = None
+        if self.chunk_count is not None:
+            try:
+                self.chunk_count = int(self.chunk_count)
+            except (TypeError, ValueError):
+                self.chunk_count = None
+        if self.combination_start is not None:
+            try:
+                self.combination_start = int(self.combination_start)
+            except (TypeError, ValueError):
+                self.combination_start = None
+        if self.combination_stop is not None:
+            try:
+                self.combination_stop = int(self.combination_stop)
+            except (TypeError, ValueError):
+                self.combination_stop = None
+        if self.combinations is not None:
+            cleaned: list[Mapping[str, Any]] = []
+            for entry in self.combinations:
+                if isinstance(entry, Mapping):
+                    cleaned.append(dict(entry))
+            self.combinations = cleaned
 
     @classmethod
     def from_payload(cls, payload: Mapping[str, Any]) -> "OptimizerTaskDefinition":
@@ -271,7 +312,72 @@ class OptimizerTaskDefinition:
             legacy_job_id=str(legacy) if legacy is not None else None,
             enqueued_at=enqueued_at,
             job_id=str(payload.get("job_id")) if payload.get("job_id") is not None else None,
+            chunk_index=(
+                int(payload["chunk_index"])
+                if "chunk_index" in payload and payload["chunk_index"] is not None
+                else None
+            ),
+            chunk_count=(
+                int(payload["chunk_count"])
+                if "chunk_count" in payload and payload["chunk_count"] is not None
+                else None
+            ),
+            combinations=[
+                dict(entry)
+                for entry in payload.get("combinations", [])
+                if isinstance(entry, Mapping)
+            ]
+            if isinstance(payload.get("combinations"), Sequence)
+            else None,
+            combination_start=(
+                int(payload["combination_start"])
+                if "combination_start" in payload
+                and payload["combination_start"] is not None
+                else None
+            ),
+            combination_stop=(
+                int(payload["combination_stop"])
+                if "combination_stop" in payload
+                and payload["combination_stop"] is not None
+                else None
+            ),
         )
+
+    def iter_parameter_combinations(self) -> Iterable[ParameterCombination]:
+        """Yield parameter combinations defined for this task."""
+
+        if self.combinations:
+            for entry in self.combinations:
+                if not isinstance(entry, Mapping):
+                    continue
+                params_payload = entry.get("parameters")
+                if isinstance(params_payload, Mapping):
+                    params = dict(params_payload)
+                else:
+                    params = {
+                        str(key): value
+                        for key, value in entry.items()
+                        if key not in {"index", "chunk", "chunks", "parameters"}
+                    }
+                feature = entry.get("feature")
+                if feature is None:
+                    feature = params.get("feature")
+                if feature is not None:
+                    params.setdefault("feature", feature)
+                yield ParameterCombination(
+                    feature=None if feature is None else str(feature),
+                    parameters=params,
+                )
+            return
+
+        start = 0 if self.combination_start is None else max(0, int(self.combination_start))
+        stop = self.combination_stop
+        for index, combo in enumerate(self.parameter_space.iter_combinations()):
+            if index < start:
+                continue
+            if stop is not None and index >= stop:
+                break
+            yield combo
 
 
 @dataclass(slots=True)

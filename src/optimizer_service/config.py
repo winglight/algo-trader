@@ -44,6 +44,8 @@ class OptimizerServiceSettings:
     )
     worker_concurrency: int = 1
     worker_poll_interval: float = 0.2
+    chunk_combination_threshold: int = 400
+    chunk_max_combinations: int = 200
     ui_enabled: bool = True
     ui_index_path: str = "/"
     ui_compare_path: str = "/compare"
@@ -146,6 +148,8 @@ def load_optimizer_example_defaults() -> dict[str, str]:
         "OPTIMIZER_QUEUE_MAX_DELAY": retry_defaults.max_delay,
         "OPTIMIZER_WORKER_CONCURRENCY": defaults.worker_concurrency,
         "OPTIMIZER_WORKER_POLL_INTERVAL": defaults.worker_poll_interval,
+        "OPTIMIZER_CHUNK_COMBINATION_THRESHOLD": defaults.chunk_combination_threshold,
+        "OPTIMIZER_CHUNK_MAX_COMBINATIONS": defaults.chunk_max_combinations,
         "OPTIMIZER_UI_ENABLED": defaults.ui_enabled,
         "OPTIMIZER_UI_INDEX_PATH": defaults.ui_index_path,
         "OPTIMIZER_UI_COMPARE_PATH": defaults.ui_compare_path,
@@ -290,6 +294,18 @@ def load_optimizer_service_settings(
         default=defaults.worker_poll_interval,
     )
 
+    chunk_combination_threshold = _coerce_int(
+        env_map.get("OPTIMIZER_CHUNK_COMBINATION_THRESHOLD"),
+        default=defaults.chunk_combination_threshold,
+    )
+    chunk_max_combinations = max(
+        1,
+        _coerce_int(
+            env_map.get("OPTIMIZER_CHUNK_MAX_COMBINATIONS"),
+            default=defaults.chunk_max_combinations,
+        ),
+    )
+
     ui_enabled = _coerce_bool(
         env_map.get("OPTIMIZER_UI_ENABLED"), default=defaults.ui_enabled
     )
@@ -337,6 +353,8 @@ def load_optimizer_service_settings(
         queue_settings=queue_settings,
         worker_concurrency=max(1, worker_concurrency),
         worker_poll_interval=max(0.01, worker_poll_interval),
+        chunk_combination_threshold=max(0, chunk_combination_threshold),
+        chunk_max_combinations=chunk_max_combinations,
         ui_enabled=ui_enabled,
         ui_index_path=ui_index_path,
         ui_compare_path=ui_compare_path,
