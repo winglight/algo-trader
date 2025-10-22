@@ -68,8 +68,25 @@ const createStrategyItem = (overrides: Partial<StrategyItem> & { id: string }): 
 
 const waitForMicrotask = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-const createBaseRootState = (): RootState =>
-  ({
+const createBaseRootState = (): RootState => {
+  const basePerformanceSnapshot = {
+    summary: { totalPnl: 420 },
+    orders: [],
+    totalOrders: 0,
+    page: 2,
+    pageSize: 25,
+    hasNext: false,
+    updatedAt: '2024-05-01T00:00:00Z',
+    period: 'month',
+    charts: {
+      cumulativePnl: [],
+      drawdown: [],
+      distribution: [],
+      winLoss: []
+    },
+    calendar: null
+  };
+  return {
     strategies: {
       items: [
         createStrategyItem({
@@ -78,7 +95,8 @@ const createBaseRootState = (): RootState =>
           status: 'running',
           mode: 'live',
           triggerCount: 4,
-          lastTriggeredAt: '2024-05-01T00:00:00Z'
+          lastTriggeredAt: '2024-05-01T00:00:00Z',
+          performanceSnapshot: basePerformanceSnapshot
         })
       ],
       status: 'succeeded',
@@ -86,23 +104,7 @@ const createBaseRootState = (): RootState =>
       selectedId: 'alpha-id',
       metrics: { 'alpha-id': null },
       performance: {
-        'alpha-id': {
-          summary: { totalPnl: 420 },
-          orders: [],
-          totalOrders: 0,
-          page: 2,
-          pageSize: 25,
-          hasNext: false,
-          updatedAt: '2024-05-01T00:00:00Z',
-          period: 'month',
-          charts: {
-            cumulativePnl: [],
-            drawdown: [],
-            distribution: [],
-            winLoss: []
-          },
-          calendar: null
-        }
+        'alpha-id': basePerformanceSnapshot
       },
       operations: {},
       fallbackMode: 'websocket',
@@ -130,20 +132,28 @@ const createBaseRootState = (): RootState =>
       candlesError: {},
       candlesRequest: { 'alpha-id': { interval: '5m', dom: true, trend: false } }
     }
-  } as unknown as RootState);
+  } as unknown as RootState;
+};
 
 const recordDispatch = (state: RootState, actions: RecordedAction[]): ((action: unknown) => void) => {
   const reduceStrategies = (action: RecordedAction) => {
     switch (action.type) {
       case 'strategies/updateStrategyStatus': {
         const payload = action.payload as { id: string; changes: Partial<StrategyItem> };
+        const sanitizedChanges: Partial<StrategyItem> = { ...payload.changes };
+        if (sanitizedChanges.performanceSnapshot === null) {
+          delete sanitizedChanges.performanceSnapshot;
+        }
+        if (sanitizedChanges.metricsSnapshot === null) {
+          delete sanitizedChanges.metricsSnapshot;
+        }
         const index = state.strategies.items.findIndex((item) => item.id === payload.id);
         if (index === -1) {
-          state.strategies.items.push(createStrategyItem({ id: payload.id, ...payload.changes }));
+          state.strategies.items.push(createStrategyItem({ id: payload.id, ...sanitizedChanges }));
         } else {
           state.strategies.items[index] = createStrategyItem({
             ...state.strategies.items[index],
-            ...payload.changes,
+            ...sanitizedChanges,
             id: payload.id
           });
         }
@@ -313,6 +323,13 @@ const createCloseEvent = (code: number): CloseEventLike => ({ code, wasClean: fa
         metrics_updated_at: '2024-05-01T00:01:00Z'
       }
     })
+  );
+
+  const strategyAfterStatus = state.strategies.items.find((item) => item.id === 'alpha-id');
+  assertDeepEqual(
+    strategyAfterStatus?.performanceSnapshot?.summary,
+    { totalPnl: 420 },
+    'status updates without performance data should preserve existing summary'
   );
 
   await waitForMicrotask();

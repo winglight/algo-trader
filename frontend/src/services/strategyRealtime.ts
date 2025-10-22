@@ -345,7 +345,17 @@ export class StrategyRealtimeClient {
 
     const { id: mappedId, ...rest } = mapped;
     const targetId = mappedId || id;
-    this.dispatch(updateStrategyStatus({ id: targetId, changes: rest as Partial<StrategyItem> }));
+    const updates: Partial<StrategyItem> = { ...rest };
+    const hasPerformancePayload =
+      payload.performance && typeof payload.performance === 'object';
+    if (!hasPerformancePayload) {
+      delete updates.performanceSnapshot;
+    }
+    const hasMetricsPayload = payload.metrics && typeof payload.metrics === 'object';
+    if (!hasMetricsPayload) {
+      delete updates.metricsSnapshot;
+    }
+    this.dispatch(updateStrategyStatus({ id: targetId, changes: updates }));
     if (mapped.metricsSnapshot) {
       this.dispatch(setStrategyMetrics({ id: targetId, metrics: mapped.metricsSnapshot }));
     }

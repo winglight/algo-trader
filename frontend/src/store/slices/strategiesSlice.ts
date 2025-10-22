@@ -175,14 +175,21 @@ const strategiesSlice = createSlice({
       state,
       action: PayloadAction<{ id: string; changes: Partial<StrategyItem> }>
     ) {
+      const sanitizedChanges: Partial<StrategyItem> = { ...action.payload.changes };
+      if (sanitizedChanges.performanceSnapshot === null) {
+        delete sanitizedChanges.performanceSnapshot;
+      }
+      if (sanitizedChanges.metricsSnapshot === null) {
+        delete sanitizedChanges.metricsSnapshot;
+      }
       const index = state.items.findIndex((strategy) => strategy.id === action.payload.id);
       if (index === -1) {
-        state.items.push(createStrategyItem({ id: action.payload.id, ...action.payload.changes }));
+        state.items.push(createStrategyItem({ id: action.payload.id, ...sanitizedChanges }));
         return;
       }
       state.items[index] = mergeStrategyItem(state.items[index], {
         id: action.payload.id,
-        ...action.payload.changes
+        ...sanitizedChanges
       });
     },
     selectStrategy(state, action: PayloadAction<string | null>) {
