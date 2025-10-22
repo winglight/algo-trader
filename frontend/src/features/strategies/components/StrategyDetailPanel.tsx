@@ -682,11 +682,41 @@ const CandlestickChart = ({ snapshot }: { snapshot: StrategyCandlesSnapshot | nu
   const width = 100;
   const height = 100;
   const barWidth = Math.max(0.4, 60 / candles.length);
+  const parsedCandles = candles.map((candle, index) => {
+    const parsedTimestamp = Date.parse(candle.timestamp);
+    return {
+      candle,
+      index,
+      timestampMs: Number.isFinite(parsedTimestamp) ? parsedTimestamp : null
+    };
+  });
+  const candleTimestamps = parsedCandles
+    .map((entry) => entry.timestampMs)
+    .filter((value): value is number => value != null);
+  const defaultRange = Math.max(candles.length - 1, 1);
+  const minTimestamp = candleTimestamps.length ? Math.min(...candleTimestamps) : 0;
+  const maxTimestamp = candleTimestamps.length ? Math.max(...candleTimestamps) : defaultRange;
+  const timestampRange = Math.max(maxTimestamp - minTimestamp, 1);
+  const widthAvailable = Math.max(width - barWidth, 0);
+  const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
+  const computeX = (timestampMs: number | null, fallbackIndex: number) => {
+    const fallbackPosition =
+      barWidth / 2 + ((fallbackIndex / defaultRange) * widthAvailable || 0);
+    if (!candleTimestamps.length || timestampMs == null) {
+      return clamp(fallbackPosition, barWidth / 2, width - barWidth / 2);
+    }
+    const normalized = (timestampMs - minTimestamp) / timestampRange;
+    const scaled = barWidth / 2 + normalized * widthAvailable;
+    return clamp(scaled, barWidth / 2, width - barWidth / 2);
+  };
+
+  const arrowHalfWidth = Math.max(1.5, barWidth * 0.45);
+  const arrowHeight = Math.max(6, barWidth * 1.5);
 
   return (
     <svg className={styles.candlestickChart} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none">
-      {candles.map((candle, index) => {
-        const x = (index / candles.length) * width + barWidth / 2;
+      {parsedCandles.map(({ candle, index, timestampMs }) => {
+        const x = computeX(timestampMs, index);
         const highY = height - ((candle.high - minLow) / range) * height;
         const lowY = height - ((candle.low - minLow) / range) * height;
         const openY = height - ((candle.open - minLow) / range) * height;
@@ -706,6 +736,75 @@ const CandlestickChart = ({ snapshot }: { snapshot: StrategyCandlesSnapshot | nu
               fill={color}
               opacity={0.8}
             />
+          </g>
+        );
+      })}
+      {snapshot.signals?.map((signal, index) => {
+        const normalizedSide =
+          typeof signal.side === 'string' ? signal.side.trim().toLowerCase() : '';
+        if (!['buy', 'sell', 'open'].includes(normalizedSide)) {
+          return null;
+        }
+        const parsedSignalTimestamp = Date.parse(signal.timestamp);
+        const signalTimestampMs = Number.isFinite(parsedSignalTimestamp)
+          ? parsedSignalTimestamp
+          : null;
+        const fallbackIndex = (() => {
+          if (!candleTimestamps.length || signalTimestampMs == null) {
+            return Math.min(index, candles.length - 1);
+          }
+          let closestIndex = 0;
+          let smallestDelta = Number.POSITIVE_INFINITY;
+          for (const entry of parsedCandles) {
+            if (entry.timestampMs == null) {
+              continue;
+            }
+            const delta = Math.abs(entry.timestampMs - signalTimestampMs);
+            if (delta < smallestDelta) {
+              smallestDelta = delta;
+              closestIndex = entry.index;
+            }
+          }
+          return closestIndex;
+        })();
+        const x = computeX(signalTimestampMs, fallbackIndex);
+        const priceY = height - ((signal.price - minLow) / range) * height;
+        const tipY = clamp(priceY, 2, height - 2);
+        const pnl = signal.pnl ?? null;
+        const fillColor =
+          pnl === null
+            ? '#2f80ed'
+            : pnl > 0
+              ? '#27ae60'
+              : pnl < 0
+                ? '#eb5757'
+                : '#2f80ed';
+        let points: string | null = null;
+        if (normalizedSide === 'buy') {
+          const baseY = clamp(tipY + arrowHeight, 0, height);
+          points = `${x},${tipY} ${x - arrowHalfWidth},${baseY} ${x + arrowHalfWidth},${baseY}`;
+        } else if (normalizedSide === 'sell') {
+          const baseY = clamp(tipY - arrowHeight, 0, height);
+          points = `${x},${tipY} ${x - arrowHalfWidth},${baseY} ${x + arrowHalfWidth},${baseY}`;
+        } else if (normalizedSide === 'open') {
+          const topY = clamp(tipY - arrowHeight / 2, 0, height);
+          const bottomY = clamp(tipY + arrowHeight / 2, 0, height);
+          points = `${x},${topY} ${x - arrowHalfWidth},${tipY} ${x},${bottomY} ${x + arrowHalfWidth},${tipY}`;
+        }
+        if (!points) {
+          return null;
+        }
+        const timestampLabelDate = new Date(signal.timestamp);
+        const timestampLabel = Number.isNaN(timestampLabelDate.getTime())
+          ? signal.timestamp
+          : timestampLabelDate.toLocaleString('zh-CN', { hour12: false });
+        const priceLabel = formatNumber(signal.price, 2);
+        const pnlLabel = signal.pnl == null ? '—' : formatCurrency(signal.pnl);
+        const label = `${timestampLabel} ${signal.side} @ ${priceLabel} (PnL: ${pnlLabel})`;
+        return (
+          <g key={`${signal.timestamp}-${index}`} role="img" aria-label={label}>
+            <title>{label}</title>
+            <polygon points={points} fill={fillColor} stroke={fillColor} strokeWidth={0.4} opacity={0.9} />
           </g>
         );
       })}
