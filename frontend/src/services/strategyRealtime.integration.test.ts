@@ -235,7 +235,7 @@ const dependenciesFactory = () => {
 
 const createCloseEvent = (code: number): CloseEventLike => ({ code, wasClean: false });
 
-(async () => {
+const runSelectedStrategyRefreshScenario = async () => {
   const actions: RecordedAction[] = [];
   const state = createBaseRootState();
   const { subscribeWebSocket, subscribeInvocations } = dependenciesFactory();
@@ -406,5 +406,132 @@ const createCloseEvent = (code: number): CloseEventLike => ({ code, wasClean: fa
     },
     'state should persist refreshed candles snapshot'
   );
+};
+
+const runDashboardModalRefreshScenario = async () => {
+  const actions: RecordedAction[] = [];
+  const state = createBaseRootState();
+  state.strategies.selectedId = null;
+  state.strategies.items.push(
+    createStrategyItem({
+      id: 'beta-id',
+      name: 'Beta',
+      status: 'running',
+      mode: 'live',
+      performanceSnapshot: null,
+      metricsSnapshot: null
+    })
+  );
+  const basePerformance = {
+    summary: { totalPnl: 120 },
+    orders: [],
+    totalOrders: 0,
+    page: 1,
+    pageSize: 50,
+    hasNext: false,
+    updatedAt: '2024-05-01T00:00:00Z',
+    period: 'day',
+    charts: { cumulativePnl: [], drawdown: [], distribution: [], winLoss: [] },
+    calendar: null
+  };
+  state.strategies.performance['beta-id'] = basePerformance as never;
+  state.strategies.details['beta-id'] = null as never;
+
+  const { subscribeWebSocket, subscribeInvocations } = dependenciesFactory();
+  let performanceCalls = 0;
+
+  const client = new StrategyRealtimeClient({
+    dispatch: recordDispatch(state, actions) as never,
+    tokenProvider: () => 'token-123',
+    stateProvider: () => state,
+    dependencies: {
+      subscribeWebSocket,
+      getStrategyPerformanceSnapshot: async () => {
+        performanceCalls += 1;
+        return {
+          performance: {
+            summary: { totalPnl: 360 },
+            orders: [],
+            totalOrders: 0,
+            page: 1,
+            pageSize: 50,
+            hasNext: false,
+            updatedAt: '2024-05-01T00:02:00Z',
+            period: 'day',
+            charts: {
+              cumulativePnl: [
+                { timestamp: '2024-05-01T00:00:00Z', value: 0 },
+                { timestamp: '2024-05-01T00:01:00Z', value: 240 }
+              ],
+              drawdown: [],
+              distribution: [],
+              winLoss: []
+            },
+            calendar: null
+          },
+          metrics: null
+        };
+      },
+      getStrategyCandlesSnapshot: async () => {
+        throw new Error('candles should not be fetched when no request exists');
+      },
+      getStrategyMetricsSnapshot: async () => null,
+      listStrategiesMapped: async () => state.strategies.items
+    }
+  });
+
+  await client.connect();
+  const subscription = subscribeInvocations[0];
+  subscription.onOpen?.(undefined);
+
+  subscription.onMessage?.(
+    JSON.stringify({
+      type: 'event',
+      event: 'strategy.status',
+      payload: {
+        id: 'beta-id',
+        strategy_id: 'beta',
+        metrics_updated_at: '2024-05-01T00:02:00Z'
+      }
+    })
+  );
+
+  await waitForMicrotask();
+  await waitForMicrotask();
+
+  assert(performanceCalls === 1, 'detail modal should trigger performance refresh without selection');
+
+  const modalPerformance = state.strategies.performance['beta-id'];
+  assertDeepEqual(
+    modalPerformance,
+    {
+      summary: { totalPnl: 360 },
+      orders: [],
+      totalOrders: 0,
+      page: 1,
+      pageSize: 50,
+      hasNext: false,
+      updatedAt: '2024-05-01T00:02:00Z',
+      period: 'day',
+      charts: {
+        cumulativePnl: [
+          { timestamp: '2024-05-01T00:00:00Z', value: 0 },
+          { timestamp: '2024-05-01T00:01:00Z', value: 240 }
+        ],
+        drawdown: [],
+        distribution: [],
+        winLoss: []
+      },
+      calendar: null
+    },
+    'modal performance should be replaced with refreshed snapshot'
+  );
+
+  await client.disconnect();
+};
+
+(async () => {
+  await runSelectedStrategyRefreshScenario();
+  await runDashboardModalRefreshScenario();
   console.log('Strategy realtime integration tests passed');
 })();
