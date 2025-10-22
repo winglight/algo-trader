@@ -14,8 +14,10 @@ import type {
   StrategyPerformancePoint,
   StrategyDistributionPoint,
   StrategyPnLCalendar,
-  StrategyCandlesSnapshot
+  StrategyCandlesSnapshot,
+  MarketBar
 } from '@features/dashboard/types';
+import CandlestickChart from '@features/dashboard/components/CandlestickChart';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import {
   loadStrategyPerformance,
@@ -689,149 +691,7 @@ const WinLossSummary = ({ data }: { data: StrategyDistributionPoint[] }) => {
   );
 };
 
-const CandlestickChart = ({ snapshot }: { snapshot: StrategyCandlesSnapshot | null }) => {
-  if (!snapshot?.candles.length) {
-    return <div className={styles.chartPlaceholderLarge}>暂无蜡烛数据。</div>;
-  }
-  const candles = snapshot.candles;
-  const highs = candles.map((candle) => candle.high);
-  const lows = candles.map((candle) => candle.low);
-  const maxHigh = Math.max(...highs);
-  const minLow = Math.min(...lows);
-  const range = maxHigh - minLow || 1;
-  const width = 100;
-  const height = 100;
-  const barWidth = Math.max(0.4, 60 / candles.length);
-  const parsedCandles = candles.map((candle, index) => {
-    const parsedTimestamp = Date.parse(candle.timestamp);
-    return {
-      candle,
-      index,
-      timestampMs: Number.isFinite(parsedTimestamp) ? parsedTimestamp : null
-    };
-  });
-  const candleTimestamps = parsedCandles
-    .map((entry) => entry.timestampMs)
-    .filter((value): value is number => value != null);
-  const defaultRange = Math.max(candles.length - 1, 1);
-  const minTimestamp = candleTimestamps.length ? Math.min(...candleTimestamps) : 0;
-  const maxTimestamp = candleTimestamps.length ? Math.max(...candleTimestamps) : defaultRange;
-  const timestampRange = Math.max(maxTimestamp - minTimestamp, 1);
-  const widthAvailable = Math.max(width - barWidth, 0);
-  const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
-  const computeX = (timestampMs: number | null, fallbackIndex: number) => {
-    const fallbackPosition =
-      barWidth / 2 + ((fallbackIndex / defaultRange) * widthAvailable || 0);
-    if (!candleTimestamps.length || timestampMs == null) {
-      return clamp(fallbackPosition, barWidth / 2, width - barWidth / 2);
-    }
-    const normalized = (timestampMs - minTimestamp) / timestampRange;
-    const scaled = barWidth / 2 + normalized * widthAvailable;
-    return clamp(scaled, barWidth / 2, width - barWidth / 2);
-  };
-
-  const arrowHalfWidth = Math.max(1.5, barWidth * 0.45);
-  const arrowHeight = Math.max(6, barWidth * 1.5);
-
-  return (
-    <svg className={styles.candlestickChart} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none">
-      {parsedCandles.map(({ candle, index, timestampMs }) => {
-        const x = computeX(timestampMs, index);
-        const highY = height - ((candle.high - minLow) / range) * height;
-        const lowY = height - ((candle.low - minLow) / range) * height;
-        const openY = height - ((candle.open - minLow) / range) * height;
-        const closeY = height - ((candle.close - minLow) / range) * height;
-        const bullish = candle.close >= candle.open;
-        const color = bullish ? '#2f80ed' : '#eb5757';
-        const bodyTop = Math.min(openY, closeY);
-        const bodyHeight = Math.max(Math.abs(closeY - openY), 0.5);
-        return (
-          <g key={`${candle.timestamp}-${index}`}>
-            <line x1={x} x2={x} y1={highY} y2={lowY} stroke={color} strokeWidth={0.8} />
-            <rect
-              x={x - barWidth / 2}
-              y={bodyTop}
-              width={barWidth}
-              height={bodyHeight}
-              fill={color}
-              opacity={0.8}
-            />
-          </g>
-        );
-      })}
-      {snapshot.signals?.map((signal, index) => {
-        const normalizedSide =
-          typeof signal.side === 'string' ? signal.side.trim().toLowerCase() : '';
-        if (!['buy', 'sell', 'open'].includes(normalizedSide)) {
-          return null;
-        }
-        const parsedSignalTimestamp = Date.parse(signal.timestamp);
-        const signalTimestampMs = Number.isFinite(parsedSignalTimestamp)
-          ? parsedSignalTimestamp
-          : null;
-        const fallbackIndex = (() => {
-          if (!candleTimestamps.length || signalTimestampMs == null) {
-            return Math.min(index, candles.length - 1);
-          }
-          let closestIndex = 0;
-          let smallestDelta = Number.POSITIVE_INFINITY;
-          for (const entry of parsedCandles) {
-            if (entry.timestampMs == null) {
-              continue;
-            }
-            const delta = Math.abs(entry.timestampMs - signalTimestampMs);
-            if (delta < smallestDelta) {
-              smallestDelta = delta;
-              closestIndex = entry.index;
-            }
-          }
-          return closestIndex;
-        })();
-        const x = computeX(signalTimestampMs, fallbackIndex);
-        const priceY = height - ((signal.price - minLow) / range) * height;
-        const tipY = clamp(priceY, 2, height - 2);
-        const pnl = signal.pnl ?? null;
-        const fillColor =
-          pnl === null
-            ? '#2f80ed'
-            : pnl > 0
-              ? '#27ae60'
-              : pnl < 0
-                ? '#eb5757'
-                : '#2f80ed';
-        let points: string | null = null;
-        if (normalizedSide === 'buy') {
-          const baseY = clamp(tipY + arrowHeight, 0, height);
-          points = `${x},${tipY} ${x - arrowHalfWidth},${baseY} ${x + arrowHalfWidth},${baseY}`;
-        } else if (normalizedSide === 'sell') {
-          const baseY = clamp(tipY - arrowHeight, 0, height);
-          points = `${x},${tipY} ${x - arrowHalfWidth},${baseY} ${x + arrowHalfWidth},${baseY}`;
-        } else if (normalizedSide === 'open') {
-          const topY = clamp(tipY - arrowHeight / 2, 0, height);
-          const bottomY = clamp(tipY + arrowHeight / 2, 0, height);
-          points = `${x},${topY} ${x - arrowHalfWidth},${tipY} ${x},${bottomY} ${x + arrowHalfWidth},${tipY}`;
-        }
-        if (!points) {
-          return null;
-        }
-        const timestampLabelDate = new Date(signal.timestamp);
-        const timestampLabel = Number.isNaN(timestampLabelDate.getTime())
-          ? signal.timestamp
-          : timestampLabelDate.toLocaleString('zh-CN', { hour12: false });
-        const priceLabel = formatNumber(signal.price, 2);
-        const pnlLabel = signal.pnl == null ? '—' : formatCurrency(signal.pnl);
-        const label = `${timestampLabel} ${signal.side} @ ${priceLabel} (PnL: ${pnlLabel})`;
-        return (
-          <g key={`${signal.timestamp}-${index}`} role="img" aria-label={label}>
-            <title>{label}</title>
-            <polygon points={points} fill={fillColor} stroke={fillColor} strokeWidth={0.4} opacity={0.9} />
-          </g>
-        );
-      })}
-    </svg>
-  );
-};
-
+  
 const deriveReferenceDate = (
   period: string,
   calendar: StrategyPnLCalendar | null
@@ -978,8 +838,6 @@ function StrategyDetailPanel({
   const [activeTab, setActiveTab] = useState<DetailTab>(initialTab);
   const [selectedPeriod, setSelectedPeriod] = useState<string>('day');
   const [candlesInterval, setCandlesInterval] = useState<string>('5m');
-  const [candlesIncludeDom, setCandlesIncludeDom] = useState<boolean>(false);
-  const [candlesIncludeTrend, setCandlesIncludeTrend] = useState<boolean>(true);
   const [resubscribePending, setResubscribePending] = useState<boolean>(false);
   const [ordersPage, setOrdersPage] = useState<number>(1);
   const [loadedRisk, setLoadedRisk] = useState<boolean>(false);
@@ -1054,6 +912,54 @@ function StrategyDetailPanel({
   const candlesError = useAppSelector((state) =>
     strategy?.id ? state.strategies.candlesError[strategy.id] : undefined
   );
+  const candlesRequestState = useAppSelector((state) =>
+    strategy?.id ? state.strategies.candlesRequest[strategy.id] : undefined
+  );
+
+  const candlestickBars = useMemo<MarketBar[]>(() => {
+    if (!candlesSnapshot?.candles?.length) {
+      return [];
+    }
+    return candlesSnapshot.candles.map((candle) => ({
+      timestamp: candle.timestamp,
+      open: candle.open,
+      high: candle.high,
+      low: candle.low,
+      close: candle.close,
+      volume: candle.volume
+    }));
+  }, [candlesSnapshot]);
+
+  const candlesIntervalSeconds =
+    candlesSnapshot?.intervalSeconds ?? candlesRequestState?.intervalSeconds ?? null;
+  const candlesSymbol = candlesSnapshot?.symbol ?? detail?.primarySymbol ?? strategy?.symbol ?? null;
+  const candlesRefreshedAt = useMemo(() => {
+    if (!candlesSnapshot?.refreshedAt) {
+      return null;
+    }
+    const parsed = Date.parse(candlesSnapshot.refreshedAt);
+    if (!Number.isFinite(parsed)) {
+      return candlesSnapshot.refreshedAt;
+    }
+    return new Date(parsed).toLocaleString('zh-CN', { hour12: false });
+  }, [candlesSnapshot?.refreshedAt]);
+  const resolvedCandlesInterval = candlesSnapshot?.interval ?? candlesInterval;
+
+  useEffect(() => {
+    if (!strategy?.id) {
+      setCandlesInterval('5m');
+      return;
+    }
+    const resolvedInterval = candlesRequestState?.interval ?? candlesSnapshot?.interval ?? null;
+    if (resolvedInterval && resolvedInterval !== candlesInterval) {
+      setCandlesInterval(resolvedInterval);
+    }
+  }, [
+    strategy?.id,
+    candlesRequestState?.interval,
+    candlesSnapshot?.interval,
+    candlesInterval
+  ]);
 
   const [summarySymbol, setSummarySymbol] = useState<string>('');
   const [isEditingSymbol, setIsEditingSymbol] = useState<boolean>(false);
@@ -1259,8 +1165,6 @@ function StrategyDetailPanel({
     setSelectedPeriod('day');
     setActiveTab('summary');
     setCandlesInterval('5m');
-    setCandlesIncludeDom(false);
-    setCandlesIncludeTrend(true);
     setOrdersPage(1);
     setLoadedRisk(false);
     setLoadedSections({});
@@ -1461,18 +1365,14 @@ function StrategyDetailPanel({
     void dispatch(
       loadStrategyCandles({
         strategyId: strategy.id,
-        interval: candlesInterval,
-        dom: candlesIncludeDom,
-        trend: candlesIncludeTrend
+        interval: candlesInterval
       })
     );
   }, [
     dispatch,
     strategy?.id,
     activeTab,
-    candlesInterval,
-    candlesIncludeDom,
-    candlesIncludeTrend
+    candlesInterval
   ]);
 
   const domRuntimeMetrics = useDomRuntimeMetrics(runtimeDetail);
@@ -2949,36 +2849,26 @@ function StrategyDetailPanel({
                   </option>
                 ))}
               </select>
-              <div className={styles.toggleRow}>
-                <input
-                  id="candles-dom"
-                  type="checkbox"
-                  checked={candlesIncludeDom}
-                  onChange={(event) => setCandlesIncludeDom(event.target.checked)}
-                  disabled={!strategy?.id}
-                />
-                <label htmlFor="candles-dom">DOM</label>
-              </div>
-              <div className={styles.toggleRow}>
-                <input
-                  id="candles-trend"
-                  type="checkbox"
-                  checked={candlesIncludeTrend}
-                  onChange={(event) => setCandlesIncludeTrend(event.target.checked)}
-                  disabled={!strategy?.id}
-                />
-                <label htmlFor="candles-trend">Trend</label>
-              </div>
             </div>
+            {candlesSymbol || candlesIntervalSeconds || candlesRefreshedAt ? (
+              <div className={styles.candlesMeta}>
+                {candlesSymbol ? <span>符号：{candlesSymbol}</span> : null}
+                {resolvedCandlesInterval ? <span>周期：{resolvedCandlesInterval}</span> : null}
+                {candlesIntervalSeconds ? <span>{candlesIntervalSeconds} 秒</span> : null}
+                {candlesRefreshedAt ? <span>更新：{candlesRefreshedAt}</span> : null}
+              </div>
+            ) : null}
             {candlesLoading ? (
               <div className={styles.chartPlaceholderLarge}>蜡烛图加载中...</div>
             ) : candlesFailed ? (
               <div className={clsx(styles.chartPlaceholderLarge, styles.statusError)}>
                 {candlesError ?? '加载蜡烛图失败'}
               </div>
+            ) : candlestickBars.length === 0 ? (
+              <div className={styles.chartPlaceholderLarge}>暂无蜡烛数据。</div>
             ) : (
               <>
-                <CandlestickChart snapshot={candlesSnapshot} />
+                <CandlestickChart bars={candlestickBars} />
                 {candlesSnapshot?.signals?.length ? (
                   <div className={styles.candleSignals}>
                     <div className={styles.sectionHeader}>Latest Signals</div>
