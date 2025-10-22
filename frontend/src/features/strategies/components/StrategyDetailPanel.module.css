@@ -13,8 +13,7 @@
 .panelHeader {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
-  justify-content: space-between;
+  align-items: flex-start;
   gap: 24px;
 }
 
@@ -35,7 +34,17 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 12px 16px;
+  width: 100%;
+}
+
+.headerActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-left: auto;
 }
 
 .badgeGroup {
@@ -109,18 +118,6 @@
   font-weight: 600;
   color: var(--color-text-primary);
   white-space: nowrap;
-}
-
-.metaNote {
-  margin-top: 6px;
-  font-size: 0.75rem;
-  color: var(--color-text-tertiary);
-}
-
-.rangeSelector {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
 }
 
 .rangeSelect {

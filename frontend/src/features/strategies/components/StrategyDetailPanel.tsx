@@ -1036,11 +1036,6 @@ function StrategyDetailPanel({
     return 'Market Data Feed';
   }, [detail?.dataSource, strategy?.dataSource, parameterDataSource, resolvedTemplate]);
 
-  const selectedPeriodLabel = useMemo(() => {
-    const option = PERIOD_OPTIONS.find((item) => item.value === selectedPeriod);
-    return option?.label ?? selectedPeriod;
-  }, [selectedPeriod]);
-
   const riskDirty = useMemo(() => {
     if (!strategy?.id) {
       return false;
@@ -1965,11 +1960,30 @@ function StrategyDetailPanel({
     <div className={styles.panel}>
       <header className={styles.panelHeader}>
         <div className={styles.headerMeta}>
-          <h2 className={styles.panelTitle}>
-            {`${strategy?.name ?? ''} - ${strategy?.symbol ?? ''} - ${
-              normalizedStrategyFilePath ?? '未配置'
-            }`}
-          </h2>
+          <div className={styles.titleRow}>
+            <h2 className={styles.panelTitle}>
+              {`${strategy?.name ?? ''} - ${strategy?.symbol ?? ''} - ${
+                normalizedStrategyFilePath ?? '未配置'
+              }`}
+            </h2>
+            <div className={styles.headerActions}>
+              <label className={styles.metaLabel} htmlFor="strategy-detail-period">
+                Interval
+              </label>
+              <select
+                id="strategy-detail-period"
+                className={styles.rangeSelect}
+                value={selectedPeriod}
+                onChange={(event) => setSelectedPeriod(event.target.value)}
+              >
+                {PERIOD_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
           <div className={styles.metaGrid}>
             <div className={styles.metaItem}>
               <span className={styles.metaLabel}>Template</span>
@@ -1996,24 +2010,6 @@ function StrategyDetailPanel({
               <span className={styles.metaValue}>{formatTimestamp(lastTriggered)}</span>
             </div>
           </div>
-          <div className={styles.metaNote}>以上指标基于所选 Interval（{selectedPeriodLabel}）统计</div>
-        </div>
-        <div className={styles.rangeSelector}>
-          <label className={styles.metaLabel} htmlFor="strategy-detail-period">
-            Interval
-          </label>
-          <select
-            id="strategy-detail-period"
-            className={styles.rangeSelect}
-            value={selectedPeriod}
-            onChange={(event) => setSelectedPeriod(event.target.value)}
-          >
-            {PERIOD_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
         </div>
       </header>
 
