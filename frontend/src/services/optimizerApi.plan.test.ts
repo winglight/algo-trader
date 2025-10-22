@@ -56,7 +56,7 @@ if (mappedPlan.legacyId !== 'legacy-plan-1') {
 
 const jobResultPayload: OptimizerJobResultPayload = {
   best_parameters: { window: 5 },
-  metrics: {
+  summary: {
     horizon_statistics: {
       '5m': {
         sharpe_ratio: '0.42',
@@ -105,16 +105,16 @@ if (!mappedJobResult) {
   throw new Error('任务结果应成功映射');
 }
 
-const metricsHorizons = mappedJobResult.metrics.horizons as
+const summaryHorizons = mappedJobResult.summary.horizons as
   | Record<string, unknown>
   | undefined;
 
-if (!metricsHorizons) {
-  throw new Error('映射后的结果应将 horizon_statistics 写回 metrics.horizons');
+if (!summaryHorizons) {
+  throw new Error('映射后的结果应将 horizon_statistics 写回 summary.horizons');
 }
 
-if (metricsHorizons !== mappedJobResult.horizonMetrics) {
-  throw new Error('horizonMetrics 应与 metrics.horizons 保持同步');
+if (summaryHorizons !== mappedJobResult.horizonMetrics) {
+  throw new Error('horizonMetrics 应与 summary.horizons 保持同步');
 }
 
 if (!Object.prototype.hasOwnProperty.call(mappedJobResult.horizonMetrics, '5m')) {

@@ -163,7 +163,10 @@ class OptimizerJobResultModel(BaseModel):
     """Representation of an optimizer job result."""
 
     best_parameters: Mapping[str, Any]
-    metrics: Mapping[str, Any]
+    summary: Mapping[str, Any] = Field(default_factory=dict)
+    horizons: Mapping[str, Mapping[str, Any]] = Field(default_factory=dict)
+    combinations: Sequence[Mapping[str, Any]] = Field(default_factory=list)
+    combinations_uri: str | None = None
     samples: int
     completed_at: datetime
 
@@ -171,7 +174,13 @@ class OptimizerJobResultModel(BaseModel):
     def from_domain(cls, result: OptimizerJobResult) -> "OptimizerJobResultModel":
         return cls(
             best_parameters=dict(result.best_parameters),
-            metrics=dict(result.metrics),
+            summary=dict(result.summary),
+            horizons={
+                str(horizon): dict(values)
+                for horizon, values in result.horizons.items()
+            },
+            combinations=[dict(entry) for entry in result.combinations],
+            combinations_uri=result.combinations_uri,
             samples=result.samples,
             completed_at=result.completed_at,
         )
