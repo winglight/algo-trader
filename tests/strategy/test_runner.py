@@ -1,4 +1,5 @@
 import asyncio
+import logging
 
 import pytest
 
@@ -52,3 +53,29 @@ def test_strategy_runner_start_stop_and_dispatch():
     assert received, "expected generated orders"
     assert received[0][0] == "DOM"
     assert received[0][1][0]["side"] == "BUY"
+
+
+def test_dispatch_market_event_without_active_strategy_logs_warning(caplog):
+    manager = StrategyManager()
+    registry = StrategyRegistry()
+    registry.register(DomMomentumStrategy)
+
+    config = StrategyConfigModel(
+        strategy_type="dom_momentum", title="DOM", enabled=True
+    )
+    strategy = registry.create_instance(config)
+    manager.set_shared_dependencies(pubsub=_StubPubSub())
+    manager.register(strategy)
+
+    runner = StrategyRunner(manager)
+
+    async def scenario():
+        await runner.dispatch_market_event("DOM", {"type": "market_data"})
+
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(scenario())
+
+    assert any(
+        "Dropping market event" in message and "market_data" in message
+        for message in (record.getMessage() for record in caplog.records)
+    ), "expected warning when dispatching without active consumer"
