@@ -1158,7 +1158,16 @@ function DashboardPage() {
     if (!strategyDetailId) {
       return selectedStrategy?.performanceSnapshot ?? null;
     }
-    return strategyPerformanceMap[strategyDetailId] ?? selectedStrategy?.performanceSnapshot ?? null;
+    const periods = strategyPerformanceMap[strategyDetailId] ?? null;
+    if (!periods) {
+      return selectedStrategy?.performanceSnapshot ?? null;
+    }
+    return (
+      periods['day'] ??
+      Object.values(periods).find((snapshot) => snapshot) ??
+      selectedStrategy?.performanceSnapshot ??
+      null
+    );
   }, [strategyDetailId, strategyPerformanceMap, selectedStrategy]);
 
   if (accountStatus === 'loading' || marketStatus === 'loading' || !accountSummary || !depth) {

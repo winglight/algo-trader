@@ -102,9 +102,16 @@ function StrategyDetailE2EPage() {
   const metrics = useAppSelector((state) =>
     strategy ? state.strategies.metrics[strategy.id] ?? null : null
   );
-  const performance = useAppSelector((state) =>
-    strategy ? state.strategies.performance[strategy.id] ?? null : null
-  );
+  const performance = useAppSelector((state) => {
+    if (!strategy) {
+      return null;
+    }
+    const periods = state.strategies.performance[strategy.id] ?? null;
+    if (!periods) {
+      return null;
+    }
+    return periods['day'] ?? Object.values(periods).find((snapshot) => snapshot) ?? null;
+  });
   const fallbackMode = useAppSelector<StrategyFallbackMode>(
     (state) => state.strategies.fallbackMode
   );
