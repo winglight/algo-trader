@@ -1059,6 +1059,16 @@ def create_app(
             )
             resources.account_client = account_client
         app.state.account_client = account_client
+        if account_client is not None:
+            app.state.account_client_url = account_client.base_url
+            app.state.account_client_timeout = getattr(
+                account_client,
+                "_timeout",
+                settings.account_request_timeout,
+            )
+        else:
+            app.state.account_client_url = None
+            app.state.account_client_timeout = None
 
         orders_client = resources.orders_client
         if orders_client is None and settings.orders_service_url:
