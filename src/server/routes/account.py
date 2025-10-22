@@ -70,17 +70,13 @@ async def _resolve_account_service(
     return discovery, instance, None
 
 
-async def _get_account_client(
+async def _resolve_account_service_url(
     request: Request,
-) -> tuple[AccountServiceClient | None, str | None]:
-    client = getattr(request.app.state, "account_client", None)
-    if client is not None:
-        _clear_account_service_warning(request)
-        return client, None
-
-    settings = getattr(request.app.state, "settings", None)
-    base_url = getattr(settings, "account_service_url", None)
+) -> tuple[str | None, float, str | None]:
+    state = request.app.state
+    settings = getattr(state, "settings", None)
     timeout = getattr(settings, "account_request_timeout", 5.0)
+    base_url = getattr(settings, "account_service_url", None)
     if base_url:
         LOGGER.info(
             "Using configured account service URL",
@@ -89,20 +85,13 @@ async def _get_account_client(
                 "account_service.timeout": timeout,
             },
         )
-        client = AccountServiceClient(base_url, timeout=timeout)
-        request.app.state.account_client = client
-        _clear_account_service_warning(request)
-        return client, None
+        normalized = AccountServiceClient.normalize_base_url(base_url)
+        return normalized, timeout, None
 
     discovery, instance, warning = await _resolve_account_service(request)
     if instance is None or not getattr(instance, "url", None):
         fallback_warning = warning or "Account service endpoint is not registered"
-        _record_account_service_warning(
-            request,
-            fallback_warning,
-            "Account service discovery warning",
-        )
-        return None, fallback_warning
+        return None, timeout, fallback_warning
 
     LOGGER.info(
         "Discovered account service instance",
@@ -111,8 +100,53 @@ async def _get_account_client(
             "account_service.timeout": timeout,
         },
     )
-    client = AccountServiceClient(instance.url, timeout=timeout)
-    request.app.state.account_client = client
+    normalized = AccountServiceClient.normalize_base_url(instance.url)
+    return normalized, timeout, warning
+
+
+async def _invalidate_account_client(request: Request) -> None:
+    state = request.app.state
+    client = getattr(state, "account_client", None)
+    if client is not None:
+        try:
+            await client.reset()
+        except Exception:  # pragma: no cover - defensive cleanup
+            LOGGER.exception("Failed to reset account service client")
+    state.account_client = None
+    state.account_client_url = None
+    state.account_client_timeout = None
+
+
+async def _get_account_client(
+    request: Request,
+) -> tuple[AccountServiceClient | None, str | None]:
+    state = request.app.state
+    client = getattr(state, "account_client", None)
+    previous_timeout = getattr(state, "account_client_timeout", None)
+    resolved_url, timeout, warning = await _resolve_account_service_url(request)
+
+    if resolved_url is None:
+        await _invalidate_account_client(request)
+        if warning:
+            _record_account_service_warning(
+                request,
+                warning,
+                "Account service discovery warning",
+            )
+        return None, warning
+
+    state.account_client_url = resolved_url
+
+    needs_rebuild = client is None or client.base_url != resolved_url
+    needs_rebuild = needs_rebuild or previous_timeout != timeout
+    if needs_rebuild:
+        if client is not None:
+            await client.reset()
+        client = AccountServiceClient(resolved_url, timeout=timeout)
+        state.account_client = client
+
+    state.account_client_timeout = timeout
+
     if warning:
         _record_account_service_warning(
             request,
@@ -121,6 +155,7 @@ async def _get_account_client(
         )
     else:
         _clear_account_service_warning(request)
+
     return client, warning
 
 
@@ -209,6 +244,7 @@ async def _subscribe_to_account_updates(
             "Account service unavailable during subscription request",
             extra={"account_service.error": str(exc)},
         )
+        await _invalidate_account_client(request)
         _apply_warning(response, str(exc))
         return _fallback_subscription_status("offline")
     except AccountServiceResponseError as exc:
@@ -220,6 +256,7 @@ async def _subscribe_to_account_updates(
                     "account_service.detail": exc.detail,
                 },
             )
+            await _invalidate_account_client(request)
             _apply_warning(
                 response,
                 exc.detail or "Account service returned an error",
@@ -253,6 +290,7 @@ async def _unsubscribe_from_account_updates(
             "Account service unavailable during unsubscribe request",
             extra={"account_service.error": str(exc)},
         )
+        await _invalidate_account_client(request)
         _apply_warning(response, str(exc))
         return _fallback_subscription_status("offline")
     except AccountServiceResponseError as exc:
@@ -264,6 +302,7 @@ async def _unsubscribe_from_account_updates(
                     "account_service.detail": exc.detail,
                 },
             )
+            await _invalidate_account_client(request)
             _apply_warning(
                 response,
                 exc.detail or "Account service returned an error",
@@ -298,6 +337,7 @@ async def _fetch_account_summary(
             "Account service unavailable during summary fetch",
             extra={"account_service.error": str(exc)},
         )
+        await _invalidate_account_client(request)
         _apply_warning(response, str(exc))
         return _fallback_summary_response()
     except AccountServiceResponseError as exc:
@@ -309,6 +349,7 @@ async def _fetch_account_summary(
                     "account_service.detail": exc.detail,
                 },
             )
+            await _invalidate_account_client(request)
             _apply_warning(
                 response,
                 exc.detail or "Account service returned an error",
@@ -362,6 +403,7 @@ async def _fetch_account_positions(
             "Account service unavailable during positions fetch",
             extra={"account_service.error": str(exc)},
         )
+        await _invalidate_account_client(request)
         _apply_warning(response, str(exc))
         return _fallback_positions_response()
     except AccountServiceResponseError as exc:
@@ -373,6 +415,7 @@ async def _fetch_account_positions(
                     "account_service.detail": exc.detail,
                 },
             )
+            await _invalidate_account_client(request)
             _apply_warning(
                 response,
                 exc.detail or "Account service returned an error",
