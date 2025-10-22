@@ -32,7 +32,7 @@ from .repository import (
 from .runner import StrategyRunner
 from .base import BaseStrategy, StrategyManager, StrategyRegistrationError
 from .templates import DomMomentumStrategy, MeanReversionStrategy
-from .orders_client import AsyncOrdersClient, StrategyOrderExecutor
+from .orders_client import AsyncOrdersClient, OrderSubmissionRequest, StrategyOrderExecutor
 from .types import StrategyIdentifier, normalize_strategy_identifier
 
 from ..app_logging.config import LoggingConfig
@@ -45,10 +45,15 @@ from ..common.market_data.bootstrap import (
 )
 from ..common.market_data.metrics import SubscriptionHealthMetrics
 from ..server.market_data import MarketDataServiceUnavailable
-from ..risk.strategy_manager import StrategyRiskConfig, StrategyRiskManager
+from ..orders.models import OrderSide, OrderType
+from ..risk.strategy_manager import (
+    StopHandler,
+    StrategyRiskConfig,
+    StrategyRiskManager,
+)
 from src.dom.service import DomSymbolConfig
 
-__all__ = ["StrategyServiceResources"]
+__all__ = ["StrategyServiceResources", "ProtectiveStopHandler"]
 
 
 LOGGER = logging.getLogger(__name__)
@@ -142,6 +147,76 @@ def _parse_timestamp(value: object) -> datetime | None:
         except ValueError:
             return None
     return None
+
+
+class ProtectiveStopHandler:
+    """Stop handler that dispatches a flattening market order via the orders client."""
+
+    def __init__(
+        self,
+        risk_manager: StrategyRiskManager,
+        orders_client: AsyncOrdersClient,
+        *,
+        logger: logging.Logger | None = None,
+    ) -> None:
+        self._risk_manager = risk_manager
+        self._orders_client = orders_client
+        self._logger = logger or LOGGER.getChild("ProtectiveStopHandler")
+
+    async def trigger_stop(
+        self, strategy_id: StrategyIdentifier, symbol: str, reason: str
+    ) -> None:
+        state = self._risk_manager.current_state(strategy_id)
+        if not state:
+            self._logger.info(
+                "Skipping protective stop for %s; no tracked state", strategy_id
+            )
+            return
+        try:
+            net_position = float(state.get("net_position", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            net_position = 0.0
+        if abs(net_position) < 1e-9:
+            self._logger.info(
+                "Protective stop for %s ignored because position is flat", strategy_id
+            )
+            return
+
+        side = OrderSide.SELL if net_position > 0 else OrderSide.BUY
+        quantity = abs(net_position)
+        submission = OrderSubmissionRequest(
+            symbol=symbol,
+            side=side,
+            quantity=quantity,
+            order_type=OrderType.MARKET,
+            strategy=str(strategy_id),
+            rule_id="protective_stop",
+            notes=f"auto_stop:{reason}",
+        )
+
+        self._logger.warning(
+            "Triggering protective stop for %s on %s (side=%s, qty=%.4f, reason=%s)",
+            strategy_id,
+            symbol,
+            side.value,
+            quantity,
+            reason,
+            extra={
+                "event": "strategy.protective_stop.triggered",
+                "strategy_id": strategy_id,
+                "symbol": symbol,
+                "side": side.value,
+                "quantity": quantity,
+                "reason": reason,
+            },
+        )
+
+        try:
+            await self._orders_client.submit_order(submission)
+        except Exception:  # pragma: no cover - downstream failure path
+            self._logger.exception(
+                "Protective stop order submission failed for %s", strategy_id
+            )
 
 
 class StrategyMarketDataCoordinator:
@@ -395,6 +470,7 @@ class StrategyServiceResources:
     risk_manager: StrategyRiskManager | None = None
     orders_client: AsyncOrdersClient | None = None
     order_executor: StrategyOrderExecutor | None = None
+    stop_handler: StopHandler | None = None
     _settings: "StrategyServiceSettings | None" = field(
         default=None, init=False, repr=False
     )
@@ -531,6 +607,16 @@ class StrategyServiceResources:
                 metadata_provider=metadata_provider,
                 position_provider=position_provider,
             )
+        if (
+            self.stop_handler is None
+            and self.risk_manager is not None
+            and self.orders_client is not None
+        ):
+            self.stop_handler = ProtectiveStopHandler(
+                self.risk_manager, self.orders_client
+            )
+        if self.risk_manager is not None and self.stop_handler is not None:
+            self.risk_manager.set_stop_handler(self.stop_handler)
         if self.runner_factory is None:
             handler = (
                 self.order_executor.handle_orders

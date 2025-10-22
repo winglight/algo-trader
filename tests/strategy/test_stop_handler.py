@@ -1,0 +1,87 @@
+from __future__ import annotations
+
+import pytest
+
+from src.orders.models import OrderSide
+from src.risk.strategy_manager import StrategyRiskConfig, StrategyRiskManager
+from src.strategy.resources import ProtectiveStopHandler, StrategyServiceResources
+
+
+class _StubOrdersClient:
+    def __init__(self) -> None:
+        self.submissions = []
+
+    async def submit_order(self, submission):
+        self.submissions.append(submission)
+        return {"id": "ok"}
+
+
+@pytest.mark.asyncio
+async def test_protective_stop_handler_flattens_position() -> None:
+    manager = StrategyRiskManager()
+    manager.register_strategy(StrategyRiskConfig(strategy_id="alpha"))
+    client = _StubOrdersClient()
+    handler = ProtectiveStopHandler(manager, client)
+
+    await manager.record_execution("alpha", symbol="ES", net_position=3.0)
+    await handler.trigger_stop("alpha", "ES", "loss_breach")
+
+    assert len(client.submissions) == 1
+    submission = client.submissions[0]
+    assert submission.symbol == "ES"
+    assert submission.side is OrderSide.SELL
+    assert submission.quantity == pytest.approx(3.0)
+    assert submission.notes == "auto_stop:loss_breach"
+
+
+@pytest.mark.asyncio
+async def test_resources_wire_stop_handler_for_loss_breach() -> None:
+    manager = StrategyRiskManager()
+    client = _StubOrdersClient()
+    resources = StrategyServiceResources(
+        risk_manager=manager,
+        orders_client=client,
+    )
+
+    resources.initialise()
+
+    manager.register_strategy(
+        StrategyRiskConfig(strategy_id="beta", max_daily_loss=25.0)
+    )
+
+    await manager.record_execution(
+        "beta",
+        symbol="NQ",
+        net_position=1.5,
+        realized_pnl=-15.0,
+        unrealized_pnl=-12.5,
+    )
+
+    assert len(client.submissions) == 1
+    first = client.submissions[0]
+    assert first.side is OrderSide.SELL
+    assert first.quantity == pytest.approx(1.5)
+
+    await manager.record_execution(
+        "beta",
+        symbol="NQ",
+        net_position=1.5,
+        realized_pnl=-18.0,
+        unrealized_pnl=-10.0,
+    )
+    assert len(client.submissions) == 1
+
+    await manager.record_execution("beta", symbol="NQ", net_position=0.0)
+
+    await manager.record_execution(
+        "beta",
+        symbol="NQ",
+        net_position=-2.0,
+        realized_pnl=-20.0,
+        unrealized_pnl=-6.0,
+    )
+
+    assert len(client.submissions) == 2
+    second = client.submissions[1]
+    assert second.side is OrderSide.BUY
+    assert second.quantity == pytest.approx(2.0)
