@@ -16,12 +16,14 @@ export interface MarketCatalogListResponse {
   items?: MarketCatalogEntryPayload[] | null;
   total?: number | null;
   last_refreshed?: string | null;
+  preferred_symbol?: string | null;
 }
 
 export interface MarketDirectoryResult {
   symbols: SymbolInfo[];
   timeframes: TimeframeOption[];
   lastRefreshed?: string | null;
+  preferredSymbol?: string | null;
 }
 
 export class MarketDirectoryError extends Error {
@@ -182,6 +184,7 @@ const toTimeframeOption = (value: string): TimeframeOption => ({
 export const fetchMarketDirectory = async (token: string): Promise<MarketDirectoryResult> => {
   const payload = await requestJson<MarketCatalogListResponse>('/data/market/ranges', token);
   const entries = Array.isArray(payload.items) ? payload.items : [];
+  const preferredSymbol = normaliseSymbolValue(payload.preferred_symbol) ?? null;
 
   const symbolSet = new Set<string>();
   const timeframeSet = new Set<string>();
@@ -197,6 +200,10 @@ export const fetchMarketDirectory = async (token: string): Promise<MarketDirecto
     }
   }
 
+  if (preferredSymbol) {
+    symbolSet.add(preferredSymbol);
+  }
+
   const symbols = Array.from(symbolSet)
     .sort((a, b) => a.localeCompare(b))
     .map(toSymbolInfo);
@@ -207,7 +214,8 @@ export const fetchMarketDirectory = async (token: string): Promise<MarketDirecto
   return {
     symbols,
     timeframes,
-    lastRefreshed: payload.last_refreshed ?? null
+    lastRefreshed: payload.last_refreshed ?? null,
+    preferredSymbol
   };
 };
 
