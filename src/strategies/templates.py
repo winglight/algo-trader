@@ -92,6 +92,20 @@ class StrategySignal:
         payload["metadata"] = metadata
         return payload
 
+    @classmethod
+    def from_probability(
+        cls,
+        side: str,
+        quantity: float,
+        probability: float,
+        *,
+        reason: str,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> "StrategySignal":
+        payload = dict(metadata or {})
+        payload.setdefault("probability", float(probability))
+        return cls(side=side, quantity=quantity, reason=reason, metadata=payload)
+
 
 class StrategyTemplate(BaseStrategy):
     """Helper base class that wires default parameters for templates."""
