@@ -61,3 +61,15 @@ export const resolveOrderStrategyLabel = (order: OrderItem): string => {
   }
   return '—';
 };
+
+export const resolveOrderOriginLabel = (order: OrderItem): string | null => {
+  const rawSource = order.orderSource ?? order.source ?? '';
+  const source = typeof rawSource === 'string' ? rawSource.trim().toLowerCase() : '';
+
+  if (source === 'manual' || source === 'dashboard') {
+    return 'Manual';
+  }
+
+  const strategyLabel = resolveOrderStrategyLabel(order);
+  return strategyLabel === '—' ? null : strategyLabel;
+};
