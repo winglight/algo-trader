@@ -314,7 +314,7 @@
   - `tests/ai_model_ops/test_fusion_strategy_config.py`
 
 ### 步骤 7.2：策略服务适配
-- **需求**：让预测策略作为“特殊策略”在策略服务中运行，加载模型仓库与新闻信号。
+- **需求**：让预测策略作为“特殊策略”在策略服务中运行，支持在实盘交易和离线回测场景中运行，并加载模型仓库与新闻信号。
 - **目标**：实现 `PredictiveStrategy` 模板、模型热更新、信号融合。
 - **修改内容**：
   - `src/strategies/predictive_strategy.py`
