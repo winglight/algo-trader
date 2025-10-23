@@ -850,12 +850,10 @@ function StrategyDetailPanel({
   const [sectionErrors, setSectionErrors] = useState<
     Partial<Record<StrategyPerformanceSection, string | null>>
   >({});
-  const [loadedOrdersPages, setLoadedOrdersPages] = useState<Record<number, boolean>>({});
   const summaryLoading = Boolean(sectionLoading.summary);
   const ordersSectionLoading = Boolean(sectionLoading.orders);
   const chartsLoading = Boolean(sectionLoading.charts);
   const calendarLoading = Boolean(sectionLoading.calendar);
-  const ordersPageLoaded = Boolean(loadedOrdersPages[ordersPage]);
 
   const performanceFromStore = useAppSelector((state) =>
     strategy?.id ? state.strategies.performance[strategy.id]?.[selectedPeriod] ?? null : null
@@ -1175,14 +1173,12 @@ function StrategyDetailPanel({
     setLoadedSections({});
     setSectionLoading({});
     setSectionErrors({});
-    setLoadedOrdersPages({});
   }, [strategy?.id]);
 
   useEffect(() => {
     setLoadedSections({});
     setSectionLoading({});
     setSectionErrors({});
-    setLoadedOrdersPages({});
     setOrdersPage(1);
   }, [selectedPeriod]);
 
@@ -1213,10 +1209,6 @@ function StrategyDetailPanel({
         ).unwrap();
 
         setLoadedSections((prev) => ({ ...prev, [section]: true }));
-        if (section === 'orders') {
-          const pageKey = resolvedPage ?? 1;
-          setLoadedOrdersPages((prev) => ({ ...prev, [pageKey]: true }));
-        }
       } catch (error) {
         const message = error instanceof Error ? error.message : '加载失败';
         setSectionErrors((prev) => ({ ...prev, [section]: message }));
@@ -1225,14 +1217,6 @@ function StrategyDetailPanel({
           delete next[section];
           return next;
         });
-        if (section === 'orders') {
-          const pageKey = resolvedPage ?? 1;
-          setLoadedOrdersPages((prev) => {
-            const next = { ...prev };
-            delete next[pageKey];
-            return next;
-          });
-        }
       } finally {
         setSectionLoading((prev) => ({ ...prev, [section]: false }));
       }
@@ -1272,15 +1256,6 @@ function StrategyDetailPanel({
       }
       return changed ? next : prev;
     });
-    if (performance.orders) {
-      const pageKey = performance.page ?? 1;
-      setLoadedOrdersPages((prev) => {
-        if (prev[pageKey]) {
-          return prev;
-        }
-        return { ...prev, [pageKey]: true };
-      });
-    }
   }, [performance, selectedPeriod]);
 
   useEffect(() => {
@@ -1309,7 +1284,7 @@ function StrategyDetailPanel({
     if (!strategy?.id || activeTab !== 'orders') {
       return;
     }
-    if (ordersPageLoaded || ordersSectionLoading) {
+    if (ordersSectionLoading) {
       return;
     }
     void requestPerformanceSection('orders', { page: ordersPage, pageSize: ORDERS_PAGE_SIZE });
@@ -1317,7 +1292,6 @@ function StrategyDetailPanel({
     strategy?.id,
     activeTab,
     ordersPage,
-    ordersPageLoaded,
     ordersSectionLoading,
     requestPerformanceSection
   ]);
@@ -1355,13 +1329,13 @@ function StrategyDetailPanel({
   }, [dispatch, strategy?.id, activeTab, loadedRisk]);
 
   useEffect(() => {
-    if (!performance?.page) {
+    if (!performance?.page || ordersSectionLoading) {
       return;
     }
     if (performance.page !== ordersPage) {
       setOrdersPage(performance.page);
     }
-  }, [performance?.page, ordersPage]);
+  }, [performance?.page, ordersPage, ordersSectionLoading]);
 
   useEffect(() => {
     if (!strategy?.id || activeTab !== 'candles') {
@@ -1493,16 +1467,19 @@ function StrategyDetailPanel({
   const ordersSectionError = sectionErrors.orders ?? null;
   const chartsError = sectionErrors.charts ?? null;
   const calendarError = sectionErrors.calendar ?? null;
-  const resolvedOrdersPage = performance?.page ?? ordersPage;
+  const resolvedOrdersPage = ordersSectionLoading
+    ? ordersPage
+    : performance?.page ?? ordersPage;
   const resolvedOrdersPageSize = performance?.pageSize ?? ORDERS_PAGE_SIZE;
   const resolvedOrdersTotal = performance?.totalOrders ?? performance?.orders?.length ?? 0;
   const ordersTotalPages =
     resolvedOrdersPageSize > 0
       ? Math.max(1, Math.ceil(resolvedOrdersTotal / resolvedOrdersPageSize))
       : 1;
-  const hasNextOrdersPage =
-    performance?.hasNext ?? resolvedOrdersPage < ordersTotalPages;
-  const hasPreviousOrdersPage = resolvedOrdersPage > 1;
+  const hasNextOrdersPage = ordersSectionLoading
+    ? ordersPage < ordersTotalPages
+    : performance?.hasNext ?? resolvedOrdersPage < ordersTotalPages;
+  const hasPreviousOrdersPage = ordersSectionLoading ? ordersPage > 1 : resolvedOrdersPage > 1;
   const goToPreviousOrdersPage = useCallback(() => {
     if (!hasPreviousOrdersPage || ordersSectionLoading) {
       return;
