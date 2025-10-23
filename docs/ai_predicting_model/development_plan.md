@@ -306,7 +306,7 @@
   - `src/ai/trend_probability/training/trainer.py`
   - `config/integration.yml`
 - **详细设计**：
-  1. `FeatureExtractor` 读取新闻特征（情绪分值、事件标签、置信度），与行情特征对齐。
+  1. `FeatureExtractor` 从缓存/信号中获取同一时间窗内的多条新闻，按时间或置信度加权汇总情绪分值，并保留事件标签与模型置信度，与行情特征对齐。
   2. `FusionStrategy` 支持 `early`（特征拼接）、`mid`（门控网络）、`late`（推理期融合）。
   3. 训练任务允许配置融合方式、权重、置信度门限，UI 提供选择。
 - **验证/测试**：
