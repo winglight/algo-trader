@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 
 from ..risk import (
     OrderEvaluationRequest,
@@ -19,7 +19,6 @@ from ..risk import (
     RiskServiceResponseError,
     RiskServiceUnavailable,
 )
-from ..security import AuthenticatedUser, get_current_user
 
 __all__ = ["router", "compat_router"]
 
@@ -47,7 +46,6 @@ def _handle_response_error(exc: RiskServiceResponseError) -> HTTPException:
 @router.get("/rules", response_model=RiskRuleListResponse, summary="List risk rules")
 async def list_risk_rules(
     request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> RiskRuleListResponse:
     client = _get_risk_client(request)
     try:
@@ -69,7 +67,6 @@ async def list_risk_rules(
 async def get_risk_rule(
     id: str,
     request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> RiskRuleResponse:
     client = _get_risk_client(request)
     try:
@@ -101,7 +98,6 @@ async def list_risk_rule_events(
         None,
         description="Optional action filter such as close_position",
     ),
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> RiskEventsResponse:
     client = _get_risk_client(request)
     try:
@@ -124,7 +120,6 @@ async def list_risk_rule_events(
 async def create_risk_rule(
     payload: RiskRuleCreatePayload,
     request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> RiskRuleResponse:
     client = _get_risk_client(request)
     try:
@@ -147,7 +142,6 @@ async def update_risk_rule(
     id: str,
     payload: RiskRulePayload,
     request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> RiskRuleResponse:
     if payload.id != id:
         raise HTTPException(
@@ -174,7 +168,6 @@ async def update_risk_rule(
 async def delete_risk_rule(
     id: str,
     request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> Response:
     client = _get_risk_client(request)
     try:
@@ -197,7 +190,6 @@ async def delete_risk_rule(
 async def evaluate_order(
     payload: OrderEvaluationRequest,
     request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> OrderEvaluationResponse:
     client = _get_risk_client(request)
     try:
@@ -219,7 +211,6 @@ async def evaluate_order(
 async def evaluate_position(
     payload: PositionEvaluationRequest,
     request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> PositionEvaluationResponse:
     client = _get_risk_client(request)
     try:
@@ -246,7 +237,6 @@ async def list_risk_events(
         le=500,
         description="Maximum number of events to return",
     ),
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> RiskEventsResponse:
     client = _get_risk_client(request)
     try:
@@ -267,7 +257,6 @@ async def list_risk_events(
 )
 async def get_risk_metrics(
     request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> RiskPerformanceSummary:
     client = _get_risk_client(request)
     try:

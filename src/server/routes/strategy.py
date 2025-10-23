@@ -5,10 +5,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..security import AuthenticatedUser, get_current_user
 from ..strategy import (
     StrategyDetailResponse,
     StrategyFileList,
@@ -38,15 +37,23 @@ legacy_router = APIRouter(
 class StrategyCreateRequest(BaseModel):
     """Payload accepted when creating a new strategy instance."""
 
-    strategy_id: str = Field(..., description="Unique identifier for the strategy instance")
-    strategy_type: str = Field(..., description="Registered strategy template identifier")
+    strategy_id: str = Field(
+        ..., description="Unique identifier for the strategy instance"
+    )
+    strategy_type: str = Field(
+        ..., description="Registered strategy template identifier"
+    )
     title: str = Field(..., description="Human readable strategy name")
-    description: str | None = Field(None, description="Optional description for the strategy")
+    description: str | None = Field(
+        None, description="Optional description for the strategy"
+    )
     file_path: str | None = Field(
-        None, description="Filesystem path of the backing strategy source file",
+        None,
+        description="Filesystem path of the backing strategy source file",
     )
     symbol: str | None = Field(
-        None, description="Primary trading contract or symbol associated with the strategy"
+        None,
+        description="Primary trading contract or symbol associated with the strategy",
     )
     instrument: str | None = Field(
         None,
@@ -61,7 +68,9 @@ class StrategyCreateRequest(BaseModel):
         None,
         description="Optional trading schedule configuration",
     )
-    auto_start: bool = Field(False, description="Whether the strategy should start automatically")
+    auto_start: bool = Field(
+        False, description="Whether the strategy should start automatically"
+    )
     ignore_schedule: bool = Field(
         False,
         description="Start immediately even if outside the configured schedule",
@@ -268,7 +277,6 @@ def _merge_strategy_files(
 )
 async def list_strategy_templates(
     request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyTemplateList:
     client = _get_strategy_client(request)
     try:
@@ -289,7 +297,6 @@ async def list_strategy_templates(
 )
 async def list_strategy_files(
     request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyFileList:
     local_listing = discover_strategy_files()
     client = getattr(request.app.state, "strategy_client", None)
@@ -315,7 +322,6 @@ async def list_strategy_files(
 )
 async def list_strategies(
     request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyListResponse:
     client = _get_strategy_client(request)
     try:
@@ -336,7 +342,6 @@ async def list_strategies(
 async def get_strategy_detail(
     strategy_id: str,
     request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     client = _get_strategy_client(request)
     try:
@@ -359,7 +364,6 @@ async def get_strategy_detail(
 async def create_strategy(
     request: Request,
     payload: StrategyCreateRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyDetailResponse:
     client = _get_strategy_client(request)
     try:
@@ -383,7 +387,6 @@ async def update_strategy(
     strategy_id: str,
     request: Request,
     payload: StrategyCreateRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyDetailResponse:
     client = _get_strategy_client(request)
     try:
@@ -406,7 +409,6 @@ async def update_strategy_summary(
     strategy_id: str,
     request: Request,
     payload: StrategySummaryUpdateRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     client = _get_strategy_client(request)
     try:
@@ -433,7 +435,6 @@ async def start_strategy(
         False,
         description="Ignore the configured schedule when starting",
     ),
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyDetailResponse:
     return await _execute_strategy_command(
         request,
@@ -451,7 +452,6 @@ async def start_strategy(
 async def stop_strategy(
     strategy_id: str,
     request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyDetailResponse:
     return await _execute_strategy_command(
         request,
@@ -468,7 +468,6 @@ async def stop_strategy(
 async def delete_strategy(
     strategy_id: str,
     request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyDeleteResponse:
     client = _get_strategy_client(request)
     try:
@@ -494,7 +493,6 @@ async def update_strategy_parameters(
     strategy_id: str,
     request: Request,
     payload: StrategyParameterUpdateRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyParametersResponse:
     client = _get_strategy_client(request)
     try:
@@ -517,7 +515,6 @@ async def update_strategy_schedule(
     strategy_id: str,
     request: Request,
     payload: StrategyScheduleUpdateRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyDetailResponse:
     client = _get_strategy_client(request)
     body = payload.to_payload()
@@ -541,7 +538,6 @@ async def get_strategy_runtime(
     strategy_id: str,
     request: Request,
     refresh: bool = Query(False, description="Force refresh the runtime snapshot"),
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     client = _get_strategy_client(request)
     try:
@@ -566,7 +562,6 @@ async def get_strategy_performance(
     period: str = Query("day", description="Performance period to summarise"),
     page: int = Query(1, ge=1, description="Page number for order history"),
     page_size: int = Query(50, ge=1, le=500, description="Page size for order history"),
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyPerformancePayload:
     client = _get_strategy_client(request)
     try:
@@ -597,7 +592,6 @@ async def get_strategy_metrics(
         "day",
         description="Aggregation period applied when computing metrics",
     ),
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyMetricsPayload:
     client = _get_strategy_client(request)
     try:
@@ -618,7 +612,6 @@ async def get_strategy_metrics(
 async def get_strategy_risk_settings(
     strategy_id: str,
     request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     client = _get_strategy_client(request)
     try:
@@ -640,7 +633,6 @@ async def update_strategy_risk_settings(
     strategy_id: str,
     request: Request,
     payload: StrategyRiskSettingsRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     client = _get_strategy_client(request)
     try:
@@ -663,7 +655,6 @@ async def get_strategy_candles(
     strategy_id: str,
     request: Request,
     interval: str = Query("5m", description="Requested candle interval"),
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     client = _get_strategy_client(request)
     try:
@@ -680,43 +671,38 @@ async def get_strategy_candles(
 @legacy_router.get("/templates")
 async def legacy_list_strategy_templates(
     request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyTemplateList:
-    return await list_strategy_templates(request=request, user=user)
+    return await list_strategy_templates(request=request)
 
 
 @legacy_router.get("/files")
 async def legacy_list_strategy_files(
     request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyFileList:
-    return await list_strategy_files(request=request, user=user)
+    return await list_strategy_files(request=request)
 
 
 @legacy_router.get("", response_model=StrategyListResponse)
 async def legacy_list_strategies(
     request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyListResponse:
-    return await list_strategies(request=request, user=user)
+    return await list_strategies(request=request)
 
 
 @legacy_router.post("", status_code=status.HTTP_201_CREATED)
 async def legacy_create_strategy(
     request: Request,
     payload: StrategyCreateRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyDetailResponse:
-    return await create_strategy(request=request, payload=payload, user=user)
+    return await create_strategy(request=request, payload=payload)
 
 
 @legacy_router.get("/{strategy_id}")
 async def legacy_get_strategy_detail(
     strategy_id: str,
     request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
-    return await get_strategy_detail(strategy_id=strategy_id, request=request, user=user)
+    return await get_strategy_detail(strategy_id=strategy_id, request=request)
 
 
 @legacy_router.put("/{strategy_id}")
@@ -724,10 +710,9 @@ async def legacy_update_strategy(
     strategy_id: str,
     request: Request,
     payload: StrategyCreateRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyDetailResponse:
     return await update_strategy(
-        strategy_id=strategy_id, request=request, payload=payload, user=user
+        strategy_id=strategy_id, request=request, payload=payload
     )
 
 
@@ -735,9 +720,8 @@ async def legacy_update_strategy(
 async def legacy_delete_strategy(
     strategy_id: str,
     request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyDeleteResponse:
-    return await delete_strategy(strategy_id=strategy_id, request=request, user=user)
+    return await delete_strategy(strategy_id=strategy_id, request=request)
 
 
 @legacy_router.post("/{strategy_id}/summary")
@@ -745,10 +729,9 @@ async def legacy_update_strategy_summary(
     strategy_id: str,
     request: Request,
     payload: StrategySummaryUpdateRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     return await update_strategy_summary(
-        strategy_id=strategy_id, request=request, payload=payload, user=user
+        strategy_id=strategy_id, request=request, payload=payload
     )
 
 
@@ -757,15 +740,14 @@ async def legacy_start_strategy(
     strategy_id: str,
     request: Request,
     ignore_schedule: bool = Query(
-        False, description="Ignore the configured schedule when starting",
+        False,
+        description="Ignore the configured schedule when starting",
     ),
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyDetailResponse:
     return await start_strategy(
         strategy_id=strategy_id,
         request=request,
         ignore_schedule=ignore_schedule,
-        user=user,
     )
 
 
@@ -773,9 +755,8 @@ async def legacy_start_strategy(
 async def legacy_stop_strategy(
     strategy_id: str,
     request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyDetailResponse:
-    return await stop_strategy(strategy_id=strategy_id, request=request, user=user)
+    return await stop_strategy(strategy_id=strategy_id, request=request)
 
 
 @legacy_router.post("/{strategy_id}/parameters")
@@ -783,10 +764,9 @@ async def legacy_update_parameters(
     strategy_id: str,
     request: Request,
     payload: StrategyParameterUpdateRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyParametersResponse:
     return await update_strategy_parameters(
-        strategy_id=strategy_id, request=request, payload=payload, user=user
+        strategy_id=strategy_id, request=request, payload=payload
     )
 
 
@@ -795,10 +775,9 @@ async def legacy_update_schedule(
     strategy_id: str,
     request: Request,
     payload: StrategyScheduleUpdateRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyDetailResponse:
     return await update_strategy_schedule(
-        strategy_id=strategy_id, request=request, payload=payload, user=user
+        strategy_id=strategy_id, request=request, payload=payload
     )
 
 
@@ -807,13 +786,11 @@ async def legacy_get_runtime(
     strategy_id: str,
     request: Request,
     refresh: bool = Query(False, description="Force refresh the runtime snapshot"),
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     return await get_strategy_runtime(
         strategy_id=strategy_id,
         request=request,
         refresh=refresh,
-        user=user,
     )
 
 
@@ -824,7 +801,6 @@ async def legacy_get_performance(
     period: str = Query("day", description="Performance period to summarise"),
     page: int = Query(1, ge=1, description="Page number for order history"),
     page_size: int = Query(50, ge=1, le=500, description="Page size for order history"),
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyPerformancePayload:
     return await get_strategy_performance(
         strategy_id=strategy_id,
@@ -832,7 +808,6 @@ async def legacy_get_performance(
         period=period,
         page=page,
         page_size=page_size,
-        user=user,
     )
 
 
@@ -844,13 +819,11 @@ async def legacy_get_metrics(
         "day",
         description="Aggregation period applied when computing metrics",
     ),
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyMetricsPayload:
     return await get_strategy_metrics(
         strategy_id=strategy_id,
         request=request,
         period=period,
-        user=user,
     )
 
 
@@ -858,11 +831,8 @@ async def legacy_get_metrics(
 async def legacy_get_risk_settings(
     strategy_id: str,
     request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
-    return await get_strategy_risk_settings(
-        strategy_id=strategy_id, request=request, user=user
-    )
+    return await get_strategy_risk_settings(strategy_id=strategy_id, request=request)
 
 
 @legacy_router.post("/{strategy_id}/risk-settings")
@@ -870,10 +840,9 @@ async def legacy_update_risk_settings(
     strategy_id: str,
     request: Request,
     payload: StrategyRiskSettingsRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     return await update_strategy_risk_settings(
-        strategy_id=strategy_id, request=request, payload=payload, user=user
+        strategy_id=strategy_id, request=request, payload=payload
     )
 
 
@@ -882,13 +851,11 @@ async def legacy_get_candles(
     strategy_id: str,
     request: Request,
     interval: str = Query("5m", description="Requested candle interval"),
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     return await get_strategy_candles(
         strategy_id=strategy_id,
         request=request,
         interval=interval,
-        user=user,
     )
 
 
