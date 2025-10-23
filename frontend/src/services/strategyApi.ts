@@ -130,6 +130,15 @@ export interface StrategyOrderPayload {
   price?: number | string | null;
   side?: string | null;
   pnl?: number | string | null;
+  symbol?: string | null;
+  filled_quantity?: number | string | null;
+  fill_price?: number | string | null;
+  avg_fill_price?: number | string | null;
+  executed_at?: string | null;
+  status?: string | null;
+  realized_pnl?: number | string | null;
+  commission?: number | string | null;
+  order_source?: string | null;
   [key: string]: unknown;
 }
 
@@ -700,10 +709,73 @@ const mapOrderItem = (payload: StrategyOrderPayload, index: number, strategyId: 
   const timestampRaw = payload.timestamp ?? payload.created_at ?? null;
   const quantity = toNumber(payload.quantity) ?? 0;
   const price = toNumber(payload.price ?? payload.last_price) ?? 0;
-  const pnl = toNumber(payload.pnl ?? payload.realized_pnl ?? payload.unrealized_pnl);
+  const realizedPnlValue = toNumber(payload.realized_pnl);
+  const pnl = toNumber(payload.pnl ?? realizedPnlValue ?? payload.unrealized_pnl);
+  const symbol = typeof payload.symbol === 'string' ? payload.symbol : null;
+  const filledQuantity =
+    toNumber(
+      payload.filled_quantity ??
+        (typeof payload.filled === 'number' || typeof payload.filled === 'string' ? payload.filled : null) ??
+        (typeof payload.executed_quantity === 'number' || typeof payload.executed_quantity === 'string'
+          ? payload.executed_quantity
+          : null) ??
+        (typeof payload.executed_qty === 'number' || typeof payload.executed_qty === 'string'
+          ? payload.executed_qty
+          : null)
+    ) ?? null;
+  const averagePrice =
+    toNumber(
+      payload.avg_fill_price ??
+        payload.fill_price ??
+        (typeof payload.average_price === 'number' || typeof payload.average_price === 'string'
+          ? payload.average_price
+          : null) ??
+        (typeof payload.avg_price === 'number' || typeof payload.avg_price === 'string' ? payload.avg_price : null)
+    ) ?? null;
+  const executedAtRaw = payload.executed_at ?? payload.completed_at ?? null;
+  const executedAt =
+    typeof executedAtRaw === 'string' ? normalizeTimestampToUtc(executedAtRaw) ?? null : null;
+  const status = typeof payload.status === 'string' ? payload.status : null;
+  const realizedPnl = realizedPnlValue ?? null;
+  const commission =
+    toNumber(
+      payload.commission ??
+        (typeof payload.fee === 'number' || typeof payload.fee === 'string' ? payload.fee : null) ??
+        (typeof payload.fees === 'number' || typeof payload.fees === 'string' ? payload.fees : null)
+    ) ?? null;
+  const orderSource = typeof payload.order_source === 'string' ? payload.order_source : null;
   const metadata: Record<string, unknown> | null = {};
   for (const [key, value] of Object.entries(payload)) {
-    if (['order_id', 'id', 'timestamp', 'created_at', 'quantity', 'price', 'side', 'pnl', 'strategy_id'].includes(key)) {
+    if (
+      [
+        'order_id',
+        'id',
+        'timestamp',
+        'created_at',
+        'quantity',
+        'price',
+        'side',
+        'pnl',
+        'strategy_id',
+        'symbol',
+        'filled_quantity',
+        'filled',
+        'executed_quantity',
+        'executed_qty',
+        'fill_price',
+        'avg_fill_price',
+        'average_price',
+        'avg_price',
+        'executed_at',
+        'completed_at',
+        'status',
+        'realized_pnl',
+        'commission',
+        'fee',
+        'fees',
+        'order_source'
+      ].includes(key)
+    ) {
       continue;
     }
     metadata[key] = value;
@@ -718,6 +790,14 @@ const mapOrderItem = (payload: StrategyOrderPayload, index: number, strategyId: 
     quantity,
     price,
     pnl: pnl ?? null,
+    symbol,
+    filledQuantity,
+    averagePrice,
+    executedAt,
+    status,
+    realizedPnl,
+    commission,
+    orderSource,
     metadata: Object.keys(metadata).length > 0 ? metadata : null
   };
 };

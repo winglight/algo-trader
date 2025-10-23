@@ -545,6 +545,7 @@ async def _persist_registered_strategy(
     runner: StrategyRunner,
     scheduler: StrategyMetricsScheduler,
     repository: StrategyRepository | None,
+    resources: StrategyServiceResources | None,
     strategy: BaseStrategy,
     config: StrategyConfigModel,
     *,
@@ -572,6 +573,13 @@ async def _persist_registered_strategy(
             persisted_config = record.to_config()
             runtime_name = record.title
             record_id = record.id
+
+    if resources is not None:
+        resources.record_strategy_identity(
+            runtime_name,
+            persisted_config.id,
+            config=persisted_config,
+        )
 
     warnings: list[dict[str, str]] = []
     auto_start_failed = False
@@ -778,6 +786,7 @@ async def create_strategy(request: Request, payload: StrategyCreatePayload) -> d
     runner = _get_runner(request)
     scheduler = _get_scheduler(request)
     repository = _get_repository(request)
+    resources = _get_resources(request)
 
     config = payload.to_config()
     try:
@@ -802,6 +811,7 @@ async def create_strategy(request: Request, payload: StrategyCreatePayload) -> d
         runner,
         scheduler,
         repository,
+        resources,
         strategy,
         config,
         auto_start=payload.auto_start,
@@ -818,6 +828,7 @@ async def update_strategy(
     runner = _get_runner(request)
     scheduler = _get_scheduler(request)
     repository = _get_repository(request)
+    resources = _get_resources(request)
 
     record = await _require_strategy_record(repository, strategy_id)
     runtime_name = record.name
@@ -877,6 +888,7 @@ async def update_strategy(
         runner,
         scheduler,
         repository,
+        resources,
         strategy,
         config,
         auto_start=payload.auto_start,
