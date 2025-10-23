@@ -4,12 +4,13 @@ import { useAppSelector } from '@store/hooks';
 import styles from './TopBar.module.css';
 
 interface TopBarProps {
+  onOpenData: () => void;
   onOpenNotifications: () => void;
   onOpenLogs: () => void;
   onOpenConfiguration: () => void;
 }
 
-function TopBar({ onOpenNotifications, onOpenLogs, onOpenConfiguration }: TopBarProps) {
+function TopBar({ onOpenData, onOpenNotifications, onOpenLogs, onOpenConfiguration }: TopBarProps) {
   const { status, lastHeartbeat } = useAppSelector((state) => state.realtime);
   const unreadCount = useAppSelector((state) => state.notifications.unreadCount);
   const { user } = useAppSelector((state) => state.auth);
@@ -50,6 +51,9 @@ function TopBar({ onOpenNotifications, onOpenLogs, onOpenConfiguration }: TopBar
       </div>
       <div className={styles.rightGroup}>
         <ServiceStatusPanel />
+        <button type="button" className={styles.iconButton} onClick={onOpenData}>
+          数据
+        </button>
         <button type="button" className={styles.iconButton} onClick={onOpenConfiguration}>
           配置
         </button>
