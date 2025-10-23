@@ -1,5 +1,11 @@
 from __future__ import annotations
 
+import math
+from heapq import heappush, heappushpop
+from pathlib import Path
+from typing import Mapping, Sequence
+from urllib.parse import unquote, urlparse
+
 import pytest
 
 from src.optimizer_service.backtest import (
@@ -7,6 +13,7 @@ from src.optimizer_service.backtest import (
     GridSearchBacktestEngine,
     _dataset_granularity_minutes,
 )
+from src.optimizer_service.config import OptimizerServiceSettings
 from src.optimizer_service.streaming_sink import load_streamed_combinations
 from src.optimizer_service.models import OptimizerParameterSpace, OptimizerTaskDefinition
 
@@ -20,6 +27,81 @@ def anyio_backend() -> str:
 def dataset() -> BacktestDataset:
     prices = [100.0, 101.5, 102.2, 101.0, 102.8, 104.1, 103.2, 105.7, 107.4, 108.6, 110.2, 111.5]
     return BacktestDataset(symbol="TEST", prices=prices, frequency="1m")
+
+
+@pytest.fixture
+def engine_factory(dataset: BacktestDataset):
+    def _create(*, batch_max: int | None = 128, topk_limit: int = 50) -> GridSearchBacktestEngine:
+        settings = OptimizerServiceSettings(
+            vector_batch_max_combinations=batch_max,
+            topk_summary_limit=topk_limit,
+        )
+        return GridSearchBacktestEngine({"mean-reversion": dataset}, settings=settings)
+
+    return _create
+
+
+@pytest.fixture
+def large_parameter_space() -> OptimizerParameterSpace:
+    return OptimizerParameterSpace(
+        base={"window": [2, 3, 4, 5], "threshold": [0.01, 0.02, 0.03]},
+        features={
+            "alpha": {"leverage": [1, 2]},
+            "beta": {"leverage": [1, 2]},
+        },
+    )
+
+
+def _uri_to_path(uri: str) -> Path:
+    parsed = urlparse(uri)
+    if parsed.scheme == "file":
+        return Path(unquote(parsed.path))
+    return Path(uri)
+
+
+def _strip_top_entries(entries: Sequence[Mapping[str, object]]) -> list[Mapping[str, object]]:
+    return [
+        {
+            "index": entry.get("index"),
+            "feature": entry.get("feature"),
+            "parameters": entry.get("parameters"),
+            "score": entry.get("score"),
+        }
+        for entry in entries
+    ]
+
+
+def _objective_prefers_lower(objective: str) -> bool:
+    key = objective.lower()
+    return key in {"max_drawdown", "drawdown", "volatility", "risk"}
+
+
+def _select_top_entries(
+    entries: Sequence[Mapping[str, object]],
+    *,
+    limit: int,
+    prefers_lower: bool,
+) -> list[Mapping[str, object]]:
+    if limit <= 0:
+        return []
+    heap: list[tuple[float, int, float, Mapping[str, object]]] = []
+    for entry in entries:
+        score = float(entry.get("score", 0.0) or 0.0)
+        priority = score if not prefers_lower else -score
+        index = int(entry.get("index", 0) or 0)
+        heap_entry = (priority, index, score, entry)
+        if len(heap) < limit:
+            heappush(heap, heap_entry)
+        else:
+            if priority > heap[0][0]:
+                heappushpop(heap, heap_entry)
+    if not heap:
+        return []
+    if prefers_lower:
+        ordered = sorted(heap, key=lambda item: (item[2], item[1]))
+    else:
+        ordered = sorted(heap, key=lambda item: (-item[2], item[1]))
+    return [item[3] for item in ordered]
 
 
 @pytest.mark.anyio
@@ -264,6 +346,87 @@ async def test_grid_search_engine_expands_feature_combinations(dataset: Backtest
     horizon_rankings = result.summary["rankings"]["horizon"]
     assert set(horizon_rankings) == {"5m", "10m", "30m", "1h", "2h"}
     assert all("return" in stats and "hit_rate" in stats for stats in horizon_rankings.values())
+
+
+@pytest.mark.anyio
+async def test_engine_batches_large_combinations(
+    engine_factory,
+    large_parameter_space: OptimizerParameterSpace,
+) -> None:
+    task = OptimizerTaskDefinition(
+        id="batched",
+        legacy_job_id="job-batched",
+        strategy_id="mean-reversion",
+        objective="sharpe",
+        metadata={},
+        parameter_space=large_parameter_space,
+    )
+
+    baseline_engine = engine_factory(batch_max=None, topk_limit=10)
+    batched_engine = engine_factory(batch_max=3, topk_limit=10)
+
+    baseline_result = await baseline_engine.evaluate(task)
+    batched_result = await batched_engine.evaluate(task)
+
+    total_combos = large_parameter_space.combinations_count()
+    assert baseline_result.samples == total_combos
+    assert batched_result.samples == total_combos
+
+    assert batched_result.best_parameters == baseline_result.best_parameters
+    assert batched_result.summary["rankings"] == baseline_result.summary["rankings"]
+    assert _strip_top_entries(batched_result.summary["top_combinations"]) == _strip_top_entries(
+        baseline_result.summary["top_combinations"]
+    )
+
+    baseline_path = _uri_to_path(baseline_result.combinations_uri)
+    batched_path = _uri_to_path(batched_result.combinations_uri)
+    baseline_chunks = list(baseline_path.glob("*.parquet"))
+    batched_chunks = list(batched_path.glob("*.parquet"))
+
+    assert len(baseline_chunks) == 1
+    expected_batches = math.ceil(total_combos / 3)
+    assert len(batched_chunks) == expected_batches
+    assert len(batched_chunks) > 1
+
+
+@pytest.mark.anyio
+async def test_engine_respects_topk_limit(
+    engine_factory,
+    large_parameter_space: OptimizerParameterSpace,
+) -> None:
+    topk_limit = 5
+    task = OptimizerTaskDefinition(
+        id="topk",
+        legacy_job_id="job-topk",
+        strategy_id="mean-reversion",
+        objective="sharpe",
+        metadata={},
+        parameter_space=large_parameter_space,
+    )
+
+    engine = engine_factory(batch_max=3, topk_limit=topk_limit)
+    result = await engine.evaluate(task)
+
+    top_combos = result.summary["top_combinations"]
+    assert len(top_combos) == topk_limit
+    scores = [entry["score"] for entry in top_combos]
+    assert scores == sorted(scores, reverse=True)
+    assert pytest.approx(scores[0]) == result.summary["best_score"]
+
+    streamed = load_streamed_combinations(result.combinations_uri)
+    assert len(streamed) == large_parameter_space.combinations_count()
+
+    prefers_lower = _objective_prefers_lower(result.summary["objective"])
+    expected_top = _select_top_entries(
+        streamed,
+        limit=topk_limit,
+        prefers_lower=prefers_lower,
+    )
+    expected_set = {
+        tuple(sorted(entry["parameters"].items())) for entry in expected_top
+    }
+    top_set = {tuple(sorted(entry["parameters"].items())) for entry in top_combos}
+    assert top_set == expected_set
 
 
 def test_backtest_dataset_granularity_falls_back_to_explicit_value() -> None:
