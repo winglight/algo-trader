@@ -3,16 +3,18 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import date, datetime, timedelta, timezone
+from itertools import count
 
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from ib_async import Contract, Future
+from ib_async import Contract, Future, Stock
 
 from src.market_data import (
     MarketDataService,
+    MarketDataServiceError,
     MarketDataSubscription,
     RealTimeDataUnavailableError,
 )
@@ -165,6 +167,32 @@ class FakeIBClient:
 
     async def stop_bars(self, contract: object) -> None:
         await self.bar_streams[contract].put(_STOP)
+
+
+_CONTRACT_IDS = count(1000)
+
+
+def make_future_contract(symbol: str, exchange: str, *, currency: str = "USD") -> Future:
+    contract = Future(
+        symbol=symbol,
+        lastTradeDateOrContractMonth="202406",
+        exchange=exchange,
+        currency=currency,
+    )
+    contract.conId = next(_CONTRACT_IDS)
+    return contract
+
+
+def make_stock_contract(symbol: str, exchange: str, *, currency: str = "USD") -> Stock:
+    contract = Stock(symbol=symbol, exchange=exchange, currency=currency)
+    contract.conId = next(_CONTRACT_IDS)
+    return contract
+
+
+def make_base_contract(symbol: str, sec_type: str, *, exchange: str = "", currency: str = "USD") -> Contract:
+    contract = Contract(symbol=symbol, secType=sec_type, exchange=exchange, currency=currency)
+    contract.conId = next(_CONTRACT_IDS)
+    return contract
 
 
 class UnsupportedDepthIBClient:
@@ -496,12 +524,15 @@ async def test_market_data_service_publishes_depth_and_price(
         publisher=publisher,
     )
 
+    es_contract = make_future_contract("ES", "CME")
+    aapl_contract = make_stock_contract("AAPL", "NASDAQ")
+
     dom_subscription = MarketDataSubscription(
         symbol="ES",
         sec_type="FUT",
         exchange="CME",
         currency="USD",
-        contract="ES-CONTRACT",
+        contract=es_contract,
         enable_ticker=False,
         depth_rows=3,
         metadata={"venue": "CME"},
@@ -510,7 +541,7 @@ async def test_market_data_service_publishes_depth_and_price(
         symbol="AAPL",
         sec_type="STK",
         exchange="NASDAQ",
-        contract="AAPL-CONTRACT",
+        contract=aapl_contract,
         enable_dom=False,
         enable_ticker=True,
         metadata={"venue": "NASDAQ"},
@@ -524,8 +555,8 @@ async def test_market_data_service_publishes_depth_and_price(
     dom_id = dom_result.subscription_id
     price_id = price_result.subscription_id
 
-    await fake_ib.wait_for_depth("ES-CONTRACT")
-    await fake_ib.wait_for_price("AAPL-CONTRACT")
+    await fake_ib.wait_for_depth(es_contract)
+    await fake_ib.wait_for_price(aapl_contract)
 
     snapshot = DOMSnapshot(
         bids=(
@@ -538,7 +569,7 @@ async def test_market_data_service_publishes_depth_and_price(
         ),
         timestamp=datetime(2024, 5, 21, tzinfo=timezone.utc),
     )
-    await fake_ib.push_depth("ES-CONTRACT", snapshot)
+    await fake_ib.push_depth(es_contract, snapshot)
 
     price_tick = RealTimePrice(
         symbol="AAPL",
@@ -555,7 +586,7 @@ async def test_market_data_service_publishes_depth_and_price(
         low=187.5,
         volume=12345,
     )
-    await fake_ib.push_price("AAPL-CONTRACT", price_tick)
+    await fake_ib.push_price(aapl_contract, price_tick)
 
     await asyncio.sleep(0.05)
 
@@ -664,12 +695,14 @@ async def test_dom_stream_publishes_placeholder_when_depth_unsupported(
 
     caplog.set_level(logging.WARNING, logger="src.market_data.service")
 
+    es_contract = make_future_contract("ES", "CME")
+
     subscription = MarketDataSubscription(
         symbol="ES",
         sec_type="FUT",
         exchange="CME",
         currency="USD",
-        contract=SimpleNamespace(conId=1),
+        contract=es_contract,
         enable_ticker=False,
         enable_bars=False,
         depth_rows=3,
@@ -726,12 +759,14 @@ async def test_dom_permission_failure_disables_dom_and_prevents_restart(
         ib_client_factory=lambda: fake_ib,
     )
 
+    es_contract = make_future_contract("ES", "CME")
+
     subscription = MarketDataSubscription(
         symbol="ES",
         sec_type="FUT",
         exchange="CME",
         currency="USD",
-        contract="ES-CONTRACT",
+        contract=es_contract,
         enable_ticker=False,
     )
 
@@ -777,12 +812,14 @@ async def test_price_tick_sentinel_values_are_dropped(
         publisher=publisher,
     )
 
+    aapl_contract = make_stock_contract("AAPL", "NASDAQ")
+
     subscription = MarketDataSubscription(
         symbol="AAPL",
         sec_type="STK",
         exchange="NASDAQ",
         currency="USD",
-        contract="AAPL-CONTRACT",
+        contract=aapl_contract,
         enable_dom=False,
         enable_ticker=True,
     )
@@ -790,7 +827,7 @@ async def test_price_tick_sentinel_values_are_dropped(
     result = await service.upsert_subscription(subscription)
     sub_id = result.subscription_id
 
-    await fake_ib.wait_for_price("AAPL-CONTRACT")
+    await fake_ib.wait_for_price(aapl_contract)
 
     raw_ticker = SimpleNamespace(
         contract=SimpleNamespace(symbol="AAPL"),
@@ -820,7 +857,7 @@ async def test_price_tick_sentinel_values_are_dropped(
     assert price_tick.low is None
     assert price_tick.volume is None
 
-    await fake_ib.push_price("AAPL-CONTRACT", price_tick)
+    await fake_ib.push_price(aapl_contract, price_tick)
 
     await asyncio.sleep(0.05)
 
@@ -869,20 +906,22 @@ async def test_price_normalization_rules_scale_payloads(
         publisher=publisher,
     )
 
+    mnq_contract = make_future_contract("MNQ", "CME")
+
     subscription = MarketDataSubscription(
         symbol="MNQ",
         sec_type="FUT",
         exchange="CME",
         currency="USD",
-        contract="MNQ-CONTRACT",
+        contract=mnq_contract,
         depth_rows=2,
     )
 
     sub_result = await service.upsert_subscription(subscription)
     sub_id = sub_result.subscription_id
 
-    await fake_ib.wait_for_depth("MNQ-CONTRACT")
-    await fake_ib.wait_for_price("MNQ-CONTRACT")
+    await fake_ib.wait_for_depth(mnq_contract)
+    await fake_ib.wait_for_price(mnq_contract)
 
     snapshot = DOMSnapshot(
         bids=(
@@ -895,7 +934,7 @@ async def test_price_normalization_rules_scale_payloads(
         ),
         timestamp=datetime(2024, 5, 21, 12, 0, tzinfo=timezone.utc),
     )
-    await fake_ib.push_depth("MNQ-CONTRACT", snapshot)
+    await fake_ib.push_depth(mnq_contract, snapshot)
 
     price_tick = RealTimePrice(
         symbol="MNQ",
@@ -912,7 +951,7 @@ async def test_price_normalization_rules_scale_payloads(
         low=17340.0,
         volume=420,
     )
-    await fake_ib.push_price("MNQ-CONTRACT", price_tick)
+    await fake_ib.push_price(mnq_contract, price_tick)
 
     await asyncio.sleep(0.05)
 
@@ -970,15 +1009,17 @@ async def test_throttle_controls_publish_frequency(
         publisher=publisher,
     )
 
+    es_contract = make_base_contract("ES", "STK")
+
     subscription = MarketDataSubscription(
         symbol="ES",
-        contract="ES-CONTRACT",
+        contract=es_contract,
         enable_ticker=False,
         dom_throttle_seconds=0.05,
     )
     sub_result = await service.upsert_subscription(subscription)
     sub_id = sub_result.subscription_id
-    await fake_ib.wait_for_depth("ES-CONTRACT")
+    await fake_ib.wait_for_depth(es_contract)
 
     base_time = datetime(2024, 5, 21, tzinfo=timezone.utc)
     snapshot1 = DOMSnapshot(
@@ -997,10 +1038,10 @@ async def test_throttle_controls_publish_frequency(
         timestamp=base_time + timedelta(milliseconds=120),
     )
 
-    await fake_ib.push_depth("ES-CONTRACT", snapshot1)
-    await fake_ib.push_depth("ES-CONTRACT", snapshot2)
+    await fake_ib.push_depth(es_contract, snapshot1)
+    await fake_ib.push_depth(es_contract, snapshot2)
     await asyncio.sleep(0.06)
-    await fake_ib.push_depth("ES-CONTRACT", snapshot3)
+    await fake_ib.push_depth(es_contract, snapshot3)
 
     await asyncio.sleep(0.1)
 
@@ -1038,7 +1079,7 @@ async def test_market_data_service_streams_bars(
         publisher=publisher,
     )
 
-    contract_id = "CL-CONTRACT"
+    cl_contract = make_future_contract("CL", "NYMEX")
     historical = [
         HistoricalBar(
             time=datetime(2024, 5, 21, 0, 0, tzinfo=timezone.utc),
@@ -1061,13 +1102,13 @@ async def test_market_data_service_streams_bars(
             count=12,
         ),
     ]
-    fake_ib.historical_data[contract_id] = historical
+    fake_ib.historical_data[cl_contract] = historical
 
     subscription = MarketDataSubscription(
         symbol="CL",
         sec_type="FUT",
         exchange="NYMEX",
-        contract=contract_id,
+        contract=cl_contract,
         enable_dom=False,
         enable_ticker=False,
         enable_bars=True,
@@ -1083,7 +1124,7 @@ async def test_market_data_service_streams_bars(
     assert len(history) == 2
     assert history[0]["open"] == pytest.approx(70.0)
 
-    await fake_ib.wait_for_bars(contract_id)
+    await fake_ib.wait_for_bars(cl_contract)
 
     live_bar = HistoricalBar(
         time=datetime(2024, 5, 21, 0, 2, tzinfo=timezone.utc),
@@ -1095,7 +1136,7 @@ async def test_market_data_service_streams_bars(
         wap=71.2,
         count=14,
     )
-    await fake_ib.push_bar(contract_id, live_bar)
+    await fake_ib.push_bar(cl_contract, live_bar)
 
     await asyncio.sleep(0.05)
 
@@ -1115,8 +1156,41 @@ async def test_market_data_service_streams_bars(
     assert latest_bar is not None
     assert latest_bar["timestamp"].startswith("2024-05-21T00:02:00")
 
-    await fake_ib.stop_bars(contract_id)
+    await fake_ib.stop_bars(cl_contract)
     await service.shutdown()
+
+
+@pytest.mark.anyio
+async def test_upsert_subscription_raises_when_resolver_returns_none(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {"MARKET_DATA_AUTO_RESTART": False}
+    )
+    fake_ib = FakeIBClient()
+    service = MarketDataService(
+        settings,
+        ib_client_factory=lambda: fake_ib,
+        contract_resolver=lambda config: None,
+    )
+
+    subscription = MarketDataSubscription(
+        symbol="ES",
+        sec_type="FUT",
+        exchange="CME",
+        currency="USD",
+        enable_dom=True,
+        enable_ticker=True,
+        enable_bars=True,
+    )
+
+    with pytest.raises(MarketDataServiceError, match="Contract resolver returned None"):
+        await service.upsert_subscription(subscription)
+
+    assert subscription.contract is None
+    assert fake_ib.stream_market_depth_calls == []
+    assert fake_ib.stream_real_time_price_calls == []
+    assert fake_ib.stream_historical_bars_calls == []
 
 
 @pytest.mark.anyio
@@ -1127,10 +1201,11 @@ async def test_get_latest_ticker_snapshot_without_active_subscription(
         {"MARKET_DATA_AUTO_RESTART": False}
     )
     fake_ib = FakeIBClient()
+    aapl_contract = make_stock_contract("AAPL", "NASDAQ")
     service = MarketDataService(
         settings,
         ib_client_factory=lambda: fake_ib,
-        contract_resolver=lambda config: f"{config.symbol.upper()}-CONTRACT",
+        contract_resolver=lambda config: aapl_contract,
     )
 
     fetch_task = asyncio.create_task(
@@ -1143,7 +1218,7 @@ async def test_get_latest_ticker_snapshot_without_active_subscription(
         )
     )
 
-    await fake_ib.wait_for_price("AAPL-CONTRACT")
+    await fake_ib.wait_for_price(aapl_contract)
     tick = RealTimePrice(
         symbol="AAPL",
         bid=101.0,
@@ -1159,13 +1234,13 @@ async def test_get_latest_ticker_snapshot_without_active_subscription(
         low=99.5,
         volume=1000,
     )
-    await fake_ib.push_price("AAPL-CONTRACT", tick)
+    await fake_ib.push_price(aapl_contract, tick)
 
     result = await fetch_task
     assert result is not None
     assert result["bid"] == pytest.approx(101.0)
     assert result["ask"] == pytest.approx(101.2)
-    assert fake_ib.stream_real_time_price_calls == [("AAPL-CONTRACT", True)]
+    assert fake_ib.stream_real_time_price_calls == [(aapl_contract, True)]
 
     cached = await service.get_latest_ticker_by_symbol(
         "AAPL",
@@ -1189,10 +1264,11 @@ async def test_get_latest_dom_snapshot_without_active_subscription(
         }
     )
     fake_ib = FakeIBClient()
+    es_contract = make_future_contract("ES", "CME")
     service = MarketDataService(
         settings,
         ib_client_factory=lambda: fake_ib,
-        contract_resolver=lambda config: f"{config.symbol.upper()}-CONTRACT",
+        contract_resolver=lambda config: es_contract,
     )
 
     fetch_task = asyncio.create_task(
@@ -1205,19 +1281,19 @@ async def test_get_latest_dom_snapshot_without_active_subscription(
         )
     )
 
-    await fake_ib.wait_for_depth("ES-CONTRACT")
+    await fake_ib.wait_for_depth(es_contract)
     snapshot = DOMSnapshot(
         bids=(DOMLevel(price=4520.25, size=3.0, market_maker="MM1", position=0),),
         asks=(DOMLevel(price=4520.75, size=2.0, market_maker="MM2", position=0),),
         timestamp=datetime(2024, 5, 21, 12, 0, tzinfo=timezone.utc),
     )
-    await fake_ib.push_depth("ES-CONTRACT", snapshot)
+    await fake_ib.push_depth(es_contract, snapshot)
 
     result = await fetch_task
     assert result is not None
     assert result["best_bid"]["price"] == pytest.approx(4520.25)
     assert result["best_ask"]["price"] == pytest.approx(4520.75)
-    assert fake_ib.stream_market_depth_calls == [("ES-CONTRACT", 5)]
+    assert fake_ib.stream_market_depth_calls == [(es_contract, 5)]
 
     cached = await service.get_latest_dom_by_symbol(
         "ES",
@@ -1238,14 +1314,14 @@ async def test_get_latest_bar_snapshot_without_active_subscription(
         {"MARKET_DATA_AUTO_RESTART": False}
     )
     fake_ib = FakeIBClient()
+    cl_contract = make_future_contract("CL", "NYMEX")
     service = MarketDataService(
         settings,
         ib_client_factory=lambda: fake_ib,
-        contract_resolver=lambda config: f"{config.symbol.upper()}-CONTRACT",
+        contract_resolver=lambda config: cl_contract,
     )
 
-    contract_id = "CL-CONTRACT"
-    fake_ib.historical_data[contract_id] = [
+    fake_ib.historical_data[cl_contract] = [
         HistoricalBar(
             time=datetime(2024, 5, 21, 0, 0, tzinfo=timezone.utc),
             open=70.0,
@@ -1280,7 +1356,7 @@ async def test_get_latest_bar_snapshot_without_active_subscription(
     assert result["close"] == pytest.approx(71.5)
     assert fake_ib.get_historical_data_calls == [
         (
-            contract_id,
+            cl_contract,
             "",
             settings.default_bar_duration,
             settings.default_bar_size,
@@ -1309,10 +1385,11 @@ async def test_fetch_direct_bars_can_disable_regular_trading_hours(
         }
     )
     fake_ib = FakeIBClient()
+    mnq_contract = make_future_contract("MNQ", "CME")
     service = MarketDataService(
         settings,
         ib_client_factory=lambda: fake_ib,
-        contract_resolver=lambda config: f"{config.symbol.upper()}-CONTRACT",
+        contract_resolver=lambda config: mnq_contract,
     )
 
     subscription = MarketDataSubscription(
@@ -1323,8 +1400,7 @@ async def test_fetch_direct_bars_can_disable_regular_trading_hours(
     )
     await service._store_passive_config(subscription)
 
-    contract_id = "MNQ-CONTRACT"
-    fake_ib.historical_data[contract_id] = [
+    fake_ib.historical_data[mnq_contract] = [
         HistoricalBar(
             time=datetime(2024, 5, 21, 5, 0, tzinfo=timezone.utc),
             open=15000.0,
@@ -1362,10 +1438,11 @@ async def test_get_latest_bar_snapshot_returns_placeholder_on_no_data(
         {"MARKET_DATA_AUTO_RESTART": False}
     )
     fake_ib = FakeIBClient()
+    cl_contract = make_future_contract("CL", "NYMEX")
     service = MarketDataService(
         settings,
         ib_client_factory=lambda: fake_ib,
-        contract_resolver=lambda config: f"{config.symbol.upper()}-CONTRACT",
+        contract_resolver=lambda config: cl_contract,
     )
 
     result = await service.get_latest_bar_by_symbol(
@@ -1393,7 +1470,7 @@ async def test_bootstrap_subscription_prefers_cached_bars(
         {"MARKET_DATA_AUTO_RESTART": False}
     )
     fake_ib = FakeIBClient()
-    contract_id = "ES-CONTRACT"
+    contract = make_future_contract("ES", "CME")
 
     now = datetime.now(timezone.utc).replace(microsecond=0)
     start = now - timedelta(seconds=40)
@@ -1425,7 +1502,7 @@ async def test_bootstrap_subscription_prefers_cached_bars(
         sec_type="FUT",
         exchange="CME",
         currency="USD",
-        contract=contract_id,
+        contract=contract,
         enable_dom=False,
         enable_bars=True,
         enable_ticker=False,
@@ -1454,10 +1531,11 @@ async def test_get_latest_dom_snapshot_returns_placeholder_on_no_data(
         }
     )
     fake_ib = FakeIBClient()
+    es_contract = make_future_contract("ES", "CME")
     service = MarketDataService(
         settings,
         ib_client_factory=lambda: fake_ib,
-        contract_resolver=lambda config: f"{config.symbol.upper()}-CONTRACT",
+        contract_resolver=lambda config: es_contract,
     )
 
     fetch_task = asyncio.create_task(
@@ -1470,8 +1548,8 @@ async def test_get_latest_dom_snapshot_returns_placeholder_on_no_data(
         )
     )
 
-    await fake_ib.wait_for_depth("ES-CONTRACT")
-    await fake_ib.stop_depth("ES-CONTRACT")
+    await fake_ib.wait_for_depth(es_contract)
+    await fake_ib.stop_depth(es_contract)
 
     result = await fetch_task
 
@@ -1498,10 +1576,11 @@ async def test_get_latest_dom_snapshot_returns_placeholder_on_unsupported(
     fake_ib = UnsupportedDepthIBClient(
         "Error 10089: Market depth data is not enabled for this account"
     )
+    es_contract = make_future_contract("ES", "CME")
     service = MarketDataService(
         settings,
         ib_client_factory=lambda: fake_ib,
-        contract_resolver=lambda config: f"{config.symbol.upper()}-CONTRACT",
+        contract_resolver=lambda config: es_contract,
     )
 
     result = await service.get_latest_dom_by_symbol(
@@ -1531,10 +1610,11 @@ async def test_get_latest_ticker_snapshot_returns_placeholder_on_no_data(
         {"MARKET_DATA_AUTO_RESTART": False}
     )
     fake_ib = FakeIBClient()
+    aapl_contract = make_stock_contract("AAPL", "NASDAQ")
     service = MarketDataService(
         settings,
         ib_client_factory=lambda: fake_ib,
-        contract_resolver=lambda config: f"{config.symbol.upper()}-CONTRACT",
+        contract_resolver=lambda config: aapl_contract,
     )
 
     fetch_task = asyncio.create_task(
@@ -1547,8 +1627,8 @@ async def test_get_latest_ticker_snapshot_returns_placeholder_on_no_data(
         )
     )
 
-    await fake_ib.wait_for_price("AAPL-CONTRACT")
-    await fake_ib.stop_price("AAPL-CONTRACT")
+    await fake_ib.wait_for_price(aapl_contract)
+    await fake_ib.stop_price(aapl_contract)
 
     result = await fetch_task
 
