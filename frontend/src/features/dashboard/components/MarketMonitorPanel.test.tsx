@@ -15,7 +15,6 @@ import type {
   MarketSubscriptionMetadata,
   MarketSubscriptionState,
   MarketTickerSnapshot,
-  MarketCoverageAsset,
   PositionItem,
   RiskRuleItem,
   SymbolInfo,
@@ -98,30 +97,6 @@ const baseDomSeries: DomTrendPoint[] = [
   { timestamp: Date.parse('2024-05-01T00:01:00Z'), imbalanceRatio: -0.1, momentum: -0.05 }
 ];
 
-const baseDomAssets: MarketCoverageAsset[] = [
-  {
-    symbol: 'ES',
-    dom: {
-      symbol: 'ES',
-      summary: {
-        symbol: 'ES',
-        status: 'ready',
-        samples: 7_200,
-        startAt: '2024-04-30T00:00:00Z',
-        endAt: '2024-05-01T00:00:00Z',
-        generatedAt: '2024-05-01T00:05:00Z'
-      },
-      files: [],
-      fileCount: 4,
-      displayedFiles: 4,
-      totalRows: 7_200,
-      error: null
-    },
-    availability: baseAvailability,
-    availabilityError: null
-  }
-];
-
 const baseMetadata: MarketSubscriptionMetadata = {
   id: null,
   symbol: 'ES',
@@ -143,13 +118,7 @@ const renderPanel = (
   connectionStatus: MarketConnectionStatus,
   subscriptionOverrides: Partial<MarketSubscriptionState>,
   subscriptionNotice?: string | null,
-  tickerOverride?: Partial<MarketTickerSnapshot> | null,
-  coverageOverrides?: {
-    assets?: MarketCoverageAsset[];
-    status?: 'idle' | 'loading' | 'succeeded' | 'failed';
-    error?: string | null;
-    timeframe?: string | null;
-  }
+  tickerOverride?: Partial<MarketTickerSnapshot> | null
 ) => {
   const overrideMetadata = subscriptionOverrides.metadata;
   const metadata: MarketSubscriptionMetadata | null =
@@ -206,11 +175,6 @@ const renderPanel = (
       onSaveRiskRule={noop}
       onToggleRiskRule={noop}
       onRetryConnection={noop}
-      domAssets={coverageOverrides?.assets ?? baseDomAssets}
-      domAssetsStatus={coverageOverrides?.status ?? 'succeeded'}
-      domAssetsError={coverageOverrides?.error ?? null}
-      onRefreshDomAssets={noop}
-      coverageTimeframe={coverageOverrides?.timeframe ?? '1m'}
     />
   );
 };
@@ -237,37 +201,7 @@ const renderPanel = (
 
 (() => {
   const markup = renderPanel('connected', { status: 'ready', error: null });
-  assert(markup.includes('资产覆盖概览'), 'coverage panel should render title');
-  assert(markup.includes('DOM 覆盖区间'), 'coverage table should include DOM range column');
-  assert(markup.includes('文件 4 个'), 'coverage table should display DOM file count');
-})();
-
-(() => {
-  const markup = renderPanel(
-    'connected',
-    { status: 'ready', error: null },
-    null,
-    null,
-    { assets: [], status: 'succeeded' }
-  );
-  assert(
-    markup.includes('尚未扫描到任何 DOM 样本目录'),
-    'empty coverage list should render guidance message'
-  );
-})();
-
-(() => {
-  const markup = renderPanel(
-    'connected',
-    { status: 'ready', error: null },
-    null,
-    null,
-    { status: 'failed', error: 'service unavailable' }
-  );
-  assert(
-    markup.includes('service unavailable'),
-    'coverage error message should be rendered when fetch fails'
-  );
+  assert(markup.includes('DOM 趋势'), 'panel should render DOM trend header');
 })();
 
 (() => {
