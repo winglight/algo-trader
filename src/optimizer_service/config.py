@@ -6,7 +6,7 @@ import os
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
-from typing import Tuple
+from typing import Any, Mapping, Tuple
 
 from queue_manager.settings import QueueSettings, RetryPolicy
 from scripts._env_shared import _parse_env_file
@@ -16,6 +16,13 @@ __all__ = [
     "load_optimizer_service_settings",
     "load_optimizer_example_defaults",
 ]
+
+
+def _default_execution_max_workers() -> int:
+    cpu_total = os.cpu_count() or 1
+    if cpu_total is None or cpu_total <= 0:  # pragma: no cover - platform specific
+        return 1
+    return max(1, min(int(cpu_total), 4))
 
 
 @dataclass(slots=True, frozen=True)
@@ -49,6 +56,10 @@ class OptimizerServiceSettings:
     vector_batch_target_memory_mb: float = 1024.0
     vector_batch_max_combinations: int | None = 128
     topk_summary_limit: int = 50
+    execution_backend: str = "synchronous"
+    execution_max_workers: int = field(default_factory=_default_execution_max_workers)
+    execution_scheduler: str | None = None
+    execution_options: Mapping[str, Any] = field(default_factory=dict)
     ui_enabled: bool = True
     ui_index_path: str = "/"
     ui_compare_path: str = "/compare"
@@ -98,6 +109,36 @@ def _coerce_int(value: str | None, *, default: int) -> int:
         return int(value)
     except ValueError:
         return default
+
+
+def _parse_mapping(value: str | None) -> dict[str, Any]:
+    if value is None:
+        return {}
+    items = [segment.strip() for segment in value.split(",") if segment.strip()]
+    options: dict[str, Any] = {}
+    for item in items:
+        key, _, raw_value = item.partition("=")
+        key = key.strip()
+        if not key:
+            continue
+        raw_value = raw_value.strip()
+        if raw_value == "":
+            options[key] = ""
+            continue
+        lowered = raw_value.lower()
+        if lowered in {"true", "false"}:
+            options[key] = lowered == "true"
+            continue
+        try:
+            if any(ch in lowered for ch in {".", "e"}):
+                numeric = float(raw_value)
+            else:
+                numeric = int(raw_value)
+        except ValueError:
+            options[key] = raw_value
+        else:
+            options[key] = numeric
+    return options
 
 
 def _stringify_env_value(value: object) -> str:
@@ -156,6 +197,10 @@ def load_optimizer_example_defaults() -> dict[str, str]:
         "OPTIMIZER_VECTOR_BATCH_TARGET_MEMORY_MB": defaults.vector_batch_target_memory_mb,
         "OPTIMIZER_VECTOR_BATCH_MAX_COMBINATIONS": defaults.vector_batch_max_combinations,
         "OPTIMIZER_TOPK_SUMMARY_LIMIT": defaults.topk_summary_limit,
+        "OPTIMIZER_EXECUTION_BACKEND": defaults.execution_backend,
+        "OPTIMIZER_EXECUTION_MAX_WORKERS": defaults.execution_max_workers,
+        "OPTIMIZER_EXECUTION_SCHEDULER": defaults.execution_scheduler,
+        "OPTIMIZER_EXECUTION_OPTIONS": defaults.execution_options,
         "OPTIMIZER_UI_ENABLED": defaults.ui_enabled,
         "OPTIMIZER_UI_INDEX_PATH": defaults.ui_index_path,
         "OPTIMIZER_UI_COMPARE_PATH": defaults.ui_compare_path,
@@ -349,6 +394,30 @@ def load_optimizer_service_settings(
         ),
     )
 
+    execution_backend = str(
+        env_map.get("OPTIMIZER_EXECUTION_BACKEND", defaults.execution_backend)
+    ).strip()
+    if not execution_backend:
+        execution_backend = defaults.execution_backend
+
+    execution_max_workers = _coerce_int(
+        env_map.get("OPTIMIZER_EXECUTION_MAX_WORKERS"),
+        default=defaults.execution_max_workers,
+    )
+    if execution_max_workers <= 0:
+        execution_max_workers = max(1, defaults.execution_max_workers)
+
+    raw_scheduler = env_map.get("OPTIMIZER_EXECUTION_SCHEDULER")
+    if raw_scheduler is None:
+        execution_scheduler = defaults.execution_scheduler
+    else:
+        execution_scheduler = raw_scheduler.strip() or None
+
+    execution_options = dict(defaults.execution_options or {})
+    execution_options.update(
+        _parse_mapping(env_map.get("OPTIMIZER_EXECUTION_OPTIONS"))
+    )
+
     ui_enabled = _coerce_bool(
         env_map.get("OPTIMIZER_UI_ENABLED"), default=defaults.ui_enabled
     )
@@ -401,6 +470,10 @@ def load_optimizer_service_settings(
         vector_batch_target_memory_mb=vector_batch_target_memory_mb,
         vector_batch_max_combinations=vector_batch_max_combinations,
         topk_summary_limit=topk_summary_limit,
+        execution_backend=execution_backend,
+        execution_max_workers=execution_max_workers,
+        execution_scheduler=execution_scheduler,
+        execution_options=execution_options,
         ui_enabled=ui_enabled,
         ui_index_path=ui_index_path,
         ui_compare_path=ui_compare_path,

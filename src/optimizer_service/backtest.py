@@ -3,18 +3,28 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import statistics
 from dataclasses import dataclass
 from datetime import date, datetime
 from heapq import heappush, heappushpop
 from collections.abc import Mapping as ABCMapping, Sequence as ABCSequence
-from typing import Iterable, Mapping, MutableMapping, Sequence, TYPE_CHECKING
+from typing import Any, Iterable, Mapping, MutableMapping, Sequence, TYPE_CHECKING
 
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
 
 from .config import OptimizerServiceSettings
+from .execution import (
+    BacktestExecutionBackend,
+    BacktestExecutionFuture,
+    DaskExecutionBackend,
+    ExecutionBackendSettings,
+    MissingDependencyError,
+    SynchronousExecutionBackend,
+    ThreadPoolExecutionBackend,
+)
 from .models import OptimizerJobResult, OptimizerTaskDefinition, ParameterCombination
 from .streaming_sink import BatchContext, CombinationStreamingSink
 
@@ -23,6 +33,8 @@ __all__ = [
     "BacktestRun",
     "GridSearchBacktestEngine",
 ]
+
+LOGGER = logging.getLogger(__name__)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .data_loader import DOMDatasetLoader
@@ -579,6 +591,29 @@ def _iter_batches(
         yield start, combinations[start:end]
 
 
+@dataclass(slots=True, frozen=True)
+class _BatchMetadata:
+    start_index: int
+    combinations: Sequence[ParameterCombination]
+    batch_id: str
+    batch_index: int
+    parameters: Sequence[Mapping[str, object]]
+
+
+def _run_parameter_batch(
+    simulator: "_StrategySimulator",
+    dataset: BacktestDataset,
+    parameter_batch: Sequence[Mapping[str, object]],
+    price_array: np.ndarray | None,
+) -> Sequence[BacktestRun]:
+    return simulator.run_many(
+        dataset,
+        parameter_batch,
+        price_array=price_array,
+        skip_validation=True,
+    )
+
+
 def _reduce_batch_results(
     combinations: Sequence[ParameterCombination],
     runs: Sequence[BacktestRun],
@@ -959,10 +994,108 @@ class GridSearchBacktestEngine:
         for strategy_id in self._datasets:
             self._strategy_bindings[strategy_id] = strategy_id
 
+    def create_execution_backend(self) -> BacktestExecutionBackend:
+        backend_settings = self._build_execution_backend_settings()
+        target_backend = backend_settings.name
+        try:
+            return self._initialise_execution_backend(backend_settings)
+        except MissingDependencyError as exc:
+            LOGGER.warning(
+                "Execution backend '%s' is unavailable (%s); falling back to synchronous mode.",
+                target_backend,
+                exc,
+            )
+        except ValueError as exc:
+            LOGGER.warning(
+                "Unsupported execution backend '%s': %s. Falling back to synchronous mode.",
+                target_backend,
+                exc,
+            )
+        except Exception as exc:  # pragma: no cover - defensive log
+            LOGGER.exception(
+                "Failed to initialise execution backend '%s'. Falling back to synchronous mode.",
+                target_backend,
+            )
+        return SynchronousExecutionBackend(
+            settings=ExecutionBackendSettings(name="synchronous")
+        )
+
+    def _build_execution_backend_settings(self) -> ExecutionBackendSettings:
+        settings = self._settings
+        backend_name = (settings.execution_backend or "synchronous").strip().lower()
+        if not backend_name:
+            backend_name = "synchronous"
+        options: dict[str, Any] = {}
+        for key, value in (settings.execution_options or {}).items():
+            if value is None:
+                continue
+            options[str(key)] = value
+        max_workers = int(settings.execution_max_workers)
+        if max_workers > 0:
+            options.setdefault("execution_max_workers", max_workers)
+        scheduler = settings.execution_scheduler
+        if scheduler:
+            options.setdefault("scheduler", scheduler)
+        filtered_options = {key: value for key, value in options.items() if value is not None}
+        return ExecutionBackendSettings(name=backend_name, options=filtered_options)
+
+    def _initialise_execution_backend(
+        self, backend_settings: ExecutionBackendSettings
+    ) -> BacktestExecutionBackend:
+        name = (backend_settings.name or "synchronous").strip().lower()
+        options = {
+            key: value
+            for key, value in (backend_settings.options or {}).items()
+            if value is not None
+        }
+        shared_key = backend_settings.shared_data_key
+
+        if name in {"synchronous", "sync", "inline"}:
+            return SynchronousExecutionBackend(
+                settings=ExecutionBackendSettings(
+                    name="synchronous", options=options, shared_data_key=shared_key
+                )
+            )
+
+        if name in {"thread", "threads", "threadpool"}:
+            options.setdefault("execution_pool", "thread")
+            if self._settings.execution_max_workers > 0:
+                options.setdefault(
+                    "execution_max_workers", int(self._settings.execution_max_workers)
+                )
+            return ThreadPoolExecutionBackend(
+                settings=ExecutionBackendSettings(
+                    name="thread", options=options, shared_data_key=shared_key
+                )
+            )
+
+        if name in {"process", "processes", "processpool", "multiprocessing"}:
+            options["execution_pool"] = "process"
+            if self._settings.execution_max_workers > 0:
+                options.setdefault(
+                    "execution_max_workers", int(self._settings.execution_max_workers)
+                )
+            return ThreadPoolExecutionBackend(
+                settings=ExecutionBackendSettings(
+                    name="process", options=options, shared_data_key=shared_key
+                )
+            )
+
+        if name in {"dask", "distributed"}:
+            return DaskExecutionBackend(
+                settings=ExecutionBackendSettings(
+                    name="dask", options=options, shared_data_key=shared_key
+                )
+            )
+
+        raise ValueError(f"Unknown execution backend '{backend_settings.name}'.")
+
     async def evaluate(
         self,
         task: OptimizerTaskDefinition,
         reporter: "ProgressReporter | None" = None,
+        *,
+        backend: BacktestExecutionBackend | None = None,
     ) -> OptimizerJobResult:
         await self._ensure_dataset(task)
         dataset_key = self._strategy_bindings.get(task.strategy_id)
@@ -975,184 +1108,256 @@ class GridSearchBacktestEngine:
         if simulator is None:
             raise ValueError(f"no simulator registered for {task.strategy_id}")
 
-        combinations = list(task.iter_parameter_combinations())
-        if not combinations:
-            combinations = [ParameterCombination(feature=None, parameters={})]
-        total = len(combinations)
-        objective = (task.objective or "sharpe").lower()
-        sink = CombinationStreamingSink()
-        rankings = _RankingAccumulator()
-        horizon_aggregates = _HorizonAggregate()
-        score_statistics = _RunningStatistic()
-        success_count = 0
-        failure_count = 0
-        best_run: BacktestRun | None = None
-        best_score: float | None = None
-        best_summary: MutableMapping[str, object] | None = None
-        top_heap: list[tuple[float, int, float, MutableMapping[str, object]]] = []
-        settings = self._settings
+        backend_to_close: BacktestExecutionBackend | None = None
+        if backend is None:
+            backend_to_close = self.create_execution_backend()
+            backend = backend_to_close
+
+        if backend is None:  # pragma: no cover - defensive guard
+            backend = SynchronousExecutionBackend(settings=ExecutionBackendSettings())
+            backend_to_close = backend
+
+        result: OptimizerJobResult
         try:
-            top_limit = int(settings.topk_summary_limit)
-        except (TypeError, ValueError):
-            top_limit = 0
-        if top_limit < 0:
-            top_limit = 0
+            combinations = list(task.iter_parameter_combinations())
+            if not combinations:
+                combinations = [ParameterCombination(feature=None, parameters={})]
+            total = len(combinations)
+            objective = (task.objective or "sharpe").lower()
+            sink = CombinationStreamingSink()
+            rankings = _RankingAccumulator()
+            horizon_aggregates = _HorizonAggregate()
+            score_statistics = _RunningStatistic()
+            success_count = 0
+            failure_count = 0
+            best_run: BacktestRun | None = None
+            best_score: float | None = None
+            best_summary: MutableMapping[str, object] | None = None
+            top_heap: list[tuple[float, int, float, MutableMapping[str, object]]] = []
+            settings = self._settings
+            try:
+                top_limit = int(settings.topk_summary_limit)
+            except (TypeError, ValueError):
+                top_limit = 0
+            if top_limit < 0:
+                top_limit = 0
 
-        dataset.validate()
-        prices = np.asarray(dataset.prices, dtype=float)
-        price_length = prices.shape[0]
+            dataset.validate()
+            prices = np.asarray(dataset.prices, dtype=float)
+            price_length = prices.shape[0]
 
-        if settings.vector_batch_max_combinations is None:
-            batch_size = total
-        else:
-            batch_size = _estimate_batch_size(settings, price_length, total)
-        batch_size = max(1, min(total, batch_size))
+            if settings.vector_batch_max_combinations is None:
+                batch_size = total
+            else:
+                batch_size = _estimate_batch_size(settings, price_length, total)
+            batch_size = max(1, min(total, batch_size))
 
-        for batch_index, (batch_start, batch_combos) in enumerate(
-            _iter_batches(combinations, batch_size), start=1
-        ):
-            parameter_batch = [combo.parameters for combo in batch_combos]
-            batch_runs = simulator.run_many(
-                dataset,
-                parameter_batch,
-                price_array=prices,
-                skip_validation=True,
-            )
-            (
-                best_run,
-                best_score,
-                best_summary,
-                success_delta,
-                failure_delta,
-                report_items,
-                batch_artifacts,
-            ) = _reduce_batch_results(
-                batch_combos,
-                batch_runs,
-                start_index=batch_start,
-                batch_id=f"batch-{batch_index}",
-                batch_index=batch_index,
-                objective=objective,
-                best_run=best_run,
-                best_score=best_score,
-                best_summary=best_summary,
-                top_heap=top_heap,
-                top_limit=top_limit,
-                rankings=rankings,
-                horizon_aggregates=horizon_aggregates,
-                score_statistics=score_statistics,
-                sink=sink,
-            )
-            if batch_artifacts:
-                batch_artifacts.clear()
-            success_count += success_delta
-            failure_count += failure_delta
-            if reporter is not None:
-                for global_index, parameters, score in report_items:
-                    progress = 0.1 + 0.8 * (global_index / total)
-                    await reporter.report(
-                        min(progress, 0.95),
-                        {
-                            "parameters": dict(parameters),
-                            "score": score,
-                            "index": global_index,
-                            "total": total,
-                            "objective": objective,
-                        },
-                    )
-            del batch_runs
+            pending: dict[
+                BacktestExecutionFuture[Sequence[BacktestRun]],
+                _BatchMetadata,
+            ] = {}
+            for batch_index, (batch_start, batch_combos) in enumerate(
+                _iter_batches(combinations, batch_size), start=1
+            ):
+                parameter_batch = [dict(combo.parameters) for combo in batch_combos]
+                metadata = _BatchMetadata(
+                    start_index=batch_start,
+                    combinations=tuple(batch_combos),
+                    batch_id=f"batch-{batch_index}",
+                    batch_index=batch_index,
+                    parameters=tuple(parameter_batch),
+                )
+                future = backend.submit(
+                    _run_parameter_batch,
+                    simulator,
+                    dataset,
+                    parameter_batch,
+                    prices,
+                )
+                pending[future] = metadata
 
-        del prices
-
-        if best_run is None:
-            raise RuntimeError("grid search did not evaluate any combinations")
-
-        summary: MutableMapping[str, object] = dict(best_run.metrics)
-        horizon_statistics = summary.pop("horizon_statistics", {})
-        horizons = (
-            {
-                str(horizon): dict(values)
-                for horizon, values in horizon_statistics.items()
-                if isinstance(values, Mapping)
-            }
-            if isinstance(horizon_statistics, Mapping)
-            else {}
-        )
-        summary["objective"] = objective
-        summary["best_score"] = best_score if best_score is not None else 0.0
-        summary["combination_count"] = len(combinations)
-        summary["rankings"] = rankings.build()
-        summary["samples"] = float(len(combinations))
-        summary["success_count"] = success_count
-        summary["failure_count"] = failure_count
-        summary["score_statistics"] = score_statistics.as_dict()
-        summary["horizon_aggregates"] = horizon_aggregates.as_dict()
-
-        prefers_lower = _objective_prefers_lower(objective)
-        top_combinations: list[Mapping[str, object]] = []
-        if top_heap:
-            ordered = sorted(
-                top_heap,
-                key=lambda item: item[2],
-                reverse=not prefers_lower,
-            )
-            for _, _, score_value, payload in ordered:
-                if not isinstance(payload, Mapping):
+            for future in backend.as_completed(list(pending.keys())):
+                metadata = pending.pop(future, None)
+                if metadata is None:
                     continue
-                metrics_block = payload.get("metrics")
-                metrics_copy: MutableMapping[str, object] = (
-                    dict(metrics_block) if isinstance(metrics_block, Mapping) else {}
+                execution_result = future.execution_result()
+                if not execution_result.succeeded() or not isinstance(
+                    execution_result.value, Sequence
+                ):
+                    error = execution_result.error
+                    if error is not None:
+                        LOGGER.warning(
+                            "Execution backend batch %s failed: %s. Retrying synchronously.",
+                            metadata.batch_id,
+                            error,
+                        )
+                    else:
+                        LOGGER.warning(
+                            "Execution backend batch %s produced no results; retrying synchronously.",
+                            metadata.batch_id,
+                        )
+                    try:
+                        batch_runs = _run_parameter_batch(
+                            simulator,
+                            dataset,
+                            metadata.parameters,
+                            prices,
+                        )
+                    except Exception as fallback_exc:  # pragma: no cover - defensive
+                        failure_count += len(metadata.combinations)
+                        LOGGER.exception(
+                            "Fallback synchronous execution for batch %s failed: %s",
+                            metadata.batch_id,
+                            fallback_exc,
+                        )
+                        continue
+                else:
+                    batch_runs = execution_result.value
+                (
+                    best_run,
+                    best_score,
+                    best_summary,
+                    success_delta,
+                    failure_delta,
+                    report_items,
+                    batch_artifacts,
+                ) = _reduce_batch_results(
+                    metadata.combinations,
+                    batch_runs,
+                    start_index=metadata.start_index,
+                    batch_id=metadata.batch_id,
+                    batch_index=metadata.batch_index,
+                    objective=objective,
+                    best_run=best_run,
+                    best_score=best_score,
+                    best_summary=best_summary,
+                    top_heap=top_heap,
+                    top_limit=top_limit,
+                    rankings=rankings,
+                    horizon_aggregates=horizon_aggregates,
+                    score_statistics=score_statistics,
+                    sink=sink,
                 )
-                horizon_block = metrics_copy.get("horizon_statistics")
-                if isinstance(horizon_block, Mapping):
-                    metrics_copy["horizon_statistics"] = {
-                        str(h): dict(values)
-                        for h, values in horizon_block.items()
-                        if isinstance(values, Mapping)
-                    }
-                top_combinations.append(
-                    {
-                        "index": payload.get("index"),
-                        "feature": payload.get("feature"),
-                        "parameters": dict(payload.get("parameters", {})),
-                        "metrics": metrics_copy,
-                        "score": float(payload.get("score", score_value)),
-                    }
-                )
+                if batch_artifacts:
+                    batch_artifacts.clear()
+                success_count += success_delta
+                failure_count += failure_delta
+                if reporter is not None:
+                    for global_index, parameters, score in report_items:
+                        progress = 0.1 + 0.8 * (global_index / total)
+                        await reporter.report(
+                            min(progress, 0.95),
+                            {
+                                "parameters": dict(parameters),
+                                "score": score,
+                                "index": global_index,
+                                "total": total,
+                                "objective": objective,
+                            },
+                        )
+                del batch_runs
 
-        best_combination_summary: Mapping[str, object] | None = None
-        if isinstance(best_summary, Mapping):
-            metrics_section = best_summary.get("metrics")
-            metrics_copy = (
-                dict(metrics_section) if isinstance(metrics_section, Mapping) else {}
-            )
-            horizon_section = metrics_copy.get("horizon_statistics")
-            if isinstance(horizon_section, Mapping):
-                metrics_copy["horizon_statistics"] = {
-                    str(h): dict(values)
-                    for h, values in horizon_section.items()
+            del prices
+
+            if best_run is None:
+                raise RuntimeError("grid search did not evaluate any combinations")
+
+            summary: MutableMapping[str, object] = dict(best_run.metrics)
+            horizon_statistics = summary.pop("horizon_statistics", {})
+            horizons = (
+                {
+                    str(horizon): dict(values)
+                    for horizon, values in horizon_statistics.items()
                     if isinstance(values, Mapping)
                 }
-            best_combination_summary = {
-                "index": best_summary.get("index"),
-                "feature": best_summary.get("feature"),
-                "parameters": dict(best_summary.get("parameters", {})),
-                "metrics": metrics_copy,
-                "score": float(best_summary.get("score", summary.get("best_score", 0.0))),
-            }
+                if isinstance(horizon_statistics, Mapping)
+                else {}
+            )
+            summary["objective"] = objective
+            summary["best_score"] = best_score if best_score is not None else 0.0
+            summary["combination_count"] = len(combinations)
+            summary["rankings"] = rankings.build()
+            summary["samples"] = float(len(combinations))
+            summary["success_count"] = success_count
+            summary["failure_count"] = failure_count
+            summary["score_statistics"] = score_statistics.as_dict()
+            summary["horizon_aggregates"] = horizon_aggregates.as_dict()
 
-        summary["best_combination"] = best_combination_summary or {}
-        summary["top_combinations"] = top_combinations
+            prefers_lower = _objective_prefers_lower(objective)
+            top_combinations: list[Mapping[str, object]] = []
+            if top_heap:
+                ordered = sorted(
+                    top_heap,
+                    key=lambda item: item[2],
+                    reverse=not prefers_lower,
+                )
+                for _, _, score_value, payload in ordered:
+                    if not isinstance(payload, Mapping):
+                        continue
+                    metrics_block = payload.get("metrics")
+                    metrics_copy: MutableMapping[str, object] = (
+                        dict(metrics_block) if isinstance(metrics_block, Mapping) else {}
+                    )
+                    horizon_block = metrics_copy.get("horizon_statistics")
+                    if isinstance(horizon_block, Mapping):
+                        metrics_copy["horizon_statistics"] = {
+                            str(h): dict(values)
+                            for h, values in horizon_block.items()
+                            if isinstance(values, Mapping)
+                        }
+                    top_combinations.append(
+                        {
+                            "index": payload.get("index"),
+                            "feature": payload.get("feature"),
+                            "parameters": dict(payload.get("parameters", {})),
+                            "metrics": metrics_copy,
+                            "score": float(payload.get("score", score_value)),
+                        }
+                    )
 
-        return OptimizerJobResult(
-            id=task.id,
-            legacy_job_id=task.legacy_job_id,
-            best_parameters=dict(best_run.parameters),
-            summary=summary,
-            horizons=horizons,
-            combinations_uri=sink.finalize(),
-            samples=len(combinations),
-        )
+            best_combination_summary: Mapping[str, object] | None = None
+            if isinstance(best_summary, Mapping):
+                metrics_section = best_summary.get("metrics")
+                metrics_copy = (
+                    dict(metrics_section) if isinstance(metrics_section, Mapping) else {}
+                )
+                horizon_section = metrics_copy.get("horizon_statistics")
+                if isinstance(horizon_section, Mapping):
+                    metrics_copy["horizon_statistics"] = {
+                        str(h): dict(values)
+                        for h, values in horizon_section.items()
+                        if isinstance(values, Mapping)
+                    }
+                best_combination_summary = {
+                    "index": best_summary.get("index"),
+                    "feature": best_summary.get("feature"),
+                    "parameters": dict(best_summary.get("parameters", {})),
+                    "metrics": metrics_copy,
+                    "score": float(
+                        best_summary.get("score", summary.get("best_score", 0.0))
+                    ),
+                }
+
+            summary["best_combination"] = best_combination_summary or {}
+            summary["top_combinations"] = top_combinations
+
+            result = OptimizerJobResult(
+                id=task.id,
+                legacy_job_id=task.legacy_job_id,
+                best_parameters=dict(best_run.parameters),
+                summary=summary,
+                horizons=horizons,
+                combinations_uri=sink.finalize(),
+                samples=len(combinations),
+            )
+        finally:
+            if backend_to_close is not None:
+                try:
+                    backend_to_close.close()
+                except Exception:  # pragma: no cover - defensive close
+                    LOGGER.exception("Failed to close execution backend.")
+
+        return result
 
     def run_backtest(self, strategy_id: str, parameters: Mapping[str, object]) -> BacktestRun:
         dataset_key = self._strategy_bindings.get(strategy_id, strategy_id)

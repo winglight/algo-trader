@@ -49,7 +49,7 @@ class StubEngine(OptimizerEngine):
         self.invocations: list[str] = []
         self.reported: list[float] = []
 
-    async def evaluate(self, task, reporter=None):
+    async def evaluate(self, task, reporter=None, *, backend=None):
         self.invocations.append(task.id)
         combinations = list(task.iter_parameter_combinations())
         combo_count = len(combinations) or 1
@@ -209,7 +209,7 @@ class ChunkingEngine(OptimizerEngine):
     def __init__(self) -> None:
         self.calls: list[str] = []
 
-    async def evaluate(self, task, reporter=None):
+    async def evaluate(self, task, reporter=None, *, backend=None):
         self.calls.append(task.id)
         combinations = list(task.iter_parameter_combinations())
         chunk_index = task.chunk_index or 1
@@ -401,7 +401,7 @@ class CompletingEngine(OptimizerEngine):
     def __init__(self) -> None:
         self.calls: list[str] = []
 
-    async def evaluate(self, task, reporter=None):
+    async def evaluate(self, task, reporter=None, *, backend=None):
         if reporter is not None:
             await reporter.report(0.6, {"index": 2, "total": 2})
         self.calls.append(task.id)
