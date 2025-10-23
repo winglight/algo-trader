@@ -902,6 +902,7 @@ async def start_strategy(
 ) -> dict[str, Any]:
     manager = _get_manager(request)
     repository = _get_repository(request)
+    resources = _get_resources(request)
 
     record = await _require_strategy_record(repository, strategy_id)
     runtime_name = record.name
@@ -910,16 +911,44 @@ async def start_strategy(
     except StrategyRegistrationError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
+    manager.enable(runtime_name)
+
+    config_model = record.to_config()
+    config_model.enabled = True
+    saved_record = None
+    if repository is not None:
+        saved_record = await repository.save(config_model)
+    if saved_record is not None:
+        record = saved_record
+        config_model = record.to_config()
+
     runner = _get_runner(request)
+    runner.register_config(runtime_name, config_model.model_dump())
+    if resources is not None:
+        resources.record_strategy_identity(
+            runtime_name,
+            config_model.id,
+            config=config_model,
+        )
+
     await runner.start_strategy(runtime_name, ignore_schedule=ignore_schedule)
 
-    return {"message": f"Strategy '{runtime_name}' started successfully"}
+    strategy = manager.get(runtime_name)
+    payload = _describe_runtime_strategy(strategy, runtime_name, record.id)
+    if payload is None:
+        payload = {"name": runtime_name, "id": record.id, "enabled": True, "active": strategy.active}
+
+    return {
+        "message": f"Strategy '{runtime_name}' started successfully",
+        "strategy": payload,
+    }
 
 
 @router.post("/{strategy_id:int}/stop", summary="Stop a running strategy")
 async def stop_strategy(strategy_id: int, request: Request) -> dict[str, Any]:
     manager = _get_manager(request)
     repository = _get_repository(request)
+    resources = _get_resources(request)
 
     record = await _require_strategy_record(repository, strategy_id)
     runtime_name = record.name
@@ -931,7 +960,39 @@ async def stop_strategy(strategy_id: int, request: Request) -> dict[str, Any]:
     runner = _get_runner(request)
     await runner.stop_strategy(runtime_name)
 
-    return {"message": f"Strategy '{runtime_name}' stopped successfully"}
+    manager.disable(runtime_name)
+
+    config_model = record.to_config()
+    config_model.enabled = False
+    saved_record = None
+    if repository is not None:
+        saved_record = await repository.save(config_model)
+    if saved_record is not None:
+        record = saved_record
+        config_model = record.to_config()
+
+    runner.register_config(runtime_name, config_model.model_dump())
+    if resources is not None:
+        resources.record_strategy_identity(
+            runtime_name,
+            config_model.id,
+            config=config_model,
+        )
+
+    strategy = manager.get(runtime_name)
+    payload = _describe_runtime_strategy(strategy, runtime_name, record.id)
+    if payload is None:
+        payload = {
+            "name": runtime_name,
+            "id": record.id,
+            "enabled": False,
+            "active": strategy.active,
+        }
+
+    return {
+        "message": f"Strategy '{runtime_name}' stopped successfully",
+        "strategy": payload,
+    }
 
 
 @router.delete("/{strategy_id:int}", summary="Delete a strategy")
