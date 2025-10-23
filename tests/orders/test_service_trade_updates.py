@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -194,6 +194,98 @@ async def test_commission_report_update_applies_pnl_and_commission(
     assert stored.realized_pnl == pytest.approx(4.5)
     assert stored.unrealized_pnl == pytest.approx(1.75)
     assert stored.pnl == pytest.approx(6.25)
+
+    await service.shutdown()
+    await engine.dispose()
+
+
+async def test_zero_commission_update_does_not_override_existing_value(
+    orders_settings_factory,
+):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=None,
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    submission = OrderSubmission(
+        symbol="CL",
+        side=OrderSide.BUY,
+        quantity=2,
+        order_type=OrderType.MARKET,
+        client_order_id="commission-test",
+    )
+    now = datetime.now(timezone.utc)
+
+    pending_order = await service._create_pending_record(
+        submission,
+        command_id="cmd-commission",
+        sec_type="FUT",
+        exchange="NYMEX",
+        tif="DAY",
+        now=now,
+    )
+
+    order_result = OrderResult(
+        order_id=5555,
+        status="Submitted",
+        filled=0.0,
+        remaining=2.0,
+        avg_fill_price=None,
+        contract={"exchange": "NYMEX"},
+    )
+
+    final_order = await service._finalise_submission(
+        pending_order,
+        submission,
+        order_result,
+        sec_type="FUT",
+        exchange="NYMEX",
+        tif="DAY",
+    )
+
+    assert final_order.ib_order_id == "5555"
+
+    commission_update = TradeUpdate(
+        ib_order_id=5555,
+        commission=3.25,
+        realized_pnl=4.5,
+        unrealized_pnl=1.75,
+        event_time=now,
+        client_order_id="commission-test",
+        message={
+            "source": "commissionReportEvent",
+            "commissionReport": {"commission": 3.25},
+        },
+    )
+
+    updated = await service.handle_trade_update(commission_update)
+    assert updated is not None
+    assert updated.commission == pytest.approx(3.25)
+
+    stale_zero_update = TradeUpdate(
+        ib_order_id=5555,
+        status="Filled",
+        commission=0.0,
+        event_time=now + timedelta(seconds=1),
+        client_order_id="commission-test",
+        message={
+            "source": "orderStatusEvent",
+            "commissionReport": {},
+        },
+    )
+
+    refreshed = await service.handle_trade_update(stale_zero_update)
+    assert refreshed is not None
+    assert refreshed.commission == pytest.approx(3.25)
+
+    stored = await repository.get_by_id(refreshed.id)
+    assert stored is not None
+    assert stored.commission == pytest.approx(3.25)
 
     await service.shutdown()
     await engine.dispose()
