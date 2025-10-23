@@ -7,6 +7,15 @@
   background: transparent;
 }
 
+.accountWarningBanner {
+  background: rgba(251, 191, 36, 0.12);
+  border: 1px solid rgba(251, 191, 36, 0.4);
+  color: #fcd34d;
+  border-radius: var(--radius-md);
+  padding: 0.75rem 1rem;
+  font-size: 0.95rem;
+}
+
 .layout {
   display: grid;
   grid-template-columns: minmax(260px, 320px) minmax(540px, 1fr);
