@@ -25,6 +25,9 @@ interface StrategyListCardProps {
   onEdit: (strategyId: string) => void;
 }
 
+const DOM_KEYWORDS = ['dom', 'depth'];
+const CANDLE_KEYWORDS = ['candle', 'mean_reversion', 'kline', 'bar'];
+
 const statusBadge = (status: StrategyItem['status']) => {
   switch (status) {
     case 'running':
@@ -37,6 +40,43 @@ const statusBadge = (status: StrategyItem['status']) => {
     default:
       return { label: '已停止', className: `${styles.statusBadge} ${styles.statusStopped}` };
   }
+};
+
+const includesKeyword = (value: string, keywords: string[]) => {
+  return keywords.some((keyword) => value.includes(keyword));
+};
+
+const resolveSubscriptionType = (strategy: StrategyItem): 'D' | 'C' | null => {
+  const candidates: string[] = [];
+  if (typeof strategy.templateId === 'string') {
+    candidates.push(strategy.templateId);
+  }
+  if (typeof strategy.dataSource === 'string') {
+    candidates.push(strategy.dataSource);
+  }
+  if (typeof strategy.filePath === 'string') {
+    candidates.push(strategy.filePath);
+  }
+  if (Array.isArray(strategy.tags)) {
+    candidates.push(
+      ...strategy.tags.filter((tag): tag is string => typeof tag === 'string' && !!tag.trim())
+    );
+  }
+
+  for (const raw of candidates) {
+    const normalized = raw.trim().toLowerCase();
+    if (!normalized) {
+      continue;
+    }
+    if (includesKeyword(normalized, DOM_KEYWORDS)) {
+      return 'D';
+    }
+    if (includesKeyword(normalized, CANDLE_KEYWORDS)) {
+      return 'C';
+    }
+  }
+
+  return null;
 };
 
 function StrategyListCard({
@@ -61,6 +101,7 @@ function StrategyListCard({
             const operationStatus = operations[strategy.id] ?? 'idle';
             const isLoading = operationStatus === 'loading';
             const isSelected = strategy.id === selectedId;
+            const subscriptionType = resolveSubscriptionType(strategy);
             const { dailyPnl, dailyTrades } = getStrategyDailyStats(strategy, {
               metrics: metricsById[strategy.id] ?? null,
               performance: performanceById[strategy.id] ?? null
@@ -101,7 +142,14 @@ function StrategyListCard({
                 <div className={styles.cardContent}>
                   <div className={styles.cardHeader}>
                     <div className={styles.titleGroup}>
-                      <span className={styles.name}>{strategy.name}</span>
+                      <div className={styles.nameRow}>
+                        <span className={styles.name}>{strategy.name}</span>
+                        {subscriptionType ? (
+                          <span className={styles.typeBadge} aria-label="subscription-type">
+                            {subscriptionType}
+                          </span>
+                        ) : null}
+                      </div>
                       <span className={styles.symbol}>{strategy.symbol}</span>
                     </div>
                     <span className={badge.className}>{badge.label}</span>
