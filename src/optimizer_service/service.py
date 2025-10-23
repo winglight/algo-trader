@@ -286,23 +286,24 @@ class OptimizerService:
         total_combinations = parameter_space.combinations_count()
         chunk_threshold = max(0, self.settings.chunk_combination_threshold)
         chunk_max = max(1, self.settings.chunk_max_combinations)
-        chunk_combinations: list[ParameterCombination] | None = None
+        chunk_mode = total_combinations > chunk_threshold
         chunk_count = 0
-
-        if total_combinations > chunk_threshold:
-            chunk_combinations = list(parameter_space.iter_combinations())
-            if not chunk_combinations:
-                chunk_combinations = [ParameterCombination(feature=None, parameters={})]
-            chunk_count = max(1, math.ceil(len(chunk_combinations) / chunk_max))
-            metadata = dict(metadata)
-            metadata["_chunks"] = {
+        job_metadata: Mapping[str, Any] = metadata
+        if chunk_mode:
+            chunk_count = max(1, math.ceil(total_combinations / chunk_max))
+            chunk_state: dict[str, Any] = {
                 "count": chunk_count,
                 "size": chunk_max,
                 "threshold": chunk_threshold,
                 "completed": 0,
-                "total_combinations": len(chunk_combinations),
+                "total_combinations": int(total_combinations),
             }
+            chunk_state.setdefault("progress", {})
+            job_metadata = dict(metadata)
+            job_metadata["_chunks"] = chunk_state
 
+        task_payload: dict[str, object] | None = None
+        job_key: str | None = None
         async with self._lock:
             existing_key = legacy_job_id if legacy_job_id is not None else canonical_id
             if existing_key and existing_key in self._jobs:
@@ -313,7 +314,7 @@ class OptimizerService:
                 strategy_id=request.strategy_id,
                 objective=request.objective,
                 parameter_space=parameter_space,
-                metadata=metadata,
+                metadata=job_metadata,
                 status=OptimizerJobStatus.PENDING,
                 progress=0.0,
                 created_at=datetime.now(timezone.utc),
@@ -329,49 +330,92 @@ class OptimizerService:
             if key is None:
                 raise RuntimeError("Optimizer job did not receive an identifier")
             self._jobs[key] = record
-            if chunk_combinations is not None:
-                task_payloads: list[dict[str, object]] = []
-                for index in range(chunk_count):
-                    start = index * chunk_max
-                    stop = min(len(chunk_combinations), start + chunk_max)
-                    combinations_payload: list[Mapping[str, Any]] = []
-                    for offset, combo in enumerate(
-                        chunk_combinations[start:stop], start=start
-                    ):
-                        combination_payload: dict[str, Any] = {
-                            "index": offset + 1,
-                            "parameters": dict(combo.parameters),
-                        }
-                        if combo.feature is not None:
-                            combination_payload["feature"] = combo.feature
-                        combinations_payload.append(combination_payload)
-                    chunk_task = OptimizerTaskDefinition(
-                        id=record.id or record.legacy_job_id or "",
-                        strategy_id=record.strategy_id,
-                        objective=record.objective,
-                        metadata=dict(record.metadata),
-                        parameter_space=record.parameter_space.copy(),
-                        plan_id=record.plan_id,
-                        legacy_job_id=record.legacy_job_id,
-                        chunk_index=index + 1,
-                        chunk_count=chunk_count,
-                        combinations=combinations_payload,
-                        combination_start=start,
-                        combination_stop=stop,
-                    )
-                    task_payloads.append(chunk_task.to_payload())
-                task_payload_list = task_payloads
+            if chunk_mode:
                 self._chunk_results[key] = _ChunkAccumulator(count=chunk_count)
             else:
-                task_payload_list = [record.to_task_definition().to_payload()]
+                task_payload = record.to_task_definition().to_payload()
+            job_key = key
 
-        for chunk_index, payload in enumerate(task_payload_list, start=1):
-            message_id = None
-            if len(task_payload_list) > 1:
-                message_id = f"{key}:chunk:{chunk_index}"
-            await self._queue.enqueue(payload, message_id=message_id)
+        if chunk_mode:
+            if job_key is None:
+                raise RuntimeError("chunked optimizer job missing job identifier")
+            await self._enqueue_chunk_tasks(
+                record,
+                job_key=job_key,
+                chunk_count=chunk_count,
+                chunk_size=chunk_max,
+            )
+        elif task_payload is not None:
+            await self._queue.enqueue(task_payload, message_id=None)
+        else:
+            raise RuntimeError("optimizer job task payload not generated")
+
         await self._publish_progress(record)
         return record.snapshot()
+
+    async def _enqueue_chunk_tasks(
+        self,
+        record: OptimizerJobEntity,
+        *,
+        job_key: str,
+        chunk_count: int,
+        chunk_size: int,
+    ) -> None:
+        """Stream parameter combinations into chunked queue payloads."""
+
+        combinations = self._iter_parameter_combinations(record.parameter_space)
+        combination_index = 0
+
+        for chunk_index in range(1, chunk_count + 1):
+            chunk_start = combination_index
+            combinations_payload: list[Mapping[str, Any]] = []
+
+            for _ in range(chunk_size):
+                try:
+                    combo = next(combinations)
+                except StopIteration:
+                    break
+                combination_index += 1
+                combination_payload: dict[str, Any] = {
+                    "index": combination_index,
+                    "parameters": dict(combo.parameters),
+                }
+                if combo.feature is not None:
+                    combination_payload["feature"] = combo.feature
+                combinations_payload.append(combination_payload)
+
+            if not combinations_payload:
+                break
+
+            chunk_task = OptimizerTaskDefinition(
+                id=job_key,
+                strategy_id=record.strategy_id,
+                objective=record.objective,
+                metadata=dict(record.metadata),
+                parameter_space=record.parameter_space.copy(),
+                plan_id=record.plan_id,
+                legacy_job_id=record.legacy_job_id,
+                chunk_index=chunk_index,
+                chunk_count=chunk_count,
+                combinations=combinations_payload,
+                combination_start=chunk_start,
+                combination_stop=combination_index,
+            )
+            message_id = f"{job_key}:chunk:{chunk_index}" if chunk_count > 1 else None
+            await self._queue.enqueue(chunk_task.to_payload(), message_id=message_id)
+
+    @staticmethod
+    def _iter_parameter_combinations(
+        parameter_space: OptimizerParameterSpace,
+    ) -> Iterator[ParameterCombination]:
+        """Yield parameter combinations, ensuring at least one payload exists."""
+
+        yielded = False
+        for combination in parameter_space.iter_combinations():
+            yielded = True
+            yield combination
+        if not yielded:
+            yield ParameterCombination(feature=None, parameters={})
 
     def add_job_result_handler(
         self,
