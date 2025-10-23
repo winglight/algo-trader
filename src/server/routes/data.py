@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import re
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from ..market_data import (
@@ -31,6 +32,16 @@ class BackfillRequest(BaseModel):
     end: datetime = Field(..., description="Inclusive end timestamp")
     metadata: dict[str, Any] | None = Field(
         None, description="Optional backfill configuration metadata"
+    )
+
+
+class BackfillHistoryRequest(BaseModel):
+    symbol: str = Field(..., min_length=1, description="Symbol identifier")
+    sec_type: str | None = Field(
+        None, description="Optional security type used to determine the window"
+    )
+    timeframe: str | None = Field(
+        None, description="Historical bar timeframe (defaults to bar_1s)"
     )
 
 
@@ -169,6 +180,73 @@ async def enqueue_backfill(
         metadata=payload.metadata,
     )
     return job.to_dict()
+
+
+_DERIVATIVE_SECURITY_TYPES = {"FUT", "FOP", "OPT", "IOPT"}
+
+
+@router.post(
+    "/backfill/history",
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Request a historical market data backfill",
+)
+async def enqueue_history_backfill(
+    request: Request,
+    payload: BackfillHistoryRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> JSONResponse:
+    manager = _get_manager(request)
+
+    symbol = payload.symbol.strip()
+    if not symbol:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="symbol must be provided",
+        )
+
+    timeframe = (payload.timeframe or "bar_1s").strip()
+    if not timeframe.startswith("bar_"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only bar timeframes are supported for historical backfill",
+        )
+
+    sec_type = (payload.sec_type or "").upper() or None
+    window = (
+        timedelta(days=90)
+        if sec_type is not None and sec_type in _DERIVATIVE_SECURITY_TYPES
+        else timedelta(days=365 * 10)
+    )
+    end = datetime.now(timezone.utc)
+    start = end - window
+
+    job = await manager.enqueue_backfill(
+        symbol,
+        timeframe,
+        start,
+        end,
+        metadata={"source": "ui-history"},
+    )
+
+    has_queue = getattr(manager, "has_queue", None)
+    if isinstance(has_queue, bool):
+        queue_configured = has_queue
+    else:
+        queue_configured = getattr(manager, "_queue", None) is not None
+
+    executed = False
+    job_dict = job.to_dict()
+    status_code_value = status.HTTP_202_ACCEPTED
+
+    if not queue_configured:
+        client = _get_market_data_client(request)
+        job = await manager.run_backfill_job_with_service(job.id, client=client)
+        executed = True
+        job_dict = job.to_dict()
+        status_code_value = status.HTTP_200_OK
+
+    response_payload = {"job": job_dict, "executed": executed}
+    return JSONResponse(status_code=status_code_value, content=response_payload)
 
 
 @router.get("/backfill", summary="List market data backfill jobs")
