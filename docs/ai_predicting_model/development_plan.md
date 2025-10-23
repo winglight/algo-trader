@@ -253,7 +253,7 @@
   - `src/news_service/inference/cache.py`
   - `src/news_service/inference/router.py`
 - **详细设计**：
-  1. `predictor.py` 加载激活模型，提供 `predict(texts)`，缓存模型与 Tokenizer。
+  1. `predictor.py` 加载激活模型，提供 `predict(texts)`，模型输出可为概率值或五级离散评级（5=强烈买入，1=强烈卖出），缓存模型与 Tokenizer。
   2. `cache.py` 结合 Redis/MongoDB，缓存新闻与情绪信号，提供 `get_recent_signals`。
   3. `router.py` 将推理结果写入 `news_service.signals`，并在模型激活时发布 `news_service.model.activated`。
 - **验证/测试**：`pytest tests/news_service/test_inference.py` 覆盖缓存命中、事件发布。
