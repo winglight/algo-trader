@@ -340,6 +340,12 @@ class BackfillManager:
         self._jobs: dict[str, BackfillJob] = {}
         self._lock = asyncio.Lock()
 
+    @property
+    def has_queue(self) -> bool:
+        """Return ``True`` when a task queue is configured."""
+
+        return self._queue is not None
+
     async def enqueue_backfill(
         self,
         symbol: str,
