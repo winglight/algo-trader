@@ -12,7 +12,10 @@ import {
   fetchAccountPositions,
   fetchAccountSummary,
   mapAccountPositions,
-  mapAccountSummary
+  mapAccountSummary,
+  isAccountServiceUnavailable,
+  mergeServiceWarnings,
+  ACCOUNT_SERVICE_OFFLINE_MESSAGE
 } from '@services/accountApi';
 import { listOrders } from '@services/ordersApi';
 import { listNotifications } from '@services/notificationsApi';
@@ -32,7 +35,7 @@ import {
   mapRiskRules
 } from '@services/riskApi';
 import { listStrategiesMapped } from '@services/strategyApi';
-import { setAccountSummary, setPositions } from '@store/slices/accountSlice';
+import { setAccountServiceWarning, setAccountSummary, setPositions } from '@store/slices/accountSlice';
 import type { RootState } from '@store/index';
 import { setRiskEvents, setRiskMetrics } from '@store/slices/riskSlice';
 import { createPublicSessionUser } from '@store/publicSession';
@@ -215,15 +218,46 @@ export const initializeDashboard = createAsyncThunk<DashboardInitializationPaylo
       user = createPublicSessionUser();
     }
 
-    const [summaryPayload, positionsPayload] = await Promise.all([
+    const [summaryResult, positionsResult] = await Promise.all([
       fetchAccountSummary(token),
       fetchAccountPositions(token)
     ]);
 
-    const account = mapAccountSummary(summaryPayload);
-    let positions = mapAccountPositions(positionsPayload);
+    const summaryOffline = isAccountServiceUnavailable(summaryResult.serviceStatus);
+    const positionsOffline = isAccountServiceUnavailable(positionsResult.serviceStatus);
+    const warningMessages: string[] = [];
 
-    thunkAPI.dispatch(setAccountSummary(account));
+    let account = state.account.summary ?? null;
+    if (summaryOffline) {
+      warningMessages.push(
+        summaryResult.serviceStatus?.trim() || ACCOUNT_SERVICE_OFFLINE_MESSAGE
+      );
+    } else {
+      account = mapAccountSummary(summaryResult.data);
+      thunkAPI.dispatch(setAccountSummary(account));
+      if (summaryResult.serviceStatus) {
+        warningMessages.push(summaryResult.serviceStatus.trim());
+      }
+    }
+
+    const existingPositions = state.account.positions ?? [];
+    let positions = positionsOffline
+      ? existingPositions.map((position) => ({ ...position }))
+      : mapAccountPositions(positionsResult.data);
+
+    if (positionsOffline) {
+      warningMessages.push(
+        positionsResult.serviceStatus?.trim() || ACCOUNT_SERVICE_OFFLINE_MESSAGE
+      );
+    } else if (positionsResult.serviceStatus) {
+      warningMessages.push(positionsResult.serviceStatus.trim());
+    }
+
+    const serviceWarning =
+      mergeServiceWarnings(...warningMessages) ?? (summaryOffline || positionsOffline
+        ? ACCOUNT_SERVICE_OFFLINE_MESSAGE
+        : null);
+    thunkAPI.dispatch(setAccountServiceWarning(serviceWarning));
 
     let orders: DashboardData['orders'] = [];
     try {
@@ -316,7 +350,9 @@ export const initializeDashboard = createAsyncThunk<DashboardInitializationPaylo
       positions = normalizedPositions;
     }
 
-    thunkAPI.dispatch(setPositions(positions));
+    if (!positionsOffline) {
+      thunkAPI.dispatch(setPositions(positions));
+    }
 
     const selectedTimeframe =
       timeframes.find((item) => item.value === preferredDefaultTimeframe)?.value ??
@@ -352,6 +388,7 @@ export const initializeDashboard = createAsyncThunk<DashboardInitializationPaylo
 
     const snapshot: DashboardData = {
       account,
+      accountWarning: serviceWarning ?? null,
       positions,
       orders,
       riskRules,
