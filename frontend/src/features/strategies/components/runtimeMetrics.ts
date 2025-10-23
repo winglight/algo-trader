@@ -450,22 +450,140 @@ const determinePhaseTone = (status: string | null, descriptor: string | null): R
   return 'info';
 };
 
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value) && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date);
+
+type PhaseSource = Record<string, unknown> | unknown[];
+
 const collectPhaseSources = (
   snapshot: StrategyRuntimeDetail['snapshot'] | null | undefined
-): Record<string, unknown>[] => {
+): PhaseSource[] => {
   if (!snapshot) {
     return [];
   }
-  const sources: Record<string, unknown>[] = [];
+
+  const sources: PhaseSource[] = [];
+  const visited = new Set<unknown>();
+
+  const addSource = (candidate: unknown, depth = 0) => {
+    if (!candidate || depth > 4) {
+      return;
+    }
+    if (visited.has(candidate)) {
+      return;
+    }
+    if (Array.isArray(candidate)) {
+      visited.add(candidate);
+      sources.push(candidate);
+      for (const item of candidate) {
+        addSource(item, depth + 1);
+      }
+      return;
+    }
+    if (!isPlainObject(candidate)) {
+      return;
+    }
+    visited.add(candidate);
+    sources.push(candidate);
+
+    const nestedKeys = new Set<string>([
+      ...KLINE_PHASE_SEARCH_KEYS,
+      'phases',
+      'summary',
+      'phase_summary',
+      'phase_summaries',
+      'phases_summary'
+    ]);
+
+    for (const key of nestedKeys) {
+      if (key in candidate) {
+        addSource(candidate[key], depth + 1);
+      }
+    }
+  };
+
   const snapshotRecord = snapshot as Record<string, unknown>;
-  for (const key of KLINE_PHASE_SEARCH_KEYS) {
-    const candidate = snapshotRecord[key];
-    if (candidate && typeof candidate === 'object') {
-      sources.push(candidate as Record<string, unknown>);
+  addSource(snapshotRecord.summary ?? null);
+  addSource(snapshotRecord);
+
+  return sources;
+};
+
+const mergePhaseArrays = (existing: unknown[], incoming: unknown[]): unknown[] => {
+  if (!existing.length) {
+    return [...incoming];
+  }
+  if (!incoming.length) {
+    return [...existing];
+  }
+
+  const deduped: unknown[] = [];
+  const seen = new Set<string>();
+  const combined = [...incoming, ...existing];
+
+  for (const item of combined) {
+    if (!item || typeof item !== 'object') {
+      deduped.push(item);
+      continue;
+    }
+    const record = item as Record<string, unknown>;
+    const identifier =
+      (typeof record.id === 'string' && `id:${record.id}`) ||
+      (typeof record.key === 'string' && `key:${record.key}`) ||
+      (typeof record.timestamp === 'string' && typeof record.message === 'string'
+        ? `ts:${record.timestamp}-msg:${record.message}`
+        : null);
+    const marker = identifier ?? JSON.stringify(record);
+    if (seen.has(marker)) {
+      continue;
+    }
+    seen.add(marker);
+    deduped.push(item);
+  }
+
+  return deduped;
+};
+
+const mergePhaseRecords = (records: Record<string, unknown>[]): Record<string, unknown> | null => {
+  if (!records.length) {
+    return null;
+  }
+  if (records.length === 1) {
+    return { ...records[0] };
+  }
+
+  const merged: Record<string, unknown> = {};
+
+  for (const record of records) {
+    for (const [key, value] of Object.entries(record)) {
+      if (value === undefined) {
+        continue;
+      }
+      const existing = merged[key];
+      if (Array.isArray(value)) {
+        if (Array.isArray(existing)) {
+          merged[key] = mergePhaseArrays(existing, value);
+        } else {
+          merged[key] = [...value];
+        }
+        continue;
+      }
+      if (isPlainObject(value)) {
+        if (isPlainObject(existing)) {
+          const nested = mergePhaseRecords([existing, value]);
+          if (nested) {
+            merged[key] = nested;
+          }
+        } else {
+          merged[key] = mergePhaseRecords([value]) ?? {};
+        }
+        continue;
+      }
+      merged[key] = value;
     }
   }
-  sources.push(snapshotRecord);
-  return sources;
+
+  return merged;
 };
 
 const matchPhaseArrayEntry = (
@@ -504,7 +622,15 @@ const findPhaseRecord = (
   if (!snapshot) {
     return null;
   }
+  const matches: Record<string, unknown>[] = [];
   for (const source of collectPhaseSources(snapshot)) {
+    if (Array.isArray(source)) {
+      const matched = matchPhaseArrayEntry(source, variants);
+      if (matched) {
+        matches.push(matched);
+      }
+      continue;
+    }
     for (const variant of variants) {
       const candidate = source[variant];
       if (!candidate) {
@@ -513,14 +639,17 @@ const findPhaseRecord = (
       if (Array.isArray(candidate)) {
         const matched = matchPhaseArrayEntry(candidate, variants);
         if (matched) {
-          return matched;
+          matches.push(matched);
         }
-      } else if (typeof candidate === 'object') {
-        return candidate as Record<string, unknown>;
+        continue;
+      }
+      if (isPlainObject(candidate)) {
+        matches.push(candidate);
       }
     }
   }
-  return null;
+
+  return mergePhaseRecords(matches);
 };
 
 const KLINE_METRIC_COLLECTION_KEYS = [
@@ -556,7 +685,10 @@ const KLINE_METRIC_EXCLUDED_KEYS = new Set([
   'events',
   'history',
   'log_entries',
-  'metric_order'
+  'metric_order',
+  'key',
+  'id',
+  'name'
 ]);
 
 const collectPhaseMetrics = (record: Record<string, unknown>): RuntimeMetricItem[] => {
