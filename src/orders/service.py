@@ -738,8 +738,33 @@ class OrderExecutionService:
             base_unrealized = unrealized if unrealized is not None else 0.0
             updates["pnl"] = base_realized + base_unrealized
 
+        def _has_commission_details(message: Mapping[str, Any] | None) -> bool:
+            if not isinstance(message, Mapping):
+                return False
+            containers: list[Any] = [message.get("commissionReport")]
+            fill_section = message.get("fill")
+            if isinstance(fill_section, Mapping):
+                containers.append(fill_section.get("commissionReport"))
+            for container in containers:
+                if not isinstance(container, Mapping):
+                    continue
+                value = container.get("commission")
+                if value is None:
+                    continue
+                if isinstance(value, str) and not value.strip():
+                    continue
+                return True
+            return False
+
         if update.commission is not None:
-            updates["commission"] = update.commission
+            commission_value = update.commission
+            if (
+                abs(commission_value) < 1e-9
+                and _has_commission_details(update.message) is False
+            ):
+                commission_value = None
+            if commission_value is not None:
+                updates["commission"] = commission_value
 
         if update.rejection_reason is not None:
             text = str(update.rejection_reason).strip()
