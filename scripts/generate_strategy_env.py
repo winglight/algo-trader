@@ -147,6 +147,7 @@ def _default_content() -> str:
         "STRATEGY_SERVICE_DISCOVERY_REGISTRY_KEY": (
             service_settings.service_discovery_registry_key
         ),
+        "STRATEGY_ORDERS_BASE_URL": service_settings.orders_service_base_url or "http://127.0.0.1:8101",
         "STRATEGY_ORDERS_SERVICE_NAME": service_settings.orders_service_name,
         "STRATEGY_RISK_SERVICE_NAME": service_settings.risk_service_name,
         "STRATEGY_MARKET_DATA_SERVICE_NAME": service_settings.market_data_service_name,
