@@ -188,6 +188,14 @@ export interface StrategyOrderItem {
   quantity: number;
   price: number;
   pnl?: number | null;
+  symbol?: string | null;
+  filledQuantity?: number | null;
+  averagePrice?: number | null;
+  executedAt?: string | null;
+  status?: string | null;
+  realizedPnl?: number | null;
+  commission?: number | null;
+  orderSource?: string | null;
   metadata?: Record<string, unknown> | null;
 }
 
