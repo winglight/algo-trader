@@ -117,6 +117,37 @@ class _ChunkAccumulator:
             if isinstance(uri, str) and uri
         ]
 
+
+@dataclass(slots=True)
+class _ChunkTaskState:
+    """Represent the lifecycle metadata for a single chunk task."""
+
+    chunk_id: str
+    chunk_index: int
+    status: str = "queued"
+    enqueued_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    combination_start: int = 0
+    combination_end: int = 0
+    combination_count: int = 0
+    market_segment: str | None = None
+    completed_at: datetime | None = None
+
+    def to_metadata(self) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "chunk_id": self.chunk_id,
+            "chunk_index": int(self.chunk_index),
+            "status": self.status,
+            "combination_start": int(self.combination_start),
+            "combination_end": int(self.combination_end),
+            "combination_count": int(self.combination_count),
+            "submitted_at": self.enqueued_at.isoformat(),
+        }
+        if self.completed_at is not None:
+            payload["completed_at"] = self.completed_at.isoformat()
+        if self.market_segment:
+            payload["market_segment_id"] = self.market_segment
+        return payload
+
 class Publisher(Protocol):  # pragma: no cover - typing protocol
     async def publish(self, channel: str, message: Mapping[str, object]) -> int:
         """Publish a message to the configured backend."""
@@ -207,6 +238,7 @@ class OptimizerService:
         self._generator = generator or StrategyGenerator.from_settings(self.settings)
         self._jobs: dict[str, OptimizerJobEntity] = {}
         self._chunk_results: dict[str, _ChunkAccumulator] = {}
+        self._chunk_tasks: dict[str, dict[int, _ChunkTaskState]] = {}
         self._lock = asyncio.Lock()
         self._job_result_handlers: list[
             Callable[[OptimizerJobSnapshot, Mapping[str, object] | None], Awaitable[None]]
@@ -364,6 +396,134 @@ class OptimizerService:
         await self._publish_progress(record)
         return record.snapshot()
 
+    @staticmethod
+    def _normalise_market_segment_entry(value: Any) -> str | None:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            text = value.strip()
+            return text or None
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return str(int(value)) if isinstance(value, int) else str(value)
+        if isinstance(value, Mapping):
+            for key in ("segment_id", "market_segment_id", "id", "value", "name"):
+                candidate = value.get(key)
+                if isinstance(candidate, str):
+                    candidate = candidate.strip()
+                    if candidate:
+                        return candidate
+                elif isinstance(candidate, (int, float)) and not isinstance(candidate, bool):
+                    return str(int(candidate)) if isinstance(candidate, int) else str(candidate)
+        return str(value)
+
+    @classmethod
+    def _extract_market_segments(cls, metadata: Mapping[str, Any]) -> list[str | None]:
+        if not isinstance(metadata, Mapping):
+            return []
+        candidates: list[Any] = []
+        for key in ("market_segments", "market_data_segments"):
+            if key in metadata:
+                candidates.append(metadata.get(key))
+        market_data = metadata.get("market_data")
+        if isinstance(market_data, Mapping):
+            for key in ("segments", "segment_ids"):
+                if key in market_data:
+                    candidates.append(market_data.get(key))
+        chunk_info = metadata.get("_chunks")
+        if isinstance(chunk_info, Mapping):
+            for key in ("segments", "segment_ids"):
+                if key in chunk_info:
+                    candidates.append(chunk_info.get(key))
+        for candidate in candidates:
+            normalised = cls._normalise_segment_collection(candidate)
+            if normalised:
+                return normalised
+        return []
+
+    @classmethod
+    def _normalise_segment_collection(cls, value: Any) -> list[str | None]:
+        if isinstance(value, Mapping):
+            items: list[str | None] = []
+            for key in sorted(value, key=lambda item: str(item)):
+                items.append(cls._normalise_market_segment_entry(value[key]))
+            return items
+        if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+            return [cls._normalise_market_segment_entry(entry) for entry in value]
+        entry = cls._normalise_market_segment_entry(value)
+        return [entry] if entry is not None else []
+
+    @staticmethod
+    def _write_chunk_task_metadata(
+        metadata: Mapping[str, Any], state: _ChunkTaskState
+    ) -> dict[str, Any]:
+        mapping = dict(metadata)
+        chunk_state: dict[str, Any] = dict(mapping.get("_chunks") or {})
+        tasks: dict[str, Any] = dict(chunk_state.get("tasks") or {})
+        tasks[str(state.chunk_index)] = state.to_metadata()
+        chunk_state["tasks"] = tasks
+        mapping["_chunks"] = chunk_state
+        return mapping
+
+    def _resolve_chunk_task_tracker(
+        self, job_key: str | None, record: OptimizerJobEntity | None
+    ) -> tuple[str | None, dict[int, _ChunkTaskState] | None]:
+        if job_key and job_key in self._chunk_tasks:
+            return job_key, self._chunk_tasks[job_key]
+        if record is not None:
+            for candidate in (record.id, record.legacy_job_id):
+                if candidate and candidate in self._chunk_tasks:
+                    return str(candidate), self._chunk_tasks[str(candidate)]
+        return job_key, None
+
+    def _update_chunk_task_state_unlocked(
+        self,
+        job_key: str | None,
+        record: OptimizerJobEntity | None,
+        chunk_index: int,
+        *,
+        status: str | None = None,
+        combination_start: int | None = None,
+        combination_end: int | None = None,
+        combination_count: int | None = None,
+        submitted_at: datetime | None = None,
+        completed_at: datetime | None = None,
+        market_segment: str | None = None,
+        chunk_id: str | None = None,
+    ) -> _ChunkTaskState | None:
+        tracker_key, tracker = self._resolve_chunk_task_tracker(job_key, record)
+        if tracker is None:
+            if tracker_key:
+                tracker = self._chunk_tasks.setdefault(str(tracker_key), {})
+            else:
+                return None
+        state = tracker.get(int(chunk_index))
+        if state is None:
+            identifier = chunk_id or f"{tracker_key}-chunk-{chunk_index}"
+            state = _ChunkTaskState(
+                chunk_id=str(identifier),
+                chunk_index=int(chunk_index),
+            )
+            tracker[int(chunk_index)] = state
+        if status is not None:
+            state.status = status
+        if combination_start is not None:
+            state.combination_start = int(combination_start)
+        if combination_end is not None:
+            state.combination_end = int(combination_end)
+        if combination_count is not None:
+            state.combination_count = int(combination_count)
+        if submitted_at is not None:
+            state.enqueued_at = submitted_at
+        if completed_at is not None:
+            state.completed_at = completed_at
+        if market_segment is not None:
+            state.market_segment = market_segment
+        if chunk_id is not None:
+            state.chunk_id = str(chunk_id)
+        if record is not None and isinstance(record.metadata, Mapping):
+            record.metadata = self._write_chunk_task_metadata(record.metadata, state)
+        return state
+
     async def _enqueue_chunk_tasks(
         self,
         record: OptimizerJobEntity,
@@ -376,6 +536,10 @@ class OptimizerService:
 
         combinations = self._iter_parameter_combinations(record.parameter_space)
         combination_index = 0
+        segment_sequence = self._extract_market_segments(record.metadata)
+        chunk_entries: list[
+            tuple[int, list[Mapping[str, Any]], int, int, str | None]
+        ] = []
 
         for chunk_index in range(1, chunk_count + 1):
             chunk_start = combination_index
@@ -398,21 +562,73 @@ class OptimizerService:
             if not combinations_payload:
                 break
 
+            chunk_end = combination_index
+            segment_id: str | None = None
+            if 0 <= (chunk_index - 1) < len(segment_sequence):
+                resolved = segment_sequence[chunk_index - 1]
+                segment_id = resolved if resolved is None else str(resolved)
+            chunk_entries.append(
+                (chunk_index, combinations_payload, chunk_start, chunk_end, segment_id)
+            )
+
+        if not chunk_entries:
+            return
+
+        enqueue_time = datetime.now(timezone.utc)
+        async with self._lock:
+            for (
+                chunk_index,
+                combinations_payload,
+                chunk_start,
+                chunk_end,
+                segment_id,
+            ) in chunk_entries:
+                chunk_identifier = f"{job_key}-chunk-{chunk_index}"
+                self._update_chunk_task_state_unlocked(
+                    job_key,
+                    record,
+                    chunk_index,
+                    status="queued",
+                    combination_start=chunk_start,
+                    combination_end=chunk_end,
+                    combination_count=len(combinations_payload),
+                    submitted_at=enqueue_time,
+                    market_segment=segment_id,
+                    chunk_id=chunk_identifier,
+                )
+            self._jobs[job_key] = record
+            metadata_snapshot = dict(record.metadata)
+
+        tasks_to_enqueue: list[tuple[OptimizerTaskDefinition, str | None]] = []
+        for (
+            chunk_index,
+            combinations_payload,
+            chunk_start,
+            chunk_end,
+            segment_id,
+        ) in chunk_entries:
+            chunk_identifier = f"{job_key}-chunk-{chunk_index}"
             chunk_task = OptimizerTaskDefinition(
                 id=job_key,
                 strategy_id=record.strategy_id,
                 objective=record.objective,
-                metadata=dict(record.metadata),
+                metadata=dict(metadata_snapshot),
                 parameter_space=record.parameter_space.copy(),
                 plan_id=record.plan_id,
                 legacy_job_id=record.legacy_job_id,
+                chunk_id=chunk_identifier,
                 chunk_index=chunk_index,
                 chunk_count=chunk_count,
                 combinations=combinations_payload,
                 combination_start=chunk_start,
-                combination_stop=combination_index,
+                combination_stop=chunk_end,
+                combination_end=chunk_end,
+                market_segment_id=segment_id,
             )
             message_id = f"{job_key}:chunk:{chunk_index}" if chunk_count > 1 else None
+            tasks_to_enqueue.append((chunk_task, message_id))
+
+        for chunk_task, message_id in tasks_to_enqueue:
             await self._queue.enqueue(chunk_task.to_payload(), message_id=message_id)
 
     @staticmethod
@@ -476,6 +692,8 @@ class OptimizerService:
             for key in keys_to_remove:
                 if key is not None:
                     self._jobs.pop(str(key), None)
+                    self._chunk_results.pop(str(key), None)
+                    self._chunk_tasks.pop(str(key), None)
 
         deleted = True
         if repository is not None:
@@ -529,6 +747,54 @@ class OptimizerService:
             record.status = OptimizerJobStatus.RUNNING
             record.progress = 0.1
             record.updated_at = datetime.now(timezone.utc)
+            if task.chunk_index is not None:
+                chunk_idx = int(task.chunk_index)
+                combination_start = (
+                    int(task.combination_start)
+                    if task.combination_start is not None
+                    else None
+                )
+                if combination_start is None:
+                    _, tracker = self._resolve_chunk_task_tracker(
+                        job_key, record
+                    )
+                    if tracker is not None:
+                        existing_state = tracker.get(chunk_idx)
+                    else:
+                        existing_state = None
+                    combination_start = (
+                        existing_state.combination_start
+                        if existing_state is not None
+                        else 0
+                    )
+                combination_end = None
+                if task.combination_end is not None:
+                    combination_end = int(task.combination_end)
+                elif task.combination_stop is not None:
+                    combination_end = int(task.combination_stop)
+                elif combination_start is not None:
+                    combination_end = combination_start + (
+                        len(task.combinations) if task.combinations else 0
+                    )
+                self._update_chunk_task_state_unlocked(
+                    job_key,
+                    record,
+                    chunk_idx,
+                    status="running",
+                    combination_start=combination_start,
+                    combination_end=combination_end,
+                    combination_count=len(task.combinations) if task.combinations else None,
+                    market_segment=(
+                        str(task.market_segment_id)
+                        if task.market_segment_id is not None
+                        else None
+                    ),
+                    chunk_id=(
+                        task.chunk_id
+                        if task.chunk_id is not None
+                        else f"{job_key}-chunk-{chunk_idx}"
+                    ),
+                )
             if self._repository is not None:
                 record = await self._repository.update(record)
                 key = record.id or record.legacy_job_id
@@ -616,7 +882,7 @@ class OptimizerService:
                 progress_fraction,
                 completed,
             ) = self._accumulate_chunk_result(
-                job_id, record, chunk_index, chunk_count, result
+                job_id, record, chunk_index, chunk_count, result, task=task
             )
             record.metadata = metadata
             record.progress = max(record.progress, min(progress_fraction, 0.99))
@@ -634,6 +900,9 @@ class OptimizerService:
                 accumulator = self._chunk_results.pop(job_id, None)
                 if accumulator is not None:
                     self._chunk_results[key] = accumulator
+                task_states = self._chunk_tasks.pop(job_id, None)
+                if task_states is not None:
+                    self._chunk_tasks[key] = task_states
             self._jobs[key] = updated
             job_id = key
 
@@ -718,6 +987,8 @@ class OptimizerService:
         chunk_index: int,
         chunk_count: int,
         result: OptimizerJobResult,
+        *,
+        task: OptimizerTaskDefinition | None = None,
     ) -> tuple[str, Mapping[str, Any], float, bool]:
         job_key, accumulator = self._ensure_chunk_accumulator(job_id, record)
         chunk_total = chunk_count or 0
@@ -742,12 +1013,45 @@ class OptimizerService:
             samples,
         ) = self._summarize_chunk_results(accumulator)
 
-        metadata = dict(record.metadata)
-        chunk_state: dict[str, Any] = dict(metadata.get("_chunks") or {})
         count = accumulator.count or chunk_total or len(ordered)
         count = max(1, int(count))
-        chunk_state["count"] = count
         completed_chunks = sorted(accumulator.results)
+
+        completed_at = result.completed_at or datetime.now(timezone.utc)
+        combination_start_value = (
+            int(task.combination_start)
+            if task and task.combination_start is not None
+            else None
+        )
+        combination_end_value = None
+        if task and task.combination_end is not None:
+            combination_end_value = int(task.combination_end)
+        elif task and task.combination_stop is not None:
+            combination_end_value = int(task.combination_stop)
+        market_segment_value = (
+            str(task.market_segment_id)
+            if task and task.market_segment_id is not None
+            else None
+        )
+        chunk_identifier = task.chunk_id if task and task.chunk_id is not None else None
+        state = self._update_chunk_task_state_unlocked(
+            job_key,
+            record,
+            int(chunk_index),
+            status="completed",
+            combination_start=combination_start_value,
+            combination_end=combination_end_value,
+            combination_count=result.samples,
+            completed_at=completed_at,
+            market_segment=market_segment_value,
+            chunk_id=chunk_identifier,
+        )
+        if state is not None and state.combination_end < state.combination_start:
+            state.combination_end = state.combination_start + result.samples
+            record.metadata = self._write_chunk_task_metadata(record.metadata, state)
+        metadata = dict(record.metadata)
+        chunk_state = dict(metadata.get("_chunks") or chunk_state)
+        chunk_state["count"] = count
         chunk_state["completed_chunks"] = completed_chunks
         chunk_state["completed"] = len(completed_chunks)
         chunk_state.setdefault("size", self.settings.chunk_max_combinations)
@@ -873,8 +1177,10 @@ class OptimizerService:
                 return
             if record.id:
                 self._chunk_results.pop(record.id, None)
+                self._chunk_tasks.pop(record.id, None)
             if record.legacy_job_id:
                 self._chunk_results.pop(record.legacy_job_id, None)
+                self._chunk_tasks.pop(record.legacy_job_id, None)
             record.status = OptimizerJobStatus.COMPLETED
             record.progress = 1.0
             record.result = result
@@ -901,6 +1207,7 @@ class OptimizerService:
 
     async def _mark_failed(self, job_id: str, error: str) -> None:
         async with self._lock:
+            self._chunk_tasks.pop(job_id, None)
             record = self._jobs.get(job_id)
             if record is None:
                 LOGGER.warning("Failure recorded for unknown job %s", job_id)
@@ -908,8 +1215,10 @@ class OptimizerService:
             self._chunk_results.pop(job_id, None)
             if record.id:
                 self._chunk_results.pop(record.id, None)
+                self._chunk_tasks.pop(record.id, None)
             if record.legacy_job_id:
                 self._chunk_results.pop(record.legacy_job_id, None)
+                self._chunk_tasks.pop(record.legacy_job_id, None)
             record.status = OptimizerJobStatus.FAILED
             record.progress = 1.0
             record.error = error
