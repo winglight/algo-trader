@@ -830,7 +830,7 @@ const useDomRuntimeMetrics = (runtime: StrategyRuntimeDetail | null): DomRuntime
 function StrategyDetailPanel({
   strategy,
   metrics,
-  performance,
+  performance: performanceProp,
   fallbackMode,
   initialTab = 'summary'
 }: StrategyDetailPanelProps) {
@@ -856,6 +856,11 @@ function StrategyDetailPanel({
   const chartsLoading = Boolean(sectionLoading.charts);
   const calendarLoading = Boolean(sectionLoading.calendar);
   const ordersPageLoaded = Boolean(loadedOrdersPages[ordersPage]);
+
+  const performanceFromStore = useAppSelector((state) =>
+    strategy?.id ? state.strategies.performance[strategy.id]?.[selectedPeriod] ?? null : null
+  );
+  const performance = performanceFromStore ?? performanceProp;
 
   const detail: StrategyDetailSummary | null = useAppSelector((state) =>
     strategy?.id ? state.strategies.details[strategy.id] ?? null : null
