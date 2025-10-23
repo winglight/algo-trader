@@ -977,11 +977,13 @@ function StrategyDetailPanel({
   const ordersSectionLoading = Boolean(sectionLoading.orders);
   const chartsLoading = Boolean(sectionLoading.charts);
   const calendarLoading = Boolean(sectionLoading.calendar);
+  const ordersSectionError = sectionErrors.orders ?? null;
 
   const performanceFromStore = useAppSelector((state) =>
     strategy?.id ? state.strategies.performance[strategy.id]?.[selectedPeriod] ?? null : null
   );
   const performance = performanceFromStore ?? performanceProp;
+  const performancePage = performance?.page ?? null;
 
   const detail: StrategyDetailSummary | null = useAppSelector((state) =>
     strategy?.id ? state.strategies.details[strategy.id] ?? null : null
@@ -1410,14 +1412,44 @@ function StrategyDetailPanel({
     if (ordersSectionLoading) {
       return;
     }
+    if (performancePage === ordersPage && !ordersSectionError) {
+      return;
+    }
     void requestPerformanceSection('orders', { page: ordersPage, pageSize: ORDERS_PAGE_SIZE });
   }, [
     strategy?.id,
     activeTab,
     ordersPage,
     ordersSectionLoading,
+    ordersSectionError,
+    performancePage,
     requestPerformanceSection
   ]);
+
+  useEffect(() => {
+    setLoadedSections((prev) => {
+      if (!prev.orders) {
+        return prev;
+      }
+      const next = { ...prev };
+      delete next.orders;
+      return next;
+    });
+  }, [ordersPage]);
+
+  useEffect(() => {
+    if (!ordersSectionError) {
+      return;
+    }
+    setLoadedSections((prev) => {
+      if (!prev.orders) {
+        return prev;
+      }
+      const next = { ...prev };
+      delete next.orders;
+      return next;
+    });
+  }, [ordersSectionError]);
 
   useEffect(() => {
     if (!strategy?.id) {
@@ -1452,13 +1484,13 @@ function StrategyDetailPanel({
   }, [dispatch, strategy?.id, activeTab, loadedRisk]);
 
   useEffect(() => {
-    if (!performance?.page || ordersSectionLoading) {
+    if (!performancePage || ordersSectionLoading) {
       return;
     }
-    if (performance.page !== ordersPage) {
-      setOrdersPage(performance.page);
+    if (performancePage !== ordersPage) {
+      setOrdersPage(performancePage);
     }
-  }, [performance?.page, ordersPage, ordersSectionLoading]);
+  }, [performancePage, ordersPage, ordersSectionLoading]);
 
   useEffect(() => {
     if (!strategy?.id || activeTab !== 'candles') {
@@ -1587,7 +1619,6 @@ function StrategyDetailPanel({
   }, [performance?.summary, metricsSummary]);
   const performanceCharts = performance?.charts ?? null;
   const calendarData = performance?.calendar ?? null;
-  const ordersSectionError = sectionErrors.orders ?? null;
   const chartsError = sectionErrors.charts ?? null;
   const calendarError = sectionErrors.calendar ?? null;
   const resolvedOrdersPage = ordersSectionLoading

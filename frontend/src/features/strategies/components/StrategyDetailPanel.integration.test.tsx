@@ -2,6 +2,8 @@ import React from 'react';
 import { renderToString } from 'react-dom/server';
 import { Provider } from 'react-redux';
 import { configureStore } from '@reduxjs/toolkit';
+import { JSDOM } from 'jsdom';
+import { act, cleanup, render } from '@testing-library/react';
 import StrategyDetailPanel from './StrategyDetailPanel';
 import strategiesReducer, {
   setStrategies,
@@ -10,6 +12,7 @@ import strategiesReducer, {
   setStrategyCandles,
   selectStrategy
 } from '@store/slices/strategiesSlice';
+import authReducer from '@store/slices/authSlice';
 import type {
   StrategyItem,
   StrategyPerformanceSnapshot,
@@ -19,7 +22,7 @@ import type {
   StrategyRiskSettings,
   StrategyRuntimeDetail
 } from '@features/dashboard/types';
-import { loadStrategyDetail } from '@store/thunks/strategies';
+import { loadStrategyDetail, loadStrategyPerformance } from '@store/thunks/strategies';
 import type { AppDispatch, RootState, AppStore } from '@store/index';
 import { StrategyRealtimeClient } from '@services/strategyRealtime';
 
@@ -62,6 +65,257 @@ const dependenciesFactory = () => {
 
   return { subscribeWebSocket, invocations };
 };
+
+(async () => {
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', {
+    url: 'http://localhost/orders-guard'
+  });
+
+  const previousWindow = (globalThis as { window?: Window }).window;
+  const previousDocument = (globalThis as { document?: Document }).document;
+  const previousNavigator = (globalThis as { navigator?: Navigator }).navigator;
+  const previousMutationObserver = (globalThis as {
+    MutationObserver?: typeof MutationObserver;
+  }).MutationObserver;
+  const previousHTMLElement = (globalThis as { HTMLElement?: typeof HTMLElement }).HTMLElement;
+  const previousNode = (globalThis as { Node?: typeof Node }).Node;
+  const previousGetComputedStyle = (globalThis as {
+    getComputedStyle?: typeof getComputedStyle;
+  }).getComputedStyle;
+
+  (globalThis as { window?: Window }).window = dom.window as unknown as Window;
+  (globalThis as { document?: Document }).document = dom.window.document as unknown as Document;
+  (globalThis as { navigator?: Navigator }).navigator = dom.window.navigator as unknown as Navigator;
+  (globalThis as { MutationObserver?: typeof MutationObserver }).MutationObserver = dom.window
+    .MutationObserver as unknown as typeof MutationObserver;
+  (globalThis as { HTMLElement?: typeof HTMLElement }).HTMLElement = dom.window
+    .HTMLElement as unknown as typeof HTMLElement;
+  (globalThis as { Node?: typeof Node }).Node = dom.window.Node as unknown as typeof Node;
+  (globalThis as { getComputedStyle?: typeof getComputedStyle }).getComputedStyle =
+    dom.window.getComputedStyle.bind(dom.window);
+
+  const store = configureStore({
+    reducer: {
+      strategies: strategiesReducer,
+      auth: authReducer
+    }
+  });
+
+  const strategyId = 'orders-guard';
+  const strategy: StrategyItem = {
+    id: strategyId,
+    name: 'Orders Guard',
+    symbol: 'BTCUSDT',
+    status: 'running',
+    mode: 'live',
+    returnRate: 0,
+    triggerCount: 0,
+    lastTriggeredAt: '2024-05-01T00:00:00Z',
+    description: 'Guard strategy',
+    templateId: 'guard-template',
+    schedule: null,
+    parameters: [],
+    dataSource: 'market-data:push',
+    strategyOrigin: 'internal'
+  };
+
+  store.dispatch(setStrategies([strategy]));
+  store.dispatch(selectStrategy(strategyId));
+
+  const originalDispatch = store.dispatch;
+  let ordersPendingCount = 0;
+  const wrappedDispatch: typeof store.dispatch = ((action: unknown) => {
+    if (typeof action === 'function') {
+      const thunkAction = action as (
+        dispatch: typeof store.dispatch,
+        getState: typeof store.getState,
+        extra: unknown
+      ) => unknown;
+
+      return originalDispatch(((dispatch: typeof store.dispatch, getState: typeof store.getState, extra: unknown) => {
+        return thunkAction(wrappedDispatch, getState, extra);
+      }) as unknown as Parameters<typeof originalDispatch>[0]);
+    }
+
+    if (typeof action === 'object' && action && 'type' in action) {
+      const type = (action as { type: string }).type;
+      if (type === loadStrategyPerformance.pending.type) {
+        const sections = (action as { meta?: { arg?: { sections?: string[] } } }).meta?.arg?.sections;
+        if (Array.isArray(sections) && sections.includes('orders')) {
+          ordersPendingCount += 1;
+        }
+      }
+    }
+
+    return originalDispatch(action as never);
+  }) as typeof store.dispatch;
+  store.dispatch = wrappedDispatch;
+
+  const summaryResponse = {
+    summary: { total_pnl: 12, trade_count: 3 },
+    updated_at: '2024-05-01T00:00:00Z'
+  };
+  const ordersResponse = {
+    orders: {
+      items: [
+        {
+          id: 'order-guard-1',
+          timestamp: '2024-05-01T00:00:00Z',
+          side: 'BUY',
+          quantity: 1,
+          price: 4200,
+          pnl: 25,
+          symbol: 'BTCUSDT',
+          commission: 2,
+          status: 'FILLED'
+        }
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      has_next: false
+    },
+    updated_at: '2024-05-01T00:00:00Z'
+  };
+  const detailResponse = {
+    config: {
+      strategy_id: strategyId,
+      title: 'Orders Guard',
+      primary_symbol: 'BTCUSDT',
+      data_source: 'market-data:push',
+      trigger_count: 0,
+      last_triggered_at: '2024-05-01T00:00:00Z',
+      schedule: { skip_weekends: false, windows: [] },
+      parameters: {},
+      parameter_definitions: []
+    },
+    runtime: {
+      id: strategyId,
+      strategy_id: strategyId,
+      status: { active: true, enabled: true },
+      trigger_count: 0
+    },
+    risk: {
+      id: 1,
+      strategy_id: strategyId,
+      max_position: 1,
+      forbid_pyramiding: false,
+      notify_on_breach: false
+    }
+  };
+  const metricsResponse = {
+    metrics: { win_rate: 0.5 },
+    period: 'day',
+    updated_at: '2024-05-01T00:00:00Z'
+  };
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const requestUrl = typeof input === 'string' || input instanceof URL ? input : input.url;
+    const target = new URL(requestUrl);
+    if (target.pathname === `/strategy/${strategyId}/performance`) {
+      const sections = target.searchParams.get('sections');
+      if (sections === 'orders') {
+        return new Response(JSON.stringify(ordersResponse), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      return new Response(JSON.stringify(summaryResponse), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+    if (target.pathname === `/strategy/${strategyId}/metrics`) {
+      return new Response(JSON.stringify(metricsResponse), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+    if (target.pathname === `/strategy/${strategyId}`) {
+      return new Response(JSON.stringify(detailResponse), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+    return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+
+  let rendered = false;
+  try {
+    await act(async () => {
+      render(
+        <Provider store={store as unknown as AppStore}>
+          <StrategyDetailPanel
+            strategy={strategy}
+            metrics={null}
+            performance={null}
+            fallbackMode="websocket"
+            initialTab="orders"
+          />
+        </Provider>
+      );
+    });
+    rendered = true;
+
+    await act(async () => {
+      await waitForMicrotask();
+      await waitForMicrotask();
+      await waitForMicrotask();
+    });
+
+    const state = store.getState() as RootState;
+    const snapshot = state.strategies.performance[strategyId]?.day ?? null;
+    assert(snapshot !== null, 'Orders snapshot should be saved after fetching data');
+    assert(
+      ordersPendingCount === 1,
+      'Orders tab should dispatch loadStrategyPerformance exactly once while idle'
+    );
+    console.log('Strategy detail panel orders tab throttling test passed');
+  } finally {
+    if (rendered) {
+      cleanup();
+    }
+    globalThis.fetch = originalFetch;
+    store.dispatch = originalDispatch;
+
+    if (previousWindow === undefined) {
+      delete (globalThis as { window?: Window }).window;
+    } else {
+      (globalThis as { window?: Window }).window = previousWindow;
+    }
+    if (previousDocument === undefined) {
+      delete (globalThis as { document?: Document }).document;
+    } else {
+      (globalThis as { document?: Document }).document = previousDocument;
+    }
+    if (previousNavigator === undefined) {
+      delete (globalThis as { navigator?: Navigator }).navigator;
+    } else {
+      (globalThis as { navigator?: Navigator }).navigator = previousNavigator;
+    }
+    if (previousMutationObserver === undefined) {
+      delete (globalThis as { MutationObserver?: typeof MutationObserver }).MutationObserver;
+    } else {
+      (globalThis as { MutationObserver?: typeof MutationObserver }).MutationObserver = previousMutationObserver;
+    }
+    if (previousHTMLElement === undefined) {
+      delete (globalThis as { HTMLElement?: typeof HTMLElement }).HTMLElement;
+    } else {
+      (globalThis as { HTMLElement?: typeof HTMLElement }).HTMLElement = previousHTMLElement;
+    }
+    if (previousNode === undefined) {
+      delete (globalThis as { Node?: typeof Node }).Node;
+    } else {
+      (globalThis as { Node?: typeof Node }).Node = previousNode;
+    }
+    if (previousGetComputedStyle === undefined) {
+      delete (globalThis as { getComputedStyle?: typeof getComputedStyle }).getComputedStyle;
+    } else {
+      (globalThis as { getComputedStyle?: typeof getComputedStyle }).getComputedStyle = previousGetComputedStyle;
+    }
+  }
+})();
 
 (async () => {
   const canonicalId = 'alpha-id';
