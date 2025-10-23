@@ -44,6 +44,7 @@ class PredictiveLiveStrategyRunner:
             model_name="trend_probability",
             fusion_defaults=schemas.FusionConfig(),
         )
+        self._pending_activations: set[str] = set()
         self._manager.set_shared_dependencies(
             predictive_model_repository=self._repository,
             news_signal_provider=self._news_signal_provider,
@@ -83,7 +84,9 @@ class PredictiveLiveStrategyRunner:
         if not isinstance(version, str) or not version:
             return
 
-        fusion_config = _build_fusion_config(data_stage, evaluation_stage, self._config.fusion_defaults)
+        fusion_config, fusion_provided = _build_fusion_config(
+            data_stage, evaluation_stage, self._config.fusion_defaults
+        )
 
         state = PredictiveModelState(
             version=version,
@@ -92,8 +95,16 @@ class PredictiveLiveStrategyRunner:
             policy_score=float(rl_stage.get("policy_score", 0.0)),
             fusion_config=fusion_config,
             metrics=_extract_numeric_metrics(evaluation_stage),
+            fusion_config_provided=fusion_provided,
         )
         self._repository.upsert(state)
+        if version in self._pending_activations:
+            try:
+                self._repository.activate(version)
+            except KeyError:  # pragma: no cover - repository guard
+                pass
+            else:
+                self._pending_activations.discard(version)
 
     # ------------------------------------------------------------------
     def handle_activation_event(self, payload: Mapping[str, object]) -> None:
@@ -105,7 +116,9 @@ class PredictiveLiveStrategyRunner:
         try:
             self._repository.activate(version)
         except KeyError:
-            return
+            self._pending_activations.add(version)
+        else:
+            self._pending_activations.discard(version)
 
 
 def _extract_stage(result: Mapping[str, object], stage: str) -> Mapping[str, object]:
@@ -119,7 +132,17 @@ def _build_fusion_config(
     data_stage: Mapping[str, object],
     evaluation_stage: Mapping[str, object],
     defaults: schemas.FusionConfig,
-) -> schemas.FusionConfig:
+) -> tuple[schemas.FusionConfig, bool]:
+    provided_keys = {
+        "news_features_enabled",
+        "fusion_strategy",
+        "news_weight",
+        "news_confidence_threshold",
+        "news_model_version",
+    }
+    provided = any(key in data_stage for key in provided_keys) or (
+        "fusion_strategy" in evaluation_stage
+    )
     enabled = bool(data_stage.get("news_features_enabled", defaults.enable_news_features))
     strategy_value = data_stage.get("fusion_strategy") or evaluation_stage.get("fusion_strategy")
     try:
@@ -138,7 +161,7 @@ def _build_fusion_config(
     )
     if not enabled:
         config = schemas.FusionConfig()
-    return config
+    return config, provided
 
 
 def _extract_numeric_metrics(stage: Mapping[str, object]) -> Mapping[str, float]:
