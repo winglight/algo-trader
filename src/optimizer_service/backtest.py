@@ -16,7 +16,7 @@ from numpy.lib.stride_tricks import sliding_window_view
 
 from .config import OptimizerServiceSettings
 from .models import OptimizerJobResult, OptimizerTaskDefinition, ParameterCombination
-from .streaming_sink import CombinationStreamingSink
+from .streaming_sink import BatchContext, CombinationStreamingSink
 
 __all__ = [
     "BacktestDataset",
@@ -584,6 +584,8 @@ def _reduce_batch_results(
     runs: Sequence[BacktestRun],
     *,
     start_index: int,
+    batch_id: str | None,
+    batch_index: int,
     objective: str,
     best_run: BacktestRun | None,
     best_score: float | None,
@@ -601,6 +603,7 @@ def _reduce_batch_results(
     int,
     int,
     list[tuple[int, Mapping[str, object], float]],
+    list[str],
 ]:
     if len(runs) != len(combinations):
         raise RuntimeError("vectorized simulator returned unexpected result count")
@@ -609,6 +612,8 @@ def _reduce_batch_results(
     failure_count = 0
     report_items: list[tuple[int, Mapping[str, object], float]] = []
     prefers_lower = _objective_prefers_lower(objective)
+
+    batch_artifacts: list[str] = []
 
     for offset, (combo, run) in enumerate(zip(combinations, runs), start=1):
         global_index = start_index + offset
@@ -653,17 +658,33 @@ def _reduce_batch_results(
             best_summary = combination_summary
 
         try:
-            sink.emit(combination_summary)
+            context = BatchContext(
+                batch_id=batch_id,
+                chunk_index=batch_index,
+                position=offset - 1,
+                size=len(combinations),
+            )
+            artifact_uri = sink.emit(combination_summary, batch=context)
         except Exception:  # pragma: no cover - defensive guard
             failure_count += 1
         else:
+            if artifact_uri is not None:
+                batch_artifacts.append(artifact_uri)
             rankings.add(global_index, metrics_payload)
             horizon_aggregates.add(metrics_payload.get("horizon_statistics"))
             score_statistics.add(score)
             success_count += 1
         report_items.append((global_index, dict(run.parameters), score))
 
-    return best_run, best_score, best_summary, success_count, failure_count, report_items
+    return (
+        best_run,
+        best_score,
+        best_summary,
+        success_count,
+        failure_count,
+        report_items,
+        batch_artifacts,
+    )
 
 
 def _frequency_to_minutes(frequency: str | None) -> float | None:
@@ -987,7 +1008,9 @@ class GridSearchBacktestEngine:
             batch_size = _estimate_batch_size(settings, price_length, total)
         batch_size = max(1, min(total, batch_size))
 
-        for batch_start, batch_combos in _iter_batches(combinations, batch_size):
+        for batch_index, (batch_start, batch_combos) in enumerate(
+            _iter_batches(combinations, batch_size), start=1
+        ):
             parameter_batch = [combo.parameters for combo in batch_combos]
             batch_runs = simulator.run_many(
                 dataset,
@@ -1002,10 +1025,13 @@ class GridSearchBacktestEngine:
                 success_delta,
                 failure_delta,
                 report_items,
+                batch_artifacts,
             ) = _reduce_batch_results(
                 batch_combos,
                 batch_runs,
                 start_index=batch_start,
+                batch_id=f"batch-{batch_index}",
+                batch_index=batch_index,
                 objective=objective,
                 best_run=best_run,
                 best_score=best_score,
@@ -1017,6 +1043,8 @@ class GridSearchBacktestEngine:
                 score_statistics=score_statistics,
                 sink=sink,
             )
+            if batch_artifacts:
+                batch_artifacts.clear()
             success_count += success_delta
             failure_count += failure_delta
             if reporter is not None:
