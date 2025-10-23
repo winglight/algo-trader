@@ -117,6 +117,9 @@ class AppSettings:
     cors_allow_credentials: bool = True
     admin_username: str = "admin"
     admin_password: str = "admin"
+    allow_anonymous_access: bool = False
+    anonymous_username: str = "guest"
+    anonymous_roles: Tuple[str, ...] = field(default_factory=tuple)
     jwt_secret: str = "change-me"
     token_expire_minutes: int = 60
     docs_request_timeout: float = 5.0
@@ -581,6 +584,16 @@ def load_app_settings(
 
     admin_username = env.get("ADMIN_USERNAME", defaults.admin_username)
     admin_password = env.get("ADMIN_PASSWORD", defaults.admin_password)
+    allow_anonymous_access = _coerce_bool(
+        env.get("ALLOW_ANONYMOUS_ACCESS"), defaults.allow_anonymous_access
+    )
+    anonymous_username = _coerce_str(
+        env.get("ANONYMOUS_USERNAME"), defaults.anonymous_username
+    )
+    if "ANONYMOUS_ROLES" in env:
+        anonymous_roles = _split_env_list(env.get("ANONYMOUS_ROLES"))
+    else:
+        anonymous_roles = defaults.anonymous_roles
     jwt_secret = env.get("JWT_SECRET", defaults.jwt_secret)
     token_expire_minutes = int(
         env.get("TOKEN_EXPIRE_MINUTES", str(defaults.token_expire_minutes))
@@ -822,6 +835,9 @@ def load_app_settings(
         cors_allow_credentials=cors_allow_credentials,
         admin_username=admin_username,
         admin_password=admin_password,
+        allow_anonymous_access=allow_anonymous_access,
+        anonymous_username=anonymous_username,
+        anonymous_roles=anonymous_roles,
         jwt_secret=jwt_secret,
         token_expire_minutes=token_expire_minutes,
         docs_request_timeout=docs_request_timeout,
