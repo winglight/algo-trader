@@ -705,7 +705,13 @@ const mapMetricsSnapshot = (
 };
 
 const mapOrderItem = (payload: StrategyOrderPayload, index: number, strategyId: string): StrategyOrderItem => {
-  const orderId = payload.order_id ?? payload.id ?? `${strategyId}-${index}`;
+  const rawOrderId = payload.order_id ?? payload.id;
+  const orderId =
+    typeof rawOrderId === 'string'
+      ? rawOrderId
+      : typeof rawOrderId === 'number'
+        ? String(rawOrderId)
+        : null;
   const timestampRaw = payload.timestamp ?? payload.created_at ?? null;
   const quantity = toNumber(payload.quantity) ?? 0;
   const price = toNumber(payload.price ?? payload.last_price) ?? 0;
@@ -781,7 +787,7 @@ const mapOrderItem = (payload: StrategyOrderPayload, index: number, strategyId: 
     metadata[key] = value;
   }
   return {
-    id: typeof orderId === 'string' ? orderId : `${strategyId}-${index}`,
+    id: orderId ?? `${strategyId}-${index}`,
     timestamp:
       typeof timestampRaw === 'string'
         ? normalizeTimestampToUtc(timestampRaw) ?? new Date().toISOString()
