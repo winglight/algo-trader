@@ -731,6 +731,19 @@ class StrategyServiceResources:
     def get_strategy_db_id(self, strategy_id: str) -> StrategyIdentifier | None:
         return self._strategy_db_ids.get(strategy_id)
 
+    def record_strategy_identity(
+        self,
+        slug: str,
+        db_identifier: StrategyIdentifier | None,
+        *,
+        config: StrategyConfigModel | None = None,
+    ) -> None:
+        """Expose strategy identity synchronisation for runtime updates."""
+
+        if config is not None:
+            self._strategy_configs[slug] = config
+        self._record_strategy_identity(slug, db_identifier)
+
     def _record_strategy_identity(
         self, slug: str, identifier: StrategyIdentifier | None
     ) -> None:
