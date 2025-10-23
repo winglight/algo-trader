@@ -102,7 +102,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
     history_limit: int = 200
     ticker_channel: str = "market.ticker"
     redis_channel_prefix: str | None = None
-    data_layer_channel: str = "market.tick"
+    data_layer_channel: str = "market.candle"
 
     _pubsub: PubSubChannel | None = field(default=None, init=False, repr=False)
     _dispatch_event: _Dispatcher | None = field(default=None, init=False, repr=False)
