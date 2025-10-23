@@ -1,6 +1,6 @@
 import type { AppDispatch } from '@store/index';
 import { setConnectionStatus, setHeartbeat, setSubscriptions } from '@store/slices/realtimeSlice';
-import { setAccountSummary, setPositions } from '@store/slices/accountSlice';
+import { setAccountServiceWarning, setAccountSummary, setPositions } from '@store/slices/accountSlice';
 import { logout } from '@store/slices/authSlice';
 import {
   mapAccountSummary,
@@ -12,7 +12,10 @@ import {
   type AccountSummaryPayload,
   type AccountPositionsPayload,
   type AccountSubscriptionStatus,
-  type FetchJsonResult
+  type FetchJsonResult,
+  isAccountServiceUnavailable,
+  mergeServiceWarnings,
+  ACCOUNT_SERVICE_OFFLINE_MESSAGE
 } from './accountApi';
 import {
   isAuthenticationFailureCloseEvent,
@@ -100,7 +103,7 @@ export class AccountRealtimeClient {
     try {
       const result = await accountRealtimeDependencies.subscribeAccount(token);
       if (this.isOfflineResponse(result)) {
-        this.handleOffline();
+        this.handleOffline(result?.serviceStatus);
         return false;
       }
       this.offline = false;
@@ -161,7 +164,12 @@ export class AccountRealtimeClient {
     }, this.pollIntervalMs);
   }
 
-  private handleOffline() {
+  private handleOffline(message?: string | null) {
+    const warning =
+      typeof message === 'string' && message.trim()
+        ? message.trim()
+        : ACCOUNT_SERVICE_OFFLINE_MESSAGE;
+    this.dispatch(setAccountServiceWarning(warning));
     this.subscribed = false;
     if (!this.offline) {
       this.offline = true;
@@ -180,12 +188,7 @@ export class AccountRealtimeClient {
     if (typeof status === 'string' && status.toLowerCase() === 'offline') {
       return true;
     }
-    const warning = result?.serviceStatus;
-    if (typeof warning !== 'string') {
-      return false;
-    }
-    const normalized = warning.toLowerCase();
-    return normalized.includes('offline') || normalized.includes('unavailable');
+    return isAccountServiceUnavailable(result?.serviceStatus);
   }
 
   private openSocket() {
@@ -258,12 +261,46 @@ export class AccountRealtimeClient {
       return;
     }
     try {
-      const [summary, positions] = await Promise.all([
+      const [summaryResult, positionsResult] = await Promise.all([
         accountRealtimeDependencies.fetchAccountSummary(token, { refresh: true }),
         accountRealtimeDependencies.fetchAccountPositions(token, { refresh: true })
       ]);
-      this.dispatch(setAccountSummary(mapAccountSummary(summary)));
-      this.dispatch(setPositions(mapAccountPositions(positions)));
+
+      const summaryOffline = isAccountServiceUnavailable(summaryResult.serviceStatus);
+      const positionsOffline = isAccountServiceUnavailable(positionsResult.serviceStatus);
+      const warningMessages: string[] = [];
+
+      if (summaryOffline) {
+        warningMessages.push(
+          summaryResult.serviceStatus?.trim() || ACCOUNT_SERVICE_OFFLINE_MESSAGE
+        );
+      } else {
+        this.dispatch(setAccountSummary(mapAccountSummary(summaryResult.data)));
+        if (summaryResult.serviceStatus) {
+          warningMessages.push(summaryResult.serviceStatus.trim());
+        }
+      }
+
+      if (positionsOffline) {
+        warningMessages.push(
+          positionsResult.serviceStatus?.trim() || ACCOUNT_SERVICE_OFFLINE_MESSAGE
+        );
+      } else {
+        this.dispatch(setPositions(mapAccountPositions(positionsResult.data)));
+        if (positionsResult.serviceStatus) {
+          warningMessages.push(positionsResult.serviceStatus.trim());
+        }
+      }
+
+      if (summaryOffline || positionsOffline) {
+        const offlineWarning =
+          mergeServiceWarnings(...warningMessages) || ACCOUNT_SERVICE_OFFLINE_MESSAGE;
+        this.dispatch(setAccountServiceWarning(offlineWarning));
+        return;
+      }
+
+      const combinedWarning = mergeServiceWarnings(...warningMessages);
+      this.dispatch(setAccountServiceWarning(combinedWarning));
       this.dispatch(
         setHeartbeat({
           channel: 'account',
@@ -346,6 +383,7 @@ export class AccountRealtimeClient {
     try {
       const summary = mapAccountSummary(data as AccountSummaryPayload);
       this.dispatch(setAccountSummary(summary));
+      this.dispatch(setAccountServiceWarning(null));
     } catch (error) {
       console.warn('处理账户快照失败：', error);
     }
@@ -358,6 +396,7 @@ export class AccountRealtimeClient {
     try {
       const positions = mapAccountPositions(data as AccountPositionsPayload);
       this.dispatch(setPositions(positions));
+      this.dispatch(setAccountServiceWarning(null));
     } catch (error) {
       console.warn('处理持仓更新失败：', error);
     }
