@@ -1392,10 +1392,36 @@ export const mapStrategyRecords = (payloads: StrategyRecordPayload[]): StrategyI
 
 const mapStrategyTemplate = (payload: StrategyTemplatePayload): StrategyTemplateItem => {
   const parametersSource = payload.parameters ?? null;
-  const parameterEntries = parametersSource ? Object.values(parametersSource) : [];
-  const parameters = parameterEntries
-    .map((entry) => (entry ? mapParameter(entry as Record<string, unknown>) : null))
-    .filter((value): value is StrategyParameterConfig => Boolean(value));
+  const parameterEntries = parametersSource
+    ? Object.entries(parametersSource).map(([key, entry]) => {
+        if (!entry) {
+          return null;
+        }
+        const normalized = { ...(entry as Record<string, unknown>) };
+        const fallbackName = typeof key === 'string' ? key : String(key);
+
+        const hasIdentifier = [normalized.name, normalized.key, normalized.id].some((value) => {
+          if (typeof value === 'string') {
+            return value.trim().length > 0;
+          }
+          return value != null;
+        });
+        if (!hasIdentifier) {
+          normalized.name = fallbackName;
+        }
+
+        const labelCandidate =
+          typeof normalized.label === 'string' ? normalized.label.trim() :
+          typeof normalized.title === 'string' ? normalized.title.trim() :
+          '';
+        if (!labelCandidate) {
+          normalized.label = fallbackName;
+        }
+
+        return mapParameter(normalized);
+      })
+    : [];
+  const parameters = parameterEntries.filter((value): value is StrategyParameterConfig => Boolean(value));
   return {
     id: payload.identifier,
     name: payload.name ?? payload.identifier,
