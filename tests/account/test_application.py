@@ -646,7 +646,7 @@ async def test_subscribe_endpoint_degrades_when_snapshot_times_out(
         {
             "ACCOUNT_CORS_ENABLED": False,
             "ACCOUNT_PUBLISH_ON_STARTUP": False,
-            "ACCOUNT_SUBSCRIPTION_SNAPSHOT_TIMEOUT": 0.05,
+            "ACCOUNT_SNAPSHOT_TIMEOUT": 0.05,
         }
     )
 
@@ -662,6 +662,9 @@ async def test_subscribe_endpoint_degrades_when_snapshot_times_out(
         assert payload["status"] == "degraded"
         assert payload["subscriptions"] == 1
         assert duration < 0.2
+        warning_header = response.headers.get("X-Account-Refresh-Warning")
+        assert warning_header is not None
+        assert "Timed out" in warning_header
 
         unsubscribe = client.post("/account/unsubscribe")
         assert unsubscribe.status_code == 200
