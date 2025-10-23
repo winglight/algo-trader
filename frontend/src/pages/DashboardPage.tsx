@@ -295,6 +295,7 @@ function DashboardPage() {
   const accountSummary = useAppSelector((state) => state.account.summary);
   const positions = useAppSelector((state) => state.account.positions);
   const accountStatus = useAppSelector((state) => state.account.status);
+  const accountWarning = useAppSelector((state) => state.account.serviceWarning);
   const ordersState = useAppSelector((state) => state.orders);
   const orders = useMemo(
     () => ordersState.items.filter((order) => order.status !== 'inactive'),
@@ -1180,6 +1181,11 @@ function DashboardPage() {
 
   return (
     <div className={styles.page}>
+      {accountWarning ? (
+        <div className={styles.accountWarningBanner} role="status">
+          账户服务提醒：{accountWarning}
+        </div>
+      ) : null}
       <div className={styles.layout}>
         <div className={styles.leftColumn}>
           <AccountSummaryCard
