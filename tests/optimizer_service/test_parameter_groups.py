@@ -10,7 +10,7 @@ from fastapi import Request
 from src.optimizer_service.backtest import GridSearchBacktestEngine
 from src.optimizer_service.plan_store import OptimizerPlan, OptimizerPlanStore
 from src.optimizer_service.routes.optimize import list_parameter_groups
-from src.optimizer_service.streaming_sink import CombinationStreamingSink
+from src.optimizer_service.streaming_sink import BatchContext, CombinationStreamingSink
 
 
 class StubPlanRepository:
@@ -34,7 +34,8 @@ class StubPlanRepository:
 
 def _build_report_payload(combinations: list[dict[str, Any]]) -> dict[str, Any]:
     sink = CombinationStreamingSink(chunk_size=1)
-    for combo in combinations:
+    total = len(combinations)
+    for position, combo in enumerate(combinations):
         sink.emit(
             {
                 "index": combo.get("index", 0),
@@ -42,7 +43,13 @@ def _build_report_payload(combinations: list[dict[str, Any]]) -> dict[str, Any]:
                 "parameters": combo.get("parameters", {}),
                 "metrics": combo.get("metrics", {}),
                 "score": combo.get("metrics", {}).get("sharpe_ratio", 0.0),
-            }
+            },
+            batch=BatchContext(
+                batch_id="report",
+                chunk_index=position + 1,
+                position=position,
+                size=total,
+            ),
         )
     combinations_uri = sink.finalize()
     return {
