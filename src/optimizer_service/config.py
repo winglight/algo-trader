@@ -46,6 +46,9 @@ class OptimizerServiceSettings:
     worker_poll_interval: float = 0.2
     chunk_combination_threshold: int = 400
     chunk_max_combinations: int = 200
+    vector_batch_target_memory_mb: float = 1024.0
+    vector_batch_max_combinations: int | None = 128
+    topk_summary_limit: int = 50
     ui_enabled: bool = True
     ui_index_path: str = "/"
     ui_compare_path: str = "/compare"
@@ -150,6 +153,9 @@ def load_optimizer_example_defaults() -> dict[str, str]:
         "OPTIMIZER_WORKER_POLL_INTERVAL": defaults.worker_poll_interval,
         "OPTIMIZER_CHUNK_COMBINATION_THRESHOLD": defaults.chunk_combination_threshold,
         "OPTIMIZER_CHUNK_MAX_COMBINATIONS": defaults.chunk_max_combinations,
+        "OPTIMIZER_VECTOR_BATCH_TARGET_MEMORY_MB": defaults.vector_batch_target_memory_mb,
+        "OPTIMIZER_VECTOR_BATCH_MAX_COMBINATIONS": defaults.vector_batch_max_combinations,
+        "OPTIMIZER_TOPK_SUMMARY_LIMIT": defaults.topk_summary_limit,
         "OPTIMIZER_UI_ENABLED": defaults.ui_enabled,
         "OPTIMIZER_UI_INDEX_PATH": defaults.ui_index_path,
         "OPTIMIZER_UI_COMPARE_PATH": defaults.ui_compare_path,
@@ -306,6 +312,43 @@ def load_optimizer_service_settings(
         ),
     )
 
+    vector_batch_target_memory_mb = max(
+        1.0,
+        _coerce_float(
+            env_map.get("OPTIMIZER_VECTOR_BATCH_TARGET_MEMORY_MB"),
+            default=defaults.vector_batch_target_memory_mb,
+        ),
+    )
+
+    raw_vector_batch_max = env_map.get("OPTIMIZER_VECTOR_BATCH_MAX_COMBINATIONS")
+    vector_batch_max_combinations: int | None
+    if raw_vector_batch_max is None or raw_vector_batch_max.strip() == "":
+        vector_batch_max_combinations = defaults.vector_batch_max_combinations
+    else:
+        lowered = raw_vector_batch_max.strip().lower()
+        if lowered in {"none", "null", "disable", "disabled"}:
+            vector_batch_max_combinations = None
+        else:
+            vector_batch_max_combinations = max(
+                1,
+                _coerce_int(
+                    raw_vector_batch_max,
+                    default=(
+                        defaults.vector_batch_max_combinations
+                        if defaults.vector_batch_max_combinations is not None
+                        else 128
+                    ),
+                ),
+            )
+
+    topk_summary_limit = max(
+        1,
+        _coerce_int(
+            env_map.get("OPTIMIZER_TOPK_SUMMARY_LIMIT"),
+            default=defaults.topk_summary_limit,
+        ),
+    )
+
     ui_enabled = _coerce_bool(
         env_map.get("OPTIMIZER_UI_ENABLED"), default=defaults.ui_enabled
     )
@@ -355,6 +398,9 @@ def load_optimizer_service_settings(
         worker_poll_interval=max(0.01, worker_poll_interval),
         chunk_combination_threshold=max(0, chunk_combination_threshold),
         chunk_max_combinations=chunk_max_combinations,
+        vector_batch_target_memory_mb=vector_batch_target_memory_mb,
+        vector_batch_max_combinations=vector_batch_max_combinations,
+        topk_summary_limit=topk_summary_limit,
         ui_enabled=ui_enabled,
         ui_index_path=ui_index_path,
         ui_compare_path=ui_compare_path,
