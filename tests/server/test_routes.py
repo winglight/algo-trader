@@ -1708,7 +1708,10 @@ def test_strategy_proxy_routes(
 
     templates = client.get("/strategy/templates", headers=headers)
     assert templates.status_code == 200
-    assert templates.json()["templates"][0]["identifier"] == "mean-reversion"
+    template_payload = templates.json()["templates"]
+    identifiers = {entry["identifier"] for entry in template_payload}
+    assert "mean-reversion" in identifiers
+    assert "dom_momentum" in identifiers
 
     strategies = client.get("/strategy", headers=headers)
     assert strategies.status_code == 200
@@ -1902,7 +1905,10 @@ def test_strategy_proxy_routes(
 
     legacy_templates = client.get("/strategies/templates", headers=headers)
     assert legacy_templates.status_code == 200
-    assert legacy_templates.json()["templates"][0]["identifier"] == "mean-reversion"
+    legacy_payload = legacy_templates.json()["templates"]
+    legacy_identifiers = {entry["identifier"] for entry in legacy_payload}
+    assert "mean-reversion" in legacy_identifiers
+    assert "dom_momentum" in legacy_identifiers
 
     compat_templates = client.get("/api/strategy/templates", headers=headers)
     assert compat_templates.status_code == 200
