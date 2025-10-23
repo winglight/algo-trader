@@ -23,9 +23,11 @@ async def health(request: Request) -> dict[str, object]:
         "queues": queues_ready,
     }
 
-    status = "ok" if all(
-        value for value in dependencies.values() if isinstance(value, bool)
-    ) else "degraded"
+    status = (
+        "ok"
+        if all(value for value in dependencies.values() if isinstance(value, bool))
+        else "degraded"
+    )
 
     return {
         "status": status,

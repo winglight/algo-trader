@@ -71,11 +71,16 @@ def _merge_with_cache(
     return merged
 
 
-@router.get("/aggregate", summary="Aggregate downstream and core OpenAPI specifications")
+@router.get(
+    "/aggregate", summary="Aggregate downstream and core OpenAPI specifications"
+)
 async def aggregate_docs(request: Request) -> dict:
     settings = request.app.state.settings
     headers = None
-    if settings.service_docs_auth_header_name and settings.service_docs_auth_header_value:
+    if (
+        settings.service_docs_auth_header_name
+        and settings.service_docs_auth_header_value
+    ):
         headers = {
             settings.service_docs_auth_header_name: settings.service_docs_auth_header_value
         }

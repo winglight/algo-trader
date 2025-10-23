@@ -61,7 +61,9 @@ async def list_service_statuses(request: Request) -> dict[str, object]:
         services_payload = [status.to_dict() for status in statuses]
         now = datetime.now(timezone.utc)
         updated_at = now
-        interval_value = float(refresh_interval) if refresh_interval is not None else None
+        interval_value = (
+            float(refresh_interval) if refresh_interval is not None else None
+        )
         if interval_value:
             next_refresh_at = now + timedelta(seconds=interval_value)
         cache_status = "disabled"
@@ -160,7 +162,9 @@ async def restart_service(request: Request, service_name: str) -> dict[str, obje
     return _restart_result_to_dict(result)
 
 
-@router.post("/restart-all", summary="Restart all managed services with commands defined")
+@router.post(
+    "/restart-all", summary="Restart all managed services with commands defined"
+)
 async def restart_all_services(request: Request) -> dict[str, object]:
     controller = _get_controller(request)
     results = await controller.restart_all()

@@ -16,6 +16,7 @@ from ..market_data import (
     MarketDataCatalog,
     MarketDataServiceClient,
 )
+
 router = APIRouter(prefix="/data/market", tags=["market-data"])
 
 
@@ -119,9 +120,9 @@ async def list_ranges(
     return {
         "items": [entry.to_dict() for entry in entries],
         "total": len(entries),
-        "last_refreshed": catalog.last_refreshed.isoformat()
-        if catalog.last_refreshed
-        else None,
+        "last_refreshed": (
+            catalog.last_refreshed.isoformat() if catalog.last_refreshed else None
+        ),
         "preferred_symbol": preferred_symbol,
     }
 
@@ -139,9 +140,9 @@ async def refresh_catalog(
     return {
         "items": [entry.to_dict() for entry in entries],
         "total": len(entries),
-        "last_refreshed": catalog.last_refreshed.isoformat()
-        if catalog.last_refreshed
-        else None,
+        "last_refreshed": (
+            catalog.last_refreshed.isoformat() if catalog.last_refreshed else None
+        ),
         "preferred_symbol": preferred_symbol,
     }
 
@@ -211,4 +212,3 @@ async def run_backfill_job(
             detail=str(exc),
         ) from exc
     return job.to_dict()
-

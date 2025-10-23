@@ -19,6 +19,7 @@ from ..risk import (
     RiskServiceResponseError,
     RiskServiceUnavailable,
 )
+
 __all__ = ["router", "compat_router"]
 
 router = APIRouter(prefix="/risk", tags=["risk"])

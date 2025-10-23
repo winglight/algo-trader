@@ -148,7 +148,10 @@ def _normalise_submission_payload(payload: dict[str, Any]) -> dict[str, Any]:
         normalized["sec_type"] = sec_type
     if sec_type == "FUT":
         symbol_key = symbol or str(normalized.get("symbol", "")).strip().upper()
-        if exchange_value in {None, "", "GLOBEX", "SMART"} and symbol_key in _INDEX_FUTURE_SYMBOLS:
+        if (
+            exchange_value in {None, "", "GLOBEX", "SMART"}
+            and symbol_key in _INDEX_FUTURE_SYMBOLS
+        ):
             exchange_value = "CME"
     if exchange_value:
         normalized["exchange"] = exchange_value
@@ -369,7 +372,9 @@ async def submit_order(
 ) -> OrderResponse:
     client = _get_orders_client(request)
     try:
-        record = await client.submit_order(_normalise_submission_payload(payload.model_dump()))
+        record = await client.submit_order(
+            _normalise_submission_payload(payload.model_dump())
+        )
     except OrderServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

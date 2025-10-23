@@ -4,26 +4,31 @@ from __future__ import annotations
 
 from typing import Any
 
-from typing import Any
-
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field, ConfigDict
 
 from ..notification_settings import NotificationSettings, NotificationSettingsManager
 from ..notifications import NotificationManager
+
 router = APIRouter(prefix="/notifications", tags=["notifications"])
 
 
 class NotificationCreate(BaseModel):
     message: str = Field(..., description="Human readable notification body")
     level: str = Field("info", description="Severity level of the notification")
-    category: str = Field("general", description="Logical grouping for the notification")
+    category: str = Field(
+        "general", description="Logical grouping for the notification"
+    )
     title: str | None = Field(None, description="Short title for the notification")
-    metadata: dict[str, Any] | None = Field(None, description="Additional structured data")
+    metadata: dict[str, Any] | None = Field(
+        None, description="Additional structured data"
+    )
 
 
 class NotificationAckMany(BaseModel):
-    ids: list[str] = Field(default_factory=list, description="Identifiers to acknowledge")
+    ids: list[str] = Field(
+        default_factory=list, description="Identifiers to acknowledge"
+    )
 
 
 class ChannelPreferencesModel(BaseModel):
@@ -65,7 +70,9 @@ class NotificationSettingsPayload(BaseModel):
 
 class NotificationSettingsResponse(NotificationSettingsPayload):
     module_definitions: dict[str, str] = Field(
-        default_factory=dict, alias="moduleDefinitions", description="Mapping of event keys to labels"
+        default_factory=dict,
+        alias="moduleDefinitions",
+        description="Mapping of event keys to labels",
     )
 
 
@@ -99,7 +106,9 @@ def _get_settings_manager(request: Request) -> NotificationSettingsManager:
 @router.get("", summary="List notifications")
 async def list_notifications(
     request: Request,
-    limit: int | None = Query(None, ge=0, le=500, description="Maximum items to return"),
+    limit: int | None = Query(
+        None, ge=0, le=500, description="Maximum items to return"
+    ),
     unread_only: bool = Query(False, description="Return only unread notifications"),
 ) -> dict[str, Any]:
     manager = _get_manager(request)
@@ -117,7 +126,9 @@ async def list_notifications(
     status_code=status.HTTP_201_CREATED,
     summary="Create a notification",
 )
-async def create_notification(request: Request, payload: NotificationCreate) -> dict[str, Any]:
+async def create_notification(
+    request: Request, payload: NotificationCreate
+) -> dict[str, Any]:
     manager = _get_manager(request)
     notification = await manager.push(
         payload.message,
@@ -136,19 +147,28 @@ async def create_notification(request: Request, payload: NotificationCreate) -> 
     "/{notification_id}/ack",
     summary="Acknowledge a single notification",
 )
-async def acknowledge_notification(request: Request, notification_id: str) -> dict[str, Any]:
+async def acknowledge_notification(
+    request: Request, notification_id: str
+) -> dict[str, Any]:
     manager = _get_manager(request)
     identifier = _normalize_identifier(notification_id)
     if identifier is None:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid notification identifier")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid notification identifier",
+        )
     notification = await manager.acknowledge(identifier)
     if notification is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found"
+        )
     return notification.to_dict()
 
 
 @router.post("/ack", summary="Acknowledge multiple notifications")
-async def acknowledge_many(request: Request, payload: NotificationAckMany) -> dict[str, Any]:
+async def acknowledge_many(
+    request: Request, payload: NotificationAckMany
+) -> dict[str, Any]:
     manager = _get_manager(request)
     identifiers = [
         identifier
@@ -175,10 +195,15 @@ async def delete_notification(request: Request, notification_id: str) -> Respons
     manager = _get_manager(request)
     identifier = _normalize_identifier(notification_id)
     if identifier is None:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid notification identifier")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid notification identifier",
+        )
     removed = await manager.remove(identifier)
     if not removed:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found"
+        )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

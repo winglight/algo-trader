@@ -32,7 +32,9 @@ def _normalize_module_param(value: str | None) -> list[str] | None:
     return lowered
 
 
-def _prepare_log_readers(logging_config, module_param: str | None) -> list[tuple[str, LogReader]]:
+def _prepare_log_readers(
+    logging_config, module_param: str | None
+) -> list[tuple[str, LogReader]]:
     log_path = logging_config.resolve_log_path()
     log_dir = Path(logging_config.log_dir)
     base_dir = log_dir.parent
@@ -92,11 +94,16 @@ async def system_info(request: Request) -> dict:
     }
 
 
-@router.get("/services", summary="List downstream services and their documentation status")
+@router.get(
+    "/services", summary="List downstream services and their documentation status"
+)
 async def list_services(request: Request) -> dict:
     settings = request.app.state.settings
     headers = None
-    if settings.service_docs_auth_header_name and settings.service_docs_auth_header_value:
+    if (
+        settings.service_docs_auth_header_name
+        and settings.service_docs_auth_header_value
+    ):
         headers = {
             settings.service_docs_auth_header_name: settings.service_docs_auth_header_value
         }
@@ -122,7 +129,9 @@ async def read_logs(
     start: datetime | None = Query(None),
     end: datetime | None = Query(None),
     search: str | None = Query(None, min_length=1, max_length=200),
-    module: str | None = Query(None, description="Log module name or 'all' for aggregation"),
+    module: str | None = Query(
+        None, description="Log module name or 'all' for aggregation"
+    ),
 ) -> dict:
     resources = getattr(request.app.state, "resources", None)
     logging_config = getattr(resources, "logging_config", None)
@@ -200,7 +209,9 @@ async def stream_logs(
     start: datetime | None = Query(None),
     end: datetime | None = Query(None),
     search: str | None = Query(None, min_length=1, max_length=200),
-    module: str | None = Query(None, description="Log module name or 'all' for aggregation"),
+    module: str | None = Query(
+        None, description="Log module name or 'all' for aggregation"
+    ),
 ) -> dict:
     resources = getattr(request.app.state, "resources", None)
     logging_config = getattr(resources, "logging_config", None)
