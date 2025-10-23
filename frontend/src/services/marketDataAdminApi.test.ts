@@ -42,6 +42,12 @@ const entries: MarketDataRangeEntryPayload[] = [
   },
   {
     symbol: 'ES',
+    data_type: 'bar_5m',
+    path: '/data/market-data/bar_5m/symbol=ES/20221224_000000-20221224_235959.parquet',
+    size_bytes: 256 * 1024
+  },
+  {
+    symbol: 'ES',
     data_type: 'dom_depth',
     start: '2023-01-05T00:00:00Z',
     end: '2023-01-08T00:00:00Z',
@@ -53,6 +59,12 @@ const entries: MarketDataRangeEntryPayload[] = [
         records: 1200
       }
     }
+  },
+  {
+    symbol: 'ES',
+    data_type: 'dom_snapshot',
+    path: '/data/market-data/dom/symbol=ES/20230108T000000Z-20230110T000500Z.parquet',
+    size_bytes: 128 * 1024
   },
   {
     symbol: 'NQ',
@@ -76,17 +88,17 @@ if (!bars || !dom) {
   throw new Error('aggregateCoverageBySymbol should return bar and DOM stats');
 }
 
-assertEqual(bars.start, '2022-12-25T00:00:00.000Z', 'Bar stats should track earliest start timestamp');
+assertEqual(bars.start, '2022-12-24T00:00:00.000Z', 'Bar stats should track earliest start timestamp');
 assertEqual(bars.end, '2023-01-12T00:00:00.000Z', 'Bar stats should track latest end timestamp');
-assertEqual(bars.fileCount, 15, 'Bar stats should sum file counts');
-assertEqual(bars.totalSize, 3_145_728, 'Bar stats should sum total sizes');
+assertEqual(bars.fileCount, 16, 'Bar stats should sum file counts');
+assertEqual(bars.totalSize, 3_407_872, 'Bar stats should sum total sizes');
 assertEqual(bars.totalVolume, 777_777, 'Bar stats should sum total volume');
 assertEqual(bars.recordCount, 50_800, 'Bar stats should sum record counts');
 
 assertEqual(dom.start, '2023-01-05T00:00:00.000Z', 'DOM stats should track earliest start timestamp');
-assertEqual(dom.end, '2023-01-08T00:00:00.000Z', 'DOM stats should track latest end timestamp');
-assertEqual(dom.fileCount, 3, 'DOM stats should sum file counts');
-assertEqual(dom.totalSize, 524_288, 'DOM stats should aggregate total size');
+assertEqual(dom.end, '2023-01-10T00:05:00.000Z', 'DOM stats should track latest end timestamp');
+assertEqual(dom.fileCount, 4, 'DOM stats should sum file counts');
+assertEqual(dom.totalSize, 655_360, 'DOM stats should aggregate total size');
 assertEqual(dom.totalVolume, 9_999, 'DOM stats should sum total volume');
 assertEqual(dom.recordCount, 1_200, 'DOM stats should sum record counts');
 
