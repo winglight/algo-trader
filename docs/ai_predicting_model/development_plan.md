@@ -1,578 +1,422 @@
-# 趋势概率预测策略系统开发计划
+# 趋势概率预测策略系统开发计划（重构版）
 
-> 面向开发团队的可执行指南。本文整合《趋势概率预测策略系统设计》的要求，对应到仓库当前代码结构，分阶段列出需要新增或修改的模块、具体到文件/类/方法级别的详细设计、配置项、联动依赖以及验证方案。跟随文档即可在不查阅原设计文档的前提下完成端到端的开发、测试与上线。
+> 面向开发团队的执行指引。本文依据《趋势概率预测策略系统设计》《新闻情绪分析模块的设计与集成方案》及最新评审结论，将整体工作拆分为三条主干能力线：
+> - **AI Model Ops 预测服务线**：负责趋势模型的训练、优化、模型管理以及策略服务侧的推理闭环；
+> - **新闻情绪服务线**：独立运行的新闻采集、情绪建模与查询服务，可单独运营；
+> - **集成展示与策略线**：负责融合策略、策略服务接入及首页展示。
+>
+> 为便于跨团队并行协作，文档保持原始的十个阶段结构（阶段 0～阶段 9），每个阶段均列出需求、目标、修改内容、详细设计以及验证/测试要求。遵循本文可在不查阅原设计文档的情况下，完成端到端交付。
 
 ---
 
 ## 阶段 0：准备与基线校验（预估 1～2 人日）
 
-### 步骤 0.1：仓库结构与依赖确认
-- **目标**：了解现有数据源、策略框架、优化器服务，为后续扩展定位具体代码位置。
-- **操作清单**：
-  1. 阅读 `README.md`、`docs/optimizer_service/optimizer_service_architecture.md`、`docs/strategy/strategy_module.md`，了解 Optimizer 服务、策略服务、市场数据服务之间的依赖链路。
-  2. 打开 `src/strategies/templates.py`、`src/strategies/dom_strategy.py`，记录策略生命周期回调（`on_start`、`on_market_event`、`generate_orders`）的调用顺序；标记风险管理接口（`StrategyRiskManager`, `ProtectiveStopHandler`）。
-  3. 在 `src/optimizer_service/` 搜索 `handle_queue_message`、`OptimizerJobRequest` 等入口，确认任务调度与结果持久化结构。
-  4. 在 `src/market_data/` 中定位历史行情加载逻辑（如 `HistoricalDataProvider`），确认后续数据模块可以直接复用的接口。
-- **配置**：创建隔离虚拟环境，安装现有 `requirements.txt` 中依赖。
-- **验证**：运行 `pytest -k "strategy or optimizer"`，确保基线功能稳定，为后续新增测试提供参照。
+### 步骤 0.1：仓库基线调研
+- **需求**：根据原设计对训练平台与策略服务解耦的要求，动工前必须明确现状依赖与影响范围。
+- **目标**：厘清与 Optimizer、策略服务、行情数据的耦合点，为重构提供输入。
+- **修改内容**：
+  1. 阅读 `README.md`、`docs/strategy/strategy_module.md`，确认策略生命周期与事件总线。
+  2. 记录 `src/optimizer_service/` 中现有组件及入口（如 `handle_queue_message`、`OptimizerJobRequest`），标记需要替换的能力。
+  3. 梳理 `src/market_data/` 的行情接口（`HistoricalDataProvider`、`OrderbookProvider`），确认可复用范围。
+  4. 盘点前端 `frontend/` 中的页面路由，定位“预测模型工作台”“新闻情绪工作台”及首页新组件的挂载点。
+- **详细设计**：输出依赖矩阵，标注需替换模块、可复用接口、风险点（如共享 Redis 通道、鉴权方式），为后续阶段提供约束。
+- **验证/测试**：执行 `pytest -k "optimizer or strategy"`，确保现有基线稳定。
 
-### 步骤 0.2：新增依赖规划
-- **目标**：为 PyTorch、贝叶斯神经网络、强化学习、卡尔曼滤波等模块引入依赖并评估兼容性。
-- **操作清单**：
-  1. 在 `requirements.txt` 末尾新增：
+### 步骤 0.2：依赖与环境规划
+- **需求**：补齐模型训练、情绪分析与调度依赖，规划容器镜像，确保三条能力线能独立运行。
+- **目标**：完成依赖矩阵与容器镜像规划，输出统一配置文件。
+- **修改内容**：
+  1. 在 `requirements.txt` 追加：
      ```
-     torch==<选定版本>
+     torch==<选型版本>
      pandas>=1.5
      numpy>=1.24
-     filterpy>=1.4  # 若计划使用 FilterPy 实现卡尔曼滤波
-     scikit-learn>=1.2  # 供特征标准化与评估指标使用
+     filterpy>=1.4
+     scikit-learn>=1.2
+     fastapi>=0.110
+     uvicorn[standard]>=0.23
+     redis>=5.0
+     celery>=5.3
+     mlflow>=2.9
+     transformers>=4.35
+     datasets>=2.14
      ```
-  2. 若部署依赖 GPU，在 `docker/optimizer/Dockerfile`、`docker/strategy/Dockerfile` 中替换基础镜像为 `nvidia/cuda:<version>-runtime-ubuntuXX.YY`，并在 `requirements.txt` 中指定 `torch==<cuda 版本>`。
-  3. 在 `config/optimizer_service.yml` 与 `config/strategy_service.yml` 添加占位键：
-     ```yaml
-     trend_model:
-       model_storage_root: "/var/lib/algo-trader/models"
-       default_symbol: "BTCUSDT"
-       default_timeframe: "1m"
-       default_training:
-         lookback_days: 60
-         label_horizon_minutes: 5
-         bnn:
-           hidden_sizes: [128, 128]
-           dropout: 0.2
-         rl:
-           algorithm: "dqn"
-           gamma: 0.98
-           replay_buffer_size: 200000
-     ```
-- **验证**：
-  - 本地执行 `pip install -r requirements.txt`（或 `poetry install`）。
-  - 如使用容器，运行 `docker build -f docker/optimizer/Dockerfile .`，确保镜像构建成功。
+  2. 新增 `docker/ai_model_ops/Dockerfile`、`docker/news_service/Dockerfile`，如需 GPU 选用 `nvidia/cuda:<version>-runtime-ubuntuXX.YY` 基础镜像，并安装匹配的 PyTorch。
+  3. 在 `config/` 新增 `ai_model_ops.yml`、`news_service.yml`、`integration.yml`，声明存储目录、调度参数、事件主题、默认融合策略。
+- **详细设计**：对 GPU/CPU 部署分别给出依赖矩阵，配置文件需附字段说明（类型、默认值、热更新策略）。
+- **验证/测试**：
+  - `pip install -r requirements.txt`（或 `poetry install`）。
+  - 构建两套容器镜像：`docker build -f docker/ai_model_ops/Dockerfile .`、`docker build -f docker/news_service/Dockerfile .`。
 
 ---
 
-## 阶段 1：数据与特征处理（预估 4～5 人日）
+## 阶段 1：AI Model Ops 服务基础（预估 4～5 人日）
 
-### 步骤 1.1：构建数据访问骨架
-- **目标**：创建 `DatasetManager`，负责从历史行情源读取原始数据、切分训练/验证/测试集，向后续模型训练提供批量数据。
-- **新增/修改文件**：
-  - `src/ai/trend_probability/__init__.py`
-  - `src/ai/trend_probability/data/__init__.py`
+### 步骤 1.1：服务网关与 API 设计
+- **需求**：彻底替换 Optimizer 命名空间，建立预测模型独享的训练/优化入口。
+- **目标**：提供 `/ai-model-ops` 路由，覆盖训练、超参、模型激活等核心 API。
+- **修改内容**：
+  - `src/ai_model_ops/__init__.py`
+  - `src/ai_model_ops/api.py`
+  - `src/ai_model_ops/schemas.py`
+  - `src/ai_model_ops/dependencies.py`
+  - `config/ai_model_ops.yml`
+- **详细设计**：
+  1. 以 FastAPI 实现接口：`POST /train_jobs`、`POST /optimize_jobs`、`GET /jobs/{id}`、`POST /models/{model}/{version}/activate`。
+  2. `schemas.py` 定义 `TrainingJobRequest`、`HyperParamSpace`、`FusionConfig`、`JobStatusResponse`，字段包含数据区间、特征管线、资源模板、是否启用新闻特征。
+  3. `dependencies.py` 注入配置、调度客户端、Model Registry，确保任何入口不再访问旧的 `/optimizer` 逻辑。
+  4. API 响应通过事件发布器写入 `ai_model_ops.progress`、`ai_model_ops.result` 频道。
+- **验证/测试**：
+  - `pytest tests/ai_model_ops/test_api.py`
+  - 手动调用 `httpie` 创建任务确认返回 `202 Accepted`。
+
+### 步骤 1.2：任务调度与事件中心
+- **需求**：构建与 Optimizer 隔离的调度系统，满足断点续训与超参搜索。
+- **目标**：落地 Celery/Redis 调度、事件推送、Checkpoint 管理。
+- **修改内容**：
+  - `src/ai_model_ops/scheduler/__init__.py`
+  - `src/ai_model_ops/scheduler/config.py`
+  - `src/ai_model_ops/scheduler/celery_app.py`
+  - `src/ai_model_ops/scheduler/tasks.py`
+  - `src/ai_model_ops/runtime/training_runner.py`
+  - `src/ai_model_ops/runtime/checkpoint.py`
+  - `src/ai_model_ops/runtime/event_publisher.py`
+  - `scripts/ai_model_ops_worker.py`
+- **详细设计**：
+  1. `celery_app.py` 定义名为 `ai_model_ops` 的 Celery 实例，使用 Redis，拆分 `train`、`optimize` 队列，配置软超时/并发度。
+  2. `tasks.py` 暴露 `run_training_job`、`run_optimize_job`，内部调用 `TrainingRunner` 执行阶段化训练。
+  3. `TrainingRunner` 抽象类提供 `execute`、`resume_from_checkpoint`，在 BNN、RL、评估阶段分段上报事件；`CheckpointManager` 负责 `artifacts/<job_id>/`。
+  4. `event_publisher.py` 封装 Redis Stream/Kafka 推送，主题统一为 `ai_model_ops.progress/result`。
+  5. Worker 启动脚本 `scripts/ai_model_ops_worker.py` 负责读取配置、拉起 Celery worker。
+- **验证/测试**：
+  - `pytest tests/ai_model_ops/test_scheduler.py`
+  - 本地运行 `celery -A src.ai_model_ops.scheduler.celery_app worker -Q train --loglevel=info`，提交演示任务观察事件。
+
+---
+
+## 阶段 2：趋势数据与特征管线（预估 4 人日）
+
+### 步骤 2.1：DatasetManager 与特征组件迁移
+- **需求**：延续原方案的 `DatasetManager`、`FeatureExtractor`、`KalmanFilterEngine`，并对接 AI Model Ops。
+- **目标**：适配新配置、产物存储、新闻特征占位。
+- **修改内容**：
   - `src/ai/trend_probability/data/dataset_manager.py`
+  - `src/ai/trend_probability/data/feature_extractor.py`
+  - `src/ai/trend_probability/data/kalman.py`
+  - `src/ai/trend_probability/data/__init__.py`
 - **详细设计**：
-  1. 在 `dataset_manager.py` 中定义数据类：
-     ```python
-     @dataclass
-     class DatasetSplit:
-         name: Literal["train", "validation", "test"]
-         start: datetime
-         end: datetime
-         parquet_path: Path
-         dom_cache_path: Path
-     ```
-  2. `DatasetManager` 初始化参数：`market_data_provider: HistoricalDataProvider`、`cache_root: Path`、`symbol: str`、`timeframe: str`、`dom_depth: int`。
-  3. 方法实现细节：
-     - `load_data(start: datetime, end: datetime, allow_gap_fill: bool = True) -> pd.DataFrame`：
-       - 优先检查 `cache_root / symbol / timeframe / bars.parquet` 是否存在所需时间段；
-       - 如缓存缺失，调用 `market_data_provider.fetch_bars(symbol, start, end, timeframe)`；若 `allow_gap_fill=False` 则抛出 `DataGapError`；
-       - 将结果写入缓存并返回包含时间索引的 DataFrame（列：`open`, `high`, `low`, `close`, `volume`）。
-     - `load_dom_snapshots(start, end) -> pd.DataFrame`：对接 L2/L3 档位，DataFrame 列为 `bid_price_i`, `bid_size_i`, `ask_price_i`, `ask_size_i`；缺失时调用 `market_data_provider.fetch_orderbook`。
-     - `split(train_ratio: float, val_ratio: float, test_ratio: float | None = None, chronological: bool = True) -> dict[str, DatasetSplit]`：
-       - 若 `chronological=True`，按时间先后分段；否则随机打乱后切分，确保滑窗不会跨 split。
-       - 将每个 split 数据导出到 `cache_root / symbol / timeframe / {split}.parquet`；DOM 数据对应 `{split}_dom.parquet`。
-     - `iter_batches(split: DatasetSplit, batch_size: int, sequence_length: int, shuffle: bool, device: torch.device)`：
-       - 使用 `pyarrow` 读取 parquet，构造 `(features, labels)` 张量批次；
-       - 内部调用 `FeatureExtractor.extract_sequence_features`；
-       - 支持 `prefetch_factor` 参数，在 GPU 训练时通过多进程 DataLoader 加速。
-     - `build_replay_buffer(split: DatasetSplit, reward_builder: Callable)`：
-       - 将滑窗序列转换为强化学习经验元组 `(state, action, reward, next_state, done)`，写入 `ReplayBuffer`。
-- **交互点**：`DatasetManager` 与 `FeatureExtractor` 紧耦合，需在下一步中实现后注入。
-- **测试设计**：
-  - `tests/ai_predicting_model/test_dataset_manager.py`
-    - Case1：构造 120 条 K 线数据，验证缓存加载与时间切分；
-    - Case2：缺失缓存时 mock `HistoricalDataProvider.fetch_bars` 返回数据，断言缓存文件被写入；
-    - Case3：`iter_batches` 返回形状 `(batch_size, sequence_length, feature_dim)`；
-    - Case4：当 `allow_gap_fill=False` 且数据缺失时抛出异常。
+  1. 从 `ai_model_ops.yml` 读取数据缓存路径、默认标的、序列长度。
+  2. `DatasetManager.to_artifact(job_id, split)` 将数据集写入 `artifacts/<job_id>/datasets/`，支持任务隔离。
+  3. `FeatureExtractor` 预留 `FusionConfig` 中的新闻特征占位（阶段 2 填充空列）。
+  4. `KalmanFilterEngine.attach(event_publisher)`，供实时推理推送置信度曲线。
+- **验证/测试**：
+  - 更新原有测试路径。
+  - 新增 `tests/ai_predicting_model/test_dataset_manager_artifacts.py` 验证 Artifact 输出。
 
-### 步骤 1.2：实现特征提取管线
-- **目标**：将 DOM + K 线数据转换为模型训练所需的定长张量，并生成监督标签/强化学习奖励。
-- **新增文件**：`src/ai/trend_probability/data/feature_extractor.py`
+### 步骤 2.2：数据质量与特征验证
+- **需求**：确保迁移后的数据管线与原逻辑一致，并兼容新闻特征时间对齐。
+- **目标**：提供可复用的数据验证脚本与监控项。
+- **修改内容**：
+  - `scripts/validate_trend_datasets.py`
+  - `docs/ai_predicting_model/data_quality_checklist.md`
 - **详细设计**：
-  1. 类结构：
-     ```python
-     class FeatureExtractor:
-         def __init__(self, feature_config: FeatureConfig, scaler: Optional[sklearn.BaseEstimator] = None):
-             self.feature_config = feature_config
-             self.scaler = scaler or StandardScaler()
-             self.dom_processor = DOMAnalyticsProcessor(depth=feature_config.dom_depth)
-             self.tech_indicator_engine = TechnicalIndicatorEngine(feature_config.indicators)
-     ```
-  2. 关键方法：
-     - `extract_features(bars: pd.DataFrame, dom: pd.DataFrame) -> pd.DataFrame`：
-       - 逐行调用 `dom_processor.update(snapshot)` 计算 OFI、OBI、买卖盘不平衡、撤单率、价差；
-       - 通过 `tech_indicator_engine` 计算移动平均、波动率、成交量变化；
-       - 将特征列合并后，按配置执行标准化或对数变换；返回带时间索引的特征 DataFrame。
-     - `build_label(close_series: pd.Series, horizon: timedelta, label_type: Literal["binary", "multi", "regression"]) -> pd.Series`：
-       - 未来 `horizon` 内高低点 vs 当前收盘计算收益率；
-       - `binary`：收益率 > `feature_config.target.up_threshold` 记 1，< `down_threshold` 记 -1，其余 0；
-       - `regression`：直接返回未来收益率。
-     - `extract_sequence_features(sequence_length: int, bars: pd.DataFrame, dom: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]`：
-       - 滑动窗口遍历特征与标签，忽略含缺失值的窗口；
-       - 返回 `(features_array, labels_array)`，其中 `features_array.shape=(num_samples, sequence_length, feature_dim)`。
-     - `update_features(snapshot: DOMSnapshot, bar: BarData) -> torch.Tensor`：
-       - 用于实时推理；维护固定长度双端队列存储最近 `sequence_length` 个特征；
-       - 输出最新状态张量供策略调用。
-  3. `FeatureConfig` 数据类（可放在同文件或 `config.py`）：包含 `dom_depth`, `indicators`, `target`, `scaler_type`, `sequence_length` 等字段。
-- **测试设计**：
-  - `tests/ai_predicting_model/test_feature_extractor.py`
-    - 构造静态 DOM/K 线数据，断言 OFI、价差等计算结果与手工计算一致；
-    - 测试 `build_label` 在不同 `label_type` 下的输出；
-    - `extract_sequence_features` 输出长度与标签对齐；
-    - `update_features` 连续调用后返回 tensor 长度恒定。
-  - 集成测试 `tests/ai_predicting_model/test_dataset_feature_integration.py`：结合 `DatasetManager.iter_batches`，验证批次可直接喂给 PyTorch。
-
-### 步骤 1.3：引入卡尔曼滤波引擎
-- **目标**：根据设计文档的状态空间模型，对趋势强度与噪声进行滤波，作为附加特征与奖励信号。
-- **新增文件**：`src/ai/trend_probability/data/kalman.py`
-- **详细设计**：
-  1. 定义状态模型：
-     - 状态向量 `x_t = [trend_strength_t, trend_velocity_t]^T`
-     - 状态转移矩阵 `F = [[1, Δt], [0, 1]]`
-     - 观测模型 `z_t = H x_t + v_t`，其中 `H = [1, 0]`
-     - 过程噪声协方差 `Q`、观测噪声协方差 `R` 从配置读取。
-  2. `KalmanFilterEngine` 方法：
-     - `initialize(initial_state: np.ndarray, initial_covariance: np.ndarray)`：设置初始状态；
-     - `filter_step(observation: float, dt: float) -> KalmanState`：执行预测→更新流程，并返回包含 `state_mean`, `state_covariance`, `trend_strength`, `trend_confidence` 的数据类；
-     - `smooth(observations: Sequence[float], dt: float) -> list[KalmanState]`：批量后向平滑，供离线特征扩充；
-     - `attach_to_feature_extractor(extractor: FeatureExtractor)`：注册回调，在 `extract_features` 结束后注入 `trend_strength`, `trend_confidence` 两列。
-- **测试设计**：
-  - `tests/ai_predicting_model/test_kalman_filter_engine.py`
-    - 输入已知线性趋势序列，断言滤波后的 `trend_strength` 与真实值误差在阈值内；
-    - 测试 `smooth` 输出长度与输入一致；
-    - 验证当观测噪声增大时，`trend_confidence` 下降。
-  - `tests/ai_predicting_model/test_feature_kalman_integration.py`：调用 `FeatureExtractor.extract_features` 后检查新增列。
+  1. 脚本对比迁移前后特征摘要统计（均值、方差、缺失率）。
+  2. 预留新闻特征时间戳对齐校验，确保与行情数据同一粒度。
+  3. 文档列出异常阈值、告警渠道。
+- **验证/测试**：运行 `python scripts/validate_trend_datasets.py --symbols=...`，生成校验报告并比对阈值。
 
 ---
 
-## 阶段 2：模型实现（预估 5～6 人日）
+## 阶段 3：趋势模型训练与评估（预估 5～6 人日）
 
-### 步骤 2.1：贝叶斯神经网络封装
-- **目标**：实现趋势概率预测主模型，输出上涨/下跌概率及置信区间。
-- **新增文件**：
-  - `src/ai/trend_probability/models/__init__.py`
+### 步骤 3.1：模型组件实现
+- **需求**：实现 BNN 与强化学习组合模型，满足新调度系统下的训练需求。
+- **目标**：完成模型结构、配置、训练与评估组件。
+- **修改内容**：
   - `src/ai/trend_probability/models/bnn.py`
-- **详细设计**：
-  1. 在 `bnn.py` 定义：
-     ```python
-     class BNNWrapper(nn.Module):
-         def __init__(self, config: BNNConfig, input_dim: int):
-             super().__init__()
-             layers = []
-             prev_dim = input_dim
-             for hidden_dim in config.hidden_sizes:
-                 layers.append(nn.Linear(prev_dim, hidden_dim))
-                 layers.append(nn.ReLU())
-                 layers.append(nn.Dropout(config.dropout))
-                 prev_dim = hidden_dim
-             self.feature_extractor = nn.Sequential(*layers)
-             self.mean_head = nn.Linear(prev_dim, config.output_dim)
-             self.log_var_head = nn.Linear(prev_dim, config.output_dim)
-     ```
-  2. 关键方法：
-     - `forward(x: torch.Tensor, samples: int = 1) -> torch.Tensor`：在训练时使用 `F.dropout` 保持随机性；当 `samples>1` 时重复前向传播并堆叠结果。
-     - `predict_distribution(x: torch.Tensor, samples: int = 100) -> tuple[torch.Tensor, torch.Tensor]`：返回均值、方差；方差需结合 `log_var_head` 与 Monte Carlo 方差。
-     - `predict_probability(features: torch.Tensor, samples: int = 100) -> dict[str, torch.Tensor]`：将均值通过 `torch.softmax` 转换为上涨/下跌概率，附带置信区间 `[μ ± z * σ]`。
-     - `train_step(batch: Batch, optimizer: torch.optim.Optimizer, criterion: Callable) -> TrainingMetrics`：
-       - 执行前向传播、计算损失（交叉熵 + KL 正则），
-       - 记录 `loss`, `accuracy`, `nll`。
-     - `save_state(path: Path, metadata: dict)` / `load_state(path: Path)`：使用 `torch.save` 保存 `state_dict`、`config`、特征归一化参数。
-  3. `BNNConfig` 字段：`hidden_sizes`, `dropout`, `output_dim`, `kl_weight`, `learning_rate`, `max_epochs`, `early_stop_patience`。
-- **测试设计**：
-  - `tests/ai_predicting_model/test_bnn_wrapper.py`
-    - 使用固定随机种子，验证 `predict_distribution` 在重复调用时的均值差异 < ε；
-    - 训练若干步后损失下降；
-    - `save_state`/`load_state` 后预测结果一致。
-
-### 步骤 2.2：强化学习决策网络
-- **目标**：结合 BNN 输出的不确定性，给出买入/卖出/观望决策。
-- **新增文件**：`src/ai/trend_probability/models/rl.py`
-- **详细设计**：
-  1. `RLModel` 支持 DQN：
-     - 属性：`policy_net`, `target_net`, `optimizer`, `gamma`, `epsilon_schedule`, `uncertainty_threshold`。
-     - `select_action(state, uncertainty: float) -> int`：当 `uncertainty > threshold` 时增加探索概率；返回枚举值 `{0: HOLD, 1: LONG, 2: SHORT}`。
-     - `optimize_model(batch: ReplayBatch) -> dict[str, float]`：计算 TD 目标 `r + gamma * max_a' Q_target(s', a')`，回传梯度；
-     - `update_target_network()`：按间隔同步参数。
-  2. `ReplayBuffer`：环形队列实现，字段 `capacity`, `position`, `push`, `sample`。
-  3. 联动：提供 `integrate_bnn(bnn: BNNWrapper)` 方法，在 `select_action` 时参考 `bnn.predict_probability` 输出调整阈值；在联合训练阶段调用 `bnn.train_step`。
-- **测试设计**：
-  - `tests/ai_predicting_model/test_rl_model.py`
-    - 构造简单随机游走环境，执行 100 步训练后，Q 值随时间提升；
-    - 验证 `update_target_network` 正确同步参数。
-  - `tests/ai_predicting_model/test_rl_bnn_integration.py`
-    - 使用 mock BNN 输出高不确定度，检查 `select_action` 更倾向于 `HOLD`；
-    - 当不确定度低且上涨概率高于阈值时返回 `LONG`。
-
-### 步骤 2.3：模型配置与序列化
-- **目标**：集中管理超参数、默认路径、序列化逻辑。
-- **新增文件**：`src/ai/trend_probability/models/config.py`
-- **详细设计**：
-  1. 定义 `@dataclass class BNNConfig`, `RLConfig`, `TrainingScheduleConfig`, `FeatureConfig`，提供 `from_settings(settings)` 类方法从 `config/*.yml` 中解析。
-  2. 实现 `to_dict()`、`validate()`，检查隐藏层数、学习率、阈值合法性。
-  3. 在 `__init__.py` 暴露 `BNNConfig`, `RLConfig`，供 Trainer 导入。
-- **测试设计**：
-  - `tests/ai_predicting_model/test_model_config.py`
-    - 从示例 YAML 加载配置，断言字段值；
-    - 对非法配置（如 `dropout <0`）抛出 `ValueError`。
-
----
-
-## 阶段 3：训练与评估管线（预估 5 人日）
-
-### 步骤 3.1：训练器实现
-- **目标**：串联数据加载、BNN/RL 两阶段训练、模型保存、进度上报。
-- **新增文件**：`src/ai/trend_probability/training/trainer.py`
-- **详细设计**：
-  1. 类结构：
-     ```python
-     class Trainer:
-         def __init__(self, dataset_manager: DatasetManager, feature_extractor: FeatureExtractor,
-                      bnn: BNNWrapper, rl_model: RLModel, config: TrainingScheduleConfig,
-                      progress_reporter: Optional[ServiceProgressReporter] = None):
-             ...
-     ```
-  2. 核心方法：
-     - `start_training(task: TrainingTask) -> TrainingResult`：
-       - 校验任务参数（标的、时间范围、超参覆盖）；
-       - 调用 `_train_bnn`、`_train_rl`、`_evaluate` 三个阶段，每阶段记录开始/结束时间；
-       - 保存最佳模型到本地临时目录，返回结果对象。
-     - `_train_bnn(split: DatasetSplit)`：
-       - 遍历 `iter_batches(split, config.batch_size, sequence_length, shuffle=True)`；
-       - 按 `config.bnn.max_epochs` 训练，基于验证集早停；
-       - 每个 epoch 调用 `progress_reporter.publish(stage="bnn", metrics=...)`。
-     - `_train_rl(split: DatasetSplit)`：
-       - 使用 `DatasetManager.build_replay_buffer` 构建经验；
-       - 按 episode（单日数据）循环，从 BNN 预测获得奖励基准；
-       - 每 N 步更新 target 网络。
-     - `_evaluate(test_split: DatasetSplit)`：调用 `Evaluator.evaluate_model`。
-     - `resume_from_checkpoint(path: Path)`：加载中断训练的状态，包括 BNN/RL 参数、优化器状态、随机种子。
-- **测试设计**：
-  - `tests/ai_predicting_model/test_trainer_flow.py`
-    - 使用假数据和轻量模型（隐藏层尺寸 4），验证阶段顺序、早停逻辑；
-    - Mock `ServiceProgressReporter`，断言回调次数。
-  - `tests/optimizer_service/test_training_progress_reporter.py` 扩展覆盖新的 stage 名称。
-
-### 步骤 3.2：评估模块
-- **目标**：在训练完成后生成指标报告，并与基准策略对比。
-- **新增文件**：`src/ai/trend_probability/training/evaluator.py`
-- **详细设计**：
-  1. `EvaluationReport` 数据类字段：`accuracy`, `precision`, `recall`, `auc`, `annual_return`, `max_drawdown`, `sharpe`, `sortino`, `hit_ratio`, `avg_trade_return`。
-  2. 方法：
-     - `evaluate_model(model_bundle: ModelBundle, dataset: DatasetSplit) -> EvaluationReport`：
-       - 使用 `DatasetManager.iter_batches` 获取特征；
-       - `model_bundle` 包含 BNN、RLModel、特征归一化参数；
-       - 计算分类指标与收益指标（基于 RL 动作驱动的虚拟交易回测）。
-     - `compare_to_baseline(report: EvaluationReport, baseline_id: str, dataset: DatasetSplit) -> BaselineComparison`：
-       - 从 `ModelRegistry` 读取基线模型评估结果，输出差异（绝对值与百分比）。
-     - `persist_report(model_registry: ModelRegistry, metadata: dict)`：将指标写入数据库，生成 `model_version_id`。
-- **测试设计**：
-  - `tests/ai_predicting_model/test_evaluator.py`
-    - 使用固定收益曲线模拟，检查夏普、最大回撤计算；
-    - 验证报告序列化 JSON 与数据库 schema 匹配。
-  - `tests/ai_predicting_model/test_evaluator_baseline.py`
-    - 构造基线报告，确保差异计算正确。
-
-### 步骤 3.3：训练脚本与 CLI
-- **目标**：提供命令行入口方便本地调试与运维触发。
-- **新增文件**：`scripts/train_trend_model.py`
-- **详细设计**：
-  - 使用 `argparse` 参数：`--symbol`, `--start`, `--end`, `--timeframe`, `--config`, `--output-dir`, `--use-gpu`。
-  - 脚本流程：解析配置 → 初始化 `DatasetManager`/`FeatureExtractor`/`BNN`/`RLModel` → 调用 `Trainer.start_training` → 将模型与报告保存到 `--output-dir`。
-  - 日志：通过 `logging` 输出阶段时间、指标。
-- **测试设计**：
-  - `tests/scripts/test_train_trend_model_cli.py`
-    - 使用 pytest `tmp_path` 提供小数据集，运行脚本 `--max-epochs 1`；
-    - 检查退出码为 0，输出目录包含 `model.pt`, `evaluation.json`。
-
----
-
-## 阶段 4：模型注册与服务接口（预估 3～4 人日）
-
-### 步骤 4.1：模型注册中心
-- **目标**：实现模型版本管理、持久化存储，支撑部署/回滚流程。
-- **新增/修改文件**：
+  - `src/ai/trend_probability/models/rl.py`
+  - `src/ai/trend_probability/models/config.py`
+  - `src/ai/trend_probability/training/trainer.py`
+  - `src/ai/trend_probability/training/evaluator.py`
   - `src/ai/trend_probability/registry.py`
-  - `src/database/model_registry_repository.py`
-  - 数据库迁移脚本（例如 `migrations/2024XXXX_add_trend_model_registry.py`）
+  - `scripts/train_trend_model.py`
 - **详细设计**：
-  1. 数据表结构 `trend_model_registry`：字段 `id`, `strategy_name`, `version`, `status`, `file_path`, `config_json`, `metrics_json`, `created_at`, `activated_at`, `notes`。
-  2. `ModelRegistry` 方法：
-     - `register_model(bundle: ModelBundle, report: EvaluationReport, task: TrainingTask) -> ModelRecord`
-       - 创建版本号 `yyyyMMddHHmmss`；
-       - 保存文件到 `{model_storage_root}/{strategy_name}/{version}/bnn.pt`、`rl.pt`、`feature_config.json`；
-       - 写入数据库记录并返回。
-     - `list_models(strategy_name: str, status: Optional[str]) -> list[ModelRecord]`
-     - `get_model(model_id: UUID) -> ModelRecord`
-     - `activate_model(model_id: UUID)`：将状态更新为 `active`，对同策略其他版本设为 `archived`，并在文件夹下创建软链接 `active/bnn.pt`。
-     - `archive_model(model_id: UUID)`：仅更新状态。
-  3. `ModelRecord` 数据类：包含 `model_path`, `config`, `metrics`, `status`。
-- **测试设计**：
-  - `tests/ai_predicting_model/test_model_registry_repository.py`
-    - 使用 sqlite 内存数据库验证 CRUD、状态唯一性。
-  - `tests/ai_predicting_model/test_model_registry_storage.py`
-    - 在临时目录创建文件，调用 `register_model`，断言目录结构与软链接存在。
+  1. `Trainer.start_training` 在 `data`、`bnn`、`rl`、`evaluation` 阶段调用 `event_publisher.publish(job_id, stage, metrics)`。
+  2. `Evaluator.persist_report` 通过 `ModelRegistry.register_model` 写入指标并返回 `model_version_id`。
+  3. `ModelRegistry` 使用 MLflow，配置 `mlflow_tracking_uri`、`model_registry_uri`，支持版本激活与回滚。
+  4. `scripts/train_trend_model.py` 支持 `--use-ai-model-ops`，启用时调用 REST API 提交任务。
+- **验证/测试**：
+  - `pytest tests/ai_model_ops/test_training_runner_integration.py`
+  - `pytest tests/ai_predicting_model/test_trainer_components.py`
 
-### 步骤 4.2：策略/优化器 API
-- **目标**：提供模型列表、激活、部署接口，供前端与运维使用。
-- **新增/修改文件**：
-  - `src/strategy/routes/models.py`（新增 FastAPI 路由）
-  - `src/strategy/routes/__init__.py`（导入新路由）
-  - `src/strategy/resources.py`（依赖注入 ModelRegistry）
-  - `src/optimizer_service/routes/tasks.py`（增加训练提交接口）
+### 步骤 3.2：训练与超参搜索流程
+- **需求**：串联数据加载、模型训练、超参搜索与评估，全流程与调度系统对接。
+- **目标**：实现可配置的超参实验与断点续训。
+- **修改内容**：
+  - `src/ai_model_ops/pipelines/training_pipeline.py`
+  - `src/ai_model_ops/pipelines/hyperparam_pipeline.py`
+  - `tests/ai_model_ops/test_hyperparam_pipeline.py`
 - **详细设计**：
-  1. Strategy 服务路由：
-     - `GET /models/trend-probability`：返回 `ModelRecord` 列表，包含评估指标、训练时间、当前是否激活。
-     - `POST /models/trend-probability/{model_id}/activate`：调用 `ModelRegistry.activate_model`，返回新的激活状态。
-     - `POST /models/trend-probability/{model_id}/deploy`：触发策略服务加载模型（见阶段 6），返回部署结果。
-  2. Optimizer 服务路由：
-     - `POST /optimizer/model-training`：接收 `ModelTrainingSubmission`（包含数据范围、超参覆盖、备注），创建 `OptimizerJob`。
-  3. FastAPI 依赖：在 `StrategyServiceResources` 中新增 `get_model_registry()` 工厂，并在路由函数中注入。
-- **测试设计**：
-  - `tests/strategy/test_model_routes.py`
-    - 使用 `TestClient` 调用 GET/POST，mock `ModelRegistry`；
-    - 验证权限错误、模型不存在时返回正确状态码。
-  - `tests/optimizer_service/test_training_route.py`
-    - 调用 POST，断言队列入队函数被触发。
+  1. `training_pipeline.py` 调用 `TrainingRunner`，在阶段间自动保存 Checkpoint。
+  2. `hyperparam_pipeline.py` 支持网格/Bayesian 搜索，记录最优参数并触发训练。
+  3. 事件流中增加 `stage="hyperparam"` 指标，前端实时展示。
+- **验证/测试**：
+  - 使用假数据运行 `scripts/train_trend_model.py --epochs 1 --use-ai-model-ops` 验证事件顺序。
+  - 单元测试覆盖超参搜索分支。
 
 ---
 
-## 阶段 5：Optimizer 服务训练调度（预估 3 人日）
+## 阶段 4：Model Ops 工作台与部署（预估 4 人日）
 
-### 步骤 5.1：任务与 schema 扩展
-- **目标**：让 Optimizer 服务能描述趋势模型训练任务。
-- **修改文件**：`src/optimizer_service/models.py`, `src/optimizer_service/schemas.py`, `src/optimizer_service/repository.py`
+### 步骤 4.1：预测模型工作台前端
+- **需求**：提供独立页面管理训练任务、查看进度、激活模型，替代原 Optimizer UI 依赖。
+- **目标**：构建 `/model-ops` 页面，复用新事件频道。
+- **修改内容**：
+  - `frontend/src/pages/ModelOpsWorkbench/index.tsx`
+  - `frontend/src/pages/ModelOpsWorkbench/JobCreator.tsx`
+  - `frontend/src/pages/ModelOpsWorkbench/JobMonitor.tsx`
+  - `frontend/src/services/aiModelOps.ts`
+  - `frontend/src/router/routes.ts`
 - **详细设计**：
-  1. 在 `OptimizerJobRequest` 中新增字段：`job_type: Literal["parameter_optimization", "trend_model_training"]`，默认 `parameter_optimization`。
-  2. 新建 `ModelTrainingSubmission`（Pydantic 模型）字段：`symbol`, `timeframe`, `start`, `end`, `sequence_length`, `label_horizon`, `bnn_config`, `rl_config`, `notes`。
-  3. 在数据库层增加列 `job_type`, `payload_json`，存储训练参数。
-- **测试设计**：
-  - `tests/optimizer_service/test_training_submission_schema.py`
-    - 校验日期范围、时间框架枚举；
-    - 不填写必要字段时报错。
+  1. `services/aiModelOps.ts` 封装 `createTrainJob`、`fetchJob`、`activateModel`，并通过 WebSocket/Redis Stream 订阅 `ai_model_ops.progress`。
+  2. `JobCreator` 表单字段与 `TrainingJobRequest` 对齐，包含新闻子模型选择、资源模板等。
+  3. `JobMonitor` 展示阶段进度、指标曲线、日志、模型版本列表，支持激活操作。
+  4. 全局菜单新增“预测模型工作台”入口。
+- **验证/测试**：
+  - `frontend/src/pages/ModelOpsWorkbench/__tests__/JobCreator.test.tsx`
+  - `frontend/src/pages/ModelOpsWorkbench/__tests__/JobMonitor.test.tsx`
+  - Cypress 场景：创建任务→查看进度→激活模型。
 
-### 步骤 5.2：Worker 调度训练
-- **目标**：在 Optimizer Worker 中根据任务类型调用 Trainer 并持久化结果。
-- **修改文件**：
-  - `src/optimizer_service/service.py`
-  - `src/optimizer_service/worker.py`
-- **详细设计**：
-  1. 在 `handle_queue_message`（或 `run_job`）中：
-     ```python
-     if job.job_type == JobType.TREND_MODEL_TRAINING:
-         training_task = TrainingTask.from_submission(job.payload)
-         trainer = TrendTrainingEngine.build_from_settings(settings)
-         result = trainer.start_training(training_task)
-         model_record = model_registry.register_model(result.model_bundle, result.evaluation, training_task)
-         repository.update_job_success(job.id, result_summary=result.to_dict(), model_id=model_record.id)
-     else:
-         # 保留原有优化逻辑
-     ```
-  2. 捕获异常，调用 `repository.update_job_failure(job.id, error_message)`。
-  3. 将训练进度通过 `_ServiceProgressReporter` 推送到 Redis 通道 `optimizer:trend-training:<job_id>`。
-- **测试设计**：
-  - `tests/optimizer_service/test_training_job_flow.py`
-    - 使用内存队列模拟任务，mock `Trainer` 返回固定结果；
-    - 验证 job 状态从 `pending` → `running` → `success`，并写入 `model_id`。
-  - `tests/optimizer_service/test_training_job_failure.py`
-    - 模拟 `Trainer` 抛出异常，确认 job 被标记为失败。
-
-### 步骤 5.3：命令行/运维工具
-- **目标**：便于运维排查与手工触发训练。
-- **新增文件**：`scripts/optimizer_trend_cli.py`
-- **详细设计**：
-  - 命令 `python scripts/optimizer_trend_cli.py submit --symbol BTCUSDT --start 2023-01-01 --end 2023-03-01`
-  - 内部调用 Optimizer 服务 REST API；支持 `--watch` 选项轮询进度。
-- **测试设计**：
-  - `tests/scripts/test_optimizer_trend_cli.py`：使用 `responses` 或 `requests-mock` 模拟 API，验证命令输出。
+### 步骤 4.2：部署与运维基建
+- **需求**：确保 AI Model Ops 可独立部署、监控、回滚。
+- **目标**：纳入 CI/CD，提供监控指标与运行手册。
+- **修改内容**：
+  1. 新增 `docker-compose.ai-model-ops.yml`，包含 FastAPI、Celery、Redis、MLflow。
+  2. CI/CD 新增流水线：构建 `algo-trader/ai-model-ops:<tag>`，执行 `pytest tests/ai_model_ops`、`pytest tests/ai_predicting_model -m "not news"`。
+  3. 文档 `docs/deployment/ai_model_ops.md` 描述服务拓扑、环境变量、事件主题。
+  4. 引入 Prometheus 指标：任务耗时、失败率、GPU 利用率。
+- **详细设计**：部署需与策略服务流水线隔离，支持滚动升级与快速回滚。
+- **验证/测试**：
+  - 使用 `docker-compose.ai-model-ops.yml` 启动服务并提交演示任务。
+  - 检查 Prometheus 指标、日志采集是否正常。
 
 ---
 
-## 阶段 6：策略服务与实时推理（预估 5 人日）
+## 阶段 5：新闻情绪服务后端（预估 5～6 人日）
 
-### 步骤 6.1：策略模板实现
-- **目标**：实现 `TrendProbabilityStrategy`，实时读取市场数据、调用模型预测、生成订单。
-- **新增文件**：`src/strategies/trend_probability.py`
+### 步骤 5.1：服务骨架与数据采集
+- **需求**：新闻模块需独立运行、具备数据采集与查询能力。
+- **目标**：搭建 FastAPI 服务、采集与推送后台。
+- **修改内容**：
+  - `src/news_service/__init__.py`
+  - `src/news_service/api.py`
+  - `src/news_service/schemas.py`
+  - `src/news_service/config.py`
+  - `src/news_service/background/ingestor.py`
+  - `src/news_service/background/publisher.py`
+  - `config/news_service.yml`
 - **详细设计**：
-  1. 类定义：
-     ```python
-     class TrendProbabilityStrategy(StrategyTemplate):
-         strategy_name = "trend-probability"
+  1. 路由 `/news-service`：`GET /news`、`POST /news/train_jobs`、`GET /news/models/{version}`。
+  2. `ingestor.py` 负责多源采集，使用任务队列写入数据库。
+  3. `publisher.py` 将情绪信号推送到 `news_service.signals`（Redis Stream/Kafka）。
+  4. 配置项覆盖数据源、抓取频率、缓存策略、默认模型版本。
+- **验证/测试**：
+  - `pytest tests/news_service/test_api.py`
+  - `pytest tests/news_service/test_ingestor.py`
 
-         def __init__(self, resources: StrategyServiceResources, settings: TrendStrategySettings):
-             super().__init__(resources)
-             self.settings = settings
-             self.feature_extractor = resources.feature_extractor_factory(settings.feature_config)
-             self.kalman_engine = resources.kalman_factory(settings.kalman_config)
-             self.model_bundle = None
-     ```
-  2. 生命周期方法：
-     - `on_start(self)`：
-       - 调用 `resources.model_registry.current_active("trend-probability")` 获取最新模型；
-       - 读取 `model_bundle`（BNN、RL、scaler、feature_config）；
-       - 初始化风险管理器参数（最大仓位、止损、止盈）；
-       - 注册市场数据订阅（L2 DOM + K线）。
-     - `on_market_event(self, event: MarketDataEvent)`：
-       - 若为 K 线事件，更新 `FeatureExtractor.update_features`；
-       - 若 DOM 更新达到采样间隔，调用 `KalmanFilterEngine.filter_step`；
-       - 将组合状态张量传入 `RLModel.select_action`，获取动作及信心度；
-       - 将动作转换为目标仓位，记录在内部状态机。
-     - `generate_orders(self) -> list[OrderSubmissionRequest]`：
-       - 根据当前目标仓位与持仓差异生成市价或限价订单；
-       - 调用 `StrategyRiskManager.validate_order` 确认风险约束。
-     - `load_model(self, model_id: UUID)`：支持热更新，重新加载 `model_bundle`。
-  3. 其他辅助：
-     - `log_decision`：结构化记录动作、概率、置信区间、风险参数，用于调试。
-     - `export_state`：提供状态查询接口给监控。
-- **测试设计**：
-  - `tests/strategy/test_trend_probability_strategy.py`
-    - 使用 `StrategyRunner` 搭配 mock 市场数据流，断言策略在上涨趋势时下达买单；
-    - 验证风险管理被调用，异常时不下单。
-  - `tests/strategy/test_model_hot_swap.py`
-    - 模拟 API 调用 `load_model`，验证热更新成功。
-
-### 步骤 6.2：资源注册与订阅管理
-- **目标**：确保策略服务在启动时正确注册新策略并建立数据订阅。
-- **修改文件**：`src/strategy/resources.py`
+### 步骤 5.2：情绪模型训练管线
+- **需求**：新闻服务需具备独立训练、验证、注册能力，并与 AI Model Ops 协作。
+- **目标**：实现训练数据构建、模型微调、评估与注册。
+- **修改内容**：
+  - `src/news_service/training/dataset.py`
+  - `src/news_service/training/tokenizer.py`
+  - `src/news_service/training/model.py`
+  - `src/news_service/training/trainer.py`
+  - `src/news_service/training/evaluator.py`
+  - `src/news_service/training/registry.py`
+  - `scripts/train_news_model.py`
 - **详细设计**：
-  1. 在 `StrategyServiceResources.__init__` 中新增属性 `feature_extractor_factory`, `kalman_factory`, `model_registry`。
-  2. 更新 `initialise` 函数：
-     ```python
-     def initialise(...):
-         resources.register_strategy_template(TrendProbabilityStrategy)
-         resources.subscribe_market_data(
-             strategy_name="trend-probability",
-             channels=[DOMChannel(symbol=settings.symbol, depth=settings.dom_depth),
-                       KlineChannel(symbol=settings.symbol, timeframe=settings.timeframe)]
-         )
-     ```
-  3. 添加 `load_active_trend_model()`：在服务启动时预加载当前激活模型到内存。
-- **测试设计**：
-  - `tests/strategy/test_resources_register_trend_strategy.py`
-    - 断言模板注册、订阅列表包含新策略；
-    - 验证 `load_active_trend_model` 被调用。
+  1. `dataset.py` 基于 `datasets.Dataset` 构建训练集，支持情绪标签、多语言。
+  2. `model.py` 使用 Transformers（`bert-base-uncased` 或中文模型）封装 `SentimentModelWrapper`。
+  3. `trainer.py` 结合 `Accelerate`、早停、混合精度；训练结果写入 MLflow（独立命名空间）。
+  4. 脚本支持 `--standalone` 与 `--submit-to-ai-model-ops` 模式，后者将子模型注册给 AI Model Ops。
+  5. 输出指标：准确率、F1、延迟、覆盖率。
+- **验证/测试**：
+  - `pytest tests/news_service/test_training_pipeline.py`
+  - `pytest tests/scripts/test_train_news_model_cli.py`
 
-### 步骤 6.3：策略部署 API 与事件广播
-- **目标**：通过 API 触发模型部署，通知相关服务。
-- **修改文件**：`src/strategy/routes/__init__.py` 或新增 `routes/deployment.py`
+### 步骤 5.3：推理与缓存层
+- **需求**：满足低延迟推理与查询，供策略与前端调用。
+- **目标**：提供实时/批量推理接口与缓存策略。
+- **修改内容**：
+  - `src/news_service/inference/predictor.py`
+  - `src/news_service/inference/cache.py`
+  - `src/news_service/inference/router.py`
 - **详细设计**：
-  1. 新增接口 `POST /strategies/trend-probability/models/{model_id}/deploy`：
-     - 校验模型存在且状态为 `active`；
-     - 调用 `StrategyManager.reload_strategy("trend-probability", model_id)`；
-     - 广播事件到 Redis `strategy:deployment` 通道，内容包括 `model_id`, `version`, `timestamp`。
-  2. GET 接口 `GET /strategies/trend-probability/status`：返回当前模型版本、最近一次信号时间、持仓信息。
-- **测试设计**：
-  - `tests/strategy/test_strategy_model_deployment.py`
-    - Mock `StrategyManager.reload_strategy`，调用 API，检查返回 202/200；
-    - 验证 Redis 发布函数被调用（可用 mock）。
+  1. `predictor.py` 加载激活模型，提供 `predict(texts)`，缓存模型与 Tokenizer。
+  2. `cache.py` 结合 Redis/MongoDB，缓存新闻与情绪信号，提供 `get_recent_signals`。
+  3. `router.py` 将推理结果写入 `news_service.signals`，并在模型激活时发布 `news_service.model.activated`。
+- **验证/测试**：`pytest tests/news_service/test_inference.py` 覆盖缓存命中、事件发布。
 
 ---
 
-## 阶段 7：配置、部署、监控（预估 3 人日）
+## 阶段 6：新闻情绪工作台与模型联动（预估 4 人日）
 
-### 步骤 7.1：配置类更新
-- **目标**：将新配置注入服务 Settings，支持环境变量覆盖。
-- **修改文件**：
-  - `src/settings/optimizer.py`（或相应 settings 文件）
-  - `src/settings/strategy.py`
+### 步骤 6.1：新闻情绪工作台前端
+- **需求**：新闻模块需有独立页面，支持新闻查询、训练监控、模型管理。
+- **目标**：交付 `/news-workbench` 页面，实现独立运营。
+- **修改内容**：
+  - `frontend/src/pages/NewsWorkbench/index.tsx`
+  - `frontend/src/pages/NewsWorkbench/NewsSearch.tsx`
+  - `frontend/src/pages/NewsWorkbench/TrainingDashboard.tsx`
+  - `frontend/src/services/newsService.ts`
+  - 路由与导航更新
 - **详细设计**：
-  1. 在 Optimizer 设置类中添加：
-     ```python
-     class TrendTrainingSettings(BaseSettings):
-         model_storage_root: Path
-         default_symbol: str
-         default_timeframe: str
-         default_training: TrainingScheduleConfig
-     ```
-  2. 在 Strategy 设置类中添加 `TrendStrategySettings`，包括风控参数（`max_position`, `max_daily_loss`, `probability_thresholds`）。
-  3. 映射环境变量（如 `TREND_MODEL_STORAGE_ROOT`）。
-- **测试设计**：
-  - `tests/settings/test_trend_settings.py`
-    - 使用 `monkeypatch` 设置环境变量，确认解析正确；
-    - 验证缺少必要变量时报错。
+  1. 页面展示新闻列表、情绪曲线、事件榜单，支持关键词/情绪过滤。
+  2. `TrainingDashboard` 订阅 `news_service.progress` 显示训练任务进度、模型版本、灰度开关。
+  3. 全局菜单新增“新闻情绪工作台”，可单独访问。
+- **验证/测试**：
+  - `frontend/src/pages/NewsWorkbench/__tests__/NewsSearch.test.tsx`
+  - `frontend/src/pages/NewsWorkbench/__tests__/TrainingDashboard.test.tsx`
+  - E2E：新闻检索→训练任务监控→模型激活。
 
-### 步骤 7.2：容器与部署脚本
-- **目标**：确保 Optimizer/Strategy 容器具备训练/推理依赖与共享卷。
-- **修改文件**：`docker-compose.yml`, `docker/optimizer/Dockerfile`, `docker/strategy/Dockerfile`
-- **详细设计**：
-  1. 在 Compose 中新增共享卷：
-     ```yaml
-     volumes:
-       trend_models:
-     services:
-       optimizer:
-         volumes:
-           - trend_models:/var/lib/algo-trader/models
-       strategy:
-         volumes:
-           - trend_models:/var/lib/algo-trader/models:ro
-     ```
-  2. 添加健康检查脚本 `scripts/healthcheck_trend_strategy.sh`，检测模型是否加载、Redis 连接正常。
-- **测试设计**：
-  - 运行 `docker-compose up -d optimizer strategy`，使用 `docker compose ps` 确认健康状态。
-  - 编写 `tests/scripts/test_trend_healthcheck.py`，模拟成功/失败场景。
-
-### 步骤 7.3：监控与日志
-- **目标**：采集训练耗时、推理延迟、不确定度分布等关键指标。
-- **修改文件**：
-  - `src/metrics/__init__.py`（注册新指标）
-  - `src/ai/trend_probability/training/trainer.py`、`src/strategies/trend_probability.py`（埋点）
-- **详细设计**：
-  1. 定义 Prometheus 指标：
-     - `trend_training_epoch_duration_seconds`（Histogram）
-     - `trend_strategy_signal_probability`（Histogram with labels `direction`）
-     - `trend_strategy_uncertainty`（Summary）
-  2. 在 Trainer 每个阶段记录耗时；在策略每次决策时记录概率与不确定度。
-  3. 日志：使用结构化 JSON，字段包括 `stage`, `symbol`, `probability`, `action`, `confidence`。
-- **测试设计**：
-  - `tests/metrics/test_trend_metrics.py`：使用 Prometheus 测试客户端断言指标注册。
-  - `tests/strategy/test_trend_logging.py`：通过 `caplog` 验证日志内容。
+### 步骤 6.2：与 AI Model Ops 的接口对接
+- **需求**：将新闻模型作为预测策略的可配置子模型，保持两套服务的独立性又可集成。
+- **目标**：实现模型注册、事件同步、融合配置。
+- **修改内容**：
+  1. 新闻服务训练完成后调用 `POST /ai-model-ops/news-models/register` 上传版本元数据（Embedding 维度、得分范围、延迟）。
+  2. AI Model Ops 新增 `news_model_catalog` 表，工作台在创建训练任务时列出可选新闻子模型。
+  3. 建立事件桥接：新闻服务发布 `news_service.model.activated`，AI Model Ops 监听并更新 `FusionConfig` 默认值。
+  4. 文档 `docs/ai_predicting_model/news_service_integration.md` 记录接口协议。
+- **详细设计**：通过消息总线同步模型信息，AI Model Ops 保存延迟等级与有效期，训练任务保存 `fusion_config` 时校验所选子模型版本。
+- **验证/测试**：
+  - `tests/integration/test_news_model_registration.py`
+  - 手动演练：训练→注册→在模型工作台选择新闻子模型→确认配置加载成功。
 
 ---
 
-## 阶段 8：文档、交付与协同（预估 2 人日）
+## 阶段 7：融合策略与策略服务集成（预估 5 人日）
 
-### 步骤 8.1：技术文档与知识转移
-- **目标**：沉淀训练/部署流程，确保团队成员易于上手。
-- **任务**：
-  1. 更新 `docs/ai_predicting_model/training_pipeline.md`：包含数据准备命令、训练 CLI 示例、模型评估样例。
-  2. 在 `docs/strategy/trend_probability_strategy.md` 描述策略架构、输入输出、风险控制逻辑。
-  3. 在 `README.md` 加入“趋势概率策略”章节，列出启动命令与 API 列表。
-- **验证**：组织评审会议，由研发/量化/运维三方确认文档准确。
+### 步骤 7.1：融合策略配置与训练端改造
+- **需求**：支持新闻子模型在训练阶段按早期/中期/晚期策略融合。
+- **目标**：完善 `FusionStrategy` 与特征注入逻辑。
+- **修改内容**：
+  - `src/ai_model_ops/schemas.py`
+  - `src/ai/trend_probability/data/feature_extractor.py`
+  - `src/ai/trend_probability/training/trainer.py`
+  - `config/integration.yml`
+- **详细设计**：
+  1. `FeatureExtractor` 读取新闻特征（情绪分值、事件标签、置信度），与行情特征对齐。
+  2. `FusionStrategy` 支持 `early`（特征拼接）、`mid`（门控网络）、`late`（推理期融合）。
+  3. 训练任务允许配置融合方式、权重、置信度门限，UI 提供选择。
+- **验证/测试**：
+  - `tests/ai_predicting_model/test_feature_with_news.py`
+  - `tests/ai_model_ops/test_fusion_strategy_config.py`
 
-### 步骤 8.2：前端与产品协同
-- **目标**：使前端界面展示训练任务、模型版本、部署状态。
-- **任务**：
-  1. 生成 OpenAPI Schema（`uvicorn src.strategy.app:app --reload`，访问 `/docs` 导出）；
-  2. 提供样例 JSON：训练提交请求、模型列表响应、部署结果事件；
-  3. 协助前端联调接口，确保部署按钮触发后能看到实时进度（利用 Redis 订阅或 REST 轮询）。
-- **验证**：前端演示流程：提交训练→查看任务进度→激活→部署→查看策略状态。
+### 步骤 7.2：策略服务适配
+- **需求**：让预测策略作为“特殊策略”在策略服务中运行，加载模型仓库与新闻信号。
+- **目标**：实现 `PredictiveStrategy` 模板、模型热更新、信号融合。
+- **修改内容**：
+  - `src/strategies/predictive_strategy.py`
+  - `src/strategies/__init__.py`
+  - `src/strategies/templates.py`
+  - `src/strategy_service/live_strategy_runner.py`
+  - `config/strategy_service.yml`
+- **详细设计**：
+  1. `PredictiveStrategy.on_start` 拉取激活模型版本，初始化 BNN、RL、NewsFusionLayer。
+  2. `on_market_event` 更新特征、读取新闻信号，根据融合策略输出概率与置信度，`generate_orders` 产生交易指令。
+  3. `live_strategy_runner.py` 订阅 `ai_model_ops.result` 实现热更新；失败时回滚到上一版本。
+  4. 配置新增模型仓库路径、新闻信号源、风控参数。
+- **验证/测试**：
+  - `pytest tests/strategies/test_predictive_strategy.py`
+  - `pytest tests/strategy_service/test_live_strategy_runner_predictive.py`
+  - 模拟行情+新闻消息流验证热更新与信号融合。
 
 ---
 
-## 阶段 9：验收与上线标准
+## 阶段 8：首页集成与运维保障（预估 4 人日）
 
-在全部开发完成后，按以下清单进行验收：
+### 步骤 8.1：系统首页集成
+- **需求**：在首页展示融合模型状态、新闻摘要，并提供跳转入口。
+- **目标**：构建 Dashboard 组件聚合三条能力线的数据。
+- **修改内容**：
+  - `frontend/src/pages/Dashboard/components/ModelFusionCard.tsx`
+  - `frontend/src/pages/Dashboard/components/NewsSentimentSummary.tsx`
+  - `frontend/src/pages/Dashboard/index.tsx`
+  - `frontend/src/services/integration.ts`
+  - AI Model Ops 新增 `GET /ai-model-ops/overview`，新闻服务新增 `GET /news/overview`
+- **详细设计**：
+  1. `ModelFusionCard` 显示激活模型版本、训练时间、主要指标、融合策略、交易信号摘要。
+  2. `NewsSentimentSummary` 展示新闻热度、事件榜单、子模型版本，提供跳转到 `/news-workbench`。
+  3. 首页聚合两个工作台的快捷入口。
+- **验证/测试**：React 组件快照、Cypress 测试页面加载与导航。
 
-1. **单元测试**：运行 `pytest tests/ai_predicting_model tests/optimizer_service tests/strategy -k "trend"`，通过率 100%。
-2. **集成测试**：
-   - 使用 `scripts/train_trend_model.py` 在测试数据上训练一次，确认模型成功注册；
-   - 通过 API 激活并部署模型，使用 `StrategyRunner` 或仿真环境跑一段历史数据，输出交易绩效报告。
-3. **性能验证**：
-   - 训练阶段 GPU 利用率与耗时符合预期；
-   - 策略推理延迟 < 100ms，未出现事件丢失。
-4. **监控与告警**：Prometheus 指标在 Grafana 面板可见；日志进入集中平台；训练失败触发告警。
-5. **运维准备**：
-   - CI/CD pipeline 增加训练任务构建、模型制品上传流程；
-   - 发布手册包含回滚步骤、模型文件备份策略。
-6. **文档审查**：确认本文档及新增文档在代码库中更新至最新状态。
+### 步骤 8.2：全链路运维与压测
+- **需求**：上线前需要完成全链路回归、压测与运维手册。
+- **目标**：提供部署演练、监控指标、告警策略。
+- **修改内容**：
+  1. 集成测试 `tests/integration/test_predictive_strategy_end_to_end.py`，覆盖训练→模型激活→策略执行→首页展示。
+  2. 压测脚本：训练服务并行 2～3 个任务、新闻服务高频抓取场景。
+  3. 回归：执行 `pytest` 全量、`npm run test -- --watch=false`（或 `pnpm`）。
+  4. 部署演练：`docker-compose.integration.yml` 启动 AI Model Ops、新闻服务、策略服务、前端，完整跑通流程。
+  5. 运维文档：`docs/runbooks/ai_model_ops.md`、`docs/runbooks/news_service.md`、`docs/runbooks/predictive_strategy.md`。
+- **详细设计**：压测指标入 Prometheus，部署演练需形成回滚手册，运维文档描述告警、扩容、灾备策略。
+- **验证/测试**：审阅压测报告、演练记录，确保指标达标。
 
-完成以上验收，即可进入生产部署阶段，确保趋势概率预测策略系统稳定上线。
+---
+
+## 阶段 9：验收与上线标准（预估 2 人日）
+
+- **需求**：汇总三条能力线的验收条件，确保满足评审要求后方可上线。
+- **目标**：输出最终验收清单与签署流程。
+- **修改内容**：
+  1. 验收清单 `docs/ai_predicting_model/acceptance_checklist.md`，覆盖：
+     - AI Model Ops：API 可用、调度稳定、模型注册正常。
+     - 新闻服务：新闻查询、训练、推理、信号推送均通过。
+     - 策略服务：预测策略运行、热更新、风险控制正常。
+     - 首页：展示数据完整、跳转正常。
+  2. 交付会议记录模板 `docs/ai_predicting_model/release_notes_template.md`。
+- **详细设计**：验收清单需映射回需求编号（服务独立运行、可配置融合、策略壳运行、首页集成、替换 Optimizer 等）。
+- **验证/测试**：组织联合验收会议，依据清单逐项确认并归档签字。
+
+---
+
+## 里程碑与交付验收
+- **阶段 1～4 验收**：
+  - AI Model Ops 服务可独立启动，提供 REST 接口与事件推送。
+  - 预测模型工作台完成任务创建、进度展示、模型激活。
+  - 训练任务通过自研调度完成端到端训练，写入 Model Registry。
+- **阶段 5～6 验收**：
+  - 新闻情绪服务支持独立查询新闻、训练模型、推送实时信号。
+  - 新闻工作台展示新闻检索、训练/验证指标、模型版本管理。
+  - 新闻模型可注册到 AI Model Ops 并作为融合候选配置。
+- **阶段 7～8 验收**：
+  - 策略服务运行 `PredictiveStrategy` 模板，消费模型结果与新闻信号。
+  - 首页 Dashboard 集中展示模型/新闻/融合状态，并可跳转到两个工作台。
+  - 压测、部署演练与运维文档完成归档。
+- **阶段 9 验收**：
+  - 验收清单与发布记录签署完成，允许进入生产上线流程。
+
+---
+
+## 附录：核心事件与接口
+- **事件主题**：
+  - `ai_model_ops.progress`：`{"job_id", "stage", "metrics", "timestamp"}`
+  - `ai_model_ops.result`：`{"job_id", "model_name", "version", "status", "metrics"}`
+  - `news_service.signals`：`{"symbol", "sentiment", "confidence", "event_tags", "published_at"}`
+  - `news_service.model.activated`：新闻模型激活通知。
+- **关键 REST 接口**：
+  - `POST /ai-model-ops/train_jobs`
+  - `GET /ai-model-ops/jobs/{job_id}`
+  - `POST /ai-model-ops/models/{model}/{version}/activate`
+  - `GET /ai-model-ops/overview`
+  - `POST /ai-model-ops/news-models/register`
+  - `GET /news`
+  - `POST /news/train_jobs`
+  - `GET /news/models/{version}`
+  - `GET /news/overview`
+- **策略服务订阅**：
+  - 订阅 `ai_model_ops.result` 获取最新模型版本。
+  - 订阅 `news_service.signals` 获取实时情绪特征。
+
+> 完成以上阶段，即可确保预测模型、新闻模块与策略服务满足新的架构要求：新闻模块独立运行且具备独立页面，预测模型拥有自研训练系统并可配置新闻子模型，策略服务以特殊策略形态运行并在首页完成融合展示。
