@@ -2707,25 +2707,68 @@ function StrategyDetailPanel({
                 </thead>
                 <tbody>
                   {performance?.orders?.length ? (
-                    performance.orders.map((order) => (
-                      <tr key={order.id}>
-                        <td>{order.id}</td>
-                        <td>{strategy?.symbol ?? '—'}</td>
-                        <td>{order.side}</td>
-                        <td>{formatNumber(order.quantity, 4)}</td>
-                        <td>{formatNumber(order.price, 4)}</td>
-                        <td>Filled</td>
-                        <td>{formatTimestamp(order.timestamp)}</td>
-                        <td className={order.pnl && order.pnl < 0 ? styles.valueNegative : styles.valuePositive}>
-                          {order.pnl === null || order.pnl === undefined
-                            ? '—'
-                            : formatCurrency(order.pnl)}
-                        </td>
-                        <td>—</td>
-                        <td>{order.metadata?.source ? String(order.metadata.source) : '—'}</td>
-                        <td>—</td>
-                      </tr>
-                    ))
+                    performance.orders.map((order) => {
+                      const resolvedSymbol = order.symbol ?? strategy?.symbol ?? '—';
+                      const rawStatus = order.status ?? order.metadata?.status;
+                      const resolvedStatus =
+                        rawStatus === null || rawStatus === undefined
+                          ? '—'
+                          : typeof rawStatus === 'string'
+                            ? rawStatus
+                            : String(rawStatus);
+                      const resolvedQuantity = order.filledQuantity ?? order.quantity;
+                      const resolvedPrice = order.averagePrice ?? order.price;
+                      const resolvedTimestamp = order.executedAt ?? order.timestamp;
+                      const metadataPnlRaw = order.metadata?.pnl;
+                      const metadataPnl =
+                        typeof metadataPnlRaw === 'number'
+                          ? metadataPnlRaw
+                          : typeof metadataPnlRaw === 'string'
+                            ? Number(metadataPnlRaw)
+                            : null;
+                      const resolvedPnl =
+                        order.realizedPnl ??
+                        order.pnl ??
+                        (typeof metadataPnl === 'number' && Number.isFinite(metadataPnl) ? metadataPnl : null);
+                      const pnlClass =
+                        resolvedPnl === null
+                          ? undefined
+                          : resolvedPnl < 0
+                            ? styles.valueNegative
+                            : resolvedPnl > 0
+                              ? styles.valuePositive
+                              : undefined;
+                      const commissionDisplay =
+                        order.commission === null || order.commission === undefined
+                          ? '—'
+                          : formatCurrency(order.commission);
+                      const rawOrderSource = order.orderSource ?? order.metadata?.source;
+                      const orderSource =
+                        rawOrderSource === null || rawOrderSource === undefined
+                          ? '—'
+                          : typeof rawOrderSource === 'string'
+                            ? rawOrderSource
+                            : String(rawOrderSource);
+                      return (
+                        <tr key={order.id}>
+                          <td>{order.id}</td>
+                          <td>{resolvedSymbol}</td>
+                          <td>{order.side}</td>
+                          <td>{formatNumber(resolvedQuantity, 4)}</td>
+                          <td>{formatNumber(resolvedPrice, 4)}</td>
+                          <td>{resolvedStatus}</td>
+                          <td>{formatTimestamp(resolvedTimestamp)}</td>
+                          <td className={clsx(pnlClass)}>
+                            {resolvedPnl === null || resolvedPnl === undefined
+                              ? '—'
+                              : formatCurrency(resolvedPnl)}
+                          </td>
+                          <td>{commissionDisplay}</td>
+                          <td>{orderSource}</td>
+                          <td>—</td>
+                        </tr>
+                      );
+                    })
                   ) : (
                     <tr>
                       <td colSpan={11} className={styles.emptyBody}>
