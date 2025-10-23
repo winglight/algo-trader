@@ -2,12 +2,8 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, Field
-
-from datetime import timedelta
-
-from ..security import AuthenticatedUser, create_access_token, get_current_user
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 public_router = APIRouter(tags=["auth"])
@@ -26,24 +22,15 @@ class TokenResponse(BaseModel):
 
 @public_router.post("/login", response_model=TokenResponse, summary="Authenticate user")
 async def login(payload: LoginRequest, request: Request) -> TokenResponse:
-    settings = getattr(request.app.state, "settings", None)
-    secret = getattr(settings, "jwt_secret", "change-me")
-    expiry_minutes = getattr(settings, "jwt_expiry_minutes", 60)
-    expires_in = int(timedelta(minutes=expiry_minutes).total_seconds())
-    token = create_access_token(
-        payload.username,
-        secret=secret,
-        expire_minutes=expiry_minutes,
-        roles=("admin",) if payload.username == "admin" else (),
+    raise HTTPException(
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="Authentication is disabled",
     )
-
-    return TokenResponse(access_token=token, expires_in=expires_in)
 
 
 @router.get("/me", response_model=dict, summary="Return current user details")
-async def current_user(user: AuthenticatedUser = Depends(get_current_user)) -> dict:
-    return {
-        "username": user.username,
-        "roles": list(user.roles),
-        "expires_at": user.expires_at.isoformat(),
-    }
+async def current_user() -> dict:
+    raise HTTPException(
+        status.HTTP_404_NOT_FOUND,
+        detail="Authentication is disabled",
+    )

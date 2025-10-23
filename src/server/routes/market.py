@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, HTTPException, Query, Request, status
 
 from ..market_data import (
     BackfillManager,
@@ -26,8 +26,6 @@ from ..market_data import (
     MarketLatestTickerResponse,
 )
 from ..market_subscriptions import MarketSubscriptionCoordinator
-from ..security import AuthenticatedUser, get_current_user
-
 __all__ = ["router", "compat_router"]
 
 LOGGER = logging.getLogger(__name__)
@@ -68,7 +66,6 @@ def _get_backfill_manager(request: Request) -> BackfillManager | None:
 async def start_market_subscription(
     request: Request,
     payload: MarketDataSubscriptionStartRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> MarketDataSubscriptionResponse:
     client = _get_market_client(request)
     coordinator = getattr(request.app.state, "market_subscription_coordinator", None)
@@ -97,7 +94,6 @@ async def start_market_subscription(
 async def stop_market_subscription(
     request: Request,
     payload: MarketDataSubscriptionStopRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> MarketDataSubscriptionStopResponse:
     client = _get_market_client(request)
     try:
@@ -118,7 +114,6 @@ async def stop_market_subscription(
 )
 async def list_market_subscriptions(
     request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> list[MarketDataSubscriptionConfig]:
     client = _get_market_client(request)
     try:
@@ -140,7 +135,6 @@ async def list_market_subscriptions(
 async def get_latest_bar(
     request: Request,
     subscription_id: str = Query(..., min_length=1),
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> MarketLatestBarResponse:
     client = _get_market_client(request)
     try:
@@ -162,7 +156,6 @@ async def get_latest_bar(
 async def get_latest_ticker(
     request: Request,
     subscription_id: str = Query(..., min_length=1),
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> MarketLatestTickerResponse:
     client = _get_market_client(request)
     try:
@@ -184,7 +177,6 @@ async def get_latest_ticker(
 async def get_latest_dom(
     request: Request,
     subscription_id: str = Query(..., min_length=1),
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> MarketLatestDOMResponse:
     client = _get_market_client(request)
     try:
@@ -206,7 +198,6 @@ async def get_latest_dom(
 async def get_latest_price(
     request: Request,
     subscription_id: str = Query(..., min_length=1),
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> MarketDataPriceResponse:
     client = _get_market_client(request)
     try:
@@ -231,7 +222,6 @@ async def get_historical_market_data(
     timeframe: str | None = Query(None, description="Source timeframe to query"),
     start: datetime | None = Query(None, description="Inclusive start timestamp"),
     end: datetime | None = Query(None, description="Inclusive end timestamp"),
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> MarketDataRangeResponse:
     client = _get_market_client(request)
     try:
@@ -262,7 +252,6 @@ async def get_kline_market_data(
     duration_seconds: int = Query(..., gt=0, description="Total duration to cover in seconds"),
     timeframe: str | None = Query(None, description="Source timeframe to query"),
     end: datetime | None = Query(None, description="End timestamp for aggregation"),
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> MarketDataKlineResponse:
     client = _get_market_client(request)
     try:
@@ -295,7 +284,6 @@ async def get_market_availability(
         False,
         description="Force downstream index refresh before responding",
     ),
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> MarketDataAvailability:
     client = _get_market_client(request)
     try:

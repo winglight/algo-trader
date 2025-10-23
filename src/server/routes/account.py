@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 
 __all__ = ["router", "compat_router"]
 
@@ -20,8 +20,6 @@ from ..account import (
     AccountSummaryResponse,
 )
 from ..discovery import ServiceDiscovery, ServiceDiscoveryError, ServiceInstance
-from ..security import AuthenticatedUser, get_current_user
-
 LOGGER = logging.getLogger(__name__)
 
 router = APIRouter(tags=["account"])
@@ -224,8 +222,6 @@ def _apply_warning(response: Response, warning: str | None) -> None:
 async def _subscribe_to_account_updates(
     request: Request,
     response: Response,
-    *,
-    user: AuthenticatedUser,
 ) -> AccountSubscriptionStatus:
     client, warning = await _get_account_client(request)
     if client is None:
@@ -270,8 +266,6 @@ async def _subscribe_to_account_updates(
 async def _unsubscribe_from_account_updates(
     request: Request,
     response: Response,
-    *,
-    user: AuthenticatedUser,
 ) -> AccountSubscriptionStatus:
     client, warning = await _get_account_client(request)
     if client is None:
@@ -318,7 +312,6 @@ async def _fetch_account_summary(
     response: Response,
     *,
     refresh: bool,
-    user: AuthenticatedUser,
 ) -> AccountSummaryResponse:
     client, warning = await _get_account_client(request)
     if client is None:
@@ -369,13 +362,11 @@ async def get_account_summary(
     request: Request,
     response: Response,
     refresh: bool = Query(False, description="Force refresh from the account service"),
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> AccountSummaryResponse:
     return await _fetch_account_summary(
         request,
         response,
         refresh=refresh,
-        user=user,
     )
 
 
@@ -384,7 +375,6 @@ async def _fetch_account_positions(
     response: Response,
     *,
     refresh: bool,
-    user: AuthenticatedUser,
 ) -> AccountPositionsResponse:
     client, warning = await _get_account_client(request)
     if client is None:
@@ -435,13 +425,11 @@ async def get_account_positions(
     request: Request,
     response: Response,
     refresh: bool = Query(False, description="Force refresh from the account service"),
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> AccountPositionsResponse:
     return await _fetch_account_positions(
         request,
         response,
         refresh=refresh,
-        user=user,
     )
 
 
@@ -453,12 +441,10 @@ async def get_account_positions(
 async def subscribe_account_updates(
     request: Request,
     response: Response,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> AccountSubscriptionStatus:
     return await _subscribe_to_account_updates(
         request,
         response,
-        user=user,
     )
 
 
@@ -470,12 +456,10 @@ async def subscribe_account_updates(
 async def unsubscribe_account_updates(
     request: Request,
     response: Response,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> AccountSubscriptionStatus:
     return await _unsubscribe_from_account_updates(
         request,
         response,
-        user=user,
     )
 
 
