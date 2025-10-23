@@ -65,7 +65,7 @@ def _default_content() -> str:
         "ACCOUNT_REDIS_POSITIONS_CHANNEL": account_settings.redis_positions_channel,
         "ACCOUNT_PUBLISH_ON_STARTUP": account_settings.publish_on_startup,
         "ACCOUNT_SUBSCRIPTION_POLL_INTERVAL": account_settings.subscription_poll_interval,
-        "ACCOUNT_SUBSCRIPTION_SNAPSHOT_TIMEOUT": account_settings.subscription_snapshot_timeout,
+        "ACCOUNT_SNAPSHOT_TIMEOUT": account_settings.snapshot_timeout,
         "ACCOUNT_SUBSCRIPTION_QUEUE": "",
         "ACCOUNT_REQUEST_ID_HEADER": account_settings.request_id_header,
         "ACCOUNT_SERVICE_REGISTRY_ENABLED": account_settings.service_registry_enabled,
