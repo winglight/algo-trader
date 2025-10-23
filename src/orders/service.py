@@ -543,7 +543,24 @@ class OrderExecutionService:
                 updates["exchange"] = exchange_value.strip().upper()
 
         if ib_order_id:
-            updates["ib_order_id"] = ib_order_id
+            # Check if this ib_order_id already exists for a different order
+            existing_order = await self._repository.get_by_ib_order_id(ib_order_id)
+            if existing_order is None or existing_order.id == order.id:
+                # Safe to update: either no existing order or it's the same order
+                updates["ib_order_id"] = ib_order_id
+            else:
+                # Log the conflict but don't update to avoid constraint violation
+                LOGGER.warning(
+                    "ib_order_id %s already exists for order %s, skipping update for order %s",
+                    ib_order_id,
+                    existing_order.id,
+                    order.id,
+                    extra={
+                        "orders.ib_order_id": ib_order_id,
+                        "orders.existing_order_id": existing_order.id,
+                        "orders.current_order_id": order.id,
+                    },
+                )
 
         if submission.client_order_id and submission.client_order_id != order.client_order_id:
             updates["client_order_id"] = submission.client_order_id
