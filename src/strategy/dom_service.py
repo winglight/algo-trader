@@ -345,11 +345,11 @@ class RedisDomService:
                             break
         if state is None:
             if owner_candidates:
-                LOGGER.debug(
-                    "Ignoring DOM payload for owner %s (service owner=%s)",
-                    owner_candidates,
-                    self._owner_id,
-                )
+                # LOGGER.debug(
+                #     "Ignoring DOM payload for owner %s (service owner=%s)",
+                #     owner_candidates,
+                #     self._owner_id,
+                # )
                 return
             if symbol_candidates:
                 known_symbols = {symbol_key for symbol_key in symbol_candidates if symbol_key}
