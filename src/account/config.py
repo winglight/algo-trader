@@ -36,6 +36,7 @@ class AccountServiceSettings:
     redis_channel_prefix: str = ""
     publish_on_startup: bool = True
     subscription_poll_interval: float = 5.0
+    subscription_snapshot_timeout: float = 4.0
     request_id_header: str = "X-Request-ID"
     subscription_queue_name: str | None = None
     service_registry_enabled: bool = True
@@ -104,6 +105,7 @@ def load_account_example_defaults() -> dict[str, str]:
         "ACCOUNT_REDIS_CHANNEL_PREFIX": defaults.redis_channel_prefix,
         "ACCOUNT_PUBLISH_ON_STARTUP": defaults.publish_on_startup,
         "ACCOUNT_SUBSCRIPTION_POLL_INTERVAL": defaults.subscription_poll_interval,
+        "ACCOUNT_SUBSCRIPTION_SNAPSHOT_TIMEOUT": defaults.subscription_snapshot_timeout,
         "ACCOUNT_SUBSCRIPTION_QUEUE": defaults.subscription_queue_name,
         "ACCOUNT_REQUEST_ID_HEADER": defaults.request_id_header,
         "ACCOUNT_SERVICE_REGISTRY_ENABLED": defaults.service_registry_enabled,
@@ -193,6 +195,16 @@ def load_account_settings(env: Mapping[str, object] | None = None) -> AccountSer
             str(defaults.subscription_poll_interval),
         )
     )
+    snapshot_timeout_raw = env_map.get(
+        "ACCOUNT_SUBSCRIPTION_SNAPSHOT_TIMEOUT",
+        str(defaults.subscription_snapshot_timeout),
+    )
+    try:
+        subscription_snapshot_timeout = float(snapshot_timeout_raw)
+    except (TypeError, ValueError):
+        subscription_snapshot_timeout = defaults.subscription_snapshot_timeout
+    if subscription_snapshot_timeout <= 0:
+        subscription_snapshot_timeout = defaults.subscription_snapshot_timeout
     request_id_header = env_map.get(
         "ACCOUNT_REQUEST_ID_HEADER", defaults.request_id_header
     )
@@ -271,6 +283,7 @@ def load_account_settings(env: Mapping[str, object] | None = None) -> AccountSer
         redis_channel_prefix=redis_channel_prefix,
         publish_on_startup=publish_on_startup,
         subscription_poll_interval=subscription_poll_interval,
+        subscription_snapshot_timeout=subscription_snapshot_timeout,
         request_id_header=request_id_header,
         subscription_queue_name=subscription_queue_name,
         service_registry_enabled=service_registry_enabled,
