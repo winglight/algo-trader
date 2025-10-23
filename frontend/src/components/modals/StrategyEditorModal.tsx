@@ -74,24 +74,39 @@ const createWindowDraft = (
   end: window?.end ?? fallback.end
 });
 
-const toParameterDraft = (parameter: StrategyParameterConfig): ParameterDraft => ({
-  id: `${parameter.name}-${createId()}`,
-  name: parameter.name,
-  label: parameter.label ?? '',
-  type: parameter.type ?? '',
-  value:
+const formatParameterValue = (value: unknown): string => {
+  if (value === null || value === undefined) {
+    return '';
+  }
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (typeof value === 'boolean') {
+    return value ? 'true' : 'false';
+  }
+  return String(value);
+};
+
+const toParameterDraft = (parameter: StrategyParameterConfig): ParameterDraft => {
+  const rawValue =
     parameter.value === null || parameter.value === undefined
-      ? ''
-      : typeof parameter.value === 'string'
-        ? parameter.value
-        : String(parameter.value),
-  description: parameter.description ?? '',
-  defaultValue: parameter.defaultValue,
-  options: parameter.options ?? null,
-  min: parameter.min ?? null,
-  max: parameter.max ?? null,
-  step: parameter.step ?? null
-});
+      ? parameter.defaultValue
+      : parameter.value;
+
+  return {
+    id: `${parameter.name}-${createId()}`,
+    name: parameter.name,
+    label: parameter.label ?? '',
+    type: parameter.type ?? '',
+    value: formatParameterValue(rawValue),
+    description: parameter.description ?? '',
+    defaultValue: parameter.defaultValue,
+    options: parameter.options ?? null,
+    min: parameter.min ?? null,
+    max: parameter.max ?? null,
+    step: parameter.step ?? null
+  };
+};
 
 const createEmptyParameter = (): ParameterDraft => ({
   id: createId(),
