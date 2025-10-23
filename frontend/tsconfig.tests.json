@@ -19,6 +19,7 @@
     "src/services/accountApi.test.ts",
     "src/services/accountRealtime.test.ts",
     "src/services/marketDirectoryApi.test.ts",
+    "src/services/marketDataAdminApi.test.ts",
     "src/services/strategyRealtime.integration.test.ts",
     "src/services/strategyApi.performance.test.ts",
     "src/utils/timezone.test.ts",

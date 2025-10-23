@@ -1,0 +1,93 @@
+import { __TESTING__ } from './marketDataAdminApi.js';
+import type { MarketDataRangeEntryPayload } from './marketDataAdminApi';
+
+const assert = (condition: unknown, message: string): void => {
+  if (!condition) {
+    throw new Error(message);
+  }
+};
+
+const assertEqual = (left: unknown, right: unknown, message: string): void => {
+  if (left !== right) {
+    throw new Error(`${message}\nExpected: ${right}\nReceived: ${left}`);
+  }
+};
+
+const entries: MarketDataRangeEntryPayload[] = [
+  {
+    symbol: 'ES',
+    data_type: 'bar_1m',
+    start: '2023-01-01T00:00:00Z',
+    end: '2023-01-10T00:00:00Z',
+    file_count: 10,
+    total_size: 1024 * 1024,
+    metadata: {
+      volume: 123456,
+      records: 50000
+    }
+  },
+  {
+    symbol: 'ES',
+    data_type: 'bar_1d',
+    start: '2022-12-25T00:00:00Z',
+    end: '2023-01-12T00:00:00Z',
+    metadata: {
+      stats: {
+        file_count: 5,
+        total_size: 2048 * 1024,
+        total_volume: 654321,
+        record_count: 800
+      }
+    }
+  },
+  {
+    symbol: 'ES',
+    data_type: 'dom_depth',
+    start: '2023-01-05T00:00:00Z',
+    end: '2023-01-08T00:00:00Z',
+    file_count: 3,
+    size_bytes: 512 * 1024,
+    metadata: {
+      summary: {
+        volume: 9999,
+        records: 1200
+      }
+    }
+  },
+  {
+    symbol: 'NQ',
+    data_type: 'bar_1m',
+    start: '2023-01-01T00:00:00Z',
+    end: '2023-01-02T00:00:00Z',
+    file_count: 1,
+    total_size: 10
+  }
+];
+
+const result = __TESTING__.aggregateCoverageBySymbol(entries, 'ES');
+
+assertEqual(result.symbol, 'ES', 'aggregateCoverageBySymbol should preserve requested symbol');
+assert(result.bars, 'aggregateCoverageBySymbol should collect bar statistics');
+assert(result.dom, 'aggregateCoverageBySymbol should collect DOM statistics');
+
+const { bars, dom } = result;
+
+if (!bars || !dom) {
+  throw new Error('aggregateCoverageBySymbol should return bar and DOM stats');
+}
+
+assertEqual(bars.start, '2022-12-25T00:00:00.000Z', 'Bar stats should track earliest start timestamp');
+assertEqual(bars.end, '2023-01-12T00:00:00.000Z', 'Bar stats should track latest end timestamp');
+assertEqual(bars.fileCount, 15, 'Bar stats should sum file counts');
+assertEqual(bars.totalSize, 3_145_728, 'Bar stats should sum total sizes');
+assertEqual(bars.totalVolume, 777_777, 'Bar stats should sum total volume');
+assertEqual(bars.recordCount, 50_800, 'Bar stats should sum record counts');
+
+assertEqual(dom.start, '2023-01-05T00:00:00.000Z', 'DOM stats should track earliest start timestamp');
+assertEqual(dom.end, '2023-01-08T00:00:00.000Z', 'DOM stats should track latest end timestamp');
+assertEqual(dom.fileCount, 3, 'DOM stats should sum file counts');
+assertEqual(dom.totalSize, 524_288, 'DOM stats should aggregate total size');
+assertEqual(dom.totalVolume, 9_999, 'DOM stats should sum total volume');
+assertEqual(dom.recordCount, 1_200, 'DOM stats should sum record counts');
+
+console.log('marketDataAdminApi aggregation tests passed');
