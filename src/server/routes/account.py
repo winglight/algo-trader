@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import logging
 
-from fastapi import APIRouter, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 __all__ = ["router", "compat_router"]
 
@@ -20,6 +20,7 @@ from ..account import (
     AccountSummaryResponse,
 )
 from ..discovery import ServiceDiscovery, ServiceDiscoveryError, ServiceInstance
+
 LOGGER = logging.getLogger(__name__)
 
 router = APIRouter(tags=["account"])
@@ -187,9 +188,7 @@ def _fallback_summary_response() -> AccountSummaryResponse:
         "UnrealizedPnL": 0.0,
         "DailyPnL": 0.0,
     }
-    fields = {
-        tag: AccountField(value="0", currency="USD") for tag in metrics.keys()
-    }
+    fields = {tag: AccountField(value="0", currency="USD") for tag in metrics.keys()}
     return AccountSummaryResponse(
         account="DEMO",
         currency="USD",

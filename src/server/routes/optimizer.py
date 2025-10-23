@@ -24,6 +24,7 @@ from ..optimizer import (
     OptimizerServiceResponseError,
     OptimizerServiceUnavailable,
 )
+
 __all__ = ["router", "compat_router"]
 
 router = APIRouter(prefix="/optimizer", tags=["optimizer"])
@@ -110,7 +111,9 @@ class OptimizerPlanMutationRequest(BaseModel):
     parameters: dict[str, Any] | None = Field(
         None, description="Additional optimiser parameters"
     )
-    start_date: str | None = Field(None, description="Optional start date in YYYY-MM-DD")
+    start_date: str | None = Field(
+        None, description="Optional start date in YYYY-MM-DD"
+    )
     end_date: str | None = Field(None, description="Optional end date in YYYY-MM-DD")
     frequency_minutes: int | None = Field(
         None, description="Execution interval in minutes"
@@ -157,7 +160,7 @@ class OptimizerPlanDataRangeResponse(OptimizerPlanDataRangePayload):
     summary="List optimizer parameter comparison groups",
 )
 async def list_optimizer_parameter_groups(
-    request: Request
+    request: Request,
 ) -> OptimizerParameterGroupsResponse:
     client = _get_optimizer_client(request)
     try:
@@ -177,7 +180,7 @@ async def list_optimizer_parameter_groups(
     summary="List optimizer parameter comparison groups",
 )
 async def list_optimizer_parameter_groups_compat(
-    request: Request
+    request: Request,
 ) -> OptimizerParameterGroupsResponse:
     return await list_optimizer_parameter_groups(request)
 
@@ -189,7 +192,7 @@ async def list_optimizer_parameter_groups_compat(
 )
 async def get_optimizer_metadata(
     request: Request,
-    ) -> OptimizerMetadataResponse:
+) -> OptimizerMetadataResponse:
     client = _get_optimizer_client(request)
     try:
         return await client.get_metadata()
@@ -211,7 +214,7 @@ async def get_optimizer_metadata(
 async def submit_optimizer_job(
     request: Request,
     payload: OptimizerJobSubmissionRequest,
-    ) -> OptimizerJobResponse:
+) -> OptimizerJobResponse:
     client = _get_optimizer_client(request)
     try:
         job = await client.submit_job(payload.to_payload())
@@ -234,9 +237,12 @@ async def get_dom_coverage(
     request: Request,
     symbol: str = Query(..., min_length=1, description="Target symbol to query"),
     limit: int | None = Query(
-        None, ge=1, le=1000, description="Maximum number of coverage snapshots to return"
+        None,
+        ge=1,
+        le=1000,
+        description="Maximum number of coverage snapshots to return",
     ),
-    ) -> OptimizerDomCoverageResponse:
+) -> OptimizerDomCoverageResponse:
     client = _get_optimizer_client(request)
     try:
         items = await client.get_dom_coverage(symbol, limit=limit)
@@ -258,7 +264,7 @@ async def get_dom_coverage(
 async def get_optimizer_plan_data_range(
     request: Request,
     symbol: str = Query(..., min_length=1, description="Symbol to inspect"),
-    ) -> OptimizerPlanDataRangeResponse:
+) -> OptimizerPlanDataRangeResponse:
     client = _get_optimizer_client(request)
     try:
         return await client.get_plan_data_range(symbol)
@@ -278,7 +284,7 @@ async def get_optimizer_plan_data_range(
 )
 async def list_optimizer_plans(
     request: Request,
-    ) -> OptimizerPlanListResponse:
+) -> OptimizerPlanListResponse:
     client = _get_optimizer_client(request)
     try:
         return await client.list_plans()
@@ -300,7 +306,7 @@ async def list_optimizer_plans(
 async def create_optimizer_plan(
     request: Request,
     payload: OptimizerPlanMutationRequest,
-    ) -> OptimizerPlanResponse:
+) -> OptimizerPlanResponse:
     client = _get_optimizer_client(request)
     try:
         plan = await client.create_plan(payload.to_payload())
@@ -323,7 +329,7 @@ async def update_optimizer_plan(
     plan_id: str,
     request: Request,
     payload: OptimizerPlanMutationRequest,
-    ) -> OptimizerPlanResponse:
+) -> OptimizerPlanResponse:
     client = _get_optimizer_client(request)
     try:
         plan = await client.update_plan(plan_id, payload.to_payload())
@@ -344,7 +350,7 @@ async def update_optimizer_plan(
 async def delete_optimizer_plan(
     plan_id: str,
     request: Request,
-    ) -> dict[str, bool]:
+) -> dict[str, bool]:
     client = _get_optimizer_client(request)
     try:
         deleted = await client.delete_plan(plan_id)
@@ -366,7 +372,7 @@ async def delete_optimizer_plan(
 async def start_optimizer_plan(
     plan_id: str,
     request: Request,
-    ) -> OptimizerPlanResponse:
+) -> OptimizerPlanResponse:
     client = _get_optimizer_client(request)
     try:
         plan = await client.start_plan(plan_id)
@@ -388,7 +394,7 @@ async def start_optimizer_plan(
 async def stop_optimizer_plan(
     plan_id: str,
     request: Request,
-    ) -> OptimizerPlanResponse:
+) -> OptimizerPlanResponse:
     client = _get_optimizer_client(request)
     try:
         plan = await client.stop_plan(plan_id)
@@ -410,7 +416,7 @@ async def stop_optimizer_plan(
 async def run_optimizer_plan(
     plan_id: str,
     request: Request,
-    ) -> OptimizerPlanRunResponse:
+) -> OptimizerPlanRunResponse:
     client = _get_optimizer_client(request)
     try:
         return await client.run_plan(plan_id)
@@ -431,7 +437,7 @@ async def run_optimizer_plan(
 async def list_optimizer_plan_reports(
     plan_id: str,
     request: Request,
-    ) -> OptimizerPlanReportListResponse:
+) -> OptimizerPlanReportListResponse:
     client = _get_optimizer_client(request)
     try:
         return await client.list_plan_reports(plan_id)
@@ -456,7 +462,7 @@ async def list_optimizer_plan_combinations(
     limit: int = Query(200, ge=1, le=1000),
     sort: str = Query("score"),
     order: Literal["asc", "desc"] = Query("desc"),
-    ) -> OptimizerPlanCombinationListResponse:
+) -> OptimizerPlanCombinationListResponse:
     sort_override = request.query_params.get("sortBy")
     order_override = request.query_params.get("sortOrder")
     sort_param = sort_override or sort
@@ -489,7 +495,7 @@ async def list_optimizer_plan_combinations(
 )
 async def list_optimizer_jobs(
     request: Request,
-    ) -> OptimizerJobListResponse:
+) -> OptimizerJobListResponse:
     client = _get_optimizer_client(request)
     try:
         return await client.list_jobs()
@@ -510,7 +516,7 @@ async def list_optimizer_jobs(
 async def get_optimizer_job(
     job_id: str,
     request: Request,
-    ) -> OptimizerJobResponse:
+) -> OptimizerJobResponse:
     client = _get_optimizer_client(request)
     try:
         job = await client.get_job(job_id)
@@ -531,7 +537,7 @@ async def get_optimizer_job(
 async def delete_optimizer_job(
     job_id: str,
     request: Request,
-    ) -> dict[str, bool]:
+) -> dict[str, bool]:
     client = _get_optimizer_client(request)
     try:
         deleted = await client.delete_job(job_id)
@@ -553,7 +559,7 @@ async def delete_optimizer_job(
 async def get_optimizer_job_result(
     job_id: str,
     request: Request,
-    ) -> OptimizerJobResultResponse:
+) -> OptimizerJobResultResponse:
     client = _get_optimizer_client(request)
     try:
         return await client.get_job_result(job_id)
@@ -574,7 +580,7 @@ async def get_optimizer_job_result(
 async def stop_optimizer_job(
     job_id: str,
     request: Request,
-    ) -> OptimizerTaskStopResponse:
+) -> OptimizerTaskStopResponse:
     client = _get_optimizer_client(request)
     try:
         return await client.stop_job(job_id)

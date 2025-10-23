@@ -34,8 +34,7 @@ async def websocket_legacy(websocket: WebSocket) -> None:
     # Accept the connection first, then immediately close with redirect message
     await websocket.accept()
     await websocket.close(
-        code=status.WS_1014_BAD_GATEWAY, 
-        reason="Please connect to /ws/events instead"
+        code=status.WS_1014_BAD_GATEWAY, reason="Please connect to /ws/events instead"
     )
 
 
@@ -53,7 +52,9 @@ async def websocket_events(websocket: WebSocket) -> None:
         app.state, "market_stream_manager", None
     )
     if settings is None or hub is None:
-        await websocket.close(code=status.WS_1011_INTERNAL_ERROR, reason="Server not ready")
+        await websocket.close(
+            code=status.WS_1011_INTERNAL_ERROR, reason="Server not ready"
+        )
         return
 
     metadata: dict[str, Any] = {}
@@ -81,7 +82,9 @@ async def websocket_events(websocket: WebSocket) -> None:
         while True:
             try:
                 payload = await websocket.receive_json()
-                LOGGER.info("Received WebSocket payload from %s: %s", client_id, payload)
+                LOGGER.info(
+                    "Received WebSocket payload from %s: %s", client_id, payload
+                )
             except ValueError:
                 LOGGER.warning("Invalid JSON payload received from %s", client_id)
                 await _send_json_safe(
@@ -89,7 +92,9 @@ async def websocket_events(websocket: WebSocket) -> None:
                 )
                 continue
             if not isinstance(payload, dict):
-                LOGGER.warning("Non-object payload received from %s: %s", client_id, payload)
+                LOGGER.warning(
+                    "Non-object payload received from %s: %s", client_id, payload
+                )
                 await _send_json_safe(
                     websocket, {"type": "error", "message": "Payload must be an object"}
                 )
@@ -98,7 +103,9 @@ async def websocket_events(websocket: WebSocket) -> None:
             action = str(payload.get("action") or "").lower()
 
             if action == "services.refresh":
-                refresh_callback = getattr(app.state, "refresh_service_status_cache", None)
+                refresh_callback = getattr(
+                    app.state, "refresh_service_status_cache", None
+                )
                 if not callable(refresh_callback):
                     await _send_json_safe(
                         websocket,
@@ -192,9 +199,7 @@ async def websocket_events(websocket: WebSocket) -> None:
                         continue
 
                     if details is not None:
-                        response.update(
-                            _build_subscription_ack(details)
-                        )
+                        response.update(_build_subscription_ack(details))
                         if stream_manager is not None:
                             try:
                                 await stream_manager.register_subscription(
@@ -256,7 +261,6 @@ def _build_subscription_ack(details: SubscriptionDetails) -> dict[str, object]:
     if record.metadata:
         payload["metadata"] = dict(record.metadata)
 
-    snapshots: dict[str, Any] = {}
     snapshots_payload = details.snapshots or {}
 
     def _prepare_snapshot(snapshot_key: str) -> dict[str, Any] | None:

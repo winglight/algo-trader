@@ -26,6 +26,7 @@ from ..market_data import (
     MarketLatestTickerResponse,
 )
 from ..market_subscriptions import MarketSubscriptionCoordinator
+
 __all__ = ["router", "compat_router"]
 
 LOGGER = logging.getLogger(__name__)
@@ -248,8 +249,12 @@ async def get_historical_market_data(
 async def get_kline_market_data(
     request: Request,
     symbol: str = Query(..., min_length=1, description="Symbol identifier"),
-    interval_seconds: int = Query(..., gt=0, description="Aggregation interval in seconds"),
-    duration_seconds: int = Query(..., gt=0, description="Total duration to cover in seconds"),
+    interval_seconds: int = Query(
+        ..., gt=0, description="Aggregation interval in seconds"
+    ),
+    duration_seconds: int = Query(
+        ..., gt=0, description="Total duration to cover in seconds"
+    ),
     timeframe: str | None = Query(None, description="Source timeframe to query"),
     end: datetime | None = Query(None, description="End timestamp for aggregation"),
 ) -> MarketDataKlineResponse:

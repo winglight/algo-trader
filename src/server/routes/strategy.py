@@ -37,15 +37,23 @@ legacy_router = APIRouter(
 class StrategyCreateRequest(BaseModel):
     """Payload accepted when creating a new strategy instance."""
 
-    strategy_id: str = Field(..., description="Unique identifier for the strategy instance")
-    strategy_type: str = Field(..., description="Registered strategy template identifier")
+    strategy_id: str = Field(
+        ..., description="Unique identifier for the strategy instance"
+    )
+    strategy_type: str = Field(
+        ..., description="Registered strategy template identifier"
+    )
     title: str = Field(..., description="Human readable strategy name")
-    description: str | None = Field(None, description="Optional description for the strategy")
+    description: str | None = Field(
+        None, description="Optional description for the strategy"
+    )
     file_path: str | None = Field(
-        None, description="Filesystem path of the backing strategy source file",
+        None,
+        description="Filesystem path of the backing strategy source file",
     )
     symbol: str | None = Field(
-        None, description="Primary trading contract or symbol associated with the strategy"
+        None,
+        description="Primary trading contract or symbol associated with the strategy",
     )
     instrument: str | None = Field(
         None,
@@ -60,7 +68,9 @@ class StrategyCreateRequest(BaseModel):
         None,
         description="Optional trading schedule configuration",
     )
-    auto_start: bool = Field(False, description="Whether the strategy should start automatically")
+    auto_start: bool = Field(
+        False, description="Whether the strategy should start automatically"
+    )
     ignore_schedule: bool = Field(
         False,
         description="Start immediately even if outside the configured schedule",
@@ -730,14 +740,15 @@ async def legacy_start_strategy(
     strategy_id: str,
     request: Request,
     ignore_schedule: bool = Query(
-        False, description="Ignore the configured schedule when starting",
+        False,
+        description="Ignore the configured schedule when starting",
     ),
 ) -> StrategyDetailResponse:
     return await start_strategy(
         strategy_id=strategy_id,
         request=request,
         ignore_schedule=ignore_schedule,
-            )
+    )
 
 
 @legacy_router.post("/{strategy_id}/stop")
@@ -780,7 +791,7 @@ async def legacy_get_runtime(
         strategy_id=strategy_id,
         request=request,
         refresh=refresh,
-            )
+    )
 
 
 @legacy_router.get("/{strategy_id}/performance")
@@ -797,7 +808,7 @@ async def legacy_get_performance(
         period=period,
         page=page,
         page_size=page_size,
-            )
+    )
 
 
 @legacy_router.get("/{strategy_id}/metrics")
@@ -813,7 +824,7 @@ async def legacy_get_metrics(
         strategy_id=strategy_id,
         request=request,
         period=period,
-            )
+    )
 
 
 @legacy_router.get("/{strategy_id}/risk-settings")
@@ -821,9 +832,7 @@ async def legacy_get_risk_settings(
     strategy_id: str,
     request: Request,
 ) -> dict[str, Any]:
-    return await get_strategy_risk_settings(
-        strategy_id=strategy_id, request=request
-    )
+    return await get_strategy_risk_settings(strategy_id=strategy_id, request=request)
 
 
 @legacy_router.post("/{strategy_id}/risk-settings")
@@ -847,7 +856,7 @@ async def legacy_get_candles(
         strategy_id=strategy_id,
         request=request,
         interval=interval,
-            )
+    )
 
 
 compat_router.include_router(router)
