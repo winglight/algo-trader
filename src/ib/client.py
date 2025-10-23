@@ -527,17 +527,17 @@ class IBAsyncClient:
                 order = getattr(trade, "order", None)
                 commission_report = getattr(trade, "commissionReport", None)
                 commission = _optional_float(_safe_get(status, "commission"))
-                realized_pnl = _optional_float(_safe_get(status, "realizedPNL"))
-                unrealized_pnl = _optional_float(_safe_get(status, "unrealizedPNL"))
+                realized_pnl = _optional_float(_get_pnl_value(status, "realized"))
+                unrealized_pnl = _optional_float(_get_pnl_value(status, "unrealized"))
                 commission = _add_optional_numbers(
                     commission, _optional_float(_safe_get(commission_report, "commission"))
                 )
                 realized_pnl = _add_optional_numbers(
-                    realized_pnl, _optional_float(_safe_get(commission_report, "realizedPNL"))
+                    realized_pnl, _optional_float(_get_pnl_value(commission_report, "realized"))
                 )
                 unrealized_pnl = _add_optional_numbers(
                     unrealized_pnl,
-                    _optional_float(_safe_get(commission_report, "unrealizedPNL")),
+                    _optional_float(_get_pnl_value(commission_report, "unrealized")),
                 )
                 updates.append(
                     TradeUpdate(
@@ -600,17 +600,17 @@ class IBAsyncClient:
                 avg_price = _optional_float(_safe_get(execution, "avgPrice"))
                 cum_quantity = _optional_float(_safe_get(execution, "cumQty"))
                 commission = _optional_float(_safe_get(execution, "commission"))
-                realized_pnl = _optional_float(_safe_get(execution, "realizedPNL"))
-                unrealized_pnl = _optional_float(_safe_get(execution, "unrealizedPNL"))
+                realized_pnl = _optional_float(_get_pnl_value(execution, "realized"))
+                unrealized_pnl = _optional_float(_get_pnl_value(execution, "unrealized"))
                 commission = _add_optional_numbers(
                     commission, _optional_float(_safe_get(commission_report, "commission"))
                 )
                 realized_pnl = _add_optional_numbers(
-                    realized_pnl, _optional_float(_safe_get(commission_report, "realizedPNL"))
+                    realized_pnl, _optional_float(_get_pnl_value(commission_report, "realized"))
                 )
                 unrealized_pnl = _add_optional_numbers(
                     unrealized_pnl,
-                    _optional_float(_safe_get(commission_report, "unrealizedPNL")),
+                    _optional_float(_get_pnl_value(commission_report, "unrealized")),
                 )
                 exec_time = _safe_get(execution, "time")
                 event_time = None
@@ -1410,9 +1410,12 @@ class IBAsyncClient:
                 return False
             if hasattr(value, "orderStatus") or hasattr(value, "execution"):
                 return False
-            for field in ("commission", "realizedPNL", "unrealizedPNL"):
-                if hasattr(value, field):
-                    return True
+            if _safe_get(value, "commission") is not None:
+                return True
+            if _get_pnl_value(value, "realized") is not None:
+                return True
+            if _get_pnl_value(value, "unrealized") is not None:
+                return True
             return False
 
         for arg in args:
@@ -1449,7 +1452,13 @@ class IBAsyncClient:
         )
 
         def _has_numeric(container: Any, attr: str) -> bool:
-            return _optional_float(_safe_get(container, attr)) is not None
+            if attr == "realizedPNL":
+                value = _get_pnl_value(container, "realized")
+            elif attr == "unrealizedPNL":
+                value = _get_pnl_value(container, "unrealized")
+            else:
+                value = _safe_get(container, attr)
+            return _optional_float(value) is not None
 
         if not (
             _has_numeric(status, "commission")
@@ -1733,8 +1742,8 @@ def _trade_to_update(
             _safe_get(status, "lastFillQty") or _safe_get(status, "lastFillQuantity")
         ),
         commission=_optional_float(_safe_get(status, "commission")),
-        realized_pnl=_optional_float(_safe_get(status, "realizedPNL")),
-        unrealized_pnl=_optional_float(_safe_get(status, "unrealizedPNL")),
+        realized_pnl=_optional_float(_get_pnl_value(status, "realized")),
+        unrealized_pnl=_optional_float(_get_pnl_value(status, "unrealized")),
         event_time=datetime.now(timezone.utc),
         message=None,
         client_order_id=client_order_id,
@@ -1802,10 +1811,10 @@ def _trade_to_update(
         update.commission, _optional_float(_safe_get(commission_report_data, "commission"))
     )
     update.realized_pnl = _add_optional_numbers(
-        update.realized_pnl, _optional_float(_safe_get(commission_report_data, "realizedPNL"))
+        update.realized_pnl, _optional_float(_get_pnl_value(commission_report_data, "realized"))
     )
     update.unrealized_pnl = _add_optional_numbers(
-        update.unrealized_pnl, _optional_float(_safe_get(commission_report_data, "unrealizedPNL"))
+        update.unrealized_pnl, _optional_float(_get_pnl_value(commission_report_data, "unrealized"))
     )
 
     if fill is not None:
@@ -1868,10 +1877,10 @@ def _fill_to_update(
             update.commission, _optional_float(_safe_get(fill_report, "commission"))
         )
         update.realized_pnl = _add_optional_numbers(
-            update.realized_pnl, _optional_float(_safe_get(fill_report, "realizedPNL"))
+            update.realized_pnl, _optional_float(_get_pnl_value(fill_report, "realized"))
         )
         update.unrealized_pnl = _add_optional_numbers(
-            update.unrealized_pnl, _optional_float(_safe_get(fill_report, "unrealizedPNL"))
+            update.unrealized_pnl, _optional_float(_get_pnl_value(fill_report, "unrealized"))
         )
 
     payload["fill"] = {
@@ -2078,6 +2087,16 @@ def _shutdown_executor_loop(client: "IBAsyncClient") -> None:
 
 def _safe_get(obj: Any, attr: str) -> Any:
     return getattr(obj, attr, None) if obj is not None else None
+
+
+def _get_pnl_value(obj: Any, base_name: str) -> Any:
+    if obj is None:
+        return None
+    for suffix in ("PNL", "PnL"):
+        value = _safe_get(obj, f"{base_name}{suffix}")
+        if value is not None:
+            return value
+    return None
 
 
 def _optional_float(value: Any) -> float | None:

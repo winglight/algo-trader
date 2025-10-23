@@ -1117,6 +1117,42 @@ def test_commission_report_event_with_standalone_report():
     assert update.message and update.message["commissionReport"]["commission"] == pytest.approx(0.42)
 
 
+def test_commission_report_event_supports_mixed_pnl_casing():
+    client = IBAsyncClient(IBGatewaySettings())
+    updates: list[TradeUpdate] = []
+    client._dispatch_trade_update = updates.append  # type: ignore[assignment]
+
+    status = SimpleNamespace(
+        orderId="3001",
+        status="Filled",
+        commission=0.1,
+        realizedPnL=1.5,
+        unrealizedPnL=-0.25,
+    )
+    order = SimpleNamespace(orderId="3001")
+    contract = SimpleNamespace(conId=9, symbol="YM", secType="FUT", currency="USD")
+    commission_report = SimpleNamespace(
+        commission=0.2,
+        realizedPnL=0.75,
+        unrealizedPnL=0.5,
+        currency="USD",
+    )
+    trade = SimpleNamespace(
+        orderStatus=status,
+        order=order,
+        contract=contract,
+        commissionReport=commission_report,
+    )
+
+    client._on_commission_report_event(trade)
+
+    assert updates, "Commission report with mixed casing should dispatch an update"
+    update = updates[-1]
+    assert update.commission == pytest.approx(0.3)
+    assert update.realized_pnl == pytest.approx(1.5 + 0.75)
+    assert update.unrealized_pnl == pytest.approx(-0.25 + 0.5)
+
+
 def test_commission_report_event_ignores_missing_values():
     client = IBAsyncClient(IBGatewaySettings())
     updates: list[TradeUpdate] = []
