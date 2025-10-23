@@ -274,10 +274,14 @@ class StrategyServiceClient:
         base_url: str,
         *,
         timeout: float = 5.0,
+        long_request_timeout: float | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout
+        self._long_request_timeout = (
+            long_request_timeout if long_request_timeout is not None else timeout
+        )
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
 
@@ -311,7 +315,12 @@ class StrategyServiceClient:
         return payload
 
     async def create_strategy(self, body: Mapping[str, Any]) -> StrategyRecordPayload:
-        payload = await self._request("POST", "/strategies", json=dict(body))
+        payload = await self._request(
+            "POST",
+            "/strategies",
+            json=dict(body),
+            timeout=self._long_request_timeout,
+        )
         record = payload.get("strategy") if isinstance(payload, Mapping) else None
         if not isinstance(record, Mapping):
             raise StrategyServiceResponseError(
@@ -323,7 +332,10 @@ class StrategyServiceClient:
         self, strategy_id: StrategyIdentifier, body: Mapping[str, Any]
     ) -> StrategyRecordPayload:
         payload = await self._request(
-            "PUT", f"/strategies/{self._encode_id(strategy_id)}", json=dict(body)
+            "PUT",
+            f"/strategies/{self._encode_id(strategy_id)}",
+            json=dict(body),
+            timeout=self._long_request_timeout,
         )
         record = payload.get("strategy") if isinstance(payload, Mapping) else None
         if not isinstance(record, Mapping):
@@ -340,6 +352,7 @@ class StrategyServiceClient:
             "POST",
             f"/strategies/{self._encode_id(strategy_id)}/start",
             params=params,
+            timeout=self._long_request_timeout,
         )
         record = self._parse_strategy_record(payload)
         if record is not None:
@@ -357,7 +370,9 @@ class StrategyServiceClient:
         self, strategy_id: StrategyIdentifier
     ) -> StrategyRecordPayload:
         payload = await self._request(
-            "POST", f"/strategies/{self._encode_id(strategy_id)}/stop"
+            "POST",
+            f"/strategies/{self._encode_id(strategy_id)}/stop",
+            timeout=self._long_request_timeout,
         )
         record = self._parse_strategy_record(payload)
         if record is not None:
@@ -375,7 +390,9 @@ class StrategyServiceClient:
         self, strategy_id: StrategyIdentifier
     ) -> Mapping[str, Any]:
         payload = await self._request(
-            "DELETE", f"/strategies/{self._encode_id(strategy_id)}"
+            "DELETE",
+            f"/strategies/{self._encode_id(strategy_id)}",
+            timeout=self._long_request_timeout,
         )
         if not isinstance(payload, Mapping):
             raise StrategyServiceResponseError(
@@ -390,6 +407,7 @@ class StrategyServiceClient:
             "POST",
             f"/strategies/{self._encode_id(strategy_id)}/parameters",
             json=dict(updates),
+            timeout=self._long_request_timeout,
         )
         return StrategyParametersResponse.model_validate(payload)
 
@@ -400,6 +418,7 @@ class StrategyServiceClient:
             "POST",
             f"/strategies/{self._encode_id(strategy_id)}/schedule",
             json=dict(updates),
+            timeout=self._long_request_timeout,
         )
         record = payload.get("strategy") if isinstance(payload, Mapping) else None
         if not isinstance(record, Mapping):
@@ -464,6 +483,7 @@ class StrategyServiceClient:
             "POST",
             f"/strategies/{self._encode_id(strategy_id)}/summary",
             json=dict(updates),
+            timeout=self._long_request_timeout,
         )
         if not isinstance(payload, Mapping):
             raise StrategyServiceResponseError(
@@ -491,6 +511,7 @@ class StrategyServiceClient:
             "POST",
             f"/strategies/{self._encode_id(strategy_id)}/risk-settings",
             json=dict(updates),
+            timeout=self._long_request_timeout,
         )
         if not isinstance(payload, Mapping):
             raise StrategyServiceResponseError(
@@ -540,10 +561,18 @@ class StrategyServiceClient:
         *,
         params: Mapping[str, Any] | None = None,
         json: Mapping[str, Any] | None = None,
+        timeout: float | httpx.Timeout | None = None,
     ) -> Any:
         client = await self._ensure_client()
         try:
-            response = await client.request(method, path, params=params, json=json)
+            request_kwargs: dict[str, Any] = {}
+            if params is not None:
+                request_kwargs["params"] = params
+            if json is not None:
+                request_kwargs["json"] = json
+            if timeout is not None:
+                request_kwargs["timeout"] = timeout
+            response = await client.request(method, path, **request_kwargs)
         except httpx.RequestError as exc:
             raise StrategyServiceUnavailable("Strategy service request failed") from exc
 
