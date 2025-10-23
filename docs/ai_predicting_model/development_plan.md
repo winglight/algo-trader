@@ -284,7 +284,7 @@
 - **需求**：将新闻模型作为预测策略的可配置子模型，保持两套服务的独立性又可集成。
 - **目标**：实现模型注册、事件同步、融合配置。
 - **修改内容**：
-  1. 新闻服务训练完成后调用 `POST /ai-model-ops/news-models/register` 上传版本元数据（Embedding 维度、得分范围、延迟）。
+  1. 新闻服务训练完成后调用 `POST /ai-model-ops/news-models/register` 上传版本元数据（Embedding 维度、情绪得分取值范围（如 1～5 或 0～1）、延迟）。
   2. AI Model Ops 新增 `news_model_catalog` 表，工作台在创建训练任务时列出可选新闻子模型。
   3. 建立事件桥接：新闻服务发布 `news_service.model.activated`，AI Model Ops 监听并更新 `FusionConfig` 默认值。
   4. 文档 `docs/ai_predicting_model/news_service_integration.md` 记录接口协议。
