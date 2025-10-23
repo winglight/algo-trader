@@ -43,12 +43,14 @@ interface AccountState {
   positions: PositionItem[];
   status: RequestStatus;
   error?: string;
+  serviceWarning: string | null;
 }
 
 const initialState: AccountState = {
   summary: null,
   positions: [],
-  status: 'idle'
+  status: 'idle',
+  serviceWarning: null
 };
 
 const accountSlice = createSlice({
@@ -60,6 +62,9 @@ const accountSlice = createSlice({
     },
     setPositions(state, action: PayloadAction<PositionItem[]>) {
       state.positions = action.payload;
+    },
+    setAccountServiceWarning(state, action: PayloadAction<string | null | undefined>) {
+      state.serviceWarning = action.payload ?? null;
     },
     updateAccountSummary(state, action: PayloadAction<Partial<AccountSummary>>) {
       if (!state.summary) {
@@ -103,6 +108,7 @@ const accountSlice = createSlice({
         state.status = 'succeeded';
         state.summary = action.payload.snapshot.account;
         state.positions = action.payload.snapshot.positions;
+        state.serviceWarning = action.payload.snapshot.accountWarning ?? null;
       })
       .addCase(initializeDashboard.rejected, (state, action) => {
         state.status = 'failed';
@@ -132,6 +138,7 @@ const accountSlice = createSlice({
 export const {
   setAccountSummary,
   setPositions,
+  setAccountServiceWarning,
   updateAccountSummary,
   upsertPosition,
   updatePositionPricing

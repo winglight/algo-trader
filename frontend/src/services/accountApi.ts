@@ -60,6 +60,38 @@ export interface FetchJsonResult<T> {
   serviceStatus?: string | null;
 }
 
+export const ACCOUNT_SERVICE_OFFLINE_MESSAGE = '账户服务暂不可用';
+
+export const isAccountServiceUnavailable = (status?: string | null): boolean => {
+  if (typeof status !== 'string') {
+    return false;
+  }
+  const normalized = status.trim().toLowerCase();
+  if (!normalized) {
+    return false;
+  }
+  return normalized.includes('offline') || normalized.includes('unavailable');
+};
+
+export const mergeServiceWarnings = (
+  ...warnings: Array<string | null | undefined>
+): string | null => {
+  const unique: string[] = [];
+  for (const entry of warnings) {
+    const normalized = typeof entry === 'string' ? entry.trim() : '';
+    if (!normalized) {
+      continue;
+    }
+    if (!unique.includes(normalized)) {
+      unique.push(normalized);
+    }
+  }
+  if (!unique.length) {
+    return null;
+  }
+  return unique.join('；');
+};
+
 const fetchJson = async <T>(
   path: string,
   token: string,
@@ -325,29 +357,27 @@ export const mapAccountPositions = (payload: AccountPositionsPayload): PositionI
 export const fetchAccountSummary = async (
   token: string,
   { refresh = false }: { refresh?: boolean } = {}
-): Promise<AccountSummaryPayload> => {
+): Promise<FetchJsonResult<AccountSummaryPayload>> => {
   const searchParams = new URLSearchParams();
   if (refresh) {
     searchParams.set('refresh', 'true');
   }
   const query = searchParams.toString();
   const endpoint = query ? `/account/summary?${query}` : '/account/summary';
-  const { data } = await fetchJson<AccountSummaryPayload>(endpoint, token, { method: 'GET' });
-  return data;
+  return fetchJson<AccountSummaryPayload>(endpoint, token, { method: 'GET' });
 };
 
 export const fetchAccountPositions = async (
   token: string,
   { refresh = false }: { refresh?: boolean } = {}
-): Promise<AccountPositionsPayload> => {
+): Promise<FetchJsonResult<AccountPositionsPayload>> => {
   const searchParams = new URLSearchParams();
   if (refresh) {
     searchParams.set('refresh', 'true');
   }
   const query = searchParams.toString();
   const endpoint = query ? `/account/positions?${query}` : '/account/positions';
-  const { data } = await fetchJson<AccountPositionsPayload>(endpoint, token, { method: 'GET' });
-  return data;
+  return fetchJson<AccountPositionsPayload>(endpoint, token, { method: 'GET' });
 };
 
 export const subscribeAccount = async (

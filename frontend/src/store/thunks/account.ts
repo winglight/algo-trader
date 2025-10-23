@@ -1,7 +1,15 @@
 import { createAsyncThunk } from '@reduxjs/toolkit';
-import { fetchAccountSummary, fetchAccountPositions, mapAccountSummary, mapAccountPositions } from '@services/accountApi';
+import {
+  fetchAccountSummary,
+  fetchAccountPositions,
+  mapAccountSummary,
+  mapAccountPositions,
+  isAccountServiceUnavailable,
+  mergeServiceWarnings,
+  ACCOUNT_SERVICE_OFFLINE_MESSAGE
+} from '@services/accountApi';
 import type { RootState } from '@store/index';
-import { setAccountSummary, setPositions } from '@store/slices/accountSlice';
+import { setAccountServiceWarning, setAccountSummary, setPositions } from '@store/slices/accountSlice';
 
 const requireToken = (state: RootState): string => {
   const token = state.auth.token;
@@ -17,8 +25,15 @@ export const refreshAccountSummary = createAsyncThunk<void, RefreshOptions, { st
   'account/refreshSummary',
   async (options, thunkAPI) => {
     const token = requireToken(thunkAPI.getState());
-    const payload = await fetchAccountSummary(token, { refresh: Boolean(options?.refresh) });
-    thunkAPI.dispatch(setAccountSummary(mapAccountSummary(payload)));
+    const result = await fetchAccountSummary(token, { refresh: Boolean(options?.refresh) });
+    if (isAccountServiceUnavailable(result.serviceStatus)) {
+      thunkAPI.dispatch(
+        setAccountServiceWarning(result.serviceStatus?.trim() || ACCOUNT_SERVICE_OFFLINE_MESSAGE)
+      );
+      return;
+    }
+    thunkAPI.dispatch(setAccountSummary(mapAccountSummary(result.data)));
+    thunkAPI.dispatch(setAccountServiceWarning(mergeServiceWarnings(result.serviceStatus)));
   }
 );
 
@@ -26,7 +41,14 @@ export const refreshAccountPositions = createAsyncThunk<void, RefreshOptions, { 
   'account/refreshPositions',
   async (options, thunkAPI) => {
     const token = requireToken(thunkAPI.getState());
-    const payload = await fetchAccountPositions(token, { refresh: Boolean(options?.refresh) });
-    thunkAPI.dispatch(setPositions(mapAccountPositions(payload)));
+    const result = await fetchAccountPositions(token, { refresh: Boolean(options?.refresh) });
+    if (isAccountServiceUnavailable(result.serviceStatus)) {
+      thunkAPI.dispatch(
+        setAccountServiceWarning(result.serviceStatus?.trim() || ACCOUNT_SERVICE_OFFLINE_MESSAGE)
+      );
+      return;
+    }
+    thunkAPI.dispatch(setPositions(mapAccountPositions(result.data)));
+    thunkAPI.dispatch(setAccountServiceWarning(mergeServiceWarnings(result.serviceStatus)));
   }
 );
