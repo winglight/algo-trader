@@ -11,6 +11,7 @@ from typing import (
     Any,
     Awaitable,
     Callable,
+    Iterator,
     Mapping,
     MutableMapping,
     Protocol,
@@ -28,6 +29,7 @@ from .models import (
     OptimizerJobResult,
     OptimizerJobSnapshot,
     OptimizerJobStatus,
+    OptimizerParameterSpace,
     ParameterCombination,
     OptimizerTaskDefinition,
 )
