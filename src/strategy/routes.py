@@ -701,7 +701,12 @@ def _load_strategy_file_metadata(
     if not normalised_path:
         return None
 
-    settings = _get_settings(request)
+    try:
+        settings = _get_settings(request)
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR:
+            return None
+        raise
     root = _resolve_strategy_root(settings)
     package = getattr(settings, "strategy_package", "src.strategies")
 
@@ -948,17 +953,18 @@ async def list_strategies(request: Request) -> dict[str, Any]:
             status.HTTP_500_INTERNAL_SERVER_ERROR, "Strategy repository unavailable"
         )
 
-    descriptions = manager.list_descriptions()
-    if not descriptions:
+    records = await repository.list()
+    if not records:
         return {"strategies": []}
 
-    records = await repository.list()
     records_by_name: dict[str, StrategyRecord] = {
         record.name: record for record in records if record.name
     }
     records_by_id: dict[int, StrategyRecord] = {record.id: record for record in records}
 
+    descriptions = manager.list_descriptions()
     strategies: list[dict[str, Any]] = []
+    seen_ids: set[int] = set()
     for description in descriptions:
         name = description.get("name")
         if not isinstance(name, str) or not name:
@@ -980,6 +986,12 @@ async def list_strategies(request: Request) -> dict[str, Any]:
         payload = _serialize_strategy_record(record)
         payload.update(description)
         strategies.append(payload)
+        seen_ids.add(record.id)
+
+    for record in records:
+        if record.id in seen_ids:
+            continue
+        strategies.append(_serialize_strategy_record(record))
 
     return {"strategies": strategies}
 
