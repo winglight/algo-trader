@@ -3,42 +3,22 @@ import { resolveWsUrl } from './config.js';
 export const MANAGED_WS_HEARTBEAT_INTERVAL_MS = 30000;
 const DEBUG_LOGGING_ENABLED = Boolean(import.meta?.env?.DEV);
 
-const AUTH_FAILURE_CLOSE_CODES = new Set([1008, 4401, 4403]);
-const AUTH_FAILURE_REASON_PATTERN = /token (?:expired|invalid)|authentication failed/i;
-
-export const isAuthenticationFailureCloseEvent = (event: CloseEvent | null | undefined): boolean => {
-  if (!event) {
-    return false;
-  }
-  if (AUTH_FAILURE_CLOSE_CODES.has(event.code)) {
-    return true;
-  }
-  if (!event.reason) {
-    return false;
-  }
-  return AUTH_FAILURE_REASON_PATTERN.test(event.reason);
-};
-
 type MessageHandler = (data: string) => void;
 
 type EventHandler = (event: Event) => void;
 
 type CloseHandler = (event: CloseEvent) => void;
 
-type TokenProvider = () => string | null;
-
 interface SubscriberHandlers {
-  tokenProvider: TokenProvider;
   onOpen?: EventHandler;
   onMessage?: MessageHandler;
   onError?: EventHandler;
   onClose?: CloseHandler;
 }
 
-interface SubscribeOptions extends Omit<SubscriberHandlers, 'tokenProvider'> {
+interface SubscribeOptions extends SubscriberHandlers {
   name: string;
   path?: string;
-  tokenProvider: TokenProvider;
 }
 
 export interface WebSocketSubscription {
@@ -76,8 +56,6 @@ class ManagedWebSocket {
   private hadSuccessfulOpen = false;
 
   private failureCooldownTimer: number | null = null;
-
-  private lastResolvedToken: string | null = null;
 
   private inFailureCooldown = false;
 
@@ -137,19 +115,6 @@ class ManagedWebSocket {
       return;
     }
 
-    this.log('resolving token for connection');
-    const token = this.resolveToken();
-    if (!token) {
-      this.log('no token available, scheduling reconnect');
-      this.scheduleReconnect();
-      return;
-    }
-
-    if (this.lastResolvedToken !== token) {
-      this.resetFailureState();
-      this.lastResolvedToken = token;
-    }
-
     if (!this.shouldReconnect || this.inFailureCooldown) {
       this.log('skipping open due to reconnect guard', {
         shouldReconnect: this.shouldReconnect,
@@ -159,7 +124,8 @@ class ManagedWebSocket {
       return;
     }
 
-    const resolved = this.resolveSocketUrl(token);
+    this.resetFailureState();
+    const resolved = this.resolveSocketUrl();
     this.log('attempting to open websocket', {
       url: this.redactTokenFromUrl(resolved)
     });
@@ -213,23 +179,12 @@ class ManagedWebSocket {
     this.log('received close event', { code: event.code, reason: event.reason, wasClean: event.wasClean });
     this.socket = null;
     this.stopHeartbeat();
-    const fatal = isAuthenticationFailureCloseEvent(event);
     const closedBeforeOpen = !this.hadSuccessfulOpen;
     this.hadSuccessfulOpen = false;
-    if (fatal) {
-      this.shouldReconnect = false;
-      if (this.reconnectTimer !== null) {
-        window.clearTimeout(this.reconnectTimer);
-        this.reconnectTimer = null;
-      }
-      this.clearFailureCooldown();
-      this.consecutiveFailures = 0;
-      this.reconnectDelayMs = this.baseReconnectDelay;
-    }
     this.subscribers.forEach((subscriber) => {
       subscriber.onClose?.(event);
     });
-    if (this.subscribers.size && !fatal) {
+    if (this.subscribers.size) {
       if (closedBeforeOpen) {
         this.handleEarlyFailure();
       } else {
@@ -265,21 +220,8 @@ class ManagedWebSocket {
     }, delay);
   }
 
-  private resolveToken(): string | null {
-    this.log('resolving token from subscribers');
-    for (const subscriber of this.subscribers.values()) {
-      const token = subscriber.tokenProvider();
-      if (token) {
-        this.log('resolved token for connection');
-        return token;
-      }
-    }
-    this.log('no subscribers provided a token');
-    return null;
-  }
-
-  private resolveSocketUrl(token: string): string {
-    this.log('resolving socket url for token');
+  private resolveSocketUrl(): string {
+    this.log('resolving socket url');
     const baseUrl = resolveWsUrl(this.path);
     try {
       const origin =
@@ -287,13 +229,11 @@ class ManagedWebSocket {
           ? window.location.href
           : 'ws://localhost/';
       const url = new URL(baseUrl, origin);
-      url.searchParams.set('token', token);
       this.log('resolved url via URL constructor', this.redactTokenFromUrl(url.toString()));
       return url.toString();
     } catch (error) {
       this.log('failed to resolve url with URL constructor, falling back', error);
-      const separator = baseUrl.includes('?') ? '&' : '?';
-      return `${baseUrl}${separator}token=${encodeURIComponent(token)}`;
+      return baseUrl;
     }
   }
 
@@ -492,7 +432,6 @@ class WebSocketHub {
       this.connections.set(name, connection);
     }
     const subscription = connection.subscribe({
-      tokenProvider: options.tokenProvider,
       onOpen: options.onOpen,
       onMessage: options.onMessage,
       onError: options.onError,

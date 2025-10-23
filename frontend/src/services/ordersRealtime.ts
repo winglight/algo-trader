@@ -1,6 +1,5 @@
 import type { AppDispatch } from '@store/index';
 import { setConnectionStatus, setHeartbeat } from '@store/slices/realtimeSlice';
-import { logout } from '@store/slices/authSlice';
 import { setOrdersSnapshot, upsertOrder, updateOrder } from '@store/slices/ordersSlice';
 import { fetchOrders } from '@store/thunks/orders';
 import type { FetchOrdersResult } from '@store/thunks/orders';
@@ -11,17 +10,12 @@ import {
   type OrderRecordPayload
 } from './ordersApi';
 import { refreshAccountPositions, refreshAccountSummary } from '@store/thunks/account';
-import {
-  isAuthenticationFailureCloseEvent,
-  subscribeWebSocket,
-  type WebSocketSubscription
-} from './websocketHub';
+import { subscribeWebSocket, type WebSocketSubscription } from './websocketHub';
 import { pushNotification } from '@store/slices/notificationsSlice';
 import type { NotificationItem } from '@features/dashboard/types';
 
 interface OrdersRealtimeClientOptions {
   dispatch: AppDispatch;
-  tokenProvider: () => string | null;
   pollIntervalMs?: number;
   refreshDebounceMs?: number;
 }
@@ -135,13 +129,11 @@ export class OrdersRealtimeClient {
   private snapshotAvailable = false;
 
   private readonly dispatch: AppDispatch;
-  private readonly tokenProvider: () => string | null;
   private readonly pollIntervalMs: number;
   private readonly refreshDebounceMs: number;
 
   constructor(options: OrdersRealtimeClientOptions) {
     this.dispatch = options.dispatch;
-    this.tokenProvider = options.tokenProvider;
     this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL;
     this.refreshDebounceMs = options.refreshDebounceMs ?? DEFAULT_REFRESH_DEBOUNCE;
   }
@@ -169,19 +161,10 @@ export class OrdersRealtimeClient {
   }
 
   private openSocket() {
-    const token = this.tokenProvider();
-    if (!token) {
-      this.dispatch(setConnectionStatus({ channel: 'orders', status: 'disconnected' }));
-      this.snapshotAvailable = false;
-      this.cancelPendingRefresh();
-      this.startPolling();
-      return;
-    }
     this.dispatch(setConnectionStatus({ channel: 'orders', status: 'connecting' }));
     this.socketHandle?.dispose();
     this.socketHandle = subscribeWebSocket({
       name: 'ws',
-      tokenProvider: this.tokenProvider,
       onOpen: () => {
         this.dispatch(setConnectionStatus({ channel: 'orders', status: 'connected' }));
         this.stopPolling();
@@ -194,11 +177,7 @@ export class OrdersRealtimeClient {
       onError: () => {
         this.dispatch(setConnectionStatus({ channel: 'orders', status: 'connecting' }));
       },
-      onClose: (event) => {
-        if (isAuthenticationFailureCloseEvent(event)) {
-          this.dispatch(logout());
-          return;
-        }
+      onClose: () => {
         this.dispatch(setConnectionStatus({ channel: 'orders', status: 'disconnected' }));
         this.snapshotAvailable = false;
         this.cancelPendingRefresh();
@@ -231,10 +210,6 @@ export class OrdersRealtimeClient {
   }
 
   private async pollOnce() {
-    const token = this.tokenProvider();
-    if (!token) {
-      return;
-    }
     try {
       await this.dispatch(fetchOrders()).unwrap();
       this.dispatch(

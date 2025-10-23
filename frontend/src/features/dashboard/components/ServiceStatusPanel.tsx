@@ -10,10 +10,9 @@ import {
   type ManagedServiceStatusListResponse,
   type ManagedServiceStatusResult
 } from '@services/systemApi';
-import { subscribeWebSocket, isAuthenticationFailureCloseEvent, type WebSocketSubscription } from '@services/websocketHub';
+import { subscribeWebSocket, type WebSocketSubscription } from '@services/websocketHub';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import { addToast } from '@store/slices/toastSlice';
-import { logout } from '@store/slices/authSlice';
 
 const MANUAL_REFRESH_COOLDOWN_SECONDS = 5;
 
@@ -101,7 +100,6 @@ interface ServiceStatusWebSocketEnvelope {
 function ServiceStatusPanel() {
   const dispatch = useAppDispatch();
   const token = useAppSelector((state) => state.auth.token);
-  const tokenRef = useRef<string | null>(token);
   const [services, setServices] = useState<ManagedServiceStatusEntry[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
@@ -129,10 +127,6 @@ function ServiceStatusPanel() {
     services.length,
     onlineCount
   ]);
-
-  useEffect(() => {
-    tokenRef.current = token;
-  }, [token]);
 
   const applySnapshot = useCallback((result: ManagedServiceStatusResult) => {
     setServices(result.services);
@@ -239,7 +233,6 @@ function ServiceStatusPanel() {
     let handle: WebSocketSubscription | null = null;
     handle = subscribeWebSocket({
       name: 'ws',
-      tokenProvider: () => tokenRef.current,
       onOpen: () => {
         if (disposed) {
           return;
@@ -257,11 +250,7 @@ function ServiceStatusPanel() {
           setNextRefreshTarget(null);
         }
       },
-      onClose: (event) => {
-        if (isAuthenticationFailureCloseEvent(event)) {
-          dispatch(logout());
-          return;
-        }
+      onClose: () => {
         if (!disposed) {
           setFetchError('实时连接已断开，正在重试…');
           setLoading(true);

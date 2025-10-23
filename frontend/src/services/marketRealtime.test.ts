@@ -39,8 +39,10 @@ if (!globalContext.window) {
 }
 
 import type { AnyAction } from '@reduxjs/toolkit';
-import type { AppDispatch } from '@store/index';
+import { store, type AppDispatch } from '@store/index';
+import { setToken } from '@store/slices/authSlice';
 import { normalizePriceByTick } from '@features/dashboard/utils/priceFormatting';
+store.dispatch(setToken('token'));
 import {
   normalizeBarEventPayload,
   normalizeDepthPayload,
@@ -328,7 +330,6 @@ await (async () => {
   try {
     const client = new MarketRealtimeClient({
       dispatch,
-      tokenProvider: () => 'token',
       symbolProvider: () => 'ES',
       timeframeProvider: () => '1m'
     });
@@ -381,9 +382,9 @@ await (async () => {
   }) as AppDispatch;
 
   const sendPayloads: Record<string, unknown>[] = [];
+  store.dispatch(setToken('token'));
   const client = new MarketRealtimeClient({
     dispatch,
-    tokenProvider: () => 'token',
     symbolProvider: () => 'AAPL',
     timeframeProvider: () => '1m',
     symbolMetadataProvider: () => ({
@@ -453,7 +454,6 @@ await (async () => {
   const sendPayloads: Record<string, unknown>[] = [];
   const client = new MarketRealtimeClient({
     dispatch,
-    tokenProvider: () => 'token',
     symbolProvider: () => 'ESM4',
     timeframeProvider: () => '1m',
     symbolMetadataProvider: () => ({
@@ -517,7 +517,6 @@ await (async () => {
 
   const client = new MarketRealtimeClient({
     dispatch,
-    tokenProvider: () => 'token',
     symbolProvider: () => 'MNQM4',
     timeframeProvider: () => '1m',
     symbolMetadataProvider: () => ({
@@ -596,7 +595,6 @@ await (async () => {
 
   const client = new MarketRealtimeClient({
     dispatch,
-    tokenProvider: () => 'token',
     symbolProvider: () => 'MNQM4',
     timeframeProvider: () => '1m',
     durationProvider: () => 3600
@@ -669,7 +667,6 @@ await (async () => {
 
   const client = new MarketRealtimeClient({
     dispatch,
-    tokenProvider: () => 'token',
     symbolProvider: () => 'MNQM4',
     timeframeProvider: () => '1m'
   });
@@ -749,7 +746,6 @@ void (async () => {
 
   const client = new MarketRealtimeClient({
     dispatch,
-    tokenProvider: () => 'token',
     symbolProvider: () => 'ES',
     timeframeProvider: () => '1m'
   });
@@ -820,7 +816,6 @@ void (async () => {
   const sendPayloads: Record<string, unknown>[] = [];
   const client = new MarketRealtimeClient({
     dispatch,
-    tokenProvider: () => 'token',
     symbolProvider: () => 'ES',
     timeframeProvider: () => '1m'
   });
@@ -929,7 +924,6 @@ await (async () => {
   try {
     const client = new MarketRealtimeClient({
       dispatch,
-      tokenProvider: () => 'token',
       symbolProvider: () => 'ES',
       timeframeProvider: () => '1m'
     });
@@ -1011,7 +1005,6 @@ await (async () => {
 
   const client = new MarketRealtimeClient({
     dispatch,
-    tokenProvider: () => 'token',
     symbolProvider: () => 'ES',
     timeframeProvider: () => '1m'
   });
@@ -1093,7 +1086,6 @@ await (async () => {
 
   const client = new MarketRealtimeClient({
     dispatch,
-    tokenProvider: () => 'token',
     symbolProvider: () => 'ES',
     timeframeProvider: () => '1m'
   });
@@ -1145,7 +1137,6 @@ await (async () => {
 
   const client = new MarketRealtimeClient({
     dispatch,
-    tokenProvider: () => 'token',
     symbolProvider: () => 'ES',
     timeframeProvider: () => '1m'
   });

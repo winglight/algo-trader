@@ -1,4 +1,4 @@
-import type { AppDispatch, RootState } from '@store/index';
+import { store, type AppDispatch, type RootState } from '@store/index';
 import {
   setStrategies,
   setStrategyFallbackMode,
@@ -7,7 +7,6 @@ import {
   setStrategyCandles,
   updateStrategyStatus
 } from '@store/slices/strategiesSlice';
-import { logout } from '@store/slices/authSlice';
 import type {
   StrategyItem,
   StrategyParameterConfig,
@@ -25,15 +24,10 @@ import {
   type StrategyRecordPayload,
   type StrategyMetricsResponse
 } from './strategyApi';
-import {
-  isAuthenticationFailureCloseEvent,
-  subscribeWebSocket,
-  type WebSocketSubscription
-} from './websocketHub';
+import { subscribeWebSocket, type WebSocketSubscription } from './websocketHub';
 
 interface StrategyRealtimeClientOptions {
   dispatch: AppDispatch;
-  tokenProvider: () => string | null;
   stateProvider: () => RootState;
   pollIntervalMs?: number;
   dependencies?: Partial<StrategyRealtimeClientDependencies>;
@@ -132,7 +126,6 @@ const pickPerformanceSnapshot = (
 
 export class StrategyRealtimeClient {
   private readonly dispatch: AppDispatch;
-  private readonly tokenProvider: () => string | null;
   private readonly stateProvider: () => RootState;
   private readonly pollIntervalMs: number;
   private readonly dependencies: StrategyRealtimeClientDependencies;
@@ -145,7 +138,6 @@ export class StrategyRealtimeClient {
 
   constructor(options: StrategyRealtimeClientOptions) {
     this.dispatch = options.dispatch;
-    this.tokenProvider = options.tokenProvider;
     this.stateProvider = options.stateProvider;
     this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL;
     const defaultDependencies: StrategyRealtimeClientDependencies = {
@@ -177,7 +169,7 @@ export class StrategyRealtimeClient {
   }
 
   private openSocket() {
-    const token = this.tokenProvider();
+    const token = this.getToken();
     if (!token) {
       this.dispatch(setStrategyFallbackMode('http-polling'));
       this.startPolling();
@@ -186,7 +178,6 @@ export class StrategyRealtimeClient {
     this.socketHandle?.dispose();
     this.socketHandle = this.dependencies.subscribeWebSocket({
       name: 'ws',
-      tokenProvider: this.tokenProvider,
       onOpen: () => {
         this.dispatch(setStrategyFallbackMode('websocket'));
         this.stopPolling();
@@ -198,11 +189,7 @@ export class StrategyRealtimeClient {
       onError: () => {
         this.dispatch(setStrategyFallbackMode('http-polling'));
       },
-      onClose: (event) => {
-        if (isAuthenticationFailureCloseEvent(event)) {
-          this.dispatch(logout());
-          return;
-        }
+      onClose: () => {
         this.dispatch(setStrategyFallbackMode('http-polling'));
         if (this.started) {
           this.startPolling();
@@ -215,7 +202,7 @@ export class StrategyRealtimeClient {
     if (!this.started) {
       return;
     }
-    const token = this.tokenProvider();
+    const token = this.getToken();
     if (!token) {
       return;
     }
@@ -455,7 +442,7 @@ export class StrategyRealtimeClient {
   }
 
   private async refreshMetrics(id: string, period: string) {
-    const token = this.tokenProvider();
+    const token = this.getToken();
     if (!token) {
       return;
     }
@@ -495,7 +482,7 @@ export class StrategyRealtimeClient {
   }
 
   private async pollOnce() {
-    const token = this.tokenProvider();
+    const token = this.getToken();
     if (!token) {
       return;
     }
@@ -588,7 +575,7 @@ export class StrategyRealtimeClient {
     if (!this.started) {
       return;
     }
-    const token = this.tokenProvider();
+    const token = this.getToken();
     if (!token) {
       return;
     }
@@ -654,5 +641,14 @@ export class StrategyRealtimeClient {
 
   private send(message: Record<string, unknown>) {
     this.socketHandle?.send(message);
+  }
+
+  private getToken(): string | null {
+    try {
+      return store.getState().auth.token;
+    } catch (error) {
+      console.warn('无法获取策略访问令牌：', error);
+      return null;
+    }
   }
 }

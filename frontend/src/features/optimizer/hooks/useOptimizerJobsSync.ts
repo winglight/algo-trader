@@ -1,15 +1,12 @@
 import { useEffect, useRef } from 'react';
-import { useStore } from 'react-redux';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import { loadOptimizerJobs } from '@store/thunks/optimizer';
-import type { RootState } from '@store/index';
 import { OptimizerRealtimeClient } from '@services/optimizerRealtime';
 import isDemoModeEnabled from '@utils/demoMode';
 import { isPublicSessionToken } from '@store/publicSession';
 
 export function useOptimizerJobsSync() {
   const dispatch = useAppDispatch();
-  const store = useStore<RootState>();
   const token = useAppSelector((state) => state.auth.token);
   const status = useAppSelector((state) => state.optimizer.status);
   const publicSession = isPublicSessionToken(token);
@@ -32,8 +29,7 @@ export function useOptimizerJobsSync() {
     }
 
     const client = new OptimizerRealtimeClient({
-      dispatch,
-      tokenProvider: () => store.getState().auth.token
+      dispatch
     });
     realtimeRef.current = client;
     void client.connect();
@@ -42,7 +38,7 @@ export function useOptimizerJobsSync() {
       realtimeRef.current = null;
       void client.disconnect();
     };
-  }, [demoMode, dispatch, store, token]);
+  }, [demoMode, dispatch, token]);
 }
 
 export default useOptimizerJobsSync;

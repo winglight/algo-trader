@@ -10,6 +10,7 @@ import strategiesReducer, {
   setStrategyCandles,
   selectStrategy
 } from '@store/slices/strategiesSlice';
+import { setToken } from '@store/slices/authSlice';
 import type {
   StrategyItem,
   StrategyPerformanceSnapshot,
@@ -423,6 +424,7 @@ const dependenciesFactory = () => {
       strategies: strategiesReducer
     }
   });
+  storeBase.dispatch(setToken('token-123'));
 
   storeBase.dispatch(setStrategies([baseStrategy]));
   storeBase.dispatch(selectStrategy(canonicalId));
@@ -552,7 +554,6 @@ const dependenciesFactory = () => {
 
   const client = new StrategyRealtimeClient({
     dispatch: storeBase.dispatch as unknown as AppDispatch,
-    tokenProvider: () => 'token-123',
     stateProvider: storeBase.getState as unknown as () => RootState,
     dependencies: {
       subscribeWebSocket,

@@ -468,14 +468,13 @@ function DashboardPage() {
       return;
     }
     const realtime = new AccountRealtimeClient({
-      dispatch,
-      tokenProvider: () => store.getState().auth.token
+      dispatch
     });
     void realtime.connect();
     return () => {
       void realtime.disconnect();
     };
-  }, [accountStatus, marketStatus, dispatch, store, token]);
+  }, [accountStatus, marketStatus, dispatch, token]);
 
   useEffect(() => {
     if (marketStatus !== 'succeeded' || !token || !monitorActive) {
@@ -490,7 +489,6 @@ function DashboardPage() {
     }
     const client = new MarketRealtimeClient({
       dispatch,
-      tokenProvider: () => store.getState().auth.token,
       symbolProvider: () => store.getState().market.selectedSymbol ?? null,
       timeframeProvider: () =>
         chartTimeframeRef.current ?? store.getState().market.selectedTimeframe ?? null,
@@ -586,8 +584,7 @@ function DashboardPage() {
       return;
     }
     const client = new RiskRealtimeClient({
-      dispatch,
-      tokenProvider: () => store.getState().auth.token
+      dispatch
     });
     riskRealtimeRef.current = client;
     void client.connect();
@@ -595,7 +592,7 @@ function DashboardPage() {
       riskRealtimeRef.current = null;
       void client.disconnect();
     };
-  }, [accountStatus, demoMode, dispatch, store, token]);
+  }, [accountStatus, demoMode, dispatch, token]);
 
   useEffect(() => {
     if (!strategyEditorOpen) {
@@ -638,8 +635,7 @@ function DashboardPage() {
       return;
     }
     const client = new NotificationsRealtimeClient({
-      dispatch,
-      tokenProvider: () => store.getState().auth.token
+      dispatch
     });
     notificationsRealtimeRef.current = client;
     void client.connect();
@@ -649,7 +645,7 @@ function DashboardPage() {
         notificationsRealtimeRef.current = null;
       }
     };
-  }, [demoMode, dispatch, notificationsReady, store, token]);
+  }, [demoMode, dispatch, notificationsReady, token]);
 
   useEffect(() => {
     if (demoMode || !token) {
@@ -666,7 +662,6 @@ function DashboardPage() {
 
     const client = new StrategyRealtimeClient({
       dispatch,
-      tokenProvider: () => store.getState().auth.token,
       stateProvider: () => store.getState()
     });
     strategyRealtimeRef.current = client;

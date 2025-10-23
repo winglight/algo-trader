@@ -1,4 +1,4 @@
-import type { AppDispatch } from '@store/index';
+import { store, type AppDispatch } from '@store/index';
 import { pushNotification } from '@store/slices/notificationsSlice';
 import {
   pushRiskEvent,
@@ -6,7 +6,6 @@ import {
   setRiskFallbackMode,
   setRiskMetrics
 } from '@store/slices/riskSlice';
-import { logout } from '@store/slices/authSlice';
 import type { RiskEventItem } from '@features/risk/types';
 import {
   fetchRiskEvents,
@@ -15,15 +14,10 @@ import {
   mapRiskMetrics
 } from './riskApi';
 import type { RiskMetricsPayload } from './riskApi';
-import {
-  isAuthenticationFailureCloseEvent,
-  subscribeWebSocket,
-  type WebSocketSubscription
-} from './websocketHub';
+import { subscribeWebSocket, type WebSocketSubscription } from './websocketHub';
 
 interface RiskRealtimeClientOptions {
   dispatch: AppDispatch;
-  tokenProvider: () => string | null;
   pollIntervalMs?: number;
   eventsLimit?: number;
 }
@@ -94,7 +88,6 @@ const toNotificationSeverity = (level: string): 'info' | 'warning' | 'error' => 
 
 export class RiskRealtimeClient {
   private readonly dispatch: AppDispatch;
-  private readonly tokenProvider: () => string | null;
   private readonly pollIntervalMs: number;
   private readonly eventsLimit: number;
   private socketHandle: WebSocketSubscription | null = null;
@@ -104,7 +97,6 @@ export class RiskRealtimeClient {
 
   constructor(options: RiskRealtimeClientOptions) {
     this.dispatch = options.dispatch;
-    this.tokenProvider = options.tokenProvider;
     this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL;
     this.eventsLimit = options.eventsLimit ?? DEFAULT_EVENTS_LIMIT;
   }
@@ -125,7 +117,7 @@ export class RiskRealtimeClient {
   }
 
   private openSocket() {
-    const token = this.tokenProvider();
+    const token = this.getToken();
     if (!token) {
       this.dispatch(setRiskFallbackMode('http-polling'));
       this.startPolling();
@@ -134,7 +126,6 @@ export class RiskRealtimeClient {
     this.socketHandle?.dispose();
     this.socketHandle = subscribeWebSocket({
       name: 'ws',
-      tokenProvider: this.tokenProvider,
       onOpen: () => {
         this.dispatch(setRiskFallbackMode('websocket'));
         this.stopPolling();
@@ -146,11 +137,7 @@ export class RiskRealtimeClient {
       onError: () => {
         this.dispatch(setRiskFallbackMode('http-polling'));
       },
-      onClose: (event) => {
-        if (isAuthenticationFailureCloseEvent(event)) {
-          this.dispatch(logout());
-          return;
-        }
+      onClose: () => {
         this.dispatch(setRiskFallbackMode('http-polling'));
         if (this.started) {
           this.startPolling();
@@ -232,7 +219,7 @@ export class RiskRealtimeClient {
   }
 
   private async pollOnce() {
-    const token = this.tokenProvider();
+    const token = this.getToken();
     if (!token) {
       return;
     }
@@ -252,5 +239,14 @@ export class RiskRealtimeClient {
 
   private send(message: Record<string, unknown>) {
     this.socketHandle?.send(message);
+  }
+
+  private getToken(): string | null {
+    try {
+      return store.getState().auth.token;
+    } catch (error) {
+      console.warn('无法获取风控访问令牌：', error);
+      return null;
+    }
   }
 }

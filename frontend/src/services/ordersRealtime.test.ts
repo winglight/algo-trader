@@ -114,7 +114,6 @@ const setupFakeTimers = () => {
   const timers = setupFakeTimers();
   const client = new OrdersRealtimeClient({
     dispatch,
-    tokenProvider: () => 'token',
     pollIntervalMs: 25,
     refreshDebounceMs: 10
   });

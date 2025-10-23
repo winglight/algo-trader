@@ -27,9 +27,10 @@ const assertDeepEqual = (left: unknown, right: unknown, message: string): void =
   }
 };
 
-import type { RootState } from '@store/index';
+import { store, type RootState } from '@store/index';
 import type { StrategyItem, StrategyPerformanceSnapshot } from '@features/dashboard/types';
 import { StrategyRealtimeClient } from './strategyRealtime';
+import { setToken } from '@store/slices/authSlice';
 
 interface CloseEventLike {
   code: number;
@@ -252,9 +253,10 @@ const runSelectedStrategyRefreshScenario = async () => {
   let candlesCalls = 0;
   let listCalls = 0;
 
+  store.dispatch(setToken('token-123'));
+
   const client = new StrategyRealtimeClient({
     dispatch: recordDispatch(state, actions) as never,
-    tokenProvider: () => 'token-123',
     stateProvider: () => state,
     dependencies: {
       subscribeWebSocket,
@@ -458,9 +460,10 @@ const runDashboardModalRefreshScenario = async () => {
   const { subscribeWebSocket, subscribeInvocations } = dependenciesFactory();
   let performanceCalls = 0;
 
+  store.dispatch(setToken('token-123'));
+
   const client = new StrategyRealtimeClient({
     dispatch: recordDispatch(state, actions) as never,
-    tokenProvider: () => 'token-123',
     stateProvider: () => state,
     dependencies: {
       subscribeWebSocket,

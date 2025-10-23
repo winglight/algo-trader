@@ -17,7 +17,8 @@ if (!globalContext.window) {
 }
 
 import type { AnyAction } from '@reduxjs/toolkit';
-import type { AppDispatch } from '@store/index';
+import { store, type AppDispatch } from '@store/index';
+import { setToken } from '@store/slices/authSlice';
 import {
   AccountRealtimeClient,
   accountRealtimeDependencies
@@ -116,9 +117,9 @@ const offlineResult: { data: AccountSubscriptionStatus; serviceStatus: string } 
       throw new Error('WebSocket should not open while account service is offline');
     };
 
+    store.dispatch(setToken('token'));
     client = new AccountRealtimeClient({
       dispatch,
-      tokenProvider: () => 'token',
       pollIntervalMs: 25
     });
 
@@ -214,9 +215,9 @@ const offlineResult: { data: AccountSubscriptionStatus; serviceStatus: string } 
       };
     };
 
+    store.dispatch(setToken('token'));
     client = new AccountRealtimeClient({
       dispatch,
-      tokenProvider: () => 'token',
       pollIntervalMs: 25
     });
 
@@ -312,9 +313,9 @@ console.log('accountRealtime offline handling tests passed');
       };
     };
 
+    store.dispatch(setToken('token'));
     client = new AccountRealtimeClient({
       dispatch,
-      tokenProvider: () => 'token',
       pollIntervalMs: 25
     });
 

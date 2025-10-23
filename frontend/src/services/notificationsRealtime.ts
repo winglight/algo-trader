@@ -1,18 +1,12 @@
 import type { AppDispatch } from '@store/index';
 import { setConnectionStatus, setHeartbeat } from '@store/slices/realtimeSlice';
-import { logout } from '@store/slices/authSlice';
 import { pushNotification } from '@store/slices/notificationsSlice';
 import { fetchNotifications } from '@store/thunks/notifications';
 import { mapNotificationRecord, type NotificationRecordPayload } from './notificationsApi';
-import {
-  isAuthenticationFailureCloseEvent,
-  subscribeWebSocket,
-  type WebSocketSubscription
-} from './websocketHub';
+import { subscribeWebSocket, type WebSocketSubscription } from './websocketHub';
 
 interface NotificationsRealtimeClientOptions {
   dispatch: AppDispatch;
-  tokenProvider: () => string | null;
   pollIntervalMs?: number;
   refreshDebounceMs?: number;
   pageSize?: number;
@@ -38,14 +32,12 @@ export class NotificationsRealtimeClient {
   private started = false;
 
   private readonly dispatch: AppDispatch;
-  private readonly tokenProvider: () => string | null;
   private readonly pollIntervalMs: number;
   private readonly refreshDebounceMs: number;
   private readonly pageSize: number;
 
   constructor(options: NotificationsRealtimeClientOptions) {
     this.dispatch = options.dispatch;
-    this.tokenProvider = options.tokenProvider;
     this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL;
     this.refreshDebounceMs = options.refreshDebounceMs ?? DEFAULT_REFRESH_DEBOUNCE;
     this.pageSize = options.pageSize ?? DEFAULT_PAGE_SIZE;
@@ -71,17 +63,10 @@ export class NotificationsRealtimeClient {
   }
 
   private openSocket() {
-    const token = this.tokenProvider();
-    if (!token) {
-      this.dispatch(setConnectionStatus({ channel: 'notifications', status: 'disconnected' }));
-      this.startPolling();
-      return;
-    }
     this.dispatch(setConnectionStatus({ channel: 'notifications', status: 'connecting' }));
     this.socketHandle?.dispose();
     this.socketHandle = subscribeWebSocket({
       name: 'ws',
-      tokenProvider: this.tokenProvider,
       onOpen: () => {
         this.dispatch(setConnectionStatus({ channel: 'notifications', status: 'connected' }));
         this.stopPolling();
@@ -93,11 +78,7 @@ export class NotificationsRealtimeClient {
       onError: () => {
         this.dispatch(setConnectionStatus({ channel: 'notifications', status: 'connecting' }));
       },
-      onClose: (event) => {
-        if (isAuthenticationFailureCloseEvent(event)) {
-          this.dispatch(logout());
-          return;
-        }
+      onClose: () => {
         this.dispatch(setConnectionStatus({ channel: 'notifications', status: 'disconnected' }));
         if (this.started) {
           this.startPolling();
@@ -128,10 +109,6 @@ export class NotificationsRealtimeClient {
   }
 
   private async pollOnce() {
-    const token = this.tokenProvider();
-    if (!token) {
-      return;
-    }
     try {
       await this.dispatch(fetchNotifications({ limit: this.pageSize })).unwrap();
       this.dispatch(
