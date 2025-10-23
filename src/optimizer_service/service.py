@@ -23,6 +23,7 @@ from uuid import uuid4
 from queue_manager.queue import QueueMessage, TaskQueue
 from queue_manager.worker import QueueWorker
 from .config import OptimizerServiceSettings
+from .execution import BacktestExecutionBackend
 from .models import (
     OptimizerJobEntity,
     OptimizerJobRequest,
@@ -133,8 +134,13 @@ class OptimizerEngine(Protocol):  # pragma: no cover - typing protocol
         self,
         task: OptimizerTaskDefinition,
         reporter: ProgressReporter | None = None,
+        *,
+        backend: BacktestExecutionBackend | None = None,
     ) -> OptimizerJobResult:
         """Execute an optimization run for ``task`` and return the result."""
+
+    def create_execution_backend(self) -> BacktestExecutionBackend | None:
+        """Return an execution backend instance when supported."""
 
 
 class SimpleOptimizerEngine:
@@ -144,6 +150,8 @@ class SimpleOptimizerEngine:
         self,
         task: OptimizerTaskDefinition,
         reporter: ProgressReporter | None = None,
+        *,
+        backend: BacktestExecutionBackend | None = None,
     ) -> OptimizerJobResult:
         combinations = list(task.iter_parameter_combinations())
         combos = len(combinations)
@@ -172,6 +180,9 @@ class SimpleOptimizerEngine:
             horizons={},
             samples=combos,
         )
+
+    def create_execution_backend(self) -> BacktestExecutionBackend | None:
+        return None
 
 
 class OptimizerService:
@@ -527,6 +538,15 @@ class OptimizerService:
 
         await self._publish_progress(record)
 
+        backend: BacktestExecutionBackend | None = None
+        try:
+            create_backend = getattr(self._engine, "create_execution_backend", None)
+            if callable(create_backend):
+                backend = create_backend()
+        except Exception:  # pragma: no cover - defensive log
+            LOGGER.exception("Failed to create execution backend; continuing with defaults.")
+            backend = None
+
         try:
             reporter = _ServiceProgressReporter(
                 self,
@@ -534,10 +554,16 @@ class OptimizerService:
                 chunk_index=task.chunk_index,
                 chunk_count=task.chunk_count,
             )
-            result = await self._engine.evaluate(task, reporter)
+            result = await self._engine.evaluate(task, reporter, backend=backend)
         except Exception as exc:  # pragma: no cover - exceptions propagated for nack
             await self._mark_failed(job_key or "", str(exc))
             raise
+        finally:
+            if backend is not None:
+                try:
+                    backend.close()
+                except Exception:  # pragma: no cover - defensive
+                    LOGGER.exception("Failed to close execution backend.")
 
         if (task.chunk_count and task.chunk_count > 0) or task.combinations is not None:
             await self._record_chunk_result(job_key or "", task, result)
