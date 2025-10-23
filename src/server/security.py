@@ -140,8 +140,11 @@ def parse_authorization_header(header: str | None) -> str | None:
 async def get_current_user(request: Request) -> AuthenticatedUser:
     """Dependency that resolves the current authenticated user."""
 
+    app_state = getattr(request.app, "state", None)
+    auth_optional = bool(getattr(app_state, "auth_optional", False))
+
     auth_error = getattr(request.state, "auth_error", None)
-    if auth_error:
+    if auth_error and not auth_optional:
         raise HTTPException(
             status.HTTP_401_UNAUTHORIZED,
             detail=str(auth_error),
@@ -150,6 +153,18 @@ async def get_current_user(request: Request) -> AuthenticatedUser:
     user = getattr(request.state, "user", None)
     if isinstance(user, AuthenticatedUser) and not user.is_expired:
         return user
+
+    if auth_optional:
+        username = getattr(app_state, "anonymous_username", "guest")
+        roles = tuple(getattr(app_state, "anonymous_roles", tuple()))
+        issued_at = datetime.now(timezone.utc)
+        expires_at = issued_at + timedelta(days=3650)
+        return AuthenticatedUser(
+            username=username,
+            roles=roles,
+            issued_at=issued_at,
+            expires_at=expires_at,
+        )
 
     raise HTTPException(
         status.HTTP_401_UNAUTHORIZED,
