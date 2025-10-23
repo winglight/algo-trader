@@ -1762,6 +1762,12 @@ def _trade_to_update(
     if why_held not in (None, ""):
         rejection["whyHeld"] = why_held
         rejection_reasons.append(str(why_held).strip())
+    warning_text = _safe_get(status, "warningText") or _safe_get(trade, "warningText")
+    if warning_text not in (None, ""):
+        warning_text_str = str(warning_text).strip()
+        if warning_text_str:
+            rejection["warningText"] = warning_text_str
+            rejection_reasons.append(warning_text_str)
     log_entries = getattr(trade, "log", None)
     if log_entries:
         last_entry = log_entries[-1]
@@ -2186,6 +2192,7 @@ def _order_status_to_dict(status: Any) -> dict[str, Any]:
         "parentId",
         "clientId",
         "whyHeld",
+        "warningText",
     ]
     result: dict[str, Any] = {}
     for field in fields:
