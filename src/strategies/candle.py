@@ -22,6 +22,8 @@ from src.data_layer import (
     is_unified_mode,
 )
 from src.strategy.base import BaseStrategy
+from src.strategy.runtime import DomRuntimeTelemetryService
+from src.strategy.types import StrategyIdentifier
 
 try:  # pragma: no cover - optional typing dependency
     from src.redis_client.pubsub import PubSubChannel
@@ -97,6 +99,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
     """Base strategy that aggregates ticker updates into candles."""
 
     strategy_type: ClassVar[str] = "CandleSubscriptionStrategy"
+    _PHASE_SUBSCRIPTION: ClassVar[str] = "subscription"
+    _PHASE_AGGREGATION: ClassVar[str] = "aggregation"
+    _PHASE_DISPATCH: ClassVar[str] = "dispatch"
     symbol: str = ""
     interval: str = "1m"
     history_limit: int = 200
@@ -135,6 +140,19 @@ class CandleSubscriptionStrategy(BaseStrategy):
         default=None, init=False, repr=False
     )
     _use_unified_data: bool = field(default=False, init=False, repr=False)
+    runtime_telemetry: DomRuntimeTelemetryService | None = field(
+        default=None, init=False, repr=False
+    )
+    _last_runtime_status: str | None = field(default=None, init=False, repr=False)
+    _tick_count: int = field(default=0, init=False, repr=False)
+    _closed_candle_count: int = field(default=0, init=False, repr=False)
+    _last_tick_timestamp: datetime | None = field(default=None, init=False, repr=False)
+    _current_candle_volume: float = field(default=0.0, init=False, repr=False)
+    _last_closed_timestamp: datetime | None = field(
+        default=None, init=False, repr=False
+    )
+    _last_closed_volume: float = field(default=0.0, init=False, repr=False)
+    _last_closed_price: float = field(default=0.0, init=False, repr=False)
 
     def __post_init__(self) -> None:  # noqa: D401 - defer to parent docstring
         super().__post_init__()
@@ -166,6 +184,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         candle_history_loader: _HistoryLoader | None = None,
         data_layer_manager: DataSourceManagerProtocol | None = None,
         connection_manager: Any | None = None,
+        runtime_telemetry: DomRuntimeTelemetryService | None = None,
         **dependencies: Any,
     ) -> None:
         """Inject pubsub, dispatcher and optional history loader."""
@@ -185,6 +204,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
             self._data_layer_manager = data_layer_manager
         if connection_manager is not None:
             self._connection_manager = connection_manager
+        if runtime_telemetry is not None:
+            self.runtime_telemetry = runtime_telemetry
 
     # ------------------------------------------------------------------
     def start(self) -> bool:
@@ -198,16 +219,67 @@ class CandleSubscriptionStrategy(BaseStrategy):
             self._candles.clear()
         self._current_candle = None
         self._last_event_ts = None
+        self._reset_runtime_counters()
         try:
             self._loop = asyncio.get_running_loop()
         except RuntimeError:
             self._loop = None
+        self._telemetry_start_session()
+        self._telemetry_set_phase_status(
+            self._PHASE_AGGREGATION,
+            status="idle",
+            status_code="awaiting_data",
+        )
+        self._telemetry_set_phase_status(
+            self._PHASE_DISPATCH,
+            status="idle",
+            status_code="awaiting_data",
+        )
+        self._telemetry_update_phase_metrics(
+            self._PHASE_AGGREGATION,
+            tick_count=0,
+            last_tick_at=None,
+            last_volume=0.0,
+        )
+        self._telemetry_update_phase_metrics(
+            self._PHASE_DISPATCH,
+            candle_count=0,
+            last_candle_end=None,
+            last_close=None,
+            last_volume=0.0,
+        )
         mode = get_data_layer_mode()
         self._use_unified_data = is_unified_mode(mode)
+        self._telemetry_update_phase_metrics(
+            self._PHASE_SUBSCRIPTION,
+            mode="unified" if self._use_unified_data else "legacy",
+            interval=self.interval,
+            symbol=self.symbol or None,
+        )
+        self._telemetry_set_phase_status(
+            self._PHASE_SUBSCRIPTION,
+            status="initialising",
+            status_code="starting",
+        )
         if self._use_unified_data:
             try:
+                self._telemetry_set_phase_status(
+                    self._PHASE_SUBSCRIPTION,
+                    status="connecting",
+                    status_code="initialising",
+                )
                 self._ensure_unified_subscription()
                 self._cancel_retry_thread()
+                self._telemetry_set_phase_status(
+                    self._PHASE_SUBSCRIPTION,
+                    status="connected",
+                    status_code="subscribed",
+                )
+                self._telemetry_log(
+                    "Unified candle subscription established",
+                    level="INFO",
+                    tone="neutral",
+                )
             except DataSourceError as exc:
                 if self._is_connection_unavailable_error(exc):
                     self.logger.warning(
@@ -215,14 +287,48 @@ class CandleSubscriptionStrategy(BaseStrategy):
                         self.symbol,
                         self.interval,
                     )
+                    self._telemetry_set_phase_status(
+                        self._PHASE_SUBSCRIPTION,
+                        status="waiting",
+                        status_code="awaiting_connection",
+                    )
+                    self._telemetry_log(
+                        "Unified candle subscription awaiting IBKR connection",
+                        level="WARN",
+                        tone="warning",
+                    )
                     self._start_retry_thread()
                     return True
                 self.logger.error("Failed to initialise candle subscription: %s", exc)
+                self._telemetry_set_phase_status(
+                    self._PHASE_SUBSCRIPTION,
+                    status="failed",
+                    status_code="error",
+                )
+                self._telemetry_log(
+                    f"Unified candle subscription failed: {exc}",
+                    level="ERROR",
+                    tone="negative",
+                )
                 super().stop()
+                self._telemetry_stop_session("Unified candle subscription failed")
                 return False
             except Exception as exc:
                 self.logger.exception("Failed to initialise candle subscription: %s", exc)
+                self._telemetry_set_phase_status(
+                    self._PHASE_SUBSCRIPTION,
+                    status="failed",
+                    status_code="error",
+                )
+                self._telemetry_log(
+                    "Unexpected error during unified candle subscription initialisation",
+                    level="ERROR",
+                    tone="negative",
+                )
                 super().stop()
+                self._telemetry_stop_session(
+                    "Unified candle subscription failed during initialisation"
+                )
                 return False
             return True
 
@@ -230,12 +336,35 @@ class CandleSubscriptionStrategy(BaseStrategy):
             self.logger.warning(
                 "CandleSubscriptionStrategy missing pubsub/event dispatcher dependencies"
             )
+            self._telemetry_log(
+                "Legacy candle subscription missing dependencies",
+                level="ERROR",
+                tone="negative",
+            )
+            self._telemetry_set_phase_status(
+                self._PHASE_SUBSCRIPTION,
+                status="failed",
+                status_code="error",
+            )
             super().stop()
+            self._telemetry_stop_session(
+                "Legacy candle subscription missing dependencies"
+            )
             return False
         loop = self._loop
         assert loop is not None
         self._listener_task = loop.create_task(
             self._run_listener(), name=f"{self.name}-candle-listener"
+        )
+        self._telemetry_set_phase_status(
+            self._PHASE_SUBSCRIPTION,
+            status="connected",
+            status_code="listening",
+        )
+        self._telemetry_log(
+            "Legacy candle listener started",
+            level="INFO",
+            tone="neutral",
         )
         return True
 
@@ -248,6 +377,27 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 self._teardown_unified_subscription()
             else:
                 self._cancel_listener()
+            self._telemetry_set_phase_status(
+                self._PHASE_SUBSCRIPTION,
+                status="stopped",
+                status_code="stopped",
+            )
+            self._telemetry_set_phase_status(
+                self._PHASE_AGGREGATION,
+                status="stopped",
+                status_code="inactive",
+            )
+            self._telemetry_set_phase_status(
+                self._PHASE_DISPATCH,
+                status="stopped",
+                status_code="inactive",
+            )
+            self._telemetry_log(
+                "Candle subscription stopped",
+                level="INFO",
+                tone="neutral",
+            )
+            self._telemetry_stop_session("Candle subscription stopped")
         return stopped
 
     # ------------------------------------------------------------------
@@ -279,6 +429,16 @@ class CandleSubscriptionStrategy(BaseStrategy):
         channel = self._resolve_channel(self.ticker_channel)
         try:
             stream = await self._pubsub.listen(channel)
+            self._telemetry_set_phase_status(
+                self._PHASE_SUBSCRIPTION,
+                status="listening",
+                status_code="active",
+            )
+            self._telemetry_log(
+                "Legacy candle subscription listening",
+                level="INFO",
+                tone="neutral",
+            )
             async for message in stream:
                 if not self.active:
                     break
@@ -293,12 +453,31 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     await dispatcher(event)
                 except Exception:  # pragma: no cover - downstream failures
                     self.logger.exception("Candle event dispatch failed")
+                    self._telemetry_log(
+                        "Candle event dispatch failed",
+                        level="ERROR",
+                        tone="negative",
+                        phase=self._PHASE_DISPATCH,
+                        deduplicate=False,
+                    )
         except asyncio.CancelledError:
             raise
         except Exception:  # pragma: no cover - runtime listener failure
             self.logger.exception("Candle listener crashed")
+            self._telemetry_log(
+                "Candle listener crashed",
+                level="ERROR",
+                tone="negative",
+            )
         finally:
             self._listener_task = None
+            self._telemetry_log(
+                "Candle listener stopped",
+                level="INFO",
+                tone="neutral",
+                phase=self._PHASE_SUBSCRIPTION,
+                deduplicate=False,
+            )
 
     # ------------------------------------------------------------------
     def _resolve_channel(self, name: str) -> str:
@@ -349,6 +528,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
             candle["low"] = min(candle["low"], price_value)
         candle["volume"] += size
         candle["last_timestamp"] = timestamp
+        self._telemetry_record_data_event(timestamp, candle.get("volume", 0.0))
         return self._build_event(candle, is_closed=False)
 
     # ------------------------------------------------------------------
@@ -389,10 +569,21 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 "interval": self.interval,
             }
         )
+        self._telemetry_record_closed_candle(
+            payload,
+            timestamp=candle.get("end") if isinstance(candle, Mapping) else None,
+        )
         try:
             await dispatcher(payload)
         except Exception:  # pragma: no cover - downstream failures
             self.logger.exception("Failed to dispatch closed candle for %s", self.symbol)
+            self._telemetry_log(
+                "Failed to dispatch closed candle",
+                level="ERROR",
+                tone="negative",
+                phase=self._PHASE_DISPATCH,
+                deduplicate=False,
+            )
 
     # ------------------------------------------------------------------
     def _build_event(
@@ -488,6 +679,11 @@ class CandleSubscriptionStrategy(BaseStrategy):
             self.symbol,
             self.interval,
         )
+        self._telemetry_update_phase_metrics(
+            self._PHASE_SUBSCRIPTION,
+            subscription_channel=request.channel,
+            event_pattern=pattern,
+        )
 
     # ------------------------------------------------------------------
     def _teardown_unified_subscription(self) -> None:
@@ -508,6 +704,16 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 self.logger.debug("Failed to cancel candle data subscription", exc_info=True)
         self._data_layer_subscription = None
         self._event_bus_token = None
+        self._telemetry_set_phase_status(
+            self._PHASE_SUBSCRIPTION,
+            status="disconnected",
+            status_code="stopped",
+        )
+        self._telemetry_log(
+            "Unified candle subscription torn down",
+            level="INFO",
+            tone="neutral",
+        )
 
     # ------------------------------------------------------------------
     def _handle_candle_event(self, envelope: EventEnvelope) -> None:
@@ -520,6 +726,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         normalised = self._normalise_candle(payload, is_closed=True)
         if normalised is None:
             return
+        self._telemetry_record_unified_candle(normalised)
         with self._candles_lock:
             self._candles.append(normalised)
         self._last_event_ts = envelope.ts_ns
@@ -569,6 +776,16 @@ class CandleSubscriptionStrategy(BaseStrategy):
             daemon=True,
         )
         self._subscription_retry_thread = thread
+        self._telemetry_set_phase_status(
+            self._PHASE_SUBSCRIPTION,
+            status="waiting",
+            status_code="retrying",
+        )
+        self._telemetry_log(
+            "Waiting for IBKR connection to restore candle subscription",
+            level="WARN",
+            tone="warning",
+        )
         thread.start()
 
     # ------------------------------------------------------------------
@@ -606,6 +823,16 @@ class CandleSubscriptionStrategy(BaseStrategy):
                         self.symbol,
                         self.interval,
                     )
+                    self._telemetry_set_phase_status(
+                        self._PHASE_SUBSCRIPTION,
+                        status="connected",
+                        status_code="subscribed",
+                    )
+                    self._telemetry_log(
+                        "Unified candle subscription restored",
+                        level="INFO",
+                        tone="positive",
+                    )
                     return
                 except DataSourceError as exc:
                     if not self._is_connection_unavailable_error(exc):
@@ -613,17 +840,272 @@ class CandleSubscriptionStrategy(BaseStrategy):
                             "Failed to restore candle subscription after reconnect: %s",
                             exc,
                         )
+                        self._telemetry_set_phase_status(
+                            self._PHASE_SUBSCRIPTION,
+                            status="failed",
+                            status_code="error",
+                        )
+                        self._telemetry_log(
+                            f"Failed to restore candle subscription: {exc}",
+                            level="ERROR",
+                            tone="negative",
+                        )
                         return
                 except Exception as exc:
                     self.logger.exception(
                         "Unexpected error while restoring candle subscription: %s",
                         exc,
                     )
+                    self._telemetry_set_phase_status(
+                        self._PHASE_SUBSCRIPTION,
+                        status="failed",
+                        status_code="error",
+                    )
+                    self._telemetry_log(
+                        "Unexpected error while restoring candle subscription",
+                        level="ERROR",
+                        tone="negative",
+                    )
                     return
             if self._subscription_retry_stop.wait(delay):
                 break
             delay = min(delay * 1.5, 30.0)
         self._subscription_retry_thread = None
+        self._telemetry_set_phase_status(
+            self._PHASE_SUBSCRIPTION,
+            status="waiting",
+            status_code="retrying",
+        )
+
+    # ------------------------------------------------------------------
+    def _reset_runtime_counters(self) -> None:
+        self._tick_count = 0
+        self._closed_candle_count = 0
+        self._last_tick_timestamp = None
+        self._current_candle_volume = 0.0
+        self._last_closed_timestamp = None
+        self._last_closed_volume = 0.0
+        self._last_closed_price = 0.0
+        self._last_runtime_status = None
+
+    # ------------------------------------------------------------------
+    def _telemetry(self) -> DomRuntimeTelemetryService | None:
+        return self.runtime_telemetry
+
+    def _telemetry_strategy_id(self) -> StrategyIdentifier:
+        identifier = getattr(self, "identifier", None)
+        if identifier is not None:
+            return identifier
+        symbol = (self.symbol or "").strip().upper() or "UNKNOWN"
+        interval = (self.interval or "").strip() or "1m"
+        return f"{self.name}:{symbol}:{interval}"
+
+    def _telemetry_start_session(self) -> None:
+        telemetry = self._telemetry()
+        if telemetry is None:
+            return
+        try:
+            telemetry.start_session(
+                self._telemetry_strategy_id(),
+                subscription_id=self.interval,
+                symbol=self.symbol or None,
+            )
+        except Exception:  # pragma: no cover - defensive
+            self.logger.exception("Failed to start telemetry session")
+
+    def _telemetry_stop_session(self, reason: str | None = None) -> None:
+        telemetry = self._telemetry()
+        if telemetry is None:
+            return
+        try:
+            telemetry.stop_session(self._telemetry_strategy_id(), reason=reason)
+        except KeyError:
+            return
+        except Exception:  # pragma: no cover - defensive
+            self.logger.exception("Failed to stop telemetry session")
+
+    def _telemetry_set_phase_status(
+        self,
+        phase: str,
+        *,
+        status: str | None,
+        status_code: str | None = None,
+        status_details: Mapping[str, Any] | None = None,
+        timestamp: datetime | None = None,
+    ) -> None:
+        telemetry = self._telemetry()
+        if telemetry is None:
+            return
+        try:
+            telemetry.set_phase_status(
+                self._telemetry_strategy_id(),
+                phase,
+                status=status,
+                status_code=status_code,
+                status_details=status_details,
+                timestamp=timestamp,
+            )
+        except KeyError:
+            return
+        except Exception:  # pragma: no cover - defensive
+            self.logger.exception("Failed to set telemetry phase status")
+
+    def _telemetry_update_phase_metrics(
+        self,
+        phase: str,
+        updates: Mapping[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        telemetry = self._telemetry()
+        if telemetry is None:
+            return
+        combined: dict[str, Any] = {}
+        if updates:
+            combined.update(dict(updates))
+        if kwargs:
+            combined.update(kwargs)
+        if not combined:
+            return
+        formatted = {
+            key: self._telemetry_format_value(value) for key, value in combined.items()
+        }
+        try:
+            telemetry.update_phase_metrics(
+                self._telemetry_strategy_id(), phase, formatted
+            )
+        except KeyError:
+            return
+        except Exception:  # pragma: no cover - defensive
+            self.logger.exception("Failed to update telemetry metrics")
+
+    def _telemetry_log(
+        self,
+        message: str,
+        *,
+        level: str = "INFO",
+        tone: str = "neutral",
+        phase: str | None = None,
+        deduplicate: bool = True,
+        details: Mapping[str, Any] | None = None,
+    ) -> None:
+        telemetry = self._telemetry()
+        if telemetry is None:
+            return
+        if phase is None and deduplicate and message == self._last_runtime_status:
+            return
+        try:
+            telemetry.log_event(
+                self._telemetry_strategy_id(),
+                message,
+                level=level,
+                tone=tone,
+                details=details,
+                phase=phase,
+            )
+            if phase is None:
+                self._last_runtime_status = message if deduplicate else None
+        except KeyError:
+            return
+        except Exception:  # pragma: no cover - defensive
+            self.logger.exception("Failed to log telemetry event")
+
+    def _telemetry_record_data_event(
+        self, timestamp: datetime | None, volume: float | int | None
+    ) -> None:
+        telemetry = self._telemetry()
+        if telemetry is None:
+            return
+        try:
+            normalised = telemetry.record_data_event(
+                self._telemetry_strategy_id(),
+                timestamp=timestamp,
+                subscription_id=self.interval,
+                symbol=self.symbol or None,
+            )
+        except KeyError:
+            return
+        except Exception:  # pragma: no cover - defensive
+            self.logger.exception("Failed to record candle telemetry data event")
+            return
+        self._tick_count += 1
+        self._last_tick_timestamp = normalised
+        self._current_candle_volume = float(volume or 0.0)
+        self._telemetry_set_phase_status(
+            self._PHASE_AGGREGATION,
+            status="receiving",
+            status_code="active",
+            timestamp=normalised,
+        )
+        self._telemetry_update_phase_metrics(
+            self._PHASE_AGGREGATION,
+            tick_count=self._tick_count,
+            last_tick_at=normalised,
+            last_volume=self._current_candle_volume,
+        )
+
+    def _telemetry_record_closed_candle(
+        self,
+        candle: Mapping[str, Any],
+        *,
+        timestamp: datetime | None = None,
+    ) -> None:
+        telemetry = self._telemetry()
+        if telemetry is None:
+            return
+        ts = timestamp or self._maybe_parse_timestamp(
+            candle.get("end") or candle.get("close_time")
+        )
+        volume = _coerce_float(candle.get("volume"), default=0.0)
+        close_price = _coerce_float(candle.get("close"), default=0.0)
+        self._closed_candle_count += 1
+        self._last_closed_timestamp = ts
+        self._last_closed_volume = volume
+        self._last_closed_price = close_price
+        self._telemetry_set_phase_status(
+            self._PHASE_DISPATCH,
+            status="dispatching",
+            status_code="active",
+            timestamp=ts,
+        )
+        self._telemetry_update_phase_metrics(
+            self._PHASE_DISPATCH,
+            candle_count=self._closed_candle_count,
+            last_candle_end=ts,
+            last_volume=volume,
+            last_close=close_price,
+        )
+
+    def _telemetry_record_unified_candle(
+        self, candle: Mapping[str, Any]
+    ) -> None:
+        timestamp = self._maybe_parse_timestamp(
+            candle.get("end") or candle.get("close_time") or candle.get("start")
+        )
+        self._telemetry_record_data_event(timestamp, candle.get("volume"))
+        self._telemetry_record_closed_candle(candle, timestamp=timestamp)
+
+    @staticmethod
+    def _telemetry_format_value(value: Any) -> Any:
+        if isinstance(value, datetime):
+            if value.tzinfo is None:
+                value = value.replace(tzinfo=timezone.utc)
+            else:
+                value = value.astimezone(timezone.utc)
+            return value.isoformat()
+        return value
+
+    @staticmethod
+    def _maybe_parse_timestamp(value: Any) -> datetime | None:
+        if value is None:
+            return None
+        if isinstance(value, datetime):
+            if value.tzinfo is None:
+                return value.replace(tzinfo=timezone.utc)
+            return value.astimezone(timezone.utc)
+        try:
+            return _parse_timestamp(value)
+        except Exception:  # pragma: no cover - defensive
+            return None
 
     # ------------------------------------------------------------------
     def _run_coro(self, coro: Awaitable[Any]) -> Any:
