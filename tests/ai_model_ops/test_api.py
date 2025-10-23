@@ -1,0 +1,175 @@
+"""Tests for the AI Model Ops FastAPI router."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from src.ai_model_ops import router
+from src.ai_model_ops.dependencies import get_event_publisher, get_news_model_catalog
+
+
+def _create_app() -> FastAPI:
+    app = FastAPI()
+    app.include_router(router)
+    return app
+
+
+def _reset_catalog() -> None:
+    get_news_model_catalog().clear()
+
+
+def test_create_training_job_accepts_request() -> None:
+    app = _create_app()
+    client = TestClient(app)
+
+    _reset_catalog()
+
+    start_at = datetime.now(tz=timezone.utc) - timedelta(days=30)
+    end_at = datetime.now(tz=timezone.utc)
+
+    payload = {
+        "symbol": "AAPL",
+        "timeframe": "1d",
+        "start_at": start_at.isoformat(),
+        "end_at": end_at.isoformat(),
+        "features": ["ohlcv", "technical"],
+    }
+
+    response = client.post("/ai-model-ops/train_jobs", json=payload)
+    assert response.status_code == 202
+    data = response.json()
+    assert data["status"] == "accepted"
+    assert "job_id" in data
+
+    event_publisher = get_event_publisher()
+    events = list(event_publisher.events)
+    assert any(channel == "ai_model_ops.result" for channel, _ in events)
+
+
+def test_create_optimize_job_records_event() -> None:
+    app = _create_app()
+    client = TestClient(app)
+
+    _reset_catalog()
+    payload = {
+        "base_job_id": "job-123",
+        "search_space": {"algorithm": "bayesian", "parameters": {"lr": [0.1, 0.2]}}
+    }
+
+    response = client.post("/ai-model-ops/optimize_jobs", json=payload)
+    assert response.status_code == 202
+    data = response.json()
+    assert data["status"] == "accepted"
+    assert "job_id" in data
+
+    status_response = client.get(f"/ai-model-ops/jobs/{data['job_id']}")
+    assert status_response.status_code == 200
+    status_payload = status_response.json()
+    assert status_payload["job_type"] == "optimize"
+
+
+def test_activate_model_publishes_event() -> None:
+    app = _create_app()
+    client = TestClient(app)
+
+    _reset_catalog()
+    response = client.post(
+        "/ai-model-ops/models/trend-model/v1/activate",
+        json={"reason": "promote best score"},
+    )
+    assert response.status_code == 202
+
+    event_publisher = get_event_publisher()
+    events = list(event_publisher.events)
+    assert any(
+        channel == "ai_model_ops.result" and payload.get("status") == "activated"
+        for channel, payload in events
+    )
+
+
+def _register_sample_news_model(client: TestClient) -> str:
+    payload = {
+        "version": "news-v1",
+        "metrics": {"accuracy": 0.92},
+        "artifact_path": "/tmp/news-v1",
+        "metadata": {
+            "embedding_dimension": 128,
+            "score_min": 0,
+            "score_max": 1,
+            "latency_ms": 180,
+        },
+    }
+    response = client.post("/ai-model-ops/news-models/register", json=payload)
+    assert response.status_code == 201
+    data = response.json()
+    assert data["model_id"] == "news-v1"
+    assert data["active"] is True
+    return payload["version"]
+
+
+def test_register_and_list_news_models() -> None:
+    app = _create_app()
+    client = TestClient(app)
+
+    _reset_catalog()
+    _register_sample_news_model(client)
+
+    list_response = client.get("/ai-model-ops/news-models")
+    assert list_response.status_code == 200
+    payload = list_response.json()
+    assert payload["active_version"] == "news-v1"
+    assert payload["models"]
+    assert payload["models"][0]["id"] == "news-v1"
+
+
+def test_training_job_defaults_to_active_news_model() -> None:
+    app = _create_app()
+    client = TestClient(app)
+
+    _reset_catalog()
+    _register_sample_news_model(client)
+
+    start_at = datetime.now(tz=timezone.utc) - timedelta(days=7)
+    end_at = datetime.now(tz=timezone.utc)
+    response = client.post(
+        "/ai-model-ops/train_jobs",
+        json={
+            "symbol": "BTC-USDT",
+            "timeframe": "4h",
+            "start_at": start_at.isoformat(),
+            "end_at": end_at.isoformat(),
+            "features": ["ohlcv"],
+            "fusion": {"enable_news_features": True},
+        },
+    )
+    assert response.status_code == 202
+    job_id = response.json()["job_id"]
+    status_response = client.get(f"/ai-model-ops/jobs/{job_id}")
+    assert status_response.status_code == 200
+    detail = status_response.json().get("detail", {})
+    fusion = detail.get("fusion", {})
+    assert fusion.get("news_model_version") == "news-v1"
+
+
+def test_training_job_rejects_unknown_news_model() -> None:
+    app = _create_app()
+    client = TestClient(app)
+
+    _reset_catalog()
+    start_at = datetime.now(tz=timezone.utc) - timedelta(days=7)
+    end_at = datetime.now(tz=timezone.utc)
+    response = client.post(
+        "/ai-model-ops/train_jobs",
+        json={
+            "symbol": "BTC-USDT",
+            "timeframe": "4h",
+            "start_at": start_at.isoformat(),
+            "end_at": end_at.isoformat(),
+            "features": ["ohlcv"],
+            "fusion": {"enable_news_features": True, "news_model_version": "missing"},
+        },
+    )
+    assert response.status_code == 400
