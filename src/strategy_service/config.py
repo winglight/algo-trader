@@ -353,10 +353,14 @@ def load_strategy_service_settings(
     )
     if market_data_bar_channel is None:
         market_data_bar_channel = defaults.market_data_bar_channel
-    market_data_rest_base_url = env_map.get(
-        "STRATEGY_MARKET_DATA_BASE_URL",
-        defaults.market_data_rest_base_url or "",
-    ) or None
+    market_data_rest_base_url_raw = _coerce_optional_str(
+        env_map.get("STRATEGY_MARKET_DATA_BASE_URL")
+    )
+    if market_data_rest_base_url_raw is None:
+        market_data_rest_base_url_raw = defaults.market_data_rest_base_url
+    market_data_rest_base_url = (
+        market_data_rest_base_url_raw.rstrip("/") if market_data_rest_base_url_raw else None
+    )
     market_data_rest_timeout_raw = env_map.get("STRATEGY_MARKET_DATA_TIMEOUT")
     market_data_rest_timeout = _coerce_optional_float(
         market_data_rest_timeout_raw,
