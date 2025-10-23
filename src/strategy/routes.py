@@ -955,8 +955,11 @@ async def delete_strategy(strategy_id: int, request: Request) -> dict[str, Any]:
     with suppress(StrategyRegistrationError):
         manager.unregister(runtime_name)
 
-    # Delete from database
+    # Delete risk settings and strategy from database
     if repository:
+        risk_repository = _get_risk_repository(request)
+        if risk_repository is not None:
+            await risk_repository.delete(strategy_id)
         await repository.delete(strategy_id)
 
     return {"message": f"Strategy '{runtime_name}' deleted successfully"}
