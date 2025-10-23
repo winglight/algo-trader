@@ -6,7 +6,6 @@ import math
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Optional
-from src.strategy.types import StrategyIdentifier
 from .candle import CandleSubscriptionStrategy
 
 DEFAULT_FUTURE_TICKS: Mapping[str, float] = {
@@ -40,7 +39,7 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy):
     """Buy when price pulls back to support but momentum/flow turn positive."""
 
     name: str = "Buy The Dip"
-    identifier: StrategyIdentifier = "buy_the_dip"
+    strategy_type = "buy_the_dip"
     description: str = (
         "当价格回踩短期均线且动量指标恢复向上时自动买入，结合成交量差确认买盘"
     )
