@@ -61,8 +61,6 @@ class TestDom1(DomStrategy):
     """Optimiser-generated DOM strategy leveraging :class:`DomStrategy`."""
 
     name: str = "Test DOM 1"
-    identifier: StrategyIdentifier = "test_dom_1"
-    strategy_type: str = "test_dom_1"
     description: str = "Auto generated DOM optimizer strategy"
     file_path: str = "src/strategies/test_dom_1.py"
 
