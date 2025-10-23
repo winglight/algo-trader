@@ -2,7 +2,11 @@ import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent } from 'react';
 import { formatDailyPnl, formatDailyTrades, getStrategyDailyStats } from '@features/strategies/utils/dailyStats';
 import PanelCard, { PanelAction } from './PanelCard';
 import styles from './StrategiesPanel.module.css';
-import type { StrategyItem } from '../types';
+import type {
+  StrategyItem,
+  StrategyMetricsSnapshot,
+  StrategyPerformanceSnapshot
+} from '../types';
 
 interface StrategiesPanelProps {
   strategies: StrategyItem[];
@@ -11,6 +15,8 @@ interface StrategiesPanelProps {
   onToggle: (strategy: StrategyItem) => void;
   onCreate: () => void;
   onRefresh?: () => void;
+  metricsById?: Record<string, StrategyMetricsSnapshot | null | undefined>;
+  performanceById?: Record<string, StrategyPerformanceSnapshot | null | undefined>;
 }
 
 const statusClassMap: Record<StrategyItem['status'], string> = {
@@ -39,7 +45,9 @@ function StrategiesPanel({
   onEdit,
   onToggle,
   onCreate,
-  onRefresh
+  onRefresh,
+  metricsById,
+  performanceById
 }: StrategiesPanelProps) {
   const actions: PanelAction[] = [
     { label: '新增', onClick: onCreate, variant: 'primary' },
@@ -55,7 +63,10 @@ function StrategiesPanel({
           {strategies.map((strategy) => {
             const statusClass = statusClassMap[strategy.status];
             const statusLabel = statusLabelMap[strategy.status];
-            const { dailyPnl, dailyTrades } = getStrategyDailyStats(strategy);
+            const { dailyPnl, dailyTrades } = getStrategyDailyStats(strategy, {
+              metrics: metricsById?.[strategy.id],
+              performance: performanceById?.[strategy.id]
+            });
             const pnlClass =
               dailyPnl === null
                 ? ''
