@@ -241,12 +241,11 @@ def _normalise_index_future_exchange(symbol: str, exchange: str | None) -> str:
 
     normalised_exchange = (exchange or "").upper()
     if symbol.upper() in _INDEX_FUTURE_SYMBOLS:
-        if normalised_exchange in {"", "SMART", "CME", "GLOBEX"}:
-            # Interactive Brokers expects the CME venue for equity index
-            # futures even though they route through GLOBEX. Normalise to the
-            # exchange code traders configure (CME) so downstream routing can
-            # remain explicit when required.
-            return "CME"
+        if normalised_exchange in {"", "SMART"}:
+            # Interactive Brokers rejects SMART routing for equity index
+            # futures. When callers do not supply an explicit venue fall back
+            # to the direct GLOBEX exchange to keep the request valid.
+            return "GLOBEX"
     return normalised_exchange
 
 
