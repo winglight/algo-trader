@@ -143,7 +143,9 @@ def test_unified_subscription_loads_history_and_handles_events(monkeypatch):
 
         assert strategy.start() is True
         assert manager.history_calls
+        assert all(request.channel == "market.candle" for request in manager.history_calls)
         assert manager.subscribe_calls
+        assert all(request.channel == "market.candle" for request in manager.subscribe_calls)
         candles = strategy.get_candles()
         assert len(candles) == 1
         assert candles[0]["is_closed"] is True
