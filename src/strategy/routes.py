@@ -4,8 +4,12 @@ from __future__ import annotations
 
 from contextlib import suppress
 from datetime import datetime, timezone
+import inspect
+import json
 import logging
+from importlib import import_module
 from pathlib import Path
+from types import ModuleType
 from typing import Any, Iterable, Mapping
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
@@ -29,8 +33,189 @@ from ..server.market_data import (
     MarketDataServiceResponseError,
     MarketDataServiceUnavailable,
 )
+from src.strategies.candle import CandleSubscriptionStrategy
+from src.strategies.dom import DOMSubscriptionStrategy
 
 __all__ = ["router", "include_routes"]
+
+
+LOGGER = logging.getLogger(__name__)
+
+_CANDLE_BASE_NAME = CandleSubscriptionStrategy.__name__
+_CANDLE_BASE_PATH = (
+    f"{CandleSubscriptionStrategy.__module__}.{CandleSubscriptionStrategy.__name__}"
+)
+_DOM_BASE_NAME = DOMSubscriptionStrategy.__name__
+_DOM_BASE_PATH = f"{DOMSubscriptionStrategy.__module__}.{DOMSubscriptionStrategy.__name__}"
+
+
+def _is_metadata_serializable(metadata: Mapping[str, Any]) -> bool:
+    try:
+        json.dumps(metadata)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def _safe_import_module(name: str) -> ModuleType | None:
+    try:
+        return import_module(name)
+    except Exception:  # pragma: no cover - defensive logging
+        LOGGER.exception("Failed to import strategy module '%s'", name)
+        return None
+
+
+def _instantiate_strategy_class(cls: type[BaseStrategy]) -> BaseStrategy | None:
+    try:
+        return cls()  # type: ignore[call-arg]
+    except TypeError:
+        try:
+            return cls(name=getattr(cls, "name", cls.__name__))  # type: ignore[call-arg]
+        except Exception:
+            LOGGER.exception("Failed to instantiate strategy %s", cls.__qualname__)
+            return None
+    except Exception:
+        LOGGER.exception("Failed to instantiate strategy %s", cls.__qualname__)
+        return None
+
+
+def _resolve_base_metadata(cls: type[BaseStrategy]) -> tuple[str, str] | None:
+    if issubclass(cls, CandleSubscriptionStrategy):
+        return _CANDLE_BASE_NAME, _CANDLE_BASE_PATH
+    if issubclass(cls, DOMSubscriptionStrategy):
+        return _DOM_BASE_NAME, _DOM_BASE_PATH
+    return None
+
+
+def _normalise_schedule_metadata(schedule: Any) -> dict[str, Any] | None:
+    if schedule is None:
+        return None
+    skip_weekends = getattr(schedule, "skip_weekends", None)
+    describe = getattr(schedule, "describe", None)
+    windows: list[dict[str, Any]] = []
+    if callable(describe):
+        try:
+            windows = list(describe())
+        except Exception:  # pragma: no cover - defensive logging
+            LOGGER.exception("Failed to describe strategy schedule")
+            windows = []
+    return {
+        "skip_weekends": bool(skip_weekends) if skip_weekends is not None else None,
+        "windows": windows,
+    }
+
+
+def _strategy_metadata_for_module(
+    module: ModuleType, relative_path: str, package: str
+) -> dict[str, Any] | None:
+    expected_suffix = relative_path.replace("\\", "/")
+    module_prefix = package.rstrip(".")
+    expected_full = expected_suffix
+    if module_prefix:
+        expected_full = f"{module_prefix.replace('.', '/')}/{expected_suffix}"
+
+    candidates: list[tuple[int, dict[str, Any]]] = []
+
+    for _, cls in inspect.getmembers(module, inspect.isclass):
+        if cls is BaseStrategy or not issubclass(cls, BaseStrategy):
+            continue
+        if cls.__module__ != module.__name__:
+            continue
+        base_info = _resolve_base_metadata(cls)
+        if base_info is None:
+            continue
+
+        metadata: dict[str, Any] = {
+            "class_name": cls.__name__,
+            "qualified_name": f"{cls.__module__}.{cls.__name__}",
+            "base_class": base_info[0],
+            "base_class_path": base_info[1],
+            "strategy_type": getattr(cls, "strategy_type", None),
+            "strategy_name": getattr(cls, "name", None),
+            "file_path": None,
+            "description": None,
+            "parameters": [],
+            "schedule": None,
+            "summary_points": None,
+        }
+
+        score = 0
+        instance = _instantiate_strategy_class(cls)
+        if instance is not None:
+            metadata["strategy_name"] = getattr(instance, "name", metadata["strategy_name"])
+            metadata["description"] = getattr(instance, "description", None)
+            strategy_type = getattr(instance, "strategy_type", None)
+            if strategy_type:
+                metadata["strategy_type"] = strategy_type
+            file_path = getattr(instance, "file_path", None)
+            if isinstance(file_path, str):
+                normalised = file_path.replace("\\", "/")
+                metadata["file_path"] = normalised
+                if normalised == expected_full:
+                    score += 6
+                elif normalised.endswith(expected_suffix):
+                    score += 4
+            try:
+                parameters = instance.describe_parameters()
+            except Exception:  # pragma: no cover - defensive logging
+                LOGGER.exception("Failed to describe parameters for %s", cls.__qualname__)
+                parameters = []
+            metadata["parameters"] = parameters or []
+            schedule = getattr(getattr(instance, "runtime_config", None), "schedule", None)
+            normalised_schedule = _normalise_schedule_metadata(schedule)
+            if normalised_schedule:
+                metadata["schedule"] = normalised_schedule
+            summary_points = getattr(instance, "summary_points", None)
+            if summary_points:
+                try:
+                    metadata["summary_points"] = list(summary_points)
+                except TypeError:
+                    metadata["summary_points"] = None
+        else:
+            description = getattr(cls, "description", None)
+            if isinstance(description, str) and description.strip():
+                metadata["description"] = description
+
+        if metadata["description"]:
+            score += 2
+
+        class_hint = cls.__name__.lower()
+        if expected_suffix.endswith(".py") and expected_suffix[:-3].endswith(class_hint):
+            score += 1
+        if metadata["parameters"]:
+            score += 1
+
+        if not _is_metadata_serializable(metadata):
+            continue
+
+        candidates.append((score, metadata))
+
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates[0][1]
+
+
+def _resolve_strategy_file_metadata(
+    module: str, relative: Path, package: str
+) -> dict[str, Any] | None:
+    module_obj = _safe_import_module(module)
+    if module_obj is None:
+        return None
+    metadata = _strategy_metadata_for_module(module_obj, relative.as_posix(), package)
+    if metadata is None:
+        return None
+    return metadata
+
+
+def _module_name_from_relative(relative: Path, package: str) -> str:
+    package = package.rstrip(".")
+    module_parts = [part for part in relative.with_suffix("").parts if part]
+    if package and module_parts:
+        return ".".join((package, *module_parts))
+    if package and not module_parts:
+        return package
+    return ".".join(module_parts)
 
 
 system_router = APIRouter(tags=["system"])
@@ -484,7 +669,6 @@ def _resolve_strategy_root(settings) -> Path:
 def _normalise_strategy_files(root: Path, package: str) -> list[dict[str, Any]]:
     if not root.exists():
         return []
-    package = package.rstrip(".")
     files: list[dict[str, Any]] = []
     for path in sorted(root.rglob("*.py")):
         if not path.is_file():
@@ -494,16 +678,64 @@ def _normalise_strategy_files(root: Path, package: str) -> list[dict[str, Any]]:
         if any(part.startswith(".") for part in path.parts):
             continue
         relative = path.relative_to(root)
-        module_parts = [part for part in relative.with_suffix("").parts if part]
-        module = ".".join([part for part in (package, *module_parts) if part])
+        module = _module_name_from_relative(relative, package)
+        metadata = _resolve_strategy_file_metadata(module, relative, package)
         files.append(
             {
                 "path": relative.as_posix(),
                 "name": relative.stem,
                 "module": module,
+                "metadata": metadata,
             }
         )
     return files
+
+
+def _load_strategy_file_metadata(
+    request: Request, file_path: str | None
+) -> dict[str, Any] | None:
+    if not file_path:
+        return None
+    normalised_path = _normalise_file_path(file_path)
+    if not normalised_path:
+        return None
+    settings = _get_settings(request)
+    root = _resolve_strategy_root(settings)
+    package = getattr(settings, "strategy_package", "src.strategies")
+    files = _normalise_strategy_files(root, package)
+    if not files:
+        return None
+    lookup = {entry.get("path"): entry for entry in files if isinstance(entry, Mapping)}
+
+    entry = lookup.get(normalised_path)
+    if entry is None:
+        candidates: list[str] = []
+        path_obj = Path(normalised_path)
+        if path_obj.is_absolute():
+            with suppress(ValueError):
+                candidates.append(path_obj.relative_to(root).as_posix())
+        package_prefix = package.replace(".", "/").strip("/")
+        if package_prefix and normalised_path.startswith(package_prefix + "/"):
+            candidates.append(normalised_path[len(package_prefix) + 1 :])
+        candidates.append(path_obj.name)
+        for candidate in candidates:
+            candidate = candidate.lstrip("./")
+            if not candidate:
+                continue
+            entry = lookup.get(candidate)
+            if entry is not None:
+                break
+        if entry is None:
+            suffix = path_obj.name
+            for file_entry in files:
+                path_value = file_entry.get("path")
+                if isinstance(path_value, str) and path_value.endswith(suffix):
+                    entry = file_entry
+                    if entry.get("metadata"):
+                        break
+    if entry is None:
+        return None
+    return entry.get("metadata")
 
 
 def _snapshot_parameters(strategy: BaseStrategy) -> dict[str, Any]:
@@ -789,6 +1021,15 @@ async def create_strategy(request: Request, payload: StrategyCreatePayload) -> d
     resources = _get_resources(request)
 
     config = payload.to_config()
+    if (not config.description or not str(config.description).strip()) and config.file_path:
+        metadata = _load_strategy_file_metadata(request, config.file_path)
+        description = None
+        if isinstance(metadata, Mapping):
+            description = metadata.get("description")
+        if isinstance(description, str):
+            description_text = description.strip()
+            if description_text:
+                config.description = description_text
     try:
         strategy = registry.create_instance(config)
     except StrategyRegistrationError as exc:
@@ -838,6 +1079,15 @@ async def update_strategy(
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
     config = payload.to_config()
+    if (not config.description or not str(config.description).strip()) and config.file_path:
+        metadata = _load_strategy_file_metadata(request, config.file_path)
+        description = None
+        if isinstance(metadata, Mapping):
+            description = metadata.get("description")
+        if isinstance(description, str):
+            description_text = description.strip()
+            if description_text:
+                config.description = description_text
     try:
         strategy = registry.create_instance(config)
     except StrategyRegistrationError as exc:
