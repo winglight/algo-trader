@@ -286,7 +286,7 @@ def test_default_contract_factory_routes_futures_through_primary_exchange(
     market_data_service_settings_factory,
 ) -> None:
     settings = market_data_service_settings_factory(
-        {"MARKET_DATA_DEFAULT_FUTURE_EXCHANGE": "CME"}
+        {"MARKET_DATA_DEFAULT_FUTURE_EXCHANGE": "GLOBEX"}
     )
     service = MarketDataService(settings)
     config = MarketDataSubscription(
@@ -298,7 +298,7 @@ def test_default_contract_factory_routes_futures_through_primary_exchange(
 
     contract = service._default_contract_factory(config)
 
-    assert contract.exchange == "CME"
+    assert contract.exchange == "GLOBEX"
     # When we normalise futures away from SMART we should not force an invalid
     # primary exchange; leave it unset so IB can determine the venue.
     assert contract.primaryExchange in {"", None}
@@ -308,7 +308,7 @@ def test_default_contract_factory_respects_existing_primary_exchange(
     market_data_service_settings_factory,
 ) -> None:
     settings = market_data_service_settings_factory(
-        {"MARKET_DATA_DEFAULT_FUTURE_EXCHANGE": "CME"}
+        {"MARKET_DATA_DEFAULT_FUTURE_EXCHANGE": "GLOBEX"}
     )
     service = MarketDataService(settings)
     config = MarketDataSubscription(
@@ -316,27 +316,27 @@ def test_default_contract_factory_respects_existing_primary_exchange(
         sec_type="FUT",
         exchange="SMART",
         currency="USD",
-        metadata={"primary_exchange": "CME"},
+        metadata={"primary_exchange": "GLOBEX"},
     )
 
     contract = service._default_contract_factory(config)
 
-    assert contract.exchange == "CME"
-    # metadata should win so we keep CME instead of overriding with SMART
-    assert contract.primaryExchange == "CME"
+    assert contract.exchange == "GLOBEX"
+    # metadata should win so we keep GLOBEX instead of overriding with SMART
+    assert contract.primaryExchange == "GLOBEX"
 
 
 def test_default_contract_factory_ignores_root_local_symbol_for_futures(
     market_data_service_settings_factory,
 ) -> None:
     settings = market_data_service_settings_factory(
-        {"MARKET_DATA_DEFAULT_FUTURE_EXCHANGE": "CME"}
+        {"MARKET_DATA_DEFAULT_FUTURE_EXCHANGE": "GLOBEX"}
     )
     service = MarketDataService(settings)
     config = MarketDataSubscription(
         symbol="MNQ",
         sec_type="FUT",
-        exchange="CME",
+        exchange="GLOBEX",
         currency="USD",
         local_symbol="mnq",  # user provided root symbol instead of month code
     )
@@ -384,7 +384,7 @@ def test_default_contract_factory_promotes_index_future_symbol(
     market_data_service_settings_factory,
 ) -> None:
     settings = market_data_service_settings_factory(
-        {"MARKET_DATA_DEFAULT_FUTURE_EXCHANGE": "CME"}
+        {"MARKET_DATA_DEFAULT_FUTURE_EXCHANGE": "GLOBEX"}
     )
     service = MarketDataService(settings)
     config = MarketDataSubscription(
@@ -397,8 +397,8 @@ def test_default_contract_factory_promotes_index_future_symbol(
 
     assert isinstance(contract, Future)
     assert config.sec_type == "FUT"
-    assert contract.exchange == "CME"
-    assert config.exchange == "CME"
+    assert contract.exchange == "GLOBEX"
+    assert config.exchange == "GLOBEX"
     assert config.currency == "USD"
     assert contract.lastTradeDateOrContractMonth
 
@@ -451,7 +451,7 @@ async def test_upsert_subscription_infers_future_identifier(
 
     assert sub_id == "MNQ"
     assert subscription.sec_type == "FUT"
-    assert subscription.exchange == "CME"
+    assert subscription.exchange == "GLOBEX"
     assert subscription.currency == "USD"
     assert isinstance(subscription.contract, Future)
 
@@ -1701,7 +1701,7 @@ async def test_default_contract_factory_normalises_index_future_routing(
     market_data_service_settings_factory,
 ) -> None:
     settings = market_data_service_settings_factory(
-        {"MARKET_DATA_DEFAULT_FUTURE_EXCHANGE": "CME"}
+        {"MARKET_DATA_DEFAULT_FUTURE_EXCHANGE": "GLOBEX"}
     )
     fake_ib = FakeIBClient()
     service = MarketDataService(settings, ib_client_factory=lambda: fake_ib)
@@ -1720,9 +1720,32 @@ async def test_default_contract_factory_normalises_index_future_routing(
     contract = service._default_contract_factory(config)
 
     assert isinstance(contract, Future)
-    assert contract.exchange == "CME"
+    assert contract.exchange == "GLOBEX"
     assert getattr(contract, "primaryExchange", "") in {"", None}
     assert contract.lastTradeDateOrContractMonth == "20251219"
+
+
+def test_default_contract_factory_keeps_globex_for_micro_index_futures(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {"MARKET_DATA_DEFAULT_FUTURE_EXCHANGE": "GLOBEX"}
+    )
+    service = MarketDataService(settings)
+    config = MarketDataSubscription(
+        symbol="MES",
+        sec_type="FUT",
+        exchange="GLOBEX",
+        currency="USD",
+        enable_dom=False,
+        enable_bars=False,
+    )
+
+    contract = service._default_contract_factory(config)
+
+    assert isinstance(contract, Future)
+    assert contract.exchange == "GLOBEX"
+    assert config.exchange == "GLOBEX"
 
 
 def test_format_ib_timestamp_converts_to_utc() -> None:
