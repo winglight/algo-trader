@@ -704,6 +704,7 @@ def create_app(
             settings = _merge_settings_with_discovery(settings, discovered_services)
             app.state.settings = settings
             _configure_websocket_topics()
+            _configure_auth_state()
 
         if deferred_managed_refresh:
             try:
@@ -723,6 +724,7 @@ def create_app(
                     settings = replace(settings, managed_services=merged_bootstrap_async)
                     app.state.settings = settings
                     _configure_websocket_topics()
+                    _configure_auth_state()
                 if merged_bootstrap_async:
                     service_registry.register_from_config(merged_bootstrap_async)
             finally:
@@ -830,7 +832,13 @@ def create_app(
         allowed_topics.add("notifications")
         hub.set_allowed_topics(allowed_topics or None)
 
+    def _configure_auth_state() -> None:
+        app.state.auth_optional = bool(settings.allow_anonymous_access)
+        app.state.anonymous_username = settings.anonymous_username
+        app.state.anonymous_roles = tuple(settings.anonymous_roles)
+
     _configure_websocket_topics()
+    _configure_auth_state()
     app.state.websocket_hub = hub
     resources.websocket_hub = hub
 
@@ -903,6 +911,7 @@ def create_app(
         if merged_dynamic != settings.managed_services:
             settings = replace(settings, managed_services=merged_dynamic)
             app.state.settings = settings
+            _configure_auth_state()
         if merged_dynamic:
             service_registry.register_from_config(merged_dynamic)
 
@@ -1100,6 +1109,7 @@ def create_app(
             poll_enabled = not redis_forwarding_available
             settings = replace(settings, enable_market_data_polling=poll_enabled)
             app.state.settings = settings
+            _configure_auth_state()
 
         should_start_polling = (not redis_forwarding_available) or poll_enabled
 
@@ -1198,16 +1208,17 @@ def create_app(
     )
 
     app.add_middleware(RequestIdMiddleware)
-    app.add_middleware(
-        AuthMiddleware,
-        secret=settings.jwt_secret,
-        exempt_paths=(
-            "/auth/login",
-            "/login",
-            "/logout",
-            "/healthz",
-        ),
-    )
+    if not settings.allow_anonymous_access:
+        app.add_middleware(
+            AuthMiddleware,
+            secret=settings.jwt_secret,
+            exempt_paths=(
+                "/auth/login",
+                "/login",
+                "/logout",
+                "/healthz",
+            ),
+        )
 
     if settings.cors_enabled:
         allow_origin_regex = None
