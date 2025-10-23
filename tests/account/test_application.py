@@ -619,6 +619,54 @@ async def test_subscribe_endpoint_degrades_when_redis_publish_fails(
 
 
 @pytest.mark.anyio("asyncio")
+async def test_subscribe_endpoint_degrades_when_snapshot_times_out(
+    account_settings_factory,
+) -> None:
+    account_id = "DU000001"
+
+    class SlowIBClient(DummyIBClient):
+        async def get_account_summary(self) -> list[AccountSummaryItem]:
+            await asyncio.sleep(0.2)
+            return await super().get_account_summary()
+
+        async def get_positions(self) -> list[PositionItem]:
+            await asyncio.sleep(0.2)
+            return await super().get_positions()
+
+    slow_client = SlowIBClient(
+        _build_summary(account_id),
+        _build_positions(account_id),
+    )
+
+    resources = AccountServiceResources(
+        redis_manager=DummyRedisManager(),
+        ib_client_factory=lambda: slow_client,  # type: ignore[arg-type]
+    )
+    settings = account_settings_factory(
+        {
+            "ACCOUNT_CORS_ENABLED": False,
+            "ACCOUNT_PUBLISH_ON_STARTUP": False,
+            "ACCOUNT_SUBSCRIPTION_SNAPSHOT_TIMEOUT": 0.05,
+        }
+    )
+
+    app = create_app(settings=settings, resources=resources)
+
+    with TestClient(app) as client:
+        start = time.perf_counter()
+        response = client.post("/account/subscribe")
+        duration = time.perf_counter() - start
+
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["status"] == "degraded"
+        assert payload["subscriptions"] == 1
+        assert duration < 0.2
+
+        unsubscribe = client.post("/account/unsubscribe")
+        assert unsubscribe.status_code == 200
+
+@pytest.mark.anyio("asyncio")
 async def test_positions_endpoint_applies_normalization_rules(
     account_settings_factory,
 ) -> None:

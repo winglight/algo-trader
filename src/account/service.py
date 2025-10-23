@@ -472,10 +472,32 @@ class AccountDataService:
         return account_snapshot, position_snapshots
 
     async def subscribe(self) -> dict[str, Any]:
-        account, positions = await self.get_positions_snapshot(refresh=False)
+        snapshot_timeout = max(
+            0.1, float(self._settings.subscription_snapshot_timeout)
+        )
+        snapshot: tuple[AccountSnapshot, tuple[PositionSnapshot, ...]] | None = None
+        snapshot_warning: str | None = None
+        try:
+            snapshot = await asyncio.wait_for(
+                self.get_positions_snapshot(refresh=False),
+                timeout=snapshot_timeout,
+            )
+        except asyncio.TimeoutError:
+            snapshot_warning = (
+                f"Timed out retrieving initial account snapshot after {snapshot_timeout:.2f}s"
+            )
+        except AccountDataUnavailable as exc:
+            snapshot_warning = str(exc)
+        except Exception as exc:  # pragma: no cover - defensive logging
+            snapshot_warning = f"Unexpected error retrieving account snapshot: {exc}"
+            LOGGER.exception(
+                "Unexpected error while preparing initial account snapshot during subscribe"
+            )
+
         scheduler_to_start: _SubscriptionScheduler | None = None
         async with self._subscription_lock:
             self._subscription_count += 1
+            current_subscriptions = self._subscription_count
             if self._scheduler is not None:
                 if not self._scheduler.is_running:
                     scheduler_to_start = self._scheduler
@@ -485,13 +507,24 @@ class AccountDataService:
         if scheduler_to_start is not None:
             await scheduler_to_start.start()
         await self._queue_event("subscribe")
-        await self._publish(account, positions)
+
+        if snapshot is not None:
+            account, positions = snapshot
+            await self._publish(account, positions)
+        elif snapshot_warning is not None:
+            LOGGER.warning(
+                "Initial account snapshot unavailable during subscribe: %s",
+                snapshot_warning,
+            )
+
         status = "subscribed"
-        if self._redis_manager is not None and self._pubsub is None:
+        if snapshot is None or (
+            self._redis_manager is not None and self._pubsub is None
+        ):
             status = "degraded"
         return {
             "status": status,
-            "subscriptions": self._subscription_count,
+            "subscriptions": current_subscriptions,
         }
 
     async def unsubscribe(self) -> dict[str, Any]:
@@ -864,4 +897,3 @@ class AccountDataService:
             )
             self._ib_client = client
         return self._ib_client
-
