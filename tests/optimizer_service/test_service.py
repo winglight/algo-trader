@@ -202,7 +202,22 @@ async def test_submit_job_chunks_large_parameter_space() -> None:
         assert len(payload.get("combinations", [])) <= 2
         assert payload.get("combination_start") is not None
         assert payload.get("combination_stop") is not None
+        assert payload.get("combination_end") == payload.get("combination_stop")
+        assert payload.get("chunk_id")
         assert payload.get("metadata", {}).get("_chunks", {}).get("count") == 2
+        tasks_meta = (
+            payload.get("metadata", {})
+            .get("_chunks", {})
+            .get("tasks", {})
+        )
+        chunk_key = str(payload.get("chunk_index"))
+        assert chunk_key in tasks_meta
+        task_entry = tasks_meta[chunk_key]
+        assert task_entry.get("status") == "queued"
+        assert task_entry.get("combination_start") == payload.get("combination_start")
+        assert task_entry.get("combination_end") == payload.get("combination_end")
+        assert task_entry.get("combination_count") == len(payload.get("combinations", []))
+        assert "submitted_at" in task_entry
 
 
 class ChunkingEngine(OptimizerEngine):
