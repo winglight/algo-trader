@@ -246,64 +246,72 @@ assertEqual(
   'Runtime metric logs should avoid duplicate entries from the snapshot source'
 );
 
+const batchPhaseLogs = Array.from({ length: 22 }, (_, index) => ({
+  id: `batch-log-${index}`,
+  level: index % 3 === 0 ? 'info' : 'debug',
+  timestamp: `2024-05-01T00:${String(20 + index).padStart(2, '0')}:00Z`,
+  message: `Batch ${index}`
+}));
+
 const klineRuntimeDetail: StrategyRuntimeDetail = {
   strategyId: 'demo/kline',
   status: { active: true, enabled: true },
   snapshot: {
-    summary: { bars_processed: 64 },
-    phases: {
-      subscription: {
-        status: 'active',
-        status_reason: '订阅稳定',
-        status_cause: 'websocket',
-        metrics: {
-          reconnects: 2,
-          last_latency_ms: 135.4,
-          heartbeat_ok: true
+    summary: {
+      bars_processed: 64,
+      phases: [
+        {
+          key: 'subscription',
+          status: 'active',
+          status_reason: '订阅稳定',
+          status_cause: 'websocket',
+          metrics: {
+            reconnects: 2,
+            last_latency_ms: 135.4,
+            heartbeat_ok: true
+          },
+          logs: [
+            {
+              id: 'sub-1',
+              level: 'info',
+              timestamp: '2024-05-01T00:00:05Z',
+              message: 'Subscription resumed'
+            }
+          ]
         },
-        logs: [
-          {
-            id: 'sub-1',
-            level: 'info',
-            timestamp: '2024-05-01T00:00:05Z',
-            message: 'Subscription resumed'
-          }
-        ]
-      },
-      batch_aggregation: {
-        status: 'running',
-        summary: {
-          batches_processed: 5,
-          last_batch_size: 480
-        },
-        metric_order: ['batches_processed', 'last_batch_size'],
-        logs: [
-          {
-            id: 'batch-1',
-            level: 'debug',
-            timestamp: '2024-05-01T00:00:20Z',
-            message: 'Aggregated 480 bars'
-          }
-        ]
-      },
-      signal_generation: {
-        status: 'ready',
-        reason: '策略加载完成',
-        stats: {
-          signals_generated: 4,
-          signals_rejected: 1
-        },
-        last_started_at: '2024-05-01T00:01:00Z',
-        last_completed_at: '2024-05-01T00:01:05Z',
-        events: [
-          {
-            id: 'signal-1',
-            level: 'info',
-            timestamp: '2024-05-01T00:01:05Z',
-            message: 'Generated 3 signals'
-          }
-        ]
-      },
+        {
+          key: 'batch_aggregation',
+          status: 'running',
+          summary: {
+            batches_processed: 5,
+            last_batch_size: 480
+          },
+          metric_order: ['batches_processed', 'last_batch_size'],
+          logs: batchPhaseLogs
+        }
+      ],
+      pipeline: {
+        signal_generation: {
+          status: 'ready',
+          reason: '策略加载完成',
+          stats: {
+            signals_generated: 4,
+            signals_rejected: 1
+          },
+          last_started_at: '2024-05-01T00:01:00Z',
+          last_completed_at: '2024-05-01T00:01:05Z',
+          events: [
+            {
+              id: 'signal-1',
+              level: 'info',
+              timestamp: '2024-05-01T00:01:05Z',
+              message: 'Generated 3 signals'
+            }
+          ]
+        }
+      }
+    },
+    workflow: {
       order_execution: {
         status: 'healthy',
         status_reason: '交易通道正常',
@@ -360,7 +368,14 @@ if (batchPhase) {
   );
   const batchSizeMetric = batchPhase.metrics.find((metric) => metric.key === 'last_batch_size');
   assertEqual(batchSizeMetric?.value, '480', '批量聚合应保留批次大小');
-  assertEqual(batchPhase.logs[0]?.level, 'DEBUG', '批量聚合日志应保持等级并大写');
+  assertEqual(batchPhase.logs.length, 20, '批量聚合日志应仅保留最新 20 条');
+  assert(
+    batchPhase.logs[0]?.level === batchPhase.logs[0]?.level?.toUpperCase(),
+    '批量聚合日志应保持等级并大写'
+  );
+  assertEqual(batchPhase.logs[0]?.message, 'Batch 21', '批量聚合日志应按时间倒序排列');
+  const batchPhaseLastLog = batchPhase.logs[batchPhase.logs.length - 1];
+  assertEqual(batchPhaseLastLog?.message, 'Batch 2', '批量聚合日志尾部应为最早保留的记录');
 }
 
 const signalPhase = klineMetrics.phases.find((phase) => phase.key === 'signal_generation');
