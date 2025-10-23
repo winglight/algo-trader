@@ -8,7 +8,8 @@ import type {
   AccountSummary,
   MarketCoverageAsset,
   PositionItem,
-  RiskRuleItem
+  RiskRuleItem,
+  StrategyPerformanceSnapshot
 } from '@features/dashboard/types';
 import PositionsPanel from '@features/dashboard/components/PositionsPanel';
 import OrdersPanel from '@features/dashboard/components/OrdersPanel';
@@ -306,6 +307,19 @@ function DashboardPage() {
   const strategiesStatus = useAppSelector((state) => state.strategies.status);
   const strategyMetricsMap = useAppSelector((state) => state.strategies.metrics);
   const strategyPerformanceMap = useAppSelector((state) => state.strategies.performance);
+  const strategyPerformanceSnapshots = useMemo<Record<string, StrategyPerformanceSnapshot | null>>(() => {
+    const result: Record<string, StrategyPerformanceSnapshot | null> = {};
+    for (const [strategyId, periods] of Object.entries(strategyPerformanceMap)) {
+      if (!periods) {
+        result[strategyId] = null;
+        continue;
+      }
+      const preferred =
+        periods['day'] ?? Object.values(periods).find((snapshot) => snapshot) ?? null;
+      result[strategyId] = preferred ?? null;
+    }
+    return result;
+  }, [strategyPerformanceMap]);
   const strategiesFallbackMode = useAppSelector((state) => state.strategies.fallbackMode);
   const strategyTemplates = useAppSelector((state) => state.strategies.templates);
   const strategyTemplatesStatus = useAppSelector((state) => state.strategies.templatesStatus);
@@ -1221,6 +1235,8 @@ function DashboardPage() {
             onToggle={handleToggleStrategy}
             onCreate={handleCreateStrategy}
             onRefresh={handleRefreshStrategies}
+            metricsById={strategyMetricsMap}
+            performanceById={strategyPerformanceSnapshots}
           />
         </div>
         <div className={styles.centerColumn}>
