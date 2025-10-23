@@ -241,12 +241,11 @@ def _normalise_index_future_exchange(symbol: str, exchange: str | None) -> str:
 
     normalised_exchange = (exchange or "").upper()
     if symbol.upper() in _INDEX_FUTURE_SYMBOLS:
-        if normalised_exchange in {"", "SMART", "CME", "GLOBEX"}:
-            # Interactive Brokers expects the CME venue for equity index
-            # futures even though they route through GLOBEX. Normalise to the
-            # exchange code traders configure (CME) so downstream routing can
-            # remain explicit when required.
-            return "CME"
+        if normalised_exchange in {"", "SMART"}:
+            # Interactive Brokers rejects SMART routing for equity index
+            # futures. When callers do not supply an explicit venue fall back
+            # to the direct GLOBEX exchange to keep the request valid.
+            return "GLOBEX"
     return normalised_exchange
 
 
@@ -503,6 +502,13 @@ class _SubscriptionHandle:
                         await self.service._handle_bar_update(self, bar)
             except asyncio.CancelledError:
                 raise
+            except MarketDataServiceError as exc:
+                LOGGER.error(
+                    "Bar stream provisioning failed for %s: %s",
+                    self.config.subscription_id,
+                    exc,
+                )
+                break
             except Exception:
                 LOGGER.exception("Bar stream failed for %s", self.config.subscription_id)
                 if not self.config.should_auto_restart(self.service.settings):
@@ -529,6 +535,13 @@ class _SubscriptionHandle:
                             await self.service._handle_dom_snapshot(self, snapshot)
                 except asyncio.CancelledError:
                     raise
+                except MarketDataServiceError as exc:
+                    LOGGER.error(
+                        "Depth stream provisioning failed for %s: %s",
+                        self.config.subscription_id,
+                        exc,
+                    )
+                    break
                 except IBMarketDataError as exc:
                     unsupported_detail = _detect_dom_unsupported(exc)
                     if unsupported_detail:
@@ -595,6 +608,13 @@ class _SubscriptionHandle:
                         await self.service._handle_price_tick(self, tick)
             except asyncio.CancelledError:
                 raise
+            except MarketDataServiceError as exc:
+                LOGGER.error(
+                    "Real-time price stream provisioning failed for %s: %s",
+                    self.config.subscription_id,
+                    exc,
+                )
+                break
             except Exception:
                 LOGGER.exception("Real-time price stream failed for %s", self.config.subscription_id)
                 if not self.config.should_auto_restart(self.service.settings):
@@ -1292,23 +1312,27 @@ class MarketDataService:
 
     async def _resolve_contract(self, config: MarketDataSubscription) -> Any:
         contract = config.contract
-        if contract is not None and getattr(contract, "conId", None):
+        if isinstance(contract, Contract) and getattr(contract, "conId", None):
             return contract
 
         result = self._contract_resolver(config)
         if inspect.isawaitable(result):
-            contract = await result  # type: ignore[assignment]
+            contract_candidate = await result
         else:
-            contract = result
+            contract_candidate = result
 
-        if contract is None:
+        if contract_candidate is None:
             raise MarketDataServiceError(
                 f"Contract resolver returned None for {config.subscription_id}"
             )
 
-        needs_qualification = hasattr(contract, "conId") and not getattr(
-            contract, "conId", None
-        )
+        if not isinstance(contract_candidate, Contract):
+            raise MarketDataServiceError(
+                "Contract resolver returned invalid payload for "
+                f"{config.subscription_id}: {type(contract_candidate)!r}"
+            )
+
+        needs_qualification = not getattr(contract_candidate, "conId", None)
         if needs_qualification:
             client = await self._ensure_ib_client()
             qualifier = getattr(client, "qualify_contract", None)
@@ -1319,7 +1343,7 @@ class MarketDataService:
                 )
             else:
                 try:
-                    contract = await qualifier(contract)
+                    qualified = await qualifier(contract_candidate)
                 except Exception as exc:
                     LOGGER.exception(
                         "Failed to qualify contract for %s", config.subscription_id
@@ -1328,8 +1352,22 @@ class MarketDataService:
                         f"Unable to qualify contract for {config.subscription_id}: {exc}"
                     ) from exc
 
-        config.contract = contract
-        return contract
+                if qualified is None:
+                    raise MarketDataServiceError(
+                        "IB client returned no contract during qualification for "
+                        f"{config.subscription_id}"
+                    )
+
+                if not isinstance(qualified, Contract):
+                    raise MarketDataServiceError(
+                        "IB client returned invalid contract payload for "
+                        f"{config.subscription_id}: {type(qualified)!r}"
+                    )
+
+                contract_candidate = qualified
+
+        config.contract = contract_candidate
+        return contract_candidate
 
     async def _handle_bar_update(self, handle: _SubscriptionHandle, bar: HistoricalBar) -> None:
         throttle = handle.config.bar_throttle(self.settings)

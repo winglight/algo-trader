@@ -19,6 +19,7 @@ except ImportError as exc:  # pragma: no cover - defensive guard
     ) from exc
 
 __all__ = [
+    "BatchContext",
     "CombinationStreamingSink",
     "load_streamed_combinations",
 ]
@@ -52,6 +53,26 @@ def _path_from_uri(uri: str) -> Path:
     return path
 
 
+@dataclass(slots=True, frozen=True)
+class BatchContext:
+    """Metadata describing the lifecycle of a batch of combination records."""
+
+    batch_id: str | None = None
+    chunk_index: int | None = None
+    position: int | None = None
+    size: int | None = None
+    finalize: bool = False
+
+    def should_finalize(self) -> bool:
+        """Return ``True`` when the current record should flush its batch."""
+
+        if self.finalize:
+            return True
+        if self.position is not None and self.size is not None:
+            return self.position + 1 >= self.size
+        return False
+
+
 @dataclass(slots=True)
 class CombinationStreamingSink:
     """Accumulates evaluated combinations and flushes them to Parquet chunks."""
@@ -62,6 +83,7 @@ class CombinationStreamingSink:
     _buffer: list[MutableMapping[str, object]] = field(default_factory=list, init=False)
     _chunk_index: int = field(default=0, init=False)
     _path: Path = field(init=False)
+    _active_context: BatchContext | None = field(default=None, init=False)
 
     def __post_init__(self) -> None:
         root = self.base_path or Path(tempfile.mkdtemp(prefix="optimizer-combos-"))
@@ -80,8 +102,25 @@ class CombinationStreamingSink:
 
         return self._path.resolve().as_uri()
 
-    def emit(self, record: Mapping[str, object]) -> None:
-        """Append ``record`` to the current buffer and flush if needed."""
+    def emit(self, record: Mapping[str, object], *, batch: BatchContext | None = None) -> str | None:
+        """Append ``record`` to the current buffer and flush if needed.
+
+        Parameters
+        ----------
+        record:
+            The combination payload to append to the buffer.
+        batch:
+            Optional :class:`BatchContext` describing the batch this record
+            belongs to. When provided the sink will flush at the end of the
+            batch (``batch.should_finalize()``) and use the supplied
+            ``chunk_index``/``batch_id`` to derive a deterministic file name.
+
+        Returns
+        -------
+        Optional[str]
+            File URI pointing at the flushed Parquet chunk when a flush occurs;
+            ``None`` when the record remains buffered.
+        """
 
         serialised: MutableMapping[str, object] = {
             "index": int(record.get("index", 0) or 0),
@@ -91,14 +130,39 @@ class CombinationStreamingSink:
             "score": float(record.get("score", 0.0) or 0.0),
         }
         self._buffer.append(serialised)
-        if len(self._buffer) >= max(1, self.chunk_size):
-            self._flush()
+
+        flush_uri: str | None = None
+
+        if batch is not None:
+            if (
+                self._active_context is not None
+                and batch.batch_id is not None
+                and self._active_context.batch_id is not None
+                and batch.batch_id != self._active_context.batch_id
+            ):
+                self.flush()
+            self._active_context = batch
+
+        if batch is None and len(self._buffer) >= max(1, self.chunk_size):
+            path = self._flush(None)
+            flush_uri = path.resolve().as_uri()
+
+        if batch is not None and batch.should_finalize() and self._buffer:
+            path = self._flush(batch)
+            flush_uri = path.resolve().as_uri()
+            self._active_context = None
+        elif batch is not None and batch.should_finalize():
+            self._active_context = None
+
+        return flush_uri
 
     def flush(self) -> None:
         """Force any buffered combinations to be written out."""
 
         if self._buffer:
-            self._flush()
+            context = self._active_context
+            self._flush(context)
+            self._active_context = None
 
     def finalize(self) -> str:
         """Flush remaining records and return the dataset URI."""
@@ -106,12 +170,34 @@ class CombinationStreamingSink:
         self.flush()
         return self.uri
 
-    def _flush(self) -> None:
-        file_path = self._path / f"{self.file_prefix}-{self._chunk_index:05d}.parquet"
-        self._chunk_index += 1
+    def _flush(self, batch: BatchContext | None) -> Path:
+        file_path = self._resolve_chunk_path(batch)
         table = self._build_table(self._buffer)
         pq.write_table(table, file_path)
         self._buffer.clear()
+        return file_path
+
+    def _resolve_chunk_path(self, batch: BatchContext | None) -> Path:
+        if batch is not None:
+            if batch.chunk_index is not None:
+                try:
+                    index_value = int(batch.chunk_index)
+                except (TypeError, ValueError):
+                    suffix = str(batch.chunk_index)
+                else:
+                    suffix = f"{index_value:05d}"
+                return self._path / f"{self.file_prefix}-{suffix}.parquet"
+            if batch.batch_id:
+                safe = "".join(
+                    ch if ch.isalnum() or ch in {"-", "_"} else "-"
+                    for ch in str(batch.batch_id)
+                )
+                if not safe:
+                    safe = f"{self._chunk_index:05d}"
+                return self._path / f"{self.file_prefix}-{safe}.parquet"
+        file_path = self._path / f"{self.file_prefix}-{self._chunk_index:05d}.parquet"
+        self._chunk_index += 1
+        return file_path
 
     @staticmethod
     def _build_table(records: Iterable[Mapping[str, object]]) -> pa.Table:
