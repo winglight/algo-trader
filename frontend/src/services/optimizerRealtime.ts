@@ -1,10 +1,9 @@
-import type { AppDispatch } from '@store/index';
+import { store, type AppDispatch } from '@store/index';
 import {
   setOptimizerFallbackMode,
   setOptimizerJobs,
   updateOptimizerJob
 } from '@store/slices/optimizerSlice';
-import { logout } from '@store/slices/authSlice';
 import type {
   OptimizerJobItem,
   OptimizerJobStatus,
@@ -15,15 +14,10 @@ import {
   mapOptimizerJobResultPayload,
   type OptimizerJobResultPayload
 } from './optimizerApi';
-import {
-  isAuthenticationFailureCloseEvent,
-  subscribeWebSocket,
-  type WebSocketSubscription
-} from './websocketHub';
+import { subscribeWebSocket, type WebSocketSubscription } from './websocketHub';
 
 interface OptimizerRealtimeClientOptions {
   dispatch: AppDispatch;
-  tokenProvider: () => string | null;
   pollIntervalMs?: number;
 }
 
@@ -227,7 +221,6 @@ const toParameterSpaceOrUndefined = (
 
 export class OptimizerRealtimeClient {
   private readonly dispatch: AppDispatch;
-  private readonly tokenProvider: () => string | null;
   private readonly pollIntervalMs: number;
   private socketHandle: WebSocketSubscription | null = null;
   private pollTimer: number | null = null;
@@ -236,7 +229,6 @@ export class OptimizerRealtimeClient {
 
   constructor(options: OptimizerRealtimeClientOptions) {
     this.dispatch = options.dispatch;
-    this.tokenProvider = options.tokenProvider;
     this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL;
   }
 
@@ -256,7 +248,7 @@ export class OptimizerRealtimeClient {
   }
 
   private openSocket() {
-    const token = this.tokenProvider();
+    const token = this.getToken();
     if (!token) {
       this.dispatch(setOptimizerFallbackMode('http-polling'));
       this.startPolling();
@@ -265,7 +257,6 @@ export class OptimizerRealtimeClient {
     this.socketHandle?.dispose();
     this.socketHandle = subscribeWebSocket({
       name: 'ws',
-      tokenProvider: this.tokenProvider,
       onOpen: () => {
         this.dispatch(setOptimizerFallbackMode('websocket'));
         this.stopPolling();
@@ -277,11 +268,7 @@ export class OptimizerRealtimeClient {
       onError: () => {
         this.dispatch(setOptimizerFallbackMode('http-polling'));
       },
-      onClose: (event) => {
-        if (isAuthenticationFailureCloseEvent(event)) {
-          this.dispatch(logout());
-          return;
-        }
+      onClose: () => {
         this.dispatch(setOptimizerFallbackMode('http-polling'));
         if (this.started) {
           this.startPolling();
@@ -312,7 +299,7 @@ export class OptimizerRealtimeClient {
   }
 
   private async pollOnce() {
-    const token = this.tokenProvider();
+    const token = this.getToken();
     if (!token) {
       return;
     }
@@ -408,5 +395,14 @@ export class OptimizerRealtimeClient {
 
   private send(message: Record<string, unknown>) {
     this.socketHandle?.send(message);
+  }
+
+  private getToken(): string | null {
+    try {
+      return store.getState().auth.token;
+    } catch (error) {
+      console.warn('无法获取优化器访问令牌：', error);
+      return null;
+    }
   }
 }

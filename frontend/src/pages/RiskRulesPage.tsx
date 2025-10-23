@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { useStore } from 'react-redux';
 import PageHeader from './components/PageHeader';
 import LoadingIndicator from '@components/layout/LoadingIndicator';
 import RouteError from '@components/layout/RouteError';
@@ -9,7 +8,6 @@ import { loadRiskOverview } from '@store/thunks/loadRiskOverview';
 import RiskRulesPanel from '@features/dashboard/components/RiskRulesPanel';
 import RiskMetricsPanel from '@features/risk/components/RiskMetricsPanel';
 import RiskEventsPanel from '@features/risk/components/RiskEventsPanel';
-import type { RootState } from '@store/index';
 import { RiskRealtimeClient } from '@services/riskRealtime';
 import RiskRuleDetailModal from '@components/modals/RiskRuleDetailModal';
 import RiskRuleEditorModal, { type RiskRuleEditorContext } from '@components/modals/RiskRuleEditorModal';
@@ -22,7 +20,6 @@ import { toUpsertInputFromRule } from '../utils/riskRules';
 
 function RiskRulesPage() {
   const dispatch = useAppDispatch();
-  const store = useStore<RootState>();
   const token = useAppSelector((state) => state.auth.token);
   const rules = useAppSelector((state) => state.risk.rules);
   const positions = useAppSelector((state) => state.account.positions);
@@ -66,8 +63,7 @@ function RiskRulesPage() {
       return;
     }
     const client = new RiskRealtimeClient({
-      dispatch,
-      tokenProvider: () => store.getState().auth.token
+      dispatch
     });
     realtimeRef.current = client;
     void client.connect();
@@ -75,7 +71,7 @@ function RiskRulesPage() {
       realtimeRef.current = null;
       void client.disconnect();
     };
-  }, [dispatch, store, token]);
+  }, [dispatch, token]);
 
   if (status === 'loading' && rules.length === 0) {
     return <LoadingIndicator message="正在加载风控规则与指标..." />;

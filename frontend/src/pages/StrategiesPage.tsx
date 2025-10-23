@@ -96,7 +96,6 @@ function StrategiesPage() {
     }
     const client = new StrategyRealtimeClient({
       dispatch,
-      tokenProvider: () => store.getState().auth.token,
       stateProvider: () => store.getState()
     });
     realtimeRef.current = client;

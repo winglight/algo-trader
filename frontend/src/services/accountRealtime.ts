@@ -1,7 +1,6 @@
-import type { AppDispatch } from '@store/index';
+import { store, type AppDispatch } from '@store/index';
 import { setConnectionStatus, setHeartbeat, setSubscriptions } from '@store/slices/realtimeSlice';
 import { setAccountSummary, setPositions } from '@store/slices/accountSlice';
-import { logout } from '@store/slices/authSlice';
 import {
   mapAccountSummary,
   mapAccountPositions,
@@ -15,14 +14,12 @@ import {
   type FetchJsonResult
 } from './accountApi';
 import {
-  isAuthenticationFailureCloseEvent,
   subscribeWebSocket,
   type WebSocketSubscription
 } from './websocketHub';
 
 interface AccountRealtimeClientOptions {
   dispatch: AppDispatch;
-  tokenProvider: () => string | null;
   pollIntervalMs?: number;
 }
 
@@ -55,7 +52,6 @@ export const accountRealtimeDependencies: AccountRealtimeDependencies = {
 
 export class AccountRealtimeClient {
   private readonly dispatch: AppDispatch;
-  private readonly tokenProvider: () => string | null;
   private readonly pollIntervalMs: number;
   private socketHandle: WebSocketSubscription | null = null;
   private pollTimer: number | null = null;
@@ -67,7 +63,6 @@ export class AccountRealtimeClient {
 
   constructor(options: AccountRealtimeClientOptions) {
     this.dispatch = options.dispatch;
-    this.tokenProvider = options.tokenProvider;
     this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL;
   }
 
@@ -93,7 +88,7 @@ export class AccountRealtimeClient {
     if (this.subscribed) {
       return true;
     }
-    const token = this.tokenProvider();
+    const token = this.getToken();
     if (!token) {
       return false;
     }
@@ -117,7 +112,7 @@ export class AccountRealtimeClient {
     if (!this.subscribed) {
       return;
     }
-    const token = this.tokenProvider();
+    const token = this.getToken();
     if (!token) {
       this.subscribed = false;
       return;
@@ -189,7 +184,7 @@ export class AccountRealtimeClient {
   }
 
   private openSocket() {
-    const token = this.tokenProvider();
+    const token = this.getToken();
     if (this.offline) {
       this.dispatch(setConnectionStatus({ channel: 'account', status: 'offline' }));
       return;
@@ -203,7 +198,6 @@ export class AccountRealtimeClient {
     this.socketHandle?.dispose();
     this.socketHandle = accountRealtimeDependencies.subscribeWebSocket({
       name: 'ws',
-      tokenProvider: this.tokenProvider,
       onOpen: () => {
         this.dispatch(setConnectionStatus({ channel: 'account', status: 'connected' }));
         this.stopPolling();
@@ -215,11 +209,7 @@ export class AccountRealtimeClient {
       onError: () => {
         this.dispatch(setConnectionStatus({ channel: 'account', status: 'connecting' }));
       },
-      onClose: (event) => {
-        if (isAuthenticationFailureCloseEvent(event)) {
-          this.dispatch(logout());
-          return;
-        }
+      onClose: () => {
         this.dispatch(setConnectionStatus({ channel: 'account', status: 'disconnected' }));
         if (this.started) {
           this.startPolling();
@@ -253,7 +243,7 @@ export class AccountRealtimeClient {
     if (this.offline) {
       return;
     }
-    const token = this.tokenProvider();
+    const token = this.getToken();
     if (!token) {
       return;
     }
@@ -365,5 +355,14 @@ export class AccountRealtimeClient {
 
   private send(message: Record<string, unknown>) {
     this.socketHandle?.send(message);
+  }
+
+  private getToken(): string | null {
+    try {
+      return store.getState().auth.token;
+    } catch (error) {
+      console.warn('无法读取当前认证信息：', error);
+      return null;
+    }
   }
 }

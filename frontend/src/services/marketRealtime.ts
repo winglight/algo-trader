@@ -1,4 +1,4 @@
-import type { AppDispatch } from '@store/index';
+import { store, type AppDispatch } from '@store/index';
 import type {
   DepthSnapshot,
   MarketAvailability,
@@ -23,7 +23,6 @@ import {
   upsertMarketBar
 } from '@store/slices/marketSlice';
 import { updatePositionPricing } from '@store/slices/accountSlice';
-import { logout } from '@store/slices/authSlice';
 import { addToast } from '@store/slices/toastSlice';
 import { normalizeTimestampToUtc } from '@utils/timezone';
 import {
@@ -37,12 +36,7 @@ import { emitMarketRealtimeMetric } from './marketTelemetry';
 import { resolveAggregationWindow } from './marketApi';
 const isFiniteNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value);
-import {
-  isAuthenticationFailureCloseEvent,
-  subscribeWebSocket,
-  type WebSocketSubscription,
-  MANAGED_WS_HEARTBEAT_INTERVAL_MS
-} from './websocketHub';
+import { subscribeWebSocket, type WebSocketSubscription, MANAGED_WS_HEARTBEAT_INTERVAL_MS } from './websocketHub';
 
 export {
   normalizeBarEventPayload,
@@ -53,7 +47,6 @@ export type { NormalizeBarEventContext, NormalizedBarEvent };
 
 interface MarketRealtimeClientOptions {
   dispatch: AppDispatch;
-  tokenProvider: () => string | null;
   symbolProvider: () => string | null;
   timeframeProvider: () => string | null;
   durationProvider?: () => number | null;
@@ -168,7 +161,6 @@ type TimerHost = Pick<
 
 export class MarketRealtimeClient {
   private readonly dispatch: AppDispatch;
-  private readonly tokenProvider: () => string | null;
   private readonly symbolProvider: () => string | null;
   private readonly timeframeProvider: () => string | null;
   private readonly durationProvider?: () => number | null;
@@ -191,7 +183,6 @@ export class MarketRealtimeClient {
 
   constructor(options: MarketRealtimeClientOptions) {
     this.dispatch = options.dispatch;
-    this.tokenProvider = options.tokenProvider;
     this.symbolProvider = options.symbolProvider;
     this.timeframeProvider = options.timeframeProvider;
     this.durationProvider = options.durationProvider;
@@ -617,7 +608,7 @@ export class MarketRealtimeClient {
   }
 
   private openSocket() {
-    const token = this.tokenProvider();
+    const token = this.getToken();
     if (!token) {
       this.log('no token available, unable to open WebSocket');
       this.dispatch(resetMarketSubscription());
@@ -634,7 +625,6 @@ export class MarketRealtimeClient {
     this.lastConnectionOpenedAt = Date.now();
     this.socketHandle = subscribeWebSocket({
       name: connectionName,
-      tokenProvider: this.tokenProvider,
       onOpen: () => {
         this.log('WebSocket opened');
         this.touchActivity();
@@ -666,13 +656,9 @@ export class MarketRealtimeClient {
         this.stopHeartbeat();
         emitMarketRealtimeMetric({
           type: 'market.realtime.socket.closed',
-          reason: isAuthenticationFailureCloseEvent(event) ? 'authentication-failure' : 'socket-close',
+          reason: 'socket-close',
           code: typeof event?.code === 'number' ? event.code : null
         });
-        if (isAuthenticationFailureCloseEvent(event)) {
-          this.dispatch(logout());
-          return;
-        }
         this.scheduleReconnect({ reason: 'socket-close' });
       }
     });
@@ -1847,6 +1833,15 @@ export class MarketRealtimeClient {
 
   private send(message: Record<string, unknown>) {
     this.socketHandle?.send(message);
+  }
+
+  private getToken(): string | null {
+    try {
+      return store.getState().auth.token;
+    } catch (error) {
+      this.warn('无法读取行情认证信息：', error);
+      return null;
+    }
   }
 
   private subscribeToTopics({ force }: { force: boolean }) {

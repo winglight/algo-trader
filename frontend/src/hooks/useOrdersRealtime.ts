@@ -1,8 +1,6 @@
 import { useEffect, useRef } from 'react';
-import { useStore } from 'react-redux';
 import OrdersRealtimeClient from '@services/ordersRealtime';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
-import type { RootState } from '@store/index';
 import isDemoModeEnabled from '@utils/demoMode';
 import { isPublicSessionToken } from '@store/publicSession';
 
@@ -12,7 +10,6 @@ interface UseOrdersRealtimeOptions {
 
 export default function useOrdersRealtime(options?: UseOrdersRealtimeOptions) {
   const dispatch = useAppDispatch();
-  const store = useStore<RootState>();
   const token = useAppSelector((state) => state.auth.token);
   const ordersStatus = useAppSelector((state) => state.orders.status);
   const publicSession = isPublicSessionToken(token);
@@ -37,8 +34,7 @@ export default function useOrdersRealtime(options?: UseOrdersRealtimeOptions) {
     }
 
     const client = new OrdersRealtimeClient({
-      dispatch,
-      tokenProvider: () => store.getState().auth.token
+      dispatch
     });
 
     clientRef.current = client;
@@ -50,7 +46,7 @@ export default function useOrdersRealtime(options?: UseOrdersRealtimeOptions) {
         clientRef.current = null;
       }
     };
-  }, [dispatch, enabled, store, token]);
+  }, [dispatch, enabled, token]);
 
   useEffect(() => {
     return () => {
