@@ -718,6 +718,9 @@ const mapOrderItem = (payload: StrategyOrderPayload, index: number, strategyId: 
         (typeof payload.filled === 'number' || typeof payload.filled === 'string' ? payload.filled : null) ??
         (typeof payload.executed_quantity === 'number' || typeof payload.executed_quantity === 'string'
           ? payload.executed_quantity
+          : null) ??
+        (typeof payload.executed_qty === 'number' || typeof payload.executed_qty === 'string'
+          ? payload.executed_qty
           : null)
     ) ?? null;
   const averagePrice =
