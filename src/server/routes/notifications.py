@@ -6,13 +6,11 @@ from typing import Any
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field, ConfigDict
 
 from ..notification_settings import NotificationSettings, NotificationSettingsManager
 from ..notifications import NotificationManager
-from ..security import AuthenticatedUser, get_current_user
-
 router = APIRouter(prefix="/notifications", tags=["notifications"])
 
 
@@ -186,7 +184,7 @@ async def delete_notification(request: Request, notification_id: str) -> Respons
 
 @router.get("/settings", summary="Get notification delivery preferences")
 async def get_notification_settings(
-    request: Request, user: AuthenticatedUser = Depends(get_current_user)
+    request: Request,
 ) -> NotificationSettingsResponse:
     manager = _get_settings_manager(request)
     settings = await manager.get_settings()
@@ -199,7 +197,6 @@ async def get_notification_settings(
 async def update_notification_settings(
     request: Request,
     payload: NotificationSettingsPayload,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> NotificationSettingsResponse:
     manager = _get_settings_manager(request)
     current = await manager.get_settings()

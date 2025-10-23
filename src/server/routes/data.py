@@ -6,7 +6,7 @@ from datetime import datetime
 import re
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
 from ..market_data import (
@@ -16,8 +16,6 @@ from ..market_data import (
     MarketDataCatalog,
     MarketDataServiceClient,
 )
-from ..security import AuthenticatedUser, get_current_user
-
 router = APIRouter(prefix="/data/market", tags=["market-data"])
 
 
@@ -108,7 +106,6 @@ async def list_ranges(
     data_type: str | None = Query(None, description="Filter by data type"),
     symbol: str | None = Query(None, description="Filter by symbol"),
     refresh: bool = Query(False, description="Force a catalog refresh"),
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     catalog = _get_catalog(request)
     entries = await catalog.list_entries(
@@ -132,7 +129,6 @@ async def list_ranges(
 @router.post("/catalog/refresh", summary="Refresh the market data catalog")
 async def refresh_catalog(
     request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     catalog = _get_catalog(request)
     await catalog.refresh_catalog()
@@ -158,7 +154,6 @@ async def refresh_catalog(
 async def enqueue_backfill(
     request: Request,
     payload: BackfillRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     manager = _get_manager(request)
     job = await manager.enqueue_backfill(
@@ -174,7 +169,6 @@ async def enqueue_backfill(
 @router.get("/backfill", summary="List market data backfill jobs")
 async def list_backfill_jobs(
     request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     manager = _get_manager(request)
     jobs = await manager.list_jobs()
@@ -185,7 +179,6 @@ async def list_backfill_jobs(
 async def get_backfill_job(
     job_id: str,
     request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     manager = _get_manager(request)
     try:
@@ -202,7 +195,6 @@ async def get_backfill_job(
 async def run_backfill_job(
     job_id: str,
     request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     manager = _get_manager(request)
     client = _get_market_data_client(request)

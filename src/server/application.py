@@ -54,7 +54,6 @@ from .config import (
 from .environment import ensure_server_env_loaded
 from .anyio_compat import register_asyncio_loop
 from .middleware import (
-    AuthMiddleware,
     CredentialedWildcardCORSMiddleware,
     RequestIdMiddleware,
 )
@@ -1198,16 +1197,6 @@ def create_app(
     )
 
     app.add_middleware(RequestIdMiddleware)
-    app.add_middleware(
-        AuthMiddleware,
-        secret=settings.jwt_secret,
-        exempt_paths=(
-            "/auth/login",
-            "/login",
-            "/logout",
-            "/healthz",
-        ),
-    )
 
     if settings.cors_enabled:
         allow_origin_regex = None

@@ -7,7 +7,7 @@ from typing import Any
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from ..orders import (
@@ -18,7 +18,6 @@ from ..orders import (
     OrderServiceUnavailable,
     OrderSyncResponse,
 )
-from ..security import AuthenticatedUser, get_current_user
 from ..account import (
     AccountPosition,
     AccountServiceResponseError,
@@ -305,7 +304,6 @@ def _build_order_from_position(
 @router.get("", response_model=OrderListResponse, summary="List orders")
 async def list_orders(
     request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
     symbol: str | None = Query(None, description="Filter by symbol"),
     status: list[str] = Query(default_factory=list, description="Filter by status"),
     strategy: str | None = Query(None, description="Filter by strategy identifier"),
@@ -368,7 +366,6 @@ async def list_orders(
 async def submit_order(
     request: Request,
     payload: OrderSubmissionRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> OrderResponse:
     client = _get_orders_client(request)
     try:
@@ -392,7 +389,6 @@ async def submit_order(
 async def close_position(
     request: Request,
     payload: SymbolOnlyRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> OrderResponse:
     position = await _find_position(request, payload.symbol)
     if position is None:
@@ -432,7 +428,6 @@ async def close_position(
 async def reverse_position(
     request: Request,
     payload: SymbolOnlyRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> OrderResponse:
     position = await _find_position(request, payload.symbol)
     if position is None:
@@ -471,7 +466,6 @@ async def reverse_position(
 async def cancel_order(
     order_id: int,
     request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
     reason: str | None = Query(None, description="Optional cancellation reason"),
 ) -> OrderResponse:
     client = _get_orders_client(request)
@@ -495,7 +489,6 @@ async def cancel_order(
 async def cancel_order_alias(
     request: Request,
     payload: CancelOrderRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> OrderResponse:
     client = _get_orders_client(request)
     try:
@@ -526,7 +519,6 @@ async def cancel_order_alias(
 async def cancel_all_orders(
     request: Request,
     payload: CancelAllRequest | None = None,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     client = _get_orders_client(request)
     try:
@@ -547,7 +539,6 @@ async def cancel_all_orders(
 )
 async def sync_orders(
     request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     client = _get_orders_client(request)
     try:
