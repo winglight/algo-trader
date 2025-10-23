@@ -335,6 +335,7 @@ class AccountDataService:
         self._price_listener_lock = asyncio.Lock()
         self._price_listener_tasks: dict[str, asyncio.Task[None]] = {}
         self._price_listener_disabled = False
+        self._last_refresh_warning: str | None = None
 
         prefix = settings.redis_channel_prefix or ""
         self._account_channel = f"{prefix}{settings.redis_account_channel}"
@@ -360,6 +361,39 @@ class AccountDataService:
             return None
         text = str(symbol).strip()
         return text or None
+
+    def _update_refresh_warning(self, warning: str | None) -> None:
+        self._last_refresh_warning = warning
+
+    def pop_refresh_warning(self) -> str | None:
+        warning = self._last_refresh_warning
+        self._last_refresh_warning = None
+        return warning
+
+    async def _refresh_with_timeout(
+        self,
+    ) -> tuple[AccountSnapshot, tuple[PositionSnapshot, ...]] | None:
+        timeout = max(0.1, float(self._settings.snapshot_timeout))
+        try:
+            result = await asyncio.wait_for(self.refresh(), timeout=timeout)
+        except asyncio.TimeoutError:
+            warning = f"Timed out refreshing account snapshot after {timeout:.2f}s"
+            LOGGER.warning(warning)
+            self._update_refresh_warning(warning)
+            return None
+        except AccountDataUnavailable as exc:
+            warning = str(exc) or "Account data unavailable"
+            LOGGER.warning("Account refresh failed: %s", warning)
+            self._update_refresh_warning(warning)
+            raise
+        except Exception as exc:  # pragma: no cover - defensive logging
+            warning = f"Unexpected error refreshing account snapshot: {exc}"
+            LOGGER.exception("Unexpected error during account refresh")
+            self._update_refresh_warning(warning)
+            return None
+
+        self._update_refresh_warning(None)
+        return result
 
     async def startup(self) -> None:
         if not self._settings.publish_on_startup:
@@ -392,23 +426,68 @@ class AccountDataService:
     async def get_account_snapshot(
         self, *, refresh: bool = False
     ) -> AccountSnapshot:
+        refreshed: tuple[AccountSnapshot, tuple[PositionSnapshot, ...]] | None = None
+        refresh_error: AccountDataUnavailable | None = None
         if refresh:
-            account, _ = await self.refresh()
+            try:
+                refreshed = await self._refresh_with_timeout()
+            except AccountDataUnavailable as exc:
+                refresh_error = exc
+            if refreshed is not None:
+                account, _ = refreshed
+                return account
+
+        account, _ = await self._cache.get()
+        if account is not None:
             return account
-        account, positions = await self._cache.get()
-        if account is None:
-            account, positions = await self.refresh()
-        return account
+
+        try:
+            refreshed = await self._refresh_with_timeout()
+        except AccountDataUnavailable as exc:
+            refresh_error = exc
+            refreshed = None
+
+        if refreshed is not None:
+            account, _ = refreshed
+            return account
+
+        if refresh_error is not None:
+            raise refresh_error
+
+        warning = self._last_refresh_warning or "Account snapshot is not available"
+        raise AccountDataUnavailable(warning)
 
     async def get_positions_snapshot(
         self, *, refresh: bool = False
     ) -> tuple[AccountSnapshot, tuple[PositionSnapshot, ...]]:
+        refreshed: tuple[AccountSnapshot, tuple[PositionSnapshot, ...]] | None = None
+        refresh_error: AccountDataUnavailable | None = None
         if refresh:
-            return await self.refresh()
+            try:
+                refreshed = await self._refresh_with_timeout()
+            except AccountDataUnavailable as exc:
+                refresh_error = exc
+            if refreshed is not None:
+                return refreshed
+
         account, positions = await self._cache.get()
-        if account is None:
-            return await self.refresh()
-        return account, positions
+        if account is not None:
+            return account, positions
+
+        try:
+            refreshed = await self._refresh_with_timeout()
+        except AccountDataUnavailable as exc:
+            refresh_error = exc
+            refreshed = None
+
+        if refreshed is not None:
+            return refreshed
+
+        if refresh_error is not None:
+            raise refresh_error
+
+        warning = self._last_refresh_warning or "Account snapshot is not available"
+        raise AccountDataUnavailable(warning)
 
     async def refresh(
         self,
@@ -472,27 +551,20 @@ class AccountDataService:
         return account_snapshot, position_snapshots
 
     async def subscribe(self) -> dict[str, Any]:
-        snapshot_timeout = max(
-            0.1, float(self._settings.subscription_snapshot_timeout)
-        )
         snapshot: tuple[AccountSnapshot, tuple[PositionSnapshot, ...]] | None = None
-        snapshot_warning: str | None = None
+        refresh_error: AccountDataUnavailable | None = None
         try:
-            snapshot = await asyncio.wait_for(
-                self.get_positions_snapshot(refresh=False),
-                timeout=snapshot_timeout,
-            )
-        except asyncio.TimeoutError:
-            snapshot_warning = (
-                f"Timed out retrieving initial account snapshot after {snapshot_timeout:.2f}s"
-            )
+            snapshot = await self._refresh_with_timeout()
         except AccountDataUnavailable as exc:
-            snapshot_warning = str(exc)
-        except Exception as exc:  # pragma: no cover - defensive logging
-            snapshot_warning = f"Unexpected error retrieving account snapshot: {exc}"
-            LOGGER.exception(
-                "Unexpected error while preparing initial account snapshot during subscribe"
-            )
+            refresh_error = exc
+
+        if snapshot is None:
+            cached_account, cached_positions = await self._cache.get()
+            if cached_account is not None:
+                snapshot = (cached_account, cached_positions)
+
+        if snapshot is None and refresh_error is not None:
+            raise refresh_error
 
         scheduler_to_start: _SubscriptionScheduler | None = None
         async with self._subscription_lock:
@@ -511,11 +583,6 @@ class AccountDataService:
         if snapshot is not None:
             account, positions = snapshot
             await self._publish(account, positions)
-        elif snapshot_warning is not None:
-            LOGGER.warning(
-                "Initial account snapshot unavailable during subscribe: %s",
-                snapshot_warning,
-            )
 
         status = "subscribed"
         if snapshot is None or (

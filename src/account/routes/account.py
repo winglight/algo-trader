@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 
 from ..service import AccountDataUnavailable, AccountDataService
 
@@ -20,7 +20,10 @@ def _get_service(request: Request) -> AccountDataService:
 
 
 async def _fetch_account_summary(
-    service: AccountDataService, *, refresh: bool
+    service: AccountDataService,
+    response: Response,
+    *,
+    refresh: bool,
 ) -> dict[str, object]:
     try:
         snapshot = await service.get_account_snapshot(refresh=refresh)
@@ -29,29 +32,37 @@ async def _fetch_account_summary(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),
         ) from exc
+    warning = service.pop_refresh_warning()
+    if warning:
+        response.headers["X-Account-Refresh-Warning"] = warning
     return snapshot.to_dict()
 
 
 @router.get("/account", summary="Retrieve the latest account snapshot")
 async def get_account(
     request: Request,
+    response: Response,
     refresh: bool = Query(False, description="Force refresh from IB gateway"),
 ) -> dict[str, object]:
     service = _get_service(request)
-    return await _fetch_account_summary(service, refresh=refresh)
+    return await _fetch_account_summary(service, response, refresh=refresh)
 
 
 @router.get("/account/summary", summary="Retrieve the latest account snapshot")
 async def get_account_summary(
     request: Request,
+    response: Response,
     refresh: bool = Query(False, description="Force refresh from IB gateway"),
 ) -> dict[str, object]:
     service = _get_service(request)
-    return await _fetch_account_summary(service, refresh=refresh)
+    return await _fetch_account_summary(service, response, refresh=refresh)
 
 
 async def _fetch_positions(
-    service: AccountDataService, *, refresh: bool
+    service: AccountDataService,
+    response: Response,
+    *,
+    refresh: bool,
 ) -> dict[str, object]:
     try:
         account, positions = await service.get_positions_snapshot(refresh=refresh)
@@ -60,6 +71,9 @@ async def _fetch_positions(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),
         ) from exc
+    warning = service.pop_refresh_warning()
+    if warning:
+        response.headers["X-Account-Refresh-Warning"] = warning
     return {
         "account": account.account,
         "currency": account.currency,
@@ -72,35 +86,40 @@ async def _fetch_positions(
 @router.get("/positions", summary="Return the latest positions snapshot")
 async def get_positions(
     request: Request,
+    response: Response,
     refresh: bool = Query(False, description="Force refresh from IB gateway"),
 ) -> dict[str, object]:
     service = _get_service(request)
-    return await _fetch_positions(service, refresh=refresh)
+    return await _fetch_positions(service, response, refresh=refresh)
 
 
 @router.get("/account/positions", summary="Return the latest positions snapshot")
 async def get_account_positions(
     request: Request,
+    response: Response,
     refresh: bool = Query(False, description="Force refresh from IB gateway"),
 ) -> dict[str, object]:
     service = _get_service(request)
-    return await _fetch_positions(service, refresh=refresh)
+    return await _fetch_positions(service, response, refresh=refresh)
 
 
 @router.post("/account/subscribe", summary="Start account update publishing")
-async def subscribe(request: Request) -> dict[str, object]:
+async def subscribe(request: Request, response: Response) -> dict[str, object]:
     service = _get_service(request)
     try:
-        return await service.subscribe()
+        payload = await service.subscribe()
     except AccountDataUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),
         ) from exc
+    warning = service.pop_refresh_warning()
+    if warning:
+        response.headers["X-Account-Refresh-Warning"] = warning
+    return payload
 
 
 @router.post("/account/unsubscribe", summary="Stop account update publishing")
 async def unsubscribe(request: Request) -> dict[str, object]:
     service = _get_service(request)
     return await service.unsubscribe()
-
