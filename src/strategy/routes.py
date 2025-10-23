@@ -696,46 +696,82 @@ def _load_strategy_file_metadata(
 ) -> dict[str, Any] | None:
     if not file_path:
         return None
+
     normalised_path = _normalise_file_path(file_path)
     if not normalised_path:
         return None
+
     settings = _get_settings(request)
     root = _resolve_strategy_root(settings)
     package = getattr(settings, "strategy_package", "src.strategies")
-    files = _normalise_strategy_files(root, package)
-    if not files:
-        return None
-    lookup = {entry.get("path"): entry for entry in files if isinstance(entry, Mapping)}
 
-    entry = lookup.get(normalised_path)
-    if entry is None:
-        candidates: list[str] = []
-        path_obj = Path(normalised_path)
-        if path_obj.is_absolute():
-            with suppress(ValueError):
-                candidates.append(path_obj.relative_to(root).as_posix())
-        package_prefix = package.replace(".", "/").strip("/")
-        if package_prefix and normalised_path.startswith(package_prefix + "/"):
-            candidates.append(normalised_path[len(package_prefix) + 1 :])
-        candidates.append(path_obj.name)
-        for candidate in candidates:
-            candidate = candidate.lstrip("./")
-            if not candidate:
-                continue
-            entry = lookup.get(candidate)
-            if entry is not None:
-                break
-        if entry is None:
-            suffix = path_obj.name
-            for file_entry in files:
-                path_value = file_entry.get("path")
-                if isinstance(path_value, str) and path_value.endswith(suffix):
-                    entry = file_entry
-                    if entry.get("metadata"):
-                        break
-    if entry is None:
+    def _attempt_resolve(relative: Path | None) -> dict[str, Any] | None:
+        if relative is None:
+            return None
+        if relative.suffix != ".py":
+            return None
+        module = _module_name_from_relative(relative, package)
+        return _resolve_strategy_file_metadata(module, relative, package)
+
+    def _ensure_relative(path_candidate: Path) -> Path | None:
+        try:
+            if path_candidate.is_absolute():
+                if not path_candidate.exists() or not path_candidate.is_file():
+                    return None
+                return path_candidate.relative_to(root)
+
+            candidate = (root / path_candidate).resolve()
+            if not candidate.exists() or not candidate.is_file():
+                return None
+            return candidate.relative_to(root)
+        except (OSError, ValueError):
+            return None
+
+    attempted: set[Path] = set()
+    path_obj = Path(normalised_path)
+    package_prefix = package.replace(".", "/").strip("/")
+
+    candidate_strings = [normalised_path]
+    if path_obj.is_absolute():
+        candidate_strings.append(path_obj.as_posix())
+    if package_prefix and normalised_path.startswith(package_prefix + "/"):
+        candidate_strings.append(normalised_path[len(package_prefix) + 1 :])
+    candidate_strings.append(path_obj.name)
+
+    for candidate_text in candidate_strings:
+        candidate_text = candidate_text.strip()
+        if not candidate_text:
+            continue
+        relative = _ensure_relative(Path(candidate_text))
+        if relative is None or relative in attempted:
+            continue
+        attempted.add(relative)
+        metadata = _attempt_resolve(relative)
+        if metadata is not None:
+            return metadata
+
+    suffix = path_obj.name
+    if not suffix:
         return None
-    return entry.get("metadata")
+
+    for file_entry in sorted(root.rglob("*.py")):
+        if not file_entry.is_file():
+            continue
+        if "__pycache__" in file_entry.parts:
+            continue
+        relative = file_entry.relative_to(root)
+        if any(part.startswith(".") for part in relative.parts):
+            continue
+        if not relative.as_posix().endswith(suffix):
+            continue
+        if relative in attempted:
+            continue
+        attempted.add(relative)
+        metadata = _attempt_resolve(relative)
+        if metadata is not None:
+            return metadata
+
+    return None
 
 
 def _snapshot_parameters(strategy: BaseStrategy) -> dict[str, Any]:
