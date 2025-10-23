@@ -11,8 +11,6 @@ from typing import Any, Dict, Iterable, List, Mapping, MutableMapping, Optional,
 
 from zoneinfo import ZoneInfo
 
-from src.strategy.types import StrategyIdentifier
-
 from .buy_the_dip import DEFAULT_INSTRUMENT_DETAILS
 from .candle import CandleSubscriptionStrategy
 
@@ -53,7 +51,7 @@ class BuyTheDipKStrategy(CandleSubscriptionStrategy):
     """Buy the dip strategy using VWAP/ATR/RSI filters on K-line data."""
 
     name: str = "Buy The Dip K"
-    identifier: StrategyIdentifier = "buy_the_dip_k"
+    strategy_type = "buy_the_dip_k"
     description: str = (
         "订阅统一K线数据，结合VWAP、ATR、RSI与成交量差分确认短期超跌反弹信号。"
     )
