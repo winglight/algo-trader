@@ -49,6 +49,127 @@ type DetailTab = 'summary' | 'risk' | 'orders' | 'visual' | 'candles' | 'calenda
 
 type MetricValue = number | string | null | undefined;
 
+interface DistributionBin {
+  label: string;
+  count: number;
+  midpoint: number;
+}
+
+const DEFAULT_DISTRIBUTION_BIN_COUNT = 12;
+
+const extractNumericValues = (label: string): number[] => {
+  if (!label) {
+    return [];
+  }
+  const cleaned = label.replace(/,/g, '');
+  const matches = cleaned.match(/-?\d+(?:\.\d+)?/g);
+  if (!matches) {
+    return [];
+  }
+  return matches
+    .map((token) => Number(token))
+    .filter((value): value is number => Number.isFinite(value));
+};
+
+const formatRangeNumber = (value: number): string => {
+  const abs = Math.abs(value);
+  const maximumFractionDigits = abs >= 100 ? 0 : abs >= 10 ? 1 : abs >= 1 ? 2 : 3;
+  const normalized = Object.is(value, -0) ? 0 : value;
+  return normalized.toLocaleString(undefined, {
+    minimumFractionDigits: 0,
+    maximumFractionDigits
+  });
+};
+
+const formatRangeLabel = (start: number, end: number): string => {
+  return `${formatRangeNumber(start)} ~ ${formatRangeNumber(end)}`;
+};
+
+const buildDistributionBins = (
+  points: StrategyDistributionPoint[],
+  binCount = DEFAULT_DISTRIBUTION_BIN_COUNT
+): DistributionBin[] => {
+  if (!points.length || binCount <= 0) {
+    return [];
+  }
+
+  const entries = points
+    .map((point) => {
+      const { bucket, value } = point;
+      if (!Number.isFinite(value)) {
+        return null;
+      }
+      const numericValues = extractNumericValues(bucket);
+      if (!numericValues.length) {
+        return null;
+      }
+      const rangeStart = Math.min(...numericValues);
+      const rangeEnd = Math.max(...numericValues);
+      const midpoint = (rangeStart + rangeEnd) / 2;
+      return {
+        rangeStart,
+        rangeEnd,
+        midpoint,
+        count: value
+      };
+    })
+    .filter((item): item is { rangeStart: number; rangeEnd: number; midpoint: number; count: number } =>
+      Boolean(item)
+    );
+
+  if (!entries.length) {
+    return [];
+  }
+
+  let minValue = Math.min(...entries.map((entry) => entry.rangeStart));
+  let maxValue = Math.max(...entries.map((entry) => entry.rangeEnd));
+
+  if (!Number.isFinite(minValue) || !Number.isFinite(maxValue)) {
+    return [];
+  }
+
+  if (minValue === maxValue) {
+    const padding = Math.max(Math.abs(minValue) * 0.1, 1);
+    minValue -= padding;
+    maxValue += padding;
+  }
+
+  const rangeWidth = maxValue - minValue;
+  const step = rangeWidth / binCount;
+  if (!Number.isFinite(step) || step <= 0) {
+    return [];
+  }
+
+  const bins = Array.from({ length: binCount }, (_, index) => {
+    const start = minValue + step * index;
+    const end = index === binCount - 1 ? maxValue : start + step;
+    return {
+      start,
+      end,
+      midpoint: (start + end) / 2,
+      count: 0
+    };
+  });
+
+  entries.forEach(({ midpoint, count }) => {
+    if (!Number.isFinite(midpoint) || !Number.isFinite(count)) {
+      return;
+    }
+    const relative = (midpoint - minValue) / rangeWidth;
+    const index = Math.min(
+      binCount - 1,
+      Math.max(0, Math.floor(relative * binCount))
+    );
+    bins[index].count += count;
+  });
+
+  return bins.map((bin) => ({
+    label: formatRangeLabel(bin.start, bin.end),
+    count: bin.count,
+    midpoint: bin.midpoint
+  }));
+};
+
 interface StrategyDetailPanelProps {
   strategy: StrategyItem | null;
   metrics: StrategyMetricsSnapshot | null;
@@ -648,22 +769,24 @@ const DistributionChart = ({
   positiveColor?: string;
   negativeColor?: string;
 }) => {
-  if (!data.length) {
+  const bins = useMemo(() => buildDistributionBins(data), [data]);
+
+  if (!bins.length) {
     return <div className={styles.chartPlaceholder}>暂无数据</div>;
   }
-  const maxValue = Math.max(...data.map((entry) => entry.value || 0), 1);
+  const maxValue = Math.max(...bins.map((entry) => entry.count || 0), 1);
   return (
     <div className={styles.barChart}>
-      {data.map((entry) => {
-        const heightPercent = Math.max(4, (entry.value / maxValue) * 100);
-        const color = entry.bucket.startsWith('-') ? negativeColor : positiveColor;
+      {bins.map((entry, index) => {
+        const heightPercent = entry.count <= 0 ? 0 : Math.max(6, (entry.count / maxValue) * 100);
+        const color = entry.midpoint >= 0 ? positiveColor : negativeColor;
         return (
-          <div key={entry.bucket} className={styles.barChartColumn}>
+          <div key={`${entry.label}-${index}`} className={styles.barChartColumn}>
             <div
               className={styles.barChartBar}
               style={{ height: `${heightPercent}%`, backgroundColor: color }}
             />
-            <div className={styles.barChartLabel}>{entry.bucket}</div>
+            <div className={styles.barChartLabel}>{entry.label}</div>
           </div>
         );
       })}
