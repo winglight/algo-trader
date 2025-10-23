@@ -68,11 +68,31 @@ function StrategiesPage() {
     }
   }, [dispatch, status, token]);
 
+  const sortedStrategies = useMemo(() => {
+    const priority: Record<StrategyItem['status'], number> = {
+      running: 0,
+      starting: 1,
+      stopped: 2,
+      error: 3
+    };
+
+    return [...strategies].sort((a, b) => {
+      const priorityA = priority[a.status] ?? Number.POSITIVE_INFINITY;
+      const priorityB = priority[b.status] ?? Number.POSITIVE_INFINITY;
+
+      if (priorityA !== priorityB) {
+        return priorityA - priorityB;
+      }
+
+      return a.name.localeCompare(b.name);
+    });
+  }, [strategies]);
+
   useEffect(() => {
-    if (strategies.length > 0 && !selectedId) {
-      dispatch(selectStrategy(strategies[0].id));
+    if (sortedStrategies.length > 0 && !selectedId) {
+      dispatch(selectStrategy(sortedStrategies[0].id));
     }
-  }, [dispatch, selectedId, strategies]);
+  }, [dispatch, selectedId, sortedStrategies]);
 
   useEffect(() => {
     if (!selectedId || !token) {
@@ -241,7 +261,7 @@ function StrategiesPage() {
       />
       <div className={styles.gridTwoColumn}>
         <StrategyListCard
-          strategies={strategies}
+          strategies={sortedStrategies}
           selectedId={selectedId}
           operations={operations}
           metricsById={metricsMap}
