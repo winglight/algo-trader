@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from src.database.engine import create_async_engine, create_session_factory
 from src.database.settings import DatabaseSettings
+from src.strategy.orders_client import StrategyOrderExecutor
 from src.strategy.registry import StrategyConfigModel
 from src.strategy.repository import (
     STRATEGIES_SCHEMA,
@@ -130,6 +131,58 @@ def test_strategy_routes_crud_flow(strategy_settings_factory):
 
         delete = client.delete(f"/strategies/{persisted_id}")
         assert delete.status_code == 200
+
+    asyncio.run(runner.shutdown())
+    asyncio.run(resources.metrics_scheduler.shutdown())
+    asyncio.run(app.state.strategy_engine.dispose())
+
+
+def test_strategy_risk_controls_apply_without_restart(strategy_settings_factory):
+    settings = strategy_settings_factory({"publish_status_events": False})
+    client, resources, app = _create_app(settings)
+    runner = app.state.strategy_runner
+
+    class _RecordingOrdersClient:
+        def __init__(self) -> None:
+            self.submissions: list[object] = []
+
+        async def submit_order(self, submission):  # pragma: no cover - simple stub
+            self.submissions.append(submission)
+            return {"status": "accepted"}
+
+    with client:
+        create_payload = {
+            "strategy_type": "test_dom_1",
+            "title": "DOM Strategy",
+            "enabled": True,
+            "parameters": {"symbol": "ES"},
+            "auto_start": False,
+        }
+        created = client.post("/strategies", json=create_payload)
+        assert created.status_code == 201
+        created_strategy = created.json()["strategy"]
+        persisted_id = created_strategy["id"]
+        runtime_name = created_strategy["name"]
+
+        risk_payload = {"max_position": 0}
+        risk_response = client.post(
+            f"/strategies/{persisted_id}/risk-settings", json=risk_payload
+        )
+        assert risk_response.status_code == 200
+
+        strategy = resources.manager.get(runtime_name)
+        assert strategy.identifier == persisted_id
+
+        risk_manager = resources.risk_manager
+        assert risk_manager is not None
+
+        recording_client = _RecordingOrdersClient()
+        executor = StrategyOrderExecutor(recording_client, risk_manager=risk_manager)
+        orders = [{"side": "buy", "quantity": 1, "symbol": "ES"}]
+
+        asyncio.run(executor.handle_orders(strategy, orders))
+
+        assert recording_client.submissions == []
 
     asyncio.run(runner.shutdown())
     asyncio.run(resources.metrics_scheduler.shutdown())
@@ -298,3 +351,4 @@ def test_strategy_runtime_endpoint_prefers_dom_telemetry(strategy_settings_facto
 
     asyncio.run(runner.shutdown())
     asyncio.run(resources.metrics_scheduler.shutdown())
+    asyncio.run(app.state.strategy_engine.dispose())
