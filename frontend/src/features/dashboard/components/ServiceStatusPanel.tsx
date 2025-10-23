@@ -224,7 +224,7 @@ function ServiceStatusPanel() {
   useEffect(() => {
     if (!token) {
       setServices([]);
-      setFetchError('未登录，无法获取服务状态');
+      setFetchError('当前为访客模式，无法获取服务状态。');
       setLoading(false);
       closeDropdown();
       socketHandleRef.current?.dispose();

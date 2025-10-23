@@ -145,7 +145,7 @@ const collectTotalCount = (
 export const buildReportChunkEntries = (
   report: OptimizerPlanReport
 ): OptimizerPlanReportChunkEntry[] => {
-  const { chunks, lastProgress, download: reportDownload } = report;
+  const { chunks, lastProgress } = report;
   if (!chunks) {
     return [];
   }
@@ -170,8 +170,7 @@ export const buildReportChunkEntries = (
     const chunkDownload = mergeDownloadReferences(
       result?.download ?? null,
       progress?.download ?? null,
-      chunks.download ?? null,
-      reportDownload ?? null
+      chunks.download ?? null
     );
     const normalizedDownload = chunkDownload
       ? {

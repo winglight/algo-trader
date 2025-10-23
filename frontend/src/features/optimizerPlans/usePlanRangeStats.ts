@@ -293,7 +293,7 @@ const buildStats = ({
       statusMessages.push({ type: 'info', text: '请输入标的后点击“计算统计”。' });
     }
     if (!token) {
-      statusMessages.push({ type: 'info', text: '登录后可获取 DOM 覆盖数据。' });
+      statusMessages.push({ type: 'info', text: '访客模式下无法获取 DOM 覆盖数据。' });
     }
     if (!range) {
       statusMessages.push({ type: 'info', text: '请填写有效的开始/结束日期以估算样本量。' });
@@ -309,7 +309,7 @@ const buildStats = ({
       statusMessages.push({ type: 'info', text: '计划缺少有效的开始和结束日期。' });
     }
     if (!token) {
-      statusMessages.push({ type: 'info', text: '登录后可查看 DOM 覆盖详情。' });
+      statusMessages.push({ type: 'info', text: '访客模式下无法查看 DOM 覆盖详情。' });
     }
   }
 
@@ -428,7 +428,7 @@ export const usePlanRangeStats = ({
       }
       if (!token) {
         setDomCoverageStatus('failed');
-        setDomCoverageError('登录后可获取 DOM 覆盖数据。');
+        setDomCoverageError('访客模式下无法获取 DOM 覆盖数据。');
         return null;
       }
       if (!options?.force) {
@@ -471,7 +471,7 @@ export const usePlanRangeStats = ({
       }
       if (!token) {
         setDomCoverageStatus('failed');
-        setDomCoverageError('登录后可获取 DOM 覆盖数据。');
+        setDomCoverageError('访客模式下无法获取 DOM 覆盖数据。');
         return;
       }
       setRangeConfirmedAt(Date.now());

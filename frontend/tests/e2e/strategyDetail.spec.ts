@@ -4,7 +4,6 @@ test.describe('Strategy detail panel browser flow', () => {
   test('supports tab interactions and summary/risk edits', async ({ page }) => {
     await page.addInitScript(() => {
       window.__ALGOTRADER_SKIP_AUTH__ = true;
-      window.localStorage.setItem('algoTrader.accessToken', 'test-token');
     });
 
     const strategyId = 'strategy-e2e';

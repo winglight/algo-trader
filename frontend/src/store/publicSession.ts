@@ -1,4 +1,8 @@
-import type { SessionUser } from '@services/authApi';
+export interface SessionUser {
+  username: string;
+  roles: string[];
+  expiresAt: string;
+}
 
 interface EnvRecord {
   [key: string]: string | undefined;

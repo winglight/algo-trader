@@ -11,6 +11,7 @@ const aliasEntries = [
   ['@pages/', 'pages/'],
   ['@router/', 'router/'],
   ['@services/', 'services/'],
+  ['@demo/', 'demo/'],
   ['@store/', 'store/'],
   ['@styles/', 'styles/'],
   ['@utils/', 'utils/']
