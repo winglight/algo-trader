@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import threading
 from threading import Event, RLock
-from typing import Any, Awaitable, Callable, Deque, Mapping, MutableMapping, Sequence
+from typing import Any, Awaitable, Callable, ClassVar, Deque, Mapping, MutableMapping, Sequence
 
 from src.data_layer import (
     BusSubscriptionToken,
@@ -96,6 +96,7 @@ def _floor_to_interval(moment: datetime, delta: timedelta) -> datetime:
 class CandleSubscriptionStrategy(BaseStrategy):
     """Base strategy that aggregates ticker updates into candles."""
 
+    strategy_type: ClassVar[str] = "CandleSubscriptionStrategy"
     symbol: str = ""
     interval: str = "1m"
     history_limit: int = 200
