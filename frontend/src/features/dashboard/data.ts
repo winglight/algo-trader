@@ -14,6 +14,7 @@ export const dashboardMockData: DashboardData = {
     marginRatio: 0.32,
     updatedAt: '2024-04-29T09:30:00Z'
   },
+  accountWarning: null,
   positions: [
     {
       id: 'pos-1',

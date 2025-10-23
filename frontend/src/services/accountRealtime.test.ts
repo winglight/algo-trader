@@ -196,11 +196,11 @@ const offlineResult: { data: AccountSubscriptionStatus; serviceStatus: string } 
     });
     accountRealtimeDependencies.fetchAccountSummary = async () => {
       summaryCalls += 1;
-      return summaryPayload;
+      return { data: summaryPayload, serviceStatus: null };
     };
     accountRealtimeDependencies.fetchAccountPositions = async () => {
       positionsCalls += 1;
-      return positionsPayload;
+      return { data: positionsPayload, serviceStatus: null };
     };
     accountRealtimeDependencies.subscribeWebSocket = (options) => {
       socketOpened = true;
@@ -293,13 +293,13 @@ console.log('accountRealtime offline handling tests passed');
     });
     accountRealtimeDependencies.fetchAccountSummary = async () => {
       summaryCalls += 1;
-      return summaryPayload;
+      return { data: summaryPayload, serviceStatus: null };
     };
     accountRealtimeDependencies.fetchAccountPositions = async () => {
       positionsCalls += 1;
       pollCompletedResolve?.();
       pollCompletedResolve = null;
-      return positionsPayload;
+      return { data: positionsPayload, serviceStatus: null };
     };
     accountRealtimeDependencies.subscribeWebSocket = (options) => {
       options.onOpen?.(new Event('open'));
