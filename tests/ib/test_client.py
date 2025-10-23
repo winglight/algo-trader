@@ -20,6 +20,7 @@ from src.ib.market_data import (
     HistoricalTickBidAsk,
     TickByTickBidAsk,
 )
+from src.orders.trade_update import TradeUpdate
 
 
 class DummyEvent:
@@ -1027,6 +1028,23 @@ def test_trade_payload_generates_enriched_update():
     assert message["fill"]["commissionReport"]["commission"] == pytest.approx(0.1)
     assert message["rejection"]["advancedError"] == "Advanced failure"
     assert message["rejection"]["log"]["message"] == "Rejected: margin"
+
+
+def test_order_status_warning_text_sets_rejection_reason():
+    client = IBAsyncClient(IBGatewaySettings())
+    updates: list[TradeUpdate] = []
+    client._dispatch_trade_update = updates.append  # type: ignore[assignment]
+
+    status = SimpleNamespace(orderId="5001", status="Inactive", warningText="Order rejected: price too far")
+    order = SimpleNamespace(orderId="5001")
+    trade = SimpleNamespace(orderStatus=status, order=order)
+
+    client._on_order_status_event(trade)
+
+    assert updates, "Warning text should produce a trade update"
+    update = updates[-1]
+    assert update.rejection_reason == "Order rejected: price too far"
+    assert update.message and update.message["rejection"]["warningText"] == "Order rejected: price too far"
 
 
 def test_commission_report_event_emits_update():
