@@ -315,8 +315,8 @@ function MarketDataModal({ open, onClose }: MarketDataModalProps) {
         </div>
         {error ? <div className={styles.errorBanner}>{error}</div> : null}
         <div className={styles.statsGrid}>
-          {renderStatsCard('K 线数据', coverage?.bars)}
-          {renderStatsCard('DOM 数据', coverage?.dom)}
+          {renderStatsCard('K 线数据', coverage?.bars ?? null)}
+          {renderStatsCard('DOM 数据', coverage?.dom ?? null)}
         </div>
         <div className={styles.footer}>
           <div className={styles.windowHint}>
