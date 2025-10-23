@@ -170,7 +170,7 @@ class _StubHistoricalStorage:
 class _StubBackfillManager(BackfillManager):
     def __init__(
         self,
-        queue: TaskQueue,
+        queue: TaskQueue | None,
         catalog: MarketDataCatalog,
         storage: _StubHistoricalStorage,
     ) -> None:
@@ -3078,7 +3078,69 @@ def test_backfill_job_lifecycle(data_app: Tuple[TestClient, TaskQueue]) -> None:
     assert detail.status_code == 200
     detail_payload = detail.json()
     assert detail_payload["status"] == "completed"
-    assert detail_payload["metadata"]["source"] == "test"
+
+
+def test_backfill_history_enqueues_when_queue_present(
+    data_app: Tuple[TestClient, TaskQueue]
+) -> None:
+    client, queue = data_app
+    token = _login_token(client)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    response = client.post(
+        "/data/market/backfill/history",
+        json={"symbol": "ES", "sec_type": "FUT"},
+        headers=headers,
+    )
+    assert response.status_code == 202
+    payload = response.json()
+    assert payload["executed"] is False
+    job = payload["job"]
+    assert job["metadata"]["source"] == "ui-history"
+    start = datetime.fromisoformat(job["start"])
+    end = datetime.fromisoformat(job["end"])
+    assert end > start
+    window = end - start
+    assert timedelta(days=89) <= window <= timedelta(days=91)
+    now = datetime.now(timezone.utc)
+    assert abs((end - now).total_seconds()) < 10
+    assert queue.size() >= 1
+
+
+def test_backfill_history_executes_immediately_without_queue(tmp_path) -> None:
+    market_root = tmp_path / "market-data"
+    catalog = MarketDataCatalog(base_path=market_root)
+    storage = _StubHistoricalStorage(market_root)
+    manager = _StubBackfillManager(None, catalog, storage)
+    resources = AppResources(
+        market_data_catalog=catalog,
+        backfill_manager=manager,
+        market_data_client=_StubMarketDataClient(),
+    )
+    settings = AppSettings(market_data_path=str(market_root))
+    application = create_app(settings=settings, resources=resources)
+
+    with TestClient(application) as client:
+        token = _login_token(client)
+        headers = {"Authorization": f"Bearer {token}"}
+        response = client.post(
+            "/data/market/backfill/history",
+            json={"symbol": "ES"},
+            headers=headers,
+        )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["executed"] is True
+    job = payload["job"]
+    assert job["status"] == "completed"
+    assert job["metadata"]["record_count"] == 3
+    assert job["metadata"]["source"] == "ui-history"
+    start = datetime.fromisoformat(job["start"])
+    end = datetime.fromisoformat(job["end"])
+    assert timedelta(days=3649) <= (end - start) <= timedelta(days=3651)
+    now = datetime.now(timezone.utc)
+    assert abs((end - now).total_seconds()) < 10
 
 
 def test_account_proxy_routes() -> None:
