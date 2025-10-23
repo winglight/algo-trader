@@ -1,36 +1,33 @@
 import { createSlice, PayloadAction } from '@reduxjs/toolkit';
-import type { SessionUser } from '@services/authApi';
 import { initializeDashboard } from '@store/thunks/initializeDashboard';
-import { loadStoredSession, loginWithCredentials } from '@store/thunks/auth';
-import { createPublicSession } from '@store/publicSession';
+import { createPublicSession, type SessionUser } from '@store/publicSession';
 
-type AuthStatus = 'idle' | 'loading' | 'authenticated' | 'unauthenticated';
+type AuthStatus = 'loading' | 'authenticated';
 
 interface AuthState {
   status: AuthStatus;
-  user: SessionUser | null;
-  token: string | null;
-  error?: string;
+  user: SessionUser;
+  token: string;
 }
 
-const createDefaultSession = () => {
+const createDefaultSession = (): { user: SessionUser; token: string } => {
   const session = createPublicSession();
   return { user: session.user, token: session.token };
 };
 
-const initialPublicSession = createDefaultSession();
-
-const initialState: AuthState = {
-  status: 'authenticated',
-  user: initialPublicSession.user,
-  token: initialPublicSession.token
-};
-
-const resetToPublicSession = (state: AuthState) => {
+const applyPublicSession = (state: AuthState) => {
   const session = createDefaultSession();
   state.status = 'authenticated';
   state.user = session.user;
   state.token = session.token;
+};
+
+const initialSession = createDefaultSession();
+
+const initialState: AuthState = {
+  status: 'authenticated',
+  user: initialSession.user,
+  token: initialSession.token
 };
 
 const authSlice = createSlice({
@@ -38,58 +35,30 @@ const authSlice = createSlice({
   initialState,
   reducers: {
     setToken(state, action: PayloadAction<string | null>) {
-      state.token = action.payload;
+      state.token = action.payload ?? state.token;
     },
     logout(state) {
-      resetToPublicSession(state);
-      state.error = undefined;
+      applyPublicSession(state);
+    },
+    refreshPublicSession(state) {
+      applyPublicSession(state);
     }
   },
   extraReducers: (builder) => {
     builder
-      .addCase(loadStoredSession.pending, (state) => {
-        state.status = 'loading';
-        state.error = undefined;
-      })
-      .addCase(loadStoredSession.fulfilled, (state, action) => {
-        state.status = 'authenticated';
-        state.token = action.payload.token;
-        state.user = action.payload.user;
-        state.error = undefined;
-      })
-      .addCase(loadStoredSession.rejected, (state, action) => {
-        state.error = action.payload ?? action.error.message;
-        resetToPublicSession(state);
-      })
-      .addCase(loginWithCredentials.pending, (state) => {
-        state.status = 'loading';
-        state.error = undefined;
-      })
-      .addCase(loginWithCredentials.fulfilled, (state, action) => {
-        state.status = 'authenticated';
-        state.token = action.payload.token;
-        state.user = action.payload.user;
-        state.error = undefined;
-      })
-      .addCase(loginWithCredentials.rejected, (state, action) => {
-        state.error = action.payload ?? action.error.message;
-        resetToPublicSession(state);
-      })
       .addCase(initializeDashboard.pending, (state) => {
         state.status = 'loading';
-        state.error = undefined;
       })
       .addCase(initializeDashboard.fulfilled, (state, action) => {
         state.status = 'authenticated';
         state.user = action.payload.user;
       })
-      .addCase(initializeDashboard.rejected, (state, action) => {
-        state.error = action.error.message;
-        resetToPublicSession(state);
+      .addCase(initializeDashboard.rejected, (state) => {
+        applyPublicSession(state);
       });
   }
 });
 
-export const { setToken, logout } = authSlice.actions;
+export const { setToken, logout, refreshPublicSession } = authSlice.actions;
 
 export default authSlice.reducer;

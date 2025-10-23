@@ -8,7 +8,6 @@ import type {
 } from '@features/dashboard/types';
 import { dashboardMockData } from '@features/dashboard/data';
 import { resolveTickSize, normalizePriceByTick } from '@features/dashboard/utils/priceFormatting';
-import { fetchCurrentUser, SessionUser } from '@services/authApi';
 import {
   fetchAccountPositions,
   fetchAccountSummary,
@@ -36,7 +35,7 @@ import { listStrategiesMapped } from '@services/strategyApi';
 import { setAccountSummary, setPositions } from '@store/slices/accountSlice';
 import type { RootState } from '@store/index';
 import { setRiskEvents, setRiskMetrics } from '@store/slices/riskSlice';
-import { createPublicSessionUser, isPublicSessionToken } from '@store/publicSession';
+import { createPublicSessionUser, isPublicSessionToken, type SessionUser } from '@store/publicSession';
 import isDemoModeEnabled from '@utils/demoMode';
 
 const fallbackTimeframes: TimeframeOption[] = [
@@ -225,13 +224,7 @@ export const initializeDashboard = createAsyncThunk<DashboardInitializationPaylo
       } satisfies DashboardInitializationPayload;
     }
 
-    let user: SessionUser;
-    try {
-      user = await fetchCurrentUser(token);
-    } catch (error) {
-      console.warn('获取用户信息失败，将使用访客身份继续：', error);
-      user = createPublicSessionUser();
-    }
+    const user = state.auth.user ?? createPublicSessionUser();
 
     const [summaryPayload, positionsPayload] = await Promise.all([
       fetchAccountSummary(token),

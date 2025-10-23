@@ -52,7 +52,7 @@ const html = renderToString(
   />
 );
 
-if (!html.includes('导出 CSV')) {
-  throw new Error('任务详情应提供 CSV 导出按钮');
+if (!html.includes('刷新任务')) {
+  throw new Error('任务详情应提供刷新任务操作');
 }
 
