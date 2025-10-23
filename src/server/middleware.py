@@ -127,13 +127,13 @@ class RequestIdMiddleware(BaseHTTPMiddleware):
 
 
 class AuthMiddleware(BaseHTTPMiddleware):
-    """Parse bearer tokens and populate the request state."""
+    """Parse bearer tokens when provided and populate the request state."""
 
     def __init__(
         self,
         app: ASGIApp,
         *,
-        secret: str,
+        secret: str | None = None,
         exempt_paths: Sequence[str] | None = None,
     ) -> None:
         super().__init__(app)
@@ -144,8 +144,11 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if request.url.path in self._exempt_paths:
             return await call_next(request)
 
+        request.state.user = None
+        request.state.auth_error = None
+
         token = parse_authorization_header(request.headers.get("Authorization"))
-        if token:
+        if token and self._secret:
             try:
                 payload = verify_token(token, self._secret)
             except TokenExpiredError:
@@ -168,8 +171,6 @@ class AuthMiddleware(BaseHTTPMiddleware):
                             expires_at=datetime.fromtimestamp(expires_at, tz=timezone.utc),
                         )
                         request.state.auth_error = None
-        else:
-            request.state.auth_error = "Not authenticated"
 
         response = await call_next(request)
         return response

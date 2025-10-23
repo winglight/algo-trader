@@ -20,7 +20,6 @@
 - 业务服务在 `src/*/config.py` 中提供 `load_*_example_defaults()`（如 `load_market_data_example_defaults`、`load_optimizer_example_defaults` 等），内部读取对应的 `config/*.env.example` 模板构造基线配置。FastAPI 应用工厂、pytest fixture 与环境生成脚本均复用这些加载器，避免硬编码默认值造成漂移。【F:src/market_data/config.py†L18-L204】【F:src/optimizer_service/config.py†L17-L177】
 - 基础示例变量见根目录 `.env.example`，涵盖：
   - 应用环境：`APP_ENV`、`APP_NAME`、`APP_VERSION`、`APP_DEBUG`、`APP_DOCS_URL`、`APP_REDOC_URL`、`APP_OPENAPI_URL`、`APP_CORS_ENABLED`、`APP_CORS_ALLOW_ORIGINS`、`APP_CORS_ALLOW_METHODS`、`APP_CORS_ALLOW_HEADERS`、`LOG_LEVEL`、`LOG_DIR`、`DATA_DIR`。
-  - 认证凭据：`ADMIN_USERNAME`、`ADMIN_PASSWORD`、`JWT_SECRET`、`TOKEN_EXPIRE_MINUTES`。
   - IB 网关连接：`IB_GATEWAY_HOST`、`IB_GATEWAY_PORT`、`IB_CLIENT_ID`。
   - Redis 参数：`REDIS_URL`（示例：`redis://127.0.0.1:6379/0`，如需 TLS 使用 `rediss://`）。
   - MariaDB 访问：`MARIADB_URL`（示例：`mariadb://user:pass@127.0.0.1:3306/algo_trader`）、`MARIADB_POOL_SIZE`、`MARIADB_MAX_OVERFLOW`、`MARIADB_POOL_RECYCLE`、`MARIADB_RETRY_ATTEMPTS`、`MARIADB_RETRY_BASE_DELAY`。
@@ -100,9 +99,9 @@
 - 风险面板和独立页面同样复用 `risk.alert`/`risk.metric` 推送并在断线时回退至 HTTP 轮询，界面会展示当前模式标签，详细设计参见《Risk 服务前端改造与回退策略说明》。
 
 ## 8. 认证与安全
-- 使用 JWT 机制完成认证，主程序提供登录接口并签发 Token。
-- 管理账户凭据存储在 `.env`，至少包含一个管理员账号，必要时可补充访客只读账号。
-- 敏感操作（如下单、修改配置）必须在服务端校验 JWT，内部服务通信保持在受控网络，不直接暴露。
+- 当前版本默认以固定访客身份访问，无需登录或令牌即可调用全部接口，便于本地开发与演示。
+- 若未来引入角色与权限控制，需要在主程序中恢复鉴权流程，并在 `.env` 中登记新的凭据或身份配置。
+- 即便在访客模式下，敏感操作（如下单、修改配置）仍需在交互层提供二次确认，部署时应结合网络隔离与访问控制保护服务。
 
 ## 9. 文档与计划维护
 - 完成任一开发里程碑后必须更新《开发计划》首部的进度表，记录状态变更与关键备注。

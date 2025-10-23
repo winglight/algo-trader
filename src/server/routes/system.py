@@ -9,7 +9,7 @@ from pathlib import Path
 from anyio import to_thread
 from fastapi import APIRouter, HTTPException, Query, Request, status
 
-from ..documentation import ServiceDocsAggregator
+from server.documentation import ServiceDocsAggregator
 from ..logs import (
     AggregateLogReader,
     LogQuery,

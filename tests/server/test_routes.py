@@ -1353,28 +1353,18 @@ def optimizer_app() -> Iterator[tuple[TestClient, list[dict[str, Any]]]]:
 
 
 def _login_token(client: TestClient) -> str:
-    response = client.post(
-        "/login",
-        json={"username": "admin", "password": "admin"},
-    )
-    assert response.status_code == 200
-    return response.json()["access_token"]
+    # Authentication is no longer required; return a placeholder token for legacy callers.
+    return "guest"
 
 
-def test_login_and_me_endpoint(app: TestClient) -> None:
-    token = _login_token(app)
-
-    unauthorized = app.get("/auth/me")
-    assert unauthorized.status_code == 401
-
-    me_response = app.get(
-        "/auth/me",
-        headers={"Authorization": f"Bearer {token}"},
-    )
+def test_me_endpoint_returns_guest_identity(app: TestClient) -> None:
+    me_response = app.get("/auth/me")
     assert me_response.status_code == 200
     payload = me_response.json()
-    assert payload["username"] == "admin"
-    assert payload["roles"] == ["admin"]
+    assert payload["username"] == "guest"
+    assert payload["roles"] == []
+    assert "issued_at" in payload
+    assert "expires_at" in payload
 
 
 def test_request_id_middleware_sets_header(app: TestClient) -> None:
@@ -1882,8 +1872,8 @@ def test_optimizer_proxy_routes(
     token = _login_token(client)
     headers = {"Authorization": f"Bearer {token}"}
 
-    unauthorized = client.get("/optimizer/tasks")
-    assert unauthorized.status_code == 401
+    guest_response = client.get("/optimizer/tasks")
+    assert guest_response.status_code == 200
 
     submission = client.post(
         "/optimizer/tasks",

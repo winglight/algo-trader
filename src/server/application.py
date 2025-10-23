@@ -1060,7 +1060,7 @@ def create_app(
             resources.account_client = account_client
         app.state.account_client = account_client
         if account_client is not None:
-            app.state.account_client_url = account_client.base_url
+            app.state.account_client_url = getattr(account_client, "base_url", None)
             app.state.account_client_timeout = getattr(
                 account_client,
                 "_timeout",
@@ -1200,11 +1200,7 @@ def create_app(
     app.add_middleware(RequestIdMiddleware)
     app.add_middleware(
         AuthMiddleware,
-        secret=settings.jwt_secret,
         exempt_paths=(
-            "/auth/login",
-            "/login",
-            "/logout",
             "/healthz",
         ),
     )

@@ -16,6 +16,7 @@ __all__ = [
     "AuthenticatedUser",
     "InvalidTokenError",
     "TokenExpiredError",
+    "build_guest_user",
     "create_access_token",
     "get_current_user",
     "parse_authorization_header",
@@ -137,6 +138,18 @@ def parse_authorization_header(header: str | None) -> str | None:
     return token.strip()
 
 
+def build_guest_user() -> AuthenticatedUser:
+    """Return a non-expiring guest user representation."""
+
+    now = datetime.now(timezone.utc)
+    return AuthenticatedUser(
+        username="guest",
+        roles=tuple(),
+        issued_at=now,
+        expires_at=now + timedelta(days=3650),
+    )
+
+
 async def get_current_user(request: Request) -> AuthenticatedUser:
     """Dependency that resolves the current authenticated user."""
 
@@ -151,7 +164,9 @@ async def get_current_user(request: Request) -> AuthenticatedUser:
     if isinstance(user, AuthenticatedUser) and not user.is_expired:
         return user
 
-    raise HTTPException(
-        status.HTTP_401_UNAUTHORIZED,
-        detail="Not authenticated",
-    )
+    guest = build_guest_user()
+    try:
+        request.state.user = guest
+    except AttributeError:  # pragma: no cover - defensive
+        pass
+    return guest

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 import logging
 
@@ -78,6 +79,7 @@ async def _resolve_account_service_url(
     timeout = getattr(settings, "account_request_timeout", 5.0)
     base_url = getattr(settings, "account_service_url", None)
     if base_url:
+        normalizer = getattr(AccountServiceClient, "normalize_base_url", None)
         LOGGER.info(
             "Using configured account service URL",
             extra={
@@ -85,8 +87,15 @@ async def _resolve_account_service_url(
                 "account_service.timeout": timeout,
             },
         )
-        normalized = AccountServiceClient.normalize_base_url(base_url)
+        if callable(normalizer):
+            normalized = normalizer(base_url)
+        else:
+            normalized = base_url
         return normalized, timeout, None
+    existing_url = getattr(state, "account_client_url", None)
+    existing_timeout = getattr(state, "account_client_timeout", timeout)
+    if existing_url:
+        return existing_url, existing_timeout, None
 
     discovery, instance, warning = await _resolve_account_service(request)
     if instance is None or not getattr(instance, "url", None):
@@ -100,7 +109,11 @@ async def _resolve_account_service_url(
             "account_service.timeout": timeout,
         },
     )
-    normalized = AccountServiceClient.normalize_base_url(instance.url)
+    normalizer = getattr(AccountServiceClient, "normalize_base_url", None)
+    if callable(normalizer):
+        normalized = normalizer(instance.url)
+    else:
+        normalized = instance.url
     return normalized, timeout, warning
 
 
@@ -109,7 +122,11 @@ async def _invalidate_account_client(request: Request) -> None:
     client = getattr(state, "account_client", None)
     if client is not None:
         try:
-            await client.reset()
+            reset = getattr(client, "reset", None)
+            if reset is not None:
+                result = reset()
+                if asyncio.iscoroutine(result):
+                    await result
         except Exception:  # pragma: no cover - defensive cleanup
             LOGGER.exception("Failed to reset account service client")
     state.account_client = None
@@ -126,6 +143,9 @@ async def _get_account_client(
     resolved_url, timeout, warning = await _resolve_account_service_url(request)
 
     if resolved_url is None:
+        if client is not None:
+            state.account_client_timeout = timeout if previous_timeout is None else previous_timeout
+            return client, warning
         await _invalidate_account_client(request)
         if warning:
             _record_account_service_warning(

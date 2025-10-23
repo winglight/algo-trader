@@ -115,10 +115,6 @@ class AppSettings:
         default_factory=lambda: ("*",),
     )
     cors_allow_credentials: bool = True
-    admin_username: str = "admin"
-    admin_password: str = "admin"
-    jwt_secret: str = "change-me"
-    token_expire_minutes: int = 60
     docs_request_timeout: float = 5.0
     service_docs: Tuple[ServiceDocConfig, ...] = field(default_factory=tuple)
     service_docs_auth_header_name: str | None = None
@@ -579,12 +575,6 @@ def load_app_settings(
         str(defaults.cors_allow_credentials),
     ).lower() in {"1", "true", "yes"}
 
-    admin_username = env.get("ADMIN_USERNAME", defaults.admin_username)
-    admin_password = env.get("ADMIN_PASSWORD", defaults.admin_password)
-    jwt_secret = env.get("JWT_SECRET", defaults.jwt_secret)
-    token_expire_minutes = int(
-        env.get("TOKEN_EXPIRE_MINUTES", str(defaults.token_expire_minutes))
-    )
     docs_request_timeout = float(
         env.get("DOCS_REQUEST_TIMEOUT", str(defaults.docs_request_timeout))
     )
@@ -820,10 +810,6 @@ def load_app_settings(
         cors_allow_methods=cors_methods,
         cors_allow_headers=cors_headers,
         cors_allow_credentials=cors_allow_credentials,
-        admin_username=admin_username,
-        admin_password=admin_password,
-        jwt_secret=jwt_secret,
-        token_expire_minutes=token_expire_minutes,
         docs_request_timeout=docs_request_timeout,
         service_docs=service_docs,
         service_docs_auth_header_name=service_docs_auth_header_name,

@@ -1,49 +1,22 @@
-"""Authentication routes for the FastAPI backend."""
+"""Public identity endpoints for the FastAPI backend."""
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, Field
+from fastapi import APIRouter
 
-from datetime import timedelta
-
-from ..security import AuthenticatedUser, create_access_token, get_current_user
+from ..security import build_guest_user
 
 router = APIRouter(prefix="/auth", tags=["auth"])
-public_router = APIRouter(tags=["auth"])
 
 
-class LoginRequest(BaseModel):
-    username: str = Field(..., min_length=1, max_length=255)
-    password: str = Field(..., min_length=1, max_length=255)
+@router.get("/me", summary="Return public visitor identity")
+async def current_user() -> dict[str, object]:
+    """Return a static guest identity for anonymous callers."""
 
-
-class TokenResponse(BaseModel):
-    access_token: str
-    token_type: str = "bearer"
-    expires_in: int
-
-
-@public_router.post("/login", response_model=TokenResponse, summary="Authenticate user")
-async def login(payload: LoginRequest, request: Request) -> TokenResponse:
-    settings = getattr(request.app.state, "settings", None)
-    secret = getattr(settings, "jwt_secret", "change-me")
-    expiry_minutes = getattr(settings, "jwt_expiry_minutes", 60)
-    expires_in = int(timedelta(minutes=expiry_minutes).total_seconds())
-    token = create_access_token(
-        payload.username,
-        secret=secret,
-        expire_minutes=expiry_minutes,
-        roles=("admin",) if payload.username == "admin" else (),
-    )
-
-    return TokenResponse(access_token=token, expires_in=expires_in)
-
-
-@router.get("/me", response_model=dict, summary="Return current user details")
-async def current_user(user: AuthenticatedUser = Depends(get_current_user)) -> dict:
+    guest = build_guest_user()
     return {
-        "username": user.username,
-        "roles": list(user.roles),
-        "expires_at": user.expires_at.isoformat(),
+        "username": guest.username,
+        "roles": list(guest.roles),
+        "issued_at": guest.issued_at.isoformat(),
+        "expires_at": guest.expires_at.isoformat(),
     }

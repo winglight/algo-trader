@@ -4,8 +4,9 @@
 Algo Trader 是一个围绕 Interactive Brokers 网关构建的自动化量化交易平台后端雏形。当前仓库聚焦于后端基础能力的搭建：使用 FastAPI 作为网关框架，整合日志、Redis 消息总线、内存队列、数据库访问层以及策略运行时配置等模块，为后续拆分服务与前端可视化奠定基础。
 
 ## 当前功能模块
-- **FastAPI 主程序**：`src/server` 提供 `create_app()` 工厂、生命周期管理、认证中间件、WebSocket 集线器及健康检查、文档聚合等路由，能够在启动阶段统一初始化日志、Redis、数据库与内部队列资源。
-- **配置管理**：通过 `AppSettings` 支持从环境变量加载应用元信息、CORS、JWT、托管子服务与 WebSocket 通道配置，便于在 `.env` 或部署环境中集中控制行为。
+- **FastAPI 主程序**：`src/server` 提供 `create_app()` 工厂、生命周期管理、访客身份推断中间件、WebSocket 集线器及健康检查、文档聚合等路由，能够在启动阶段统一初始化日志、Redis、数据库与内部队列资源。
+- **配置管理**：通过 `AppSettings` 支持从环境变量加载应用元信息、CORS、托管子服务与 WebSocket 通道配置，便于在 `.env` 或部署环境中集中控制行为。
+- **匿名访问**：后端默认返回固定的访客身份信息，无需显式登录即可访问所有接口，便于本地开发和 Demo 演示。
 - **统一日志**：`src/app_logging` 实现结构化 JSON 日志、按天滚动、`request_id` 上下文绑定与控制台输出开关，可在任意服务中一致化记录关键事件。默认过滤 IB API 取消订阅错误（代码 300，消息 “Can't find EId”），避免噪声干扰定位真实问题。
 - **Redis 客户端封装**：提供 `RedisSettings`、`RedisClientManager` 与 `PubSubChannel`，涵盖连接初始化、健康检查、JSON 序列化及发布/订阅封装，方便与消息总线集成。
 - **内存任务队列**：`src/queue_manager` 包含可见性超时、指数退避重试与异步 Worker 封装，支持后续订单、风控等子服务调度任务。
@@ -45,7 +46,7 @@ Algo Trader 是一个围绕 Interactive Brokers 网关构建的自动化量化�
    ```bash
    pip install -r requirements.txt
    ```
-4. 初始化配置：复制 `.env.example` 为 `.env`，按需修改管理员账号、JWT 密钥、Redis/MariaDB 等连接参数。
+4. 初始化配置：复制 `.env.example` 为 `.env`，按需修改 Redis/MariaDB 等连接参数。
 5.（可选）准备本地数据：可以直接使用 `demo/db.sql` 在 SQLite/MariaDB 中初始化基础表结构，并按需创建 `data/` 与 `logs/` 目录存放持久化文件。
 
 ### Account 服务配置

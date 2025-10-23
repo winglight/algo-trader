@@ -448,10 +448,10 @@ def test_cors_headers_with_credentials_and_wildcard_origin() -> None:
 
     with TestClient(app) as client:
         response = client.options(
-            "/login",
+            "/auth/me",
             headers={
                 "Origin": "http://localhost:5173",
-                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Method": "GET",
                 "Access-Control-Request-Headers": "content-type",
             },
         )
@@ -480,7 +480,7 @@ def test_docs_ui_includes_enhancements() -> None:
     assert 'data-testid="docs-redoc-container"' in response.text
 
 
-def test_cors_headers_present_on_failed_login_with_wildcard_origin() -> None:
+def test_cors_headers_present_on_method_not_allowed_with_wildcard_origin() -> None:
     settings = AppSettings(
         cors_enabled=True,
         cors_allow_origins=("*",),
@@ -490,12 +490,11 @@ def test_cors_headers_present_on_failed_login_with_wildcard_origin() -> None:
 
     with TestClient(app) as client:
         response = client.post(
-            "/login",
+            "/auth/me",
             headers={"Origin": "http://localhost:5173"},
-            json={"username": "bad", "password": "guess"},
         )
 
-    assert response.status_code == 401
+    assert response.status_code == 405
     assert (
         response.headers.get("access-control-allow-origin")
         == "http://localhost:5173"
@@ -537,7 +536,7 @@ def test_preflight_without_requested_method_header_returns_success() -> None:
 
     with TestClient(app) as client:
         response = client.options(
-            "/login",
+            "/auth/me",
             headers={"Origin": "http://localhost:5173"},
         )
 

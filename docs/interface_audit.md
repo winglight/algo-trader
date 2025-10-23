@@ -6,8 +6,7 @@
 
 | 模块 | 方法 | 服务 URL | 代码位置 |
 | --- | --- | --- | --- |
-| 认证 | POST | http://localhost:8000/login | `src/server/routes/auth.py` L25-L42【F:src/server/routes/auth.py†L25-L42】 |
-| 认证 | GET | http://localhost:8000/auth/me | `src/server/routes/auth.py` L45-L51【F:src/server/routes/auth.py†L45-L51】 |
+| 认证 | GET | http://localhost:8000/auth/me | `src/server/routes/auth.py` L1-L22【F:src/server/routes/auth.py†L1-L22】 |
 | 账户 | GET | http://localhost:8000/account/summary | `src/server/routes/account.py` L202-L218【F:src/server/routes/account.py†L202-L299】 |
 | 账户 | GET | http://localhost:8000/account/positions | `src/server/routes/account.py` L249-L265【F:src/server/routes/account.py†L221-L299】 |
 | 账户 | POST | http://localhost:8000/account/subscribe | `src/server/routes/account.py` L268-L280【F:src/server/routes/account.py†L268-L299】 |
