@@ -112,7 +112,7 @@ class OrderRepository(BaseRepository):
         return None
 
     async def list(self, query: OrderQuery) -> list[OrderRecord]:
-        where_sql, params = self._build_filters(query)
+        where_sql, params = await self._build_filters(query)
         sql = "SELECT * FROM orders"
         if where_sql:
             sql += f" WHERE {where_sql}"
@@ -123,7 +123,7 @@ class OrderRepository(BaseRepository):
         return [OrderRecord.from_row(row) for row in rows]
 
     async def count(self, query: OrderQuery) -> int:
-        where_sql, params = self._build_filters(query)
+        where_sql, params = await self._build_filters(query)
         sql = "SELECT COUNT(*) AS total FROM orders"
         if where_sql:
             sql += f" WHERE {where_sql}"
@@ -194,34 +194,36 @@ class OrderRepository(BaseRepository):
         rows = await self.fetch_all(sql, active_statuses)
         return [OrderRecord.from_row(row) for row in rows]
 
-    def _build_filters(self, query: OrderQuery) -> tuple[str, list[Any]]:
+    async def _build_filters(self, query: OrderQuery) -> tuple[str, list[Any]]:
         conditions: list[str] = []
         params: list[Any] = []
-        if not query.include_deleted:
+        available = await self._get_available_columns()
+
+        if not query.include_deleted and "is_deleted" in available:
             conditions.append("is_deleted = 0")
-        if query.symbol:
+        if query.symbol and "symbol" in available:
             conditions.append("symbol = ?")
             params.append(query.symbol)
-        if query.statuses:
+        if query.statuses and "status" in available:
             placeholders = ", ".join(["?"] * len(query.statuses))
             conditions.append(f"status IN ({placeholders})")
             params.extend([status.value for status in query.statuses])
-        if query.strategy:
+        if query.strategy and "strategy" in available:
             conditions.append("strategy = ?")
             params.append(query.strategy)
-        if query.order_source:
+        if query.order_source and "order_source" in available:
             conditions.append("order_source = ?")
             params.append(query.order_source.value)
-        if query.rule_id:
+        if query.rule_id and "rule_id" in available:
             conditions.append("rule_id = ?")
             params.append(query.rule_id)
-        if query.account:
+        if query.account and "account" in available:
             conditions.append("account = ?")
             params.append(query.account)
-        if query.created_from:
+        if query.created_from and "created_at" in available:
             conditions.append("created_at >= ?")
             params.append(self._format_datetime(query.created_from))
-        if query.created_to:
+        if query.created_to and "created_at" in available:
             conditions.append("created_at <= ?")
             params.append(self._format_datetime(query.created_to))
         where_sql = " AND ".join(conditions)
