@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 from heapq import heappush, heappushpop
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 from urllib.parse import unquote, urlparse
 
 import pytest
@@ -13,6 +13,7 @@ from src.optimizer_service.backtest import (
     GridSearchBacktestEngine,
     _dataset_granularity_minutes,
 )
+from src.optimizer_service.execution import ExecutionResult
 from src.optimizer_service.config import OptimizerServiceSettings
 from src.optimizer_service.streaming_sink import load_streamed_combinations
 from src.optimizer_service.models import OptimizerParameterSpace, OptimizerTaskDefinition
@@ -153,6 +154,87 @@ async def test_grid_search_engine_selects_best_combo(dataset: BacktestDataset) -
     aggregates = result.summary["horizon_aggregates"]
     assert "5m" in aggregates
     assert pytest.approx(aggregates["5m"]["samples"]) == len(combos)
+
+
+@pytest.mark.anyio
+async def test_engine_uses_executor(dataset: BacktestDataset) -> None:
+    parameter_space = OptimizerParameterSpace(
+        base={"window": [2, 3, 4, 5], "threshold": [0.01, 0.02]},
+        features={},
+    )
+
+    engine = GridSearchBacktestEngine(
+        {"mean-reversion": dataset},
+        settings=OptimizerServiceSettings(vector_batch_max_combinations=3),
+    )
+
+    class _BackendFuture:
+        __slots__ = ("_result",)
+
+        def __init__(self, runs: Sequence[Any]) -> None:
+            self._result = ExecutionResult(value=list(runs))
+
+        def done(self) -> bool:
+            return True
+
+        def result(self) -> Sequence[Any]:
+            return self._result.value or []
+
+        def exception(self) -> BaseException | None:
+            return self._result.error
+
+        def execution_result(self) -> ExecutionResult[Sequence[Any]]:
+            return self._result
+
+    class _RecordingBackend:
+        def __init__(self) -> None:
+            self.submissions: list[tuple[Callable[..., Any], tuple[Any, ...], dict[str, Any], _BackendFuture]] = []
+            self.completed_batches: list[tuple[_BackendFuture, ...]] = []
+
+        def submit(self, func: Callable[..., Any], *args: Any, **kwargs: Any) -> _BackendFuture:
+            runs = func(*args, **kwargs)
+            future = _BackendFuture(runs)
+            self.submissions.append((func, args, kwargs, future))
+            return future
+
+        def as_completed(self, futures: Iterable[_BackendFuture]) -> Iterator[_BackendFuture]:
+            items = list(futures)
+            self.completed_batches.append(tuple(items))
+            for future in reversed(items):
+                yield future
+
+        def close(self) -> None:
+            return None
+
+    backend = _RecordingBackend()
+
+    task = OptimizerTaskDefinition(
+        id="executor-test",
+        legacy_job_id="executor-test",
+        strategy_id="mean-reversion",
+        objective="sharpe",
+        metadata={},
+        parameter_space=parameter_space,
+    )
+
+    result = await engine.evaluate(task, backend=backend)
+
+    combos = list(parameter_space.iter_combinations())
+    batch_size = 3
+    expected_batches = [
+        [dict(combo.parameters) for combo in combos[index : index + batch_size]]
+        for index in range(0, len(combos), batch_size)
+    ]
+
+    recorded_batches = [
+        submission[1][2] for submission in backend.submissions
+    ]
+
+    assert recorded_batches == expected_batches
+
+    expected_futures = tuple(submission[3] for submission in backend.submissions)
+    assert backend.completed_batches == [expected_futures]
+    assert result.samples == len(combos)
 
 
 @pytest.mark.anyio
