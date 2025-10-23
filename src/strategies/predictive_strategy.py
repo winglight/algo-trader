@@ -27,6 +27,7 @@ class PredictiveModelState:
     policy_score: float
     fusion_config: schemas.FusionConfig
     metrics: Mapping[str, float] = field(default_factory=dict)
+    fusion_config_provided: bool = False
 
     @classmethod
     def empty(cls) -> "PredictiveModelState":
@@ -37,6 +38,7 @@ class PredictiveModelState:
             policy_score=0.0,
             fusion_config=schemas.FusionConfig(),
             metrics={},
+            fusion_config_provided=False,
         )
 
     def project_probability(self, return_rate: float) -> float:
@@ -228,7 +230,7 @@ class PredictiveStrategy(StrategyTemplate):
         self, timestamp: Optional[int], base_probability: float
     ) -> tuple[float, float]:
         config = self._model_state.fusion_config
-        if config.is_default():
+        if config.is_default() and not self._model_state.fusion_config_provided:
             config = self._fusion_defaults
 
         if not config.enable_news_features or config.strategy is schemas.FusionStrategy.LATE:
