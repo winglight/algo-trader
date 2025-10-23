@@ -963,6 +963,7 @@ function StrategyDetailPanel({
   const [candlesInterval, setCandlesInterval] = useState<string>('5m');
   const [resubscribePending, setResubscribePending] = useState<boolean>(false);
   const [ordersPage, setOrdersPage] = useState<number>(1);
+  const pendingOrdersPageRef = useRef<number | null>(null);
   const [loadedRisk, setLoadedRisk] = useState<boolean>(false);
   const [loadedSections, setLoadedSections] = useState<
     Partial<Record<StrategyPerformanceSection, boolean>>
@@ -1293,6 +1294,7 @@ function StrategyDetailPanel({
     setSelectedPeriod('day');
     setActiveTab('summary');
     setCandlesInterval('5m');
+    pendingOrdersPageRef.current = null;
     setOrdersPage(1);
     setLoadedRisk(false);
     setLoadedSections({});
@@ -1304,6 +1306,7 @@ function StrategyDetailPanel({
     setLoadedSections({});
     setSectionLoading({});
     setSectionErrors({});
+    pendingOrdersPageRef.current = null;
     setOrdersPage(1);
   }, [selectedPeriod]);
 
@@ -1441,6 +1444,7 @@ function StrategyDetailPanel({
     if (!ordersSectionError) {
       return;
     }
+    pendingOrdersPageRef.current = null;
     setLoadedSections((prev) => {
       if (!prev.orders) {
         return prev;
@@ -1486,6 +1490,14 @@ function StrategyDetailPanel({
   useEffect(() => {
     if (!performancePage || ordersSectionLoading) {
       return;
+    }
+    const pendingPage = pendingOrdersPageRef.current;
+    if (pendingPage != null) {
+      if (performancePage === pendingPage) {
+        pendingOrdersPageRef.current = null;
+      } else {
+        return;
+      }
     }
     if (performancePage !== ordersPage) {
       setOrdersPage(performancePage);
@@ -1638,13 +1650,21 @@ function StrategyDetailPanel({
     if (!hasPreviousOrdersPage || ordersSectionLoading) {
       return;
     }
-    setOrdersPage((prev) => Math.max(1, prev - 1));
+    setOrdersPage((prev) => {
+      const next = Math.max(1, prev - 1);
+      pendingOrdersPageRef.current = next;
+      return next;
+    });
   }, [hasPreviousOrdersPage, ordersSectionLoading]);
   const goToNextOrdersPage = useCallback(() => {
     if (!hasNextOrdersPage || ordersSectionLoading) {
       return;
     }
-    setOrdersPage((prev) => prev + 1);
+    setOrdersPage((prev) => {
+      const next = prev + 1;
+      pendingOrdersPageRef.current = next;
+      return next;
+    });
   }, [hasNextOrdersPage, ordersSectionLoading]);
 
   const runtimeSummaryMetrics = useMemo<Record<string, number | string | null>>(() => {
