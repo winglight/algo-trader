@@ -53,6 +53,16 @@ def _parse_timestamp(value: Any) -> datetime | None:
     return parsed
 
 
+def _ensure_timezone(value: datetime | None) -> datetime | None:
+    """Normalise datetimes so comparisons don't mix naive and aware values."""
+
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value
+
+
 def _format_datetime(value: datetime) -> str:
     if value.tzinfo is None:
         value = value.replace(tzinfo=timezone.utc)
@@ -120,6 +130,7 @@ class StrategyPerformanceRepository:
                 or _parse_timestamp(row.get("executed_at"))
                 or _parse_timestamp(row.get("created_at"))
             )
+            timestamp = _ensure_timezone(timestamp)
             if timestamp is None:
                 continue
             quantity = record.filled_quantity or record.quantity or 0.0
@@ -165,6 +176,7 @@ class StrategyPerformanceRepository:
                 strategy_name=record.strategy_name,
             )
             fills.append(fill)
+            last_fill = _ensure_timezone(last_fill)
             if last_fill is None or timestamp > last_fill:
                 last_fill = timestamp
         LOGGER.info(
@@ -206,6 +218,8 @@ class StrategyPerformanceRepository:
                 or _parse_timestamp(row.get("executed_at"))
                 or _parse_timestamp(row.get("created_at"))
             )
+            timestamp = _ensure_timezone(timestamp)
+            last_fill = _ensure_timezone(last_fill)
             if timestamp and (last_fill is None or timestamp > last_fill):
                 last_fill = timestamp
             payload: dict[str, Any] = {
