@@ -521,7 +521,8 @@ export interface MarketSubscriptionState {
 }
 
 export interface DashboardData {
-  account: AccountSummary;
+  account: AccountSummary | null;
+  accountWarning?: string | null;
   positions: PositionItem[];
   orders: OrderItem[];
   riskRules: RiskRuleItem[];
