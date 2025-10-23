@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any, Dict, Mapping
-
+from src.strategy.types import StrategyIdentifier
 from .dom_strategy import DomStrategy
 
 __all__ = ["TestDom1"]
@@ -60,6 +60,8 @@ def _copy_nested(payload: Mapping[str, Any]) -> Dict[str, Any]:
 class TestDom1(DomStrategy):
     """Optimiser-generated DOM strategy leveraging :class:`DomStrategy`."""
 
+    name: str = "Test DOM 1"
+    identifier: StrategyIdentifier = "test_dom_1"
     strategy_type: str = "test_dom_1"
     description: str = "Auto generated DOM optimizer strategy"
     file_path: str = "src/strategies/test_dom_1.py"

@@ -13,6 +13,7 @@ try:  # pragma: no cover - Python 3.8 fallback
 except Exception:  # pragma: no cover - fallback for systems without zoneinfo
     from backports.zoneinfo import ZoneInfo  # type: ignore[assignment]
 
+from src.strategy.types import StrategyIdentifier
 from .candle import CandleSubscriptionStrategy
 
 DEFAULT_INSTRUMENT_DETAILS: Dict[str, Dict[str, str]] = {
@@ -33,6 +34,7 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy):
     """Opening Range Breakout using 1m candles with FVG confirmation."""
 
     name: str = "ORB FVG Breakout"
+    identifier: StrategyIdentifier = "orb_fvg_breakout"
     description: str = (
         "基于15分钟开盘区间和1分钟FVG确认的顺势突破策略，自动计算风险与目标R倍数"
     )
