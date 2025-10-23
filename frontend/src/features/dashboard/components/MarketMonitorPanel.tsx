@@ -10,8 +10,7 @@ import type {
   PositionItem,
   RiskRuleItem,
   SymbolInfo,
-  TimeframeOption,
-  MarketCoverageAsset
+  TimeframeOption
 } from '../types';
 import type { SaveRiskRuleArgs } from '@store/thunks/riskRules';
 import CandlestickChart, { PriceOverlay } from './CandlestickChart';
@@ -44,11 +43,6 @@ interface MarketMonitorPanelProps {
   riskRule: RiskRuleItem | null;
   riskRuleSaving: boolean;
   lastSavedRuleId?: string;
-  domAssets: MarketCoverageAsset[];
-  domAssetsStatus: 'idle' | 'loading' | 'succeeded' | 'failed';
-  domAssetsError?: string | null;
-  onRefreshDomAssets?: () => void;
-  coverageTimeframe?: string | null;
   onSymbolChange: (symbol: string) => void;
   onTimeframeChange: (timeframe: string) => void;
   onToggleMonitor: () => void;
@@ -166,31 +160,6 @@ const formatTimeRange = (value: MarketAvailability | null): string => {
   const start = value.start ? new Date(value.start).toLocaleString() : '—';
   const end = value.end ? new Date(value.end).toLocaleString() : '—';
   return `覆盖区间：${start} ~ ${end} · 文件 ${value.fileCount ?? 0} 个`;
-};
-
-const describeDomRange = (dom: MarketCoverageAsset['dom']): string => {
-  if (dom.error) {
-    return `加载失败：${dom.error}`;
-  }
-  if (dom.summary.status === 'missing') {
-    return '暂无 DOM 样本，建议回补历史订单簿。';
-  }
-  const start = formatChartTime(dom.summary.startAt) ?? '—';
-  const end = formatChartTime(dom.summary.endAt) ?? '—';
-  return `${start} ~ ${end}`;
-};
-
-const describeDomFiles = (dom: MarketCoverageAsset['dom']): string => {
-  const fileCountText = dom.fileCount.toLocaleString();
-  const rowsText = formatNumber(dom.totalRows, 0);
-  return `文件 ${fileCountText} 个 · 样本行 ${rowsText}`;
-};
-
-const describeAvailability = (asset: MarketCoverageAsset): string => {
-  if (asset.availabilityError) {
-    return `获取失败：${asset.availabilityError}`;
-  }
-  return formatTimeRange(asset.availability);
 };
 
 const formatSignalTime = (timestamp: number): string => {
@@ -477,11 +446,6 @@ function MarketMonitorPanel({
   riskRule,
   riskRuleSaving,
   lastSavedRuleId,
-  domAssets,
-  domAssetsStatus,
-  domAssetsError,
-  onRefreshDomAssets,
-  coverageTimeframe,
   onSymbolChange,
   onTimeframeChange,
   onToggleMonitor,
@@ -1054,59 +1018,8 @@ function MarketMonitorPanel({
             监控
           </button>
         </div>
-        </div>
+      </div>
       <div className={styles.body}>
-        <div className={styles.coveragePanel}>
-          <div className={styles.coverageHeader}>
-            <div className={styles.coverageTitleGroup}>
-              <span className={styles.sectionTitle}>资产覆盖概览</span>
-              {coverageTimeframe ? (
-                <span className={styles.coverageSubtitle}>K 线周期：{coverageTimeframe}</span>
-              ) : null}
-            </div>
-            <div className={styles.coverageActions}>
-              {domAssetsStatus === 'loading' ? (
-                <span className={styles.coverageStatus}>刷新中…</span>
-              ) : null}
-              {onRefreshDomAssets ? (
-                <button
-                  type="button"
-                  className={styles.coverageRefreshButton}
-                  onClick={onRefreshDomAssets}
-                >
-                  刷新覆盖
-                </button>
-              ) : null}
-            </div>
-          </div>
-          {domAssetsError ? <div className={styles.coverageError}>{domAssetsError}</div> : null}
-          {domAssets.length === 0 ? (
-            <div className={styles.coverageEmpty}>
-              尚未扫描到任何 DOM 样本目录，上传后将展示覆盖概览。
-            </div>
-          ) : (
-            <table className={styles.coverageTable}>
-              <thead>
-                <tr>
-                  <th>标的</th>
-                  <th>DOM 覆盖区间</th>
-                  <th>DOM 文件</th>
-                  <th>K 线可用区间</th>
-                </tr>
-              </thead>
-              <tbody>
-                {domAssets.map((asset) => (
-                  <tr key={asset.symbol}>
-                    <td className={styles.coverageSymbol}>{asset.symbol}</td>
-                    <td className={styles.coverageDomRange}>{describeDomRange(asset.dom)}</td>
-                    <td>{describeDomFiles(asset.dom)}</td>
-                    <td className={styles.coverageAvailability}>{describeAvailability(asset)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </div>
         {!monitorActive ? (
           <div className={styles.monitorPaused}>
             当前监控已暂停，点击“监控”按钮将重新请求 DOM 指标与 K 线数据并恢复实时订阅。

@@ -6,9 +6,9 @@ import type {
   AccountAnalyticsRange,
   AccountAnalyticsSeriesMap,
   AccountSummary,
-  MarketCoverageAsset,
   PositionItem,
-  RiskRuleItem
+  RiskRuleItem,
+  StrategyPerformanceSnapshot
 } from '@features/dashboard/types';
 import PositionsPanel from '@features/dashboard/components/PositionsPanel';
 import OrdersPanel from '@features/dashboard/components/OrdersPanel';
@@ -26,12 +26,7 @@ import RiskRuleEditorModal, { type RiskRuleEditorContext } from '@components/mod
 import AccountAnalyticsModal from '@components/modals/AccountAnalyticsModal';
 import { AccountRealtimeClient } from '@services/accountRealtime';
 import { MarketRealtimeClient } from '@services/marketRealtime';
-import { fetchMarketAvailability, mapMarketAvailability, resolveDurationSeconds } from '@services/marketApi';
-import {
-  fetchOptimizerDomCoverageBatch,
-  fetchOptimizerDomSymbols
-} from '@services/optimizerApi';
-import { isOptimizerIntegrationEnabled } from '@services/config';
+import { resolveDurationSeconds } from '@services/marketApi';
 import { RiskRealtimeClient } from '@services/riskRealtime';
 import NotificationsRealtimeClient from '@services/notificationsRealtime';
 import { StrategyRealtimeClient } from '@services/strategyRealtime';
@@ -75,165 +70,6 @@ import type { UpsertRiskRuleInput } from '@services/riskApi';
 import { computeRiskTargets } from '../utils/riskDefaults';
 import { toUpsertInputFromRule } from '../utils/riskRules';
 import useOrdersRealtime from '../hooks/useOrdersRealtime';
-
-interface UseMarketCoverageOptions {
-  token: string | null;
-  timeframe: string | null;
-  pollIntervalMs?: number;
-}
-
-interface UseMarketCoverageResult {
-  assets: MarketCoverageAsset[];
-  status: 'idle' | 'loading' | 'succeeded' | 'failed';
-  error: string | null;
-  lastUpdated: number | null;
-  refresh: () => void;
-}
-
-const useDashboardMarketCoverage = ({
-  token,
-  timeframe,
-  pollIntervalMs = 60_000
-}: UseMarketCoverageOptions): UseMarketCoverageResult => {
-  const [assets, setAssets] = useState<MarketCoverageAsset[]>([]);
-  const [status, setStatus] = useState<'idle' | 'loading' | 'succeeded' | 'failed'>('idle');
-  const [error, setError] = useState<string | null>(null);
-  const [lastUpdated, setLastUpdated] = useState<number | null>(null);
-  const isMountedRef = useRef(true);
-
-  useEffect(() => {
-    return () => {
-      isMountedRef.current = false;
-    };
-  }, []);
-
-  const loadCoverage = useCallback(async () => {
-    if (!token) {
-      if (isMountedRef.current) {
-        setAssets([]);
-        setStatus('idle');
-        setError(null);
-        setLastUpdated(null);
-      }
-      return;
-    }
-
-    if (!isOptimizerIntegrationEnabled()) {
-      if (isMountedRef.current) {
-        setAssets([]);
-        setStatus('idle');
-        setError(null);
-        setLastUpdated(null);
-      }
-      return;
-    }
-
-    const currentToken = token;
-    if (isMountedRef.current) {
-      setStatus('loading');
-      setError(null);
-    }
-
-    try {
-      let coverage = await fetchOptimizerDomCoverageBatch(currentToken, { limit: 3 });
-      if (coverage.length === 0) {
-        const symbols = await fetchOptimizerDomSymbols(currentToken);
-        if (symbols.length > 0) {
-          coverage = await fetchOptimizerDomCoverageBatch(currentToken, { symbols, limit: 3 });
-        }
-      }
-
-      const uniqueSymbols = Array.from(new Set(coverage.map((item) => item.symbol)));
-      const fetchTimestamp = new Date();
-      const availabilityResults = await Promise.all(
-        uniqueSymbols.map(async (symbol) => {
-          try {
-            const payload = await fetchMarketAvailability(currentToken, {
-              symbol,
-              timeframe: timeframe ?? undefined
-            });
-            return {
-              symbol,
-              availability: mapMarketAvailability(payload, fetchTimestamp),
-              error: null
-            };
-          } catch (availabilityError) {
-            return {
-              symbol,
-              availability: null,
-              error:
-                availabilityError instanceof Error
-                  ? availabilityError.message
-                  : '获取行情可用性失败'
-            };
-          }
-        })
-      );
-
-      if (!isMountedRef.current || token !== currentToken) {
-        return;
-      }
-
-      const availabilityMap = new Map(
-        availabilityResults.map((entry) => [entry.symbol, entry])
-      );
-      const resolvedAssets: MarketCoverageAsset[] = coverage
-        .map((domEntry) => {
-          const availabilityEntry = availabilityMap.get(domEntry.symbol);
-          return {
-            symbol: domEntry.symbol,
-            dom: domEntry,
-            availability: availabilityEntry?.availability ?? null,
-            availabilityError: availabilityEntry?.error ?? null
-          };
-        })
-        .sort((left, right) => left.symbol.localeCompare(right.symbol));
-
-      setAssets(resolvedAssets);
-      setStatus('succeeded');
-      setError(null);
-      setLastUpdated(Date.now());
-    } catch (coverageError) {
-      if (!isMountedRef.current || token !== currentToken) {
-        return;
-      }
-      setStatus('failed');
-      setError(
-        coverageError instanceof Error
-          ? coverageError.message
-          : '获取 DOM 覆盖信息失败'
-      );
-    }
-  }, [timeframe, token]);
-
-  useEffect(() => {
-    if (!token) {
-      setAssets([]);
-      setStatus('idle');
-      setError(null);
-      setLastUpdated(null);
-      return;
-    }
-
-    void loadCoverage();
-    if (pollIntervalMs <= 0) {
-      return;
-    }
-    const handle = window.setInterval(() => {
-      void loadCoverage();
-    }, pollIntervalMs);
-    return () => {
-      window.clearInterval(handle);
-    };
-  }, [loadCoverage, pollIntervalMs, token]);
-
-  const refresh = useCallback(() => {
-    void loadCoverage();
-  }, [loadCoverage]);
-
-  return { assets, status, error, lastUpdated, refresh };
-};
-
 const ANALYTICS_RANGE_DAYS: Record<AccountAnalyticsRange, number> = {
   '1m': 30,
   '3m': 90,
@@ -306,6 +142,19 @@ function DashboardPage() {
   const strategiesStatus = useAppSelector((state) => state.strategies.status);
   const strategyMetricsMap = useAppSelector((state) => state.strategies.metrics);
   const strategyPerformanceMap = useAppSelector((state) => state.strategies.performance);
+  const strategyPerformanceSnapshots = useMemo<Record<string, StrategyPerformanceSnapshot | null>>(() => {
+    const result: Record<string, StrategyPerformanceSnapshot | null> = {};
+    for (const [strategyId, periods] of Object.entries(strategyPerformanceMap)) {
+      if (!periods) {
+        result[strategyId] = null;
+        continue;
+      }
+      const preferred =
+        periods['day'] ?? Object.values(periods).find((snapshot) => snapshot) ?? null;
+      result[strategyId] = preferred ?? null;
+    }
+    return result;
+  }, [strategyPerformanceMap]);
   const strategiesFallbackMode = useAppSelector((state) => state.strategies.fallbackMode);
   const strategyTemplates = useAppSelector((state) => state.strategies.templates);
   const strategyTemplatesStatus = useAppSelector((state) => state.strategies.templatesStatus);
@@ -340,17 +189,6 @@ function DashboardPage() {
   const fallbackDuration = useMemo(() => monitorDuration ?? '1D', [monitorDuration]);
   const [chartTimeframe, setChartTimeframe] = useState<string>(fallbackTimeframe);
   const [chartDuration, setChartDuration] = useState<string>(fallbackDuration);
-
-  const {
-    assets: domCoverageAssets,
-    status: domCoverageStatus,
-    error: domCoverageError,
-    refresh: refreshDomCoverage
-  } = useDashboardMarketCoverage({
-    token,
-    timeframe: chartTimeframe,
-    pollIntervalMs: 90_000
-  });
 
   useEffect(() => {
     const available = new Set(timeframes.map((item) => item.value));
@@ -1221,6 +1059,8 @@ function DashboardPage() {
             onToggle={handleToggleStrategy}
             onCreate={handleCreateStrategy}
             onRefresh={handleRefreshStrategies}
+            metricsById={strategyMetricsMap}
+            performanceById={strategyPerformanceSnapshots}
           />
         </div>
         <div className={styles.centerColumn}>
@@ -1243,11 +1083,6 @@ function DashboardPage() {
             riskRule={inlineRiskRule}
             riskRuleSaving={riskRuleSaveStatus === 'loading'}
             lastSavedRuleId={riskState.lastSavedRuleId}
-            domAssets={domCoverageAssets}
-            domAssetsStatus={domCoverageStatus}
-            domAssetsError={domCoverageError}
-            onRefreshDomAssets={refreshDomCoverage}
-            coverageTimeframe={chartTimeframe}
             onSymbolChange={handleSelectSymbol}
             onTimeframeChange={handleTimeframeChange}
             onToggleMonitor={handleToggleMonitor}
