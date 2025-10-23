@@ -1,4 +1,3 @@
-import type { OptimizerDomCoverageOverview } from '@features/optimizer/types';
 import type { RiskRuleMetrics } from '@features/risk/types';
 
 export interface AccountSummary {
@@ -537,9 +536,3 @@ export interface DashboardData {
   marketTicker: MarketTickerSnapshot | null;
 }
 
-export interface MarketCoverageAsset {
-  symbol: string;
-  dom: OptimizerDomCoverageOverview;
-  availability: MarketAvailability | null;
-  availabilityError: string | null;
-}
