@@ -54,6 +54,8 @@ def test_snapshot_initial_state(
         "take_profit_enabled": False,
         "take_profit_price": None,
     }
+    assert snapshot["phases"] == []
+    assert snapshot["phase_states"] == []
 
 
 def test_record_dom_snapshot_and_counts(
@@ -176,3 +178,53 @@ def test_record_stop_levels(service: DomRuntimeTelemetryService) -> None:
         "take_profit_enabled": True,
         "take_profit_price": 15.25,
     }
+
+
+def test_phase_status_and_metrics(service: DomRuntimeTelemetryService, clock: ManualClock) -> None:
+    service.set_phase_status(101, "ingest", status="running", status_code="active")
+    service.update_phase_metrics(101, "ingest", {"count": 0})
+    for idx in range(7):
+        clock.tick(0.1)
+        service.log_event(101, f"phase-log-{idx}", phase="ingest")
+
+    service.update_phase_metrics(101, "ingest", progress=0.5)
+    snapshot = service.snapshot(101)
+    ingest_phase = next(phase for phase in snapshot["phases"] if phase["name"] == "ingest")
+    assert ingest_phase["status"] == "running"
+    assert ingest_phase["status_code"] == "active"
+    assert ingest_phase["metrics"] == {"count": 0, "progress": 0.5}
+    assert len(ingest_phase["logs"]) == 5
+    assert ingest_phase["logs"][0]["message"] == "phase-log-2"
+    assert ingest_phase["logs"][-1]["message"] == "phase-log-6"
+
+
+def test_multiple_phases_independent(service: DomRuntimeTelemetryService) -> None:
+    service.set_phase_status(101, "ingest", status="running")
+    service.set_phase_status(101, "analysis", status="pending")
+    service.update_phase_metrics(101, "ingest", {"count": 1})
+    service.update_phase_metrics(101, "analysis", {"count": 5})
+    service.log_event(101, "ingest-log", phase="ingest")
+    service.log_event(101, "analysis-log", phase="analysis")
+
+    snapshot = service.snapshot(101)
+    phases = {phase["name"]: phase for phase in snapshot["phases"]}
+    assert set(phases.keys()) == {"ingest", "analysis"}
+    assert phases["ingest"]["metrics"]["count"] == 1
+    assert phases["analysis"]["metrics"]["count"] == 5
+    assert phases["ingest"]["logs"][0]["message"] == "ingest-log"
+    assert phases["analysis"]["logs"][0]["message"] == "analysis-log"
+
+
+def test_phase_alias_consistency(service: DomRuntimeTelemetryService) -> None:
+    service.set_phase_status(101, "analysis", status="ready")
+    snapshot = service.snapshot(101)
+    assert snapshot["phases"] == snapshot["phase_states"]
+
+
+def test_legacy_log_event_path(service: DomRuntimeTelemetryService) -> None:
+    service.log_event(101, "legacy-log")
+    service.log_event(101, "phase-log", phase="prep")
+    snapshot = service.snapshot(101)
+    assert any(log["message"] == "legacy-log" for log in snapshot["logs"])
+    prep_phase = next(phase for phase in snapshot["phases"] if phase["name"] == "prep")
+    assert prep_phase["logs"][0]["message"] == "phase-log"
