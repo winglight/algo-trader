@@ -105,7 +105,7 @@
   - `src/ai/trend_probability/data/kalman.py`
   - `src/ai/trend_probability/data/__init__.py`
 - **详细设计**：
-  1. 从 `ai_model_ops.yml` 读取数据缓存路径、默认标的、序列长度。
+  1. 从 `ai_model_ops.yml` 读取数据缓存路径、默认标的、默认 K 线周期（如 1d/1h/15m/5m 等）、序列长度。
   2. `DatasetManager.to_artifact(job_id, split)` 将数据集写入 `artifacts/<job_id>/datasets/`，支持任务隔离。
   3. `FeatureExtractor` 预留 `FusionConfig` 中的新闻特征占位（阶段 2 填充空列）。
   4. `KalmanFilterEngine.attach(event_publisher)`，供实时推理推送置信度曲线。
