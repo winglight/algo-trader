@@ -38,6 +38,8 @@ import { buildSparklinePath, buildMonthCells } from './visualUtils';
 import {
   buildDomRuntimeMetrics,
   DomRuntimeMetricsViewModel,
+  buildKlineRuntimeMetrics,
+  KlineRuntimeMetricsViewModel,
   formatDataFeedHint,
   formatReceivingStatus,
   formatRuntimeSeconds,
@@ -950,6 +952,10 @@ const parseNumericInput = (value: string): number | null => {
 const useDomRuntimeMetrics = (runtime: StrategyRuntimeDetail | null): DomRuntimeMetricsViewModel =>
   useMemo(() => buildDomRuntimeMetrics(runtime), [runtime]);
 
+const useKlineRuntimeMetrics = (
+  runtime: StrategyRuntimeDetail | null
+): KlineRuntimeMetricsViewModel => useMemo(() => buildKlineRuntimeMetrics(runtime), [runtime]);
+
 function StrategyDetailPanel({
   strategy,
   metrics,
@@ -1240,6 +1246,44 @@ function StrategyDetailPanel({
     return fallbackName ?? null;
   }, [detail?.strategyType, strategy?.templateId, strategy?.id, strategy?.name, parameterTemplate]);
 
+  const strategyTypeCandidate =
+    strategy && typeof (strategy as { strategyType?: unknown }).strategyType === 'string'
+      ? ((strategy as { strategyType?: string | null }).strategyType as string)
+      : null;
+
+  const normalizedRuntimeTemplate = useMemo(() => {
+    const candidates = [
+      detail?.strategyType,
+      strategyTypeCandidate,
+      strategy?.templateId,
+      parameterTemplate,
+      resolvedTemplate
+    ];
+    for (const candidate of candidates) {
+      if (typeof candidate === 'string') {
+        const trimmed = candidate.trim();
+        if (trimmed) {
+          return trimmed.toLowerCase();
+        }
+      }
+    }
+    return '';
+  }, [
+    detail?.strategyType,
+    strategyTypeCandidate,
+    strategy?.templateId,
+    parameterTemplate,
+    resolvedTemplate
+  ]);
+
+  const isKlineStrategy = useMemo(
+    () =>
+      normalizedRuntimeTemplate.includes('kline') ||
+      normalizedRuntimeTemplate.includes('candle') ||
+      normalizedRuntimeTemplate.includes('bar'),
+    [normalizedRuntimeTemplate]
+  );
+
   const resolvedDataSourceLabel = useMemo(() => {
     const candidate =
       (typeof detail?.dataSource === 'string' && detail.dataSource.trim())
@@ -1509,10 +1553,18 @@ function StrategyDetailPanel({
     candlesInterval
   ]);
 
-  const domRuntimeMetrics = useDomRuntimeMetrics(runtimeDetail);
-  const runtimeLogHintText = formatDataFeedHint(domRuntimeMetrics);
+  const domRuntimeMetrics = useDomRuntimeMetrics(isKlineStrategy ? null : runtimeDetail);
+  const klineRuntimeMetrics = useKlineRuntimeMetrics(runtimeDetail);
+  const runtimeLogHintText = useMemo(
+    () => (isKlineStrategy ? null : formatDataFeedHint(domRuntimeMetrics)),
+    [isKlineStrategy, domRuntimeMetrics]
+  );
   const receivingHintText = runtimeLogHintText;
+  const runtimeMode: 'dom' | 'kline' = isKlineStrategy ? 'kline' : 'dom';
   const resubscribeSymbol = useMemo(() => {
+    if (isKlineStrategy) {
+      return '';
+    }
     const metricSymbol = domRuntimeMetrics.dataPushSymbol;
     if (typeof metricSymbol === 'string') {
       const trimmedMetric = metricSymbol.trim();
@@ -1534,15 +1586,27 @@ function StrategyDetailPanel({
 
     const fallbackSymbol = typeof strategy?.symbol === 'string' ? strategy.symbol.trim() : '';
     return fallbackSymbol;
-  }, [domRuntimeMetrics.dataPushSymbol, summarySymbol, baselineSummary.symbol, strategy?.symbol]);
+  }, [
+    isKlineStrategy,
+    domRuntimeMetrics.dataPushSymbol,
+    summarySymbol,
+    baselineSummary.symbol,
+    strategy?.symbol
+  ]);
 
   const receivingResubscribeEligible = useMemo(
-    () => isBrokenSubscriptionCause(domRuntimeMetrics.receivingCauseCode, domRuntimeMetrics.receivingCause),
-    [domRuntimeMetrics.receivingCauseCode, domRuntimeMetrics.receivingCause]
+    () =>
+      !isKlineStrategy &&
+      isBrokenSubscriptionCause(domRuntimeMetrics.receivingCauseCode, domRuntimeMetrics.receivingCause),
+    [
+      isKlineStrategy,
+      domRuntimeMetrics.receivingCauseCode,
+      domRuntimeMetrics.receivingCause
+    ]
   );
 
   const handleResubscribe = useCallback(async () => {
-    if (resubscribePending) {
+    if (isKlineStrategy || resubscribePending) {
       return;
     }
     if (!receivingResubscribeEligible) {
@@ -1600,6 +1664,7 @@ function StrategyDetailPanel({
     authToken,
     dispatch,
     receivingResubscribeEligible,
+    isKlineStrategy,
     resubscribePending,
     resubscribeSymbol
   ]);
@@ -1734,6 +1799,25 @@ function StrategyDetailPanel({
     runnerStatus && typeof runnerStatus.reason === 'string' && runnerStatus.reason.trim()
       ? runnerStatus.reason.trim()
       : null;
+  const runnerStatusHintVisible = runnerStatusReason
+    ? isKlineStrategy || !runnerReady
+    : false;
+  const runnerMetricCard = (
+    <div className={styles.runtimeMetric}>
+      <div className={styles.runtimeMetricLabel}>执行器</div>
+      <div
+        className={clsx(
+          styles.runtimeMetricValue,
+          runnerReady ? styles.runtimeMetricPositive : styles.runtimeMetricWarning
+        )}
+      >
+        {runnerReady ? '已就绪' : '未就绪'}
+      </div>
+      {runnerStatusHintVisible && runnerStatusReason ? (
+        <div className={styles.runtimeMetricHint}>{runnerStatusReason}</div>
+      ) : null}
+    </div>
+  );
 
   const startSymbolEdit = useCallback(() => {
     if (!strategy?.id || summarySaving || detailStatus === 'loading') {
@@ -2564,148 +2648,219 @@ function StrategyDetailPanel({
                 <div className={clsx(styles.statusMessage, styles.statusError)}>{runtimeError}</div>
               ) : null}
               {runtimeLoading ? <div className={styles.formHint}>刷新中，指标可能延迟。</div> : null}
-              <div className={styles.runtimeMetricsGrid}>
-                <div className={styles.runtimeMetric}>
-                  <div className={styles.runtimeMetricLabel}>Receiving Data</div>
-                  <div
-                    className={clsx(
-                      styles.runtimeMetricValue,
-                      domRuntimeMetrics.isReceivingData === true && styles.runtimeMetricPositive,
-                      domRuntimeMetrics.awaitingData && styles.runtimeMetricWarning,
-                      domRuntimeMetrics.isReceivingData === false && !domRuntimeMetrics.awaitingData
-                        ? styles.runtimeMetricNegative
-                        : null
-                    )}
-                  >
-                    {formatReceivingStatus(domRuntimeMetrics)}
-                  </div>
-                  {receivingHintText ? (
-                    <div className={styles.runtimeMetricHint}>{receivingHintText}</div>
-                  ) : null}
-                  {receivingResubscribeEligible ? (
-                    <div className={styles.runtimeMetricActions}>
-                      <button
-                        type="button"
-                        className={styles.resubscribeButton}
-                        onClick={handleResubscribe}
-                        disabled={resubscribePending}
+              {runtimeMode === 'dom' ? (
+                <>
+                  <div className={styles.runtimeMetricsGrid}>
+                    <div className={styles.runtimeMetric}>
+                      <div className={styles.runtimeMetricLabel}>Receiving Data</div>
+                      <div
+                        className={clsx(
+                          styles.runtimeMetricValue,
+                          domRuntimeMetrics.isReceivingData === true && styles.runtimeMetricPositive,
+                          domRuntimeMetrics.awaitingData && styles.runtimeMetricWarning,
+                          domRuntimeMetrics.isReceivingData === false && !domRuntimeMetrics.awaitingData
+                            ? styles.runtimeMetricNegative
+                            : null
+                        )}
                       >
-                        {resubscribePending ? '重新订阅中…' : '重新订阅'}
-                      </button>
-                    </div>
-                  ) : null}
-                </div>
-                <div className={styles.runtimeMetric}>
-                  <div className={styles.runtimeMetricLabel}>执行器</div>
-                  <div
-                    className={clsx(
-                      styles.runtimeMetricValue,
-                      runnerReady ? styles.runtimeMetricPositive : styles.runtimeMetricWarning
-                    )}
-                  >
-                    {runnerReady ? '已就绪' : '未就绪'}
-                  </div>
-                  {!runnerReady && runnerStatusReason ? (
-                    <div className={styles.runtimeMetricHint}>{runnerStatusReason}</div>
-                  ) : null}
-                </div>
-                <div className={styles.runtimeMetric}>
-                  <div className={styles.runtimeMetricLabel}>Runtime (s)</div>
-                  <div className={styles.runtimeMetricValue}>
-                    {formatRuntimeSeconds(domRuntimeMetrics.runtimeSeconds)}
-                  </div>
-                </div>
-                <div className={styles.runtimeMetric}>
-                  <div className={styles.runtimeMetricLabel}>DOM Messages</div>
-                  <div className={styles.runtimeMetricValue}>
-                    {formatNumber(domRuntimeMetrics.domMessages, 0)}
-                  </div>
-                </div>
-                <div className={styles.runtimeMetric}>
-                  <div className={styles.runtimeMetricLabel}>Threshold Hits</div>
-                  <div className={styles.runtimeMetricValue}>
-                    {formatNumber(domRuntimeMetrics.thresholdHits, 0)}
-                  </div>
-                </div>
-                <div className={styles.runtimeMetric}>
-                  <div className={styles.runtimeMetricLabel}>Buy Signals</div>
-                  <div className={styles.runtimeMetricValue}>
-                    {formatNumber(domRuntimeMetrics.buySignals, 0)}
-                  </div>
-                </div>
-                <div className={styles.runtimeMetric}>
-                  <div className={styles.runtimeMetricLabel}>Sell Signals</div>
-                  <div className={styles.runtimeMetricValue}>
-                    {formatNumber(domRuntimeMetrics.sellSignals, 0)}
-                  </div>
-                </div>
-                <div className={styles.runtimeMetric}>
-                  <div className={styles.runtimeMetricLabel}>Stop Loss Price</div>
-                  <div className={styles.runtimeMetricValue}>
-                    {formatStopPrice(domRuntimeMetrics.stopLossEnabled, domRuntimeMetrics.stopLossPrice)}
-                  </div>
-                </div>
-                <div className={styles.runtimeMetric}>
-                  <div className={styles.runtimeMetricLabel}>Take Profit Price</div>
-                  <div className={styles.runtimeMetricValue}>
-                    {formatStopPrice(
-                      domRuntimeMetrics.takeProfitEnabled,
-                      domRuntimeMetrics.takeProfitPrice
-                    )}
-                  </div>
-                </div>
-              </div>
-              <div className={styles.runtimeLogSection}>
-                <div className={styles.runtimeLogHeaderRow}>
-                  <div className={styles.runtimeLogTitle}>Data Feed Log</div>
-                  {runtimeLogHintText ? (
-                    <div className={styles.runtimeLogHint}>{runtimeLogHintText}</div>
-                  ) : null}
-                </div>
-                {domRuntimeMetrics.dataFeedLogs.length ? (
-                  <ul className={styles.runtimeLogList}>
-                    {domRuntimeMetrics.dataFeedLogs.map((log, index) => {
-                      const keyParts = [log.id, log.timestamp, index].filter(
-                        (part) => part !== null && part !== undefined && part !== ''
-                      );
-                      const itemKey = keyParts.length ? keyParts.join('-') : `log-${index}`;
-                      return (
-                        <li key={itemKey} className={styles.runtimeLogItem}>
-                          <div className={styles.runtimeLogHeader}>
-                            <span
-                              className={clsx(
-                                styles.runtimeLogLevel,
-                                RUNTIME_LOG_LEVEL_CLASS[log.tone]
-                            )}
+                        {formatReceivingStatus(domRuntimeMetrics)}
+                      </div>
+                      {receivingHintText ? (
+                        <div className={styles.runtimeMetricHint}>{receivingHintText}</div>
+                      ) : null}
+                      {receivingResubscribeEligible ? (
+                        <div className={styles.runtimeMetricActions}>
+                          <button
+                            type="button"
+                            className={styles.resubscribeButton}
+                            onClick={handleResubscribe}
+                            disabled={resubscribePending}
                           >
-                            {log.level}
-                          </span>
-                          {log.timestamp ? (
-                            <span className={styles.runtimeLogTimestamp}>{log.timestamp}</span>
-                          ) : null}
+                            {resubscribePending ? '重新订阅中…' : '重新订阅'}
+                          </button>
                         </div>
-                        <div className={styles.runtimeLogMessage}>{log.message || '—'}</div>
-                        {log.details.length ? (
-                          <dl className={styles.runtimeLogDetails}>
-                            {log.details.map((detail, index) => (
-                              <div
-                                key={`${log.id}-detail-${index}`}
-                                className={styles.runtimeLogDetail}
-                              >
-                                <dt className={styles.runtimeLogDetailKey}>{detail.key}</dt>
-                                <dd className={styles.runtimeLogDetailValue}>{detail.value}</dd>
+                      ) : null}
+                    </div>
+                    {runnerMetricCard}
+                    <div className={styles.runtimeMetric}>
+                      <div className={styles.runtimeMetricLabel}>Runtime (s)</div>
+                      <div className={styles.runtimeMetricValue}>
+                        {formatRuntimeSeconds(domRuntimeMetrics.runtimeSeconds)}
+                      </div>
+                    </div>
+                    <div className={styles.runtimeMetric}>
+                      <div className={styles.runtimeMetricLabel}>DOM Messages</div>
+                      <div className={styles.runtimeMetricValue}>
+                        {formatNumber(domRuntimeMetrics.domMessages, 0)}
+                      </div>
+                    </div>
+                    <div className={styles.runtimeMetric}>
+                      <div className={styles.runtimeMetricLabel}>Threshold Hits</div>
+                      <div className={styles.runtimeMetricValue}>
+                        {formatNumber(domRuntimeMetrics.thresholdHits, 0)}
+                      </div>
+                    </div>
+                    <div className={styles.runtimeMetric}>
+                      <div className={styles.runtimeMetricLabel}>Buy Signals</div>
+                      <div className={styles.runtimeMetricValue}>
+                        {formatNumber(domRuntimeMetrics.buySignals, 0)}
+                      </div>
+                    </div>
+                    <div className={styles.runtimeMetric}>
+                      <div className={styles.runtimeMetricLabel}>Sell Signals</div>
+                      <div className={styles.runtimeMetricValue}>
+                        {formatNumber(domRuntimeMetrics.sellSignals, 0)}
+                      </div>
+                    </div>
+                    <div className={styles.runtimeMetric}>
+                      <div className={styles.runtimeMetricLabel}>Stop Loss Price</div>
+                      <div className={styles.runtimeMetricValue}>
+                        {formatStopPrice(domRuntimeMetrics.stopLossEnabled, domRuntimeMetrics.stopLossPrice)}
+                      </div>
+                    </div>
+                    <div className={styles.runtimeMetric}>
+                      <div className={styles.runtimeMetricLabel}>Take Profit Price</div>
+                      <div className={styles.runtimeMetricValue}>
+                        {formatStopPrice(
+                          domRuntimeMetrics.takeProfitEnabled,
+                          domRuntimeMetrics.takeProfitPrice
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  <div className={styles.runtimeLogSection}>
+                    <div className={styles.runtimeLogHeaderRow}>
+                      <div className={styles.runtimeLogTitle}>Data Feed Log</div>
+                      {runtimeLogHintText ? (
+                        <div className={styles.runtimeLogHint}>{runtimeLogHintText}</div>
+                      ) : null}
+                    </div>
+                    {domRuntimeMetrics.dataFeedLogs.length ? (
+                      <ul className={styles.runtimeLogList}>
+                        {domRuntimeMetrics.dataFeedLogs.map((log, index) => {
+                          const keyParts = [log.id, log.timestamp, index].filter(
+                            (part) => part !== null && part !== undefined && part !== ''
+                          );
+                          const itemKey = keyParts.length ? keyParts.join('-') : `log-${index}`;
+                          return (
+                            <li key={itemKey} className={styles.runtimeLogItem}>
+                              <div className={styles.runtimeLogHeader}>
+                                <span
+                                  className={clsx(
+                                    styles.runtimeLogLevel,
+                                    RUNTIME_LOG_LEVEL_CLASS[log.tone]
+                                  )}
+                                >
+                                  {log.level}
+                                </span>
+                                {log.timestamp ? (
+                                  <span className={styles.runtimeLogTimestamp}>{log.timestamp}</span>
+                                ) : null}
                               </div>
-                            ))}
-                          </dl>
-                        ) : null}
-                      </li>
+                              <div className={styles.runtimeLogMessage}>{log.message || '—'}</div>
+                              {log.details.length ? (
+                                <dl className={styles.runtimeLogDetails}>
+                                  {log.details.map((detail, detailIndex) => (
+                                    <div
+                                      key={`${log.id}-detail-${detailIndex}`}
+                                      className={styles.runtimeLogDetail}
+                                    >
+                                      <dt className={styles.runtimeLogDetailKey}>{detail.key}</dt>
+                                      <dd className={styles.runtimeLogDetailValue}>{detail.value}</dd>
+                                    </div>
+                                  ))}
+                                </dl>
+                              ) : null}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    ) : (
+                      <div className={styles.emptyBody}>No records yet</div>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className={styles.runtimeMetricsGrid}>{runnerMetricCard}</div>
+                  <div className={styles.runtimePhaseGrid}>
+                    {klineRuntimeMetrics.phases.map((phase) => {
+                      const toneClassName =
+                        RUNTIME_LOG_LEVEL_CLASS[phase.statusTone] ?? styles.runtimeLogLevelInfo;
+                      return (
+                        <section key={phase.key} className={styles.runtimePhaseCard}>
+                          <div className={styles.runtimePhaseHeader}>
+                            <div className={styles.runtimePhaseTitleRow}>
+                              <div className={styles.runtimePhaseTitle}>{phase.title}</div>
+                              {phase.status ? (
+                                <span className={clsx(styles.runtimeLogLevel, toneClassName)}>
+                                  {phase.status}
+                                </span>
+                              ) : null}
+                            </div>
+                            {phase.statusDescriptor ? (
+                              <div className={styles.runtimePhaseDescriptor}>{phase.statusDescriptor}</div>
+                            ) : null}
+                          </div>
+                          {phase.metrics.length ? (
+                            <dl className={styles.runtimePhaseMetrics}>
+                              {phase.metrics.map((metric) => (
+                                <div key={metric.key} className={styles.runtimePhaseMetricRow}>
+                                  <dt className={styles.runtimePhaseMetricLabel}>{metric.label}</dt>
+                                  <dd className={styles.runtimePhaseMetricValue}>{metric.value}</dd>
+                                </div>
+                              ))}
+                            </dl>
+                          ) : (
+                            <div className={styles.runtimePhaseEmpty}>暂无阶段指标</div>
+                          )}
+                          {phase.logs.length ? (
+                            <div className={styles.runtimePhaseLogs}>
+                              <div className={styles.runtimePhaseLogsTitle}>阶段日志</div>
+                              <ul className={styles.runtimeLogList}>
+                                {phase.logs.map((log, index) => {
+                                  const logKey = `${phase.key}-${log.id}-${index}`;
+                                  return (
+                                    <li key={logKey} className={styles.runtimeLogItem}>
+                                      <div className={styles.runtimeLogHeader}>
+                                        <span
+                                          className={clsx(
+                                            styles.runtimeLogLevel,
+                                            RUNTIME_LOG_LEVEL_CLASS[log.tone]
+                                          )}
+                                        >
+                                          {log.level}
+                                        </span>
+                                        {log.timestamp ? (
+                                          <span className={styles.runtimeLogTimestamp}>{log.timestamp}</span>
+                                        ) : null}
+                                      </div>
+                                      <div className={styles.runtimeLogMessage}>{log.message || '—'}</div>
+                                      {log.details.length ? (
+                                        <dl className={styles.runtimeLogDetails}>
+                                          {log.details.map((detail, detailIndex) => (
+                                            <div
+                                              key={`${logKey}-detail-${detailIndex}`}
+                                              className={styles.runtimeLogDetail}
+                                            >
+                                              <dt className={styles.runtimeLogDetailKey}>{detail.key}</dt>
+                                              <dd className={styles.runtimeLogDetailValue}>{detail.value}</dd>
+                                            </div>
+                                          ))}
+                                        </dl>
+                                      ) : null}
+                                    </li>
+                                  );
+                                })}
+                              </ul>
+                            </div>
+                          ) : null}
+                        </section>
                       );
                     })}
-                  </ul>
-                ) : (
-                  <div className={styles.emptyBody}>No records yet</div>
-                )}
-              </div>
+                  </div>
+                </>
+              )}
             </aside>
           </div>
         ) : null}

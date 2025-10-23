@@ -559,6 +559,92 @@
   margin-top: 2px;
 }
 
+.runtimePhaseGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 16px;
+}
+
+.runtimePhaseCard {
+  background: rgba(255, 255, 255, 0.82);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: var(--radius-sm);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.runtimePhaseHeader {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.runtimePhaseTitleRow {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.runtimePhaseTitle {
+  font-size: 0.85rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--color-text-secondary);
+}
+
+.runtimePhaseDescriptor {
+  font-size: 0.75rem;
+  color: var(--color-text-tertiary);
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.runtimePhaseMetrics {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 12px;
+  margin: 0;
+}
+
+.runtimePhaseMetricRow {
+  display: contents;
+}
+
+.runtimePhaseMetricLabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--color-text-tertiary);
+  text-transform: uppercase;
+}
+
+.runtimePhaseMetricValue {
+  font-size: 0.85rem;
+  color: var(--color-text-secondary);
+  word-break: break-word;
+}
+
+.runtimePhaseEmpty {
+  font-size: 0.8rem;
+  color: var(--color-text-tertiary);
+}
+
+.runtimePhaseLogs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.runtimePhaseLogsTitle {
+  font-size: 0.75rem;
+  color: var(--color-text-tertiary);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
 .resubscribeButton {
   align-self: flex-start;
   padding: 6px 12px;
