@@ -6,6 +6,7 @@ export interface MarketDataRangeEntryPayload {
   dataType?: string | null;
   start?: string | null;
   end?: string | null;
+  path?: string | null;
   file_count?: number | string | null;
   fileCount?: number | string | null;
   total_size?: number | string | null;
@@ -56,6 +57,11 @@ const VOLUME_KEYS = ['volume', 'total_volume', 'volume_total', 'sum_volume'];
 const RECORD_KEYS = ['record_count', 'recordCount', 'records', 'entries', 'bars'];
 const START_KEYS = ['start', 'begin', 'from'];
 const END_KEYS = ['end', 'finish', 'to'];
+const PATH_KEYS = ['path', 'file_path', 'filePath', 'source_path', 'sourcePath'];
+const ISO_TIMESTAMP_PATTERN =
+  /\d{4}-\d{2}-\d{2}(?:[T_]\d{2}[:_-]?\d{2}(?:[:_-]?\d{2})?)?(?:Z|[+-]\d{2}:?\d{2})?/g;
+const COMPACT_TIMESTAMP_PATTERN = /\d{8}T\d{6}(?:\d{2})?Z?/g;
+const DIGIT_TIMESTAMP_PATTERN = /\d{8}(?:\d{2}(?:\d{2}(?:\d{2})?)?)?/g;
 
 const toRecord = (value: unknown): Record<string, unknown> | null => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -183,6 +189,168 @@ const collectTimestampFromSources = (
   return null;
 };
 
+const collectTimestampTokens = (value: string): string[] => {
+  const ranges: { start: number; end: number; value: string }[] = [];
+  const isoPattern = new RegExp(ISO_TIMESTAMP_PATTERN);
+  let match: RegExpExecArray | null;
+  while ((match = isoPattern.exec(value)) !== null) {
+    ranges.push({ start: match.index, end: match.index + match[0].length, value: match[0] });
+  }
+
+  const compactPattern = new RegExp(COMPACT_TIMESTAMP_PATTERN);
+  while ((match = compactPattern.exec(value)) !== null) {
+    const start = match.index;
+    const end = start + match[0].length;
+    const overlapsIso = ranges.some((range) => start >= range.start && end <= range.end);
+    if (overlapsIso) {
+      continue;
+    }
+    ranges.push({ start, end, value: match[0] });
+  }
+
+  const digitPattern = new RegExp(DIGIT_TIMESTAMP_PATTERN);
+  while ((match = digitPattern.exec(value)) !== null) {
+    const start = match.index;
+    const end = start + match[0].length;
+    const overlapsExisting = ranges.some((range) => start >= range.start && end <= range.end);
+    if (overlapsExisting) {
+      continue;
+    }
+    ranges.push({ start, end, value: match[0] });
+  }
+
+  ranges.sort((a, b) => a.start - b.start);
+  const seen = new Set<string>();
+  const tokens: string[] = [];
+  for (const range of ranges) {
+    const token = range.value.trim();
+    if (!token) {
+      continue;
+    }
+    const key = `${range.start}:${token}`;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    tokens.push(token);
+  }
+  return tokens;
+};
+
+const createUtcDate = (
+  year: number,
+  month: number,
+  day: number,
+  hour = 0,
+  minute = 0,
+  second = 0
+): Date => new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+
+const parseTimestampToken = (token: string): NullableString => {
+  const trimmed = token.trim();
+  if (!trimmed) {
+    return null;
+  }
+
+  const parsed = Date.parse(trimmed);
+  if (!Number.isNaN(parsed)) {
+    return new Date(parsed).toISOString();
+  }
+
+  const digitsOnly = trimmed.replace(/[^0-9]/g, '');
+  if (/^\d{14}$/.test(digitsOnly)) {
+    const year = Number.parseInt(digitsOnly.slice(0, 4), 10);
+    const month = Number.parseInt(digitsOnly.slice(4, 6), 10);
+    const day = Number.parseInt(digitsOnly.slice(6, 8), 10);
+    const hour = Number.parseInt(digitsOnly.slice(8, 10), 10);
+    const minute = Number.parseInt(digitsOnly.slice(10, 12), 10);
+    const second = Number.parseInt(digitsOnly.slice(12, 14), 10);
+    return createUtcDate(year, month, day, hour, minute, second).toISOString();
+  }
+
+  if (/^\d{12}$/.test(digitsOnly)) {
+    const year = Number.parseInt(digitsOnly.slice(0, 4), 10);
+    const month = Number.parseInt(digitsOnly.slice(4, 6), 10);
+    const day = Number.parseInt(digitsOnly.slice(6, 8), 10);
+    const hour = Number.parseInt(digitsOnly.slice(8, 10), 10);
+    const minute = Number.parseInt(digitsOnly.slice(10, 12), 10);
+    return createUtcDate(year, month, day, hour, minute, 0).toISOString();
+  }
+
+  if (/^\d{8}$/.test(digitsOnly)) {
+    const year = Number.parseInt(digitsOnly.slice(0, 4), 10);
+    const month = Number.parseInt(digitsOnly.slice(4, 6), 10);
+    const day = Number.parseInt(digitsOnly.slice(6, 8), 10);
+    return createUtcDate(year, month, day).toISOString();
+  }
+
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const [year, month, day] = trimmed.split('-').map((part) => Number.parseInt(part, 10));
+    if (Number.isFinite(year) && Number.isFinite(month) && Number.isFinite(day)) {
+      return createUtcDate(year, month, day).toISOString();
+    }
+  }
+
+  return null;
+};
+
+const extractTimestampsFromPath = (value: unknown): { start: NullableString; end: NullableString } => {
+  if (typeof value !== 'string') {
+    return { start: null, end: null };
+  }
+  const withoutExtension = value.replace(/\.[^./\\]+$/, '');
+  const tokens = collectTimestampTokens(withoutExtension);
+  const timestamps: string[] = [];
+  for (const token of tokens) {
+    const parsed = parseTimestampToken(token);
+    if (parsed) {
+      timestamps.push(parsed);
+      if (timestamps.length === 2) {
+        break;
+      }
+    }
+  }
+
+  if (timestamps.length === 0) {
+    return { start: null, end: null };
+  }
+  if (timestamps.length === 1) {
+    return { start: timestamps[0], end: timestamps[0] };
+  }
+  return { start: timestamps[0], end: timestamps[1] };
+};
+
+const maybeString = (value: unknown): string | null => {
+  if (typeof value !== 'string') {
+    return null;
+  }
+  const trimmed = value.trim();
+  return trimmed ? trimmed : null;
+};
+
+const collectPathCandidates = (
+  entry: MarketDataRangeEntryPayload,
+  sources: (Record<string, unknown> | null)[]
+): string[] => {
+  const candidates: string[] = [];
+  const entryPath = maybeString(entry.path ?? null);
+  if (entryPath) {
+    candidates.push(entryPath);
+  }
+  for (const source of sources) {
+    if (!source) {
+      continue;
+    }
+    for (const key of PATH_KEYS) {
+      const candidate = maybeString(source[key]);
+      if (candidate) {
+        candidates.push(candidate);
+      }
+    }
+  }
+  return candidates;
+};
+
 const normaliseDataType = (value: string | null | undefined): string => {
   if (!value) {
     return '';
@@ -238,22 +406,38 @@ const collectStatsFromEntry = (
   const metadata = toRecord(entry.metadata ?? null);
   const nestedSources = [metadata, toRecord(metadata?.stats ?? null), toRecord(metadata?.summary ?? null)];
 
-  const start =
+  let start =
     normalizeTimestamp(entry.start ?? null) ??
     collectTimestampFromSources(nestedSources, START_KEYS) ??
     collectTimestampFromSources([metadata], START_KEYS);
-  const end =
+  let end =
     normalizeTimestamp(entry.end ?? null) ??
     collectTimestampFromSources(nestedSources, END_KEYS) ??
     collectTimestampFromSources([metadata], END_KEYS);
 
+  if (!start || !end) {
+    const pathCandidates = collectPathCandidates(entry, [metadata, ...nestedSources]);
+    for (const candidate of pathCandidates) {
+      const { start: candidateStart, end: candidateEnd } = extractTimestampsFromPath(candidate);
+      if (!start && candidateStart) {
+        start = candidateStart;
+      }
+      if (!end && candidateEnd) {
+        end = candidateEnd;
+      }
+      if (start && end) {
+        break;
+      }
+    }
+  }
+
   stats.start = mergeStart(stats.start, start);
   stats.end = mergeEnd(stats.end, end);
 
-  const fileCount =
+  const fileCountValue =
     normaliseNumber(entry.file_count ?? entry.fileCount ?? null) ??
-    collectFromSources([...nestedSources, metadata], FILE_COUNT_KEYS) ??
-    0;
+    collectFromSources([...nestedSources, metadata], FILE_COUNT_KEYS);
+  const fileCount = fileCountValue != null ? fileCountValue : 1;
   const totalSize =
     normaliseNumber(entry.total_size ?? entry.totalSize ?? entry.size_bytes ?? entry.sizeBytes ?? null) ??
     collectFromSources([...nestedSources, metadata], SIZE_KEYS) ??
