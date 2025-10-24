@@ -6,7 +6,7 @@ import argparse
 import json
 import os
 import sys
-from typing import Iterable, Sequence, TextIO
+from typing import Iterable, Sequence, TextIO, cast
 
 from .application import create_app
 from .config import OptimizerServiceSettings
@@ -31,6 +31,17 @@ def _resolve_service_settings() -> OptimizerServiceSettings | None:
     settings = getattr(app.state, "settings", None)
     if isinstance(settings, OptimizerServiceSettings):
         return settings
+    if settings is not None and settings.__class__.__name__ == "OptimizerServiceSettings":
+        required = (
+            "execution_backend",
+            "execution_max_workers",
+            "enable_gpu",
+            "vector_batch_target_memory_mb",
+            "vector_batch_max_combinations",
+            "topk_summary_limit",
+        )
+        if all(hasattr(settings, name) for name in required):
+            return cast(OptimizerServiceSettings, settings)
     return None
 
 
