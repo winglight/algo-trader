@@ -1,0 +1,290 @@
+"""FastAPI application factory for the News service."""
+
+from __future__ import annotations
+
+import logging
+import os
+from contextlib import asynccontextmanager
+from typing import Mapping
+from urllib.parse import parse_qs, urlparse
+
+from fastapi import FastAPI
+
+from src.app_logging.environment import build_logging_config
+from src.app_logging.setup import setup_logging
+from src.common.service_config import (
+    ServiceConfigMetadata,
+    ServiceRedisConfig,
+    ServiceRestConfig,
+    build_service_metadata,
+    resolve_service_base_url,
+)
+from src.redis_client.manager import RedisClientManager, RedisDependencyError
+from src.redis_client.service_registry import (
+    ServiceRegistrar,
+    ServiceRegistrationConfig,
+    ServiceRegistrationError,
+)
+from src.redis_client.settings import RedisSettings
+
+from .api import router
+from .config import NewsServiceSettings, load_settings
+
+__all__ = ["create_app"]
+
+LOGGER = logging.getLogger(__name__)
+
+APP_TITLE = "News Sentiment Service"
+APP_VERSION = "0.1.0"
+APP_DOCS_URL = "/docs"
+APP_OPENAPI_URL = "/openapi.json"
+
+_TRUTHY = {"1", "true", "yes", "on"}
+_FALSEY = {"0", "false", "no", "off"}
+
+
+def _parse_bool(value: str | None) -> bool | None:
+    if value is None:
+        return None
+    normalised = value.strip().lower()
+    if not normalised:
+        return None
+    if normalised in _TRUTHY:
+        return True
+    if normalised in _FALSEY:
+        return False
+    return None
+
+
+def _redis_settings_from_url(url: str) -> RedisSettings:
+    parsed = urlparse(url)
+    if parsed.scheme not in {"redis", "rediss"}:
+        raise ValueError("Redis URL must use redis:// or rediss:// scheme")
+    if not parsed.hostname:
+        raise ValueError("Redis URL must include a hostname")
+
+    settings = RedisSettings()
+    settings.host = parsed.hostname
+    if parsed.port:
+        settings.port = parsed.port
+    if parsed.password:
+        settings.password = parsed.password
+    if parsed.username and parsed.password:
+        settings.extra_options["username"] = parsed.username
+    if parsed.path and parsed.path.strip("/"):
+        db_segment = parsed.path.strip("/")
+        try:
+            settings.db = int(db_segment)
+        except ValueError as exc:  # pragma: no cover - configuration error
+            raise ValueError("Redis URL database must be an integer") from exc
+
+    settings.use_ssl = parsed.scheme == "rediss"
+
+    query = parse_qs(parsed.query, keep_blank_values=True)
+    for raw_key, raw_values in query.items():
+        if not raw_key:
+            continue
+        value = raw_values[-1] if raw_values else ""
+        key = raw_key.strip()
+        normalized = key.lower()
+        bool_value = _parse_bool(value)
+        if normalized in {"ssl", "tls"} and bool_value is not None:
+            settings.use_ssl = bool_value
+            continue
+        if normalized == "decode_responses" and bool_value is not None:
+            settings.decode_responses = bool_value
+            continue
+        if normalized == "socket_timeout":
+            try:
+                settings.socket_timeout = float(value)
+            except ValueError:
+                LOGGER.warning("Invalid socket_timeout value in REDIS_URL: %s", value)
+            continue
+        if normalized == "health_check_interval":
+            try:
+                settings.health_check_interval = float(value)
+            except ValueError:
+                LOGGER.warning(
+                    "Invalid health_check_interval value in REDIS_URL: %s",
+                    value,
+                )
+            continue
+        if normalized == "db":
+            try:
+                settings.db = int(value)
+            except ValueError:
+                LOGGER.warning("Invalid db value in REDIS_URL query: %s", value)
+            continue
+        settings.extra_options[key] = value
+
+    return settings
+
+
+def _should_configure_redis(env: Mapping[str, str]) -> bool:
+    raw = env.get("NEWS_SERVICE_AUTO_CONFIGURE_REDIS")
+    if raw is not None:
+        parsed = _parse_bool(raw)
+        if parsed is not None:
+            return parsed
+    return bool(env.get("NEWS_SERVICE_REDIS_URL") or env.get("REDIS_URL"))
+
+
+def _resolve_redis_manager(env: Mapping[str, str]) -> RedisClientManager | None:
+    if not _should_configure_redis(env):
+        return None
+
+    redis_url = env.get("NEWS_SERVICE_REDIS_URL") or env.get("REDIS_URL")
+    if not redis_url:
+        return None
+    try:
+        settings = _redis_settings_from_url(redis_url)
+    except ValueError as exc:
+        LOGGER.warning("Invalid Redis configuration for News service: %s", exc)
+        return None
+    return RedisClientManager(settings)
+
+
+def _build_registration_metadata(settings: NewsServiceSettings) -> dict[str, str]:
+    rest_config = ServiceRestConfig(
+        base_url=resolve_service_base_url(
+            settings.service_registry.url,
+            settings.service_registry.scheme,
+            settings.service_registry.host,
+            settings.service_registry.port,
+        )
+    )
+
+    redis_channels = {
+        key: value
+        for key, value in {
+            "signals": settings.publisher.signal_channel,
+            "activation": settings.inference.activation_channel,
+        }.items()
+        if value
+    }
+    redis_config = None
+    if redis_channels:
+        redis_config = ServiceRedisConfig(channels=redis_channels)
+
+    config_metadata = ServiceConfigMetadata(redis=redis_config, rest=rest_config)
+    extra: dict[str, str] = {}
+    if settings.service_registry.restart_mode:
+        extra["restart_mode"] = settings.service_registry.restart_mode
+    if settings.service_registry.docker_container:
+        extra["docker_container"] = settings.service_registry.docker_container
+    if settings.service_registry.docker_host:
+        extra["docker_host"] = settings.service_registry.docker_host
+
+    return build_service_metadata(
+        version=APP_VERSION,
+        docs_url=APP_DOCS_URL,
+        openapi_url=APP_OPENAPI_URL,
+        config=config_metadata,
+        extra_metadata=extra or None,
+    )
+
+
+def create_app(
+    *,
+    env: Mapping[str, str] | None = None,
+    redis_manager: RedisClientManager | None = None,
+) -> FastAPI:
+    """Create and configure the News FastAPI application."""
+
+    env_map: dict[str, str] = dict(env or {})
+    env_map.update(os.environ)
+
+    logging_config = build_logging_config(
+        module_name="news_service",
+        app_name=APP_TITLE,
+        env=env_map,
+        fallback_module_name="news_service",
+    )
+
+    manager = redis_manager
+    manager_created = False
+    if manager is None:
+        manager = _resolve_redis_manager(env_map)
+        manager_created = manager is not None
+
+    app = FastAPI(
+        title=APP_TITLE,
+        version=APP_VERSION,
+        docs_url=APP_DOCS_URL,
+        openapi_url=APP_OPENAPI_URL,
+    )
+    app.include_router(router)
+
+    @asynccontextmanager
+    async def lifespan(application: FastAPI):
+        logger_handle = setup_logging(logging_config)
+        application.state.logger = logger_handle
+
+        settings = load_settings()
+        application.state.settings = settings
+
+        registrar: ServiceRegistrar | None = None
+        redis_client = None
+        try:
+            if manager is not None:
+                try:
+                    redis_client = await manager.init_pool()
+                except RedisDependencyError as exc:  # pragma: no cover - optional dependency
+                    raise RuntimeError(
+                        "Redis support is required but the dependency is not available."
+                    ) from exc
+                application.state.redis_client = redis_client
+                application.state.redis_manager = manager
+
+                if settings.service_registry.enabled:
+                    registration = ServiceRegistrationConfig(
+                        name=settings.service_registry.name,
+                        registry_key=settings.service_registry.key,
+                        url=settings.service_registry.url,
+                        scheme=settings.service_registry.scheme,
+                        host=settings.service_registry.host,
+                        port=settings.service_registry.port,
+                        metadata=_build_registration_metadata(settings),
+                        heartbeat_interval=settings.service_registry.heartbeat,
+                    )
+                    registrar = ServiceRegistrar(
+                        manager,
+                        registration,
+                        retry_attempts=settings.service_registry.registration_attempts,
+                    )
+                    try:
+                        await registrar.start()
+                    except ServiceRegistrationError as exc:
+                        attempts = settings.service_registry.registration_attempts
+                        attempt_description = (
+                            f"{attempts} attempts"
+                            if attempts and attempts > 0
+                            else "multiple attempts"
+                        )
+                        cause = exc.__cause__ or exc
+                        LOGGER.critical(
+                            "Failed to register News service in Redis after %s: %s",
+                            attempt_description,
+                            cause,
+                        )
+                        raise SystemExit(1) from exc
+                    application.state.service_registrar = registrar
+
+            yield
+        finally:
+            if registrar is not None:
+                try:
+                    await registrar.stop()
+                except ServiceRegistrationError:
+                    LOGGER.warning(
+                        "Failed to unregister News service cleanly", exc_info=True
+                    )
+                application.state.service_registrar = None  # type: ignore[attr-defined]
+            if redis_client is not None:
+                application.state.redis_client = None  # type: ignore[attr-defined]
+            if manager is not None and manager_created:
+                await manager.close()
+            application.state.logger = None  # type: ignore[attr-defined]
+
+    app.router.lifespan_context = lifespan
+    return app
