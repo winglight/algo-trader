@@ -49,7 +49,7 @@ class StubEngine(OptimizerEngine):
         self.invocations: list[str] = []
         self.reported: list[float] = []
 
-    async def evaluate(self, task, reporter=None):
+    async def evaluate(self, task, reporter=None, *, backend=None):
         self.invocations.append(task.id)
         combinations = list(task.iter_parameter_combinations())
         combo_count = len(combinations) or 1
@@ -202,14 +202,29 @@ async def test_submit_job_chunks_large_parameter_space() -> None:
         assert len(payload.get("combinations", [])) <= 2
         assert payload.get("combination_start") is not None
         assert payload.get("combination_stop") is not None
+        assert payload.get("combination_end") == payload.get("combination_stop")
+        assert payload.get("chunk_id")
         assert payload.get("metadata", {}).get("_chunks", {}).get("count") == 2
+        tasks_meta = (
+            payload.get("metadata", {})
+            .get("_chunks", {})
+            .get("tasks", {})
+        )
+        chunk_key = str(payload.get("chunk_index"))
+        assert chunk_key in tasks_meta
+        task_entry = tasks_meta[chunk_key]
+        assert task_entry.get("status") == "queued"
+        assert task_entry.get("combination_start") == payload.get("combination_start")
+        assert task_entry.get("combination_end") == payload.get("combination_end")
+        assert task_entry.get("combination_count") == len(payload.get("combinations", []))
+        assert "submitted_at" in task_entry
 
 
 class ChunkingEngine(OptimizerEngine):
     def __init__(self) -> None:
         self.calls: list[str] = []
 
-    async def evaluate(self, task, reporter=None):
+    async def evaluate(self, task, reporter=None, *, backend=None):
         self.calls.append(task.id)
         combinations = list(task.iter_parameter_combinations())
         chunk_index = task.chunk_index or 1
@@ -294,6 +309,9 @@ async def test_chunked_job_requires_all_chunks_before_completion() -> None:
     assert completed.result.summary["score"] == pytest.approx(2.0)
     assert completed.result.samples == 4
     assert len(completed.result.combinations) == 4
+    top_summary = completed.result.summary.get("top_combinations", [])
+    assert isinstance(top_summary, list)
+    assert len(top_summary) == 4
     chunk_meta = completed.metadata.get("_chunks", {})
     assert chunk_meta.get("completed") == 2
     progress_map = chunk_meta.get("progress", {})
@@ -301,7 +319,7 @@ async def test_chunked_job_requires_all_chunks_before_completion() -> None:
     assert progress_map.get("2", {}).get("chunk") == 2
     staging = chunk_meta.get("staging", {})
     assert staging.get("summary", {}).get("tested_combinations") == 4
-    assert len(staging.get("combinations", [])) == 4
+    assert len(staging.get("top_combinations", [])) == 4
     assert "_last_progress" not in completed.metadata
     assert service.queue.size() == 0
 
@@ -401,7 +419,7 @@ class CompletingEngine(OptimizerEngine):
     def __init__(self) -> None:
         self.calls: list[str] = []
 
-    async def evaluate(self, task, reporter=None):
+    async def evaluate(self, task, reporter=None, *, backend=None):
         if reporter is not None:
             await reporter.report(0.6, {"index": 2, "total": 2})
         self.calls.append(task.id)
@@ -549,7 +567,8 @@ async def test_run_plan_without_strategy_uses_default_identifier() -> None:
     assert summary["successful_combinations"] == 2
     assert reports[0].runtime["actual_total_combinations"] == 2
     assert reports[0].runtime["tests_per_second"] > 0
-    assert len(reports[0].report["combinations"]) == 2
+    assert len(reports[0].report["top_combinations"]) == 2
+    assert reports[0].report["results"] == reports[0].report["top_combinations"]
 
 
 @pytest.mark.anyio("asyncio")

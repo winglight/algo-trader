@@ -876,5 +876,152 @@ const dependenciesFactory = () => {
 
   await client.disconnect();
 
+  const klineStore = configureStore({
+    reducer: {
+      strategies: strategiesReducer
+    }
+  });
+
+  const klineId = 'kline-alpha';
+  const klineStrategy: StrategyItem = {
+    id: klineId,
+    name: 'Kline Alpha',
+    symbol: 'ETHUSDT',
+    status: 'running',
+    mode: 'paper',
+    returnRate: 0,
+    triggerCount: 0,
+    lastTriggeredAt: '2024-05-02T00:00:00Z',
+    description: 'K线策略',
+    templateId: 'kline_mean_reversion',
+    schedule: null,
+    parameters: [],
+    dataSource: 'market-data:pull',
+    strategyOrigin: 'internal'
+  };
+
+  const klineRuntime: StrategyRuntimeDetail = {
+    strategyId: klineId,
+    status: { active: true, enabled: true },
+    snapshot: {
+      summary: { bars_processed: 48 },
+      phases: {
+        subscription: {
+          status: 'connected',
+          status_reason: '订阅稳定',
+          metrics: { reconnects: 2 },
+          logs: [
+            {
+              id: 'sub-1',
+              level: 'info',
+              timestamp: '2024-05-02T00:00:10Z',
+              message: 'Subscription resumed'
+            }
+          ]
+        },
+        batch_aggregation: {
+          status: 'running',
+          summary: { batches_processed: 3, last_batch_size: 240 },
+          logs: [
+            {
+              id: 'batch-1',
+              level: 'debug',
+              timestamp: '2024-05-02T00:00:30Z',
+              message: 'Aggregated 240 bars'
+            }
+          ]
+        },
+        signal_generation: {
+          status: 'ready',
+          reason: '策略加载完成',
+          stats: { signals_generated: 5 },
+          events: [
+            {
+              id: 'sig-1',
+              level: 'info',
+              timestamp: '2024-05-02T00:00:45Z',
+              message: 'Generated 2 buy signals'
+            }
+          ]
+        },
+        order_execution: {
+          status: 'healthy',
+          status_reason: '执行通道正常',
+          status_cause_code: 'router/ok',
+          counts: { orders_sent: 2, orders_filled: 2 },
+          log_entries: [
+            {
+              id: 'exec-1',
+              level: 'warning',
+              timestamp: '2024-05-02T00:01:10Z',
+              message: 'Order retry scheduled',
+              details: { order_id: 'K-1' }
+            }
+          ]
+        }
+      }
+    },
+    runnerStatus: { ready: true, reason: '执行引擎在线' }
+  };
+
+  const klineDetail: StrategyDetailSummary = {
+    id: klineId,
+    name: 'Kline Alpha',
+    strategyType: 'kline_mean_reversion',
+    primarySymbol: 'ETHUSDT',
+    dataSource: 'market-data:pull',
+    triggerCount: 0,
+    lastTriggeredAt: '2024-05-02T00:00:00Z',
+    schedule: null,
+    parameters: {},
+    parameterDefinitions: []
+  };
+
+  const klineRisk: StrategyRiskSettings = {
+    strategyId: klineId,
+    forbidPyramiding: false,
+    notifyOnBreach: false
+  };
+
+  klineStore.dispatch(setStrategies([klineStrategy]));
+  klineStore.dispatch(selectStrategy(klineId));
+  klineStore.dispatch({
+    type: loadStrategyDetail.fulfilled.type,
+    payload: { id: klineId, detail: klineDetail, runtime: klineRuntime, risk: klineRisk }
+  });
+
+  const klineState = klineStore.getState();
+  const klineMarkup = renderToString(
+    <Provider store={klineStore as unknown as AppStore}>
+      <StrategyDetailPanel
+        strategy={klineState.strategies.items[0] ?? null}
+        metrics={null}
+        performance={null}
+        fallbackMode={klineState.strategies.fallbackMode}
+      />
+    </Provider>
+  );
+  const normalizedKlineMarkup = klineMarkup.replace(/\s+/g, ' ');
+  assert(
+    normalizedKlineMarkup.includes('行情订阅'),
+    'K线运行视图应渲染行情订阅阶段标题'
+  );
+  assert(
+    normalizedKlineMarkup.includes('阶段日志'),
+    'K线运行视图应包含阶段日志标题'
+  );
+  assert(
+    normalizedKlineMarkup.includes('Aggregated 240 bars'),
+    'K线运行视图应显示批量聚合阶段日志'
+  );
+  assert(
+    !normalizedKlineMarkup.includes('Receiving Data'),
+    'K线运行视图应隐藏 DOM 运行指标'
+  );
+  assert(
+    normalizedKlineMarkup.includes('Reconnects') && normalizedKlineMarkup.includes('2'),
+    'K线运行视图应渲染阶段指标内容'
+  );
+
   console.log('Strategy detail panel realtime UI test passed');
 })();

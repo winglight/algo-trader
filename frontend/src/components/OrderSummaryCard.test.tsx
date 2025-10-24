@@ -10,7 +10,7 @@ const assert = (condition: unknown, message: string): void => {
   }
 };
 
-const sampleOrder: OrderItem = {
+const baseOrder: OrderItem = {
   id: 'order-1',
   symbol: 'ES',
   side: 'buy',
@@ -37,14 +37,38 @@ const sampleOrder: OrderItem = {
   orderSource: 'dashboard'
 };
 
-const rendered = renderToString(
-  <OrderSummaryCard order={sampleOrder} onSelectSymbol={() => undefined} />
+const makeOrder = (overrides: Partial<OrderItem>): OrderItem => ({
+  ...baseOrder,
+  ...overrides
+});
+
+const renderOrder = (order: OrderItem): string =>
+  renderToString(<OrderSummaryCard order={order} onSelectSymbol={() => undefined} />);
+
+const manualOrder = makeOrder({ source: 'manual', orderSource: 'dashboard' });
+const manualRender = renderOrder(manualOrder);
+assert(
+  manualRender.includes('来源 Manual'),
+  'Manual orders should display Manual origin label'
 );
 
-const expectedTimestamp = formatLocalDateTime(sampleOrder.updatedAt);
-
+const riskOrder = makeOrder({ source: 'risk', orderSource: 'risk', ruleId: 'TP' });
+const riskRender = renderOrder(riskOrder);
 assert(
-  rendered.includes(`最新更新 ${expectedTimestamp}`),
+  riskRender.includes('来源 风控-止盈'),
+  'Risk orders should display 风控 origin label derived from rule ID'
+);
+
+const strategyOrder = makeOrder({ source: 'strategy', orderSource: 'strategy' });
+const strategyRender = renderOrder(strategyOrder);
+assert(
+  strategyRender.includes('来源 策略-Alpha Strategy'),
+  'Strategy orders should display 策略 origin label with strategy name'
+);
+
+const expectedTimestamp = formatLocalDateTime(baseOrder.updatedAt);
+assert(
+  strategyRender.includes(`最新更新 ${expectedTimestamp}`),
   'OrderSummaryCard should render updated timestamp using localized formatter'
 );
 

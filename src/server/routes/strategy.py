@@ -21,9 +21,11 @@ from ..strategy import (
     StrategyServiceClient,
     StrategyServiceResponseError,
     StrategyServiceUnavailable,
+    StrategyTemplatePayload,
     StrategyTemplateList,
 )
 from ..strategy_files import discover_strategy_files
+from ..strategy_templates import discover_local_strategy_templates
 
 __all__ = ["router", "compat_router", "legacy_router"]
 
@@ -261,6 +263,30 @@ def _merge_strategy_files(
     return StrategyFileList(files=combined)
 
 
+def _merge_strategy_templates(
+    primary: StrategyTemplateList, secondary: StrategyTemplateList
+) -> StrategyTemplateList:
+    entries: dict[str, StrategyTemplatePayload] = {}
+
+    def _add(template: StrategyTemplatePayload) -> None:
+        if template.identifier in entries:
+            return
+        entries[template.identifier] = StrategyTemplatePayload.model_validate(
+            template.model_dump()
+        )
+
+    for template in primary.templates:
+        _add(template)
+    for template in secondary.templates:
+        _add(template)
+
+    ordered = sorted(
+        entries.values(),
+        key=lambda template: (template.name or template.identifier).lower(),
+    )
+    return StrategyTemplateList(templates=ordered)
+
+
 @router.get(
     "/templates",
     response_model=StrategyTemplateList,
@@ -270,16 +296,23 @@ async def list_strategy_templates(
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyTemplateList:
-    client = _get_strategy_client(request)
+    local_listing = discover_local_strategy_templates()
+
+    client = getattr(request.app.state, "strategy_client", None)
+    if not isinstance(client, StrategyServiceClient):
+        return local_listing
     try:
-        return await client.list_templates()
-    except StrategyServiceUnavailable as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
-        ) from exc
+        remote_listing = await client.list_templates()
+    except StrategyServiceUnavailable:
+        return local_listing
     except StrategyServiceResponseError as exc:
+        if exc.status_code >= 500:
+            return local_listing
         raise _handle_response_error(exc) from exc
+
+    if not remote_listing.templates:
+        return local_listing
+    return _merge_strategy_templates(remote_listing, local_listing)
 
 
 @router.get(
