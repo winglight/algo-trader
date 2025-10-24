@@ -18,6 +18,13 @@ __all__ = [
 ]
 
 
+_ROOT_DIR = Path(__file__).resolve().parents[2]
+_DOTENV_CANDIDATES: tuple[Path, ...] = (
+    _ROOT_DIR / ".env",
+    _ROOT_DIR / "config" / "optimizer_service.env",
+)
+
+
 def _default_execution_max_workers() -> int:
     cpu_total = os.cpu_count() or 1
     if cpu_total is None or cpu_total <= 0:  # pragma: no cover - platform specific
@@ -60,6 +67,7 @@ class OptimizerServiceSettings:
     execution_max_workers: int = field(default_factory=_default_execution_max_workers)
     execution_scheduler: str | None = None
     execution_options: Mapping[str, Any] = field(default_factory=dict)
+    enable_gpu: bool = False
     ui_enabled: bool = True
     ui_index_path: str = "/"
     ui_compare_path: str = "/compare"
@@ -201,6 +209,7 @@ def load_optimizer_example_defaults() -> dict[str, str]:
         "OPTIMIZER_EXECUTION_MAX_WORKERS": defaults.execution_max_workers,
         "OPTIMIZER_EXECUTION_SCHEDULER": defaults.execution_scheduler,
         "OPTIMIZER_EXECUTION_OPTIONS": defaults.execution_options,
+        "OPTIMIZER_ENABLE_GPU": defaults.enable_gpu,
         "OPTIMIZER_UI_ENABLED": defaults.ui_enabled,
         "OPTIMIZER_UI_INDEX_PATH": defaults.ui_index_path,
         "OPTIMIZER_UI_COMPARE_PATH": defaults.ui_compare_path,
@@ -230,9 +239,20 @@ def load_optimizer_example_defaults() -> dict[str, str]:
 
 
 def _normalise_env(env: dict[str, str] | None) -> dict[str, str]:
-    if env is None:
-        return dict(os.environ)
-    return {key: (value if isinstance(value, str) else str(value)) for key, value in env.items() if value is not None}
+    merged: dict[str, str] = {}
+    for path in _DOTENV_CANDIDATES:
+        if path.exists():
+            merged.update(_parse_env_file(path))
+    for key, value in os.environ.items():
+        if value is None:
+            continue
+        merged[key] = value
+    if env:
+        for key, value in env.items():
+            if value is None:
+                continue
+            merged[key] = value if isinstance(value, str) else str(value)
+    return merged
 
 
 def load_optimizer_service_settings(
@@ -357,13 +377,14 @@ def load_optimizer_service_settings(
         ),
     )
 
-    vector_batch_target_memory_mb = max(
-        1.0,
-        _coerce_float(
-            env_map.get("OPTIMIZER_VECTOR_BATCH_TARGET_MEMORY_MB"),
-            default=defaults.vector_batch_target_memory_mb,
-        ),
+    raw_vector_memory = _coerce_float(
+        env_map.get("OPTIMIZER_VECTOR_BATCH_TARGET_MEMORY_MB"),
+        default=defaults.vector_batch_target_memory_mb,
     )
+    if raw_vector_memory < 0:
+        vector_batch_target_memory_mb = max(1.0, defaults.vector_batch_target_memory_mb)
+    else:
+        vector_batch_target_memory_mb = max(1.0, raw_vector_memory)
 
     raw_vector_batch_max = env_map.get("OPTIMIZER_VECTOR_BATCH_MAX_COMBINATIONS")
     vector_batch_max_combinations: int | None
@@ -374,17 +395,23 @@ def load_optimizer_service_settings(
         if lowered in {"none", "null", "disable", "disabled"}:
             vector_batch_max_combinations = None
         else:
-            vector_batch_max_combinations = max(
-                1,
-                _coerce_int(
-                    raw_vector_batch_max,
-                    default=(
-                        defaults.vector_batch_max_combinations
-                        if defaults.vector_batch_max_combinations is not None
-                        else 128
-                    ),
+            candidate_max = _coerce_int(
+                raw_vector_batch_max,
+                default=(
+                    defaults.vector_batch_max_combinations
+                    if defaults.vector_batch_max_combinations is not None
+                    else 128
                 ),
             )
+            if candidate_max <= 0:
+                fallback_max = (
+                    defaults.vector_batch_max_combinations
+                    if defaults.vector_batch_max_combinations is not None
+                    else 128
+                )
+                vector_batch_max_combinations = max(1, fallback_max)
+            else:
+                vector_batch_max_combinations = max(1, candidate_max)
 
     topk_summary_limit = max(
         1,
@@ -393,18 +420,23 @@ def load_optimizer_service_settings(
             default=defaults.topk_summary_limit,
         ),
     )
+    topk_cap = chunk_max_combinations
+    if vector_batch_max_combinations is not None:
+        topk_cap = min(topk_cap, max(1, int(vector_batch_max_combinations)))
+    topk_summary_limit = min(topk_summary_limit, topk_cap)
 
     execution_backend = str(
         env_map.get("OPTIMIZER_EXECUTION_BACKEND", defaults.execution_backend)
     ).strip()
     if not execution_backend:
         execution_backend = defaults.execution_backend
+    execution_backend = execution_backend.lower()
 
     execution_max_workers = _coerce_int(
         env_map.get("OPTIMIZER_EXECUTION_MAX_WORKERS"),
         default=defaults.execution_max_workers,
     )
-    if execution_max_workers <= 0:
+    if execution_max_workers < 0:
         execution_max_workers = max(1, defaults.execution_max_workers)
 
     raw_scheduler = env_map.get("OPTIMIZER_EXECUTION_SCHEDULER")
@@ -416,6 +448,10 @@ def load_optimizer_service_settings(
     execution_options = dict(defaults.execution_options or {})
     execution_options.update(
         _parse_mapping(env_map.get("OPTIMIZER_EXECUTION_OPTIONS"))
+    )
+
+    enable_gpu = _coerce_bool(
+        env_map.get("OPTIMIZER_ENABLE_GPU"), default=defaults.enable_gpu
     )
 
     ui_enabled = _coerce_bool(
@@ -474,6 +510,7 @@ def load_optimizer_service_settings(
         execution_max_workers=execution_max_workers,
         execution_scheduler=execution_scheduler,
         execution_options=execution_options,
+        enable_gpu=enable_gpu,
         ui_enabled=ui_enabled,
         ui_index_path=ui_index_path,
         ui_compare_path=ui_compare_path,
