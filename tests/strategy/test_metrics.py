@@ -152,6 +152,7 @@ def test_performance_service_cold_cache_recomputes_and_caches():
                 pnl=25.0,
                 strategy_id=101,
                 strategy_name="alpha",
+                commission=1.25,
             )
             await _insert_order(
                 session_factory,
@@ -161,6 +162,7 @@ def test_performance_service_cold_cache_recomputes_and_caches():
                 pnl=-10.0,
                 strategy_id=101,
                 strategy_name="alpha",
+                commission=0.75,
             )
 
             redis_manager = _StubRedisManager()
@@ -188,11 +190,15 @@ def test_performance_service_cold_cache_recomputes_and_caches():
 
     assert summary["trade_count"] == 2
     assert summary["total_pnl"] == 15.0
+    assert summary["commission_total"] == 2.0
+    assert summary["total_commission"] == 2.0
     assert "cumulative_pnl" in charts and charts["cumulative_pnl"]
     assert calendar["months"], "calendar should contain entries"
     assert orders["total"] == 2
     assert len(orders["items"]) == 2
     assert snapshot["summary"]["trade_count"] == 2
+    assert snapshot["summary"]["commission_total"] == 2.0
+    assert snapshot["summary"]["total_commission"] == 2.0
     assert snapshot["order_pages"], "order pages should be cached"
     assert hset_calls, "redis cache should be updated at least once"
 
