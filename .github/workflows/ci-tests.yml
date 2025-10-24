@@ -73,7 +73,7 @@ jobs:
         uses: actions/upload-artifact@v3
         with:
           name: frontend-unit-tests-log
-          path: ../test-results/frontend/frontend-unit-tests.log
+          path: test-results/frontend/frontend-unit-tests.log
 
   frontend-e2e-tests:
     name: Frontend end-to-end tests
@@ -121,5 +121,5 @@ jobs:
         with:
           name: playwright-report
           path: |
-            ../test-results/frontend/playwright-tests.log
-            playwright-report
+            test-results/frontend/playwright-tests.log
+            frontend/playwright-report
