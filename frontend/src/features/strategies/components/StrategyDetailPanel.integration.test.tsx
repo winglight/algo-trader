@@ -79,7 +79,7 @@ const dependenciesFactory = () => {
 
   const previousWindow = (globalThis as { window?: Window }).window;
   const previousDocument = (globalThis as { document?: Document }).document;
-  const previousNavigator = (globalThis as { navigator?: Navigator }).navigator;
+  const previousNavigator = (globalThis as unknown as Record<string, unknown>).navigator;
   const previousMutationObserver = (globalThis as {
     MutationObserver?: typeof MutationObserver;
   }).MutationObserver;
@@ -91,7 +91,11 @@ const dependenciesFactory = () => {
 
   (globalThis as { window?: Window }).window = dom.window as unknown as Window;
   (globalThis as { document?: Document }).document = dom.window.document as unknown as Document;
-  (globalThis as { navigator?: Navigator }).navigator = dom.window.navigator as unknown as Navigator;
+  Object.defineProperty(globalThis, 'navigator', {
+    value: dom.window.navigator,
+    writable: true,
+    configurable: true
+  });
   (globalThis as { MutationObserver?: typeof MutationObserver }).MutationObserver = dom.window
     .MutationObserver as unknown as typeof MutationObserver;
   (globalThis as { HTMLElement?: typeof HTMLElement }).HTMLElement = dom.window
@@ -136,12 +140,12 @@ const dependenciesFactory = () => {
   let scannerChildrenInvocation = 0;
   let scannerSelectionInvocation = 0;
 
-  const dispatchThunkLifecycle = <Payload>(params: {
+  function dispatchThunkLifecycle<Payload>(params: {
     pendingType: string;
     fulfilledType: string;
-    meta: { arg: { strategyId: string; symbols?: string[] } };
-    payload: Payload;
-  }) => {
+    meta: { arg: { strategyId: string; symbols?: string[] } },
+    payload: Payload
+  }) {
     originalDispatch({ type: params.pendingType, meta: params.meta });
     const fulfilledAction = {
       type: params.fulfilledType,
@@ -159,7 +163,7 @@ const dependenciesFactory = () => {
         Promise.resolve().then(() => resolve(params.payload));
       });
     return promise;
-  };
+  }
 
   const wrappedDispatch: typeof store.dispatch = ((action: unknown) => {
     if (typeof action === 'function') {
@@ -718,9 +722,13 @@ const dependenciesFactory = () => {
       (globalThis as { document?: Document }).document = previousDocument;
     }
     if (previousNavigator === undefined) {
-      delete (globalThis as { navigator?: Navigator }).navigator;
+      delete (globalThis as unknown as Record<string, unknown>).navigator;
     } else {
-      (globalThis as { navigator?: Navigator }).navigator = previousNavigator;
+      Object.defineProperty(globalThis, 'navigator', {
+        value: previousNavigator,
+        writable: true,
+        configurable: true
+      });
     }
     if (previousMutationObserver === undefined) {
       delete (globalThis as { MutationObserver?: typeof MutationObserver }).MutationObserver;
