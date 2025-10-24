@@ -14,6 +14,8 @@ except Exception:  # pragma: no cover - fallback for systems without zoneinfo
     from backports.zoneinfo import ZoneInfo  # type: ignore[assignment]
 
 from .candle import CandleSubscriptionStrategy
+from .templates import StrategyTemplate
+
 
 DEFAULT_INSTRUMENT_DETAILS: Dict[str, Dict[str, str]] = {
     "ES": {"exchange": "CME", "sec_type": "FUT"},
@@ -29,7 +31,7 @@ DEFAULT_INSTRUMENT_DETAILS: Dict[str, Dict[str, str]] = {
 
 
 @dataclass
-class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy):
+class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     """Opening Range Breakout using 1m candles with FVG confirmation."""
 
     name: str = "ORB FVG Breakout"
