@@ -10,7 +10,7 @@ from dataclasses import replace
 from datetime import datetime, timezone, timedelta
 from collections.abc import Iterable
 from importlib.util import find_spec
-from typing import Any, Mapping
+from typing import Any, Awaitable, Callable, Mapping
 from urllib.parse import parse_qs, urlparse
 
 from fastapi import FastAPI
@@ -518,6 +518,7 @@ def create_app(
         return payload
 
     discovered_services: dict[str, ServiceInstance | None] = {}
+    resolve_required_fn: Callable[[], Awaitable[dict[str, ServiceInstance | None]]] | None = None
     pending_discovery_task: asyncio.Task[
         dict[str, ServiceInstance | None]
     ] | None = None
@@ -551,6 +552,7 @@ def create_app(
             discovery_snapshot["errors"] = errors
             return results
 
+        resolve_required_fn = _resolve_required
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -907,7 +909,19 @@ def create_app(
     app.state.service_status_cache_lock = service_status_cache_lock
 
     async def _refresh_service_status_cache() -> bool:
-        nonlocal settings, discovered_services
+        nonlocal settings, discovered_services, resolve_required_fn
+
+        if resolve_required_fn is not None:
+            try:
+                required_discovered = await resolve_required_fn()
+            except Exception as exc:  # pragma: no cover - defensive logging
+                LOGGER.exception(
+                    "Failed to resolve required services during refresh: %s", exc
+                )
+            else:
+                discovered_services.update(required_discovered)
+                resources.discovered_services = dict(discovered_services)
+                discovery_snapshot["timestamp"] = datetime.now(timezone.utc).isoformat()
 
         merged_dynamic, dynamic_discovered = await _resolve_discovered_managed_services(
             settings=settings,
@@ -915,6 +929,7 @@ def create_app(
             discovery_snapshot=discovery_snapshot,
             registry=service_registry,
         )
+        settings_changed = False
         if dynamic_discovered:
             discovered_services.update(dynamic_discovered)
             resources.discovered_services = dict(discovered_services)
@@ -931,10 +946,23 @@ def create_app(
             discovery_snapshot["timestamp"] = datetime.now(timezone.utc).isoformat()
         if merged_dynamic != settings.managed_services:
             settings = replace(settings, managed_services=merged_dynamic)
-            app.state.settings = settings
-            _configure_auth_state()
+            settings_changed = True
         if merged_dynamic:
             service_registry.register_from_config(merged_dynamic)
+
+        if discovered_services:
+            merged_settings = _merge_settings_with_discovery(settings, discovered_services)
+            if merged_settings != settings:
+                settings = merged_settings
+                settings_changed = True
+
+        if settings_changed:
+            app.state.settings = settings
+            _configure_websocket_topics()
+            _configure_auth_state()
+            ensure_runtime = getattr(app.state, "ensure_runtime_dependencies", None)
+            if callable(ensure_runtime):
+                ensure_runtime()
 
         async with service_status_cache_lock:
             service_status_cache["status"] = "refreshing"
