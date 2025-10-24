@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import inspect
 from collections.abc import Awaitable, Callable
@@ -51,6 +52,28 @@ _INDEX_FUTURE_SYMBOLS: frozenset[str] = frozenset(
         "M2K",
     }
 )
+
+_INDEX_FUTURE_DEFAULT_EXCHANGES: dict[str, str] = {
+    "ES": "GLOBEX",
+    "MES": "GLOBEX",
+    "NQ": "GLOBEX",
+    "MNQ": "GLOBEX",
+    "YM": "ECBOT",
+    "MYM": "ECBOT",
+    "RTY": "GLOBEX",
+    "M2K": "GLOBEX",
+}
+
+_INDEX_FUTURE_EXCHANGE_OVERRIDES: dict[str, str | None] = {
+    "SMART": None,
+    "CME": "GLOBEX",
+    "CBOT": "ECBOT",
+    "NYBOT": None,
+    "ICE": None,
+    "ICEUS": None,
+}
+
+_INDEX_FUTURE_ROOTS: tuple[str, ...] = tuple(sorted(_INDEX_FUTURE_SYMBOLS, key=len, reverse=True))
 
 _FUTURE_SYMBOL_CODE_PATTERN = re.compile(r"^[A-Z]{1,3}[FGHJKMNQUVXZ]\d{1,4}$")
 
@@ -236,17 +259,80 @@ _CONTRACT_MONTH_CODES: dict[str, int] = {
 _QUARTERLY_CONTRACT_MONTHS: tuple[int, ...] = (3, 6, 9, 12)
 
 
+def _index_future_root(symbol: str) -> str | None:
+    token = (symbol or "").strip().upper()
+    if not token:
+        return None
+    for candidate in _INDEX_FUTURE_ROOTS:
+        if token.startswith(candidate):
+            return candidate
+    return None
+
+
+def _build_contract_qualification_candidates(contract: Contract) -> list[Contract]:
+    candidates: list[Contract] = [contract]
+    sec_type = _string_upper(getattr(contract, "secType", None))
+    if sec_type != "FUT":
+        return candidates
+
+    base_symbol = _string_upper(getattr(contract, "symbol", None)) or ""
+    expiry = getattr(contract, "lastTradeDateOrContractMonth", None)
+    truncated_expiry: str | None = None
+    if isinstance(expiry, str) and expiry.isdigit() and len(expiry) > 6:
+        truncated_expiry = expiry[:6]
+        if truncated_expiry != expiry:
+            fallback = copy.copy(contract)
+            fallback.lastTradeDateOrContractMonth = truncated_expiry
+            candidates.append(fallback)
+
+    # Relax the local symbol/trading class if qualification still fails so IB can
+    # infer the correct identifiers.
+    local_symbol = getattr(contract, "localSymbol", None)
+    trading_class = getattr(contract, "tradingClass", None)
+    needs_relaxed = bool(local_symbol) or bool(trading_class)
+    if needs_relaxed:
+        relaxed = copy.copy(contract)
+        if truncated_expiry is not None:
+            relaxed.lastTradeDateOrContractMonth = truncated_expiry
+        relaxed.localSymbol = ""  # type: ignore[attr-defined]
+        if base_symbol:
+            relaxed.tradingClass = base_symbol  # type: ignore[attr-defined]
+        candidates.append(relaxed)
+
+    return candidates
+
+
+def _select_qualified_contract(payload: Any) -> Contract | None:
+    if isinstance(payload, Contract):
+        return payload
+    if isinstance(payload, (list, tuple)):
+        for item in payload:
+            if isinstance(item, Contract):
+                return item
+    return None
+
+
 def _normalise_index_future_exchange(symbol: str, exchange: str | None) -> str:
     """Return the appropriate exchange for well-known equity index futures."""
 
     normalised_exchange = (exchange or "").upper()
-    if symbol.upper() in _INDEX_FUTURE_SYMBOLS:
-        if normalised_exchange in {"", "SMART"}:
-            # Interactive Brokers rejects SMART routing for equity index
-            # futures. When callers do not supply an explicit venue fall back
-            # to the direct GLOBEX exchange to keep the request valid.
-            return "GLOBEX"
-    return normalised_exchange
+    root = _index_future_root(symbol)
+    if root is None:
+        return normalised_exchange
+
+    default_exchange = _INDEX_FUTURE_DEFAULT_EXCHANGES.get(root, "GLOBEX")
+    if not normalised_exchange:
+        return default_exchange
+
+    override = _INDEX_FUTURE_EXCHANGE_OVERRIDES.get(normalised_exchange)
+    if override is not None:
+        return override or default_exchange
+
+    if normalised_exchange == default_exchange:
+        return normalised_exchange
+
+    # Fallback to the known-good venue for the index future to avoid IB qualification failures.
+    return default_exchange
 
 
 def _third_friday(year: int, month: int) -> date:
@@ -1342,29 +1428,71 @@ class MarketDataService:
                     config.subscription_id,
                 )
             else:
-                try:
-                    qualified = await qualifier(contract_candidate)
-                except Exception as exc:
-                    LOGGER.exception(
-                        "Failed to qualify contract for %s", config.subscription_id
-                    )
-                    raise MarketDataServiceError(
-                        f"Unable to qualify contract for {config.subscription_id}: {exc}"
-                    ) from exc
+                candidates = _build_contract_qualification_candidates(contract_candidate)
+                snapshots = [
+                    _contract_debug_snapshot(candidate) for candidate in candidates
+                ]
+                resolved_contract: Contract | None = None
+                last_exc: Exception | None = None
 
-                if qualified is None:
-                    raise MarketDataServiceError(
-                        "IB client returned no contract during qualification for "
-                        f"{config.subscription_id}"
+                for candidate, snapshot in zip(candidates, snapshots):
+                    try:
+                        qualified_payload = await qualifier(candidate)
+                    except Exception as exc:
+                        last_exc = exc
+                        LOGGER.warning(
+                            "Contract qualification attempt failed for %s: %s",
+                            config.subscription_id,
+                            exc,
+                            exc_info=LOGGER.isEnabledFor(logging.DEBUG),
+                            extra={
+                                "event": "market_data.contract.qualification_attempt_failed",
+                                "subscription_id": config.subscription_id,
+                                "snapshot": snapshot,
+                            },
+                        )
+                        continue
+
+                    resolved_contract = _select_qualified_contract(qualified_payload)
+                    if resolved_contract is not None:
+                        contract_candidate = resolved_contract
+                        break
+
+                    payload_type = type(qualified_payload).__name__
+                    LOGGER.warning(
+                        "IB client returned no usable contract during qualification for %s (payload type=%s)",
+                        config.subscription_id,
+                        payload_type,
+                        extra={
+                            "event": "market_data.contract.qualification_empty",
+                            "subscription_id": config.subscription_id,
+                            "snapshot": snapshot,
+                        },
                     )
 
-                if not isinstance(qualified, Contract):
-                    raise MarketDataServiceError(
-                        "IB client returned invalid contract payload for "
-                        f"{config.subscription_id}: {type(qualified)!r}"
+                if resolved_contract is None:
+                    LOGGER.error(
+                        "Unable to qualify contract for %s; attempted payloads=%s",
+                        config.subscription_id,
+                        snapshots,
+                        exc_info=LOGGER.isEnabledFor(logging.DEBUG),
+                        extra={
+                            "event": "market_data.contract.qualification_failure",
+                            "subscription_id": config.subscription_id,
+                            "snapshots": snapshots,
+                        },
                     )
-
-                contract_candidate = qualified
+                    message = (
+                        "Unable to qualify contract for "
+                        f"{config.subscription_id}; IB did not return a conId"
+                    )
+                    if config.enable_dom or config.enable_ticker or config.enable_bars:
+                        message += (
+                            " (required for DOM/ticker/bar subscriptions)"
+                        )
+                    if last_exc is not None:
+                        raise MarketDataServiceError(message) from last_exc
+                    raise MarketDataServiceError(message)
 
         config.contract = contract_candidate
         return contract_candidate
