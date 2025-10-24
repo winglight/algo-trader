@@ -57,7 +57,7 @@ def write_task_combinations(
     base_path: Path | str | None = None,
     chunk_index: int | None = None,
     parquet_uri: str | Path | None = None,
-) -> Path | None:
+) -> str | None:
     """Persist optimizer combinations for a completed task.
 
     Parameters
@@ -101,19 +101,10 @@ def write_task_combinations(
         )
         return None
 
-    if chunk_index is not None and parquet_uri is not None:
-        raise ValueError("chunk_index and parquet_uri cannot be used together")
-
     target_root = Path(base_path) if base_path is not None else OPTIMIZER_DATA_ROOT
     target_directory = target_root / plan_id
     target_directory.mkdir(parents=True, exist_ok=True)
     final_path = target_directory / f"{task_id}.parquet"
-
-    if parquet_uri is not None:
-        source = _resolve_parquet_uri(parquet_uri)
-        table = pq.read_table(str(source))  # type: ignore[union-attr]
-        pq.write_table(table, final_path)  # type: ignore[union-attr]
-        return final_path
 
     normalised_chunk_index = None
     if chunk_index is not None:
@@ -123,6 +114,18 @@ def write_task_combinations(
             raise ValueError("chunk_index must be an integer") from exc
         if normalised_chunk_index <= 0:
             raise ValueError("chunk_index must be positive")
+
+    if parquet_uri is not None:
+        source = _resolve_parquet_uri(parquet_uri)
+        table = pq.read_table(str(source))  # type: ignore[union-attr]
+        if normalised_chunk_index is not None:
+            target_path = target_directory / _chunk_file_name(
+                task_id, normalised_chunk_index
+            )
+        else:
+            target_path = final_path
+        pq.write_table(table, target_path)  # type: ignore[union-attr]
+        return target_path.resolve().as_uri()
 
     combination_entries = _resolve_combinations(result, combinations)
     if not combination_entries:
@@ -155,10 +158,10 @@ def write_task_combinations(
     if normalised_chunk_index is not None:
         chunk_path = target_directory / _chunk_file_name(task_id, normalised_chunk_index)
         pq.write_table(table, chunk_path)  # type: ignore[union-attr]
-        return chunk_path
+        return chunk_path.resolve().as_uri()
 
     pq.write_table(table, final_path)  # type: ignore[union-attr]
-    return final_path
+    return final_path.resolve().as_uri()
 
 
 def delete_plan_data(plan_id: str, base_path: Path | str | None = None) -> None:
@@ -225,7 +228,7 @@ def merge_task_combination_chunks(
     *,
     base_path: Path | str | None = None,
     cleanup: bool = True,
-) -> Path | None:
+) -> str | None:
     """Merge chunked combination files into the final Parquet dataset."""
 
     if not is_pyarrow_available():
@@ -249,7 +252,7 @@ def merge_task_combination_chunks(
     if cleanup:
         cleanup_task_chunk_files(plan_id, task_id, base_path=base_path)
 
-    return final_path
+    return final_path.resolve().as_uri()
 
 
 def _resolve_combinations(
