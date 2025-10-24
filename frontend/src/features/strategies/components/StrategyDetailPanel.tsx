@@ -32,7 +32,7 @@ import {
 } from '@store/thunks/strategies';
 import type { RequestStatus } from '@store/slices/strategiesSlice';
 import { addToast } from '@store/slices/toastSlice';
-import { startMarketSubscription } from '@services/marketApi';
+import { startMarketSubscription, type MarketSubscriptionStartPayload } from '@services/marketApi';
 import styles from './StrategyDetailPanel.module.css';
 import { buildSparklinePath, buildMonthCells } from './visualUtils';
 import ScannerChildrenTab from './scanner/ScannerChildrenTab';
@@ -255,6 +255,102 @@ const ORDERS_PAGE_SIZE = 10;
 const STRATEGY_FILE_BASE = 'src/strategies';
 
 const SUBSCRIPTION_PARAMETER_NAMES = new Set(['symbol', 'subscription_id', 'dom_channel', 'redis_channel_prefix']);
+
+const RESUBSCRIBE_STORAGE_KEY = 'strategies.resubscribe.preferences';
+
+interface StoredResubscribePreference {
+  symbol?: string;
+  conId?: string;
+}
+
+const readResubscribePreferences = (): Record<string, StoredResubscribePreference> => {
+  if (typeof window === 'undefined') {
+    return {};
+  }
+  try {
+    const text = window.localStorage.getItem(RESUBSCRIBE_STORAGE_KEY);
+    if (!text) {
+      return {};
+    }
+    const parsed = JSON.parse(text) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {};
+    }
+    const entries = parsed as Record<string, unknown>;
+    const normalized: Record<string, StoredResubscribePreference> = {};
+    for (const [key, value] of Object.entries(entries)) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        continue;
+      }
+      const record = value as Record<string, unknown>;
+      const symbol = typeof record.symbol === 'string' ? record.symbol : undefined;
+      const conId = typeof record.conId === 'string' ? record.conId : undefined;
+      const preference: StoredResubscribePreference = {};
+      if (symbol) {
+        preference.symbol = symbol;
+      }
+      if (conId) {
+        preference.conId = conId;
+      }
+      if (Object.keys(preference).length > 0) {
+        normalized[key] = preference;
+      }
+    }
+    return normalized;
+  } catch (error) {
+    console.warn('无法读取订阅偏好：', error);
+    return {};
+  }
+};
+
+const writeResubscribePreferences = (preferences: Record<string, StoredResubscribePreference>): void => {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  try {
+    window.localStorage.setItem(RESUBSCRIBE_STORAGE_KEY, JSON.stringify(preferences));
+  } catch (error) {
+    console.warn('无法保存订阅偏好：', error);
+  }
+};
+
+const getStoredResubscribePreference = (strategyId: string): StoredResubscribePreference | null => {
+  const preferences = readResubscribePreferences();
+  return preferences[strategyId] ?? null;
+};
+
+const persistResubscribePreference = (
+  strategyId: string,
+  update: { symbol?: string | null; conId?: string | null }
+): void => {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  const preferences = readResubscribePreferences();
+  const existing: StoredResubscribePreference = { ...(preferences[strategyId] ?? {}) };
+  if (update.symbol !== undefined) {
+    const symbolValue = update.symbol && update.symbol.trim() ? update.symbol.trim() : null;
+    if (symbolValue) {
+      existing.symbol = symbolValue;
+    } else {
+      delete existing.symbol;
+    }
+  }
+  if (update.conId !== undefined) {
+    const conIdValue = update.conId && update.conId.trim() ? update.conId.trim() : null;
+    if (conIdValue) {
+      existing.conId = conIdValue;
+    } else {
+      delete existing.conId;
+    }
+  }
+  if (Object.keys(existing).length > 0) {
+    preferences[strategyId] = existing;
+  } else {
+    delete preferences[strategyId];
+  }
+  writeResubscribePreferences(preferences);
+};
 
 type ParameterBlueprint = Omit<StrategyParameterConfig, 'value'> & {
   allow_null?: boolean;
@@ -970,6 +1066,8 @@ function StrategyDetailPanel({
   const [selectedPeriod, setSelectedPeriod] = useState<string>('day');
   const [candlesInterval, setCandlesInterval] = useState<string>('5m');
   const [resubscribePending, setResubscribePending] = useState<boolean>(false);
+  const [resubscribeConId, setResubscribeConId] = useState<string>('');
+  const [resubscribePrefLoaded, setResubscribePrefLoaded] = useState<boolean>(false);
   const [ordersPage, setOrdersPage] = useState<number>(1);
   const pendingOrdersPageRef = useRef<number | null>(null);
   const [loadedRisk, setLoadedRisk] = useState<boolean>(false);
@@ -1593,7 +1691,44 @@ function StrategyDetailPanel({
     candlesInterval
   ]);
 
+  useEffect(() => {
+    if (!strategy?.id) {
+      setResubscribeConId('');
+      setResubscribePrefLoaded(true);
+      return;
+    }
+    setResubscribePrefLoaded(false);
+  }, [strategy?.id]);
+
   const domRuntimeMetrics = useDomRuntimeMetrics(isKlineStrategy ? null : runtimeDetail);
+  useEffect(() => {
+    if (!strategy?.id || resubscribePrefLoaded) {
+      return;
+    }
+    const preference = getStoredResubscribePreference(strategy.id);
+    if (preference?.conId) {
+      setResubscribeConId(preference.conId);
+      setResubscribePrefLoaded(true);
+      return;
+    }
+    setResubscribeConId(domRuntimeMetrics.dataPushConId ?? '');
+    setResubscribePrefLoaded(true);
+  }, [strategy?.id, domRuntimeMetrics.dataPushConId, resubscribePrefLoaded]);
+
+  useEffect(() => {
+    if (!strategy?.id || !resubscribePrefLoaded) {
+      return;
+    }
+    if (resubscribeConId.trim()) {
+      return;
+    }
+    const fallbackConId = domRuntimeMetrics.dataPushConId;
+    if (!fallbackConId) {
+      return;
+    }
+    setResubscribeConId(fallbackConId);
+  }, [strategy?.id, resubscribePrefLoaded, resubscribeConId, domRuntimeMetrics.dataPushConId]);
+
   const klineRuntimeMetrics = useKlineRuntimeMetrics(runtimeDetail);
   const runtimeLogHintText = useMemo(
     () => (isKlineStrategy ? null : formatDataFeedHint(domRuntimeMetrics)),
@@ -1633,6 +1768,24 @@ function StrategyDetailPanel({
     baselineSummary.symbol,
     strategy?.symbol
   ]);
+  const resubscribeConIdInputId = useMemo(
+    () => (strategy?.id ? `resubscribe-conid-${strategy.id}` : 'resubscribe-conid'),
+    [strategy?.id]
+  );
+
+  const handleResubscribeConIdChange = useCallback(
+    (event: ChangeEvent<HTMLInputElement>) => {
+      const nextValue = event.target.value;
+      setResubscribeConId(nextValue);
+      if (strategy?.id) {
+        persistResubscribePreference(strategy.id, {
+          conId: nextValue,
+          symbol: resubscribeSymbol
+        });
+      }
+    },
+    [strategy?.id, resubscribeSymbol]
+  );
 
   const receivingResubscribeEligible = useMemo(
     () =>
@@ -1682,7 +1835,23 @@ function StrategyDetailPanel({
 
     setResubscribePending(true);
     try {
-      await startMarketSubscription(authToken, { symbol: resubscribeSymbol, enable_dom: true });
+      const trimmedConId = resubscribeConId.trim();
+      const numericConId = trimmedConId ? Number(trimmedConId) : null;
+      const subscriptionPayload: MarketSubscriptionStartPayload = {
+        symbol: resubscribeSymbol,
+        enable_dom: true
+      };
+      if (trimmedConId) {
+        subscriptionPayload.conId =
+          numericConId !== null && Number.isFinite(numericConId) ? numericConId : trimmedConId;
+      }
+      await startMarketSubscription(authToken, subscriptionPayload);
+      if (strategy?.id) {
+        persistResubscribePreference(strategy.id, {
+          symbol: resubscribeSymbol,
+          conId: trimmedConId || null
+        });
+      }
       dispatch(
         addToast({
           message: `已重新请求 DOM 订阅：${resubscribeSymbol}`,
@@ -1706,7 +1875,9 @@ function StrategyDetailPanel({
     receivingResubscribeEligible,
     isKlineStrategy,
     resubscribePending,
-    resubscribeSymbol
+    resubscribeSymbol,
+    resubscribeConId,
+    strategy?.id
   ]);
 
   const metricsSummary: Record<string, number | string | null> | null =
@@ -2727,14 +2898,29 @@ function StrategyDetailPanel({
                       ) : null}
                       {receivingResubscribeEligible ? (
                         <div className={styles.runtimeMetricActions}>
-                          <button
-                            type="button"
-                            className={styles.resubscribeButton}
-                            onClick={handleResubscribe}
-                            disabled={resubscribePending}
-                          >
-                            {resubscribePending ? '重新订阅中…' : '重新订阅'}
-                          </button>
+                          <div className={styles.resubscribeForm}>
+                            <label className={styles.resubscribeLabel} htmlFor={resubscribeConIdInputId}>
+                              合约 ID（可选）
+                            </label>
+                            <input
+                              id={resubscribeConIdInputId}
+                              className={styles.resubscribeInput}
+                              value={resubscribeConId}
+                              onChange={handleResubscribeConIdChange}
+                              placeholder="例如：123456789"
+                              autoComplete="off"
+                              spellCheck={false}
+                              inputMode="numeric"
+                            />
+                            <button
+                              type="button"
+                              className={styles.resubscribeButton}
+                              onClick={handleResubscribe}
+                              disabled={resubscribePending}
+                            >
+                              {resubscribePending ? '重新订阅中…' : '重新订阅'}
+                            </button>
+                          </div>
                         </div>
                       ) : null}
                     </div>

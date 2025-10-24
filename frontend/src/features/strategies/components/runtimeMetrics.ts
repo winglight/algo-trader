@@ -25,6 +25,8 @@ export interface DomRuntimeMetricsViewModel {
   dataPushSubscription: string | null;
   dataPushSymbol: string | null;
   dataPushLastTimestamp: string | null;
+  dataPushConId: string | null;
+  dataPushContract: Record<string, unknown> | null;
   runtimeSeconds: number | null;
   domMessages: number | null;
   thresholdHits: number | null;
@@ -120,6 +122,13 @@ const toStringOrNull = (value: unknown): string | null => {
     return value.toString();
   }
   return null;
+};
+
+const toRecordOrNull = (value: unknown): Record<string, unknown> | null => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return null;
+  }
+  return value as Record<string, unknown>;
 };
 
 const pickNumber = (...values: unknown[]): number | null => {
@@ -950,6 +959,10 @@ export const formatDataFeedHint = (metrics: DomRuntimeMetricsViewModel): string 
     parts.push(`标的 ${metrics.dataPushSymbol}`);
   }
 
+  if (metrics.dataPushConId) {
+    parts.push(`ConID ${metrics.dataPushConId}`);
+  }
+
   if (metrics.dataPushLastTimestamp) {
     parts.push(`上次DOM ${metrics.dataPushLastTimestamp}`);
   }
@@ -972,6 +985,7 @@ export const buildDomRuntimeMetrics = (
   const stopLevels = snapshot?.stop_levels ?? null;
   const getStopLevelValue = (key: string): unknown => (stopLevels ? stopLevels[key] : undefined);
   const logsSource = Array.isArray(snapshot?.logs) ? (snapshot?.logs as unknown[]) : undefined;
+  const snapshotRecord = snapshot ? (snapshot as Record<string, unknown>) : null;
 
   const isReceivingData = pickBoolean(
     getSummaryValue('is_receiving_data'),
@@ -1016,6 +1030,29 @@ export const buildDomRuntimeMetrics = (
     getSummaryValue('data_push_symbol'),
     summary?.primary_symbol
   );
+
+  const contractRecord =
+    toRecordOrNull(getDataPushValue('contract')) ??
+    toRecordOrNull(getSummaryValue('data_push_contract')) ??
+    toRecordOrNull(getSummaryValue('contract')) ??
+    toRecordOrNull(snapshotRecord ? snapshotRecord['contract'] : undefined);
+
+  const dataPushConId =
+    pickString(
+      getDataPushValue('con_id'),
+      getDataPushValue('conId'),
+      getDataPushValue('contract_id'),
+      getSummaryValue('con_id'),
+      getSummaryValue('contract_id'),
+      getSummaryValue('contractId'),
+      snapshotRecord ? snapshotRecord['con_id'] : undefined,
+      snapshotRecord ? snapshotRecord['contract_id'] : undefined,
+      snapshotRecord ? snapshotRecord['contractId'] : undefined,
+      contractRecord?.con_id,
+      contractRecord?.conId,
+      contractRecord?.contract_id,
+      contractRecord?.contractId
+    ) ?? null;
 
   const dataPushLastTimestamp = parseDomTimestamp(
     getDataPushValue('last_data_timestamp') ?? getSummaryValue('last_data_timestamp')
@@ -1100,6 +1137,8 @@ export const buildDomRuntimeMetrics = (
     dataPushSubscription,
     dataPushSymbol,
     dataPushLastTimestamp,
+    dataPushConId,
+    dataPushContract: contractRecord,
     runtimeSeconds,
     domMessages,
     thresholdHits,

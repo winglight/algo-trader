@@ -41,7 +41,8 @@ const runtimeDetail: StrategyRuntimeDetail = {
       threshold_hits: 3,
       buy_signals: 2,
       sell_signals: 1,
-      data_push_reason: 'stable stream'
+      data_push_reason: 'stable stream',
+      contract_id: 123456
     },
     data_push: {
       subscription: 'depth@binance',
@@ -49,7 +50,9 @@ const runtimeDetail: StrategyRuntimeDetail = {
       last_data_timestamp: '2024-05-01T00:02:03Z',
       status_reason: '连接正常',
       status_cause: '订阅稳定',
-      status_cause_code: 'subscription_ok'
+      status_cause_code: 'subscription_ok',
+      con_id: 123456,
+      contract: { conId: 123456, symbol: 'BTCUSDT', exchange: 'CME' }
     },
     stop_levels: {
       stop_loss_enabled: true,
@@ -70,6 +73,11 @@ assertEqual(domMetrics.receivingCause, '订阅稳定', 'Receiving cause should r
 assertEqual(domMetrics.receivingCauseCode, 'subscription_ok', 'Receiving cause code should resolve from data push state');
 assertEqual(domMetrics.dataPushSubscription, 'depth@binance', 'Subscription should read from nested state');
 assertEqual(domMetrics.dataPushSymbol, 'BTCUSDT', 'Symbol should read from nested state');
+assertEqual(domMetrics.dataPushConId, '123456', 'ConId should parse from runtime state');
+assert(
+  domMetrics.dataPushContract?.symbol === 'BTCUSDT',
+  'Contract descriptor should capture contract metadata from runtime state'
+);
 assert(domMetrics.dataPushLastTimestamp !== null, 'Last timestamp should parse into human readable form');
 assertEqual(domMetrics.runtimeSeconds, 15, 'Runtime seconds should parse numeric strings');
 assertEqual(domMetrics.domMessages, 50, 'DOM message count should parse numeric strings');
@@ -188,6 +196,10 @@ assert(
   dataFeedHint?.includes('标的 BTCUSDT'),
   'Active feed hint should include symbol label'
 );
+assert(
+  dataFeedHint?.includes('ConID 123456'),
+  'Active feed hint should include contract identifier'
+);
 assert(dataFeedHint?.includes('最近 20 条'), 'Active feed hint should reference trimmed log count');
 assert(
   dataFeedHint?.includes('连接正常 · 订阅稳定'),
@@ -204,7 +216,7 @@ const disabledFeedHint = formatDataFeedHint({
 });
 assertEqual(
   disabledFeedHint,
-  '未接收 · 手动暂停 · 网络重置 · 订阅 depth@binance · 标的 BTCUSDT · 上次DOM ' +
+  '未接收 · 手动暂停 · 网络重置 · 订阅 depth@binance · 标的 BTCUSDT · ConID 123456 · 上次DOM ' +
     (domMetrics.dataPushLastTimestamp ?? ''),
   'Disabled feed hint should surface inactive state, reason, and cause'
 );

@@ -4,7 +4,6 @@ import type {
   MarketAvailability,
   MarketBar,
   MarketConnectionStatus,
-  MarketKlineSnapshot,
   MarketTickerSnapshot,
   SymbolInfo
 } from '@features/dashboard/types';
@@ -188,6 +187,8 @@ export class MarketRealtimeClient {
   private lastConnectionOpenedAt: number | null = null;
   private lastSubscriptionCapabilities: Record<string, unknown> | null = null;
   private lastCapabilitiesSymbol: string | null = null;
+  private lastSubscriptionConId: number | string | null = null;
+  private lastSubscriptionContract: Record<string, unknown> | null = null;
 
   constructor(options: MarketRealtimeClientOptions) {
     this.dispatch = options.dispatch;
@@ -726,6 +727,8 @@ export class MarketRealtimeClient {
         break;
       case 'unsubscribe':
         this.dispatch(resetMarketSubscription());
+        this.lastSubscriptionConId = null;
+        this.lastSubscriptionContract = null;
         this.log('subscription reset after unsubscribe ACK');
         break;
       default:
@@ -740,6 +743,16 @@ export class MarketRealtimeClient {
     const timeframe = this.normalizeOptionalString(payload.timeframe);
     const subscriptionId = this.extractSubscriptionId(payload);
     const capabilities = this.extractCapabilities(payload);
+    const extractedConId = this.extractContractId(payload);
+    const extractedContract = this.extractContractDescriptor(payload);
+    if (extractedConId !== null) {
+      this.lastSubscriptionConId = extractedConId;
+    }
+    if (extractedContract) {
+      this.lastSubscriptionContract = extractedContract;
+    }
+    const resolvedConId = extractedConId !== null ? extractedConId : this.lastSubscriptionConId;
+    const resolvedContract = extractedContract ?? this.lastSubscriptionContract;
     const errorMessage = this.extractAckError(payload);
     if (errorMessage) {
       this.warn('subscription ACK contained error', errorMessage);
@@ -763,6 +776,8 @@ export class MarketRealtimeClient {
       this.lastSubscriptionRequestedAt = null;
       this.lastSubscriptionCapabilities = null;
       this.lastCapabilitiesSymbol = null;
+      this.lastSubscriptionConId = null;
+      this.lastSubscriptionContract = null;
       emitMarketRealtimeMetric({
         type: 'market.realtime.subscribe.failed',
         symbol: symbol ?? null,
@@ -800,6 +815,8 @@ export class MarketRealtimeClient {
         symbol: effectiveSymbol ?? null,
         timeframe: effectiveTimeframe ?? null,
         topics: resolvedTopics,
+        conId: resolvedConId ?? null,
+        contract: resolvedContract ?? null,
         capabilities
       })
     );
@@ -944,6 +961,115 @@ export class MarketRealtimeClient {
         if (trimmed) {
           return trimmed;
         }
+      }
+    }
+    return null;
+  }
+
+  private collectAckRecords(payload: SubscriptionAckPayload): Record<string, unknown>[] {
+    const records: Record<string, unknown>[] = [];
+    const pushRecord = (value: unknown) => {
+      if (Array.isArray(value)) {
+        for (const entry of value) {
+          pushRecord(entry);
+        }
+        return;
+      }
+      if (this.isRecord(value)) {
+        records.push(value as Record<string, unknown>);
+      }
+    };
+
+    pushRecord(payload.metadata);
+    if (this.isRecord(payload.metadata)) {
+      const metadata = payload.metadata as Record<string, unknown>;
+      pushRecord(metadata.subscription);
+      pushRecord(metadata.metadata);
+    }
+    pushRecord(payload.snapshot);
+    pushRecord(payload.snapshots);
+    if (this.isRecord(payload.snapshots)) {
+      const snapshots = payload.snapshots as Record<string, unknown>;
+      pushRecord(snapshots.subscription);
+      pushRecord(snapshots.metadata);
+    }
+    pushRecord(payload.payload);
+    if (this.isRecord(payload.payload)) {
+      const nestedPayload = payload.payload as Record<string, unknown>;
+      pushRecord(nestedPayload.metadata);
+      pushRecord(nestedPayload.subscription);
+      pushRecord(nestedPayload.context);
+      pushRecord(nestedPayload.data);
+      pushRecord(nestedPayload.snapshots);
+      if (this.isRecord(nestedPayload.snapshots)) {
+        const nestedSnapshots = nestedPayload.snapshots as Record<string, unknown>;
+        pushRecord(nestedSnapshots.metadata);
+        pushRecord(nestedSnapshots.subscription);
+      }
+    }
+    pushRecord(payload.data);
+    return records;
+  }
+
+  private normalizeContractId(value: unknown): number | string | null {
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      return value;
+    }
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (!trimmed) {
+        return null;
+      }
+      const numeric = Number(trimmed);
+      return Number.isFinite(numeric) ? numeric : trimmed;
+    }
+    return null;
+  }
+
+  private pickContractIdFromRecord(record: Record<string, unknown>): number | string | null {
+    const keys = ['con_id', 'conId', 'contract_id', 'contractId'] as const;
+    for (const key of keys) {
+      if (key in record) {
+        const candidate = this.normalizeContractId(record[key]);
+        if (candidate !== null) {
+          return candidate;
+        }
+      }
+    }
+    return null;
+  }
+
+  private extractContractId(payload: SubscriptionAckPayload): number | string | null {
+    const records = this.collectAckRecords(payload);
+    for (const record of records) {
+      const direct = this.pickContractIdFromRecord(record);
+      if (direct !== null) {
+        return direct;
+      }
+      const contractCandidate = record['contract'];
+      if (contractCandidate !== undefined && contractCandidate !== null) {
+        if (typeof contractCandidate === 'number' || typeof contractCandidate === 'string') {
+          const normalized = this.normalizeContractId(contractCandidate);
+          if (normalized !== null) {
+            return normalized;
+          }
+        } else if (this.isRecord(contractCandidate)) {
+          const nested = this.pickContractIdFromRecord(contractCandidate as Record<string, unknown>);
+          if (nested !== null) {
+            return nested;
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  private extractContractDescriptor(payload: SubscriptionAckPayload): Record<string, unknown> | null {
+    const records = this.collectAckRecords(payload);
+    for (const record of records) {
+      const contractCandidate = record['contract'];
+      if (this.isRecord(contractCandidate)) {
+        return contractCandidate as Record<string, unknown>;
       }
     }
     return null;
@@ -1898,7 +2024,9 @@ export class MarketRealtimeClient {
         setMarketSubscriptionPending({
           symbol: normalizedSymbol,
           timeframe: normalizedTimeframe,
-          topics
+          topics,
+          conId: this.lastSubscriptionConId ?? null,
+          contract: this.lastSubscriptionContract ?? null
         })
       );
       emitMarketRealtimeMetric({

@@ -19,6 +19,7 @@
   - 支持设置深度行数、是否启用 DOM/Ticker、频道名称、节流与重启策略。
   - `metadata` 字段允许在推送中附带额外上下文（如交易所、策略标签）。
   - `subscription_id` 与订阅的 `symbol` 保持一致，便于各模块直接按品种引用订阅。
+  - 现在可在 `metadata.con_id` 中显式提供 IB 合约 ID（conId），或传入完整 `contract` 描述，后端将跳过额外的合约资格查询流程，适用于已知合约的快速复订场景。
 
 ### 2.3 Redis 推送结构
 - DOM 推送包含：`bids`/`asks` 级别列表、最佳价、价差、累计量、交易所元数据、时间戳、元数据等字段，并带上由 `IB.reqMktDepthExchanges()` 获取的交易所附加信息。

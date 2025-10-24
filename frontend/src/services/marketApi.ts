@@ -55,6 +55,8 @@ export interface MarketSubscriptionStartPayload {
   enable_ticker?: boolean;
   enable_bars?: boolean;
   metadata?: Record<string, unknown> | null;
+  conId?: number | string | null;
+  contract?: Record<string, unknown> | null;
 }
 
 export interface MarketSubscriptionResponsePayload {
@@ -198,8 +200,27 @@ export const startMarketSubscription = async (
   if (payload.enable_bars !== undefined) {
     body.enable_bars = payload.enable_bars;
   }
-  if (payload.metadata) {
-    body.metadata = payload.metadata;
+  const metadata: Record<string, unknown> | null = (() => {
+    const base = payload.metadata ? { ...payload.metadata } : {};
+    const { conId } = payload;
+    if (conId !== undefined && conId !== null) {
+      if (typeof conId === 'number' && Number.isFinite(conId)) {
+        base.con_id = conId;
+      } else if (typeof conId === 'string') {
+        const trimmed = conId.trim();
+        if (trimmed) {
+          const numericCandidate = Number(trimmed);
+          base.con_id = Number.isFinite(numericCandidate) ? numericCandidate : trimmed;
+        }
+      }
+    }
+    if (payload.contract) {
+      base.contract = payload.contract;
+    }
+    return Object.keys(base).length ? base : null;
+  })();
+  if (metadata) {
+    body.metadata = metadata;
   }
   return fetchJson<MarketSubscriptionResponsePayload>(
     '/market/subscription/start',

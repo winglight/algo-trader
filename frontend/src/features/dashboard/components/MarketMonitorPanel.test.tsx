@@ -101,7 +101,9 @@ const baseMetadata: MarketSubscriptionMetadata = {
   id: null,
   symbol: 'ES',
   timeframe: '1m',
-  topics: ['market.dom-ES', 'market.ticker-ES']
+  topics: ['market.dom-ES', 'market.ticker-ES'],
+  conId: '9001',
+  contract: { conId: '9001', symbol: 'ES', exchange: 'CME' }
 };
 
 const baseSubscription: MarketSubscriptionState = {
@@ -261,6 +263,7 @@ const renderPanel = (
   });
   assert(markup.includes('实时订阅已激活'), 'ready status should indicate active subscription');
   assert(markup.includes('sub-123'), 'ready status should include subscription identifier');
+  assert(markup.includes('ConID 9001'), 'ready status should include stored contract identifier');
 })();
 
 (() => {

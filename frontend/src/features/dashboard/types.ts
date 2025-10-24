@@ -580,6 +580,8 @@ export interface MarketSubscriptionMetadata {
   symbol: string | null;
   timeframe: string | null;
   topics: string[];
+  conId?: number | string | null;
+  contract?: Record<string, unknown> | null;
   capabilities?: Record<string, unknown> | null;
 }
 

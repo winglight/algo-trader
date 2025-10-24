@@ -158,8 +158,16 @@ const marketSlice = createSlice({
     },
     setMarketSubscriptionPending(
       state,
-      action: PayloadAction<{ symbol: string | null; timeframe: string | null; topics: string[] }>
+      action: PayloadAction<{
+        symbol: string | null;
+        timeframe: string | null;
+        topics: string[];
+        conId?: number | string | null;
+        contract?: Record<string, unknown> | null;
+      }>
     ) {
+      const previousConId = state.subscription.metadata?.conId ?? null;
+      const previousContract = state.subscription.metadata?.contract ?? null;
       state.subscription = {
         status: 'pending',
         error: null,
@@ -168,6 +176,8 @@ const marketSlice = createSlice({
           symbol: action.payload.symbol,
           timeframe: action.payload.timeframe,
           topics: action.payload.topics,
+          conId: action.payload.conId ?? previousConId,
+          contract: action.payload.contract ?? previousContract,
           capabilities: null
         },
         connectionStatus: state.subscription.connectionStatus === 'idle'
@@ -182,6 +192,8 @@ const marketSlice = createSlice({
         symbol: string | null;
         timeframe: string | null;
         topics: string[];
+        conId?: number | string | null;
+        contract?: Record<string, unknown> | null;
         capabilities?: Record<string, unknown> | null;
       }>
     ) {
@@ -193,6 +205,8 @@ const marketSlice = createSlice({
           symbol: action.payload.symbol,
           timeframe: action.payload.timeframe,
           topics: action.payload.topics,
+          conId: action.payload.conId ?? null,
+          contract: action.payload.contract ?? null,
           capabilities: action.payload.capabilities ?? null
         },
         connectionStatus: 'connected'
@@ -211,6 +225,8 @@ const marketSlice = createSlice({
           symbol: action.payload.symbol,
           timeframe: action.payload.timeframe,
           topics: previousTopics,
+          conId: state.subscription.metadata?.conId ?? null,
+          contract: state.subscription.metadata?.contract ?? null,
           capabilities: null
         },
         connectionStatus: 'failed'

@@ -464,6 +464,15 @@ function MarketMonitorPanel({
   const subscriptionMeta = subscription.metadata;
   const subscriptionStatus = subscription.status;
   const subscriptionError = subscription.error;
+  const subscriptionConIdRaw = subscriptionMeta?.conId;
+  const subscriptionConId =
+    typeof subscriptionConIdRaw === 'number'
+      ? Number.isFinite(subscriptionConIdRaw)
+        ? subscriptionConIdRaw.toString()
+        : null
+      : typeof subscriptionConIdRaw === 'string'
+        ? subscriptionConIdRaw.trim() || null
+        : null;
   const changeValue =
     ticker?.change ??
     (effectiveLastPrice !== null && referencePrice !== null ? effectiveLastPrice - referencePrice : null);
@@ -1295,6 +1304,7 @@ function MarketMonitorPanel({
                           {subscriptionMeta?.symbol ? ` · ${subscriptionMeta.symbol}` : ''}
                           {subscriptionMeta?.timeframe ? ` · ${subscriptionMeta.timeframe}` : ''}
                           {subscriptionMeta?.id ? ` · ID ${subscriptionMeta.id}` : ''}
+                          {subscriptionConId ? ` · ConID ${subscriptionConId}` : ''}
                         </span>
                       )
                     });

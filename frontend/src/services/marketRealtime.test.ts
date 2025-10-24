@@ -1049,7 +1049,11 @@ await (async () => {
       topics: ['market.ticker-ES'],
       symbol: 'ES',
       timeframe: '1m',
-      ok: true
+      ok: true,
+      metadata: {
+        con_id: 987654,
+        contract: { conId: 987654, symbol: 'ES', exchange: 'CME' }
+      }
     });
   } finally {
     Date.now = originalDateNow;
@@ -1071,6 +1075,15 @@ await (async () => {
     readyAction.payload?.topics,
     ['market.ticker-ES'],
     'subscription readiness payload should include server-confirmed topics'
+  );
+  assert(
+    readyAction.payload?.conId === 987654,
+    'subscription readiness payload should include contract identifier'
+  );
+  assertDeepEqual(
+    readyAction.payload?.contract,
+    { conId: 987654, symbol: 'ES', exchange: 'CME' },
+    'subscription readiness payload should include contract descriptor'
   );
   assertDeepEqual(
     internal['lastSubscribedTopics'],
