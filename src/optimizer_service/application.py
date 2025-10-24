@@ -348,7 +348,7 @@ def create_app(
                 dom_subdirectory=settings.market_data_dom_subdirectory,
                 minimum_points=settings.market_data_min_points,
             )
-            engine_obj = GridSearchBacktestEngine({}, loader=loader)
+            engine_obj = GridSearchBacktestEngine({}, loader=loader, settings=settings)
         plan_store = resources.plan_store or OptimizerPlanStore(
             plan_repository_obj, lock=asyncio.Lock()
         )
