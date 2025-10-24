@@ -2124,9 +2124,46 @@ export const listStrategiesMapped = async (token: string): Promise<StrategyItem[
   return mapStrategyRecords(response.strategies ?? []);
 };
 
+const sanitizeTemplateIdentifier = (identifier: unknown): string | null => {
+  if (typeof identifier !== 'string') {
+    return null;
+  }
+  const trimmed = identifier.trim();
+  return trimmed.length > 0 ? trimmed : null;
+};
+
+const createTemplateKey = (identifier: string): string => identifier.toLowerCase();
+
+const mapUniqueStrategyTemplates = (
+  templates: StrategyTemplatePayload[]
+): StrategyTemplateItem[] => {
+  const unique = new Map<string, StrategyTemplateItem>();
+
+  templates.forEach((template) => {
+    const identifier = sanitizeTemplateIdentifier(template?.identifier);
+    if (!identifier) {
+      return;
+    }
+    const key = createTemplateKey(identifier);
+    if (unique.has(key)) {
+      return;
+    }
+    unique.set(key, mapStrategyTemplate({ ...template, identifier }));
+  });
+
+  return Array.from(unique.values());
+};
+
+export const __TESTING__ = {
+  sanitizeTemplateIdentifier,
+  createTemplateKey,
+  mapUniqueStrategyTemplates
+};
+
 export const listStrategyTemplatesMapped = async (token: string): Promise<StrategyTemplateItem[]> => {
   const response = await fetchStrategyTemplates(token);
-  return (response.templates ?? []).map((template) => mapStrategyTemplate(template));
+  const templates = response.templates ?? [];
+  return mapUniqueStrategyTemplates(templates);
 };
 
 export const listStrategyFilesMapped = async (token: string): Promise<StrategyFileItem[]> => {

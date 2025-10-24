@@ -22,6 +22,7 @@
     "src/services/marketDataAdminApi.test.ts",
     "src/services/strategyRealtime.integration.test.ts",
     "src/services/strategyApi.performance.test.ts",
+    "src/services/__tests__/strategyApi.test.ts",
     "src/utils/timezone.test.ts",
     "src/utils/dateTime.test.ts",
     "src/store/thunks/initializeDashboard.test.ts",
