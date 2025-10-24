@@ -33,7 +33,7 @@ import {
 } from '@store/thunks/strategies';
 import type { RequestStatus } from '@store/slices/strategiesSlice';
 import { addToast } from '@store/slices/toastSlice';
-import { startMarketSubscription } from '@services/marketApi';
+import { startMarketSubscription, type MarketSubscriptionStartPayload } from '@services/marketApi';
 import styles from './StrategyDetailPanel.module.css';
 import { buildSparklinePath, buildMonthCells } from './visualUtils';
 import KlineSummarySection from './kline/KlineSummarySection';
@@ -258,6 +258,231 @@ const ORDERS_PAGE_SIZE = 10;
 const STRATEGY_FILE_BASE = 'src/strategies';
 
 const SUBSCRIPTION_PARAMETER_NAMES = new Set(['symbol', 'subscription_id', 'dom_channel', 'redis_channel_prefix']);
+
+const FUTURE_METADATA_KEY_MAP = {
+  secType: ['sec_type', 'sectype', 'sectype'],
+  exchange: ['exchange'],
+  currency: ['currency'],
+  primaryExchange: ['primary_exchange', 'primaryexchange'],
+  localSymbol: ['local_symbol', 'localsymbol', 'ib_local_symbol', 'iblocalsymbol'],
+  tradingClass: ['trading_class', 'tradingclass', 'ib_trading_class', 'ibtradingclass'],
+  contractMonth: ['contract_month', 'contractmonth'],
+  lastTradeDateOrContractMonth: [
+    'lasttradedateorcontractmonth',
+    'last_trade_date_or_contract_month',
+    'last_trade_date',
+    'lasttradedate',
+    'expiry',
+    'expiration',
+    'expirationdate',
+    'expirydate'
+  ],
+  multiplier: ['multiplier', 'contract_multiplier', 'contractmultiplier', 'ib_multiplier', 'ibmultiplier']
+} as const;
+
+const isRecord = (value: unknown): value is Record<string, unknown> => {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+};
+
+const toParameterRecord = (
+  parameters: StrategyParameterConfig[] | null | undefined
+): Record<string, unknown> | null => {
+  if (!parameters || parameters.length === 0) {
+    return null;
+  }
+  const record: Record<string, unknown> = {};
+  parameters.forEach((parameter) => {
+    if (!parameter || typeof parameter.name !== 'string') {
+      return;
+    }
+    const key = parameter.name;
+    if (record[key] !== undefined) {
+      return;
+    }
+    const value =
+      parameter.value !== undefined && parameter.value !== null
+        ? parameter.value
+        : parameter.defaultValue !== undefined
+          ? parameter.defaultValue
+          : null;
+    record[key] = value as unknown;
+  });
+  return Object.keys(record).length ? record : null;
+};
+
+const findValueInSources = (sources: unknown[], keys: readonly string[]): unknown => {
+  if (!keys.length) {
+    return undefined;
+  }
+  const targetKeys = keys.map((key) => key.toLowerCase());
+  const queue: unknown[] = [...sources];
+  const visited = new Set<unknown>();
+  while (queue.length) {
+    const current = queue.shift();
+    if (!current || typeof current !== 'object') {
+      continue;
+    }
+    if (visited.has(current)) {
+      continue;
+    }
+    visited.add(current);
+    if (Array.isArray(current)) {
+      queue.push(...current);
+      continue;
+    }
+    for (const [rawKey, value] of Object.entries(current as Record<string, unknown>)) {
+      const normalizedKey = rawKey.toLowerCase();
+      if (targetKeys.includes(normalizedKey)) {
+        if (value !== undefined && value !== null && value !== '') {
+          return value;
+        }
+      }
+      if (value && typeof value === 'object') {
+        queue.push(value);
+      }
+    }
+  }
+  return undefined;
+};
+
+const normalizeStringValue = (value: unknown): string | null => {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed ? trimmed : null;
+  }
+  if (typeof value === 'number') {
+    if (Number.isNaN(value)) {
+      return null;
+    }
+    return value.toString();
+  }
+  return null;
+};
+
+const normalizeUpperString = (value: unknown): string | null => {
+  const normalized = normalizeStringValue(value);
+  return normalized ? normalized.toUpperCase() : null;
+};
+
+const normalizeExpiryString = (value: unknown): string | null => {
+  const normalized = normalizeStringValue(value);
+  return normalized ? normalized.replace(/\s+/g, '') : null;
+};
+
+const normalizeMultiplierValue = (value: unknown): number | string | null => {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) {
+      return null;
+    }
+    const numeric = Number(trimmed);
+    if (!Number.isNaN(numeric)) {
+      return numeric;
+    }
+    return trimmed;
+  }
+  return null;
+};
+
+interface StrategyInstrumentMetadata {
+  secType: string | null;
+  exchange: string | null;
+  currency: string | null;
+  primaryExchange: string | null;
+  localSymbol: string | null;
+  tradingClass: string | null;
+  contractMonth: string | null;
+  lastTradeDateOrContractMonth: string | null;
+  multiplier: number | string | null;
+  metadata: Record<string, unknown> | null;
+}
+
+const extractStrategyInstrumentMetadata = (
+  detailParameters: Record<string, unknown> | null,
+  strategyParameters: StrategyParameterConfig[] | null | undefined,
+  runtime: StrategyRuntimeDetail | null
+): StrategyInstrumentMetadata => {
+  const sources: unknown[] = [];
+  if (detailParameters) {
+    sources.push(detailParameters);
+    const nestedMetadata = detailParameters.metadata;
+    if (isRecord(nestedMetadata)) {
+      sources.push(nestedMetadata);
+    }
+  }
+  const parameterRecord = toParameterRecord(strategyParameters);
+  if (parameterRecord) {
+    sources.push(parameterRecord);
+  }
+  if (runtime?.snapshot) {
+    sources.push(runtime.snapshot);
+    const snapshotRecord = runtime.snapshot as Record<string, unknown>;
+    const runtimeMetadata = snapshotRecord.metadata;
+    if (isRecord(runtimeMetadata)) {
+      sources.push(runtimeMetadata);
+    }
+    if (isRecord(runtime.snapshot.data_push)) {
+      sources.push(runtime.snapshot.data_push as Record<string, unknown>);
+    }
+  }
+
+  const secType = normalizeUpperString(findValueInSources(sources, FUTURE_METADATA_KEY_MAP.secType));
+  const exchange = normalizeUpperString(findValueInSources(sources, FUTURE_METADATA_KEY_MAP.exchange));
+  const currency = normalizeUpperString(findValueInSources(sources, FUTURE_METADATA_KEY_MAP.currency));
+  const primaryExchange = normalizeUpperString(
+    findValueInSources(sources, FUTURE_METADATA_KEY_MAP.primaryExchange)
+  );
+  const localSymbol = normalizeUpperString(
+    findValueInSources(sources, FUTURE_METADATA_KEY_MAP.localSymbol)
+  );
+  const tradingClass = normalizeUpperString(
+    findValueInSources(sources, FUTURE_METADATA_KEY_MAP.tradingClass)
+  );
+  const contractMonth = normalizeExpiryString(
+    findValueInSources(sources, FUTURE_METADATA_KEY_MAP.contractMonth)
+  );
+  const lastTradeDateOrContractMonth = normalizeExpiryString(
+    findValueInSources(sources, FUTURE_METADATA_KEY_MAP.lastTradeDateOrContractMonth)
+  );
+  const multiplier = normalizeMultiplierValue(
+    findValueInSources(sources, FUTURE_METADATA_KEY_MAP.multiplier)
+  );
+
+  const metadata: Record<string, unknown> = {};
+  if (secType === 'FUT') {
+    if (lastTradeDateOrContractMonth) {
+      metadata.lastTradeDateOrContractMonth = lastTradeDateOrContractMonth;
+    }
+    if (contractMonth) {
+      metadata.contractMonth = contractMonth;
+    }
+    if (tradingClass) {
+      metadata.tradingClass = tradingClass;
+    }
+    if (localSymbol) {
+      metadata.localSymbol = localSymbol;
+    }
+    if (multiplier !== null) {
+      metadata.multiplier = multiplier;
+    }
+  }
+
+  return {
+    secType,
+    exchange,
+    currency,
+    primaryExchange,
+    localSymbol,
+    tradingClass,
+    contractMonth,
+    lastTradeDateOrContractMonth,
+    multiplier,
+    metadata: Object.keys(metadata).length ? metadata : null
+  };
+};
 
 type ParameterBlueprint = Omit<StrategyParameterConfig, 'value'> & {
   allow_null?: boolean;
@@ -1231,6 +1456,15 @@ function StrategyDetailPanel({
   }, [strategy?.id]);
 
   const detailParameters: Record<string, unknown> | null = detail?.parameters ?? null;
+  const resubscribeInstrument = useMemo(
+    () =>
+      extractStrategyInstrumentMetadata(
+        detailParameters,
+        strategy?.parameters ?? null,
+        runtimeDetail
+      ),
+    [detailParameters, strategy?.parameters, runtimeDetail]
+  );
   const parameterTemplate =
     detailParameters && typeof detailParameters['strategy_type'] === 'string'
       ? (detailParameters['strategy_type'] as string)
@@ -1733,7 +1967,42 @@ function StrategyDetailPanel({
 
     setResubscribePending(true);
     try {
-      await startMarketSubscription(authToken, { symbol: resubscribeSymbol, enable_dom: true });
+      const payload: MarketSubscriptionStartPayload = {
+        symbol: resubscribeSymbol,
+        enable_dom: true
+      };
+      if (resubscribeInstrument.secType) {
+        payload.secType = resubscribeInstrument.secType;
+      }
+      if (resubscribeInstrument.exchange) {
+        payload.exchange = resubscribeInstrument.exchange;
+      }
+      if (resubscribeInstrument.currency) {
+        payload.currency = resubscribeInstrument.currency;
+      }
+      if (resubscribeInstrument.primaryExchange) {
+        payload.primaryExchange = resubscribeInstrument.primaryExchange;
+      }
+      if (resubscribeInstrument.localSymbol) {
+        payload.localSymbol = resubscribeInstrument.localSymbol;
+      }
+      if (resubscribeInstrument.tradingClass) {
+        payload.tradingClass = resubscribeInstrument.tradingClass;
+      }
+      if (resubscribeInstrument.contractMonth) {
+        payload.contractMonth = resubscribeInstrument.contractMonth;
+      }
+      if (resubscribeInstrument.lastTradeDateOrContractMonth) {
+        payload.lastTradeDateOrContractMonth =
+          resubscribeInstrument.lastTradeDateOrContractMonth;
+      }
+      if (resubscribeInstrument.multiplier !== null) {
+        payload.multiplier = resubscribeInstrument.multiplier;
+      }
+      if (resubscribeInstrument.metadata) {
+        payload.metadata = resubscribeInstrument.metadata;
+      }
+      await startMarketSubscription(authToken, payload);
       dispatch(
         addToast({
           message: `已重新请求 DOM 订阅：${resubscribeSymbol}`,
@@ -1757,7 +2026,8 @@ function StrategyDetailPanel({
     receivingResubscribeEligible,
     isKlineStrategy,
     resubscribePending,
-    resubscribeSymbol
+    resubscribeSymbol,
+    resubscribeInstrument
   ]);
 
   const metricsSummary: Record<string, number | string | null> | null =

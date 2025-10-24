@@ -51,6 +51,15 @@ export interface MarketDataAvailabilityPayload {
 
 export interface MarketSubscriptionStartPayload {
   symbol: string;
+  secType?: string | null;
+  exchange?: string | null;
+  currency?: string | null;
+  primaryExchange?: string | null;
+  localSymbol?: string | null;
+  tradingClass?: string | null;
+  multiplier?: number | string | null;
+  contractMonth?: string | null;
+  lastTradeDateOrContractMonth?: string | null;
   enable_dom?: boolean;
   enable_ticker?: boolean;
   enable_bars?: boolean;
@@ -188,6 +197,56 @@ export const startMarketSubscription = async (
   token: string,
   payload: MarketSubscriptionStartPayload
 ): Promise<MarketSubscriptionResponsePayload> => {
+  const normalizeString = (value: string | null | undefined): string | null => {
+    if (typeof value !== 'string') {
+      return null;
+    }
+    const trimmed = value.trim();
+    return trimmed ? trimmed : null;
+  };
+  const normalizeUpper = (value: string | null | undefined): string | null => {
+    const normalized = normalizeString(value);
+    return normalized ? normalized.toUpperCase() : null;
+  };
+  const normalizeMultiplier = (
+    value: number | string | null | undefined
+  ): number | string | null => {
+    if (typeof value === 'number') {
+      return Number.isFinite(value) ? value : null;
+    }
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (!trimmed) {
+        return null;
+      }
+      const numeric = Number(trimmed);
+      if (!Number.isNaN(numeric)) {
+        return numeric;
+      }
+      return trimmed;
+    }
+    return null;
+  };
+  const normalizeExpiry = (value: string | null | undefined): string | null => {
+    const normalized = normalizeString(value);
+    if (!normalized) {
+      return null;
+    }
+    return normalized.replace(/\s+/g, '');
+  };
+
+  const normalizedSecType = normalizeUpper(payload.secType);
+  const normalizedExchange = normalizeUpper(payload.exchange);
+  const normalizedCurrency = normalizeUpper(payload.currency);
+  const normalizedPrimaryExchange = normalizeUpper(payload.primaryExchange);
+  const normalizedLocalSymbol = normalizeUpper(payload.localSymbol);
+  const normalizedTradingClass = normalizeUpper(payload.tradingClass);
+  const normalizedContractMonth = normalizeExpiry(payload.contractMonth);
+  const normalizedLastTradeDateOrContractMonth = normalizeExpiry(
+    payload.lastTradeDateOrContractMonth
+  );
+  const normalizedMultiplier = normalizeMultiplier(payload.multiplier);
+
   const body: Record<string, unknown> = { symbol: payload.symbol };
   if (payload.enable_dom !== undefined) {
     body.enable_dom = payload.enable_dom;
@@ -198,8 +257,63 @@ export const startMarketSubscription = async (
   if (payload.enable_bars !== undefined) {
     body.enable_bars = payload.enable_bars;
   }
-  if (payload.metadata) {
-    body.metadata = payload.metadata;
+  if (normalizedSecType) {
+    body.sec_type = normalizedSecType;
+  }
+  if (normalizedExchange) {
+    body.exchange = normalizedExchange;
+  }
+  if (normalizedCurrency) {
+    body.currency = normalizedCurrency;
+  }
+  if (normalizedLocalSymbol) {
+    body.local_symbol = normalizedLocalSymbol;
+  }
+  if (normalizedPrimaryExchange) {
+    body.primary_exchange = normalizedPrimaryExchange;
+  }
+
+  const mergeMetadata = (
+    base: Record<string, unknown> | undefined,
+    additions: Record<string, unknown>
+  ): Record<string, unknown> => {
+    const next: Record<string, unknown> = { ...(base ?? {}) };
+    for (const [key, value] of Object.entries(additions)) {
+      if (value === undefined || value === null || value === '') {
+        continue;
+      }
+      next[key] = value;
+    }
+    return next;
+  };
+
+  let metadata = payload.metadata ? { ...payload.metadata } : undefined;
+  if (normalizedSecType === 'FUT') {
+    const futuresMetadata: Record<string, unknown> = {};
+    const expiry = normalizedLastTradeDateOrContractMonth ?? normalizedContractMonth;
+    if (expiry) {
+      futuresMetadata.lastTradeDateOrContractMonth = expiry;
+      if (!normalizedLastTradeDateOrContractMonth && normalizedContractMonth) {
+        futuresMetadata.contractMonth = normalizedContractMonth;
+      }
+    } else if (normalizedContractMonth) {
+      futuresMetadata.contractMonth = normalizedContractMonth;
+    }
+    if (normalizedTradingClass) {
+      futuresMetadata.tradingClass = normalizedTradingClass;
+    }
+    if (normalizedLocalSymbol) {
+      futuresMetadata.localSymbol = normalizedLocalSymbol;
+    }
+    if (normalizedMultiplier !== null) {
+      futuresMetadata.multiplier = normalizedMultiplier;
+    }
+    if (Object.keys(futuresMetadata).length > 0) {
+      metadata = mergeMetadata(metadata, futuresMetadata);
+    }
+  }
+  if (metadata && Object.keys(metadata).length > 0) {
+    body.metadata = metadata;
   }
   return fetchJson<MarketSubscriptionResponsePayload>(
     '/market/subscription/start',

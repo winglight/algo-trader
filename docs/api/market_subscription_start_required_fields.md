@@ -30,3 +30,30 @@ class SubscriptionRequest(BaseModel):
 - 其他可选字段（诸如 `exchange`、`currency`、`dom_channel` 等）为空时不会影响请求的有效性。
 
 根据业务需要，可以在必填字段基础上附加更多可选字段，但只要提供 `symbol` 就能启动订阅。
+
+## 期货合约示例
+
+对于期货合约，Interactive Brokers 要求在请求中附带额外的合约限定符。前端在构造
+`POST /market/subscription/start` 请求时应将 `sec_type` 设置为 `FUT`，并在 `metadata`
+字段中填充 IB 识别期货所需的关键信息，例如：
+
+```json
+{
+  "symbol": "MNQ",
+  "sec_type": "FUT",
+  "exchange": "CME",
+  "currency": "USD",
+  "local_symbol": "MNQZ4",
+  "metadata": {
+    "lastTradeDateOrContractMonth": "202412",
+    "contractMonth": "202412",
+    "tradingClass": "MNQ",
+    "localSymbol": "MNQZ4",
+    "multiplier": 2
+  }
+}
+```
+
+其中 `lastTradeDateOrContractMonth`（或 `contractMonth`）用于标识具体到期合约，
+`tradingClass`、`localSymbol`、`multiplier` 则帮助 IB 精确匹配合约配置。若缺少这些
+字段，IB 会返回“Unknown contract”等错误，导致订阅无法获得实时或历史快照。
