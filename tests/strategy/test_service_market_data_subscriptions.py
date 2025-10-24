@@ -65,7 +65,10 @@ class RecordingBootstrapper:
 
 
 @pytest.mark.anyio(backend="asyncio")
-async def test_strategy_resources_coordinate_market_data(strategy_settings_factory) -> None:
+async def test_strategy_resources_coordinate_market_data(
+    monkeypatch, strategy_settings_factory
+) -> None:
+    monkeypatch.setenv("DATA_LAYER_MODE", "unified")
     helper = RecordingBootstrapper()
     settings = strategy_settings_factory({})
     resources = StrategyServiceResources()
@@ -74,7 +77,10 @@ async def test_strategy_resources_coordinate_market_data(strategy_settings_facto
     resources.set_market_data_dependencies(bootstrapper=helper)
 
     runner = resources.create_runner()
+    initial_listener_count = len(getattr(runner, "_on_started", ()))
+    assert initial_listener_count > 0
     resources.attach_market_data_handlers(runner)
+    assert len(getattr(runner, "_on_started", ())) == initial_listener_count
 
     alpha = DummyStrategy(name="alpha")
     beta = DummyStrategy(name="beta")
@@ -114,6 +120,42 @@ async def test_strategy_resources_coordinate_market_data(strategy_settings_facto
 
     await runner._dispatch_stopped(beta)
     assert helper.released == [("strategy-service", "ES", "bar_1m")]
+
+
+@pytest.mark.anyio(backend="asyncio")
+async def test_create_runner_attaches_unified_market_data_handlers(
+    monkeypatch, strategy_settings_factory
+) -> None:
+    monkeypatch.setenv("DATA_LAYER_MODE", "unified")
+
+    helper = RecordingBootstrapper()
+    settings = strategy_settings_factory({})
+    resources = StrategyServiceResources()
+    resources.initialise(settings)
+    resources.market_data_throttles = {"dom": 0.05}
+    resources.set_market_data_dependencies(bootstrapper=helper)
+
+    runner = resources.create_runner()
+
+    gamma = DummyStrategy(name="gamma")
+    resources.manager.register(gamma, auto_start=False)
+    resources._strategy_configs["gamma"] = StrategyConfigModel(
+        strategy_id="gamma",
+        strategy_type="dom_structure",
+        title="Gamma",
+        primary_symbol="ES",
+        strategy_origin="external",
+    )
+
+    assert helper.ensured == []
+
+    await runner._dispatch_started(gamma)
+
+    assert helper.ensured, "expected market data subscription to be ensured on start"
+    owner_id, symbol, timeframe, _, _ = helper.ensured[-1]
+    assert owner_id == "strategy-service"
+    assert symbol == "ES"
+    assert timeframe == "bar_1m"
 
 
 @pytest.mark.anyio(backend="asyncio")
