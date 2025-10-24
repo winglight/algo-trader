@@ -145,6 +145,10 @@ def test_candle_initial_status_uses_custom_prompt(
     assert reason == "Awaiting first candle/bar data"
     assert cause == "Awaiting first candle/bar data"
     assert snapshot["data_push"]["status_cause_code"] == "awaiting_data"
+    assert snapshot["summary"]["data_label"] == "Candle"
+    assert snapshot["summary"]["data_label_display"] == "Candle"
+    assert snapshot["data_push"]["data_label"] == "Candle"
+    assert snapshot["data_push"]["data_label_display"] == "Candle"
     assert "DOM" not in reason
     assert "DOM" not in (cause or "")
     assert all("DOM" not in entry["message"] for entry in snapshot["logs"])
@@ -165,6 +169,8 @@ def test_candle_stale_status_uses_custom_template(
     message = snapshot["data_push"]["status_reason"]
 
     assert message == "No candle/bar data received for 6.0 seconds"
+    assert snapshot["summary"]["data_label"] == "Candle"
+    assert snapshot["data_push"]["data_label"] == "Candle"
     assert "DOM" not in message
     assert any("candle/bar" in entry["message"] for entry in snapshot["logs"])
 

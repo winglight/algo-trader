@@ -1240,6 +1240,11 @@ const mapRuntimeSummary = (
         summary[key] = parsed !== null ? parsed : null;
         break;
       }
+      case 'data_label':
+      case 'data_label_display': {
+        summary[key] = toStringOrNull(value);
+        break;
+      }
       default: {
         if (value === null || value === undefined) {
           summary[key] = null;
@@ -1265,6 +1270,11 @@ const mapRuntimeDataPush = (payload: unknown): StrategyRuntimeSnapshotData['data
       case 'symbol':
       case 'subscription':
       case 'status_reason': {
+        dataPush[key] = toStringOrNull(value);
+        break;
+      }
+      case 'data_label':
+      case 'data_label_display': {
         dataPush[key] = toStringOrNull(value);
         break;
       }

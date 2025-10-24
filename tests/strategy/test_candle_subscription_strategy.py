@@ -46,6 +46,13 @@ def _phase(snapshot: Mapping[str, Any], name: str) -> Mapping[str, Any]:
     return next(phase for phase in snapshot["phases"] if phase["name"] == name)
 
 
+def _assert_candle_label(snapshot: Mapping[str, Any]) -> None:
+    assert snapshot["summary"]["data_label"] == "Candle"
+    assert snapshot["summary"]["data_label_display"] == "Candle"
+    assert snapshot["data_push"]["data_label"] == "Candle"
+    assert snapshot["data_push"]["data_label_display"] == "Candle"
+
+
 class FakeEventBus:
     def __init__(self) -> None:
         self.callbacks: Dict[str, Callable[[EventEnvelope], Any]] = {}
@@ -159,6 +166,7 @@ def test_unified_subscription_loads_history_and_handles_events(monkeypatch):
         assert manager.subscribe_calls
         assert all(request.channel == "market.bar" for request in manager.subscribe_calls)
         snapshot = telemetry.snapshot(strategy_id)
+        _assert_candle_label(snapshot)
         assert _phase(snapshot, "subscription")["status"] == "connected"
         candles = strategy.get_candles()
         assert len(candles) == 1
@@ -189,6 +197,7 @@ def test_unified_subscription_loads_history_and_handles_events(monkeypatch):
         assert dispatched["symbol"] == "ES"
         assert dispatched["is_closed"] is True
         snapshot = telemetry.snapshot(strategy_id)
+        _assert_candle_label(snapshot)
         assert snapshot["summary"]["processed_count"] == 1
         aggregation = _phase(snapshot, "aggregation")
         assert aggregation["metrics"]["tick_count"] == 1
@@ -199,6 +208,7 @@ def test_unified_subscription_loads_history_and_handles_events(monkeypatch):
         assert strategy.stop() is True
         assert manager.unsubscribe_calls
         snapshot = telemetry.snapshot(strategy_id)
+        _assert_candle_label(snapshot)
         assert snapshot["summary"]["is_receiving_data"] is False
 
     asyncio.run(_run())
@@ -228,6 +238,7 @@ def test_unified_subscription_retries_until_connection_restored(monkeypatch, cap
         assert strategy._data_layer_subscription is None
         strategy_id = strategy._telemetry_strategy_id()
         snapshot = telemetry.snapshot(strategy_id)
+        _assert_candle_label(snapshot)
         subscription_phase = _phase(snapshot, "subscription")
         assert subscription_phase["status"] == "waiting"
         assert subscription_phase["status_code"] in {
@@ -243,6 +254,7 @@ def test_unified_subscription_retries_until_connection_restored(monkeypatch, cap
         assert strategy._data_layer_subscription is not None
         assert manager.subscribe_calls
         snapshot = telemetry.snapshot(strategy_id)
+        _assert_candle_label(snapshot)
         assert _phase(snapshot, "subscription")["status"] == "connected"
         assert any(
             entry["message"] == "Unified candle subscription restored"
@@ -279,6 +291,7 @@ def test_unified_subscription_initialisation_error(monkeypatch, caplog):
         assert any("Failed to initialise candle subscription" in record.message for record in caplog.records)
         strategy_id = strategy._telemetry_strategy_id()
         snapshot = telemetry.snapshot(strategy_id)
+        _assert_candle_label(snapshot)
         subscription_state = _phase(snapshot, "subscription")
         assert subscription_state["status"] == "failed"
         assert any(
@@ -336,6 +349,7 @@ def test_unified_mode_without_manager_falls_back_to_legacy(monkeypatch):
         assert any(event.get("is_closed") for event in events)
         strategy_id = strategy._telemetry_strategy_id()
         snapshot = telemetry.snapshot(strategy_id)
+        _assert_candle_label(snapshot)
         subscription_state = _phase(snapshot, "subscription")
         assert subscription_state["metrics"]["mode"] == "legacy"
         assert subscription_state["status"] in {"connected", "listening"}
@@ -426,6 +440,7 @@ def test_legacy_mode_continues_to_dispatch_events(monkeypatch):
 
         assert any(event.get("is_closed") for event in events)
         snapshot = telemetry.snapshot(strategy_id)
+        _assert_candle_label(snapshot)
         assert snapshot["summary"]["processed_count"] == 2
         aggregation = _phase(snapshot, "aggregation")
         assert aggregation["metrics"]["tick_count"] == 2
@@ -436,6 +451,7 @@ def test_legacy_mode_continues_to_dispatch_events(monkeypatch):
 
         assert strategy.stop() is True
         snapshot = telemetry.snapshot(strategy_id)
+        _assert_candle_label(snapshot)
         assert snapshot["summary"]["is_receiving_data"] is False
         await pubsub.close()
 

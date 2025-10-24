@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Mapping, MutableMapping, Optional
@@ -406,6 +407,10 @@ class DomRuntimeTelemetryService:
             session.status_reason = None
         if cause is not None and cause_code is not None:
             self._set_status_cause(session, cause, cause_code, now)
+        data_label = (session.data_label or "").strip() or None
+        data_label_display = (
+            self._humanise_data_label(data_label) if data_label is not None else None
+        )
         summary = {
             "is_receiving_data": receiving,
             "awaiting_data": awaiting,
@@ -415,6 +420,9 @@ class DomRuntimeTelemetryService:
             "buy_signals": session.buy_signals,
             "sell_signals": session.sell_signals,
         }
+        if data_label is not None:
+            summary["data_label"] = data_label
+            summary["data_label_display"] = data_label_display
         data_push = {
             "symbol": session.symbol,
             "subscription": session.subscription_id,
@@ -428,6 +436,9 @@ class DomRuntimeTelemetryService:
             if session.status_cause_at is not None
             else None,
         }
+        if data_label is not None:
+            data_push["data_label"] = data_label
+            data_push["data_label_display"] = data_label_display
         stop_levels = {
             "stop_loss_enabled": session.stop_loss_enabled,
             "stop_loss_price": session.stop_loss_price,
@@ -585,4 +596,26 @@ class DomRuntimeTelemetryService:
         session.status_cause = None
         session.status_cause_code = None
         session.status_cause_at = None
+
+    def _humanise_data_label(self, label: str | None) -> str | None:
+        if label is None:
+            return None
+        candidate = label.strip()
+        if not candidate:
+            return None
+        # Replace common separators with spaces while preserving acronyms.
+        parts = [
+            part
+            for part in re.split(r"[-_/]+", candidate)
+            if part.strip()
+        ]
+        if not parts:
+            return candidate
+        if all(part.isupper() for part in parts):
+            return " ".join(parts)
+        humanised = " ".join(
+            part if part.isupper() else part.capitalize()
+            for part in parts
+        )
+        return humanised or candidate
 
