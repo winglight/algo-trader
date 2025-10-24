@@ -46,6 +46,7 @@ from ..redis_client.service_registry import (
 from ..server.discovery import RedisServiceDiscovery, ServiceEndpointResolver
 from ..server.market_data import MarketDataServiceUnavailable
 from ..strategy.resources import StrategyServiceResources
+from ..strategy.scanner.events import ScannerEventPublisher
 from ..strategy.runner import StrategyRunner
 from ..strategy.orders_client import OrdersEventBridge
 from ..strategy.routes import include_routes
@@ -757,6 +758,57 @@ def create_app(
             app.state.child_strategy_controller = child_controller
         if strategy_hierarchy is not None:
             app.state.strategy_hierarchy = strategy_hierarchy
+        scanner_event_publisher: ScannerEventPublisher | None = None
+        pubsub_channel = resources.pubsub_channel
+        if pubsub_channel is not None:
+            children_channel = (
+                settings.scanner_children_channel or "scanner_children"
+            )
+            results_channel = (
+                settings.scanner_results_channel or "scanner_results"
+            )
+            prefix_value = resources.shared_dependencies.get("redis_channel_prefix", "")
+            prefix = str(prefix_value or "")
+            scanner_event_publisher = ScannerEventPublisher(
+                pubsub_channel,
+                children_channel=children_channel,
+                results_channel=results_channel,
+                channel_prefix=prefix,
+                logger=LOGGER.getChild("scanner.events"),
+            )
+            resources.scanner_event_publisher = scanner_event_publisher
+        else:
+            resources.scanner_event_publisher = None
+        if scanner_event_publisher is not None:
+            resources.shared_dependencies[
+                "scanner_event_publisher"
+            ] = scanner_event_publisher
+            if child_controller is not None:
+                setter = getattr(child_controller, "set_event_publisher", None)
+                if callable(setter):
+                    try:
+                        setter(scanner_event_publisher)
+                    except Exception:  # pragma: no cover - defensive bridge
+                        LOGGER.debug(
+                            "Child controller rejected scanner event publisher", exc_info=True
+                        )
+                elif hasattr(child_controller, "event_publisher"):
+                    try:
+                        setattr(child_controller, "event_publisher", scanner_event_publisher)
+                    except Exception:  # pragma: no cover - defensive bridge
+                        LOGGER.debug(
+                            "Failed to assign scanner event publisher attribute", exc_info=True
+                        )
+            if performance_service is not None:
+                performance_service.set_runtime_observer(
+                    scanner_event_publisher.publish_results
+                )
+            app.state.scanner_event_publisher = scanner_event_publisher
+        else:
+            resources.shared_dependencies.pop("scanner_event_publisher", None)
+            if performance_service is not None:
+                performance_service.set_runtime_observer(None)
+            app.state.scanner_event_publisher = None
         if orders_endpoint is not None:
             resources.shared_dependencies["orders_service_endpoint"] = orders_endpoint
         else:
