@@ -273,8 +273,52 @@ const parseNumber = (value: unknown): number | null => {
   return numeric;
 };
 
+const normalizeKeySegment = (value: unknown): string => {
+  if (value == null) {
+    return '';
+  }
+  const normalized = typeof value === 'string' ? value.trim() : String(value).trim();
+  return normalized.toUpperCase();
+};
+
+const buildPositionIdentity = (
+  position: AccountPositionsPayload['positions'][number]
+): { id: string; key: string } => {
+  const contractId = position.contract_id;
+  if (contractId != null) {
+    const normalizedContract = normalizeKeySegment(contractId);
+    if (normalizedContract) {
+      return {
+        id: contractId.toString(),
+        key: `contract:${normalizedContract}`
+      };
+    }
+  }
+
+  const account = normalizeKeySegment(position.account);
+  const symbol = normalizeKeySegment(position.symbol) || 'UNKNOWN';
+  const secType = normalizeKeySegment(position.sec_type);
+  const exchange = normalizeKeySegment(position.exchange);
+  const currency = normalizeKeySegment(position.currency);
+  const syntheticKey = `synthetic:${account}:${symbol}:${secType}:${exchange}:${currency}`;
+
+  return {
+    id: `${position.account ?? ''}:${position.symbol ?? 'UNKNOWN'}`,
+    key: syntheticKey
+  };
+};
+
 export const mapAccountPositions = (payload: AccountPositionsPayload): PositionItem[] => {
-  return payload.positions.map((position) => {
+  const deduplicated: PositionItem[] = [];
+  const seen = new Set<string>();
+
+  for (const position of payload.positions) {
+    const identity = buildPositionIdentity(position);
+    if (seen.has(identity.key)) {
+      continue;
+    }
+    seen.add(identity.key);
+
     const rawSize = Number(position.position ?? 0);
     const direction = rawSize >= 0 ? 'long' : 'short';
     const quantity = rawSize;
@@ -341,8 +385,8 @@ export const mapAccountPositions = (payload: AccountPositionsPayload): PositionI
         ? (markPrice - effectiveAvg) * absQuantity * multiplier * (direction === 'long' ? 1 : -1)
         : 0);
 
-    return {
-      id: position.contract_id?.toString() ?? `${position.account}:${position.symbol ?? 'UNKNOWN'}`,
+    deduplicated.push({
+      id: identity.id,
       symbol: position.symbol ?? '—',
       direction,
       quantity,
@@ -350,8 +394,10 @@ export const mapAccountPositions = (payload: AccountPositionsPayload): PositionI
       markPrice,
       pnl,
       multiplier
-    };
-  });
+    });
+  }
+
+  return deduplicated;
 };
 
 export const fetchAccountSummary = async (

@@ -1181,6 +1181,7 @@ def create_app(
             strategy_client = StrategyServiceClient(
                 settings.strategy_service_url,
                 timeout=settings.strategy_request_timeout,
+                long_request_timeout=settings.strategy_long_request_timeout,
             )
             resources.strategy_client = strategy_client
         app.state.strategy_client = strategy_client

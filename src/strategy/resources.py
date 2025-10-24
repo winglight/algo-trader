@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
+import importlib.util
+import inspect
+import re
 import logging
 import time
 from dataclasses import dataclass, field
@@ -426,11 +430,24 @@ class StrategyMarketDataCoordinator:
                 self._subscription_counts.pop(key, None)
                 self._strategy_targets.pop(strategy_id, None)
             else:
+                reason = "rejected"
+                if isinstance(result.error, MarketDataServiceUnavailable):
+                    reason = "unavailable"
+                elif result.error is not None:
+                    reason = "unexpected_error"
                 LOGGER.warning(
                     "Failed to release strategy market data for %s (%s): %s",
                     symbol,
                     timeframe,
                     result.error,
+                    extra={
+                        "event": "strategy.market_data.release_failure",
+                        "strategy_id": strategy_id,
+                        "symbol": symbol,
+                        "timeframe": timeframe or "",
+                        "reason": reason,
+                        "attempts": result.attempts,
+                    },
                 )
                 self._subscription_counts[key] = 1
                 self._strategy_targets[strategy_id] = key
@@ -471,6 +488,10 @@ class StrategyServiceResources:
     orders_client: AsyncOrdersClient | None = None
     order_executor: StrategyOrderExecutor | None = None
     stop_handler: StopHandler | None = None
+    ib_scanner_client: Any | None = None
+    scanner_scheduler: Any | None = None
+    child_strategy_controller: Any | None = None
+    strategy_hierarchy: Any | None = None
     _settings: "StrategyServiceSettings | None" = field(
         default=None, init=False, repr=False
     )
@@ -606,6 +627,7 @@ class StrategyServiceResources:
                 risk_evaluator=evaluator_callable,
                 metadata_provider=metadata_provider,
                 position_provider=position_provider,
+                strategy_hierarchy=self.strategy_hierarchy,
             )
         if (
             self.stop_handler is None
@@ -633,6 +655,9 @@ class StrategyServiceResources:
                 continue
         self.refresh_templates()
         self._ensure_dom_service()
+        active_settings = settings or self._settings
+        if active_settings is not None:
+            self._initialise_scanner_components(active_settings)
         if self.shared_dependencies:
             self.manager.set_shared_dependencies(**self.shared_dependencies)
 
@@ -642,8 +667,271 @@ class StrategyServiceResources:
             assert self.runner_factory is not None
         runner = self.runner_factory(self.manager)
         self.shared_dependencies["event_dispatcher"] = runner.dispatch_market_event
+        scheduler = self.scanner_scheduler
+        if scheduler is None and self._settings is not None:
+            self._initialise_scanner_components(self._settings)
+            scheduler = self.scanner_scheduler
+        if scheduler is not None:
+            self._configure_scheduler_dispatcher(
+                scheduler, runner.dispatch_market_event
+            )
+            self.shared_dependencies.setdefault("scanner_scheduler", scheduler)
+        controller = self.child_strategy_controller
+        if controller is not None and hasattr(controller, "set_runner"):
+            try:
+                controller.set_runner(runner)
+            except Exception:  # pragma: no cover - defensive bridge
+                LOGGER.debug(
+                    "Child strategy controller rejected runner assignment", exc_info=True
+                )
+        elif controller is not None and hasattr(controller, "strategy_runner"):
+            try:
+                setattr(controller, "strategy_runner", runner)
+            except Exception:  # pragma: no cover - defensive bridge
+                LOGGER.debug(
+                    "Failed to set runner on child strategy controller", exc_info=True
+                )
         self.manager.set_shared_dependencies(**self.shared_dependencies)
         return runner
+
+    def _configure_scheduler_dispatcher(
+        self, scheduler: Any, dispatcher: Callable[..., Any]
+    ) -> None:
+        if scheduler is None or dispatcher is None:
+            return
+        method = getattr(scheduler, "set_event_dispatcher", None)
+        if callable(method):
+            try:
+                result = method(dispatcher)
+            except Exception:  # pragma: no cover - defensive bridge
+                LOGGER.debug(
+                    "Failed to configure scanner scheduler dispatcher", exc_info=True
+                )
+            else:
+                if inspect.isawaitable(result):
+                    try:
+                        loop = asyncio.get_running_loop()
+                    except RuntimeError:
+                        loop = None
+                    if loop is not None:
+                        loop.create_task(result)
+            return
+        if hasattr(scheduler, "event_dispatcher"):
+            try:
+                setattr(scheduler, "event_dispatcher", dispatcher)
+            except Exception:  # pragma: no cover - defensive bridge
+                LOGGER.debug(
+                    "Failed to assign event dispatcher on scanner scheduler",
+                    exc_info=True,
+                )
+
+    def _initialise_scanner_components(
+        self, settings: "StrategyServiceSettings"
+    ) -> None:
+        if settings is None:
+            return
+        updates: dict[str, Any] = {}
+
+        if self.strategy_hierarchy is None:
+            hierarchy = self._build_strategy_hierarchy()
+            if hierarchy is not None:
+                self.strategy_hierarchy = hierarchy
+        if self.strategy_hierarchy is not None:
+            updates.setdefault("strategy_hierarchy", self.strategy_hierarchy)
+
+        if self.ib_scanner_client is None:
+            ib_client = self._build_ib_scanner_client(settings)
+            if ib_client is not None:
+                self.ib_scanner_client = ib_client
+        if self.ib_scanner_client is not None:
+            updates.setdefault("ib_scanner_client", self.ib_scanner_client)
+
+        if self.scanner_scheduler is None:
+            scheduler = self._build_scanner_scheduler(settings)
+            if scheduler is not None:
+                self.scanner_scheduler = scheduler
+        if self.scanner_scheduler is not None:
+            updates.setdefault("scanner_scheduler", self.scanner_scheduler)
+
+        if self.child_strategy_controller is None:
+            controller = self._build_child_strategy_controller(settings)
+            if controller is not None:
+                self.child_strategy_controller = controller
+        if self.child_strategy_controller is not None:
+            updates.setdefault("child_controller", self.child_strategy_controller)
+
+        if updates:
+            self.shared_dependencies.update(updates)
+
+    def _resolve_template_alias(self, template: type[BaseStrategy]) -> str | None:
+        name = getattr(template, "__name__", "")
+        if not name:
+            return None
+        alias = re.sub(r"(.)([A-Z][a-z]+)", r"\1_\2", name)
+        alias = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", alias)
+        alias = re.sub(r"([a-zA-Z])([0-9])", r"\1_\2", alias)
+        alias = re.sub(r"([0-9])([a-zA-Z])", r"\1_\2", alias)
+        alias = re.sub(r"__+", "_", alias)
+        cleaned = alias.lower().strip("_")
+        return cleaned or None
+
+    def _resolve_scanner_class(self, module_name: str, class_name: str) -> type[Any] | None:
+        try:
+            spec = importlib.util.find_spec(module_name)
+        except ModuleNotFoundError:
+            return None
+        if spec is None:
+            return None
+        module = importlib.import_module(module_name)
+        candidate = getattr(module, class_name, None)
+        if candidate is None:
+            LOGGER.debug(
+                "Scanner integration class %s.%s not available",
+                module_name,
+                class_name,
+            )
+        return candidate
+
+    def _instantiate_scanner_component(
+        self, cls: type[Any], candidates: Mapping[str, Any]
+    ) -> Any | None:
+        sentinel = object()
+        try:
+            signature = inspect.signature(cls)
+        except (TypeError, ValueError):
+            signature = None
+        if signature is None:
+            try:
+                return cls()
+            except Exception:  # pragma: no cover - defensive bridge
+                LOGGER.debug(
+                    "Failed to instantiate scanner component %s without signature",
+                    cls,
+                    exc_info=True,
+                )
+                return None
+        kwargs: dict[str, Any] = {}
+        missing: list[str] = []
+        for name, param in signature.parameters.items():
+            if name == "self":
+                continue
+            if param.kind in (
+                inspect.Parameter.VAR_POSITIONAL,
+                inspect.Parameter.VAR_KEYWORD,
+            ):
+                continue
+            value = candidates.get(name, sentinel)
+            if value is not sentinel:
+                kwargs[name] = value
+            elif param.default is inspect._empty:
+                missing.append(name)
+        if missing:
+            LOGGER.debug(
+                "Missing required parameters for scanner component %s: %s",
+                cls,
+                ", ".join(missing),
+            )
+            return None
+        try:
+            return cls(**kwargs)
+        except Exception:  # pragma: no cover - defensive bridge
+            LOGGER.debug("Failed to instantiate scanner component %s", cls, exc_info=True)
+            return None
+
+    def _build_ib_scanner_client(
+        self, settings: "StrategyServiceSettings"
+    ) -> Any | None:
+        cls = self._resolve_scanner_class(
+            "src.strategy.scanner.engine", "IBScannerClient"
+        )
+        if cls is None:
+            return None
+        gateway = settings.ib_gateway
+        candidates: dict[str, Any] = {
+            "host": gateway.host,
+            "hostname": gateway.host,
+            "address": gateway.host,
+            "port": gateway.port,
+            "tcp_port": gateway.port,
+            "client_id": gateway.client_id,
+            "client": gateway.client_id,
+            "connect_timeout": gateway.connect_timeout,
+            "timeout": gateway.connect_timeout,
+            "read_only": gateway.read_only,
+            "readonly": gateway.read_only,
+            "logger": LOGGER.getChild("scanner.ib"),
+        }
+        return self._instantiate_scanner_component(cls, candidates)
+
+    def _build_scanner_scheduler(
+        self, settings: "StrategyServiceSettings"
+    ) -> Any | None:
+        cls = self._resolve_scanner_class(
+            "src.strategy.scanner.scheduler", "ScannerScheduler"
+        )
+        if cls is None:
+            return None
+        dispatcher = self.shared_dependencies.get("event_dispatcher")
+        candidates: dict[str, Any] = {
+            "event_dispatcher": dispatcher,
+            "dispatcher": dispatcher,
+            "logger": LOGGER.getChild("scanner.scheduler"),
+            "defaults": settings.scanner_defaults,
+            "scanner_defaults": settings.scanner_defaults,
+            "max_children": settings.scanner_defaults.max_children,
+            "ib_client": self.ib_scanner_client,
+        }
+        scheduler = self._instantiate_scanner_component(cls, candidates)
+        if scheduler is None:
+            fallback_candidates = dict(candidates)
+            fallback_candidates.pop("event_dispatcher", None)
+            fallback_candidates.pop("dispatcher", None)
+            scheduler = self._instantiate_scanner_component(cls, fallback_candidates)
+        return scheduler
+
+    def _build_child_strategy_controller(
+        self, settings: "StrategyServiceSettings"
+    ) -> Any | None:
+        cls = self._resolve_scanner_class(
+            "src.strategy.scanner.controller", "ChildStrategyController"
+        )
+        if cls is None:
+            return None
+        candidates: dict[str, Any] = {
+            "strategy_manager": self.manager,
+            "manager": self.manager,
+            "strategy_registry": self.registry,
+            "registry": self.registry,
+            "strategy_runner": None,
+            "runner_factory": self.runner_factory,
+            "scanner_scheduler": self.scanner_scheduler,
+            "scheduler": self.scanner_scheduler,
+            "ib_client": self.ib_scanner_client,
+            "scanner_defaults": settings.scanner_defaults,
+            "max_children": settings.scanner_defaults.max_children,
+            "strategy_hierarchy": self.strategy_hierarchy,
+            "hierarchy": self.strategy_hierarchy,
+            "risk_manager": self.risk_manager,
+            "logger": LOGGER.getChild("scanner.controller"),
+        }
+        controller = self._instantiate_scanner_component(cls, candidates)
+        if controller is None:
+            fallback_candidates = dict(candidates)
+            fallback_candidates.pop("strategy_runner", None)
+            controller = self._instantiate_scanner_component(cls, fallback_candidates)
+        return controller
+
+    def _build_strategy_hierarchy(self) -> Any | None:
+        cls = self._resolve_scanner_class(
+            "src.strategy.scanner.hierarchy", "StrategyHierarchy"
+        )
+        if cls is None:
+            return None
+        candidates: dict[str, Any] = {"logger": LOGGER.getChild("scanner.hierarchy")}
+        hierarchy = self._instantiate_scanner_component(cls, candidates)
+        if hierarchy is None:
+            hierarchy = self._instantiate_scanner_component(cls, {})
+        return hierarchy
 
     def _build_strategy_metadata(self, strategy: BaseStrategy) -> Mapping[str, Any]:
         metadata: dict[str, Any] = {}
@@ -954,7 +1242,26 @@ class StrategyServiceResources:
             try:
                 self.registry.register(template)
             except StrategyRegistrationError:
-                continue
+                alias_identifier = self._resolve_template_alias(template)
+                if not alias_identifier:
+                    continue
+                if alias_identifier in getattr(self.registry, "_templates", {}):
+                    continue
+                alias_cls = type(
+                    f"{template.__name__}Alias",
+                    (template,),
+                    {"strategy_type": alias_identifier},
+                )
+                try:
+                    self.registry.register(alias_cls)
+                except StrategyRegistrationError:
+                    continue
+                except Exception as exc:  # pragma: no cover - defensive logging
+                    LOGGER.exception(
+                        "Failed to register strategy template alias %s: %s",
+                        alias_identifier,
+                        exc,
+                    )
             except Exception as exc:  # pragma: no cover - defensive logging
                 LOGGER.exception("Failed to register strategy template %s: %s", template, exc)
 

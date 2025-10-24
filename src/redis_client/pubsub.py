@@ -63,8 +63,13 @@ class PubSubChannel:
                 asyncio.TimeoutError,
                 redis_exceptions.TimeoutError,
             )
+            reconnect_errors: tuple[type[BaseException], ...] = (
+                redis_exceptions.ConnectionError,
+                redis_exceptions.RedisError,
+            )
         else:
             timeout_errors = (asyncio.TimeoutError,)
+            reconnect_errors = ()
 
         try:
             return await client.publish(channel, payload)
@@ -80,6 +85,20 @@ class PubSubChannel:
                 return await client.publish(channel, payload)
             except timeout_errors:
                 raise
+        except Exception as exc:
+            if reconnect_errors and isinstance(exc, reconnect_errors):
+                LOGGER.warning(
+                    "Redis publish connection error on channel %s: %s - reconnecting",
+                    channel,
+                    exc,
+                )
+                await self._manager.close()
+                client = await self._manager.get_client()
+                try:
+                    return await client.publish(channel, payload)
+                except reconnect_errors:
+                    raise
+            raise
 
     async def subscribe(self, channel: str):
         """Subscribe to a channel and return the Redis PubSub object."""
