@@ -20,6 +20,7 @@ from server.discovery import ServiceDiscovery, ServiceInstance
 from server.security import AuthenticatedUser, get_current_user
 from server.services import ServiceRegistry, ServiceStatus
 from server.ai_model_ops import JobAcceptedResponse
+from server.news import NewsQueryResponse
 
 
 class DummyRedisManager:
@@ -767,5 +768,92 @@ async def test_ai_model_ops_client_refreshes_when_discovery_updates(
 
         assert response.status_code == 202
         assert new_client.calls == ["http://ai-model-ops.updated"]
+
+    app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_refresh_service_cache_rebuilds_news_client_after_discovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class StubNewsServiceClient:
+        def __init__(
+            self,
+            base_url: str,
+            *,
+            timeout: float,
+            transport: object | None = None,
+        ) -> None:
+            self.base_url = base_url.rstrip("/")
+            self._timeout = timeout
+            self._transport = transport
+            self.closed = False
+            self.calls: list[str] = []
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+        async def list_news(self, params: object) -> NewsQueryResponse:
+            self.calls.append(self.base_url)
+            return NewsQueryResponse(items=[], total=0)
+
+    monkeypatch.setattr(
+        "server.application.NewsServiceClient",
+        StubNewsServiceClient,
+    )
+
+    discovery = InMemoryServiceDiscovery()
+    resources = AppResources(service_discovery=discovery)
+    settings = AppSettings(service_discovery_enabled=True)
+
+    app = create_app(settings=settings, resources=resources)
+
+    async def override_user() -> AuthenticatedUser:
+        now = datetime.now(timezone.utc)
+        return AuthenticatedUser(
+            username="tester",
+            roles=(),
+            issued_at=now,
+            expires_at=now + timedelta(minutes=5),
+        )
+
+    app.dependency_overrides[get_current_user] = override_user
+
+    async with app.router.lifespan_context(app):
+        current_resources = app.state.resources
+        app.state.settings = replace(app.state.settings, news_service_url=None)
+        app.state.news_service_client = None
+        current_resources.news_service_client = None
+        app.state.ensure_runtime_dependencies()
+
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://testserver"
+        ) as client:
+            response = await client.get("/news-service/news")
+
+        assert response.status_code == 503
+
+        discovery.instances["news-service"] = ServiceInstance(
+            name="news-service",
+            url="http://news.internal",
+        )
+
+        await app.state.refresh_service_status_cache()
+        await asyncio.sleep(0)
+
+        new_client = app.state.news_service_client
+        assert isinstance(new_client, StubNewsServiceClient)
+        assert new_client.base_url == "http://news.internal"
+        assert app.state.settings.news_service_url == "http://news.internal"
+
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://testserver"
+        ) as client:
+            response = await client.get("/news-service/news")
+
+        assert response.status_code == 200
+        assert response.json() == {"items": [], "total": 0}
+        assert new_client.calls == ["http://news.internal"]
 
     app.dependency_overrides.clear()
