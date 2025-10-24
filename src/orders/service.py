@@ -396,8 +396,7 @@ class OrderExecutionService:
             except Exception:  # pragma: no cover - network failure
                 LOGGER.exception("Failed to poll executions from IB")
 
-        processed: list[OrderRecord] = []
-        seen: set[int] = set()
+        processed: dict[int, OrderRecord] = {}
         for update in updates:
             try:
                 record = await self.handle_trade_update(update)
@@ -406,12 +405,12 @@ class OrderExecutionService:
                 continue
             if record is None or record.id is None:
                 continue
-            if record.id in seen:
-                continue
-            seen.add(record.id)
-            processed.append(record)
+            processed[record.id] = record
 
-        return processed
+        if not processed:
+            return []
+
+        return [processed[order_id] for order_id in sorted(processed)]
 
     async def handle_trade_update(
         self, update: TradeUpdate, *, _skip_cache: bool = False
