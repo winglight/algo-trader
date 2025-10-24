@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from heapq import heappush, heappushpop
 from collections.abc import Mapping as ABCMapping, Sequence as ABCSequence
-from typing import Any, Iterable, Mapping, MutableMapping, Sequence, TYPE_CHECKING
+from typing import Any, Callable, Iterable, Mapping, MutableMapping, Sequence, TYPE_CHECKING
 
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
@@ -39,6 +39,115 @@ LOGGER = logging.getLogger(__name__)
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .data_loader import DOMDatasetLoader
     from .service import ProgressReporter
+
+
+class _GPUAccelerationController:
+    """Manage optional GPU acceleration backends for vectorised simulations."""
+
+    def __init__(self) -> None:
+        self._enabled = False
+        self._module = np
+        self._sliding_window_view = sliding_window_view
+        self._backend: str | None = None
+        self._to_numpy = np.asarray
+        self._memory_pool = None
+
+    @property
+    def array_module(self):  # type: ignore[override]
+        return self._module
+
+    @property
+    def sliding_window(self):
+        return self._sliding_window_view
+
+    @property
+    def backend(self) -> str | None:
+        return self._backend
+
+    @property
+    def is_active(self) -> bool:
+        return self._enabled
+
+    def configure(self, enable_gpu: bool) -> None:
+        if not enable_gpu:
+            self._disable()
+            return
+
+        # Try CuPy first as a drop-in NumPy replacement on the GPU.
+        try:  # pragma: no cover - depends on optional dependency
+            import cupy as cp
+            from cupy.lib.stride_tricks import sliding_window_view as cp_sliding_window_view
+        except Exception as exc:  # pragma: no cover - optional dependency
+            LOGGER.warning(
+                "GPU acceleration requested but CuPy is unavailable (%s). Falling back to NumPy.",
+                exc,
+            )
+        else:  # pragma: no cover - optional dependency
+            try:
+                _ = cp.zeros(1)  # Validate that a GPU context is available.
+            except Exception as exc:
+                LOGGER.warning(
+                    "CuPy initialisation failed (%s); reverting to NumPy execution.",
+                    exc,
+                )
+            else:
+                self._module = cp
+                self._sliding_window_view = cp_sliding_window_view
+                self._backend = "cupy"
+                self._enabled = True
+                self._to_numpy = cp.asnumpy  # type: ignore[assignment]
+                try:
+                    self._memory_pool = cp.get_default_memory_pool()
+                except Exception:  # pragma: no cover - defensive
+                    self._memory_pool = None
+                return
+
+        # Attempt to import numba.cuda purely to honour configuration intent.
+        if enable_gpu:
+            try:  # pragma: no cover - optional dependency
+                from numba import cuda  # type: ignore
+
+                if not cuda.is_available():
+                    raise RuntimeError("CUDA is not available")
+            except Exception as exc:
+                LOGGER.warning(
+                    "GPU acceleration requested but Numba CUDA is unavailable (%s). "
+                    "Falling back to NumPy.",
+                    exc,
+                )
+        self._disable()
+
+    def to_device(self, array: Any, *, dtype: Any | None = None):
+        module = self._module
+        if dtype is None:
+            return module.asarray(array)
+        return module.asarray(array, dtype=dtype)
+
+    def to_numpy(self, array: Any) -> np.ndarray:
+        if self._enabled and self._backend == "cupy":  # pragma: no cover - optional dependency
+            return self._to_numpy(array)
+        return np.asarray(array)
+
+    def release(self) -> None:
+        if self._enabled and self._backend == "cupy" and self._memory_pool is not None:
+            try:  # pragma: no cover - optional dependency
+                self._memory_pool.free_all_blocks()
+            except Exception:  # pragma: no cover - defensive
+                LOGGER.debug("Failed to release CuPy memory pool", exc_info=True)
+
+    def disable(self) -> None:
+        self._disable()
+
+    def _disable(self) -> None:
+        self._enabled = False
+        self._module = np
+        self._sliding_window_view = sliding_window_view
+        self._backend = None
+        self._to_numpy = np.asarray
+        self._memory_pool = None
+
+
+_GPU_ACCELERATION = _GPUAccelerationController()
 
 
 @dataclass(slots=True, frozen=True)
@@ -255,27 +364,76 @@ def _vectorized_simulation(
 
     if not skip_validation:
         dataset.validate()
-    prices = (
-        np.asarray(price_array, dtype=float)
-        if price_array is not None
-        else np.asarray(dataset.prices, dtype=float)
-    )
-    if prices.ndim != 1:
-        raise ValueError("price series must be one-dimensional for backtests")
 
+    price_source: Sequence[float] | np.ndarray
+    if price_array is not None:
+        price_source = price_array
+    else:
+        price_source = dataset.prices
+
+    xp_module = _GPU_ACCELERATION.array_module
+    sliding_window_fn = _GPU_ACCELERATION.sliding_window
+    using_gpu = _GPU_ACCELERATION.is_active
+
+    try:
+        runs = _vectorized_simulation_core(
+            dataset,
+            parameter_list,
+            price_source=price_source,
+            mean_reversion=mean_reversion,
+            xp_module=xp_module,
+            sliding_window_fn=sliding_window_fn,
+            to_numpy=_GPU_ACCELERATION.to_numpy,
+        )
+    except Exception as exc:
+        if using_gpu:
+            LOGGER.warning(
+                "GPU accelerated simulation failed (%s); retrying with NumPy.",
+                exc,
+            )
+            _GPU_ACCELERATION.disable()
+            runs = _vectorized_simulation_core(
+                dataset,
+                parameter_list,
+                price_source=price_source,
+                mean_reversion=mean_reversion,
+                xp_module=_GPU_ACCELERATION.array_module,
+                sliding_window_fn=_GPU_ACCELERATION.sliding_window,
+                to_numpy=_GPU_ACCELERATION.to_numpy,
+            )
+        else:
+            raise
+    finally:
+        if using_gpu:
+            _GPU_ACCELERATION.release()
+
+    return runs
+
+
+def _vectorized_simulation_core(
+    dataset: BacktestDataset,
+    parameter_list: Sequence[Mapping[str, object]],
+    *,
+    price_source: Sequence[float] | np.ndarray,
+    mean_reversion: bool,
+    xp_module: Any,
+    sliding_window_fn: Any,
+    to_numpy: Callable[[Any], np.ndarray],
+) -> Sequence[BacktestRun]:
     combos: list[dict[str, object]] = [dict(params) for params in parameter_list]
-    windows = np.array(
+    default_window = 5 if mean_reversion else 10
+    windows = xp_module.asarray(
         [
             _resolve_window_periods(
                 dataset,
-                combo.get("window", 5 if mean_reversion else 10),
-                default=5 if mean_reversion else 10,
+                combo.get("window", default_window),
+                default=default_window,
             )
             for combo in combos
         ],
         dtype=int,
     )
-    thresholds = np.array(
+    thresholds = xp_module.asarray(
         [
             _resolve_threshold(
                 combo, default=0.01 if mean_reversion else 0.0
@@ -293,62 +451,71 @@ def _vectorized_simulation(
         "2h": 120,
     }
 
-    price_pairs = sliding_window_view(prices, window_shape=2)
-    next_returns = (price_pairs[:, 1] - price_pairs[:, 0]) / price_pairs[:, 0]
-    indices = np.arange(price_pairs.shape[0], dtype=int)
+    prices = xp_module.asarray(price_source, dtype=float)
+    if getattr(prices, "ndim", 1) != 1:
+        raise ValueError("price series must be one-dimensional for backtests")
 
-    cumulative = np.concatenate(([0.0], np.cumsum(prices)))
+    price_pairs = sliding_window_fn(prices, window_shape=2)
+    next_returns = (price_pairs[:, 1] - price_pairs[:, 0]) / price_pairs[:, 0]
+    indices = xp_module.arange(price_pairs.shape[0], dtype=int)
+
+    cumulative = xp_module.concatenate(
+        (xp_module.zeros(1, dtype=prices.dtype), xp_module.cumsum(prices))
+    )
     index_matrix = indices[None, :]
     window_matrix = windows[:, None]
     valid_mask = index_matrix >= window_matrix
-    start_indices = np.clip(index_matrix - window_matrix, 0, None)
+    start_indices = xp_module.maximum(index_matrix - window_matrix, 0)
     window_sums = cumulative[index_matrix] - cumulative[start_indices]
-    averages = np.divide(
+    averages = xp_module.divide(
         window_sums,
         window_matrix,
-        out=np.zeros_like(window_sums, dtype=float),
+        out=xp_module.zeros_like(window_sums, dtype=float),
         where=valid_mask,
     )
 
     price_vector = price_pairs[:, 0][None, :]
-    deviations = np.divide(
+    deviations = xp_module.divide(
         price_vector - averages,
         averages,
-        out=np.zeros_like(averages, dtype=float),
+        out=xp_module.zeros_like(averages, dtype=float),
         where=valid_mask & (averages != 0),
     )
 
     threshold_matrix = thresholds[:, None]
     if mean_reversion:
-        signals = np.where(
+        signals = xp_module.where(
             deviations <= -threshold_matrix,
             1,
-            np.where(deviations >= threshold_matrix, -1, 0),
+            xp_module.where(deviations >= threshold_matrix, -1, 0),
         )
     else:
-        signals = np.where(
+        signals = xp_module.where(
             deviations >= threshold_matrix,
             1,
-            np.where(deviations <= -threshold_matrix, -1, 0),
+            xp_module.where(deviations <= -threshold_matrix, -1, 0),
         )
+    signals = xp_module.where(valid_mask, signals, 0)
 
-    position_returns = np.where(valid_mask, signals * next_returns[None, :], 0.0)
+    position_returns = xp_module.where(
+        valid_mask, signals * next_returns[None, :], 0.0
+    )
     trade_mask = valid_mask & (signals != 0)
     trade_counts = trade_mask.sum(axis=1)
-    win_counts = np.logical_and(trade_mask, position_returns > 0).sum(axis=1)
+    win_counts = xp_module.logical_and(trade_mask, position_returns > 0).sum(axis=1)
     period_counts = valid_mask.sum(axis=1)
 
-    period_returns = np.where(valid_mask, position_returns, 0.0)
-    total_return = np.prod(1.0 + period_returns, axis=1) - 1.0
-    periods = np.maximum(period_counts, 1)
-    mean_returns = np.divide(
+    period_returns = xp_module.where(valid_mask, position_returns, 0.0)
+    total_return = xp_module.prod(1.0 + period_returns, axis=1) - 1.0
+    periods = xp_module.maximum(period_counts, 1)
+    mean_returns = xp_module.divide(
         period_returns.sum(axis=1),
         periods,
-        out=np.zeros_like(period_counts, dtype=float),
+        out=xp_module.zeros_like(period_counts, dtype=float),
     )
-    variance = np.divide(
-        np.sum(
-            np.where(
+    variance = xp_module.divide(
+        xp_module.sum(
+            xp_module.where(
                 valid_mask,
                 (period_returns - mean_returns[:, None]) ** 2,
                 0.0,
@@ -356,44 +523,46 @@ def _vectorized_simulation(
             axis=1,
         ),
         periods,
-        out=np.zeros_like(period_counts, dtype=float),
+        out=xp_module.zeros_like(period_counts, dtype=float),
     )
-    std_dev = np.sqrt(variance)
+    std_dev = xp_module.sqrt(variance)
     volatility = std_dev * math.sqrt(252.0)
-    sharpe_ratio = np.divide(
+    sharpe_ratio = xp_module.divide(
         mean_returns,
         std_dev,
-        out=np.zeros_like(std_dev),
+        out=xp_module.zeros_like(std_dev),
         where=std_dev > 0,
     ) * math.sqrt(252.0)
 
-    annualized = np.zeros_like(total_return)
+    annualized = xp_module.zeros_like(total_return)
     positive_mask = total_return + 1.0 > 0
-    annualized[positive_mask] = (
-        (total_return[positive_mask] + 1.0) ** (252.0 / periods[positive_mask]) - 1.0
+    annualized = xp_module.where(
+        positive_mask,
+        (total_return + 1.0) ** (252.0 / periods) - 1.0,
+        annualized,
     )
-    annualized[~positive_mask & (total_return + 1.0 < 0)] = -1.0
+    negative_mask = (~positive_mask) & (total_return + 1.0 < 0)
+    annualized = xp_module.where(negative_mask, -1.0, annualized)
 
-    equity_returns = np.where(valid_mask, period_returns, 0.0)
-    equity_curve = np.cumprod(1.0 + equity_returns, axis=1)
-    equity_curve = np.concatenate(
-        [np.ones((equity_curve.shape[0], 1)), equity_curve], axis=1
+    equity_returns = xp_module.where(valid_mask, period_returns, 0.0)
+    equity_curve = xp_module.cumprod(1.0 + equity_returns, axis=1)
+    equity_curve = xp_module.concatenate(
+        (xp_module.ones((equity_curve.shape[0], 1)), equity_curve), axis=1
     )
-    peaks = np.maximum.accumulate(equity_curve, axis=1)
-    drawdowns = np.where(peaks > 0, (peaks - equity_curve) / peaks, 0.0)
+    peaks = xp_module.maximum.accumulate(equity_curve, axis=1)
+    drawdowns = xp_module.where(peaks > 0, (peaks - equity_curve) / peaks, 0.0)
     max_drawdown = drawdowns.max(axis=1)
-    win_rate = np.divide(
+    win_rate = xp_module.divide(
         win_counts,
         trade_counts,
-        out=np.zeros_like(win_counts, dtype=float),
+        out=xp_module.zeros_like(win_counts, dtype=float),
         where=trade_counts > 0,
     )
 
-    # 无交易时保持基础指标为 0，与标量模拟一致
     base_frequency = _dataset_granularity_minutes(dataset)
 
     horizon_statistics: list[dict[str, Mapping[str, np.ndarray]]] = []
-    index_length = indices.shape[0]
+    index_length = int(indices.shape[0])
     combo_count = len(combos)
     for horizon, duration in horizon_definitions.items():
         steps = max(int(round(duration / base_frequency)), 1)
@@ -411,92 +580,124 @@ def _vectorized_simulation(
                 }
             )
             continue
-        window = sliding_window_view(prices, steps + 1)
+        window = sliding_window_fn(prices, steps + 1)
         horizon_raw = (window[:, -1] - window[:, 0]) / window[:, 0]
         valid_horizon = indices < horizon_raw.shape[0]
-        horizon_vector = np.zeros(index_length, dtype=float)
-        horizon_vector[valid_horizon] = horizon_raw[indices[valid_horizon]]
+        horizon_vector = xp_module.zeros(index_length, dtype=float)
+        valid_count = int(horizon_raw.shape[0])
+        if valid_count > 0:
+            horizon_vector[:valid_count] = horizon_raw[:valid_count]
         horizon_vector = horizon_vector[None, :]
         horizon_mask = valid_mask & valid_horizon[None, :]
-        signed_returns = np.where(horizon_mask, signals * horizon_vector, 0.0)
+        signed_returns = xp_module.where(
+            horizon_mask, signals * horizon_vector, 0.0
+        )
         horizon_trade_mask = trade_mask & horizon_mask
         horizon_trade_counts = horizon_trade_mask.sum(axis=1)
-        horizon_returns = np.where(horizon_mask, signed_returns, 0.0)
-        horizon_total_return = np.prod(1.0 + horizon_returns, axis=1) - 1.0
-        horizon_average = np.divide(
-            np.sum(signed_returns, axis=1),
-            np.maximum(horizon_trade_counts, 1),
-            out=np.zeros_like(horizon_trade_counts, dtype=float),
+        horizon_returns = xp_module.where(horizon_mask, signed_returns, 0.0)
+        horizon_total_return = xp_module.prod(1.0 + horizon_returns, axis=1) - 1.0
+        horizon_average = xp_module.divide(
+            xp_module.sum(signed_returns, axis=1),
+            xp_module.maximum(horizon_trade_counts, 1),
+            out=xp_module.zeros_like(horizon_trade_counts, dtype=float),
         )
-        horizon_hits = np.logical_and(horizon_trade_mask, signed_returns > 0).sum(axis=1)
-        horizon_hit_rate = np.divide(
+        horizon_hits = xp_module.logical_and(
+            horizon_trade_mask, signed_returns > 0
+        ).sum(axis=1)
+        horizon_hit_rate = xp_module.divide(
             horizon_hits,
             horizon_trade_counts,
-            out=np.zeros_like(horizon_trade_counts, dtype=float),
+            out=xp_module.zeros_like(horizon_trade_counts, dtype=float),
             where=horizon_trade_counts > 0,
         )
-        horizon_variance = np.divide(
-            np.sum(
-                np.where(
+        horizon_variance = xp_module.divide(
+            xp_module.sum(
+                xp_module.where(
                     horizon_trade_mask,
                     (signed_returns - horizon_average[:, None]) ** 2,
                     0.0,
                 ),
                 axis=1,
             ),
-            np.maximum(horizon_trade_counts, 1),
-            out=np.zeros_like(horizon_trade_counts, dtype=float),
+            xp_module.maximum(horizon_trade_counts, 1),
+            out=xp_module.zeros_like(horizon_trade_counts, dtype=float),
         )
-        horizon_std = np.sqrt(horizon_variance)
-        horizon_sharpe = np.divide(
+        horizon_std = xp_module.sqrt(horizon_variance)
+        horizon_sharpe = xp_module.divide(
             horizon_average,
             horizon_std,
-            out=np.zeros_like(horizon_average),
+            out=xp_module.zeros_like(horizon_average),
             where=horizon_std > 0,
         ) * math.sqrt(252.0)
-        horizon_equity_curve = np.cumprod(1.0 + horizon_returns, axis=1)
-        horizon_equity_curve = np.concatenate(
-            [np.ones((horizon_equity_curve.shape[0], 1)), horizon_equity_curve], axis=1
+        horizon_equity_curve = xp_module.cumprod(1.0 + horizon_returns, axis=1)
+        horizon_equity_curve = xp_module.concatenate(
+            (
+                xp_module.ones((horizon_equity_curve.shape[0], 1)),
+                horizon_equity_curve,
+            ),
+            axis=1,
         )
-        horizon_peaks = np.maximum.accumulate(horizon_equity_curve, axis=1)
-        horizon_drawdowns = np.where(
-            horizon_peaks > 0, (horizon_peaks - horizon_equity_curve) / horizon_peaks, 0.0
+        horizon_peaks = xp_module.maximum.accumulate(horizon_equity_curve, axis=1)
+        horizon_drawdowns = xp_module.where(
+            horizon_peaks > 0,
+            (horizon_peaks - horizon_equity_curve) / horizon_peaks,
+            0.0,
         )
         horizon_max_drawdown = horizon_drawdowns.max(axis=1)
 
-        # 分时无交易时，设置指标为 NaN
         horizon_no_trades = horizon_trade_counts == 0
-        horizon_total_return[horizon_no_trades] = np.nan
-        horizon_average[horizon_no_trades] = np.nan
-        horizon_hit_rate[horizon_no_trades] = np.nan
-        horizon_sharpe[horizon_no_trades] = np.nan
-        horizon_max_drawdown[horizon_no_trades] = np.nan
+        horizon_total_return = xp_module.where(
+            horizon_no_trades, math.nan, horizon_total_return
+        )
+        horizon_average = xp_module.where(
+            horizon_no_trades, math.nan, horizon_average
+        )
+        horizon_hit_rate = xp_module.where(
+            horizon_no_trades, math.nan, horizon_hit_rate
+        )
+        horizon_sharpe = xp_module.where(
+            horizon_no_trades, math.nan, horizon_sharpe
+        )
+        horizon_max_drawdown = xp_module.where(
+            horizon_no_trades, math.nan, horizon_max_drawdown
+        )
 
         horizon_statistics.append(
             {
                 horizon: {
-                    "average_return": horizon_average,
-                    "hit_rate": horizon_hit_rate,
-                    "sharpe_ratio": horizon_sharpe,
-                    "max_drawdown": horizon_max_drawdown,
-                    "total_return": horizon_total_return,
+                    "average_return": to_numpy(horizon_average),
+                    "hit_rate": to_numpy(horizon_hit_rate),
+                    "sharpe_ratio": to_numpy(horizon_sharpe),
+                    "max_drawdown": to_numpy(horizon_max_drawdown),
+                    "total_return": to_numpy(horizon_total_return),
                 }
             }
         )
 
+    total_return_np = to_numpy(total_return)
+    annualized_np = to_numpy(annualized)
+    mean_returns_np = to_numpy(mean_returns)
+    volatility_np = to_numpy(volatility)
+    sharpe_ratio_np = to_numpy(sharpe_ratio)
+    max_drawdown_np = to_numpy(max_drawdown)
+    win_rate_np = to_numpy(win_rate)
+    trade_counts_np = to_numpy(trade_counts)
+    windows_np = to_numpy(windows)
+    thresholds_np = to_numpy(thresholds)
+
     metrics_collection: list[MutableMapping[str, float]] = []
     for idx, combo in enumerate(combos):
         metrics: MutableMapping[str, float] = {
-            "total_return": float(total_return[idx]),
-            "annualized_return": float(annualized[idx]),
-            "average_return": float(mean_returns[idx]),
-            "volatility": float(volatility[idx]),
-            "sharpe_ratio": float(sharpe_ratio[idx]),
-            "max_drawdown": float(max_drawdown[idx]),
-            "win_rate": float(win_rate[idx]),
-            "trades": float(trade_counts[idx]),
-            "window": float(windows[idx]),
-            "threshold": float(thresholds[idx]),
+            "total_return": float(total_return_np[idx]),
+            "annualized_return": float(annualized_np[idx]),
+            "average_return": float(mean_returns_np[idx]),
+            "volatility": float(volatility_np[idx]),
+            "sharpe_ratio": float(sharpe_ratio_np[idx]),
+            "max_drawdown": float(max_drawdown_np[idx]),
+            "win_rate": float(win_rate_np[idx]),
+            "trades": float(trade_counts_np[idx]),
+            "window": float(windows_np[idx]),
+            "threshold": float(thresholds_np[idx]),
             "evaluation_mode": "vectorized",
         }
         horizon_payload: MutableMapping[str, MutableMapping[str, float]] = {}
@@ -513,6 +714,7 @@ def _vectorized_simulation(
         metrics_collection.append(metrics)
 
     del (
+        prices,
         price_pairs,
         next_returns,
         indices,
@@ -547,10 +749,15 @@ def _vectorized_simulation(
         drawdowns,
         max_drawdown,
         win_rate,
+        windows,
+        thresholds,
         horizon_statistics,
     )
 
-    runs = [BacktestRun(parameters=combo, metrics=metrics) for combo, metrics in zip(combos, metrics_collection)]
+    runs = [
+        BacktestRun(parameters=combo, metrics=metrics)
+        for combo, metrics in zip(combos, metrics_collection)
+    ]
     return runs
 
 
@@ -990,6 +1197,7 @@ class GridSearchBacktestEngine:
         })
         self._loader = loader
         self._settings = settings or OptimizerServiceSettings()
+        _GPU_ACCELERATION.configure(self._settings.enable_gpu)
         self._strategy_bindings: dict[str, str] = {}
         for strategy_id in self._datasets:
             self._strategy_bindings[strategy_id] = strategy_id

@@ -40,6 +40,8 @@ if TYPE_CHECKING:  # pragma: no cover - used for type hints only
     from .optimizer import OptimizerServiceClient
     from .risk import RiskServiceClient
     from .strategy import StrategyServiceClient
+    from .ai_model_ops import ModelOpsServiceClient
+    from .news import NewsServiceClient
 
 try:  # pragma: no cover - optional dependency
     if find_spec("database") is not None:
@@ -84,3 +86,5 @@ class AppResources:
     risk_client: "RiskServiceClient | None" = None
     strategy_client: "StrategyServiceClient | None" = None
     optimizer_client: "OptimizerServiceClient | None" = None
+    ai_model_ops_client: "ModelOpsServiceClient | None" = None
+    news_service_client: "NewsServiceClient | None" = None

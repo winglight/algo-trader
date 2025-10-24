@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 from typing import Any, Callable, Mapping, Sequence
 
@@ -33,6 +34,7 @@ class ChildStrategyController:
         strategy_hierarchy: StrategyHierarchy | None = None,
         risk_manager: StrategyRiskManager | None = None,
         logger: logging.Logger | None = None,
+        event_publisher: Any | None = None,
     ) -> None:
         self._manager = strategy_manager
         self._registry = strategy_registry
@@ -42,6 +44,7 @@ class ChildStrategyController:
         self._hierarchy = strategy_hierarchy
         self._risk_manager = risk_manager
         self._logger = logger or logging.getLogger(__name__)
+        self._event_publisher = event_publisher
         self._max_children = max_children
         if self._max_children is None and scanner_defaults is not None:
             self._max_children = getattr(scanner_defaults, "max_children", None)
@@ -55,6 +58,10 @@ class ChildStrategyController:
     # ------------------------------------------------------------------
     def set_runner(self, runner: StrategyRunner) -> None:
         self._runner = runner
+
+    # ------------------------------------------------------------------
+    def set_event_publisher(self, publisher: Any | None) -> None:
+        self._event_publisher = publisher
 
     # ------------------------------------------------------------------
     async def sync_children(
@@ -99,6 +106,7 @@ class ChildStrategyController:
                 break
         desired_symbols = [selection.symbol.strip().upper() for selection in ordered]
         await self._reconcile_children(parent, parent_id, desired_symbols, unique)
+        await self._emit_children_event(parent, parent_id)
 
     # ------------------------------------------------------------------
     async def _reconcile_children(
@@ -339,4 +347,49 @@ class ChildStrategyController:
             self.logger.debug(
                 "Failed to clone risk configuration for child %s", child_slug, exc_info=True
             )
+
+    # ------------------------------------------------------------------
+    async def _emit_children_event(
+        self, parent: BaseStrategy, parent_key: str
+    ) -> None:
+        publisher = self._event_publisher
+        hierarchy = self._hierarchy
+        if publisher is None or hierarchy is None:
+            return
+        handler = getattr(publisher, "publish_children", None)
+        if handler is None:
+            return
+        contexts = hierarchy.children_of(parent_key)
+        parent_payload = self._parent_payload(parent, parent_key)
+        try:
+            result = handler(parent_payload, contexts)
+        except TypeError:
+            result = handler(parent_payload, list(contexts))
+        except Exception:  # pragma: no cover - defensive logging
+            self.logger.exception(
+                "Failed to publish children event for %s", parent_key
+            )
+            return
+        if inspect.isawaitable(result):
+            try:
+                await result
+            except Exception:  # pragma: no cover - defensive logging
+                self.logger.exception(
+                    "Children event publisher errored for %s", parent_key
+                )
+
+    # ------------------------------------------------------------------
+    def _parent_payload(self, parent: BaseStrategy, parent_key: str) -> dict[str, Any]:
+        identifier = normalize_strategy_identifier(getattr(parent, "identifier", None))
+        payload: dict[str, Any] = {
+            "id": identifier or parent_key,
+            "key": parent_key,
+            "name": getattr(parent, "name", None),
+            "title": getattr(parent, "title", None),
+            "strategy_type": getattr(parent, "strategy_type", None),
+        }
+        description = getattr(parent, "description", None)
+        if isinstance(description, str) and description.strip():
+            payload["description"] = description
+        return {key: value for key, value in payload.items() if value is not None}
 

@@ -27,6 +27,9 @@ __all__ = [
     "StrategyParametersResponse",
     "StrategyPerformancePayload",
     "StrategyMetricsPayload",
+    "ScannerChildStatusPayload",
+    "ScannerChildrenResponse",
+    "ScannerSummaryResponse",
     "StrategyServiceClient",
     "StrategyServiceError",
     "StrategyServiceResponseError",
@@ -279,6 +282,81 @@ class StrategyMetricsPayload(BaseModel):
     )
 
 
+class ScannerChildStatusPayload(BaseModel):
+    """Representation of a scanner managed child strategy."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    key: str = Field(..., description="Runtime key used to identify the child strategy")
+    strategy_id: str | None = Field(
+        default=None,
+        description="Normalised identifier associated with the child strategy",
+    )
+    parent_key: str | None = Field(
+        default=None, description="Runtime key of the parent strategy",
+    )
+    parent_id: str | None = Field(
+        default=None, description="Identifier of the parent strategy",
+    )
+    symbol: str | None = Field(
+        default=None, description="Symbol associated with the child strategy",
+    )
+    name: str | None = Field(
+        default=None, description="Runtime name reported by the child strategy",
+    )
+    title: str | None = Field(
+        default=None, description="Optional descriptive title for the child",
+    )
+    metadata: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Additional metadata captured for the child strategy",
+    )
+    metrics_owner_id: str | None = Field(
+        default=None,
+        description="Identifier used when aggregating metrics for the child",
+    )
+    status: dict[str, Any] | None = Field(
+        default=None, description="Runtime status flags for the child strategy",
+    )
+
+
+class ScannerChildrenResponse(BaseModel):
+    """Envelope returned when listing scanner child strategies."""
+
+    strategy_id: int = Field(..., description="Identifier of the parent strategy")
+    name: str | None = Field(
+        default=None, description="Runtime name of the parent strategy",
+    )
+    parent: dict[str, Any] | None = Field(
+        default=None,
+        description="Metadata describing the parent strategy",
+    )
+    refreshed_at: str = Field(
+        ..., description="Timestamp when the response payload was generated",
+    )
+    children: list[ScannerChildStatusPayload] = Field(
+        default_factory=list,
+        description="Current set of active child strategies",
+    )
+    total: int = Field(0, description="Total number of tracked child strategies")
+
+
+class ScannerSummaryResponse(BaseModel):
+    """Runtime snapshot summarising the latest scanner execution."""
+
+    strategy_id: int = Field(..., description="Identifier of the parent strategy")
+    name: str | None = Field(
+        default=None, description="Runtime name of the parent strategy",
+    )
+    refreshed_at: str | None = Field(
+        default=None, description="Timestamp of the latest scanner snapshot",
+    )
+    scanner: dict[str, Any] | None = Field(
+        default=None,
+        description="Latest scanner execution metadata returned by the runtime",
+    )
+
+
 class StrategyServiceError(RuntimeError):
     """Base exception raised for proxy errors."""
 
@@ -493,6 +571,50 @@ class StrategyServiceClient:
             params=params,
         )
         return StrategyMetricsPayload.model_validate(payload)
+
+    async def get_scanner_children(
+        self, strategy_id: StrategyIdentifier
+    ) -> ScannerChildrenResponse:
+        payload = await self._request(
+            "GET",
+            f"/strategies/{self._encode_id(strategy_id)}/children",
+        )
+        return ScannerChildrenResponse.model_validate(payload)
+
+    async def sync_scanner_children(
+        self, strategy_id: StrategyIdentifier, payload: Mapping[str, Any]
+    ) -> ScannerChildrenResponse:
+        response = await self._request(
+            "POST",
+            f"/strategies/{self._encode_id(strategy_id)}/children",
+            json=dict(payload),
+            timeout=self._long_request_timeout,
+        )
+        return ScannerChildrenResponse.model_validate(response)
+
+    async def get_scanner_summary(
+        self, strategy_id: StrategyIdentifier
+    ) -> ScannerSummaryResponse:
+        payload = await self._request(
+            "GET",
+            f"/strategies/{self._encode_id(strategy_id)}/scanner/summary",
+        )
+        return ScannerSummaryResponse.model_validate(payload)
+
+    async def update_scanner_profile(
+        self, strategy_id: StrategyIdentifier, updates: Mapping[str, Any]
+    ) -> Mapping[str, Any]:
+        payload = await self._request(
+            "PATCH",
+            f"/strategies/{self._encode_id(strategy_id)}/scanner/profile",
+            json=dict(updates),
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return payload
 
     async def get_runtime_detail(
         self, strategy_id: StrategyIdentifier, *, refresh: bool = False
