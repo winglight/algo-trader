@@ -785,6 +785,9 @@ class MarketDataSubscriptionStartRequest(BaseModel):
         None, ge=0, description="Delay before attempting restarts"
     )
     metadata: dict[str, Any] | None = Field(None, description="Arbitrary metadata")
+    contract: dict[str, Any] | None = Field(
+        None, description="Pre-resolved IB contract descriptor"
+    )
 
     def to_payload(self) -> dict[str, Any]:
         """Serialize the request for downstream HTTP transport."""
