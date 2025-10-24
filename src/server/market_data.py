@@ -951,6 +951,7 @@ class MarketDataServiceClient:
         self._timeout = timeout
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
+        self._client_loop: asyncio.AbstractEventLoop | None = None
         self._subscription_cache: dict[str, dict[str, Any]] = {}
         self._base_url_resolver = base_url_resolver
         self._base_url_lock = asyncio.Lock()
@@ -968,6 +969,7 @@ class MarketDataServiceClient:
         if self._client is not None:
             await self._client.aclose()
             self._client = None
+            self._client_loop = None
 
     async def fetch_historical(
         self,
@@ -1175,12 +1177,29 @@ class MarketDataServiceClient:
         return MarketDataPriceResponse.from_ticker(ticker)
 
     async def _ensure_client(self) -> httpx.AsyncClient:
+        loop = asyncio.get_running_loop()
+
+        client = self._client
+        if client is not None:
+            client_loop = self._client_loop
+            recreate_client = False
+            if client_loop is None:
+                recreate_client = True
+            else:
+                if client_loop is not loop:
+                    recreate_client = True
+                elif client_loop.is_closed():
+                    recreate_client = True
+            if recreate_client:
+                await self.aclose()
+
         if self._client is None:
             self._client = httpx.AsyncClient(
                 base_url=self._base_url,
                 timeout=self._timeout,
                 transport=self._transport,
             )
+            self._client_loop = loop
         return self._client
 
     @staticmethod
