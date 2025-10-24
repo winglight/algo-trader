@@ -42,6 +42,24 @@ class RegistrySettings:
 
 
 @dataclass(frozen=True)
+class ServiceRegistrySettings:
+    """Discovery service configuration for advertising this service."""
+
+    enabled: bool = True
+    name: str = "ai-model-ops"
+    scheme: str = "http"
+    host: str = "127.0.0.1"
+    port: int = 8106
+    url: Optional[str] = None
+    key: str = "services:registry"
+    heartbeat: float = 30.0
+    registration_attempts: int = 10
+    restart_mode: Optional[str] = None
+    docker_container: Optional[str] = None
+    docker_host: Optional[str] = None
+
+
+@dataclass(frozen=True)
 class FusionDefaults:
     """Default fusion configuration shared across services."""
 
@@ -83,6 +101,7 @@ class AiModelOpsSettings:
     registry: RegistrySettings = RegistrySettings()
     news_integration: NewsIntegrationSettings = NewsIntegrationSettings()
     integration: IntegrationSettings = IntegrationSettings()
+    service_registry: ServiceRegistrySettings = ServiceRegistrySettings()
 
 
 class InMemoryModelRegistry:
@@ -280,13 +299,19 @@ def _build_settings() -> AiModelOpsSettings:
     if not isinstance(data_config, Mapping):
         raise ValueError("data section in ai_model_ops.yml must be a mapping if provided")
 
-    registry_config = file_data.get("registry", {})
-    if not isinstance(registry_config, Mapping):
+    model_registry_config = file_data.get("registry", {})
+    if not isinstance(model_registry_config, Mapping):
         raise ValueError("registry section in ai_model_ops.yml must be a mapping if provided")
 
     news_config = file_data.get("news_integration", {})
     if not isinstance(news_config, Mapping):
         raise ValueError("news_integration section in ai_model_ops.yml must be a mapping if provided")
+
+    service_registry_config = file_data.get("service_registry", {})
+    if service_registry_config and not isinstance(service_registry_config, Mapping):
+        raise ValueError(
+            "service_registry section in ai_model_ops.yml must be a mapping if provided"
+        )
 
     integration_path_env = os.getenv("AI_MODEL_OPS_INTEGRATION_CONFIG")
     if integration_path_env:
@@ -332,6 +357,116 @@ def _build_settings() -> AiModelOpsSettings:
         signal_cache_path=fusion_config.get("signal_cache_path", "data/cache/news_signals.json"),
     )
 
+    def _env(name: str) -> Optional[str]:
+        value = os.getenv(name)
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped if stripped else ""
+
+    def _coerce_bool(value: object, default: bool) -> bool:
+        if value is None:
+            return default
+        if isinstance(value, bool):
+            return value
+        text = str(value).strip().lower()
+        if not text:
+            return default
+        if text in {"1", "true", "yes", "on"}:
+            return True
+        if text in {"0", "false", "no", "off"}:
+            return False
+        return default
+
+    def _coerce_int(value: object, default: int) -> int:
+        if value is None:
+            return default
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            try:
+                return int(str(value).strip())
+            except (TypeError, ValueError):
+                return default
+
+    def _coerce_float(value: object, default: float) -> float:
+        if value is None:
+            return default
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            try:
+                return float(str(value).strip())
+            except (TypeError, ValueError):
+                return default
+
+    service_registry_defaults = ServiceRegistrySettings()
+    file_registry_enabled = service_registry_config.get(
+        "enabled", service_registry_defaults.enabled
+    )
+    file_registry_name = service_registry_config.get("name", service_registry_defaults.name)
+    file_registry_scheme = service_registry_config.get(
+        "scheme", service_registry_defaults.scheme
+    )
+    file_registry_host = service_registry_config.get("host", service_registry_defaults.host)
+    file_registry_port = service_registry_config.get("port", service_registry_defaults.port)
+    file_registry_url = service_registry_config.get("url", service_registry_defaults.url)
+    file_registry_key = service_registry_config.get("key", service_registry_defaults.key)
+    file_registry_heartbeat = service_registry_config.get(
+        "heartbeat", service_registry_defaults.heartbeat
+    )
+    file_registry_attempts = service_registry_config.get(
+        "registration_attempts", service_registry_defaults.registration_attempts
+    )
+    file_registry_restart_mode = service_registry_config.get(
+        "restart_mode", service_registry_defaults.restart_mode
+    )
+    file_registry_container = service_registry_config.get(
+        "docker_container", service_registry_defaults.docker_container
+    )
+    file_registry_host_container = service_registry_config.get(
+        "docker_host", service_registry_defaults.docker_host
+    )
+
+    env_registry_enabled = _env("AI_MODEL_OPS_SERVICE_REGISTRY_ENABLED")
+    env_registry_name = _env("AI_MODEL_OPS_SERVICE_REGISTRY_NAME")
+    env_registry_scheme = _env("AI_MODEL_OPS_SERVICE_REGISTRY_SCHEME")
+    env_registry_host = _env("AI_MODEL_OPS_SERVICE_REGISTRY_HOST")
+    env_registry_port = _env("AI_MODEL_OPS_SERVICE_REGISTRY_PORT")
+    env_registry_url = _env("AI_MODEL_OPS_SERVICE_REGISTRY_URL")
+    env_registry_key = _env("AI_MODEL_OPS_SERVICE_REGISTRY_KEY")
+    env_registry_heartbeat = _env("AI_MODEL_OPS_SERVICE_REGISTRY_HEARTBEAT")
+    env_registry_attempts = _env("AI_MODEL_OPS_SERVICE_REGISTRY_REGISTRATION_ATTEMPTS")
+    env_registry_restart_mode = _env("AI_MODEL_OPS_SERVICE_REGISTRY_RESTART_MODE")
+    env_registry_container = _env("AI_MODEL_OPS_SERVICE_REGISTRY_DOCKER_CONTAINER")
+    env_registry_host_container = _env("AI_MODEL_OPS_SERVICE_REGISTRY_DOCKER_HOST")
+
+    service_registry = ServiceRegistrySettings(
+        enabled=_coerce_bool(env_registry_enabled, _coerce_bool(file_registry_enabled, True)),
+        name=(env_registry_name or file_registry_name or service_registry_defaults.name),
+        scheme=(env_registry_scheme or file_registry_scheme or service_registry_defaults.scheme),
+        host=(env_registry_host or file_registry_host or service_registry_defaults.host),
+        port=_coerce_int(
+            env_registry_port,
+            _coerce_int(file_registry_port, service_registry_defaults.port),
+        ),
+        url=(env_registry_url or file_registry_url or None) or None,
+        key=(env_registry_key or file_registry_key or service_registry_defaults.key),
+        heartbeat=_coerce_float(
+            env_registry_heartbeat,
+            _coerce_float(file_registry_heartbeat, service_registry_defaults.heartbeat),
+        ),
+        registration_attempts=_coerce_int(
+            env_registry_attempts,
+            _coerce_int(
+                file_registry_attempts, service_registry_defaults.registration_attempts
+            ),
+        ),
+        restart_mode=(env_registry_restart_mode or file_registry_restart_mode or None) or None,
+        docker_container=(env_registry_container or file_registry_container or None) or None,
+        docker_host=(env_registry_host_container or file_registry_host_container or None) or None,
+    )
+
     settings_data = {
         "namespace": file_data.get("namespace", "ai_model_ops"),
         "progress_channel": file_data.get("progress_channel", "ai_model_ops.progress"),
@@ -346,9 +481,9 @@ def _build_settings() -> AiModelOpsSettings:
             sequence_length=int(data_config.get("sequence_length", 256)),
         ),
         "registry": RegistrySettings(
-            tracking_uri=registry_config.get("tracking_uri", "file:mlruns"),
-            registry_uri=registry_config.get("registry_uri", "file:mlruns"),
-            model_name=registry_config.get("model_name", "trend_probability"),
+            tracking_uri=model_registry_config.get("tracking_uri", "file:mlruns"),
+            registry_uri=model_registry_config.get("registry_uri", "file:mlruns"),
+            model_name=model_registry_config.get("model_name", "trend_probability"),
         ),
         "news_integration": NewsIntegrationSettings(
             activation_channel=news_config.get("activation_channel", "news_service.model.activated"),
@@ -359,6 +494,7 @@ def _build_settings() -> AiModelOpsSettings:
             ),
         ),
         "integration": IntegrationSettings(fusion=fusion_defaults),
+        "service_registry": service_registry,
     }
     return AiModelOpsSettings(**settings_data)
 
