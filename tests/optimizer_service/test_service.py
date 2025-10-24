@@ -309,6 +309,9 @@ async def test_chunked_job_requires_all_chunks_before_completion() -> None:
     assert completed.result.summary["score"] == pytest.approx(2.0)
     assert completed.result.samples == 4
     assert len(completed.result.combinations) == 4
+    top_summary = completed.result.summary.get("top_combinations", [])
+    assert isinstance(top_summary, list)
+    assert len(top_summary) == 4
     chunk_meta = completed.metadata.get("_chunks", {})
     assert chunk_meta.get("completed") == 2
     progress_map = chunk_meta.get("progress", {})
@@ -316,7 +319,7 @@ async def test_chunked_job_requires_all_chunks_before_completion() -> None:
     assert progress_map.get("2", {}).get("chunk") == 2
     staging = chunk_meta.get("staging", {})
     assert staging.get("summary", {}).get("tested_combinations") == 4
-    assert len(staging.get("combinations", [])) == 4
+    assert len(staging.get("top_combinations", [])) == 4
     assert "_last_progress" not in completed.metadata
     assert service.queue.size() == 0
 
