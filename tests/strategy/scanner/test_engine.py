@@ -1,0 +1,120 @@
+from types import SimpleNamespace
+
+import pytest
+
+from src.strategy.scanner.engine import IBScannerClient
+from src.strategy.scanner import engine
+from src.strategy.scanner.models import ScannerSubscriptionSpec
+
+
+class AsyncFakeIB:
+    def __init__(self) -> None:
+        self._connected = False
+        self.parameters_calls = 0
+        self.requests: list[tuple[object, int, list[object]]] = []
+
+    async def connectAsync(self, host: str, port: int, *, clientId: int, timeout: float, readonly: bool) -> None:  # noqa: N802 - mimic IB API
+        self._connected = True
+
+    def isConnected(self) -> bool:  # noqa: N802 - mimic IB API
+        return self._connected
+
+    async def reqScannerParametersAsync(self) -> None:  # noqa: N802 - mimic IB API
+        self.parameters_calls += 1
+
+    async def reqScannerDataAsync(self, subscription: object, *, numberOfRows: int, scannerSubscriptionOptions: list[object], scannerSubscriptionFilterOptions: object) -> list[object]:  # noqa: N802 - mimic IB API
+        self.requests.append((subscription, numberOfRows, scannerSubscriptionOptions))
+        mapping_row = {
+            "symbol": "AAPL",
+            "rank": 7,
+            "score": "4.2",
+            "contract": {"conId": 101, "localSymbol": "AAPL"},
+        }
+        contract = SimpleNamespace(conId=202, localSymbol="MSFT")
+        object_row = SimpleNamespace(rank=3, contract=contract, score=None, symbol="")
+        return [mapping_row, object_row]
+
+    def disconnect(self) -> None:
+        self._connected = False
+
+
+class SyncFakeIB:
+    def __init__(self) -> None:
+        self._connected = False
+        self.parameter_calls = 0
+        self.requests: list[tuple[object, int, list[object]]] = []
+
+    def connect(self, host: str, port: int, client_id: int, *, timeout: float, readonly: bool) -> None:  # noqa: N802 - mimic IB API
+        self._connected = True
+
+    def isConnected(self) -> bool:  # noqa: N802 - mimic IB API
+        return self._connected
+
+    def reqScannerParameters(self) -> None:  # noqa: N802 - mimic IB API
+        self.parameter_calls += 1
+
+    def reqScannerData(self, subscription: object, *, numberOfRows: int, scannerSubscriptionOptions: list[object], scannerSubscriptionFilterOptions: object) -> list[object]:  # noqa: N802 - mimic IB API
+        self.requests.append((subscription, numberOfRows, scannerSubscriptionOptions))
+        mapping_row = {
+            "rank": 1,
+            "contract": {"conId": 303, "localSymbol": "TSLA"},
+        }
+        contract = SimpleNamespace(conId=404, localSymbol="NFLX")
+        object_row = SimpleNamespace(rank=2, contract=contract, score=9.1, symbol=None)
+        return [mapping_row, object_row]
+
+    def disconnect(self) -> None:
+        self._connected = False
+
+
+@pytest.mark.asyncio
+async def test_fetch_once_uses_async_ib_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_ib = AsyncFakeIB()
+    monkeypatch.setattr(engine, "IB", object())
+
+    spec = ScannerSubscriptionSpec(
+        instrument="STK",
+        location_code="STK.US.MAJOR",
+        scan_code="TOP_PERC_GAIN",
+        number_of_rows=5,
+        filters={"foo": [1, 2]},
+    )
+    client = IBScannerClient(ib_factory=lambda: fake_ib, min_interval=0.0, max_retries=1)
+
+    selections = await client.fetch_once(spec)
+
+    assert [selection.symbol for selection in selections] == ["AAPL", "MSFT"]
+    assert selections[0].contract_id == 101
+    assert selections[1].contract_id == 202
+    assert fake_ib.parameters_calls == 1
+    assert len(fake_ib.requests) == 1
+    _, rows_requested, tag_values = fake_ib.requests[0]
+    assert rows_requested == spec.number_of_rows
+    assert {tag.tag: tag.value for tag in tag_values} == {"foo": "1,2"}
+
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_fetch_once_uses_sync_ib_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_ib = SyncFakeIB()
+    monkeypatch.setattr(engine, "IB", object())
+
+    spec = ScannerSubscriptionSpec(
+        instrument="STK",
+        location_code="STK.US.MINOR",
+        scan_code="HOT_BY_VOLUME",
+        number_of_rows=3,
+    )
+    client = IBScannerClient(ib_factory=lambda: fake_ib, min_interval=0.0, max_retries=1)
+
+    selections = await client.fetch_once(spec)
+
+    assert [selection.symbol for selection in selections] == ["TSLA", "NFLX"]
+    assert [selection.contract_id for selection in selections] == [303, 404]
+    assert fake_ib.parameter_calls == 1
+    assert len(fake_ib.requests) == 1
+    _, rows_requested, _ = fake_ib.requests[0]
+    assert rows_requested == spec.number_of_rows
+
+    await client.close()
