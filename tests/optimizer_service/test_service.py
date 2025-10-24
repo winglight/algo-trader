@@ -254,6 +254,47 @@ class ChunkingEngine(OptimizerEngine):
         )
 
 
+class UriRecordingChunkEngine(OptimizerEngine):
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    async def evaluate(self, task, reporter=None, *, backend=None):
+        chunk_index = task.chunk_index or 1
+        self.calls.append(f"{task.id}:{chunk_index}")
+        combinations = list(task.combinations or [])
+        if not combinations:
+            combinations = [
+                {
+                    "index": 1,
+                    "parameters": {"alpha": 0.1 * chunk_index},
+                }
+            ]
+        score = 1.0 + 0.1 * chunk_index
+        top_entries = [
+            {
+                "index": entry.get("index", position),
+                "parameters": dict(entry.get("parameters", {})),
+                "score": score,
+            }
+            for position, entry in enumerate(combinations, start=1)
+        ]
+        summary = {
+            "score": score,
+            "objective": task.objective,
+            "top_combinations": top_entries,
+        }
+        return OptimizerJobResult(
+            id=task.id,
+            legacy_job_id=task.legacy_job_id,
+            best_parameters={"chunk": chunk_index},
+            summary=summary,
+            combinations=[dict(entry) for entry in top_entries],
+            combinations_uri=f"file://chunk-{chunk_index}.parquet",
+            samples=len(combinations),
+            completed_at=datetime.now(timezone.utc) + timedelta(seconds=chunk_index),
+        )
+
+
 @pytest.mark.anyio("asyncio")
 async def test_chunked_job_requires_all_chunks_before_completion() -> None:
     engine = ChunkingEngine()
@@ -413,6 +454,64 @@ async def test_worker_processes_job_and_publishes_progress() -> None:
         for message in publisher.messages
         if message[0] == settings.progress_channel
     )
+
+
+@pytest.mark.anyio("asyncio")
+async def test_chunk_metadata_slimming_includes_combination_uris() -> None:
+    engine = UriRecordingChunkEngine()
+    settings = OptimizerServiceSettings(
+        chunk_combination_threshold=1,
+        chunk_max_combinations=1,
+        topk_summary_limit=5,
+    )
+    service = OptimizerService(settings=settings, engine=engine)
+    request = OptimizerJobRequest(
+        strategy_id="mean-reversion",
+        parameter_space=OptimizerParameterSpace(
+            base={"alpha": [0.1, 0.2]},
+            features={},
+        ),
+        metadata={"window": 15},
+        plan_id="plan-slim",
+    )
+
+    snapshot = await service.submit_job(request)
+
+    while service.queue.size():
+        message = await service.queue.dequeue()
+        await service.handle_queue_message(message)
+        await service.queue.ack(message.id)
+
+    completed = await service.get_job(snapshot.id)
+    assert completed is not None
+    assert completed.status is OptimizerJobStatus.COMPLETED
+    assert completed.result is not None
+
+    chunk_meta = completed.metadata.get("_chunks", {})
+    results_map = chunk_meta.get("results", {})
+    assert isinstance(results_map, Mapping)
+    assert set(results_map.keys()) == {"1", "2"}
+    first_result = results_map.get("1")
+    second_result = results_map.get("2")
+    assert isinstance(first_result, Mapping)
+    assert isinstance(second_result, Mapping)
+    assert "combinations" not in first_result
+    assert "combinations" not in second_result
+    assert first_result.get("combinations_uri") == "file://chunk-1.parquet"
+    assert second_result.get("combinations_uri") == "file://chunk-2.parquet"
+
+    staging = chunk_meta.get("staging", {})
+    assert isinstance(staging, Mapping)
+    assert staging.get("combinations_uri") == [
+        "file://chunk-1.parquet",
+        "file://chunk-2.parquet",
+    ]
+
+    summary_top = completed.result.summary.get("top_combinations")
+    assert isinstance(summary_top, list)
+    assert len(summary_top) == 2
+    assert all("score" in entry for entry in summary_top)
+    assert completed.result.combinations_uri == "file://chunk-1.parquet"
 
 
 class CompletingEngine(OptimizerEngine):
