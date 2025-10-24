@@ -4,6 +4,7 @@ from datetime import datetime, time
 
 import pytest
 
+from src.data_layer import reset_data_source_manager, set_data_source_manager
 from src.strategy import (
     BaseStrategy,
     StrategyError,
@@ -13,6 +14,7 @@ from src.strategy import (
     StrategySchedule,
     TimeWindow,
 )
+from src.strategies.candle import CandleSubscriptionStrategy
 
 
 class DummyStrategy(BaseStrategy):
@@ -192,3 +194,22 @@ def test_unregister_removes_strategy_and_stops_if_active() -> None:
 
     with pytest.raises(StrategyRegistrationError):
         manager.get("demo")
+
+
+def test_set_shared_dependencies_injects_global_data_layer_manager() -> None:
+    strategy = CandleSubscriptionStrategy(name="candle", symbol="BTCUSD")
+    manager = make_manager(datetime(2024, 4, 15, 9, 0))
+    manager.register(strategy)
+
+    assert strategy._data_layer_manager is None  # type: ignore[attr-defined]
+
+    try:
+        marker = object()
+        set_data_source_manager(marker)  # globally configure the singleton
+
+        # This fallback exists for runners that bypass StrategyServiceResources
+        manager.set_shared_dependencies()
+    finally:
+        reset_data_source_manager()
+
+    assert strategy._data_layer_manager is marker  # type: ignore[attr-defined]
