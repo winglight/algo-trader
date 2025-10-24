@@ -11,6 +11,16 @@ from uuid import uuid4
 
 from . import combinations_store
 from .chunk_utils import extract_chunk_combinations, normalise_chunk_payload
+from .report_utils import (
+    TOP_COMBINATION_LIMIT,
+    ensure_uri,
+    normalise_fail_reasons,
+    normalise_mapping,
+    normalise_summary,
+    normalise_top_combinations,
+    sanitize_report_value,
+    truncate_text,
+)
 from .streaming_sink import load_streamed_combinations
 
 __all__ = [
@@ -239,7 +249,9 @@ class OptimizerPlanStore:
                         "best_max_drawdown": None,
                         "successful_combinations": 0,
                         "tested_combinations": 0,
-                    }
+                    },
+                    "top_combinations": [],
+                    "results": [],
                 },
                 runtime={
                     "status": "running",
@@ -316,27 +328,31 @@ class OptimizerPlanStore:
                     summary,
                     combinations,
                     summary_combinations_uri,
+                    top_combinations,
                 ) = self._build_report_summary(result, report.last_progress)
+                summary = dict(summary)
                 details_payload = result.get("summary")
                 if not isinstance(details_payload, Mapping):
                     details_payload = result.get("metrics")
-                details = dict(details_payload or {})
+                details = normalise_summary(details_payload)
                 chunk_payload = normalise_chunk_payload(result.get("chunks"))
+                best_parameters = normalise_mapping(result.get("best_parameters"))
                 report_payload: dict[str, Any] = {
-                    "summary": summary,
-                    "combinations": combinations,
-                    "best_parameters": dict(result.get("best_parameters", {})),
-                    "details": details,
+                    "best_parameters": best_parameters,
                 }
+                if top_combinations:
+                    compact_combinations = [dict(entry) for entry in top_combinations]
+                else:
+                    compact_combinations = []
+                report_payload["top_combinations"] = compact_combinations
+                report_payload["results"] = list(compact_combinations)
+                if details:
+                    report_payload["details"] = details
                 if chunk_payload:
                     report_payload["chunks"] = chunk_payload
                 horizons_payload = result.get("horizons")
                 if isinstance(horizons_payload, Mapping) and horizons_payload:
-                    report_payload["horizons"] = {
-                        str(horizon): dict(values)
-                        for horizon, values in horizons_payload.items()
-                        if isinstance(values, Mapping)
-                    }
+                    report_payload["horizons"] = normalise_mapping(horizons_payload)
                 candidate_uris: list[str | None] = []
                 selected_summary_uri = _select_combination_uri(summary_combinations_uri)
                 if selected_summary_uri:
@@ -348,11 +364,26 @@ class OptimizerPlanStore:
                         chunk_payload,
                     )
                 )
-                combinations_uri = next((uri for uri in candidate_uris if uri), None)
+                combinations_uri: str | None = None
+                for candidate in candidate_uris:
+                    if candidate:
+                        normalised = ensure_uri(candidate)
+                        if normalised:
+                            combinations_uri = normalised
+                            break
                 if combinations_uri:
                     report_payload["combinations_uri"] = combinations_uri
+                fail_reasons = normalise_fail_reasons(result.get("fail_reasons"))
+                if not fail_reasons and details:
+                    fail_reasons = normalise_fail_reasons(details.pop("fail_reasons", None))
+                summary_failures = normalise_fail_reasons(summary.pop("fail_reasons", None))
+                if summary_failures:
+                    fail_reasons = fail_reasons or summary_failures
+                if fail_reasons:
+                    report_payload["fail_reasons"] = fail_reasons
+                report_payload["summary"] = summary
                 report.report = report_payload
-                metrics = report_payload.get("details", {})
+                metrics = report_payload.get("details") or report_payload.get("summary", {})
                 completed_at = result.get("completed_at")
                 if isinstance(completed_at, datetime):
                     duration = (completed_at - report.created_at).total_seconds()
@@ -503,7 +534,7 @@ class OptimizerPlanStore:
                         report.task_id,
                     )
             if message is not None:
-                report.message = message
+                report.message = truncate_text(str(message))
             if chunk_payload:
                 runtime["chunks"] = chunk_payload
             report.runtime = runtime
@@ -569,7 +600,7 @@ class OptimizerPlanStore:
     def _build_report_summary(
         result: Mapping[str, Any],
         last_progress: Mapping[str, Any] | None,
-    ) -> tuple[dict[str, Any], list[Mapping[str, Any]], str | None]:
+    ) -> tuple[dict[str, Any], list[Mapping[str, Any]], str | None, list[dict[str, Any]]]:
         summary_payload = result.get("summary")
         metrics_map = dict(summary_payload) if isinstance(summary_payload, Mapping) else {}
         if not metrics_map:
@@ -596,6 +627,12 @@ class OptimizerPlanStore:
                 combo_list = load_streamed_combinations(combination_uri)
             except Exception:  # pragma: no cover - defensive fallback
                 combo_list = []
+        top_source: Any = metrics_map.pop("top_combinations", None)
+        if top_source is None:
+            top_source = result.get("top_combinations")
+        if top_source is None and combo_list:
+            top_source = combo_list
+        top_combinations = normalise_top_combinations(top_source, limit=TOP_COMBINATION_LIMIT)
         sharpe_value = metrics_map.get("sharpe_ratio")
         if sharpe_value is None:
             sharpe_value = metrics_map.get("best_sharpe")
@@ -610,17 +647,19 @@ class OptimizerPlanStore:
         tested = combo_count
         if last_progress is not None:
             tested = _safe_int(last_progress.get("index")) or tested
-        summary = {
-            "best_sharpe": sharpe,
-            "best_max_drawdown": drawdown,
-            "successful_combinations": combo_count,
-            "tested_combinations": tested,
-        }
-        if "best_score" in metrics_map:
-            summary["best_score"] = metrics_map["best_score"]
-        if "rankings" in metrics_map:
-            summary["rankings"] = metrics_map["rankings"]
-        return summary, combo_list, combination_uri
+        summary = normalise_summary(metrics_map)
+        summary["best_sharpe"] = sharpe
+        summary["best_max_drawdown"] = drawdown
+        summary["successful_combinations"] = combo_count
+        summary["tested_combinations"] = tested
+        best_score = _safe_float(metrics_map.get("best_score"))
+        if best_score is not None:
+            summary["best_score"] = best_score
+        elif "best_score" in metrics_map:
+            summary.setdefault("best_score", metrics_map["best_score"])
+        if combo_count is not None:
+            summary.setdefault("combination_count", combo_count)
+        return summary, combo_list, combination_uri, top_combinations
 
     @staticmethod
     def _normalise_date(value: Any) -> str | None:

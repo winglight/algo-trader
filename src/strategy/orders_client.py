@@ -18,6 +18,7 @@ from ..risk.strategy_manager import (
     StrategyRiskDecision,
     StrategyRiskManager,
 )
+from .scanner.hierarchy import StrategyHierarchy, StrategyOwnerContext
 from ..redis_client.pubsub import PubSubChannel
 from .base import BaseStrategy
 from .metrics import StrategyPerformanceService
@@ -93,6 +94,7 @@ class OrderSubmissionRequest:
     invoker: str | None = None
     invoker_type: str | None = None
     invoker_price: float | None = None
+    metrics_owner_id: StrategyIdentifier | None = None
 
     def as_payload(self) -> dict[str, Any]:
         payload: dict[str, Any] = {}
@@ -265,12 +267,14 @@ class StrategyOrderExecutor:
         risk_evaluator: RiskEvaluator | None = None,
         metadata_provider: StrategyMetadataProvider | None = None,
         position_provider: PositionProvider | None = None,
+        strategy_hierarchy: StrategyHierarchy | None = None,
     ) -> None:
         self._client = client
         self._risk_manager = risk_manager
         self._risk_evaluator = risk_evaluator
         self._metadata_provider = metadata_provider or (lambda strategy: {})
         self._position_provider = position_provider
+        self._hierarchy = strategy_hierarchy
         self._logger = LOGGER.getChild("StrategyOrderExecutor")
 
     @property
@@ -628,6 +632,14 @@ class StrategyOrderExecutor:
             strategy.identifier = identifier
         metadata_overrides["strategy_id"] = identifier
         strategy_identifier = identifier
+        owner_hint = metadata_overrides.get("metrics_owner_id")
+        metrics_owner_id = self._resolve_metrics_owner(
+            strategy, strategy_identifier, owner_hint
+        )
+        if metrics_owner_id is not None:
+            submission.metrics_owner_id = metrics_owner_id
+            metadata_overrides.setdefault("metrics_owner_id", metrics_owner_id)
+            raw_payload["metrics_owner_id"] = metrics_owner_id
         runtime_config = getattr(strategy, "runtime_config", None)
         runtime_name = getattr(runtime_config, "name", None) if runtime_config else None
         if isinstance(runtime_name, str):
@@ -730,6 +742,36 @@ class StrategyOrderExecutor:
                     return str(value)
         return None
 
+    def _resolve_metrics_owner(
+        self,
+        strategy: BaseStrategy,
+        strategy_identifier: StrategyIdentifier | None,
+        owner_hint: StrategyIdentifier | None = None,
+    ) -> StrategyIdentifier | None:
+        hierarchy = getattr(self, "_hierarchy", None)
+        owner_hint = owner_hint or getattr(strategy, "metrics_owner_id", None)
+        candidates = (
+            owner_hint,
+            strategy_identifier,
+            getattr(strategy, "identifier", None),
+            getattr(strategy, "name", None),
+        )
+        if hierarchy is not None:
+            for candidate in candidates:
+                if candidate is None:
+                    continue
+                context = hierarchy.resolve_owner(candidate)
+                if context is None:
+                    continue
+                owner = context.metrics_owner_id or context.strategy_id
+                resolved_owner = normalize_strategy_identifier(owner)
+                if resolved_owner is not None:
+                    return resolved_owner
+        resolved_hint = normalize_strategy_identifier(owner_hint)
+        if resolved_hint is not None:
+            return resolved_hint
+        return normalize_strategy_identifier(strategy_identifier)
+
     def _resolve_symbol(self, strategy: BaseStrategy, order: Mapping[str, Any]) -> str | None:
         symbol = order.get("symbol")
         if isinstance(symbol, str) and symbol.strip():
@@ -759,6 +801,7 @@ class OrdersEventBridge:
         fill_channel: str,
         channel_prefix: str = "",
         risk_manager: StrategyRiskManager | None = None,
+        strategy_hierarchy: StrategyHierarchy | None = None,
     ) -> None:
         self._pubsub = pubsub
         self._performance = performance_service
@@ -766,6 +809,7 @@ class OrdersEventBridge:
         self._fill_channel = fill_channel
         self._channel_prefix = channel_prefix or ""
         self._risk_manager = risk_manager
+        self._hierarchy = strategy_hierarchy
         self._tasks: list[asyncio.Task[None]] = []
         self._orders_by_id: dict[str, dict[str, Any]] = {}
         self._orders_by_ib: dict[str, dict[str, Any]] = {}
@@ -856,6 +900,11 @@ class OrdersEventBridge:
             info["side"] = str(payload.get("side"))
         if payload.get("symbol"):
             info["symbol"] = str(payload.get("symbol"))
+        metrics_owner = payload.get("metrics_owner_id")
+        if metrics_owner is None:
+            metrics_owner = _get_metadata_value(payload, "metrics_owner_id")
+        if metrics_owner is not None:
+            info["metrics_owner_id"] = metrics_owner
         ib_id = _normalise_key(payload.get("ib_order_id"))
         if ib_id:
             self._orders_by_ib[ib_id] = info
@@ -881,7 +930,37 @@ class OrdersEventBridge:
             strategy_key = normalize_strategy_identifier(info.get("strategy_id"))
         if strategy_key is None:
             strategy_key = normalize_strategy_identifier(strategy_name)
-        if strategy_key is None:
+        metrics_owner_hint = normalize_strategy_identifier(info.get("metrics_owner_id"))
+        context = self._resolve_owner_context(
+            strategy_id=strategy_key,
+            strategy_name=strategy_name,
+            metrics_owner_id=metrics_owner_hint,
+        )
+        symbol = info.get("symbol")
+        if context is not None:
+            resolved_owner = normalize_strategy_identifier(
+                context.metrics_owner_id or context.strategy_id
+            )
+            if resolved_owner is not None:
+                metrics_owner_hint = resolved_owner
+            context_strategy = normalize_strategy_identifier(context.strategy_id)
+            if context_strategy is not None:
+                strategy_key = context_strategy
+            if context.symbol:
+                info["symbol"] = context.symbol
+                if not symbol:
+                    symbol = context.symbol
+            parent_name = None
+            if isinstance(context.metadata, Mapping):
+                parent_name = context.metadata.get("parent")
+            if parent_name:
+                strategy_name = parent_name
+            if metrics_owner_hint is not None:
+                info["metrics_owner_id"] = metrics_owner_hint
+        elif metrics_owner_hint is not None:
+            info["metrics_owner_id"] = metrics_owner_hint
+        owner_identifier = metrics_owner_hint or strategy_key or normalize_strategy_identifier(strategy_name)
+        if owner_identifier is None:
             return
         quantity = _coerce_float(payload.get("fill_delta"))
         if quantity is None or abs(quantity) < 1e-9:
@@ -901,15 +980,17 @@ class OrdersEventBridge:
             "ib_order_id": payload.get("ib_order_id"),
             "status": payload.get("status"),
         }
-        symbol = info.get("symbol")
         if symbol:
             metadata["symbol"] = symbol
-        await self._performance.refresh_from_database(strategy_key)
+        metadata["metrics_owner_id"] = owner_identifier
+        if strategy_name:
+            metadata["strategy_name"] = strategy_name
+        await self._performance.refresh_from_database(owner_identifier)
         risk_manager = self._risk_manager
         if risk_manager is not None and symbol:
             side_norm = str(side).upper()
             signed = abs(quantity) if side_norm == "BUY" else -abs(quantity)
-            position_key = _strategy_position_key(strategy_key)
+            position_key = _strategy_position_key(owner_identifier)
             net = self._positions.get(position_key, 0.0) + signed
             if abs(net) < 1e-9:
                 self._positions.pop(position_key, None)
@@ -934,7 +1015,7 @@ class OrdersEventBridge:
             )
             try:
                 await risk_manager.record_execution(
-                    strategy_key,
+                    owner_identifier,
                     symbol=str(symbol),
                     net_position=net,
                     realized_pnl=realized_pnl,
@@ -943,13 +1024,31 @@ class OrdersEventBridge:
             except Exception:  # pragma: no cover - defensive logging
                 LOGGER.exception(
                     "Failed to record execution for strategy %s",
-                    strategy_name or strategy_key,
+                    strategy_name or owner_identifier,
                 )
 
     def _channel(self, name: str) -> str:
         if self._channel_prefix:
             return f"{self._channel_prefix}{name}"
         return name
+
+    def _resolve_owner_context(
+        self,
+        *,
+        strategy_id: StrategyIdentifier | None,
+        strategy_name: StrategyIdentifier | str | None,
+        metrics_owner_id: StrategyIdentifier | None,
+    ) -> StrategyOwnerContext | None:
+        hierarchy = getattr(self, "_hierarchy", None)
+        if hierarchy is None:
+            return None
+        for candidate in (strategy_id, strategy_name, metrics_owner_id):
+            if candidate is None:
+                continue
+            context = hierarchy.resolve_owner(candidate)
+            if context is not None:
+                return context
+        return None
 
 
 def _ensure_mapping(value: Any) -> MutableMapping[str, Any] | None:
