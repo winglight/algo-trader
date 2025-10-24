@@ -557,6 +557,8 @@ class StrategyPerformanceService:
                 "max_drawdown": 0.0,
                 "sharpe_ratio": 0.0,
                 "avg_trade_duration_seconds": 0.0,
+                "commission_total": 0.0,
+                "total_commission": 0.0,
             }
 
         wins = [fill for fill in fills if fill.pnl > 0]
@@ -566,6 +568,15 @@ class StrategyPerformanceService:
         total_loss = -sum(fill.pnl for fill in losses)
         win_trades = len(wins)
         loss_trades = len(losses)
+
+        commission_total = 0.0
+        for fill in fills:
+            metadata = getattr(fill, "metadata", None)
+            if not metadata:
+                continue
+            commission = metadata.get("commission") if isinstance(metadata, Mapping) else None
+            if isinstance(commission, (int, float)) and math.isfinite(commission):
+                commission_total += float(commission)
 
         avg_win = total_profit / win_trades if win_trades else 0.0
         avg_loss = total_loss / loss_trades if loss_trades else 0.0
@@ -589,6 +600,8 @@ class StrategyPerformanceService:
             "max_drawdown": max_drawdown,
             "sharpe_ratio": sharpe_ratio,
             "avg_trade_duration_seconds": avg_duration,
+            "commission_total": commission_total,
+            "total_commission": commission_total,
         }
 
     async def get_visual_metrics(
