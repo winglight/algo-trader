@@ -10,7 +10,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, TYPE_CHECKING
 
@@ -64,6 +64,34 @@ __all__ = ["StrategyServiceResources", "ProtectiveStopHandler"]
 LOGGER = logging.getLogger(__name__)
 
 _MARKET_DATA_OWNER_ID = "strategy-service"
+
+_FUTURE_MONTH_CODES = "FGHJKMNQUVXZ"
+_MONTH_TO_CODE: dict[int, str] = {
+    1: "F",
+    2: "G",
+    3: "H",
+    4: "J",
+    5: "K",
+    6: "M",
+    7: "N",
+    8: "Q",
+    9: "U",
+    10: "V",
+    11: "X",
+    12: "Z",
+}
+_CODE_TO_MONTH: dict[str, int] = {code: month for month, code in _MONTH_TO_CODE.items()}
+
+_INDEX_FUTURE_METADATA: Mapping[str, Mapping[str, str]] = {
+    "ES": {"exchange": "CME", "multiplier": "50", "tradingClass": "ES"},
+    "MES": {"exchange": "CME", "multiplier": "5", "tradingClass": "MES"},
+    "NQ": {"exchange": "CME", "multiplier": "20", "tradingClass": "NQ"},
+    "MNQ": {"exchange": "CME", "multiplier": "2", "tradingClass": "MNQ"},
+    "YM": {"exchange": "CBOT", "multiplier": "5", "tradingClass": "YM"},
+    "MYM": {"exchange": "CBOT", "multiplier": "0.5", "tradingClass": "MYM"},
+    "RTY": {"exchange": "NYBOT", "multiplier": "50", "tradingClass": "RTY"},
+    "M2K": {"exchange": "NYBOT", "multiplier": "5", "tradingClass": "M2K"},
+}
 
 if TYPE_CHECKING:  # pragma: no cover - import only for typing
     from src.strategy_service.config import StrategyServiceSettings
@@ -152,6 +180,205 @@ def _parse_timestamp(value: object) -> datetime | None:
         except ValueError:
             return None
     return None
+
+
+def _extract_future_root(symbol: str | None) -> str:
+    if symbol is None:
+        return ""
+    token = str(symbol).strip().upper()
+    if token.startswith("FUT:"):
+        token = token[4:]
+    if not token:
+        return ""
+    letters = "".join(ch for ch in token if ch.isalpha())
+    has_digits = any(ch.isdigit() for ch in token)
+    if has_digits and letters:
+        month_code = letters[-1]
+        if month_code in _FUTURE_MONTH_CODES and len(letters) > 1:
+            return letters[:-1]
+    return letters
+
+
+def _metadata_keys(metadata: Mapping[str, Any]) -> set[str]:
+    return {str(key).lower() for key in metadata.keys()}
+
+
+def _metadata_value(metadata: Mapping[str, Any], *keys: str) -> str | None:
+    for key in keys:
+        if key in metadata:
+            value = metadata[key]
+            if value is None:
+                continue
+            text = str(value).strip()
+            if text:
+                return text
+        lowered = key.lower()
+        for candidate_key, candidate_value in metadata.items():
+            if str(candidate_key).lower() != lowered:
+                continue
+            if candidate_value is None:
+                continue
+            text = str(candidate_value).strip()
+            if text:
+                return text
+    return None
+
+
+def _third_friday(year: int, month: int) -> date:
+    first_day = date(year, month, 1)
+    days_until_friday = (4 - first_day.weekday()) % 7
+    first_friday = first_day + timedelta(days=days_until_friday)
+    return first_friday + timedelta(days=14)
+
+
+def _resolve_year_from_suffix(year_code: str, *, today: date | None = None) -> int | None:
+    if not year_code or not year_code.isdigit():
+        return None
+    if today is None:
+        today = date.today()
+    digits = len(year_code)
+    suffix = int(year_code)
+    if digits >= 4:
+        return suffix
+    current_year = today.year
+    base = current_year - (current_year % (10**digits))
+    year = base + suffix
+    while year < current_year - 1:
+        year += 10**digits
+    return year
+
+
+def _nearest_quarterly_expiry(*, today: date | None = None, offset: int = 0) -> date:
+    if today is None:
+        today = date.today()
+    quarter_offset = max(0, int(offset))
+    year = today.year
+    while True:
+        for month in (3, 6, 9, 12):
+            expiry = _third_friday(year, month)
+            if expiry < today:
+                continue
+            if quarter_offset:
+                quarter_offset -= 1
+                continue
+            return expiry
+        year += 1
+
+
+def _contract_from_symbol(symbol: str, *, today: date | None = None) -> tuple[date, str] | None:
+    token = str(symbol).strip().upper()
+    if token.startswith("FUT:"):
+        token = token[4:]
+    if not token:
+        return None
+    match = re.match(r"^[A-Z]{1,5}([FGHJKMNQUVXZ])(\d{1,4})$", token)
+    if not match:
+        return None
+    month_code, year_code = match.groups()
+    month = _CODE_TO_MONTH.get(month_code)
+    if month is None:
+        return None
+    year = _resolve_year_from_suffix(year_code, today=today)
+    if year is None:
+        return None
+    expiry = _third_friday(year, month)
+    return expiry, month_code
+
+
+def _infer_future_contract_details(
+    symbol: str,
+    metadata: Mapping[str, Any],
+    *,
+    today: date | None = None,
+    root: str | None = None,
+) -> tuple[str, str, str] | None:
+    expiry_info = _contract_from_symbol(symbol, today=today)
+    if expiry_info is None:
+        offset_value = _metadata_value(metadata, "expiry_offset", "front_month_offset")
+        try:
+            offset = int(offset_value) if offset_value is not None else 0
+        except (TypeError, ValueError):
+            offset = 0
+        expiry_date = _nearest_quarterly_expiry(today=today, offset=offset)
+        month_code = _MONTH_TO_CODE.get(expiry_date.month)
+        if month_code is None:
+            return None
+        year_suffix = str(expiry_date.year)[-1]
+        local_symbol = f"{root or _extract_future_root(symbol)}{month_code}{year_suffix}"
+        contract_month = expiry_date.strftime("%Y%m")
+        return expiry_date.strftime("%Y%m%d"), contract_month, local_symbol
+
+    expiry_date, month_code = expiry_info
+    year_suffix_value = symbol.strip().upper()
+    year_suffix_match = re.search(r"(\d{1,4})$", year_suffix_value)
+    if year_suffix_match:
+        year_suffix = year_suffix_match.group(1)[-1]
+    else:
+        year_suffix = str(expiry_date.year)[-1]
+    local_symbol = f"{root or _extract_future_root(symbol)}{month_code}{year_suffix}"
+    contract_month = expiry_date.strftime("%Y%m")
+    return expiry_date.strftime("%Y%m%d"), contract_month, local_symbol
+
+
+def _resolve_future_contract_metadata(
+    symbol: str,
+    metadata: Mapping[str, Any],
+) -> dict[str, str]:
+    sec_type = _metadata_value(metadata, "sec_type", "sectype", "secType")
+    root = _extract_future_root(symbol)
+    if not root:
+        trading_class = _metadata_value(metadata, "trading_class", "tradingClass")
+        if trading_class:
+            root = trading_class.upper()
+    is_future = sec_type == "FUT" or root in _INDEX_FUTURE_METADATA
+    if not is_future:
+        return {}
+
+    details = _INDEX_FUTURE_METADATA.get(root, {})
+    lower_keys = _metadata_keys(metadata)
+    resolved: dict[str, str] = {}
+
+    if "sec_type" not in lower_keys and "sectype" not in lower_keys:
+        resolved["sec_type"] = "FUT"
+
+    exchange = _metadata_value(metadata, "exchange")
+    if not exchange and details.get("exchange") and "exchange" not in lower_keys:
+        resolved["exchange"] = details["exchange"]
+
+    trading_class = _metadata_value(metadata, "trading_class", "tradingClass")
+    if not trading_class:
+        trading_class = details.get("tradingClass") or root
+    if trading_class and "tradingclass" not in lower_keys:
+        resolved["tradingClass"] = trading_class.upper()
+
+    multiplier = _metadata_value(metadata, "multiplier")
+    if not multiplier:
+        multiplier = details.get("multiplier")
+    if multiplier and "multiplier" not in lower_keys:
+        resolved["multiplier"] = str(multiplier)
+
+    has_expiry = any(
+        key in lower_keys
+        for key in (
+            "lasttradedateorcontractmonth",
+            "contractmonth",
+            "expiry",
+        )
+    )
+    if not has_expiry:
+        inferred = _infer_future_contract_details(symbol, metadata, root=root)
+        if inferred is not None:
+            expiry, contract_month, local_symbol = inferred
+            resolved["lastTradeDateOrContractMonth"] = expiry
+            resolved.setdefault("contractMonth", contract_month)
+            if "localsymbol" not in lower_keys:
+                resolved["localSymbol"] = local_symbol
+        elif "localsymbol" not in lower_keys:
+            local_symbol = _metadata_value(metadata, "local_symbol", "localSymbol")
+            if local_symbol:
+                resolved["localSymbol"] = local_symbol
+
+    return resolved
 
 
 class ProtectiveStopHandler:
@@ -355,6 +582,12 @@ class StrategyMarketDataCoordinator:
                     if mv is None:
                         continue
                     metadata_payload[str(mk)] = str(mv)
+            future_metadata = _resolve_future_contract_metadata(symbol, metadata_payload)
+            if future_metadata:
+                for fk, fv in future_metadata.items():
+                    if fv is None:
+                        continue
+                    metadata_payload[str(fk)] = str(fv)
             try:
                 result: SubscriptionEnsureResult = (
                     await self._bootstrapper.ensure_subscription(
@@ -1085,6 +1318,42 @@ class StrategyServiceResources:
                 metadata["strategy_origin"] = config.strategy_origin
             if config.data_source:
                 metadata["data_source"] = config.data_source
+            parameters = dict(config.parameters or {})
+            direct_keys = (
+                "sec_type",
+                "sectype",
+                "secType",
+                "exchange",
+                "trading_class",
+                "tradingClass",
+                "local_symbol",
+                "localSymbol",
+                "multiplier",
+                "lastTradeDateOrContractMonth",
+                "contractMonth",
+                "expiry",
+                "expiry_offset",
+                "front_month_offset",
+            )
+            for key in direct_keys:
+                value = parameters.get(key)
+                if value is None:
+                    continue
+                metadata[str(key)] = str(value)
+            metadata_sections: list[Mapping[str, Any]] = []
+            raw_market_data = parameters.get("market_data")
+            if isinstance(raw_market_data, Mapping):
+                md_metadata = raw_market_data.get("metadata")
+                if isinstance(md_metadata, Mapping):
+                    metadata_sections.append(md_metadata)
+            explicit_metadata = parameters.get("market_data_metadata")
+            if isinstance(explicit_metadata, Mapping):
+                metadata_sections.append(explicit_metadata)
+            for section in metadata_sections:
+                for key, value in section.items():
+                    if value is None:
+                        continue
+                    metadata[str(key)] = str(value)
         return metadata
 
     def derive_subscription_target(
