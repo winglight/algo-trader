@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Mapping, Optional
+from typing import Any, Mapping, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 
@@ -194,6 +194,60 @@ def _parse_timestamp(value: object) -> Optional[datetime]:
     return None
 
 
+def _coerce_numeric_mapping(value: object) -> dict[str, float]:
+    if not isinstance(value, Mapping):
+        return {}
+    metrics: dict[str, float] = {}
+    for key, raw in value.items():
+        if isinstance(key, str) and isinstance(raw, (int, float)):
+            metrics[key] = float(raw)
+    return metrics
+
+
+def _to_optional_mapping(value: object) -> dict[str, Any] | None:
+    if isinstance(value, Mapping):
+        return dict(value)
+    return None
+
+
+def _normalise_model_version_entry(entry: object) -> Optional[schemas.ModelVersionSummary]:
+    version: Optional[str] = None
+    metrics_source: object = {}
+    job_id: Optional[str] = None
+    metadata_source: object = None
+
+    if isinstance(entry, Mapping):
+        version_value = entry.get("version")
+        if isinstance(version_value, str) and version_value:
+            version = version_value
+        metrics_source = entry.get("metrics", {})
+        job_value = entry.get("job_id") or entry.get("jobId")
+        if isinstance(job_value, str) and job_value:
+            job_id = job_value
+        metadata_source = entry.get("metadata")
+    else:
+        version_value = getattr(entry, "version", None)
+        if isinstance(version_value, str) and version_value:
+            version = version_value
+        metrics_source = getattr(entry, "metrics", {})
+        job_value = getattr(entry, "job_id", None)
+        if isinstance(job_value, str) and job_value:
+            job_id = job_value
+        metadata_source = getattr(entry, "metadata", None)
+
+    if not version:
+        return None
+
+    metrics = _coerce_numeric_mapping(metrics_source)
+    metadata = _to_optional_mapping(metadata_source)
+    return schemas.ModelVersionSummary(
+        version=version,
+        metrics=metrics,
+        job_id=job_id,
+        metadata=metadata,
+    )
+
+
 @router.get("/overview", response_model=schemas.AiModelOpsOverviewResponse)
 def get_overview(
     settings=SettingsDependency,
@@ -299,6 +353,29 @@ def get_overview(
         recent_jobs=recent_jobs,
         recent_results=recent_results,
     )
+
+
+@router.get(
+    "/models/{model_name}/versions",
+    response_model=schemas.ModelVersionListResponse,
+)
+def list_model_versions(
+    model_name: str,
+    registry=ModelRegistryDependency,
+) -> schemas.ModelVersionListResponse:
+    """Return registered versions for the specified model."""
+
+    try:
+        entries = registry.list_versions(model_name)
+    except AttributeError:  # pragma: no cover - defensive guard for legacy dependencies
+        entries = []
+
+    summaries: list[schemas.ModelVersionSummary] = []
+    for entry in entries:
+        summary = _normalise_model_version_entry(entry)
+        if summary is not None:
+            summaries.append(summary)
+    return schemas.ModelVersionListResponse(versions=summaries)
 
 
 @router.get("/metrics", include_in_schema=False)

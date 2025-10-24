@@ -159,6 +159,35 @@ class JobAcceptedResponse(BaseModel):
     )
 
 
+class ModelVersionSummary(BaseModel):
+    """Summary of a registered model version."""
+
+    version: str = Field(..., description="Version identifier for the model entry.")
+    metrics: Dict[str, float] = Field(
+        default_factory=dict,
+        description="Evaluation metrics associated with the registered version.",
+    )
+    job_id: Optional[str] = Field(
+        default=None,
+        serialization_alias="job_id",
+        validation_alias=AliasChoices("job_id", "jobId"),
+        description="Identifier of the job that produced the model, when available.",
+    )
+    metadata: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="Optional metadata captured during registration.",
+    )
+
+
+class ModelVersionListResponse(BaseModel):
+    """Container for model version listings."""
+
+    versions: List[ModelVersionSummary] = Field(
+        default_factory=list,
+        description="Collection of registered model versions.",
+    )
+
+
 class ActivateModelRequest(BaseModel):
     """Request body for model activation."""
 
