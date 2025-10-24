@@ -220,3 +220,5 @@ frontend/vite.config.js
 logs/*
 data/market-data/
 data/optimizer/
+
+frontend/.tests-dist
