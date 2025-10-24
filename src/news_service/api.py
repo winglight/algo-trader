@@ -1,0 +1,164 @@
+"""FastAPI router for the news sentiment service."""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from fastapi import APIRouter, Depends, HTTPException, status
+
+from .config import load_settings
+from .dependencies import (
+    RepositoryDependency,
+    SignalPublisherDependency,
+)
+from .inference.router import router as inference_router
+from .schemas import (
+    ModelMetadata,
+    NewsHeadlineSummary,
+    NewsItem,
+    NewsOverviewResponse,
+    NewsQuery,
+    NewsQueryResponse,
+    SentimentSignalSummary,
+    SymbolHeatEntry,
+    TrainJobRequest,
+    TrainJobResponse,
+)
+
+_SETTINGS = load_settings()
+router = APIRouter(prefix=_SETTINGS.api_prefix, tags=["News Service"])
+router.include_router(inference_router)
+
+
+@router.get("/news", response_model=NewsQueryResponse)
+def list_news(
+    query: NewsQuery = Depends(),
+    repository=RepositoryDependency,
+) -> NewsQueryResponse:
+    """Return recently ingested news items."""
+
+    items = repository.list_news(symbol=query.symbol, limit=query.limit)
+    payload = [NewsItem.model_validate(item.model_dump()) for item in items]
+    return NewsQueryResponse(items=payload, total=len(payload))
+
+
+@router.post(
+    "/news/train_jobs",
+    response_model=TrainJobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def submit_training_job(
+    request: TrainJobRequest,
+    repository=RepositoryDependency,
+    publisher=SignalPublisherDependency,
+) -> TrainJobResponse:
+    """Accept a request to train a new sentiment model version."""
+
+    job_id = repository.create_training_job(request.model_dump())
+    publisher.publish_training_submission(job_id, request.dataset)
+    return TrainJobResponse(job_id=job_id)
+
+
+@router.get("/news/models/{version}", response_model=ModelMetadata)
+def get_model_version(version: str, repository=RepositoryDependency) -> ModelMetadata:
+    """Return metadata describing the requested model version."""
+
+    model = repository.get_model(version)
+    if model is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Model version not found")
+    return ModelMetadata.model_validate(model.model_dump())
+
+
+def _parse_datetime(value: object) -> datetime | None:
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str) and value:
+        try:
+            return datetime.fromisoformat(value)
+        except ValueError:  # pragma: no cover - defensive branch
+            return None
+    return None
+
+
+@router.get("/news/overview", response_model=NewsOverviewResponse)
+def get_overview(
+    repository=RepositoryDependency,
+    publisher=SignalPublisherDependency,
+) -> NewsOverviewResponse:
+    """Return aggregated metrics used by the dashboard."""
+
+    items = list(repository.iter_news())
+    symbol_totals: dict[str, tuple[int, float]] = {}
+    for item in items:
+        for symbol in item.symbols:
+            count, sentiment = symbol_totals.get(symbol, (0, 0.0))
+            symbol_totals[symbol] = (count + 1, sentiment + float(item.sentiment))
+
+    heat_entries: list[SymbolHeatEntry] = []
+    for symbol, (count, sentiment) in symbol_totals.items():
+        average = sentiment / count if count else 0.0
+        heat_entries.append(
+            SymbolHeatEntry(symbol=symbol, articles=count, avg_sentiment=round(average, 4))
+        )
+    heat_entries.sort(key=lambda entry: entry.articles, reverse=True)
+    heat_entries = heat_entries[:5]
+
+    sorted_headlines = sorted(
+        items,
+        key=lambda item: (item.published_at, abs(item.sentiment)),
+        reverse=True,
+    )
+    headlines: list[NewsHeadlineSummary] = []
+    for item in sorted_headlines[:5]:
+        headlines.append(
+            NewsHeadlineSummary(
+                id=item.id,
+                title=item.title,
+                sentiment=float(item.sentiment),
+                published_at=item.published_at,
+                source=item.source,
+                symbols=list(item.symbols),
+            )
+        )
+
+    recent_signals: list[SentimentSignalSummary] = []
+    for _channel, payload in reversed(tuple(publisher.events)):
+        if payload.get("type") != "prediction":
+            continue
+        created_at = _parse_datetime(payload.get("created_at"))
+        if created_at is None:
+            continue
+        symbols = payload.get("symbols")
+        if isinstance(symbols, list):
+            symbol_list = [str(symbol) for symbol in symbols]
+        else:
+            symbol_list = []
+        recent_signals.append(
+            SentimentSignalSummary(
+                id=str(payload.get("id")),
+                probability=float(payload.get("probability", 0.0)),
+                rating=int(payload.get("rating", 0)),
+                symbols=symbol_list,
+                model_version=str(payload.get("model_version", "unknown")),
+                created_at=created_at,
+            )
+        )
+        if len(recent_signals) >= 5:
+            break
+    recent_signals.reverse()
+
+    try:
+        active_model = repository.get_active_model()
+    except LookupError:  # pragma: no cover - defensive branch
+        active_model = None
+
+    return NewsOverviewResponse(
+        active_model=active_model,
+        symbol_heat=heat_entries,
+        top_headlines=headlines,
+        recent_signals=recent_signals,
+        pending_training_jobs=len(repository.iter_training_jobs()),
+    )
+
+
+__all__ = ["router"]

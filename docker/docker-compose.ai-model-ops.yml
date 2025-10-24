@@ -1,0 +1,50 @@
+version: "3.9"
+
+services:
+  api:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.ai-model-ops
+    image: algo-trader/ai-model-ops:local
+    ports:
+      - "8000:8000"
+    environment:
+      - AI_MODEL_OPS_CONFIG=/app/config/ai_model_ops.compose.yml
+    volumes:
+      - ../artifacts:/app/artifacts
+      - ../logs:/app/logs
+      - ../config/ai_model_ops.compose.yml:/app/config/ai_model_ops.compose.yml:ro
+    depends_on:
+      - redis
+      - mlflow
+
+  worker:
+    image: algo-trader/ai-model-ops:local
+    command: ["python", "scripts/ai_model_ops_worker.py"]
+    environment:
+      - AI_MODEL_OPS_CONFIG=/app/config/ai_model_ops.compose.yml
+    volumes:
+      - ../artifacts:/app/artifacts
+      - ../logs:/app/logs
+      - ../config/ai_model_ops.compose.yml:/app/config/ai_model_ops.compose.yml:ro
+    depends_on:
+      - redis
+      - mlflow
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:2.9.2
+    volumes:
+      - ../mlruns:/mlflow/artifacts
+      - mlflow-db:/mlflow
+    command: ["mlflow", "server", "--host", "0.0.0.0", "--port", "5000", "--backend-store-uri", "sqlite:///mlflow/mlflow.db", "--default-artifact-root", "/mlflow/artifacts"]
+    ports:
+      - "5000:5000"
+
+volumes:
+  mlflow-db:
+

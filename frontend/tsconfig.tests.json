@@ -45,6 +45,12 @@
     "src/features/strategies/components/visualUtils.test.ts",
     "src/pages/__tests__/DashboardPage.test.tsx",
     "src/pages/__tests__/OptimizerPlansPage.test.tsx",
+    "src/pages/Dashboard/__tests__/ModelFusionCard.test.tsx",
+    "src/pages/Dashboard/__tests__/NewsSentimentSummary.test.tsx",
+    "src/pages/ModelOpsWorkbench/__tests__/JobCreator.test.tsx",
+    "src/pages/ModelOpsWorkbench/__tests__/JobMonitor.test.tsx",
+    "src/pages/NewsWorkbench/__tests__/NewsSearch.test.tsx",
+    "src/pages/NewsWorkbench/__tests__/TrainingDashboard.test.tsx",
     "src/components/OrderSummaryCard.test.tsx",
     "types/**/*.d.ts"
   ],
