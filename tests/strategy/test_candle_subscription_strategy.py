@@ -154,27 +154,31 @@ def test_unified_subscription_loads_history_and_handles_events(monkeypatch):
         assert strategy.start() is True
         strategy_id = strategy._telemetry_strategy_id()
         assert manager.history_calls
-        assert all(request.channel == "market.candle" for request in manager.history_calls)
+        assert all(request.channel == "market.bar" for request in manager.history_calls)
         assert manager.subscribe_calls
-        assert all(request.channel == "market.candle" for request in manager.subscribe_calls)
+        assert all(request.channel == "market.bar" for request in manager.subscribe_calls)
         snapshot = telemetry.snapshot(strategy_id)
         assert _phase(snapshot, "subscription")["status"] == "connected"
         candles = strategy.get_candles()
         assert len(candles) == 1
         assert candles[0]["is_closed"] is True
 
-        payload = {
-            "symbol": "ES",
-            "start": datetime(2024, 1, 1, 0, 1, tzinfo=timezone.utc),
+        bar_payload = {
+            "timestamp": datetime(2024, 1, 1, 0, 1, tzinfo=timezone.utc).isoformat(),
             "open": 100.5,
             "high": 102.0,
             "low": 100.0,
             "close": 101.0,
             "volume": 8.0,
-            "is_closed": True,
+        }
+        payload = {
+            "symbol": "ES",
+            "timeframe": "bar_1m",
+            "bar": bar_payload,
+            "is_snapshot": False,
         }
         manager.event_bus.emit(
-            topic=f"market.candle.{strategy.interval}", payload=payload, symbol="ES"
+            topic=f"market.bar.{strategy.interval}", payload=payload, symbol="ES"
         )
         await asyncio.sleep(0)
 
