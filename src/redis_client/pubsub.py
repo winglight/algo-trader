@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, AsyncIterator, Callable, Mapping
+from dataclasses import dataclass
+from typing import Any, AsyncIterator, Awaitable, Callable, Mapping
 
 try:  # pragma: no cover - optional redis dependency
     from redis import exceptions as redis_exceptions
@@ -29,6 +30,33 @@ def _truncate_payload(payload: str, *, max_length: int = 100) -> str:
 
 def _is_pattern_channel(channel: str) -> bool:
     return any(token in channel for token in ("*", "?"))
+
+
+@dataclass
+class PubSubListener(AsyncIterator[Any]):
+    """Wrapper around a Redis pub/sub listener.
+
+    Exposes the originating event loop so callers can marshal cleanup work onto
+    the correct thread.
+    """
+
+    _iterator: AsyncIterator[Any]
+    pubsub: Any
+    loop: asyncio.AbstractEventLoop
+    _cleanup: Callable[[], Awaitable[None]]
+    _closed: bool = False
+
+    def __aiter__(self) -> "PubSubListener":
+        return self
+
+    async def __anext__(self) -> Any:
+        return await self._iterator.__anext__()
+
+    async def aclose(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        await self._cleanup()
 
 
 class PubSubChannel:
@@ -113,11 +141,28 @@ class PubSubChannel:
             LOGGER.debug("Subscribed to channel %s", channel)
         return pubsub
 
-    async def listen(self, channel: str) -> AsyncIterator[Any]:
+    async def listen(self, channel: str) -> PubSubListener:
         """Yield decoded messages received from the channel."""
 
         is_pattern = _is_pattern_channel(channel)
+        loop = asyncio.get_running_loop()
         pubsub = await self.subscribe(channel)
+
+        cleanup_called = False
+        cleanup_lock = asyncio.Lock()
+
+        async def _cleanup() -> None:
+            nonlocal cleanup_called
+            async with cleanup_lock:
+                if cleanup_called:
+                    return
+                cleanup_called = True
+            await self._safe_unsubscribe(
+                pubsub,
+                channel,
+                pattern=is_pattern,
+                loop=loop,
+            )
 
         async def _generator() -> AsyncIterator[Any]:
             listener = pubsub.listen()
@@ -169,11 +214,22 @@ class PubSubChannel:
                         await asyncio.sleep(0)
                         continue
             finally:
-                await self._safe_unsubscribe(pubsub, channel, pattern=is_pattern)
-        return _generator()
+                await _cleanup()
+
+        return PubSubListener(
+            _generator(),
+            pubsub,
+            loop,
+            _cleanup,
+        )
 
     async def _safe_unsubscribe(
-        self, pubsub: Any, channel: str, *, pattern: bool
+        self,
+        pubsub: Any,
+        channel: str,
+        *,
+        pattern: bool,
+        loop: asyncio.AbstractEventLoop,
     ) -> None:
         try:
             if pattern:
@@ -192,6 +248,6 @@ class PubSubChannel:
             LOGGER.exception("Failed to close pubsub for channel %s", channel)
         finally:
             try:
-                await self._manager.close_pubsub_client()
+                await self._manager.close_pubsub_client(loop=loop)
             except Exception:  # pragma: no cover - defensive cleanup
                 LOGGER.exception("Failed to release Redis pubsub client")
