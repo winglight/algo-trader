@@ -549,18 +549,46 @@ class OrderExecutionService:
                 # Safe to update: either no existing order or it's the same order
                 updates["ib_order_id"] = ib_order_id
             else:
-                # Log the conflict but don't update to avoid constraint violation
-                LOGGER.warning(
-                    "ib_order_id %s already exists for order %s, skipping update for order %s",
-                    ib_order_id,
-                    existing_order.id,
-                    order.id,
-                    extra={
-                        "orders.ib_order_id": ib_order_id,
-                        "orders.existing_order_id": existing_order.id,
-                        "orders.current_order_id": order.id,
-                    },
-                )
+                if existing_order.id is None:
+                    LOGGER.warning(
+                        "Encountered conflict on ib_order_id %s with order lacking primary key; skipping reassignment",
+                        ib_order_id,
+                        extra={
+                            "orders.ib_order_id": ib_order_id,
+                            "orders.existing_order_id": None,
+                            "orders.current_order_id": order.id,
+                        },
+                    )
+                else:
+                    try:
+                        await self._repository.update_fields(
+                            existing_order.id,
+                            {"ib_order_id": None},
+                        )
+                    except Exception:  # pragma: no cover - defensive logging
+                        LOGGER.exception(
+                            "Failed to release ib_order_id %s from order %s during reassignment",
+                            ib_order_id,
+                            existing_order.id,
+                            extra={
+                                "orders.ib_order_id": ib_order_id,
+                                "orders.existing_order_id": existing_order.id,
+                                "orders.current_order_id": order.id,
+                            },
+                        )
+                    else:
+                        LOGGER.info(
+                            "Reassigned ib_order_id %s from order %s to order %s",
+                            ib_order_id,
+                            existing_order.id,
+                            order.id,
+                            extra={
+                                "orders.ib_order_id": ib_order_id,
+                                "orders.reassigned_from": existing_order.id,
+                                "orders.reassigned_to": order.id,
+                            },
+                        )
+                        updates["ib_order_id"] = ib_order_id
 
         if submission.client_order_id and submission.client_order_id != order.client_order_id:
             updates["client_order_id"] = submission.client_order_id
@@ -659,6 +687,59 @@ class OrderExecutionService:
         if update.ib_order_id is not None:
             identifier = str(update.ib_order_id)
             record = await self._repository.get_by_ib_order_id(identifier)
+            if record is not None:
+                update_client = self._normalise_identifier(update.client_order_id)
+                record_client = self._normalise_identifier(record.client_order_id)
+                if update_client and record_client != update_client:
+                    candidate = await self._repository.get_by_client_order_id(update_client)
+                    if record.id is not None:
+                        try:
+                            await self._repository.update_fields(
+                                record.id,
+                                {"ib_order_id": None},
+                            )
+                        except Exception:  # pragma: no cover - defensive logging
+                            LOGGER.exception(
+                                "Failed to release conflicting ib_order_id %s from order %s during locate",
+                                identifier,
+                                record.id,
+                                extra={
+                                    "orders.ib_order_id": identifier,
+                                    "orders.existing_order_id": record.id,
+                                },
+                            )
+                        else:
+                            LOGGER.info(
+                                "Released conflicting ib_order_id %s from order %s while locating order update",
+                                identifier,
+                                record.id,
+                                extra={
+                                    "orders.ib_order_id": identifier,
+                                    "orders.released_from": record.id,
+                                },
+                            )
+                    if candidate is not None and candidate.id != record.id:
+                        if candidate.id is not None and self._normalise_identifier(candidate.ib_order_id) != identifier:
+                            try:
+                                await self._repository.update_fields(
+                                    candidate.id,
+                                    {"ib_order_id": identifier},
+                                )
+                            except Exception:  # pragma: no cover - defensive logging
+                                LOGGER.exception(
+                                    "Failed assigning ib_order_id %s to order %s during locate",
+                                    identifier,
+                                    candidate.id,
+                                    extra={
+                                        "orders.ib_order_id": identifier,
+                                        "orders.reassigned_to": candidate.id,
+                                    },
+                                )
+                            else:
+                                candidate = await self._repository.get_by_id(candidate.id) or candidate
+                        record = candidate
+                    else:
+                        record = None
         if record is None and update.client_order_id:
             record = await self._repository.get_by_client_order_id(update.client_order_id)
         return record

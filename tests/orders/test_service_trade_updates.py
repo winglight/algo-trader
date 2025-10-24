@@ -368,6 +368,108 @@ async def test_trade_updates_buffer_with_only_ib_identifier(orders_settings_fact
     await engine.dispose()
 
 
+async def test_ib_order_id_reassignment_releases_stale_record(orders_settings_factory):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    settings = orders_settings_factory()
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=None,
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    stale_order = OrderRecord(
+        symbol="ES",
+        action=OrderSide.BUY.value,
+        side=OrderSide.BUY,
+        quantity=1.0,
+        order_type=OrderType.MARKET,
+        status=OrderStatus.SUBMITTED,
+        ib_order_id="7890",
+        client_order_id="stale-client",
+        filled_quantity=1.0,
+        remaining_quantity=0.0,
+        commission=1.23,
+        pnl=5.67,
+        realized_pnl=5.67,
+    )
+    stale_order = await repository.create(stale_order)
+    assert stale_order.id is not None
+
+    submission = OrderSubmission(
+        symbol="ES",
+        side=OrderSide.BUY,
+        quantity=1.0,
+        order_type=OrderType.MARKET,
+        client_order_id="live-client",
+    )
+    now = datetime.now(timezone.utc)
+
+    pending_order = await service._create_pending_record(
+        submission,
+        command_id="cmd-reassign",
+        sec_type="FUT",
+        exchange="GLOBEX",
+        tif="DAY",
+        now=now,
+    )
+
+    order_result = OrderResult(
+        order_id=7890,
+        status="Submitted",
+        filled=0.0,
+        remaining=1.0,
+        avg_fill_price=None,
+        contract={"exchange": "GLOBEX"},
+    )
+
+    final_order = await service._finalise_submission(
+        pending_order,
+        submission,
+        order_result,
+        sec_type="FUT",
+        exchange="GLOBEX",
+        tif="DAY",
+    )
+
+    assert final_order.ib_order_id == "7890"
+    assert final_order.id is not None
+
+    reloaded_stale = await repository.get_by_id(stale_order.id)
+    assert reloaded_stale is not None
+    assert reloaded_stale.ib_order_id is None
+    assert reloaded_stale.commission == pytest.approx(1.23)
+
+    trade_update = TradeUpdate(
+        ib_order_id=7890,
+        commission=4.2,
+        realized_pnl=7.8,
+        unrealized_pnl=1.1,
+        status="Filled",
+        filled=1.0,
+        remaining=0.0,
+        event_time=now + timedelta(seconds=1),
+        client_order_id="live-client",
+    )
+
+    updated_order = await service.handle_trade_update(trade_update)
+    assert updated_order is not None
+    assert updated_order.id == final_order.id
+    assert updated_order.commission == pytest.approx(4.2)
+    assert updated_order.realized_pnl == pytest.approx(7.8)
+    assert updated_order.unrealized_pnl == pytest.approx(1.1)
+
+    stored_final = await repository.get_by_id(updated_order.id)
+    assert stored_final is not None
+    assert stored_final.commission == pytest.approx(4.2)
+    assert stored_final.realized_pnl == pytest.approx(7.8)
+    assert stored_final.unrealized_pnl == pytest.approx(1.1)
+
+    await service.shutdown()
+    await engine.dispose()
+
+
 async def test_rejected_order_updates_persist_rejection_reason_and_pnl(
     orders_settings_factory,
 ):
