@@ -13,6 +13,8 @@ const OptimizerPlanEditPage = lazy(() => import('@pages/OptimizerPlanEditPage'))
 const SettingsPage = lazy(() => import('@pages/SettingsPage'));
 const LogsPage = lazy(() => import('@pages/LogsPage'));
 const DocumentationPage = lazy(() => import('@pages/DocumentationPage'));
+const ModelOpsWorkbenchPage = lazy(() => import('@pages/ModelOpsWorkbench'));
+const NewsWorkbenchPage = lazy(() => import('@pages/NewsWorkbench'));
 
 const enableTestRoutes = import.meta.env.DEV || import.meta.env.VITE_ENABLE_TEST_ROUTES === 'true';
 
@@ -51,6 +53,16 @@ const baseRoutes: RouteObject[] = [
   {
     path: '/optimizer',
     element: <Navigate to="/optimizer/plans" replace />,
+    errorElement: <RouteError />
+  },
+  {
+    path: '/model-ops',
+    element: <ModelOpsWorkbenchPage />,
+    errorElement: <RouteError />
+  },
+  {
+    path: '/news-workbench',
+    element: <NewsWorkbenchPage />,
     errorElement: <RouteError />
   },
   {
