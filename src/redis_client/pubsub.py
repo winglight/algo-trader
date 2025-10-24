@@ -103,7 +103,7 @@ class PubSubChannel:
     async def subscribe(self, channel: str):
         """Subscribe to a channel and return the Redis PubSub object."""
 
-        client = await self._manager.get_client()
+        client = await self._manager.get_pubsub_client()
         pubsub = client.pubsub()
         if _is_pattern_channel(channel):
             await pubsub.psubscribe(channel)
@@ -184,10 +184,14 @@ class PubSubChannel:
             LOGGER.exception("Failed to unsubscribe from channel %s", channel)
         try:
             close = getattr(pubsub, "close", None)
-            if close is None:
-                return
-            result = close()
-            if asyncio.iscoroutine(result):
-                await result
+            if close is not None:
+                result = close()
+                if asyncio.iscoroutine(result):
+                    await result
         except Exception:  # pragma: no cover - defensive cleanup
             LOGGER.exception("Failed to close pubsub for channel %s", channel)
+        finally:
+            try:
+                await self._manager.close_pubsub_client()
+            except Exception:  # pragma: no cover - defensive cleanup
+                LOGGER.exception("Failed to release Redis pubsub client")
