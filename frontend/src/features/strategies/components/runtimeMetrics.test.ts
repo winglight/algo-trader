@@ -41,7 +41,8 @@ const runtimeDetail: StrategyRuntimeDetail = {
       threshold_hits: 3,
       buy_signals: 2,
       sell_signals: 1,
-      data_push_reason: 'stable stream'
+      data_push_reason: 'stable stream',
+      data_label: 'Order Book'
     },
     data_push: {
       subscription: 'depth@binance',
@@ -63,6 +64,7 @@ const runtimeDetail: StrategyRuntimeDetail = {
 
 const domMetrics = buildDomRuntimeMetrics(runtimeDetail);
 
+assertEqual(domMetrics.dataLabel, 'Order Book', 'Data label should resolve from the telemetry summary');
 assertEqual(domMetrics.isReceivingData, true, 'Receiving state should prefer summary boolean strings');
 assertEqual(domMetrics.receivingReason, '连接正常', 'Receiving reason should resolve from data push state');
 assertEqual(domMetrics.awaitingData, false, 'Awaiting should disable when data is already being received');
@@ -105,7 +107,7 @@ assertEqual(formatReceivingStatus(domMetrics), 'Yes', 'Receiving copy should dis
 const awaitingMetrics = { ...domMetrics, isReceivingData: null, awaitingData: true };
 assertEqual(
   formatReceivingStatus(awaitingMetrics),
-  'Awaiting DOM data… (连接正常 · 订阅稳定)',
+  'Awaiting Order Book data… (连接正常 · 订阅稳定)',
   'Awaiting status should include the reason and cause when present'
 );
 
@@ -118,7 +120,7 @@ const awaitingWithoutReason = {
 };
 assertEqual(
   formatReceivingStatus(awaitingWithoutReason),
-  'Awaiting DOM data…',
+  'Awaiting Order Book data…',
   'Awaiting status should fall back to generic copy when reason is missing'
 );
 
@@ -194,6 +196,12 @@ assert(
   'Active feed hint should combine receiving reason and cause'
 );
 
+const awaitingFeedHint = formatDataFeedHint(awaitingMetrics);
+assert(
+  awaitingFeedHint?.includes('等待Order Book数据…'),
+  'Awaiting feed hint should include the awaiting state with the data label'
+);
+
 const disabledFeedHint = formatDataFeedHint({
   ...domMetrics,
   receivingReason: '手动暂停',
@@ -204,9 +212,20 @@ const disabledFeedHint = formatDataFeedHint({
 });
 assertEqual(
   disabledFeedHint,
-  '未接收 · 手动暂停 · 网络重置 · 订阅 depth@binance · 标的 BTCUSDT · 上次DOM ' +
+  '未接收 · 手动暂停 · 网络重置 · 订阅 depth@binance · 标的 BTCUSDT · 上次Order Book ' +
     (domMetrics.dataPushLastTimestamp ?? ''),
   'Disabled feed hint should surface inactive state, reason, and cause'
+);
+
+const fallbackLabelDetail = JSON.parse(JSON.stringify(runtimeDetail)) as StrategyRuntimeDetail;
+if (fallbackLabelDetail.snapshot?.summary) {
+  delete fallbackLabelDetail.snapshot.summary.data_label;
+}
+const fallbackLabelMetrics = buildDomRuntimeMetrics(fallbackLabelDetail);
+assertEqual(
+  fallbackLabelMetrics.dataLabel,
+  'DOM',
+  'Data label should fall back to DOM when not provided by telemetry sources'
 );
 
 const duplicateSnapshotLogs: StrategyRuntimeDetail = {
