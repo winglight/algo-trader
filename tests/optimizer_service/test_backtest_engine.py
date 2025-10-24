@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import builtins
+import logging
 import math
 from heapq import heappush, heappushpop
 from pathlib import Path
@@ -8,6 +10,7 @@ from urllib.parse import unquote, urlparse
 
 import pytest
 
+import src.optimizer_service.backtest as backtest_module
 from src.optimizer_service.backtest import (
     BacktestDataset,
     GridSearchBacktestEngine,
@@ -17,6 +20,26 @@ from src.optimizer_service.execution import ExecutionResult
 from src.optimizer_service.config import OptimizerServiceSettings
 from src.optimizer_service.streaming_sink import load_streamed_combinations
 from src.optimizer_service.models import OptimizerParameterSpace, OptimizerTaskDefinition
+
+
+def _gpu_runtime_available() -> bool:
+    try:
+        import cupy as cp  # type: ignore
+    except Exception:  # pragma: no cover - optional dependency
+        return False
+
+    try:  # pragma: no cover - optional dependency
+        cp.zeros(1)
+    except Exception:
+        return False
+
+    return True
+
+
+_REQUIRES_GPU = pytest.mark.skipif(
+    not _gpu_runtime_available(),
+    reason="GPU acceleration dependencies are unavailable",
+)
 
 
 @pytest.fixture
@@ -521,6 +544,53 @@ async def test_engine_respects_topk_limit(
     }
     top_set = {tuple(sorted(entry["parameters"].items())) for entry in top_combos}
     assert top_set == expected_set
+
+
+@_REQUIRES_GPU
+def test_gpu_flag_enables_gpu_backend(monkeypatch, dataset: BacktestDataset) -> None:
+    controller = backtest_module._GPUAccelerationController()
+    monkeypatch.setattr(backtest_module, "_GPU_ACCELERATION", controller)
+
+    settings = OptimizerServiceSettings(enable_gpu=True)
+    GridSearchBacktestEngine({"mean-reversion": dataset}, settings=settings)
+
+    assert controller.is_active is True
+    assert controller.backend in {"cupy"}
+
+    controller.release()
+    controller.disable()
+
+
+def test_gpu_flag_fallback(monkeypatch, dataset: BacktestDataset, caplog) -> None:
+    controller = backtest_module._GPUAccelerationController()
+    monkeypatch.setattr(backtest_module, "_GPU_ACCELERATION", controller)
+
+    original_import = builtins.__import__
+
+    def _fake_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name.startswith("cupy"):
+            raise ImportError("cupy is not installed")
+        if name.startswith("numba"):
+            raise ImportError("numba is not installed")
+        return original_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", _fake_import)
+    caplog.clear()
+
+    with caplog.at_level(logging.WARNING):
+        GridSearchBacktestEngine(
+            {"mean-reversion": dataset},
+            settings=OptimizerServiceSettings(enable_gpu=True),
+        )
+
+    assert controller.is_active is False
+    assert controller.backend is None
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("CuPy" in message for message in messages)
+    assert any("Numba CUDA" in message for message in messages)
+
+    controller.disable()
 
 
 def test_backtest_dataset_granularity_falls_back_to_explicit_value() -> None:
