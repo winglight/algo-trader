@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 from .candle import CandleSubscriptionStrategy
+from .templates import StrategyTemplate
 
 DEFAULT_FUTURE_TICKS: Mapping[str, float] = {
     "ES": 0.25,
@@ -35,7 +36,7 @@ DEFAULT_INSTRUMENT_DETAILS: Mapping[str, Mapping[str, str]] = {
 
 
 @dataclass
-class BuyTheDipStrategy(CandleSubscriptionStrategy):
+class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     """Buy when price pulls back to support but momentum/flow turn positive."""
 
     name: str = "Buy The Dip"
