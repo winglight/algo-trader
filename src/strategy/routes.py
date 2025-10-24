@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import suppress
+from dataclasses import asdict, is_dataclass
 from datetime import datetime, timezone
 import inspect
 import json
@@ -103,6 +104,34 @@ def _normalise_schedule_metadata(schedule: Any) -> dict[str, Any] | None:
         "skip_weekends": bool(skip_weekends) if skip_weekends is not None else None,
         "windows": windows,
     }
+
+
+def _as_serializable_mapping(value: Any) -> dict[str, Any] | None:
+    if value is None:
+        return None
+    if isinstance(value, Mapping):
+        return dict(value)
+    if is_dataclass(value):
+        return asdict(value)
+    describe = getattr(value, "describe", None)
+    if callable(describe):
+        try:
+            described = describe()
+        except Exception:  # pragma: no cover - defensive logging
+            LOGGER.exception("Failed to describe mapping payload")
+            described = None
+        if isinstance(described, Mapping):
+            return dict(described)
+    to_payload = getattr(value, "to_ib_payload", None)
+    if callable(to_payload):
+        try:
+            payload = to_payload()
+        except Exception:  # pragma: no cover - defensive logging
+            LOGGER.exception("Failed to convert scanner payload")
+            payload = None
+        if isinstance(payload, Mapping):
+            return dict(payload)
+    return None
 
 
 def _strategy_metadata_for_module(
@@ -393,6 +422,16 @@ def _serialize_strategy_config(config: StrategyConfigModel) -> dict[str, Any]:
         "enabled": config.enabled,
         "parameters": dict(config.parameters),
         "schedule": _serialize_schedule_model(config.schedule),
+        "scanner_profile": dict(config.scanner_profile)
+        if config.scanner_profile is not None
+        else None,
+        "scanner_schedule": dict(config.scanner_schedule)
+        if config.scanner_schedule is not None
+        else None,
+        "child_strategy_type": config.child_strategy_type,
+        "child_parameters": dict(config.child_parameters),
+        "max_children": config.max_children,
+        "selection_limit": config.selection_limit,
         "strategy_origin": config.strategy_origin,
         "primary_symbol": config.primary_symbol,
         "data_source": config.data_source,
@@ -554,6 +593,12 @@ def _snapshot_config_from_strategy(strategy: BaseStrategy) -> StrategyConfigMode
     strategy_type = getattr(strategy, "strategy_type", None) or strategy.__class__.__name__
     title = getattr(strategy, "title", None) or strategy.name
     description = getattr(strategy, "description", None)
+    scanner_profile = _snapshot_scanner_profile(strategy)
+    scanner_schedule = _snapshot_scanner_schedule(strategy)
+    child_strategy_type = _snapshot_child_strategy_type(strategy)
+    child_parameters = _snapshot_child_parameters(strategy)
+    max_children = _snapshot_child_limit(strategy, "max_children")
+    selection_limit = _snapshot_child_limit(strategy, "selection_limit")
     return StrategyConfigModel(
         strategy_type=strategy_type,
         title=title,
@@ -561,6 +606,12 @@ def _snapshot_config_from_strategy(strategy: BaseStrategy) -> StrategyConfigMode
         enabled=strategy.enabled,
         parameters=_snapshot_parameters(strategy),
         schedule=_snapshot_schedule(strategy),
+        scanner_profile=scanner_profile,
+        scanner_schedule=scanner_schedule,
+        child_strategy_type=child_strategy_type,
+        child_parameters=child_parameters,
+        max_children=max_children,
+        selection_limit=selection_limit,
         strategy_origin=origin,
         primary_symbol=symbol_value,
         data_source=data_source,
@@ -799,6 +850,50 @@ def _snapshot_schedule(strategy: BaseStrategy) -> StrategyScheduleModel:
         for window in schedule.windows
     ]
     return StrategyScheduleModel(skip_weekends=schedule.skip_weekends, windows=windows)
+
+
+def _snapshot_scanner_profile(strategy: BaseStrategy) -> dict[str, Any] | None:
+    if not hasattr(strategy, "scanner_spec"):
+        return None
+    return _as_serializable_mapping(getattr(strategy, "scanner_spec", None))
+
+
+def _snapshot_scanner_schedule(strategy: BaseStrategy) -> dict[str, Any] | None:
+    if not hasattr(strategy, "scanner_spec"):
+        return None
+    return _as_serializable_mapping(getattr(strategy, "schedule", None))
+
+
+def _snapshot_child_strategy_type(strategy: BaseStrategy) -> str | None:
+    if not hasattr(strategy, "child_strategy_type"):
+        return None
+    value = getattr(strategy, "child_strategy_type", None)
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _snapshot_child_parameters(strategy: BaseStrategy) -> dict[str, Any]:
+    if not hasattr(strategy, "child_parameters"):
+        return {}
+    value = getattr(strategy, "child_parameters", None)
+    if isinstance(value, Mapping):
+        return dict(value)
+    return {}
+
+
+def _snapshot_child_limit(strategy: BaseStrategy, attribute: str) -> int | None:
+    if not hasattr(strategy, attribute):
+        return None
+    value = getattr(strategy, attribute, None)
+    if value is None:
+        return None
+    try:
+        coerced = int(value)
+    except (TypeError, ValueError):
+        return None
+    return coerced
 
 
 def _describe_runtime_strategy(

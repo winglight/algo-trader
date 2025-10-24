@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from asyncio import Lock
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, is_dataclass
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
@@ -35,6 +35,12 @@ CREATE TABLE IF NOT EXISTS strategies (
     enabled TINYINT(1) NOT NULL DEFAULT 1,
     parameters TEXT NULL,
     schedule TEXT NULL,
+    scanner_profile TEXT NULL,
+    scanner_schedule TEXT NULL,
+    child_strategy_type VARCHAR(191) NULL,
+    child_parameters TEXT NULL,
+    max_children INTEGER NULL,
+    selection_limit INTEGER NULL,
     primary_symbol VARCHAR(191) NULL,
     data_source VARCHAR(191) NULL,
     trigger_count INTEGER NOT NULL DEFAULT 0,
@@ -74,6 +80,12 @@ class StrategyRecord:
     enabled: bool
     parameters: dict[str, Any]
     schedule: StrategyScheduleModel | None
+    scanner_profile: dict[str, Any] | None
+    scanner_schedule: dict[str, Any] | None
+    child_strategy_type: str | None
+    child_parameters: dict[str, Any]
+    max_children: int | None
+    selection_limit: int | None
     primary_symbol: str | None
     data_source: str | None
     trigger_count: int
@@ -85,6 +97,8 @@ class StrategyRecord:
     def __post_init__(self) -> None:
         if self.db_id is None:
             object.__setattr__(self, "db_id", self.id)
+        if self.child_parameters is None:
+            object.__setattr__(self, "child_parameters", {})
 
     @property
     def name(self) -> str:
@@ -105,6 +119,12 @@ class StrategyRecord:
             enabled=self.enabled,
             parameters=dict(self.parameters),
             schedule=self.schedule,
+            scanner_profile=dict(self.scanner_profile) if self.scanner_profile else None,
+            scanner_schedule=dict(self.scanner_schedule) if self.scanner_schedule else None,
+            child_strategy_type=self.child_strategy_type,
+            child_parameters=dict(self.child_parameters),
+            max_children=self.max_children,
+            selection_limit=self.selection_limit,
             primary_symbol=self.primary_symbol,
             data_source=self.data_source,
             trigger_count=self.trigger_count,
@@ -235,6 +255,56 @@ def _deserialize_parameters(raw: Any) -> dict[str, Any]:
     if isinstance(data, Mapping):
         return dict(data)
     return {}
+
+
+def _ensure_mapping(value: Any) -> dict[str, Any] | None:
+    if isinstance(value, Mapping):
+        return dict(value)
+    if is_dataclass(value):
+        return asdict(value)
+    describe = getattr(value, "describe", None)
+    if callable(describe):
+        try:
+            described = describe()
+        except Exception:  # pragma: no cover - defensive
+            described = None
+        if isinstance(described, Mapping):
+            return dict(described)
+    to_payload = getattr(value, "to_ib_payload", None)
+    if callable(to_payload):
+        try:
+            payload = to_payload()
+        except Exception:  # pragma: no cover - defensive
+            payload = None
+        if isinstance(payload, Mapping):
+            return dict(payload)
+    return None
+
+
+def _serialize_optional_mapping(value: Any) -> str | None:
+    if value in (None, "", b""):
+        return None
+    mapping = _ensure_mapping(value)
+    if mapping is not None:
+        return json.dumps(mapping)
+    try:
+        return json.dumps(value)
+    except (TypeError, ValueError):  # pragma: no cover - defensive
+        return None
+
+
+def _deserialize_mapping(raw: Any) -> dict[str, Any] | None:
+    if raw in (None, "", b""):
+        return None
+    if isinstance(raw, Mapping):
+        return dict(raw)
+    try:
+        data = json.loads(raw)
+    except (TypeError, json.JSONDecodeError):
+        return None
+    if isinstance(data, Mapping):
+        return dict(data)
+    return None
 
 
 def _serialize_schedule(schedule: StrategyScheduleModel | None) -> str | None:
@@ -375,6 +445,9 @@ class StrategyRepository(BaseRepository):
         self._file_path_column_checked = False
         self._file_path_column_available = False
         self._file_path_lock = Lock()
+        self._scanner_columns_checked = False
+        self._scanner_columns_available = False
+        self._scanner_columns_lock = Lock()
 
     async def _ensure_schema(self) -> None:
         if not self._ensure_schema_enabled or self._schema_initialized:
@@ -409,9 +482,57 @@ class StrategyRepository(BaseRepository):
             finally:
                 self._file_path_column_checked = True
 
+    async def _ensure_scanner_columns(self) -> None:
+        if self._scanner_columns_checked:
+            return
+        async with self._scanner_columns_lock:
+            if self._scanner_columns_checked:
+                return
+            try:
+                await self.fetch_one(
+                    """
+                    SELECT scanner_profile, scanner_schedule, child_strategy_type,
+                           child_parameters, max_children, selection_limit
+                      FROM strategies
+                     LIMIT 0
+                    """
+                )
+            except Exception:
+                statements = [
+                    "ALTER TABLE strategies ADD COLUMN scanner_profile TEXT NULL",
+                    "ALTER TABLE strategies ADD COLUMN scanner_schedule TEXT NULL",
+                    "ALTER TABLE strategies ADD COLUMN child_strategy_type VARCHAR(191) NULL",
+                    "ALTER TABLE strategies ADD COLUMN child_parameters TEXT NULL",
+                    "ALTER TABLE strategies ADD COLUMN max_children INTEGER NULL",
+                    "ALTER TABLE strategies ADD COLUMN selection_limit INTEGER NULL",
+                ]
+                try:
+                    for statement in statements:
+                        try:
+                            await self.execute(statement)
+                        except Exception:  # pragma: no cover - defensive
+                            continue
+                    await self.fetch_one(
+                        """
+                        SELECT scanner_profile, scanner_schedule, child_strategy_type,
+                               child_parameters, max_children, selection_limit
+                          FROM strategies
+                         LIMIT 0
+                        """
+                    )
+                except Exception:
+                    self._scanner_columns_available = False
+                else:
+                    self._scanner_columns_available = True
+            else:
+                self._scanner_columns_available = True
+            finally:
+                self._scanner_columns_checked = True
+
     async def save(self, config: StrategyConfigModel) -> StrategyRecord:
         await self._ensure_schema()
         await self._ensure_file_path_column()
+        await self._ensure_scanner_columns()
         identifier = config.id
         now = datetime.now(timezone.utc)
         params_json = _serialize_parameters(config.parameters)
@@ -433,6 +554,15 @@ class StrategyRepository(BaseRepository):
 
         include_file_path = self._file_path_column_available
         file_path = _normalize_file_path(config.file_path) if include_file_path else None
+        include_scanner = self._scanner_columns_available
+        scanner_profile_json = _serialize_optional_mapping(config.scanner_profile)
+        scanner_schedule_json = _serialize_optional_mapping(config.scanner_schedule)
+        child_strategy_type = (
+            (config.child_strategy_type or "").strip() or None
+        )
+        child_parameters_json = _serialize_parameters(config.child_parameters or {})
+        max_children = _coerce_optional_int(config.max_children)
+        selection_limit = _coerce_optional_int(config.selection_limit)
 
         assignments = [
             "strategy_type = ?",
@@ -449,6 +579,27 @@ class StrategyRepository(BaseRepository):
         if include_file_path:
             assignments.append("file_path = ?")
             parameters.append(file_path)
+        if include_scanner:
+            assignments.extend(
+                [
+                    "scanner_profile = ?",
+                    "scanner_schedule = ?",
+                    "child_strategy_type = ?",
+                    "child_parameters = ?",
+                    "max_children = ?",
+                    "selection_limit = ?",
+                ]
+            )
+            parameters.extend(
+                [
+                    scanner_profile_json,
+                    scanner_schedule_json,
+                    child_strategy_type,
+                    child_parameters_json,
+                    max_children,
+                    selection_limit,
+                ]
+            )
         assignments.extend(
             [
                 "enabled = ?",
@@ -496,6 +647,27 @@ class StrategyRepository(BaseRepository):
             if include_file_path:
                 columns.append("file_path")
                 values.append(file_path)
+            if include_scanner:
+                columns.extend(
+                    [
+                        "scanner_profile",
+                        "scanner_schedule",
+                        "child_strategy_type",
+                        "child_parameters",
+                        "max_children",
+                        "selection_limit",
+                    ]
+                )
+                values.extend(
+                    [
+                        scanner_profile_json,
+                        scanner_schedule_json,
+                        child_strategy_type,
+                        child_parameters_json,
+                        max_children,
+                        selection_limit,
+                    ]
+                )
             columns.extend(
                 [
                     "enabled",
@@ -612,10 +784,16 @@ class StrategyRepository(BaseRepository):
         data_source = _normalize_optional_str(data.get("data_source"))
         trigger_count = _coerce_int_default(data.get("trigger_count"), default=0)
         last_triggered_at = _deserialize_optional_datetime(data.get("last_triggered_at"))
+        scanner_profile = _deserialize_mapping(data.get("scanner_profile"))
+        scanner_schedule = _deserialize_mapping(data.get("scanner_schedule"))
+        child_strategy_type = _normalize_optional_str(data.get("child_strategy_type"))
+        child_parameters = _deserialize_parameters(data.get("child_parameters"))
+        max_children = _coerce_optional_int(data.get("max_children"))
+        selection_limit = _coerce_optional_int(data.get("selection_limit"))
         identifier = _coerce_optional_int(data.get("id"))
         if identifier is None:  # pragma: no cover - legacy rows without numeric id
             identifier = _coerce_int_default(data.get("db_id"), default=0)
-        
+
         return StrategyRecord(
             id=int(identifier),
             strategy_type=str(data.get("strategy_type")),
@@ -626,6 +804,12 @@ class StrategyRepository(BaseRepository):
             enabled=bool(data.get("enabled", 0)),
             parameters=parameters,
             schedule=schedule,
+            scanner_profile=scanner_profile,
+            scanner_schedule=scanner_schedule,
+            child_strategy_type=child_strategy_type,
+            child_parameters=child_parameters,
+            max_children=max_children,
+            selection_limit=selection_limit,
             primary_symbol=primary_symbol,
             data_source=data_source,
             trigger_count=trigger_count,
