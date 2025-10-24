@@ -12,7 +12,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Mapping, TYPE_CHECKING
+from typing import Any, Awaitable, Callable, Mapping, TYPE_CHECKING
 
 from .discovery import discover_strategy_templates
 from .metrics import (
@@ -41,6 +41,13 @@ from .orders_client import AsyncOrdersClient, OrderSubmissionRequest, StrategyOr
 from .types import StrategyIdentifier, normalize_strategy_identifier
 
 from ..app_logging.config import LoggingConfig
+from ..data_layer import (
+    DataSourceManagerProtocol,
+    RedisDataLayerManager,
+    is_unified_mode,
+    reset_data_source_manager,
+    set_data_source_manager,
+)
 from ..redis_client.manager import RedisClientManager
 from ..redis_client.pubsub import PubSubChannel
 from ..common.market_data.bootstrap import (
@@ -49,7 +56,7 @@ from ..common.market_data.bootstrap import (
     SubscriptionReleaseResult,
 )
 from ..common.market_data.metrics import SubscriptionHealthMetrics
-from ..server.market_data import MarketDataServiceUnavailable
+from ..server.market_data import MarketDataServiceClient, MarketDataServiceUnavailable
 from ..orders.models import OrderSide, OrderType
 from ..risk.strategy_manager import (
     StopHandler,
@@ -710,6 +717,7 @@ class StrategyServiceResources:
     risk_repository: StrategyRiskSettingsRepository | None = None
     redis_manager: RedisClientManager | None = None
     pubsub_channel: PubSubChannel | None = None
+    data_layer_manager: DataSourceManagerProtocol | None = None
     logging_config: LoggingConfig | None = None
     runtime_telemetry: DomRuntimeTelemetryService | None = None
     market_data_bootstrapper: MarketDataSubscriptionBootstrapper | None = None
@@ -886,6 +894,7 @@ class StrategyServiceResources:
             self.runner_factory = lambda manager: StrategyRunner(
                 manager, order_handler=handler
             )
+        self.ensure_data_layer_manager(settings)
         self.refresh_templates()
         self._ensure_dom_service()
         active_settings = settings or self._settings
@@ -1242,8 +1251,82 @@ class StrategyServiceResources:
         if not updates:
             return
         self.shared_dependencies.update(updates)
+        self.ensure_data_layer_manager(self._settings)
         self._ensure_dom_service()
         self.manager.set_shared_dependencies(**self.shared_dependencies)
+
+    def ensure_data_layer_manager(
+        self, settings: "StrategyServiceSettings | None" = None
+    ) -> None:
+        """Ensure the unified data-layer manager is initialised when required."""
+
+        if settings is None:
+            settings = self._settings
+        if not is_unified_mode():
+            self.shared_dependencies.pop("data_layer_manager", None)
+            self.data_layer_manager = None
+            reset_data_source_manager()
+            return
+
+        redis_manager = self.redis_manager
+        if redis_manager is None:
+            self.shared_dependencies.pop("data_layer_manager", None)
+            reset_data_source_manager()
+            return
+
+        pubsub = self.pubsub_channel
+        if pubsub is None:
+            pubsub = PubSubChannel(redis_manager)
+            self.pubsub_channel = pubsub
+
+        base_url: str | None = None
+        timeout: Any | None = None
+        resolver: Callable[[], Awaitable[str | None]] | None = None
+        if settings is not None:
+            base_url = getattr(settings, "market_data_rest_base_url", None)
+            timeout = getattr(settings, "market_data_rest_timeout", None)
+
+        bootstrap_client = None
+        if self.market_data_bootstrapper is not None:
+            bootstrap_client = getattr(self.market_data_bootstrapper, "_client", None)
+        if isinstance(bootstrap_client, MarketDataServiceClient):
+            if not base_url:
+                base_url = getattr(bootstrap_client, "_base_url", None)
+            resolver = getattr(bootstrap_client, "_base_url_resolver", resolver)
+            if timeout is None:
+                timeout = getattr(bootstrap_client, "_timeout", None)
+
+        base_url_text = base_url.strip() if isinstance(base_url, str) else None
+        timeout_value = timeout if timeout is not None else 20.0
+        manager = self.data_layer_manager
+
+        if manager is None:
+            if not base_url_text and resolver is None:
+                self.shared_dependencies.pop("data_layer_manager", None)
+                reset_data_source_manager()
+                return
+            client = MarketDataServiceClient(base_url_text or "", timeout=timeout_value)
+            if resolver is not None:
+                client.set_base_url_resolver(resolver)
+            manager = RedisDataLayerManager(
+                redis_manager,
+                market_data_client=client,
+                pubsub=pubsub,
+            )
+            self.data_layer_manager = manager
+        else:
+            if resolver is not None:
+                setter = getattr(manager, "set_base_url_resolver", None)
+                if callable(setter):
+                    try:
+                        setter(resolver)
+                    except Exception:  # pragma: no cover - defensive bridge
+                        LOGGER.debug(
+                            "Failed to update data layer base URL resolver", exc_info=True
+                        )
+
+        self.shared_dependencies["data_layer_manager"] = manager
+        set_data_source_manager(manager)
 
     async def load_persisted_strategies(self) -> list[str]:
         """Load strategy configurations from the repository and register them."""

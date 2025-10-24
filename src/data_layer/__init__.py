@@ -11,6 +11,7 @@ __all__ = [
     "DataLayerMode",
     "DataSourceError",
     "DataSourceManagerProtocol",
+    "RedisDataLayerManager",
     "DataSubscriptionRequest",
     "DataSubscriptionToken",
     "EventBusProtocol",
@@ -158,3 +159,11 @@ def is_legacy_mode(mode: DataLayerMode | None = None) -> bool:
 
     mode = mode if mode is not None else get_data_layer_mode()
     return mode == "legacy"
+
+
+def __getattr__(name: str) -> Any:
+    if name == "RedisDataLayerManager":
+        from .redis_manager import RedisDataLayerManager
+
+        return RedisDataLayerManager
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
