@@ -1392,6 +1392,29 @@ const dependenciesFactory = () => {
     runnerStatus: { ready: true, reason: '执行引擎在线' }
   };
 
+  const assertKlineRuntimeMarkup = (normalizedMarkup: string, scenarioLabel: string) => {
+    assert(
+      normalizedMarkup.includes('行情订阅'),
+      `${scenarioLabel}应渲染行情订阅阶段标题`
+    );
+    assert(
+      normalizedMarkup.includes('阶段日志'),
+      `${scenarioLabel}应包含阶段日志标题`
+    );
+    assert(
+      normalizedMarkup.includes('Aggregated 240 bars'),
+      `${scenarioLabel}应显示批量聚合阶段日志`
+    );
+    assert(
+      !normalizedMarkup.includes('Receiving Data'),
+      `${scenarioLabel}应隐藏 DOM 运行指标`
+    );
+    assert(
+      normalizedMarkup.includes('Reconnects') && normalizedMarkup.includes('2'),
+      `${scenarioLabel}应渲染阶段指标内容`
+    );
+  };
+
   const klineDetail: StrategyDetailSummary = {
     id: klineId,
     name: 'Kline Alpha',
@@ -1430,26 +1453,61 @@ const dependenciesFactory = () => {
     </Provider>
   );
   const normalizedKlineMarkup = klineMarkup.replace(/\s+/g, ' ');
-  assert(
-    normalizedKlineMarkup.includes('行情订阅'),
-    'K线运行视图应渲染行情订阅阶段标题'
+  assertKlineRuntimeMarkup(normalizedKlineMarkup, 'K线运行视图');
+
+  const meanReversionStore = configureStore({
+    reducer: {
+      strategies: strategiesReducer
+    }
+  });
+
+  const meanReversionId = 'mean-reversion-alpha';
+  const meanReversionStrategy: StrategyItem = {
+    ...klineStrategy,
+    id: meanReversionId,
+    name: 'Mean Reversion Alpha',
+    templateId: 'mean_reversion'
+  };
+
+  const meanReversionDetail: StrategyDetailSummary = {
+    ...klineDetail,
+    id: meanReversionId,
+    name: 'Mean Reversion Alpha',
+    strategyType: 'mean_reversion'
+  };
+
+  const meanReversionRisk: StrategyRiskSettings = {
+    strategyId: meanReversionId,
+    forbidPyramiding: false,
+    notifyOnBreach: false
+  };
+
+  meanReversionStore.dispatch(setStrategies([meanReversionStrategy]));
+  meanReversionStore.dispatch(selectStrategy(meanReversionId));
+  meanReversionStore.dispatch({
+    type: loadStrategyDetail.fulfilled.type,
+    payload: {
+      id: meanReversionId,
+      detail: meanReversionDetail,
+      runtime: { ...klineRuntime, strategyId: meanReversionId },
+      risk: meanReversionRisk
+    }
+  });
+
+  const meanReversionState = meanReversionStore.getState();
+  const meanReversionMarkup = renderToString(
+    <Provider store={meanReversionStore as unknown as AppStore}>
+      <StrategyDetailPanel
+        strategy={meanReversionState.strategies.items[0] ?? null}
+        metrics={null}
+        performance={null}
+        fallbackMode={meanReversionState.strategies.fallbackMode}
+      />
+    </Provider>
   );
-  assert(
-    normalizedKlineMarkup.includes('阶段日志'),
-    'K线运行视图应包含阶段日志标题'
-  );
-  assert(
-    normalizedKlineMarkup.includes('Aggregated 240 bars'),
-    'K线运行视图应显示批量聚合阶段日志'
-  );
-  assert(
-    !normalizedKlineMarkup.includes('Receiving Data'),
-    'K线运行视图应隐藏 DOM 运行指标'
-  );
-  assert(
-    normalizedKlineMarkup.includes('Reconnects') && normalizedKlineMarkup.includes('2'),
-    'K线运行视图应渲染阶段指标内容'
-  );
+
+  const normalizedMeanReversionMarkup = meanReversionMarkup.replace(/\s+/g, ' ');
+  assertKlineRuntimeMarkup(normalizedMeanReversionMarkup, '均值回归模板视图');
 
   console.log('Strategy detail panel realtime UI test passed');
 })();
