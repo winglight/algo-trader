@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, ClassVar, Mapping
 
+from src.dom import DomSymbolConfig
+from src.server.market_data import MarketDataServiceError, MarketDataServiceUnavailable
 from src.strategy.base import BaseStrategy, StrategyError
 from src.strategy.runtime import DomRuntimeTelemetryService
 from src.strategy.types import StrategyIdentifier
@@ -20,6 +23,133 @@ except Exception:  # pragma: no cover - fallback when redis client unavailable
 _Dispatcher = Callable[[Mapping[str, Any]], Awaitable[None]]
 
 
+class DomServiceSubscriptionMixin:
+    """Shared helpers for managing DOM service symbol subscriptions."""
+
+    _dom_service: Any | None
+    _dom_subscription_active: bool
+    _dom_subscription_retry_attempts: int
+    _dom_subscription_symbol: str | None
+    _dom_subscription_depth_levels: int | None
+    _dom_subscription_metadata_tag: str | None
+    _dom_subscription_metadata: Mapping[str, Any] | None
+
+    def _dom_subscription_reset_state(self) -> None:
+        self._dom_subscription_active = False
+        self._dom_subscription_retry_attempts = 0
+        self._dom_subscription_symbol = None
+        self._dom_subscription_depth_levels = None
+        self._dom_subscription_metadata_tag = None
+        self._dom_subscription_metadata = None
+
+    # ------------------------------------------------------------------
+    def start_dom_subscription(
+        self,
+        *,
+        symbol: str,
+        depth_levels: int,
+        metadata_tag: str | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> None:
+        """Kick off DOM service subscription initialisation with retries."""
+
+        self._dom_subscription_symbol = symbol or None
+        self._dom_subscription_depth_levels = depth_levels
+        self._dom_subscription_metadata_tag = metadata_tag
+        self._dom_subscription_metadata = dict(metadata or {}) or None
+        self._dom_subscription_active = False
+        self._dom_subscription_retry_attempts = 0
+
+        if not symbol or self._dom_service is None:
+            return
+
+        self._dom_submit_async(self._dom_ensure_subscription())
+
+    # ------------------------------------------------------------------
+    def stop_dom_subscription(self, *, symbol: str | None = None) -> None:
+        """Stop the active DOM service subscription if possible."""
+
+        target_symbol = symbol or self._dom_subscription_symbol
+        service = self._dom_service
+        self._dom_subscription_active = False
+        self._dom_subscription_retry_attempts = 0
+        self._dom_subscription_symbol = None
+        self._dom_subscription_depth_levels = None
+        self._dom_subscription_metadata_tag = None
+        self._dom_subscription_metadata = None
+
+        if service is None or not target_symbol:
+            return
+
+        stop_result = service.stop_symbol(target_symbol)
+        if inspect.isawaitable(stop_result):
+            self._dom_submit_async(stop_result)
+
+    # ------------------------------------------------------------------
+    def _dom_submit_async(self, coro: Awaitable[Any]) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            asyncio.run(coro)
+        else:
+            loop.create_task(coro)
+
+    # ------------------------------------------------------------------
+    async def _dom_create_subscription(self) -> None:
+        symbol = self._dom_subscription_symbol
+        depth_levels = self._dom_subscription_depth_levels
+        service = self._dom_service
+        if service is None or not symbol or depth_levels is None:
+            return
+        if hasattr(service, "is_running") and callable(service.is_running):
+            if not service.is_running():
+                await service.start()
+        metadata: dict[str, Any] = {}
+        if self._dom_subscription_metadata is not None:
+            metadata.update(self._dom_subscription_metadata)
+        metadata_tag = self._dom_subscription_metadata_tag
+        if metadata_tag and "strategy" not in metadata:
+            metadata["strategy"] = metadata_tag
+        config = DomSymbolConfig(
+            symbol=symbol,
+            depth_levels=int(depth_levels),
+            metadata=metadata or None,
+        )
+        await service.start_symbol(config)
+
+    # ------------------------------------------------------------------
+    async def _dom_ensure_subscription(self) -> None:
+        if not getattr(self, "active", False):
+            return
+        service = self._dom_service
+        symbol = self._dom_subscription_symbol
+        if service is None or not symbol or self._dom_subscription_depth_levels is None:
+            return
+        try:
+            await self._dom_create_subscription()
+        except (MarketDataServiceUnavailable, MarketDataServiceError) as exc:
+            self._dom_subscription_active = False
+            if not getattr(self, "active", False):
+                return
+            if symbol != self._dom_subscription_symbol:
+                return
+            attempt = self._dom_subscription_retry_attempts + 1
+            self._dom_subscription_retry_attempts = attempt
+            delay = min(60.0, 2.0 ** (attempt - 1))
+            self.logger.warning(
+                "Failed to initialise DOM subscription for %s: %s. Retrying in %.1fs",
+                symbol,
+                exc,
+                delay,
+            )
+            await asyncio.sleep(delay)
+            if getattr(self, "active", False) and symbol == self._dom_subscription_symbol:
+                self._dom_submit_async(self._dom_ensure_subscription())
+        else:
+            self._dom_subscription_active = True
+            self._dom_subscription_retry_attempts = 0
+
+
 def _coerce_float(value: Any) -> float:
     try:
         return float(value)
@@ -28,13 +158,15 @@ def _coerce_float(value: Any) -> float:
 
 
 @dataclass
-class DOMSubscriptionStrategy(BaseStrategy):
+class DOMSubscriptionStrategy(DomServiceSubscriptionMixin, BaseStrategy):
     """Base strategy that subscribes to Redis DOM snapshots and emits events."""
 
     symbol: str = ""
     subscription_id: str | None = None
     dom_channel: str = "market.dom"
     redis_channel_prefix: str | None = None
+    depth_levels: int = 10
+    dom_metadata_tag: str | None = None
 
     strategy_type: ClassVar[str] = "DOMSubscriptionStrategy"
     parameter_definitions: ClassVar[Mapping[str, Mapping[str, Any]]] = {
@@ -61,12 +193,26 @@ class DOMSubscriptionStrategy(BaseStrategy):
             "default": "",
             "description": "Optional prefix applied to the configured DOM channel.",
         },
+        "depth_levels": {
+            "type": "int",
+            "default": 10,
+            "min": 1,
+            "description": "Depth levels requested from the DOM service when subscribing.",
+        },
+        "dom_metadata_tag": {
+            "type": "str",
+            "allow_null": True,
+            "default": None,
+            "description": "Optional identifier inserted into DOM service subscription metadata.",
+        },
     }
     default_parameters: ClassVar[Mapping[str, Any]] = {
         "symbol": "",
         "subscription_id": None,
         "dom_channel": "market.dom",
         "redis_channel_prefix": "",
+        "depth_levels": 10,
+        "dom_metadata_tag": None,
     }
 
     _pubsub: PubSubChannel | None = field(default=None, init=False, repr=False)
@@ -81,6 +227,19 @@ class DOMSubscriptionStrategy(BaseStrategy):
         default=None, init=False, repr=False
     )
     _last_runtime_status: str | None = field(default=None, init=False, repr=False)
+    _dom_service: Any | None = field(default=None, init=False, repr=False)
+    _dom_subscription_active: bool = field(default=False, init=False, repr=False)
+    _dom_subscription_retry_attempts: int = field(default=0, init=False, repr=False)
+    _dom_subscription_symbol: str | None = field(default=None, init=False, repr=False)
+    _dom_subscription_depth_levels: int | None = field(
+        default=None, init=False, repr=False
+    )
+    _dom_subscription_metadata_tag: str | None = field(
+        default=None, init=False, repr=False
+    )
+    _dom_subscription_metadata: Mapping[str, Any] | None = field(
+        default=None, init=False, repr=False
+    )
 
     def __post_init__(self) -> None:  # noqa: D401 - defer to parent docstring
         super().__post_init__()
@@ -91,6 +250,10 @@ class DOMSubscriptionStrategy(BaseStrategy):
                 setattr(self, name, default)
         if self.symbol:
             self.symbol = self.symbol.upper()
+        self.depth_levels = max(1, int(self.depth_levels or 0))
+        if self.dom_metadata_tag is not None:
+            text = str(self.dom_metadata_tag).strip()
+            self.dom_metadata_tag = text or None
         if not self.subscription_id and self.symbol:
             self.subscription_id = self.symbol
 
@@ -102,6 +265,16 @@ class DOMSubscriptionStrategy(BaseStrategy):
             if isinstance(value, str):
                 return value.strip().upper()
             return str(value).upper()
+        if name == "dom_metadata_tag":
+            if value is None:
+                return None
+            return str(value).strip() or None
+        if name == "depth_levels":
+            try:
+                parsed = int(value)
+            except (TypeError, ValueError):
+                return 1
+            return max(1, parsed)
         return super()._normalise_parameter_value(name, value)
 
     # ------------------------------------------------------------------
@@ -111,6 +284,7 @@ class DOMSubscriptionStrategy(BaseStrategy):
         pubsub: PubSubChannel | None = None,
         event_dispatcher: Callable[[str, Mapping[str, Any]], Awaitable[None]] | None = None,
         runtime_telemetry: DomRuntimeTelemetryService | None = None,
+        dom_service: Any | None = None,
         **dependencies: Any,
     ) -> None:
         """Inject Redis pubsub and event dispatcher dependencies."""
@@ -126,6 +300,8 @@ class DOMSubscriptionStrategy(BaseStrategy):
             self._dispatch_event = _dispatch
         if runtime_telemetry is not None:
             self.runtime_telemetry = runtime_telemetry
+        if dom_service is not None:
+            self._dom_service = dom_service
 
     # ------------------------------------------------------------------
     def start(self) -> bool:
@@ -144,6 +320,13 @@ class DOMSubscriptionStrategy(BaseStrategy):
             self.logger.warning(message)
             raise StrategyError(message)
         self._telemetry_start_session()
+        if self.symbol and self._dom_service is not None:
+            metadata_tag = self.dom_metadata_tag or self.name
+            self.start_dom_subscription(
+                symbol=self.symbol,
+                depth_levels=self.depth_levels,
+                metadata_tag=metadata_tag,
+            )
         loop = asyncio.get_running_loop()
         self._listener_task = loop.create_task(
             self._run_listener(), name=f"{self.name}-dom-listener"
@@ -155,6 +338,8 @@ class DOMSubscriptionStrategy(BaseStrategy):
         stopped = super().stop()
         if stopped:
             self._cancel_listener()
+            if self._dom_service is not None and self.symbol:
+                self.stop_dom_subscription(symbol=self.symbol)
             self._telemetry_stop_session("DOM subscription stopped")
         return stopped
 
