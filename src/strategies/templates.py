@@ -16,13 +16,10 @@ from src.strategy.runtime import DomRuntimeTelemetryService
 from src.strategy.types import StrategyIdentifier
 from src.market_data.dom_metrics import DOMAnalyticsProcessor
 
-from src.dom import DomSymbolConfig
 from src.orders.models import OrderSide
 from src.risk.engine import OrderEvaluationContext, RiskDecision
-from src.server.market_data import MarketDataServiceError, MarketDataServiceUnavailable
-
 from .candle import CandleSubscriptionStrategy
-from .dom import DOMSubscriptionStrategy
+from .dom import DOMSubscriptionStrategy, DomServiceSubscriptionMixin
 
 try:  # pragma: no cover - optional dependency wiring
     from src.dom.service import DomSnapshot
@@ -145,7 +142,7 @@ class StrategyTemplate(BaseStrategy):
 
 
 @dataclass
-class DomStructureStrategy(StrategyTemplate):
+class DomStructureStrategy(DomServiceSubscriptionMixin, StrategyTemplate):
     """Structure-aware DOM strategy orchestrated via the DOM service."""
 
     name: str = "DOM Structure Strategy"
@@ -365,8 +362,18 @@ class DomStructureStrategy(StrategyTemplate):
     _listener_remove: Callable[[], None] | None = field(
         default=None, init=False, repr=False
     )
-    _subscription_active: bool = field(default=False, init=False, repr=False)
-    _subscription_retry_attempts: int = field(default=0, init=False, repr=False)
+    _dom_subscription_active: bool = field(default=False, init=False, repr=False)
+    _dom_subscription_retry_attempts: int = field(default=0, init=False, repr=False)
+    _dom_subscription_symbol: str | None = field(default=None, init=False, repr=False)
+    _dom_subscription_depth_levels: int | None = field(
+        default=None, init=False, repr=False
+    )
+    _dom_subscription_metadata_tag: str | None = field(
+        default=None, init=False, repr=False
+    )
+    _dom_subscription_metadata: Mapping[str, Any] | None = field(
+        default=None, init=False, repr=False
+    )
     _structure_window: Deque[tuple[float, float]] = field(
         default_factory=deque, init=False, repr=False
     )
@@ -474,9 +481,11 @@ class DomStructureStrategy(StrategyTemplate):
         self._listener_remove = self._dom_service.register_listener(
             self._on_dom_snapshot
         )
-        self._subscription_active = False
-        self._subscription_retry_attempts = 0
-        self._submit_async(self._ensure_subscription())
+        self.start_dom_subscription(
+            symbol=self.symbol,
+            depth_levels=self.depth_levels,
+            metadata_tag=self.name,
+        )
         return True
 
     # ------------------------------------------------------------------
@@ -485,10 +494,7 @@ class DomStructureStrategy(StrategyTemplate):
         if not stopped:
             return False
         self._teardown_listener()
-        if self._subscription_active and self._dom_service is not None:
-            self._submit_async(self._dom_service.stop_symbol(self.symbol))
-            self._subscription_active = False
-        self._subscription_retry_attempts = 0
+        self.stop_dom_subscription()
         self._telemetry_stop_session("DOM structure strategy stopped")
         return True
 
@@ -872,53 +878,6 @@ class DomStructureStrategy(StrategyTemplate):
             "Generated %d order(s) from DOM signals", len(orders)
         )
         return orders
-
-    # ------------------------------------------------------------------
-    def _submit_async(self, coro: Awaitable[Any]) -> None:
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            asyncio.run(coro)
-        else:
-            loop.create_task(coro)
-
-    # ------------------------------------------------------------------
-    async def _create_dom_subscription(self) -> None:
-        assert self._dom_service is not None
-        if not self._dom_service.is_running():
-            await self._dom_service.start()
-        config = DomSymbolConfig(
-            symbol=self.symbol,
-            depth_levels=self.depth_levels,
-            metadata={"strategy": self.name},
-        )
-        await self._dom_service.start_symbol(config)
-
-    # ------------------------------------------------------------------
-    async def _ensure_subscription(self) -> None:
-        if not self.active:
-            return
-        try:
-            await self._create_dom_subscription()
-        except (MarketDataServiceUnavailable, MarketDataServiceError) as exc:
-            self._subscription_active = False
-            if not self.active:
-                return
-            attempt = self._subscription_retry_attempts + 1
-            self._subscription_retry_attempts = attempt
-            delay = min(60.0, 2.0 ** (attempt - 1))
-            self.logger.warning(
-                "Failed to initialise DOM subscription for %s: %s. Retrying in %.1fs",
-                self.symbol,
-                exc,
-                delay,
-            )
-            await asyncio.sleep(delay)
-            if self.active:
-                self._submit_async(self._ensure_subscription())
-        else:
-            self._subscription_active = True
-            self._subscription_retry_attempts = 0
 
     # ------------------------------------------------------------------
     def _teardown_listener(self) -> None:

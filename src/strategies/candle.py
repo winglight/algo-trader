@@ -140,6 +140,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         default=None, init=False, repr=False
     )
     _use_unified_data: bool = field(default=False, init=False, repr=False)
+    _history_backfill_failed: bool = field(default=False, init=False, repr=False)
     runtime_telemetry: DomRuntimeTelemetryService | None = field(
         default=None, init=False, repr=False
     )
@@ -220,6 +221,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         self._current_candle = None
         self._last_event_ts = None
         self._reset_runtime_counters()
+        self._history_backfill_failed = False
         try:
             self._loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -295,16 +297,25 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 )
                 self._ensure_unified_subscription()
                 self._cancel_retry_thread()
-                self._telemetry_set_phase_status(
-                    self._PHASE_SUBSCRIPTION,
-                    status="connected",
-                    status_code="subscribed",
-                )
-                self._telemetry_log(
-                    "Unified candle subscription established",
-                    level="INFO",
-                    tone="neutral",
-                )
+                if self._history_backfill_failed:
+                    self._telemetry_log(
+                        "Unified candle subscription continuing without historical backfill",
+                        level="WARN",
+                        tone="warning",
+                        phase=self._PHASE_SUBSCRIPTION,
+                        deduplicate=False,
+                    )
+                else:
+                    self._telemetry_set_phase_status(
+                        self._PHASE_SUBSCRIPTION,
+                        status="connected",
+                        status_code="subscribed",
+                    )
+                    self._telemetry_log(
+                        "Unified candle subscription established",
+                        level="INFO",
+                        tone="neutral",
+                    )
             except DataSourceError as exc:
                 if self._is_connection_unavailable_error(exc):
                     self.logger.warning(
@@ -701,7 +712,34 @@ class CandleSubscriptionStrategy(BaseStrategy):
             interval=self.interval,
             options={"interval": self.interval},
         )
-        history = self._run_coro(manager.history(request))
+        history: Sequence[Mapping[str, Any]] | None = None
+        try:
+            history = self._run_coro(manager.history(request))
+        except DataSourceError as exc:
+            self._history_backfill_failed = True
+            self.logger.warning(
+                "Unified candle history unavailable for symbol=%s interval=%s: %s",
+                self.symbol,
+                self.interval,
+                exc,
+            )
+            self._telemetry_set_phase_status(
+                self._PHASE_SUBSCRIPTION,
+                status="warning",
+                status_code="historical_backfill_unavailable",
+                status_details={
+                    "message": "Historical backfill unavailable; awaiting live bars",
+                    "reason": str(exc),
+                },
+            )
+            self._telemetry_log(
+                "Historical backfill unavailable; awaiting live bars",
+                level="WARN",
+                tone="warning",
+                phase=self._PHASE_SUBSCRIPTION,
+                deduplicate=False,
+            )
+            history = []
         if history:
             with self._candles_lock:
                 self._candles.clear()
@@ -717,6 +755,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     normalised = self._normalise_candle(candle, is_closed=True)
                     if normalised is not None:
                         self._candles.append(normalised)
+            self._history_backfill_failed = False
         self._data_layer_subscription = self._run_coro(manager.subscribe(request))
         pattern = f"market.bar.{self.interval}"
         token = manager.event_bus.subscribe(pattern, self._handle_candle_event)
@@ -768,6 +807,21 @@ class CandleSubscriptionStrategy(BaseStrategy):
         symbol = (payload.get("symbol") or envelope.symbol or "").upper()
         if symbol != self.symbol:
             return
+
+        if self._history_backfill_failed:
+            self._history_backfill_failed = False
+            self._telemetry_set_phase_status(
+                self._PHASE_SUBSCRIPTION,
+                status="connected",
+                status_code="subscribed",
+            )
+            self._telemetry_log(
+                "Unified candle subscription established from live stream",
+                level="INFO",
+                tone="positive",
+                phase=self._PHASE_SUBSCRIPTION,
+                deduplicate=False,
+            )
 
         candidate: Mapping[str, Any]
         bar_payload = payload.get("bar")
