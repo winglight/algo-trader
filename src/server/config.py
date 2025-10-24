@@ -157,6 +157,8 @@ class AppSettings:
     strategy_service_url: str | None = None
     strategy_request_timeout: float = 5.0
     strategy_long_request_timeout: float = 30.0
+    strategy_scanner_children_channel: str = "scanner_children"
+    strategy_scanner_results_channel: str = "scanner_results"
     optimizer_service_url: str | None = None
     optimizer_request_timeout: float = 5.0
     risk_defaults: RiskDefaults = field(default_factory=RiskDefaults)
@@ -245,6 +247,16 @@ class AppSettings:
         websocket_channels.add("strategy.metric")
         channel_mappings.setdefault("strategy.status", "strategy.status")
         channel_mappings.setdefault("strategy.metric", "strategy.metric")
+        if self.strategy_scanner_children_channel:
+            websocket_channels.add(self.strategy_scanner_children_channel)
+            channel_mappings.setdefault(
+                self.strategy_scanner_children_channel, "scanner_children"
+            )
+        if self.strategy_scanner_results_channel:
+            websocket_channels.add(self.strategy_scanner_results_channel)
+            channel_mappings.setdefault(
+                self.strategy_scanner_results_channel, "scanner_results"
+            )
 
         websocket_channels.add("services.status")
         channel_mappings.setdefault("services.status", "services.status")
@@ -737,6 +749,14 @@ def load_app_settings(
         env.get("STRATEGY_SERVICE_LONG_TIMEOUT"),
         defaults.strategy_long_request_timeout,
     )
+    strategy_scanner_children_channel = _coerce_str(
+        env.get("STRATEGY_SCANNER_CHILDREN_CHANNEL"),
+        defaults.strategy_scanner_children_channel,
+    )
+    strategy_scanner_results_channel = _coerce_str(
+        env.get("STRATEGY_SCANNER_RESULTS_CHANNEL"),
+        defaults.strategy_scanner_results_channel,
+    )
     optimizer_fallback = env.get("OPTIMIZER_SERVICE_URL") or None
     optimizer_service_url = _service_url_from_discovery(
         "optimizer", discovered_services, optimizer_fallback
@@ -883,6 +903,8 @@ def load_app_settings(
         strategy_service_url=strategy_service_url,
         strategy_request_timeout=strategy_request_timeout,
         strategy_long_request_timeout=strategy_long_request_timeout,
+        strategy_scanner_children_channel=strategy_scanner_children_channel,
+        strategy_scanner_results_channel=strategy_scanner_results_channel,
         optimizer_service_url=optimizer_service_url,
         optimizer_request_timeout=optimizer_request_timeout,
         risk_defaults=risk_defaults,

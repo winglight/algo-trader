@@ -10,6 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..security import AuthenticatedUser, get_current_user
 from ..strategy import (
+    ScannerChildrenResponse,
+    ScannerSummaryResponse,
     StrategyDetailResponse,
     StrategyFileList,
     StrategyListResponse,
@@ -207,6 +209,88 @@ class StrategyRiskSettingsRequest(BaseModel):
             if name not in self.model_fields_set:
                 continue
             payload[field.alias or name] = getattr(self, name)
+        return payload
+
+
+class ScannerChildSelectionRequest(BaseModel):
+    """Payload describing a scanner selection to apply downstream."""
+
+    model_config = ConfigDict(extra="allow")
+
+    symbol: str = Field(..., description="Symbol selected by the scanner")
+    rank: int = Field(..., ge=0, description="Rank assigned by the scanner feed")
+    score: float | None = Field(
+        default=None, description="Optional score returned by the scanner",
+    )
+    contract_id: int | None = Field(
+        default=None, description="Optional contract identifier returned",
+    )
+    details: dict[str, Any] | None = Field(
+        default=None, description="Additional metadata associated with the selection",
+    )
+
+    def to_payload(self) -> dict[str, Any]:
+        payload = self.model_dump(exclude_none=True)
+        extra = getattr(self, "model_extra", None) or {}
+        if extra:
+            payload.update(extra)
+        return payload
+
+
+class ScannerChildrenUpdateRequest(BaseModel):
+    """Payload accepted when synchronising scanner child strategies."""
+
+    model_config = ConfigDict(extra="allow")
+
+    selections: list[ScannerChildSelectionRequest] = Field(
+        default_factory=list,
+        description="Ordered collection of selections to activate",
+    )
+    metadata: dict[str, Any] | None = Field(
+        default=None,
+        description="Optional metadata applied to the parent hierarchy entry",
+    )
+
+    def to_payload(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "selections": [selection.to_payload() for selection in self.selections],
+        }
+        if self.metadata is not None:
+            payload["metadata"] = dict(self.metadata)
+        extra = getattr(self, "model_extra", None) or {}
+        if extra:
+            payload.update(extra)
+        return payload
+
+
+class ScannerProfileUpdateRequest(BaseModel):
+    """Payload accepted when updating a scanner subscription profile."""
+
+    model_config = ConfigDict(extra="allow")
+
+    instrument: str | None = Field(
+        default=None, description="Instrument type requested from the scanner",
+    )
+    location_code: str | None = Field(
+        default=None, description="Scanner location code to query",
+    )
+    scan_code: str | None = Field(
+        default=None, description="Scanner query code to execute",
+    )
+    number_of_rows: int | None = Field(
+        default=None,
+        ge=1,
+        description="Maximum number of rows to request from the scanner",
+    )
+    filters: dict[str, Any] | None = Field(
+        default=None, description="Optional filter overrides applied to the scanner",
+    )
+
+    def to_payload(self) -> dict[str, Any]:
+        payload = self.model_dump(exclude_unset=True)
+        extra = getattr(self, "model_extra", None) or {}
+        if extra:
+            payload.update(extra)
         return payload
 
 
@@ -445,6 +529,99 @@ async def update_strategy_summary(
     try:
         body = payload.to_payload()
         return await client.update_summary(strategy_id, body)
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get(
+    "/{strategy_id}/children",
+    response_model=ScannerChildrenResponse,
+    summary="List scanner child strategies",
+)
+async def get_scanner_children(
+    strategy_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> ScannerChildrenResponse:
+    client = _get_strategy_client(request)
+    try:
+        return await client.get_scanner_children(strategy_id)
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.post(
+    "/{strategy_id}/children",
+    response_model=ScannerChildrenResponse,
+    summary="Synchronise scanner child strategies",
+)
+async def sync_scanner_children(
+    strategy_id: str,
+    request: Request,
+    payload: ScannerChildrenUpdateRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> ScannerChildrenResponse:
+    client = _get_strategy_client(request)
+    try:
+        return await client.sync_scanner_children(
+            strategy_id, payload.to_payload()
+        )
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get(
+    "/{strategy_id}/scanner/summary",
+    response_model=ScannerSummaryResponse,
+    summary="Fetch latest scanner run summary",
+)
+async def get_scanner_summary(
+    strategy_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> ScannerSummaryResponse:
+    client = _get_strategy_client(request)
+    try:
+        return await client.get_scanner_summary(strategy_id)
+    except StrategyServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except StrategyServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.patch(
+    "/{strategy_id}/scanner/profile",
+    summary="Update scanner subscription profile",
+)
+async def update_scanner_profile(
+    strategy_id: str,
+    request: Request,
+    payload: ScannerProfileUpdateRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    client = _get_strategy_client(request)
+    try:
+        return await client.update_scanner_profile(
+            strategy_id, payload.to_payload()
+        )
     except StrategyServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -782,6 +959,58 @@ async def legacy_update_strategy_summary(
 ) -> dict[str, Any]:
     return await update_strategy_summary(
         strategy_id=strategy_id, request=request, payload=payload, user=user
+    )
+
+
+@legacy_router.get("/{strategy_id}/children")
+async def legacy_get_scanner_children(
+    strategy_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> ScannerChildrenResponse:
+    return await get_scanner_children(
+        strategy_id=strategy_id, request=request, user=user
+    )
+
+
+@legacy_router.post("/{strategy_id}/children")
+async def legacy_sync_scanner_children(
+    strategy_id: str,
+    request: Request,
+    payload: ScannerChildrenUpdateRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> ScannerChildrenResponse:
+    return await sync_scanner_children(
+        strategy_id=strategy_id,
+        request=request,
+        payload=payload,
+        user=user,
+    )
+
+
+@legacy_router.get("/{strategy_id}/scanner/summary")
+async def legacy_get_scanner_summary(
+    strategy_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> ScannerSummaryResponse:
+    return await get_scanner_summary(
+        strategy_id=strategy_id, request=request, user=user
+    )
+
+
+@legacy_router.patch("/{strategy_id}/scanner/profile")
+async def legacy_update_scanner_profile(
+    strategy_id: str,
+    request: Request,
+    payload: ScannerProfileUpdateRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await update_scanner_profile(
+        strategy_id=strategy_id,
+        request=request,
+        payload=payload,
+        user=user,
     )
 
 
