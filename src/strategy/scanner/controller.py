@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import time
 from typing import Any, Callable, Mapping, Sequence
 
 from ..base import BaseStrategy, StrategyError, StrategyManager, StrategyRegistrationError
@@ -35,6 +36,7 @@ class ChildStrategyController:
         risk_manager: StrategyRiskManager | None = None,
         logger: logging.Logger | None = None,
         event_publisher: Any | None = None,
+        monitor: Any | None = None,
     ) -> None:
         self._manager = strategy_manager
         self._registry = strategy_registry
@@ -49,6 +51,7 @@ class ChildStrategyController:
         if self._max_children is None and scanner_defaults is not None:
             self._max_children = getattr(scanner_defaults, "max_children", None)
         self._lock = asyncio.Lock()
+        self._monitor = monitor
 
     # ------------------------------------------------------------------
     @property
@@ -300,19 +303,36 @@ class ChildStrategyController:
     # ------------------------------------------------------------------
     async def _shutdown_child(self, child_slug: str) -> None:
         runner = await self._ensure_runner()
+        start = time.perf_counter()
+        success = True
+        failure_reason: str | None = None
         if runner is not None:
             try:
                 await runner.stop_strategy(child_slug)
             except StrategyError:
-                pass
+                success = False
+                failure_reason = "runner_stop_error"
         try:
             self._manager.unregister(child_slug)
         except StrategyRegistrationError:
-            pass
+            success = False
+            failure_reason = failure_reason or "unregister_failed"
         if self._hierarchy is not None:
             self._hierarchy.remove_child(child_slug)
         if self._risk_manager is not None:
             self._risk_manager.unregister_strategy(child_slug)
+        monitor = self._monitor
+        if monitor is not None:
+            duration = time.perf_counter() - start
+            try:
+                monitor.record_child_reclaim(
+                    child_slug,
+                    duration=duration,
+                    success=success,
+                    reason=failure_reason,
+                )
+            except Exception:  # pragma: no cover - defensive metrics path
+                self._logger.debug("Failed to record child reclamation metrics", exc_info=True)
 
     # ------------------------------------------------------------------
     def _register_hierarchy_child(

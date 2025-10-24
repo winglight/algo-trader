@@ -28,3 +28,22 @@
 - 若 Strategy 服务需与主程序共用 Redis，可在执行脚本前通过 `.env` 预设 `REDIS_URL` 确保输出一致。
 - 建议将最终 `.env.strategy` 纳入部署管道（systemd、Docker Compose、Kubernetes Secret 等），并与主程序共享的 `.env` 一并加载，确保 Redis 与 IB 连接参数一致。
 - 当新增策略指标或自定义统计周期时，同步更新 `STRATEGY_PERFORMANCE_PERIODS`，减少前端/服务端字段不一致的风险。
+
+## 5. IB 凭据注入与热更新
+- IB Gateway 的登录凭据建议由 Kubernetes Secret、HashiCorp Vault 或云厂商的密钥管理服务统一托管，再以环境变量形式注入容器。例如在 Secret 中维护 `IB_GATEWAY_USERNAME` / `IB_GATEWAY_PASSWORD`，并通过启动脚本写入 Gateway 容器需要的配置文件。
+- Strategy 服务自身仅依赖 `IB_GATEWAY_HOST`、`IB_GATEWAY_PORT`、`IB_CLIENT_ID` 等连接参数，不会持久化账号密码。更新凭据时的推荐流程为：
+  1. 更新 Secret 或外部密钥；
+  2. 重启 IB Gateway 容器或执行其支持的热加载命令；
+  3. 调用平台管理接口 `POST /services/strategy/restart`（或执行 `systemctl restart strategy-service`）使 Strategy 服务重新建立到 Gateway 的会话。
+- 若采用 systemd，请确保 `EnvironmentFile=` 指向的文件不包含明文密码，所有敏感字段通过 `Environment=` 或 `LoadCredential=` 引用 Secret，避免被意外写入日志。
+
+## 6. 调度与回收监控指标
+- Strategy 服务会在运行时构建 `StrategyServiceMonitor`，聚合以下指标并写入结构化日志：
+  - `scanner.scheduler.tick`：记录调度触发原因、耗时与是否成功，可据此计算调度成功率；
+  - `ib.api.call`：统计 `IBScannerClient.fetch_once` 与后续扩展操作的平均/最大延迟；
+  - `scanner.child.reclaim`：跟踪子策略回收耗时及失败原因。
+- 指标快照可以通过 `app.state.strategy_monitor.snapshot()` 直接在 FastAPI 应用内部获取，返回 `scheduler`、`ib_calls`、`child_reclaims` 三类数据的总次数、失败次数、平均值与最大值。
+- 建议在日志采集或 APM 平台中订阅上述事件，配置告警规则：
+  - 5 分钟内 `scanner.scheduler.tick` 失败率 > 5% 触发调度异常告警；
+  - `ib.api.call` P95 超过 2 秒时提示 IB API 响应缓慢；
+  - `scanner.child.reclaim` 单次耗时超过 30 秒或连续失败，提示回收线程卡死。

@@ -12,6 +12,7 @@ import {
 } from '@features/strategies/utils/dailyStats';
 import type { RequestStatus } from '@store/slices/strategiesSlice';
 import styles from './StrategyListCard.module.css';
+import { DOM_KEYWORDS, KLINE_KEYWORDS, includesKeyword } from './strategyKeywords';
 
 interface StrategyListCardProps {
   strategies: StrategyItem[];
@@ -25,9 +26,6 @@ interface StrategyListCardProps {
   onEdit: (strategyId: string) => void;
 }
 
-const DOM_KEYWORDS = ['dom', 'depth'];
-const CANDLE_KEYWORDS = ['candle', 'mean_reversion', 'kline', 'bar'];
-
 const statusBadge = (status: StrategyItem['status']) => {
   switch (status) {
     case 'running':
@@ -40,10 +38,6 @@ const statusBadge = (status: StrategyItem['status']) => {
     default:
       return { label: '已停止', className: `${styles.statusBadge} ${styles.statusStopped}` };
   }
-};
-
-const includesKeyword = (value: string, keywords: string[]) => {
-  return keywords.some((keyword) => value.includes(keyword));
 };
 
 const resolveSubscriptionType = (strategy: StrategyItem): 'D' | 'C' | null => {
@@ -71,7 +65,7 @@ const resolveSubscriptionType = (strategy: StrategyItem): 'D' | 'C' | null => {
     if (includesKeyword(normalized, DOM_KEYWORDS)) {
       return 'D';
     }
-    if (includesKeyword(normalized, CANDLE_KEYWORDS)) {
+    if (includesKeyword(normalized, KLINE_KEYWORDS)) {
       return 'C';
     }
   }
