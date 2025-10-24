@@ -21,6 +21,7 @@ from src.market_data import (
 from src.market_data.service import (
     _SubscriptionHandle,
     _infer_future_expiry,
+    _normalise_index_future_exchange,
     _format_ib_timestamp,
 )
 from src.ib.client import _build_realtime_price
@@ -401,6 +402,99 @@ def test_default_contract_factory_promotes_index_future_symbol(
     assert config.exchange == "GLOBEX"
     assert config.currency == "USD"
     assert contract.lastTradeDateOrContractMonth
+
+
+@pytest.mark.parametrize(
+    ("symbol", "exchange", "expected"),
+    (
+        ("M2K", "NYBOT", "GLOBEX"),
+        ("M2KZ4", "NYBOT", "GLOBEX"),
+        ("RTY", "NYBOT", "GLOBEX"),
+        ("ES", "CME", "GLOBEX"),
+        ("MNQ", "", "GLOBEX"),
+        ("YM", "CBOT", "ECBOT"),
+    ),
+)
+def test_normalise_index_future_exchange(symbol: str, exchange: str, expected: str) -> None:
+    assert _normalise_index_future_exchange(symbol, exchange) == expected
+
+
+@pytest.mark.anyio
+async def test_resolve_contract_retries_with_relaxed_future_contract(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {"MARKET_DATA_DEFAULT_FUTURE_EXCHANGE": "GLOBEX"}
+    )
+    service = MarketDataService(settings)
+    config = MarketDataSubscription(
+        symbol="MES",
+        exchange=None,
+        metadata={"multiplier": "5"},
+        enable_dom=False,
+        enable_ticker=False,
+        enable_bars=False,
+    )
+
+    qualified_contract = Future(
+        symbol="MES",
+        lastTradeDateOrContractMonth="202512",
+        exchange="GLOBEX",
+        currency="USD",
+    )
+    qualified_contract.conId = 123456
+
+    attempts: list[dict[str, Any]] = []
+
+    class DummyIBClient:
+        async def qualify_contract(self, candidate: Any) -> Any:
+            attempts.append(
+                {
+                    "expiry": getattr(candidate, "lastTradeDateOrContractMonth", None),
+                    "localSymbol": getattr(candidate, "localSymbol", None),
+                    "tradingClass": getattr(candidate, "tradingClass", None),
+                }
+            )
+            if len(attempts) == 1:
+                return None
+            return [qualified_contract]
+
+    service._ib_client = DummyIBClient()  # type: ignore[assignment]
+
+    contract = await service._resolve_contract(config)
+
+    assert contract is qualified_contract
+    assert config.contract is qualified_contract
+    assert contract.conId == 123456
+    assert attempts[0]["expiry"] == "20251219"
+    assert any(item["expiry"] == "202512" for item in attempts[1:])
+
+
+@pytest.mark.anyio
+async def test_resolve_contract_raises_when_ib_returns_no_candidates(
+    market_data_service_settings_factory,
+) -> None:
+    settings = market_data_service_settings_factory(
+        {"MARKET_DATA_DEFAULT_FUTURE_EXCHANGE": "GLOBEX"}
+    )
+    service = MarketDataService(settings)
+    config = MarketDataSubscription(
+        symbol="MES",
+        exchange="SMART",
+        metadata={"multiplier": "5"},
+        enable_dom=False,
+        enable_ticker=False,
+        enable_bars=False,
+    )
+
+    class DummyIBClient:
+        async def qualify_contract(self, _contract: Any) -> Any:
+            return None
+
+    service._ib_client = DummyIBClient()  # type: ignore[assignment]
+
+    with pytest.raises(MarketDataServiceError):
+        await service._resolve_contract(config)
 
 
 def test_infer_future_expiry_uses_quarterly_schedule() -> None:

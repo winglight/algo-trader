@@ -22,8 +22,8 @@ DEFAULT_INSTRUMENT_DETAILS: Dict[str, Dict[str, str]] = {
     "MNQ": {"exchange": "CME", "sec_type": "FUT"},
     "YM": {"exchange": "CBOT", "sec_type": "FUT"},
     "MYM": {"exchange": "CBOT", "sec_type": "FUT"},
-    "RTY": {"exchange": "NYBOT", "sec_type": "FUT"},
-    "M2K": {"exchange": "NYBOT", "sec_type": "FUT"},
+    "RTY": {"exchange": "GLOBEX", "sec_type": "FUT"},
+    "M2K": {"exchange": "GLOBEX", "sec_type": "FUT"},
     "VX": {"exchange": "CFE", "sec_type": "FUT"},
 }
 
@@ -441,4 +441,3 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy):
         if c2_close >= c2_open:
             return False
         return c1_low > max(c2_high, c3_high)
-
