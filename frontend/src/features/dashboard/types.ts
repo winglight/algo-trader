@@ -340,7 +340,7 @@ export interface StrategyRuntimeSummary {
   threshold_hits?: number | null;
   buy_signals?: number | null;
   sell_signals?: number | null;
-  [key: string]: string | number | boolean | null | undefined;
+  [key: string]: unknown;
 }
 
 export interface StrategyRuntimeSnapshotData {

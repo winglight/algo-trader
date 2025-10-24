@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 import logging
 from typing import Mapping, Protocol, Sequence
@@ -115,6 +115,15 @@ class StrategyRiskManager:
         self._configs[key] = config
         self._state.setdefault(key, _StrategyState())
 
+    def unregister_strategy(self, strategy_id: StrategyIdentifier) -> None:
+        """Remove the configuration for ``strategy_id`` if it exists."""
+
+        key = self._normalise_id(strategy_id)
+        self._configs.pop(key, None)
+        state = self._state.pop(key, None)
+        if state is not None:
+            state.cancel_stop()
+
     def configure_strategies(self, configs: Sequence[StrategyRiskConfig]) -> None:
         """Replace all configured strategies with ``configs``."""
 
@@ -134,6 +143,22 @@ class StrategyRiskManager:
         """Inject the async handler used for scheduled protective stops."""
 
         self._stop_handler = handler
+
+    def inherit_strategy(
+        self,
+        child_strategy_id: StrategyIdentifier,
+        parent_strategy_id: StrategyIdentifier,
+    ) -> StrategyRiskConfig | None:
+        """Clone ``parent_strategy_id`` configuration for ``child_strategy_id``."""
+
+        parent_key = self._normalise_id(parent_strategy_id)
+        parent_config = self._configs.get(parent_key)
+        if parent_config is None:
+            return None
+        child_key = self._normalise_id(child_strategy_id)
+        cloned = replace(parent_config, strategy_id=child_key)
+        self.register_strategy(cloned)
+        return cloned
 
     def assess_order(
         self, strategy_id: StrategyIdentifier, request: StrategyOrderRequest

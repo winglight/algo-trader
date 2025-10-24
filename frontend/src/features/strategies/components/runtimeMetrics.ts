@@ -37,6 +37,26 @@ export interface DomRuntimeMetricsViewModel {
   dataFeedLogs: RuntimeLogEntry[];
 }
 
+export interface RuntimeMetricItem {
+  key: string;
+  label: string;
+  value: string;
+}
+
+export interface KlineRuntimePhaseViewModel {
+  key: string;
+  title: string;
+  status: string | null;
+  statusDescriptor: string | null;
+  statusTone: RuntimeLogTone;
+  metrics: RuntimeMetricItem[];
+  logs: RuntimeLogEntry[];
+}
+
+export interface KlineRuntimeMetricsViewModel {
+  phases: KlineRuntimePhaseViewModel[];
+}
+
 const toNumberOrNull = (value: unknown): number | null => {
   if (value === null || value === undefined) {
     return null;
@@ -317,6 +337,512 @@ const parseDataFeedLogs = (...sources: unknown[]): RuntimeLogEntry[] => {
       return right.order - left.order;
     })
     .map((item) => item.entry);
+};
+
+const normalizePhaseKey = (value: string): string => value.replace(/[^a-z0-9]+/gi, '').toLowerCase();
+
+const KLINE_PHASE_LABELS: Record<string, string> = {
+  subscription: '行情订阅',
+  batch_aggregation: '批量聚合',
+  signal_generation: '信号生成',
+  order_execution: '订单执行'
+};
+
+const KLINE_PHASE_VARIANTS: Record<string, string[]> = {
+  subscription: ['subscription', 'subscribe', 'data_subscription', 'market_subscription'],
+  batch_aggregation: ['batch_aggregation', 'batch', 'aggregation', 'bar_builder', 'windowing'],
+  signal_generation: ['signal_generation', 'signals', 'signal', 'strategy', 'decision'],
+  order_execution: ['order_execution', 'execution', 'order', 'trade_execution']
+};
+
+const KLINE_PHASE_SEARCH_KEYS = [
+  'phases',
+  'kline_phases',
+  'kline',
+  'pipeline',
+  'stages',
+  'kline_runtime',
+  'workflow'
+];
+
+const humanizeRuntimeMetricLabel = (key: string): string => {
+  const normalized = key.replace(/[_\-]+/g, ' ').trim();
+  if (!normalized) {
+    return key;
+  }
+  return normalized
+    .split(' ')
+    .filter(Boolean)
+    .map((token) => {
+      if (token.length <= 3) {
+        return token.toUpperCase();
+      }
+      return token.charAt(0).toUpperCase() + token.slice(1);
+    })
+    .join(' ');
+};
+
+const formatPhaseMetricValue = (value: unknown): string => {
+  if (value === null || value === undefined) {
+    return '—';
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      return value.toString();
+    }
+    if (Number.isInteger(value)) {
+      return formatInteger(value);
+    }
+    const abs = Math.abs(value);
+    const maximumFractionDigits = abs >= 100 ? 0 : abs >= 10 ? 1 : abs >= 1 ? 2 : 4;
+    return value.toLocaleString('en-US', {
+      minimumFractionDigits: 0,
+      maximumFractionDigits
+    });
+  }
+  if (typeof value === 'boolean') {
+    return value ? '是' : '否';
+  }
+  if (value instanceof Date) {
+    return value.toISOString();
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) {
+      return '—';
+    }
+    const timestamp = parseLogTimestamp(trimmed);
+    return timestamp ?? trimmed;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => formatPhaseMetricValue(item)).join(', ');
+  }
+  if (typeof value === 'object') {
+    try {
+      return JSON.stringify(value);
+    } catch (error) {
+      return '[object]';
+    }
+  }
+  return String(value);
+};
+
+const determinePhaseTone = (status: string | null, descriptor: string | null): RuntimeLogTone => {
+  const context = `${status ?? ''} ${descriptor ?? ''}`.toLowerCase();
+  if (!context.trim()) {
+    return 'info';
+  }
+  if (/(error|fail|fatal|halt|stop|broken|disconnect|rejected|timeout)/.test(context)) {
+    return 'error';
+  }
+  if (/(warn|delay|pending|retry|recover|waiting|lag|degrad|backoff|reconnect|pause|paused)/.test(context)) {
+    return 'warning';
+  }
+  if (/(success|ok|ready|active|running|healthy|synced|completed|connected|up to date)/.test(context)) {
+    return 'success';
+  }
+  if (/(debug|trace|verbose)/.test(context)) {
+    return 'debug';
+  }
+  if (/(neutral|info|idle)/.test(context)) {
+    return 'neutral';
+  }
+  return 'info';
+};
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value) && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date);
+
+type PhaseSource = Record<string, unknown> | unknown[];
+
+const collectPhaseSources = (
+  snapshot: StrategyRuntimeDetail['snapshot'] | null | undefined
+): PhaseSource[] => {
+  if (!snapshot) {
+    return [];
+  }
+
+  const sources: PhaseSource[] = [];
+  const visited = new Set<unknown>();
+
+  const addSource = (candidate: unknown, depth = 0) => {
+    if (!candidate || depth > 4) {
+      return;
+    }
+    if (visited.has(candidate)) {
+      return;
+    }
+    if (Array.isArray(candidate)) {
+      visited.add(candidate);
+      sources.push(candidate);
+      for (const item of candidate) {
+        addSource(item, depth + 1);
+      }
+      return;
+    }
+    if (!isPlainObject(candidate)) {
+      return;
+    }
+    visited.add(candidate);
+    sources.push(candidate);
+
+    const nestedKeys = new Set<string>([
+      ...KLINE_PHASE_SEARCH_KEYS,
+      'phases',
+      'summary',
+      'phase_summary',
+      'phase_summaries',
+      'phases_summary'
+    ]);
+
+    for (const key of nestedKeys) {
+      if (key in candidate) {
+        addSource(candidate[key], depth + 1);
+      }
+    }
+  };
+
+  const snapshotRecord = snapshot as Record<string, unknown>;
+  addSource(snapshotRecord.summary ?? null);
+  addSource(snapshotRecord);
+
+  return sources;
+};
+
+const mergePhaseArrays = (existing: unknown[], incoming: unknown[]): unknown[] => {
+  if (!existing.length) {
+    return [...incoming];
+  }
+  if (!incoming.length) {
+    return [...existing];
+  }
+
+  const deduped: unknown[] = [];
+  const seen = new Set<string>();
+  const combined = [...incoming, ...existing];
+
+  for (const item of combined) {
+    if (!item || typeof item !== 'object') {
+      deduped.push(item);
+      continue;
+    }
+    const record = item as Record<string, unknown>;
+    const identifier =
+      (typeof record.id === 'string' && `id:${record.id}`) ||
+      (typeof record.key === 'string' && `key:${record.key}`) ||
+      (typeof record.timestamp === 'string' && typeof record.message === 'string'
+        ? `ts:${record.timestamp}-msg:${record.message}`
+        : null);
+    const marker = identifier ?? JSON.stringify(record);
+    if (seen.has(marker)) {
+      continue;
+    }
+    seen.add(marker);
+    deduped.push(item);
+  }
+
+  return deduped;
+};
+
+const mergePhaseRecords = (records: Record<string, unknown>[]): Record<string, unknown> | null => {
+  if (!records.length) {
+    return null;
+  }
+  if (records.length === 1) {
+    return { ...records[0] };
+  }
+
+  const merged: Record<string, unknown> = {};
+
+  for (const record of records) {
+    for (const [key, value] of Object.entries(record)) {
+      if (value === undefined) {
+        continue;
+      }
+      const existing = merged[key];
+      if (Array.isArray(value)) {
+        if (Array.isArray(existing)) {
+          merged[key] = mergePhaseArrays(existing, value);
+        } else {
+          merged[key] = [...value];
+        }
+        continue;
+      }
+      if (isPlainObject(value)) {
+        if (isPlainObject(existing)) {
+          const nested = mergePhaseRecords([existing, value]);
+          if (nested) {
+            merged[key] = nested;
+          }
+        } else {
+          merged[key] = mergePhaseRecords([value]) ?? {};
+        }
+        continue;
+      }
+      merged[key] = value;
+    }
+  }
+
+  return merged;
+};
+
+const matchPhaseArrayEntry = (
+  value: unknown,
+  variants: string[]
+): Record<string, unknown> | null => {
+  if (!Array.isArray(value)) {
+    return null;
+  }
+  for (const item of value) {
+    if (!item || typeof item !== 'object') {
+      continue;
+    }
+    const record = item as Record<string, unknown>;
+    const keyCandidate =
+      (typeof record.key === 'string' && record.key) ||
+      (typeof record.id === 'string' && record.id) ||
+      (typeof record.name === 'string' && record.name) ||
+      (typeof record.phase === 'string' && record.phase) ||
+      (typeof record.stage === 'string' && record.stage);
+    if (typeof keyCandidate === 'string') {
+      const normalizedCandidate = normalizePhaseKey(keyCandidate);
+      const matches = variants.some((variant) => normalizedCandidate === normalizePhaseKey(variant));
+      if (matches) {
+        return record;
+      }
+    }
+  }
+  return null;
+};
+
+const findPhaseRecord = (
+  snapshot: StrategyRuntimeDetail['snapshot'] | null | undefined,
+  variants: string[]
+): Record<string, unknown> | null => {
+  if (!snapshot) {
+    return null;
+  }
+  const matches: Record<string, unknown>[] = [];
+  for (const source of collectPhaseSources(snapshot)) {
+    if (Array.isArray(source)) {
+      const matched = matchPhaseArrayEntry(source, variants);
+      if (matched) {
+        matches.push(matched);
+      }
+      continue;
+    }
+    for (const variant of variants) {
+      const candidate = source[variant];
+      if (!candidate) {
+        continue;
+      }
+      if (Array.isArray(candidate)) {
+        const matched = matchPhaseArrayEntry(candidate, variants);
+        if (matched) {
+          matches.push(matched);
+        }
+        continue;
+      }
+      if (isPlainObject(candidate)) {
+        matches.push(candidate);
+      }
+    }
+  }
+
+  return mergePhaseRecords(matches);
+};
+
+const KLINE_METRIC_COLLECTION_KEYS = [
+  'metrics',
+  'summary',
+  'stats',
+  'counts',
+  'timings',
+  'durations',
+  'averages',
+  'totals',
+  'latest',
+  'last',
+  'values'
+];
+
+const KLINE_METRIC_EXCLUDED_KEYS = new Set([
+  'status',
+  'state',
+  'phase_status',
+  'stage_status',
+  'health',
+  'status_reason',
+  'status_cause',
+  'status_cause_code',
+  'reason',
+  'cause',
+  'message',
+  'description',
+  'logs',
+  'log',
+  'entries',
+  'events',
+  'history',
+  'log_entries',
+  'metric_order',
+  'key',
+  'id',
+  'name'
+]);
+
+const collectPhaseMetrics = (record: Record<string, unknown>): RuntimeMetricItem[] => {
+  const metrics = new Map<string, { label: string; value: string }>();
+  const pushMetric = (key: string, value: unknown) => {
+    const normalizedKey = key.trim();
+    if (!normalizedKey) {
+      return;
+    }
+    if (metrics.has(normalizedKey)) {
+      return;
+    }
+    const formatted = formatPhaseMetricValue(value);
+    if (formatted === '—') {
+      return;
+    }
+    metrics.set(normalizedKey, {
+      label: humanizeRuntimeMetricLabel(normalizedKey),
+      value: formatted
+    });
+  };
+
+  const metricOrder = Array.isArray(record.metric_order)
+    ? (record.metric_order as unknown[])
+        .map((item) => (typeof item === 'string' ? item : typeof item === 'number' ? String(item) : null))
+        .filter((item): item is string => Boolean(item))
+    : [];
+
+  const addFromObject = (source: unknown) => {
+    if (!source || typeof source !== 'object') {
+      return;
+    }
+    for (const [key, value] of Object.entries(source as Record<string, unknown>)) {
+      if (value === undefined) {
+        continue;
+      }
+      if (value && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date)) {
+        continue;
+      }
+      pushMetric(key, value);
+    }
+  };
+
+  for (const key of KLINE_METRIC_COLLECTION_KEYS) {
+    if (key in record) {
+      addFromObject(record[key]);
+    }
+  }
+
+  for (const [key, value] of Object.entries(record)) {
+    if (KLINE_METRIC_EXCLUDED_KEYS.has(key)) {
+      continue;
+    }
+    if (value === undefined) {
+      continue;
+    }
+    if (value && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date)) {
+      continue;
+    }
+    pushMetric(key, value);
+  }
+
+  const used = new Set<string>();
+  const ordered: RuntimeMetricItem[] = [];
+  for (const key of metricOrder) {
+    const entry = metrics.get(key);
+    if (!entry) {
+      continue;
+    }
+    ordered.push({ key, label: entry.label, value: entry.value });
+    used.add(key);
+  }
+
+  const remaining = Array.from(metrics.entries()).filter(([key]) => !used.has(key));
+  remaining.sort((left, right) => left[1].label.localeCompare(right[1].label, 'zh-CN'));
+  for (const [key, entry] of remaining) {
+    ordered.push({ key, label: entry.label, value: entry.value });
+  }
+
+  return ordered;
+};
+
+const collectPhaseLogs = (record: Record<string, unknown> | null): RuntimeLogEntry[] => {
+  if (!record) {
+    return [];
+  }
+  const logs = parseDataFeedLogs(
+    record.logs,
+    record.log_entries,
+    record.logHistory,
+    record.history,
+    record.events,
+    record.entries
+  );
+  return logs.slice(0, 20);
+};
+
+const buildKlinePhase = (
+  key: string,
+  record: Record<string, unknown> | null
+): KlineRuntimePhaseViewModel => {
+  const normalizedKey = key as keyof typeof KLINE_PHASE_LABELS;
+  const title = KLINE_PHASE_LABELS[normalizedKey] ?? humanizeRuntimeMetricLabel(key);
+  const phaseRecord = record ?? {};
+  const statusRaw = pickString(
+    phaseRecord.status,
+    phaseRecord.state,
+    phaseRecord.phase_status,
+    phaseRecord.stage_status,
+    phaseRecord.health
+  );
+  const status = statusRaw ? statusRaw.trim().toUpperCase() : null;
+
+  const descriptorParts = new Set<string>();
+  const descriptorCandidates = [
+    pickString(phaseRecord.status_reason, phaseRecord.reason, phaseRecord.message, phaseRecord.description),
+    pickString(phaseRecord.status_cause, phaseRecord.cause, phaseRecord.error, phaseRecord.error_detail),
+    pickString(
+      phaseRecord.status_cause_code,
+      phaseRecord.code,
+      phaseRecord.status_code,
+      phaseRecord.error_code
+    )
+  ];
+  descriptorCandidates.forEach((candidate) => {
+    if (candidate) {
+      descriptorParts.add(candidate);
+    }
+  });
+  const statusDescriptor = descriptorParts.size ? Array.from(descriptorParts).join(' · ') : null;
+  const statusTone = determinePhaseTone(status, statusDescriptor);
+  const metrics = collectPhaseMetrics(phaseRecord);
+  const logs = collectPhaseLogs(record);
+
+  return {
+    key,
+    title,
+    status,
+    statusDescriptor,
+    statusTone,
+    metrics,
+    logs
+  };
+};
+
+export const buildKlineRuntimeMetrics = (
+  runtime: StrategyRuntimeDetail | null
+): KlineRuntimeMetricsViewModel => {
+  const snapshot = runtime?.snapshot ?? null;
+  return {
+    phases: Object.keys(KLINE_PHASE_LABELS).map((phaseKey) =>
+      buildKlinePhase(phaseKey, findPhaseRecord(snapshot, KLINE_PHASE_VARIANTS[phaseKey]))
+    )
+  };
 };
 
 const formatInteger = (value: number): string =>

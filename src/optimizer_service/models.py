@@ -200,9 +200,12 @@ class OptimizerTaskDefinition:
     job_id: str | None = None
     chunk_index: int | None = None
     chunk_count: int | None = None
+    chunk_id: str | None = None
+    market_segment_id: str | None = None
     combinations: Sequence[Mapping[str, Any]] | None = None
     combination_start: int | None = None
     combination_stop: int | None = None
+    combination_end: int | None = None
 
     def to_payload(self) -> dict[str, Any]:
         """Convert the task definition into a serialisable mapping."""
@@ -227,12 +230,18 @@ class OptimizerTaskDefinition:
             payload["chunk_index"] = int(self.chunk_index)
         if self.chunk_count is not None:
             payload["chunk_count"] = int(self.chunk_count)
+        if self.chunk_id is not None:
+            payload["chunk_id"] = str(self.chunk_id)
+        if self.market_segment_id is not None:
+            payload["market_segment_id"] = str(self.market_segment_id)
         if self.combinations is not None:
             payload["combinations"] = [dict(entry) for entry in self.combinations]
         if self.combination_start is not None:
             payload["combination_start"] = int(self.combination_start)
         if self.combination_stop is not None:
             payload["combination_stop"] = int(self.combination_stop)
+        if self.combination_end is not None:
+            payload["combination_end"] = int(self.combination_end)
         return payload
 
     def __post_init__(self) -> None:
@@ -252,6 +261,10 @@ class OptimizerTaskDefinition:
                 self.chunk_count = int(self.chunk_count)
             except (TypeError, ValueError):
                 self.chunk_count = None
+        if self.chunk_id is not None:
+            self.chunk_id = str(self.chunk_id)
+        if self.market_segment_id is not None:
+            self.market_segment_id = str(self.market_segment_id)
         if self.combination_start is not None:
             try:
                 self.combination_start = int(self.combination_start)
@@ -262,6 +275,15 @@ class OptimizerTaskDefinition:
                 self.combination_stop = int(self.combination_stop)
             except (TypeError, ValueError):
                 self.combination_stop = None
+        if self.combination_end is not None:
+            try:
+                self.combination_end = int(self.combination_end)
+            except (TypeError, ValueError):
+                self.combination_end = None
+        if self.combination_end is None and self.combination_stop is not None:
+            self.combination_end = self.combination_stop
+        if self.combination_stop is None and self.combination_end is not None:
+            self.combination_stop = self.combination_end
         if self.combinations is not None:
             cleaned: list[Mapping[str, Any]] = []
             for entry in self.combinations:
@@ -322,6 +344,16 @@ class OptimizerTaskDefinition:
                 if "chunk_count" in payload and payload["chunk_count"] is not None
                 else None
             ),
+            chunk_id=(
+                str(payload.get("chunk_id"))
+                if payload.get("chunk_id") is not None
+                else None
+            ),
+            market_segment_id=(
+                str(payload.get("market_segment_id"))
+                if payload.get("market_segment_id") is not None
+                else None
+            ),
             combinations=[
                 dict(entry)
                 for entry in payload.get("combinations", [])
@@ -339,6 +371,12 @@ class OptimizerTaskDefinition:
                 int(payload["combination_stop"])
                 if "combination_stop" in payload
                 and payload["combination_stop"] is not None
+                else None
+            ),
+            combination_end=(
+                int(payload["combination_end"])
+                if "combination_end" in payload
+                and payload["combination_end"] is not None
                 else None
             ),
         )

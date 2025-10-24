@@ -1,6 +1,7 @@
 import clsx from 'clsx';
 import type { OrderItem } from '@features/dashboard/types';
 import { formatLocalDateTime } from '../utils/dateTime';
+import { resolveOrderOriginLabel } from '../utils/orderLabels';
 import styles from './OrderSummaryCard.module.css';
 
 interface OrderSummaryCardProps {
@@ -108,7 +109,9 @@ function OrderSummaryCard({
     { key: 'commission', text: `手续费 ${formatNumber(order.commission, 2)}` }
   ]);
 
+  const originLabel = resolveOrderOriginLabel(order);
   const lineMeta = buildLineItems([
+    originLabel ? { key: 'origin', text: `来源 ${originLabel}` } : null,
     { key: 'updated', text: `最新更新 ${formatShortDateTime(order.updatedAt)}` }
   ]);
 

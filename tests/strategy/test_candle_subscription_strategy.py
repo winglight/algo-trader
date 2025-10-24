@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import logging
 from typing import Any, Awaitable, Callable, Dict, List, Mapping, Sequence
 
 import pytest
@@ -17,6 +18,7 @@ from src.data_layer import (
     DataSubscriptionToken,
     EventEnvelope,
 )
+from src.strategy.runtime import DomRuntimeTelemetryService
 
 _CANDLE_SPEC = importlib.util.spec_from_file_location(
     "_candle_module",
@@ -37,6 +39,10 @@ class RecordingCandleStrategy(CandleSubscriptionStrategy):
 
     def on_candle(self, candle: Mapping[str, Any]) -> None:
         self.observed.append(dict(candle))
+
+
+def _phase(snapshot: Mapping[str, Any], name: str) -> Mapping[str, Any]:
+    return next(phase for phase in snapshot["phases"] if phase["name"] == name)
 
 
 class FakeEventBus:
@@ -131,6 +137,9 @@ def test_unified_subscription_loads_history_and_handles_events(monkeypatch):
         ]
         manager = FakeDataLayerManager(history)
         events: List[Mapping[str, Any]] = []
+        telemetry = DomRuntimeTelemetryService(
+            stale_after=timedelta(seconds=10), max_logs=10
+        )
 
         async def dispatcher(name: str, payload: Mapping[str, Any]) -> None:
             events.append(dict(payload))
@@ -139,11 +148,17 @@ def test_unified_subscription_loads_history_and_handles_events(monkeypatch):
         strategy.set_dependencies(
             event_dispatcher=dispatcher,
             data_layer_manager=manager,
+            runtime_telemetry=telemetry,
         )
 
         assert strategy.start() is True
+        strategy_id = strategy._telemetry_strategy_id()
         assert manager.history_calls
+        assert all(request.channel == "market.candle" for request in manager.history_calls)
         assert manager.subscribe_calls
+        assert all(request.channel == "market.candle" for request in manager.subscribe_calls)
+        snapshot = telemetry.snapshot(strategy_id)
+        assert _phase(snapshot, "subscription")["status"] == "connected"
         candles = strategy.get_candles()
         assert len(candles) == 1
         assert candles[0]["is_closed"] is True
@@ -168,30 +183,53 @@ def test_unified_subscription_loads_history_and_handles_events(monkeypatch):
         dispatched = events[-1]
         assert dispatched["symbol"] == "ES"
         assert dispatched["is_closed"] is True
+        snapshot = telemetry.snapshot(strategy_id)
+        assert snapshot["summary"]["processed_count"] == 1
+        aggregation = _phase(snapshot, "aggregation")
+        assert aggregation["metrics"]["tick_count"] == 1
+        dispatch_state = _phase(snapshot, "dispatch")
+        assert dispatch_state["metrics"]["candle_count"] == 1
+        assert dispatch_state["metrics"]["last_volume"] == pytest.approx(8.0)
 
         assert strategy.stop() is True
         assert manager.unsubscribe_calls
+        snapshot = telemetry.snapshot(strategy_id)
+        assert snapshot["summary"]["is_receiving_data"] is False
 
     asyncio.run(_run())
 
 
-def test_unified_subscription_retries_until_connection_restored(monkeypatch):
+def test_unified_subscription_retries_until_connection_restored(monkeypatch, caplog):
     async def _run() -> None:
         monkeypatch.setenv("DATA_LAYER_MODE", "unified")
         manager = FakeDataLayerManager()
         manager.available = False
         connection = FakeConnectionManager()
+        telemetry = DomRuntimeTelemetryService(
+            stale_after=timedelta(seconds=10), max_logs=10
+        )
 
         strategy = RecordingCandleStrategy(name="retry", symbol="ES")
         strategy.set_dependencies(
             event_dispatcher=lambda *_: None,
             data_layer_manager=manager,
             connection_manager=connection,
+            runtime_telemetry=telemetry,
         )
 
+        caplog.set_level(logging.WARNING)
         assert strategy.start() is True
         assert strategy._subscription_retry_thread is not None
         assert strategy._data_layer_subscription is None
+        strategy_id = strategy._telemetry_strategy_id()
+        snapshot = telemetry.snapshot(strategy_id)
+        subscription_phase = _phase(snapshot, "subscription")
+        assert subscription_phase["status"] == "waiting"
+        assert subscription_phase["status_code"] in {
+            "awaiting_connection",
+            "retrying",
+        }
+        assert any("IBKR is not connected" in record.message for record in caplog.records)
 
         manager.available = True
         connection.set_connected(True)
@@ -199,8 +237,49 @@ def test_unified_subscription_retries_until_connection_restored(monkeypatch):
 
         assert strategy._data_layer_subscription is not None
         assert manager.subscribe_calls
+        snapshot = telemetry.snapshot(strategy_id)
+        assert _phase(snapshot, "subscription")["status"] == "connected"
+        assert any(
+            entry["message"] == "Unified candle subscription restored"
+            for entry in snapshot["logs"]
+        )
 
         assert strategy.stop() is True
+
+    asyncio.run(_run())
+
+
+def test_unified_subscription_initialisation_error(monkeypatch, caplog):
+    async def _run() -> None:
+        monkeypatch.setenv("DATA_LAYER_MODE", "unified")
+        manager = FakeDataLayerManager()
+
+        async def failing_subscribe(request: DataSubscriptionRequest) -> DataSubscriptionToken:
+            raise DataSourceError("upstream failure")
+
+        manager.subscribe = failing_subscribe  # type: ignore[assignment]
+        telemetry = DomRuntimeTelemetryService(
+            stale_after=timedelta(seconds=10), max_logs=10
+        )
+
+        strategy = RecordingCandleStrategy(name="error", symbol="ES")
+        strategy.set_dependencies(
+            event_dispatcher=lambda *_: None,
+            data_layer_manager=manager,
+            runtime_telemetry=telemetry,
+        )
+
+        caplog.set_level(logging.ERROR)
+        assert strategy.start() is False
+        assert any("Failed to initialise candle subscription" in record.message for record in caplog.records)
+        strategy_id = strategy._telemetry_strategy_id()
+        snapshot = telemetry.snapshot(strategy_id)
+        subscription_state = _phase(snapshot, "subscription")
+        assert subscription_state["status"] == "failed"
+        assert any(
+            entry["message"].startswith("Unified candle subscription failed")
+            for entry in snapshot["logs"]
+        )
 
     asyncio.run(_run())
 
@@ -245,25 +324,57 @@ def test_legacy_mode_continues_to_dispatch_events(monkeypatch):
         monkeypatch.setenv("DATA_LAYER_MODE", "legacy")
         pubsub = FakePubSub()
         events: List[Mapping[str, Any]] = []
+        telemetry = DomRuntimeTelemetryService(
+            stale_after=timedelta(seconds=10), max_logs=10
+        )
 
         async def dispatcher(name: str, payload: Mapping[str, Any]) -> None:
             events.append(dict(payload))
 
         strategy = RecordingCandleStrategy(name="legacy", symbol="ES")
-        strategy.set_dependencies(pubsub=pubsub, event_dispatcher=dispatcher)
+        strategy.set_dependencies(
+            pubsub=pubsub,
+            event_dispatcher=dispatcher,
+            runtime_telemetry=telemetry,
+        )
 
         assert strategy.start() is True
+        strategy_id = strategy._telemetry_strategy_id()
 
         now = datetime.now(timezone.utc)
-        pubsub.publish({"symbol": "ES", "last": 100.0, "timestamp": now.isoformat()})
+        pubsub.publish(
+            {
+                "symbol": "ES",
+                "last": 100.0,
+                "last_size": 5.0,
+                "timestamp": now.isoformat(),
+            }
+        )
         later = now + timedelta(minutes=1, seconds=1)
-        pubsub.publish({"symbol": "ES", "last": 101.0, "timestamp": later.isoformat()})
+        pubsub.publish(
+            {
+                "symbol": "ES",
+                "last": 101.0,
+                "last_size": 3.0,
+                "timestamp": later.isoformat(),
+            }
+        )
 
         await asyncio.sleep(0.2)
 
         assert any(event.get("is_closed") for event in events)
+        snapshot = telemetry.snapshot(strategy_id)
+        assert snapshot["summary"]["processed_count"] == 2
+        aggregation = _phase(snapshot, "aggregation")
+        assert aggregation["metrics"]["tick_count"] == 2
+        assert aggregation["metrics"]["last_volume"] == pytest.approx(3.0)
+        dispatch_state = _phase(snapshot, "dispatch")
+        assert dispatch_state["metrics"]["candle_count"] >= 1
+        assert dispatch_state["metrics"]["last_volume"] == pytest.approx(5.0)
 
         assert strategy.stop() is True
+        snapshot = telemetry.snapshot(strategy_id)
+        assert snapshot["summary"]["is_receiving_data"] is False
         await pubsub.close()
 
     asyncio.run(_run())
