@@ -152,18 +152,22 @@ def test_unified_candle_telemetry_populates_phase_metrics_and_logs(
         assert strategy.start() is True
         strategy_id = strategy._telemetry_strategy_id()
 
-        payload = {
-            "symbol": "ES",
-            "start": datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc),
+        bar_payload = {
+            "timestamp": datetime(2024, 1, 1, 0, 0, tzinfo=timezone.utc).isoformat(),
             "open": 100.0,
             "high": 101.0,
             "low": 99.5,
             "close": 100.5,
             "volume": 10.0,
-            "is_closed": True,
+        }
+        payload = {
+            "symbol": "ES",
+            "timeframe": "bar_1m",
+            "bar": bar_payload,
+            "is_snapshot": False,
         }
         manager.event_bus.emit(
-            topic=f"market.candle.{strategy.interval}", payload=payload, symbol="ES"
+            topic=f"market.bar.{strategy.interval}", payload=payload, symbol="ES"
         )
         await asyncio.sleep(0)
 
