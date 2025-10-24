@@ -336,6 +336,40 @@ def test_strategy_detail_includes_parameter_definitions_for_persisted_record(
     asyncio.run(engine.dispose())
 
 
+def test_strategy_detail_falls_back_to_persisted_parameters_when_template_errors(
+    strategy_settings_factory,
+) -> None:
+    settings = strategy_settings_factory({"publish_status_events": False})
+    client, resources, app = _create_app(settings)
+    runner = app.state.strategy_runner
+
+    persisted_config = StrategyConfigModel(
+        strategy_type="dom_momentum",
+        title="Persisted Unknown Parameter",
+        description="Persisted with unknown parameter",
+        enabled=True,
+        parameters={
+            "unknown_parameter": 42.0,
+        },
+    )
+    persisted_record = asyncio.run(resources.repository.save(persisted_config))
+    assert isinstance(persisted_record.id, int)
+    persisted_id = persisted_record.id
+
+    with client:
+        detail = client.get(f"/strategies/{persisted_id}")
+        assert detail.status_code == 200
+        payload = detail.json()
+        parameter_definitions = payload["config"].get("parameter_definitions")
+        assert isinstance(parameter_definitions, list) and parameter_definitions
+        param_map = {entry["name"]: entry for entry in parameter_definitions}
+        assert param_map["unknown_parameter"]["value"] == 42.0
+
+    asyncio.run(runner.shutdown())
+    asyncio.run(resources.metrics_scheduler.shutdown())
+    asyncio.run(app.state.strategy_engine.dispose())
+
+
 def test_create_strategy_warns_when_auto_start_blocked_by_weekend(strategy_settings_factory):
     settings = strategy_settings_factory({"publish_status_events": False})
     client, resources, app = _create_app(settings)
