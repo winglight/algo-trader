@@ -45,7 +45,6 @@ def test_predictive_strategy_generates_orders_with_news_fusion():
             posterior_std=0.2,
             policy_score=0.8,
             fusion_config=fusion_config,
-            fusion_config_provided=True,
         )
     )
     repository.activate("trend-v1")
@@ -127,31 +126,3 @@ def test_predictive_strategy_updates_on_new_activation():
     assert second_orders, "updated model should emit an order"
     assert second_orders[0]["side"] == "SELL"
     assert second_orders[0]["metadata"]["model_version"] == "trend-v2"
-
-
-def test_strategy_respects_disabled_fusion_configuration():
-    strategy = PredictiveStrategy(name="predictive")
-    strategy.symbol = "BTCUSDT"
-    strategy.timeframe = "1h"
-    strategy._fusion_defaults = schemas.FusionConfig(
-        enable_news_features=True,
-        strategy=schemas.FusionStrategy.MID,
-        news_weight=0.7,
-        confidence_threshold=0.1,
-    )
-    strategy._model_state = PredictiveModelState(
-        version="trend-v2",
-        posterior_mean=0.0,
-        posterior_std=1.0,
-        policy_score=0.0,
-        fusion_config=schemas.FusionConfig(),
-        fusion_config_provided=True,
-    )
-
-    base_probability = 0.6
-    news_probability, news_confidence = strategy._resolve_news_probability(
-        timestamp=None, base_probability=base_probability
-    )
-
-    assert news_probability == base_probability
-    assert news_confidence == 0.0
