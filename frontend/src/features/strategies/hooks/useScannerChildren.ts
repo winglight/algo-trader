@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useAppSelector } from '@store/hooks';
-import { getStrategyRuntimeSnapshot } from '@services/strategyApi';
-import { resolveRequestUrl } from '@services/config';
+import { useCallback, useEffect, useMemo } from 'react';
+import { useAppDispatch, useAppSelector } from '@store/hooks';
+import {
+  loadScannerChildren,
+  loadScannerSelections,
+  submitScannerOverrides
+} from '@store/thunks/strategies';
 import type {
   ScannerChildRuntime,
-  ScannerRuntimeSnapshot,
-  ScannerSelectionLite,
-  StrategyRuntimeDetail
+  ScannerRuntimeState,
+  ScannerSelectionLite
 } from '@features/dashboard/types';
 import type {
   ScannerChildViewModel,
@@ -122,7 +124,7 @@ const toStringList = (value: unknown): string[] => {
 
   if (typeof value === 'string') {
     const tokens = value
-      .split(/[,\n\s]+/)
+      .split(/[\n,\s]+/)
       .map((token) => token.trim())
       .filter((token) => Boolean(token));
     return Array.from(new Set(tokens.map((token) => token.toUpperCase())));
@@ -131,7 +133,9 @@ const toStringList = (value: unknown): string[] => {
   return [];
 };
 
-const extractOverrideSymbols = (runtime: ScannerRuntimeSnapshot | null | undefined): string[] => {
+const extractOverrideSymbols = (
+  runtime: ScannerRuntimeState | null | undefined
+): string[] => {
   if (!runtime) {
     return [];
   }
@@ -162,24 +166,65 @@ const extractOverrideSymbols = (runtime: ScannerRuntimeSnapshot | null | undefin
   return [];
 };
 
+const deriveChildStatus = (
+  status: unknown,
+  metadata: Record<string, unknown> | null
+): string | null => {
+  if (typeof status === 'string') {
+    return status;
+  }
+  if (status && typeof status === 'object') {
+    const record = status as Record<string, unknown>;
+    if (typeof record.status === 'string') {
+      return record.status;
+    }
+    if (typeof record.state === 'string') {
+      return record.state;
+    }
+    if (typeof record.active === 'boolean') {
+      return record.active ? 'running' : 'stopped';
+    }
+    if (typeof record.enabled === 'boolean') {
+      return record.enabled ? 'enabled' : 'disabled';
+    }
+  }
+  if (metadata) {
+    const candidate = metadata.status ?? metadata.state;
+    if (typeof candidate === 'string') {
+      return candidate;
+    }
+  }
+  return null;
+};
+
 const mapChildViewModel = (child: ScannerChildRuntime): ScannerChildViewModel => {
-  const metrics = toRecordOrNull(child.metrics);
+  const metadata = toRecordOrNull((child as { metadata?: unknown }).metadata);
+  const metrics = toRecordOrNull(child.metrics) ?? metadata ?? null;
+  const status = deriveChildStatus(child.status, metadata);
   const name = pickFirstString(child.name, child.symbol, child.id) ?? child.id;
-  const pnl = pickFirstNumber(child.pnl, child.realized_pnl, child.unrealized_pnl);
+  const pnl = pickFirstNumber(child.pnl, child.realized_pnl, child.unrealized_pnl, metrics?.pnl);
   const realizedPnl = pickFirstNumber(child.realized_pnl, metrics?.realized_pnl);
   const unrealizedPnl = pickFirstNumber(child.unrealized_pnl, metrics?.unrealized_pnl);
-  const trades = pickFirstNumber(child.trade_count, metrics?.trades, metrics?.trade_count, metrics?.total_trades);
+  const trades = pickFirstNumber(
+    child.trade_count,
+    metrics?.trades,
+    metrics?.trade_count,
+    metrics?.total_trades
+  );
   const runtimeSeconds = pickFirstNumber(child.runtime_seconds, metrics?.runtime_seconds);
   const originFile = pickFirstString(child.origin_file, metrics?.origin_file);
   const originModule = pickFirstString(child.origin_module, metrics?.origin_module);
   const originPath = pickFirstString(child.origin_path, metrics?.origin_path, originFile);
-  const parentStrategyId = pickFirstString(child.parent_strategy_id, metrics?.parent_strategy_id);
+  const parentStrategyId = pickFirstString(
+    child.parent_strategy_id,
+    (metrics as Record<string, unknown> | null)?.parent_strategy_id
+  );
 
   return {
     id: child.id,
     name,
     symbol: pickFirstString(child.symbol, metrics?.symbol),
-    status: pickFirstString(child.status, metrics?.status),
+    status: status ?? pickFirstString(metrics?.status),
     pnl,
     realizedPnl,
     unrealizedPnl,
@@ -216,7 +261,7 @@ const mapSelectionViewModel = (
       return selection.contract_id;
     }
     if (typeof details?.contract_id === 'string' || typeof details?.contract_id === 'number') {
-      return details.contract_id;
+      return details.contract_id as string | number;
     }
     if (typeof details?.contractId === 'string' || typeof details?.contractId === 'number') {
       return details.contractId as string | number;
@@ -237,254 +282,188 @@ const mapSelectionViewModel = (
   };
 };
 
-const mapRuntimeSnapshot = (
-  detail: StrategyRuntimeDetail | null,
-  strategyName: string | null
-): {
-  runtime: ScannerRuntimeViewModel | null;
-  children: ScannerChildViewModel[];
-  selections: ScannerSelectionViewModel[];
-  overrides: string[];
-} => {
-  const scanner = detail?.snapshot?.scanner ?? null;
-  const overrides = extractOverrideSymbols(scanner);
-
-  if (!scanner) {
-    return { runtime: null, children: [], selections: [], overrides };
+const resolveRuntimeStatus = (
+  status: unknown,
+  metadata: Record<string, unknown> | null
+): string | null => {
+  if (typeof status === 'string') {
+    return status;
   }
+  if (status && typeof status === 'object') {
+    const record = status as Record<string, unknown>;
+    if (typeof record.status === 'string') {
+      return record.status;
+    }
+    if (typeof record.state === 'string') {
+      return record.state;
+    }
+    if (typeof record.active === 'boolean') {
+      return record.active ? 'running' : 'stopped';
+    }
+    if (typeof record.enabled === 'boolean') {
+      return record.enabled ? 'enabled' : 'disabled';
+    }
+  }
+  if (metadata) {
+    const candidate = metadata.status ?? metadata.state;
+    if (typeof candidate === 'string') {
+      return candidate;
+    }
+  }
+  return null;
+};
 
-  const activeChildren = Array.isArray(scanner.active_children) ? scanner.active_children : [];
-  const selections = Array.isArray(scanner.selections) ? scanner.selections : [];
-  const metadata = toRecordOrNull(scanner.metadata);
+const mapRuntimeViewModel = (
+  runtime: ScannerRuntimeState | null,
+  options: {
+    strategyId: string | null;
+    strategyName: string | null;
+    refreshedAt: string | null;
+    overrides: string[];
+  }
+): ScannerRuntimeViewModel | null => {
+  if (!runtime) {
+    return null;
+  }
+  const metadata = toRecordOrNull(runtime.metadata);
   const scheduleInterval = pickFirstString(
-    (scanner as { schedule_interval?: unknown }).schedule_interval,
+    (runtime as { schedule_interval?: unknown }).schedule_interval,
     metadata?.interval,
     metadata?.schedule_interval
   );
   const scheduleTimezone = pickFirstString(
-    (scanner as { schedule_timezone?: unknown }).schedule_timezone,
+    (runtime as { schedule_timezone?: unknown }).schedule_timezone,
     metadata?.timezone,
     metadata?.schedule_timezone
   );
 
-  const runtime: ScannerRuntimeViewModel = {
-    strategyId: detail?.strategyId ?? null,
-    strategyName,
-    status: pickFirstString(scanner.status, metadata?.status),
-    triggerReason: pickFirstString(scanner.trigger_reason, metadata?.trigger_reason),
-    lastRun: pickFirstString(scanner.last_run, metadata?.last_run),
-    lastError: pickFirstString(scanner.last_error, metadata?.last_error),
-    lastUpdated: pickFirstString(scanner.last_updated, detail?.snapshot?.refreshedAt),
-    lastStopped: pickFirstString(scanner.last_stopped, metadata?.last_stopped),
-    maxChildren: pickFirstNumber(scanner.max_children, metadata?.max_children),
-    selectionLimit: pickFirstNumber(scanner.selection_limit, metadata?.selection_limit),
-    childStrategyType: pickFirstString(scanner.child_strategy_type, metadata?.child_strategy_type),
-    totalCandidates: pickFirstNumber(scanner.total_candidates, metadata?.total_candidates),
+  return {
+    strategyId: options.strategyId,
+    strategyName: options.strategyName,
+    status: resolveRuntimeStatus(runtime.status, metadata),
+    triggerReason: pickFirstString(runtime.trigger_reason, metadata?.trigger_reason),
+    lastRun: pickFirstString(runtime.last_run, metadata?.last_run),
+    lastError: pickFirstString(runtime.last_error, metadata?.last_error),
+    lastUpdated: pickFirstString(runtime.last_updated, options.refreshedAt),
+    lastStopped: pickFirstString(runtime.last_stopped, metadata?.last_stopped),
+    maxChildren: pickFirstNumber(runtime.max_children, metadata?.max_children),
+    selectionLimit: pickFirstNumber(runtime.selection_limit, metadata?.selection_limit),
+    childStrategyType: pickFirstString(runtime.child_strategy_type, metadata?.child_strategy_type),
+    totalCandidates: pickFirstNumber(runtime.total_candidates, metadata?.total_candidates),
     scheduleInterval: scheduleInterval ?? null,
     scheduleTimezone: scheduleTimezone ?? null,
-    refreshedAt: detail?.snapshot?.refreshedAt ?? null,
+    refreshedAt: options.refreshedAt ?? null,
     metadata,
-    overrides
+    overrides: options.overrides
   };
-
-  const mappedChildren = activeChildren.map(mapChildViewModel);
-  mappedChildren.sort((a, b) => {
-    if (a.updatedAt && b.updatedAt) {
-      return a.updatedAt > b.updatedAt ? -1 : a.updatedAt < b.updatedAt ? 1 : 0;
-    }
-    if (a.updatedAt) {
-      return -1;
-    }
-    if (b.updatedAt) {
-      return 1;
-    }
-    return a.name.localeCompare(b.name);
-  });
-
-  const mappedSelections = selections.map((entry, index) => mapSelectionViewModel(entry, index));
-
-  return { runtime, children: mappedChildren, selections: mappedSelections, overrides };
-};
-
-const normaliseSymbols = (symbols: string[]): string[] => {
-  return Array.from(
-    new Set(
-      symbols
-        .map((symbol) => symbol.trim())
-        .filter((symbol) => Boolean(symbol))
-        .map((symbol) => symbol.toUpperCase())
-    )
-  );
 };
 
 export function useScannerChildren(
   strategyId: string | null | undefined,
   options: UseScannerChildrenOptions = {}
 ): UseScannerChildrenResult {
-  const token = useAppSelector((state) => state.auth?.token ?? null);
+  const dispatch = useAppDispatch();
   const { pollIntervalMs = DEFAULT_POLL_INTERVAL, strategyName = null } = options;
 
-  const [loading, setLoading] = useState<boolean>(false);
-  const [refreshing, setRefreshing] = useState<boolean>(false);
-  const [submitting, setSubmitting] = useState<boolean>(false);
-  const [error, setError] = useState<string | null>(null);
-  const [runtime, setRuntime] = useState<ScannerRuntimeViewModel | null>(null);
-  const [children, setChildren] = useState<ScannerChildViewModel[]>([]);
-  const [selections, setSelections] = useState<ScannerSelectionViewModel[]>([]);
-  const [overrides, setOverrides] = useState<string[]>([]);
+  const childrenEntry = useAppSelector((state) =>
+    strategyId ? state.strategies.scannerChildren[strategyId] : undefined
+  );
+  const selectionsEntry = useAppSelector((state) =>
+    strategyId ? state.strategies.scannerSelections[strategyId] : undefined
+  );
 
-  const hasLoadedRef = useRef<boolean>(false);
-  const mountedRef = useRef<boolean>(true);
-  const loadControllerRef = useRef<AbortController | null>(null);
-  const submitControllerRef = useRef<AbortController | null>(null);
+  const runtimeState = selectionsEntry?.runtime ?? null;
+  const overrides = selectionsEntry?.overrides ?? extractOverrideSymbols(runtimeState);
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      loadControllerRef.current?.abort();
-      submitControllerRef.current?.abort();
-    };
-  }, []);
+  const runtime = useMemo(() => {
+    return mapRuntimeViewModel(runtimeState, {
+      strategyId: strategyId ?? null,
+      strategyName: strategyName ?? null,
+      refreshedAt: selectionsEntry?.refreshedAt ?? null,
+      overrides
+    });
+  }, [runtimeState, strategyId, strategyName, selectionsEntry?.refreshedAt, overrides]);
 
-  const resetState = useCallback(() => {
-    if (!mountedRef.current) {
-      return;
+  const children = useMemo<ScannerChildViewModel[]>(() => {
+    const items = childrenEntry?.items ?? [];
+    const mapped = items.map(mapChildViewModel);
+    mapped.sort((a, b) => {
+      if (a.updatedAt && b.updatedAt) {
+        return a.updatedAt > b.updatedAt ? -1 : a.updatedAt < b.updatedAt ? 1 : 0;
+      }
+      if (a.updatedAt) {
+        return -1;
+      }
+      if (b.updatedAt) {
+        return 1;
+      }
+      return a.name.localeCompare(b.name);
+    });
+    return mapped;
+  }, [childrenEntry?.items]);
+
+  const selections = useMemo<ScannerSelectionViewModel[]>(() => {
+    const items = selectionsEntry?.selections ?? [];
+    return items.map((entry, index) => mapSelectionViewModel(entry, index));
+  }, [selectionsEntry?.selections]);
+
+  const childrenStatus = childrenEntry?.status ?? 'idle';
+  const selectionsStatus = selectionsEntry?.status ?? 'idle';
+  const loading = Boolean(
+    (childrenStatus === 'loading' && !childrenEntry?.initialized) ||
+      (selectionsStatus === 'loading' && !selectionsEntry?.initialized)
+  );
+  const refreshing = Boolean(
+    (childrenStatus === 'loading' && childrenEntry?.initialized) ||
+      (selectionsStatus === 'loading' && selectionsEntry?.initialized)
+  );
+  const submitting = (selectionsEntry?.submitStatus ?? 'idle') === 'loading';
+  const error =
+    selectionsEntry?.submitError ?? selectionsEntry?.error ?? childrenEntry?.error ?? null;
+
+  const refresh = useCallback(async () => {
+    if (!strategyId) {
+      throw new Error('缺少策略身份信息，无法刷新子策略信息');
     }
-    hasLoadedRef.current = false;
-    setRuntime(null);
-    setChildren([]);
-    setSelections([]);
-    setOverrides([]);
-    setError(null);
-    setLoading(false);
-    setRefreshing(false);
-  }, []);
+    await Promise.all([
+      dispatch(loadScannerChildren({ strategyId })).unwrap(),
+      dispatch(loadScannerSelections({ strategyId })).unwrap()
+    ]);
+  }, [dispatch, strategyId]);
 
-  const loadData = useCallback(
-    async (params: { refresh?: boolean; silent?: boolean } = {}) => {
-      if (!strategyId || !token) {
-        resetState();
-        return;
+  const submitOverrides = useCallback(
+    async (symbols: string[]) => {
+      if (!strategyId) {
+        throw new Error('缺少策略身份信息，无法提交覆盖列表');
       }
-
-      const refresh = params.refresh ?? false;
-      const silent = params.silent ?? false;
-      const initialLoad = !hasLoadedRef.current;
-
-      if (initialLoad && !silent) {
-        setLoading(true);
-      } else {
-        setRefreshing(true);
-      }
-      setError(null);
-
-      loadControllerRef.current?.abort();
-      const controller = new AbortController();
-      loadControllerRef.current = controller;
-
-      try {
-        const detail = await getStrategyRuntimeSnapshot(token, { strategyId, refresh });
-        if (controller.signal.aborted || !mountedRef.current) {
-          return;
-        }
-        const mapped = mapRuntimeSnapshot(detail, strategyName);
-        setRuntime(mapped.runtime);
-        setChildren(mapped.children);
-        setSelections(mapped.selections);
-        setOverrides(mapped.overrides);
-        hasLoadedRef.current = true;
-      } catch (caughtError) {
-        if (controller.signal.aborted || !mountedRef.current) {
-          return;
-        }
-        const message = caughtError instanceof Error ? caughtError.message : '加载失败';
-        setError(message);
-      } finally {
-        if (!controller.signal.aborted && mountedRef.current) {
-          setLoading(false);
-          setRefreshing(false);
-        }
-      }
+      await dispatch(submitScannerOverrides({ strategyId, symbols })).unwrap();
+      await dispatch(loadScannerSelections({ strategyId })).unwrap();
     },
-    [strategyId, token, strategyName, resetState]
+    [dispatch, strategyId]
   );
 
   useEffect(() => {
-    if (!strategyId || !token) {
-      resetState();
+    if (!strategyId) {
       return;
     }
-    void loadData();
-  }, [strategyId, token, loadData, resetState]);
+    dispatch(loadScannerChildren({ strategyId }));
+    dispatch(loadScannerSelections({ strategyId }));
+  }, [dispatch, strategyId]);
 
   useEffect(() => {
-    if (!strategyId || !token) {
+    if (!strategyId) {
       return undefined;
     }
     const interval = window.setInterval(() => {
-      void loadData({ refresh: true, silent: true });
+      dispatch(loadScannerChildren({ strategyId }));
+      dispatch(loadScannerSelections({ strategyId }));
     }, Math.max(5000, pollIntervalMs));
     return () => {
       window.clearInterval(interval);
     };
-  }, [strategyId, token, loadData, pollIntervalMs]);
+  }, [dispatch, strategyId, pollIntervalMs]);
 
-  const refresh = useCallback(async () => {
-    await loadData({ refresh: true });
-  }, [loadData]);
-
-  const submitOverrides = useCallback(
-    async (symbols: string[]) => {
-      if (!strategyId || !token) {
-        throw new Error('缺少策略身份信息，无法提交覆盖列表');
-      }
-      const normalized = normaliseSymbols(symbols);
-      submitControllerRef.current?.abort();
-      const controller = new AbortController();
-      submitControllerRef.current = controller;
-      setSubmitting(true);
-      setError(null);
-
-      try {
-        const endpoint = `/strategy/${encodeURIComponent(strategyId)}/children`;
-        const response = await fetch(resolveRequestUrl(endpoint), {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`
-          },
-          body: JSON.stringify({ symbols: normalized }),
-          signal: controller.signal
-        });
-
-        if (!response.ok) {
-          const text = await response.text();
-          throw new Error(text || '提交失败');
-        }
-
-        if (!controller.signal.aborted) {
-          setOverrides(normalized);
-        }
-
-        await loadData({ refresh: true, silent: true });
-      } catch (caughtError) {
-        if (controller.signal.aborted) {
-          return;
-        }
-        const message = caughtError instanceof Error ? caughtError.message : '提交失败';
-        setError(message);
-        throw caughtError;
-      } finally {
-        if (!controller.signal.aborted && mountedRef.current) {
-          setSubmitting(false);
-        }
-      }
-    },
-    [strategyId, token, loadData]
-  );
-
-  const result = useMemo<UseScannerChildrenResult>(
+  return useMemo<UseScannerChildrenResult>(
     () => ({
       loading,
       refreshing,
@@ -510,8 +489,6 @@ export function useScannerChildren(
       submitOverrides
     ]
   );
-
-  return result;
 }
 
 export default useScannerChildren;

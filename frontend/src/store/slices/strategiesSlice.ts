@@ -9,7 +9,10 @@ import type {
   StrategyDetailSummary,
   StrategyRiskSettings,
   StrategyRuntimeDetail,
-  StrategyCandlesSnapshot
+  StrategyCandlesSnapshot,
+  ScannerChildRuntime,
+  ScannerSelectionLite,
+  ScannerRuntimeState
 } from '@features/dashboard/types';
 import { initializeDashboard } from '@store/thunks/initializeDashboard';
 import {
@@ -29,7 +32,10 @@ import {
   loadStrategyRiskSettings,
   saveStrategyRiskSettings,
   loadStrategyCandles,
-  updateStrategyParameters
+  updateStrategyParameters,
+  loadScannerChildren,
+  loadScannerSelections,
+  submitScannerOverrides
 } from '@store/thunks/strategies';
 
 export type RequestStatus = 'idle' | 'loading' | 'succeeded' | 'failed';
@@ -37,6 +43,28 @@ export type RequestStatus = 'idle' | 'loading' | 'succeeded' | 'failed';
 interface StrategyCandlesRequestState {
   interval: string;
   intervalSeconds?: number | null;
+}
+
+interface ScannerChildrenSliceEntry {
+  items: ScannerChildRuntime[];
+  parent: Record<string, unknown> | null;
+  refreshedAt: string | null;
+  total: number;
+  status: RequestStatus;
+  error?: string;
+  initialized: boolean;
+}
+
+interface ScannerSelectionsSliceEntry {
+  runtime: ScannerRuntimeState | null;
+  selections: ScannerSelectionLite[];
+  overrides: string[];
+  refreshedAt: string | null;
+  status: RequestStatus;
+  error?: string;
+  initialized: boolean;
+  submitStatus: RequestStatus;
+  submitError?: string;
 }
 
 interface StrategiesState {
@@ -75,6 +103,8 @@ interface StrategiesState {
   candlesRequest: Record<string, StrategyCandlesRequestState | undefined>;
   parameterStatus: Record<string, RequestStatus>;
   parameterError: Record<string, string | undefined>;
+  scannerChildren: Record<string, ScannerChildrenSliceEntry>;
+  scannerSelections: Record<string, ScannerSelectionsSliceEntry>;
 }
 
 const createStrategyItem = (
@@ -146,7 +176,9 @@ const initialState: StrategiesState = {
   candlesError: {},
   candlesRequest: {},
   parameterStatus: {},
-  parameterError: {}
+  parameterError: {},
+  scannerChildren: {},
+  scannerSelections: {}
 };
 
 const strategiesSlice = createSlice({
@@ -218,6 +250,8 @@ const strategiesSlice = createSlice({
       delete state.candlesRequest[action.payload];
       delete state.parameterStatus[action.payload];
       delete state.parameterError[action.payload];
+      delete state.scannerChildren[action.payload];
+      delete state.scannerSelections[action.payload];
       if (state.selectedId === action.payload) {
         state.selectedId = state.items[0]?.id ?? null;
       }
@@ -519,6 +553,178 @@ const strategiesSlice = createSlice({
         const id = action.meta.arg.strategyId;
         state.candlesStatus[id] = 'failed';
         state.candlesError[id] = action.error.message;
+      })
+      .addCase(loadScannerChildren.pending, (state, action) => {
+        const id = action.meta.arg.strategyId;
+        const entry = state.scannerChildren[id];
+        if (entry) {
+          entry.status = 'loading';
+          entry.error = undefined;
+        } else {
+          state.scannerChildren[id] = {
+            items: [],
+            parent: null,
+            refreshedAt: null,
+            total: 0,
+            status: 'loading',
+            error: undefined,
+            initialized: false
+          };
+        }
+      })
+      .addCase(loadScannerChildren.fulfilled, (state, action) => {
+        const { id, children, parent, refreshedAt, total } = action.payload;
+        state.scannerChildren[id] = {
+          items: children,
+          parent: parent ?? null,
+          refreshedAt: refreshedAt ?? null,
+          total,
+          status: 'succeeded',
+          error: undefined,
+          initialized: true
+        };
+      })
+      .addCase(loadScannerChildren.rejected, (state, action) => {
+        const id = action.meta.arg.strategyId;
+        const error = action.error.message;
+        const entry = state.scannerChildren[id];
+        if (entry) {
+          entry.status = 'failed';
+          entry.error = error;
+          entry.initialized = true;
+        } else {
+          state.scannerChildren[id] = {
+            items: [],
+            parent: null,
+            refreshedAt: null,
+            total: 0,
+            status: 'failed',
+            error,
+            initialized: true
+          };
+        }
+      })
+      .addCase(loadScannerSelections.pending, (state, action) => {
+        const id = action.meta.arg.strategyId;
+        const entry = state.scannerSelections[id];
+        if (entry) {
+          entry.status = 'loading';
+          entry.error = undefined;
+        } else {
+          state.scannerSelections[id] = {
+            runtime: null,
+            selections: [],
+            overrides: [],
+            refreshedAt: null,
+            status: 'loading',
+            error: undefined,
+            initialized: false,
+            submitStatus: 'idle',
+            submitError: undefined
+          };
+        }
+      })
+      .addCase(loadScannerSelections.fulfilled, (state, action) => {
+        const { id, runtime, selections, overrides, refreshedAt } = action.payload;
+        const previous = state.scannerSelections[id];
+        state.scannerSelections[id] = {
+          runtime,
+          selections,
+          overrides,
+          refreshedAt: refreshedAt ?? null,
+          status: 'succeeded',
+          error: undefined,
+          initialized: true,
+          submitStatus: previous?.submitStatus ?? 'idle',
+          submitError: previous?.submitError
+        };
+      })
+      .addCase(loadScannerSelections.rejected, (state, action) => {
+        const id = action.meta.arg.strategyId;
+        const error = action.error.message;
+        const entry = state.scannerSelections[id];
+        if (entry) {
+          entry.status = 'failed';
+          entry.error = error;
+          entry.initialized = true;
+        } else {
+          state.scannerSelections[id] = {
+            runtime: null,
+            selections: [],
+            overrides: [],
+            refreshedAt: null,
+            status: 'failed',
+            error,
+            initialized: true,
+            submitStatus: 'idle',
+            submitError: undefined
+          };
+        }
+      })
+      .addCase(submitScannerOverrides.pending, (state, action) => {
+        const id = action.meta.arg.strategyId;
+        const entry = state.scannerSelections[id];
+        if (entry) {
+          entry.submitStatus = 'loading';
+          entry.submitError = undefined;
+        } else {
+          state.scannerSelections[id] = {
+            runtime: null,
+            selections: [],
+            overrides: [],
+            refreshedAt: null,
+            status: 'idle',
+            error: undefined,
+            initialized: false,
+            submitStatus: 'loading',
+            submitError: undefined
+          };
+        }
+      })
+      .addCase(submitScannerOverrides.fulfilled, (state, action) => {
+        const { id, overrides, children, parent, refreshedAt, total } = action.payload;
+        state.scannerChildren[id] = {
+          items: children,
+          parent: parent ?? null,
+          refreshedAt: refreshedAt ?? null,
+          total,
+          status: 'succeeded',
+          error: undefined,
+          initialized: true
+        };
+        const previous = state.scannerSelections[id];
+        state.scannerSelections[id] = {
+          runtime: previous?.runtime ?? null,
+          selections: previous?.selections ?? [],
+          overrides,
+          refreshedAt: refreshedAt ?? previous?.refreshedAt ?? null,
+          status: previous?.status ?? 'idle',
+          error: previous?.error,
+          initialized: true,
+          submitStatus: 'succeeded',
+          submitError: undefined
+        };
+      })
+      .addCase(submitScannerOverrides.rejected, (state, action) => {
+        const id = action.meta.arg.strategyId;
+        const error = action.error.message;
+        const entry = state.scannerSelections[id];
+        if (entry) {
+          entry.submitStatus = 'failed';
+          entry.submitError = error;
+        } else {
+          state.scannerSelections[id] = {
+            runtime: null,
+            selections: [],
+            overrides: [],
+            refreshedAt: null,
+            status: 'idle',
+            error: undefined,
+            initialized: false,
+            submitStatus: 'failed',
+            submitError: error
+          };
+        }
       })
       .addCase(updateStrategyParameters.pending, (state, action) => {
         const id = action.meta.arg.strategyId;
