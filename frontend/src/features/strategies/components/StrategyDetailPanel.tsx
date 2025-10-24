@@ -15,6 +15,7 @@ import type {
   StrategyDistributionPoint,
   StrategyPnLCalendar,
   StrategyCandlesSnapshot,
+  ScannerRuntimeState,
   MarketBar
 } from '@features/dashboard/types';
 import CandlestickChart from '@features/dashboard/components/CandlestickChart';
@@ -35,6 +36,8 @@ import { addToast } from '@store/slices/toastSlice';
 import { startMarketSubscription } from '@services/marketApi';
 import styles from './StrategyDetailPanel.module.css';
 import { buildSparklinePath, buildMonthCells } from './visualUtils';
+import KlineSummarySection from './kline/KlineSummarySection';
+import ScannerSummarySection from './scanner/ScannerSummarySection';
 import {
   buildDomRuntimeMetrics,
   DomRuntimeMetricsViewModel,
@@ -1098,6 +1101,7 @@ function StrategyDetailPanel({
 
   const [summarySymbol, setSummarySymbol] = useState<string>('');
   const [isEditingSymbol, setIsEditingSymbol] = useState<boolean>(false);
+  const [scannerStreaming, setScannerStreaming] = useState<boolean>(false);
 
   const [riskMaxPosition, setRiskMaxPosition] = useState<string>('');
   const [riskLossThreshold, setRiskLossThreshold] = useState<string>('');
@@ -1139,6 +1143,20 @@ function StrategyDetailPanel({
     strategy?.strategyOrigin
   ]);
 
+  const summaryEditAllowed = useMemo(() => {
+    if (!strategy?.id) {
+      return false;
+    }
+    const status = strategy.status;
+    if (status === 'running' || status === 'starting') {
+      return false;
+    }
+    if (strategy.active) {
+      return false;
+    }
+    return true;
+  }, [strategy?.id, strategy?.status, strategy?.active]);
+
   useEffect(() => {
     if (!strategy?.id) {
       setSummarySymbol('');
@@ -1149,6 +1167,12 @@ function StrategyDetailPanel({
       setSummarySymbol(baselineSummary.symbol);
     }
   }, [strategy?.id, baselineSummary.symbol, isEditingSymbol]);
+
+  useEffect(() => {
+    if (!strategy?.id) {
+      setScannerStreaming(false);
+    }
+  }, [strategy?.id]);
 
   useEffect(() => {
     if (isEditingSymbol && symbolEditorRef.current) {
@@ -1285,6 +1309,11 @@ function StrategyDetailPanel({
     [normalizedRuntimeTemplate]
   );
 
+  const isScannerStrategy = useMemo(
+    () => normalizedRuntimeTemplate.includes('scanner'),
+    [normalizedRuntimeTemplate]
+  );
+
   const resolvedDataSourceLabel = useMemo(() => {
     const candidate =
       (typeof detail?.dataSource === 'string' && detail.dataSource.trim())
@@ -1308,6 +1337,12 @@ function StrategyDetailPanel({
     }
     return 'Market Data Feed';
   }, [detail?.dataSource, strategy?.dataSource, parameterDataSource, resolvedTemplate]);
+
+  const summaryMode: 'scanner' | 'kline' | 'dom' = isScannerStrategy
+    ? 'scanner'
+    : isKlineStrategy
+      ? 'kline'
+      : 'dom';
 
   const riskDirty = useMemo(() => {
     if (!strategy?.id) {
@@ -1565,7 +1600,11 @@ function StrategyDetailPanel({
     candlesInterval
   ]);
 
-  const domRuntimeMetrics = useDomRuntimeMetrics(isKlineStrategy ? null : runtimeDetail);
+  const scannerRuntimeState: ScannerRuntimeState | null =
+    runtimeDetail?.snapshot?.scanner ?? null;
+  const scannerRefreshedAt = runtimeDetail?.snapshot?.refreshedAt ?? null;
+
+  const domRuntimeMetrics = useDomRuntimeMetrics(summaryMode === 'dom' ? runtimeDetail : null);
   const klineRuntimeMetrics = useKlineRuntimeMetrics(runtimeDetail);
   const runtimeLogHintText = useMemo(
     () => (isKlineStrategy ? null : formatDataFeedHint(domRuntimeMetrics)),
@@ -1573,6 +1612,18 @@ function StrategyDetailPanel({
   );
   const receivingHintText = runtimeLogHintText;
   const runtimeMode: 'dom' | 'kline' = isKlineStrategy ? 'kline' : 'dom';
+
+  useEffect(() => {
+    const metadata = scannerRuntimeState?.metadata;
+    if (metadata && typeof metadata === 'object' && !Array.isArray(metadata)) {
+      const candidate = (metadata as Record<string, unknown>).streaming;
+      if (typeof candidate === 'boolean') {
+        setScannerStreaming(candidate);
+        return;
+      }
+    }
+    setScannerStreaming(false);
+  }, [scannerRuntimeState]);
   const resubscribeSymbol = useMemo(() => {
     if (isKlineStrategy) {
       return '';
@@ -1840,12 +1891,18 @@ function StrategyDetailPanel({
   );
 
   const startSymbolEdit = useCallback(() => {
-    if (!strategy?.id || summarySaving || detailStatus === 'loading') {
+    if (!strategy?.id || summarySaving || detailStatus === 'loading' || !summaryEditAllowed) {
       return;
     }
     setSummarySymbol((current) => (current ? current : baselineSummary.symbol));
     setIsEditingSymbol(true);
-  }, [strategy?.id, summarySaving, detailStatus, baselineSummary.symbol]);
+  }, [
+    strategy?.id,
+    summarySaving,
+    detailStatus,
+    baselineSummary.symbol,
+    summaryEditAllowed
+  ]);
 
   const handleSymbolInputChange = useCallback(
     (event: ChangeEvent<HTMLInputElement>) => {
@@ -1909,7 +1966,9 @@ function StrategyDetailPanel({
       ? 'error'
       : summarySucceeded
         ? 'success'
-        : 'neutral';
+        : !summaryEditAllowed
+          ? 'info'
+          : 'neutral';
 
   const summaryMessage =
     summarySaving
@@ -1922,9 +1981,11 @@ function StrategyDetailPanel({
             ? detailError
             : summarySucceeded
               ? '主符号已更新'
-              : isEditingSymbol
-                ? 'Enter 保存，Esc 取消。'
-                : '双击或点击“编辑”修改主符号。';
+              : !summaryEditAllowed
+                ? '策略运行中，停止后方可编辑主符号。'
+                : isEditingSymbol
+                  ? 'Enter 保存，Esc 取消。'
+                  : '双击或点击“编辑”修改主符号。';
 
   const riskMessage = riskSaving
     ? '保存中...'
@@ -1979,7 +2040,7 @@ function StrategyDetailPanel({
   const resolvedPrimarySymbol =
     summarySymbol || detail?.primarySymbol || strategy?.symbol || '';
 
-  const handleRefreshRuntime = () => {
+  const handleRefreshRuntime = useCallback(() => {
     if (!strategy?.id) {
       return;
     }
@@ -1989,7 +2050,40 @@ function StrategyDetailPanel({
         refresh: true
       })
     );
-  };
+  }, [dispatch, strategy?.id]);
+
+  const handleRunScanner = useCallback(() => {
+    if (!strategy?.id) {
+      return;
+    }
+    dispatch(
+      addToast({
+        message: '已请求刷新扫描摘要，请稍后查看最新结果。',
+        variant: 'info',
+        preventDuplicates: true
+      })
+    );
+    handleRefreshRuntime();
+  }, [dispatch, strategy?.id, handleRefreshRuntime]);
+
+  const handleToggleScannerStreaming = useCallback(
+    (next: boolean) => {
+      if (!strategy?.id) {
+        return;
+      }
+      setScannerStreaming(next);
+      dispatch(
+        addToast({
+          message: next
+            ? '已开启 Streaming 模式，将在 60 秒后自动停止。'
+            : 'Streaming 模式已手动关闭。',
+          variant: 'info',
+          preventDuplicates: true
+        })
+      );
+    },
+    [dispatch, strategy?.id]
+  );
 
   const summaryCards = useMemo(
     () =>
@@ -2020,6 +2114,7 @@ function StrategyDetailPanel({
   const scheduleConfig = detail?.schedule ?? strategy?.schedule ?? null;
   const scheduleWindows = scheduleConfig?.windows ?? [];
   const scheduleTimezone = scheduleConfig?.timezone ?? '本地时区';
+  const strategyDescription = detail?.description ?? strategy.description ?? null;
 
   const parameterDefinitions = useMemo(() => {
     const definitions: StrategyParameterConfig[] | null =
@@ -2076,6 +2171,39 @@ function StrategyDetailPanel({
     }
     return [];
   }, [detail?.parameterDefinitions, strategy?.parameters, detailParameters, normalizedStrategyFilePath, getParameterValue]);
+
+  const resolveParameterValue = (names: string[]): string | null => {
+    for (const name of names) {
+      const value = getParameterValue(name);
+      if (typeof value === 'string') {
+        const trimmed = value.trim();
+        if (trimmed) {
+          return trimmed;
+        }
+      }
+    }
+    return null;
+  };
+
+  const klineIntervalLabel = resolveParameterValue([
+    'timeframe',
+    'bar_interval',
+    'barInterval',
+    'interval',
+    'time_frame'
+  ]);
+  const klineLookbackLabel = resolveParameterValue([
+    'lookback',
+    'lookback_window',
+    'window',
+    'history'
+  ]);
+  const klineAggregationLabel = resolveParameterValue([
+    'aggregation',
+    'aggregation_window',
+    'bars_per_aggregation',
+    'batch_size'
+  ]);
 
   const parameterCount = parameterDefinitions.length;
 
@@ -2440,210 +2568,261 @@ function StrategyDetailPanel({
         {activeTab === 'summary' ? (
           <div className={styles.summaryGrid}>
             <div className={styles.summaryColumn}>
-              <div className={styles.sectionCard}>
-                <div className={styles.sectionHeader}>Strategy Overview</div>
-                <div className={styles.detailGrid}>
-                  <div>
-                    <div className={styles.detailLabel}>Primary Symbol</div>
-                    <div className={styles.detailValueRow}>
-                      <div
-                        className={clsx(
-                          styles.detailValue,
-                          styles.detailValueEditable,
-                          isEditingSymbol && styles.detailValueEditing
-                        )}
-                        onDoubleClick={startSymbolEdit}
-                      >
-                        {isEditingSymbol ? (
-                          <input
-                            ref={symbolEditorRef}
-                            className={styles.detailInlineInput}
-                            value={summarySymbol}
-                            onChange={handleSymbolInputChange}
-                            onKeyDown={handleSymbolKeyDown}
-                            onBlur={handleSymbolBlur}
-                            disabled={summarySaving}
-                            placeholder="例如：MNQ"
-                          />
-                        ) : (
-                          (resolvedPrimarySymbol && resolvedPrimarySymbol.trim()) || '—'
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        className={styles.detailEditButton}
-                        onClick={startSymbolEdit}
-                        disabled={summarySaving || isEditingSymbol || !strategy?.id}
-                        aria-label="编辑主符号"
-                      >
-                        编辑
-                      </button>
-                    </div>
-                  </div>
-                  <div>
-                    <div className={styles.detailLabel}>Schedule</div>
-                    <div className={styles.detailValue}>
-                      {scheduleWindows.length
-                        ? `${scheduleWindows[0]!.start} → ${scheduleWindows[0]!.end}`
-                        : '默认全天'}
-                    </div>
-                  </div>
-                  <div>
-                    <div className={styles.detailLabel}>Timezone</div>
-                    <div className={styles.detailValue}>{scheduleTimezone}</div>
-                  </div>
-                  <div>
-                    <div className={styles.detailLabel}>Key Behaviors</div>
-                    <div className={styles.detailValue}>{detail?.description ?? strategy.description ?? '暂无描述'}</div>
-                  </div>
-                </div>
-                {scheduleWindows.length > 1 ? (
-                  <div className={styles.scheduleList}>
-                    {scheduleWindows.slice(1).map((window) => (
-                      <span key={`${window.start}-${window.end}`} className={styles.scheduleBadge}>
-                        {window.start} → {window.end}
-                      </span>
-                    ))}
-                  </div>
-                ) : null}
-                {summaryMessage ? (
-                  <div
-                    className={clsx(
-                      styles.statusMessage,
-                      summaryStatusTone === 'success' && styles.statusSuccess,
-                      summaryStatusTone === 'error' && styles.statusError
-                    )}
-                  >
-                    {summaryMessage}
-                  </div>
-                ) : null}
-                {optimizerAssessment ? (
-                  <div
-                    className={clsx(
-                      styles.statusMessage,
-                      optimizerAssessment.issues.length
-                        ? styles.statusError
-                        : styles.statusSuccess
-                    )}
-                  >
-                    {optimizerAssessment.issues.length
-                      ? optimizerAssessment.issues.join('；')
-                      : `优化器输出已保存：${optimizerAssessment.filePath}`}
-                  </div>
-                ) : null}
-              </div>
-
-              <div className={styles.sectionCard}>
-                <div className={styles.sectionHeaderRow}>
-                  <div className={styles.sectionHeader}>Strategy Parameters</div>
-                  {parameterCount ? (
-                    <span className={styles.parameterCount}>共 {parameterCount} 项</span>
-                  ) : null}
-                </div>
-                {parameterCount ? (
-                  <>
-                    <div className={styles.parameterTableWrapper}>
-                      <table className={styles.parameterTable}>
-                        <thead>
-                          <tr>
-                            <th>Parameter</th>
-                            <th>Value</th>
-                            <th>Range</th>
-                            <th>Default</th>
-                            <th>Description</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {parameterDefinitions.map((definition, index) => {
-                            const key = definition.name || definition.label || `parameter-${index}`;
-                            const isEditing = editingParameter === definition.name;
-                            const isSaving =
-                              parameterStatus === 'loading' && pendingParameter === definition.name;
-                            const rangeText = formatParameterRange(definition);
-                            const defaultValueText = formatParameterValueDisplay(
-                              definition.defaultValue ?? null
-                            );
-                            const descriptionText =
-                              definition.description && definition.description.trim()
-                                ? definition.description
-                                : '—';
-                            return (
-                              <Fragment key={key}>
-                                <tr
-                                  className={clsx(
-                                    styles.parameterTableRow,
-                                    isEditing && styles.parameterRowEditing,
-                                    isSaving && styles.parameterRowSaving
-                                  )}
-                                >
-                                  <td className={styles.parameterNameCell}>
-                                    {definition.label ?? definition.name}
-                                  </td>
-                                  <td
-                                    className={clsx(
-                                      styles.parameterValueCell,
-                                      isEditing && styles.parameterValueCellEditing
-                                    )}
-                                    onDoubleClick={() => beginParameterEdit(definition)}
-                                  >
-                                    {isEditing
-                                      ? renderParameterEditor(definition, isSaving)
-                                      : (
-                                          <span className={styles.parameterValueDisplay}>
-                                            {formatParameterValueDisplay(definition.value)}
-                                          </span>
-                                        )}
-                                  </td>
-                                  <td className={styles.parameterRangeCell}>{rangeText}</td>
-                                  <td className={styles.parameterDefaultCell}>{defaultValueText}</td>
-                                  <td className={styles.parameterDescriptionCell}>{descriptionText}</td>
-                                </tr>
-                                {isEditing && parameterInlineError ? (
-                                  <tr className={styles.parameterErrorRow}>
-                                    <td className={styles.parameterInlineError} colSpan={5}>
-                                      {parameterInlineError}
-                                    </td>
-                                  </tr>
-                                ) : null}
-                              </Fragment>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                    <div className={styles.parameterFooter}>
-                      <div className={styles.parameterHint}>双击参数值即可编辑，Enter 保存，Esc 取消。</div>
-                      {parameterBanner ? (
+              {summaryMode === 'scanner' ? (
+                <ScannerSummarySection
+                  strategy={strategy}
+                  summary={detail}
+                  runtime={scannerRuntimeState}
+                  refreshedAt={scannerRefreshedAt}
+                  streamingEnabled={scannerStreaming}
+                  controlsDisabled={!strategy?.id || strategy.status !== 'running'}
+                  controlsDisabledReason={
+                    !strategy?.id
+                      ? '请选择一个扫描策略查看运行信息。'
+                      : strategy.status !== 'running'
+                        ? '启动策略后可手动触发扫描。'
+                        : null
+                  }
+                  onRunScan={handleRunScanner}
+                  onToggleStreaming={handleToggleScannerStreaming}
+                />
+              ) : summaryMode === 'kline' ? (
+                <KlineSummarySection
+                  summarySymbol={summarySymbol}
+                  resolvedSymbol={resolvedPrimarySymbol}
+                  isEditing={isEditingSymbol}
+                  summarySaving={summarySaving}
+                  summaryMessage={summaryMessage}
+                  summaryTone={summaryStatusTone}
+                  onStartEdit={startSymbolEdit}
+                  onSymbolChange={handleSymbolInputChange}
+                  onSymbolBlur={handleSymbolBlur}
+                  onSymbolKeyDown={handleSymbolKeyDown}
+                  symbolEditorRef={symbolEditorRef}
+                  canEditSymbol={summaryEditAllowed}
+                  scheduleWindows={scheduleWindows}
+                  timezone={scheduleTimezone}
+                  description={strategyDescription ?? '暂无描述'}
+                  dataSourceLabel={resolvedDataSourceLabel ?? 'Market Data Feed'}
+                  intervalLabel={klineIntervalLabel}
+                  lookbackLabel={klineLookbackLabel}
+                  aggregationLabel={klineAggregationLabel}
+                  optimizerAssessment={optimizerAssessment}
+                  placeholder="例如：MNQ"
+                />
+              ) : (
+                <div className={styles.sectionCard}>
+                  <div className={styles.sectionHeader}>Strategy Overview</div>
+                  <div className={styles.detailGrid}>
+                    <div>
+                      <div className={styles.detailLabel}>Primary Symbol</div>
+                      <div className={styles.detailValueRow}>
                         <div
                           className={clsx(
-                            styles.statusMessage,
-                            parameterBanner.tone === 'success' && styles.statusSuccess,
-                            parameterBanner.tone === 'error' && styles.statusError
+                            styles.detailValue,
+                            styles.detailValueEditable,
+                            isEditingSymbol && styles.detailValueEditing,
+                            !summaryEditAllowed && styles.detailValueLocked
                           )}
+                          onDoubleClick={summaryEditAllowed ? startSymbolEdit : undefined}
                         >
-                          {parameterBanner.text}
+                          {isEditingSymbol ? (
+                            <input
+                              ref={symbolEditorRef}
+                              className={styles.detailInlineInput}
+                              value={summarySymbol}
+                              onChange={handleSymbolInputChange}
+                              onKeyDown={handleSymbolKeyDown}
+                              onBlur={handleSymbolBlur}
+                              disabled={summarySaving || !summaryEditAllowed}
+                              placeholder="例如：MNQ"
+                            />
+                          ) : (
+                            (resolvedPrimarySymbol && resolvedPrimarySymbol.trim()) || '—'
+                          )}
                         </div>
+                        <button
+                          type="button"
+                          className={styles.detailEditButton}
+                          onClick={startSymbolEdit}
+                          disabled={
+                            summarySaving || isEditingSymbol || !strategy?.id || !summaryEditAllowed
+                          }
+                          aria-label="编辑主符号"
+                        >
+                          编辑
+                        </button>
+                      </div>
+                    </div>
+                    <div>
+                      <div className={styles.detailLabel}>Schedule</div>
+                      <div className={styles.detailValue}>
+                        {scheduleWindows.length
+                          ? `${scheduleWindows[0]!.start} → ${scheduleWindows[0]!.end}`
+                          : '默认全天'}
+                      </div>
+                    </div>
+                    <div>
+                      <div className={styles.detailLabel}>Timezone</div>
+                      <div className={styles.detailValue}>{scheduleTimezone}</div>
+                    </div>
+                    <div>
+                      <div className={styles.detailLabel}>Key Behaviors</div>
+                      <div className={styles.detailValue}>{strategyDescription ?? '暂无描述'}</div>
+                    </div>
+                  </div>
+                  {scheduleWindows.length > 1 ? (
+                    <div className={styles.scheduleList}>
+                      {scheduleWindows.slice(1).map((window) => (
+                        <span key={`${window.start}-${window.end}`} className={styles.scheduleBadge}>
+                          {window.start} → {window.end}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+                  {summaryMessage ? (
+                    <div
+                      className={clsx(
+                        styles.statusMessage,
+                        summaryStatusTone === 'success' && styles.statusSuccess,
+                        summaryStatusTone === 'error' && styles.statusError
+                      )}
+                    >
+                      {summaryMessage}
+                    </div>
+                  ) : null}
+                  {optimizerAssessment ? (
+                    <div
+                      className={clsx(
+                        styles.statusMessage,
+                        optimizerAssessment.issues.length
+                          ? styles.statusError
+                          : styles.statusSuccess
+                      )}
+                    >
+                      {optimizerAssessment.issues.length
+                        ? optimizerAssessment.issues.join('；')
+                        : `优化器输出已保存：${optimizerAssessment.filePath}`}
+                    </div>
+                  ) : null}
+                </div>
+              )}
+
+              {summaryMode !== 'scanner' ? (
+                <>
+                  <div className={styles.sectionCard}>
+                    <div className={styles.sectionHeaderRow}>
+                      <div className={styles.sectionHeader}>Strategy Parameters</div>
+                      {parameterCount ? (
+                        <span className={styles.parameterCount}>共 {parameterCount} 项</span>
                       ) : null}
                     </div>
-                  </>
-                ) : (
-                  <div className={styles.emptyBody}>尚未配置参数。</div>
-                )}
-              </div>
+                    {parameterCount ? (
+                      <>
+                        <div className={styles.parameterTableWrapper}>
+                          <table className={styles.parameterTable}>
+                            <thead>
+                              <tr>
+                                <th>Parameter</th>
+                                <th>Value</th>
+                                <th>Range</th>
+                                <th>Default</th>
+                                <th>Description</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {parameterDefinitions.map((definition, index) => {
+                                const key = definition.name || definition.label || `parameter-${index}`;
+                                const isEditing = editingParameter === definition.name;
+                                const isSaving =
+                                  parameterStatus === 'loading' && pendingParameter === definition.name;
+                                const rangeText = formatParameterRange(definition);
+                                const defaultValueText = formatParameterValueDisplay(
+                                  definition.defaultValue ?? null
+                                );
+                                const descriptionText =
+                                  definition.description && definition.description.trim()
+                                    ? definition.description
+                                    : '—';
+                                return (
+                                  <Fragment key={key}>
+                                    <tr
+                                      className={clsx(
+                                        styles.parameterTableRow,
+                                        isEditing && styles.parameterRowEditing,
+                                        isSaving && styles.parameterRowSaving
+                                      )}
+                                    >
+                                      <td className={styles.parameterNameCell}>
+                                        {definition.label ?? definition.name}
+                                      </td>
+                                      <td
+                                        className={clsx(
+                                          styles.parameterValueCell,
+                                          isEditing && styles.parameterValueCellEditing
+                                        )}
+                                        onDoubleClick={() => beginParameterEdit(definition)}
+                                      >
+                                        {isEditing
+                                          ? renderParameterEditor(definition, isSaving)
+                                          : (
+                                              <span className={styles.parameterValueDisplay}>
+                                                {formatParameterValueDisplay(definition.value)}
+                                              </span>
+                                            )}
+                                      </td>
+                                      <td className={styles.parameterRangeCell}>{rangeText}</td>
+                                      <td className={styles.parameterDefaultCell}>{defaultValueText}</td>
+                                      <td className={styles.parameterDescriptionCell}>{descriptionText}</td>
+                                    </tr>
+                                    {isEditing && parameterInlineError ? (
+                                      <tr className={styles.parameterErrorRow}>
+                                        <td className={styles.parameterInlineError} colSpan={5}>
+                                          {parameterInlineError}
+                                        </td>
+                                      </tr>
+                                    ) : null}
+                                  </Fragment>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                        <div className={styles.parameterFooter}>
+                          <div className={styles.parameterHint}>双击参数值即可编辑，Enter 保存，Esc 取消。</div>
+                          {parameterBanner ? (
+                            <div
+                              className={clsx(
+                                styles.statusMessage,
+                                parameterBanner.tone === 'success' && styles.statusSuccess,
+                                parameterBanner.tone === 'error' && styles.statusError
+                              )}
+                            >
+                              {parameterBanner.text}
+                            </div>
+                          ) : null}
+                        </div>
+                      </>
+                    ) : (
+                      <div className={styles.emptyBody}>尚未配置参数。</div>
+                    )}
+                  </div>
 
-              <div className={styles.sectionCard}>
-                <div className={styles.sectionHeader}>Position Timing Controls</div>
-                <div className={styles.detailGrid}>
-                  <div>
-                    <div className={styles.detailLabel}>Stop Loss</div>
-                    <div className={styles.detailValue}>未配置</div>
+                  <div className={styles.sectionCard}>
+                    <div className={styles.sectionHeader}>Position Timing Controls</div>
+                    <div className={styles.detailGrid}>
+                      <div>
+                        <div className={styles.detailLabel}>Stop Loss</div>
+                        <div className={styles.detailValue}>未配置</div>
+                      </div>
+                      <div>
+                        <div className={styles.detailLabel}>Take Profit</div>
+                        <div className={styles.detailValue}>未配置</div>
+                      </div>
+                    </div>
                   </div>
-                  <div>
-                    <div className={styles.detailLabel}>Take Profit</div>
-                    <div className={styles.detailValue}>未配置</div>
-                  </div>
-                </div>
-              </div>
+                </>
+              ) : null}
             </div>
             <aside className={styles.runtimeCard}>
               <div className={styles.runtimeHeader}>

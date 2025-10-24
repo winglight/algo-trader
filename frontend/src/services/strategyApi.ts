@@ -19,7 +19,10 @@ import type {
   StrategyCandlesSnapshot,
   StrategyCandleSignal,
   StrategyPerformancePoint,
-  StrategyDistributionPoint
+  StrategyDistributionPoint,
+  ScannerSelectionLite,
+  ScannerChildRuntime,
+  ScannerRuntimeState
 } from '@features/dashboard/types';
 import { resolveRequestUrl } from './config.js';
 import { normalizeTimestampToUtc } from '../utils/timezone.js';
