@@ -156,6 +156,7 @@ class AppSettings:
     risk_request_timeout: float = 5.0
     strategy_service_url: str | None = None
     strategy_request_timeout: float = 5.0
+    strategy_long_request_timeout: float = 30.0
     optimizer_service_url: str | None = None
     optimizer_request_timeout: float = 5.0
     risk_defaults: RiskDefaults = field(default_factory=RiskDefaults)
@@ -732,6 +733,10 @@ def load_app_settings(
         env.get("STRATEGY_SERVICE_TIMEOUT"),
         defaults.strategy_request_timeout,
     )
+    strategy_long_request_timeout = _coerce_float(
+        env.get("STRATEGY_SERVICE_LONG_TIMEOUT"),
+        defaults.strategy_long_request_timeout,
+    )
     optimizer_fallback = env.get("OPTIMIZER_SERVICE_URL") or None
     optimizer_service_url = _service_url_from_discovery(
         "optimizer", discovered_services, optimizer_fallback
@@ -877,6 +882,7 @@ def load_app_settings(
         risk_request_timeout=risk_request_timeout,
         strategy_service_url=strategy_service_url,
         strategy_request_timeout=strategy_request_timeout,
+        strategy_long_request_timeout=strategy_long_request_timeout,
         optimizer_service_url=optimizer_service_url,
         optimizer_request_timeout=optimizer_request_timeout,
         risk_defaults=risk_defaults,

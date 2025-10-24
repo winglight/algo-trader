@@ -70,6 +70,20 @@ class TimeoutRedis(DummyRedis):
         await asyncio.sleep(0)
 
 
+class ConnectionErrorRedis(DummyRedis):
+    def __init__(self, exc: Exception):
+        super().__init__()
+        self._exc = exc
+        self.closed = False
+
+    async def publish(self, channel: str, payload: str) -> int:
+        raise self._exc
+
+    async def close(self):
+        self.closed = True
+        await asyncio.sleep(0)
+
+
 def test_publish_serialises_payload():
     redis_client = DummyRedis()
     manager = RedisClientManager(RedisSettings(), client_factory=lambda _: redis_client)
@@ -160,3 +174,39 @@ def test_publish_retries_after_timeout_and_reconnects():
     channel, payload = success_client.published[0]
     assert channel == "orders"
     assert json.loads(payload) == {"id": 42}
+
+
+def test_publish_retries_after_connection_error(monkeypatch):
+    class DummyRedisExceptions:
+        class RedisError(Exception):
+            pass
+
+        class TimeoutError(RedisError):
+            pass
+
+        class ConnectionError(RedisError):
+            pass
+
+    monkeypatch.setattr(
+        "src.redis_client.pubsub.redis_exceptions", DummyRedisExceptions, raising=False
+    )
+
+    error = DummyRedisExceptions.RedisError("Buffer is closed")
+    failing_client = ConnectionErrorRedis(error)
+    success_client = DummyRedis()
+    clients = iter([failing_client, success_client])
+
+    manager = RedisClientManager(
+        RedisSettings(), client_factory=lambda _: next(clients)
+    )
+    asyncio.run(manager.init_pool())
+
+    pubsub = PubSubChannel(manager)
+    result = asyncio.run(pubsub.publish("orders", {"id": 7}))
+
+    assert result == 1
+    assert failing_client.closed is True
+    assert len(success_client.published) == 1
+    channel, payload = success_client.published[0]
+    assert channel == "orders"
+    assert json.loads(payload) == {"id": 7}

@@ -39,6 +39,45 @@ def _create_app(settings: StrategyServiceSettings) -> tuple[TestClient, Strategy
         async with session_factory() as session:
             await session.execute(STRATEGIES_SCHEMA)
             await session.execute(STRATEGY_RISK_SETTINGS_SCHEMA)
+            await session.execute(
+                """
+                CREATE TABLE IF NOT EXISTS orders (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ib_order_id TEXT,
+                    client_order_id TEXT,
+                    symbol TEXT,
+                    action TEXT,
+                    side TEXT,
+                    quantity REAL,
+                    order_type TEXT,
+                    price REAL,
+                    limit_price REAL,
+                    stop_price REAL,
+                    status TEXT NOT NULL,
+                    created_at TEXT DEFAULT (datetime('now')),
+                    updated_at TEXT DEFAULT (datetime('now')),
+                    executed_at TEXT,
+                    fill_price REAL,
+                    filled_quantity REAL,
+                    remaining_quantity REAL,
+                    order_source TEXT,
+                    strategy TEXT,
+                    strategy_name TEXT,
+                    rule_id TEXT,
+                    parent_order_id TEXT,
+                    exchange TEXT,
+                    sec_type TEXT,
+                    notes TEXT,
+                    commission REAL,
+                    pnl REAL,
+                    realized_pnl REAL,
+                    unrealized_pnl REAL,
+                    rejection_reason TEXT,
+                    account TEXT,
+                    is_deleted INTEGER DEFAULT 0
+                )
+                """
+            )
 
     asyncio.run(_prepare())
 
@@ -84,6 +123,12 @@ def test_strategy_routes_crud_flow(strategy_settings_factory):
         files_payload = files_response.json()
         assert "files" in files_payload
         assert isinstance(files_payload["files"], list)
+        assert any(
+            isinstance(entry.get("metadata"), dict)
+            and isinstance(entry["metadata"].get("description"), str)
+            and entry["metadata"]["description"].strip()
+            for entry in files_payload["files"]
+        )
 
         create_payload = {
             "strategy_type": "test_dom_1",
@@ -131,6 +176,43 @@ def test_strategy_routes_crud_flow(strategy_settings_factory):
 
         delete = client.delete(f"/strategies/{persisted_id}")
         assert delete.status_code == 200
+
+    asyncio.run(runner.shutdown())
+    asyncio.run(resources.metrics_scheduler.shutdown())
+    asyncio.run(app.state.strategy_engine.dispose())
+
+
+def test_create_strategy_infers_description_from_file(strategy_settings_factory):
+    settings = strategy_settings_factory({"publish_status_events": False})
+    client, resources, app = _create_app(settings)
+    runner = app.state.strategy_runner
+
+    expected_description = "基于15分钟开盘区间和1分钟FVG确认的顺势突破策略，自动计算风险与目标R倍数"
+
+    with client:
+        payload = {
+            "strategy_type": "test_dom_1",
+            "title": "ORB File Strategy",
+            "file_path": "orb_fvg.py",
+            "enabled": True,
+            "parameters": {},
+            "auto_start": False,
+            "ignore_schedule": True,
+        }
+        created = client.post("/strategies", json=payload)
+        assert created.status_code == 201
+        strategy_payload = created.json()["strategy"]
+        assert strategy_payload["description"] == expected_description
+        persisted_id = strategy_payload["id"]
+
+        detail_response = client.get(f"/strategies/{persisted_id}")
+        assert detail_response.status_code == 200
+        config_payload = detail_response.json()["config"]
+        assert config_payload["description"] == expected_description
+
+        record = asyncio.run(resources.repository.get_record(persisted_id))
+        assert record is not None
+        assert record.description == expected_description
 
     asyncio.run(runner.shutdown())
     asyncio.run(resources.metrics_scheduler.shutdown())
