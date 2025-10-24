@@ -42,6 +42,30 @@ class StrategyConfigModel(BaseModel):
     enabled: bool = True
     parameters: dict[str, Any] = Field(default_factory=dict)
     schedule: StrategyScheduleModel | None = None
+    scanner_profile: dict[str, Any] | None = Field(
+        None,
+        description="Configuration payload for scanner integrations",
+    )
+    scanner_schedule: dict[str, Any] | None = Field(
+        None,
+        description="Scheduling metadata for scanner strategies",
+    )
+    child_strategy_type: str | None = Field(
+        None,
+        description="Template identifier used when spawning child strategies",
+    )
+    child_parameters: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Default parameters applied to spawned child strategies",
+    )
+    max_children: int | None = Field(
+        None,
+        description="Maximum number of concurrently running child strategies",
+    )
+    selection_limit: int | None = Field(
+        None,
+        description="Maximum number of scanner selections to activate",
+    )
     file_path: str | None = Field(
         None, description="Filesystem path of the backing strategy implementation",
     )
