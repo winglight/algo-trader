@@ -10,7 +10,7 @@ import time
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 from urllib.parse import parse_qs, urlparse
 
 from fastapi import FastAPI
@@ -350,6 +350,7 @@ def create_app(
         logger_handle = None
         ensured_subscriptions: list[tuple[str, str | None]] = []
         background_tasks: list[asyncio.Task[None]] = []
+        predictive_listeners: list[Any] = []
         orders_event_bridge: OrdersEventBridge | None = None
         registrar: ServiceRegistrar | None = None
         registration_config: ServiceRegistrationConfig | None = None
@@ -838,6 +839,95 @@ def create_app(
         app.state.strategy_subscription_metrics = resources.subscription_metrics
         app.state.strategy_monitor = resources.monitor
 
+        predictive_runner = resources.predictive_runner
+        app.state.predictive_runner = predictive_runner
+
+        predictive_settings = getattr(settings, "predictive", None)
+        pubsub_channel = resources.pubsub_channel
+
+        def _resolve_predictive_channel(channel: str | None) -> str | None:
+            if not channel:
+                return None
+            base = str(channel).strip()
+            if not base:
+                return None
+            prefix_value = resources.shared_dependencies.get("redis_channel_prefix", "")
+            prefix = str(prefix_value or "")
+            return f"{prefix}{base}" if prefix else base
+
+        async def _start_predictive_listener(
+            channel: str, label: str, handler: Callable[[Mapping[str, object]], None]
+        ) -> None:
+            try:
+                listener = await pubsub_channel.listen(channel)
+            except Exception:  # pragma: no cover - defensive bridge
+                LOGGER.exception(
+                    "Failed to subscribe to predictive %s channel %s", label, channel
+                )
+                return
+            predictive_listeners.append(listener)
+
+            async def _consume() -> None:
+                try:
+                    async for message in listener:
+                        if not isinstance(message, Mapping):
+                            continue
+                        try:
+                            handler(message)
+                        except Exception:  # pragma: no cover - defensive bridge
+                            LOGGER.exception(
+                                "Predictive %s handler raised for channel %s",
+                                label,
+                                channel,
+                            )
+                except asyncio.CancelledError:  # pragma: no cover - cooperative cancel
+                    raise
+                except Exception:  # pragma: no cover - defensive bridge
+                    LOGGER.exception(
+                        "Predictive %s listener for channel %s failed", label, channel
+                    )
+                finally:
+                    close = getattr(listener, "aclose", None)
+                    if callable(close):
+                        try:
+                            await close()
+                        except Exception:  # pragma: no cover - defensive cleanup
+                            LOGGER.exception(
+                                "Failed to close predictive %s listener for %s",
+                                label,
+                                channel,
+                            )
+
+            task = asyncio.create_task(
+                _consume(),
+                name=f"predictive-{label}-listener",
+            )
+            background_tasks.append(task)
+
+        if (
+            predictive_runner is not None
+            and predictive_settings is not None
+            and pubsub_channel is not None
+        ):
+            result_channel = _resolve_predictive_channel(
+                getattr(predictive_settings, "result_channel", None)
+            )
+            activation_channel = _resolve_predictive_channel(
+                getattr(predictive_settings, "activation_channel", None)
+            )
+            if result_channel:
+                await _start_predictive_listener(
+                    result_channel,
+                    "result",
+                    predictive_runner.handle_training_result,
+                )
+            if activation_channel:
+                await _start_predictive_listener(
+                    activation_channel,
+                    "activation",
+                    predictive_runner.handle_activation_event,
+                )
+
         async def _retry_strategy_subscriptions() -> None:
             retry_interval = (
                 settings.market_data_retry_interval_seconds
@@ -1138,6 +1228,13 @@ def create_app(
                 task.cancel()
             if background_tasks:
                 await asyncio.gather(*background_tasks, return_exceptions=True)
+            for listener in predictive_listeners:
+                close = getattr(listener, "aclose", None)
+                if callable(close):
+                    try:
+                        await close()
+                    except Exception:  # pragma: no cover - defensive cleanup
+                        LOGGER.exception("Failed to close predictive listener")
             if runner is not None:
                 await runner.shutdown()
             if metrics_scheduler is not None:
