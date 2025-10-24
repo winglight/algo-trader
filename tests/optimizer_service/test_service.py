@@ -567,7 +567,8 @@ async def test_run_plan_without_strategy_uses_default_identifier() -> None:
     assert summary["successful_combinations"] == 2
     assert reports[0].runtime["actual_total_combinations"] == 2
     assert reports[0].runtime["tests_per_second"] > 0
-    assert len(reports[0].report["combinations"]) == 2
+    assert len(reports[0].report["top_combinations"]) == 2
+    assert reports[0].report["results"] == reports[0].report["top_combinations"]
 
 
 @pytest.mark.anyio("asyncio")
