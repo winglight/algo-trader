@@ -58,6 +58,7 @@ def discover_strategy_templates(package: str) -> list[Type[BaseStrategy]]:
     """
 
     discovered: list[Type[BaseStrategy]] = []
+    seen: set[Type[BaseStrategy]] = set()
     for module in _iter_modules(package):
         for _, candidate in inspect.getmembers(module, inspect.isclass):
             if not issubclass(candidate, BaseStrategy):
@@ -67,6 +68,15 @@ def discover_strategy_templates(package: str) -> list[Type[BaseStrategy]]:
             identifier = getattr(candidate, "strategy_type", "") or ""
             if not identifier:
                 continue
+            if candidate in seen:
+                continue
+            seen.add(candidate)
             discovered.append(candidate)
+    discovered.sort(
+        key=lambda candidate: (
+            getattr(inspect.getmodule(candidate), "__name__", ""),
+            candidate.__name__,
+        )
+    )
     return discovered
 
