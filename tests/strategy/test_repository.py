@@ -46,6 +46,20 @@ async def test_strategy_repository_persistence_roundtrip(anyio_backend: str) -> 
         file_path="strategies/custom_alpha.py",
         primary_symbol="MNQ",
         data_source="md-feed",
+        scanner_profile={
+            "instrument": "STK",
+            "location_code": "STK.US.MAJOR",
+            "scan_code": "TOP_PERC_GAIN",
+        },
+        scanner_schedule={
+            "frequency": "daily",
+            "time_of_day": "13:30:00",
+            "timezone": "UTC",
+        },
+        child_strategy_type="mean_reversion",
+        child_parameters={"lookback": 20, "threshold": 1.5},
+        max_children=5,
+        selection_limit=3,
         trigger_count=5,
         last_triggered_at=last_triggered,
     )
@@ -59,6 +73,20 @@ async def test_strategy_repository_persistence_roundtrip(anyio_backend: str) -> 
     assert record.file_path == "strategies/custom_alpha.py"
     assert record.primary_symbol == "MNQ"
     assert record.data_source == "md-feed"
+    assert record.scanner_profile == {
+        "instrument": "STK",
+        "location_code": "STK.US.MAJOR",
+        "scan_code": "TOP_PERC_GAIN",
+    }
+    assert record.scanner_schedule == {
+        "frequency": "daily",
+        "time_of_day": "13:30:00",
+        "timezone": "UTC",
+    }
+    assert record.child_strategy_type == "mean_reversion"
+    assert record.child_parameters == {"lookback": 20, "threshold": 1.5}
+    assert record.max_children == 5
+    assert record.selection_limit == 3
     assert record.trigger_count == 5
     assert record.last_triggered_at == last_triggered
     assert record.id == record.db_id
@@ -73,6 +101,15 @@ async def test_strategy_repository_persistence_roundtrip(anyio_backend: str) -> 
     assert fetched.primary_symbol == "MNQ"
     assert fetched.strategy_origin == "external"
     assert fetched.file_path == "strategies/custom_alpha.py"
+    assert fetched.scanner_profile == {
+        "instrument": "STK",
+        "location_code": "STK.US.MAJOR",
+        "scan_code": "TOP_PERC_GAIN",
+    }
+    assert fetched.child_strategy_type == "mean_reversion"
+    assert fetched.child_parameters == {"lookback": 20, "threshold": 1.5}
+    assert fetched.max_children == 5
+    assert fetched.selection_limit == 3
 
     updated = fetched.model_copy(
         update={
@@ -84,6 +121,20 @@ async def test_strategy_repository_persistence_roundtrip(anyio_backend: str) -> 
             "trigger_count": 12,
             "last_triggered_at": datetime(2024, 5, 1, tzinfo=timezone.utc),
             "file_path": "strategies/custom_alpha_updated.py",
+            "scanner_profile": {
+                "instrument": "FUT",
+                "location_code": "FUT.GLOBEX",
+                "scan_code": "HOT_BY_VOLUME",
+            },
+            "scanner_schedule": {
+                "frequency": "weekly",
+                "time_of_day": "14:00:00",
+                "timezone": "America/New_York",
+            },
+            "child_strategy_type": "momentum_child",
+            "child_parameters": {"lookback": 10, "threshold": 2.0},
+            "max_children": 4,
+            "selection_limit": 2,
         }
     )
     await repository.save(updated)
@@ -96,6 +147,20 @@ async def test_strategy_repository_persistence_roundtrip(anyio_backend: str) -> 
     assert refreshed.strategy_origin == "internal"
     assert refreshed.primary_symbol == "ES"
     assert refreshed.data_source == "alt-feed"
+    assert refreshed.scanner_profile == {
+        "instrument": "FUT",
+        "location_code": "FUT.GLOBEX",
+        "scan_code": "HOT_BY_VOLUME",
+    }
+    assert refreshed.scanner_schedule == {
+        "frequency": "weekly",
+        "time_of_day": "14:00:00",
+        "timezone": "America/New_York",
+    }
+    assert refreshed.child_strategy_type == "momentum_child"
+    assert refreshed.child_parameters == {"lookback": 10, "threshold": 2.0}
+    assert refreshed.max_children == 4
+    assert refreshed.selection_limit == 2
     assert refreshed.trigger_count == 12
     assert refreshed.last_triggered_at == datetime(2024, 5, 1, tzinfo=timezone.utc)
     assert refreshed.file_path == "strategies/custom_alpha_updated.py"
@@ -253,6 +318,12 @@ def test_serialize_strategy_record_exposes_db_id() -> None:
         enabled=True,
         parameters={"threshold": 5},
         schedule=None,
+        scanner_profile=None,
+        scanner_schedule=None,
+        child_strategy_type=None,
+        child_parameters={},
+        max_children=None,
+        selection_limit=None,
         primary_symbol="ES",
         data_source="live",
         trigger_count=0,
