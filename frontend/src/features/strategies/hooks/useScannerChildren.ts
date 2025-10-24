@@ -211,12 +211,18 @@ const mapSelectionViewModel = (
     details?.percent_change
   );
   const volume = pickFirstNumber(selection.volume, details?.volume, details?.avg_volume);
-  const contractId =
-    selection.contract_id ??
-    details?.contract_id ??
-    (typeof details?.contractId === 'string' || typeof details?.contractId === 'number'
-      ? (details.contractId as string | number)
-      : null);
+  const contractId: string | number | null = (() => {
+    if (typeof selection.contract_id === 'string' || typeof selection.contract_id === 'number') {
+      return selection.contract_id;
+    }
+    if (typeof details?.contract_id === 'string' || typeof details?.contract_id === 'number') {
+      return details.contract_id;
+    }
+    if (typeof details?.contractId === 'string' || typeof details?.contractId === 'number') {
+      return details.contractId as string | number;
+    }
+    return null;
+  })();
 
   return {
     symbol: selection.symbol,
