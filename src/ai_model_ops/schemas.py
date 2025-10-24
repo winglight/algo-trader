@@ -241,3 +241,82 @@ class NewsModelListResponse(BaseModel):
         default=None,
         description="Identifier of the active news model version, if any.",
     )
+
+
+class FusionOverview(BaseModel):
+    """Overview of the fusion defaults applied to new jobs."""
+
+    enabled: bool = Field(..., description="Whether news fusion is enabled by default.")
+    strategy: FusionStrategy = Field(..., description="Fusion strategy applied to training and inference.")
+    confidence_threshold: float = Field(
+        ..., description="Minimum confidence required for news signals to participate."
+    )
+    news_weight: float = Field(..., description="Relative weighting assigned to news features.")
+    news_model_version: Optional[str] = Field(
+        default=None,
+        description="Default news sentiment model version assigned for fusion.",
+    )
+
+
+class JobOverviewSummary(BaseModel):
+    """Summary describing recently submitted jobs."""
+
+    job_id: str = Field(..., description="Identifier of the job.")
+    job_type: JobType = Field(..., description="Type of the job.")
+    status: str = Field(..., description="Current known status for the job.")
+    submitted_at: Optional[datetime] = Field(
+        default=None, description="Timestamp when the job was submitted."
+    )
+    symbol: Optional[str] = Field(default=None, description="Primary symbol used during training.")
+    timeframe: Optional[str] = Field(default=None, description="Timeframe requested for the job.")
+
+
+class JobResultSummary(BaseModel):
+    """Summary describing the latest result events emitted for jobs."""
+
+    job_id: str = Field(..., description="Identifier of the job emitting the event.")
+    job_type: JobType = Field(..., description="Type of job that produced the event.")
+    status: str = Field(..., description="Reported status for the result event.")
+    timestamp: Optional[datetime] = Field(
+        default=None, description="Timestamp attached to the result event, if present."
+    )
+    metrics: Dict[str, float] = Field(
+        default_factory=dict, description="Metrics included in the result payload."
+    )
+
+
+class ActivationOverview(BaseModel):
+    """Details about the currently active model version."""
+
+    model_name: str = Field(..., description="Name of the trend model.")
+    version: str = Field(..., description="Activated model version identifier.")
+    activated_at: Optional[datetime] = Field(
+        default=None, description="Timestamp when the version was activated."
+    )
+    reason: Optional[str] = Field(
+        default=None,
+        description="Optional reason recorded during activation.",
+    )
+    metrics: Dict[str, float] = Field(
+        default_factory=dict, description="Latest metrics known for the activated model."
+    )
+    news_model_version: Optional[str] = Field(
+        default=None,
+        description="News model associated with the current fusion defaults.",
+    )
+
+
+class AiModelOpsOverviewResponse(BaseModel):
+    """Aggregated overview used by the dashboard."""
+
+    model_name: str = Field(..., description="Canonical name of the trend probability model.")
+    fusion: FusionOverview = Field(..., description="Fusion defaults shared across jobs.")
+    active_model: Optional[ActivationOverview] = Field(
+        default=None, description="Information about the active model version, if available."
+    )
+    recent_jobs: List[JobOverviewSummary] = Field(
+        default_factory=list, description="Recent jobs submitted to the service."
+    )
+    recent_results: List[JobResultSummary] = Field(
+        default_factory=list, description="Recent result events emitted by the pipelines."
+    )

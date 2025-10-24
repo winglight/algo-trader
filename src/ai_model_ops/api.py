@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Mapping
+from typing import Mapping, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 
@@ -181,6 +181,124 @@ def activate_model(
         },
     )
     return Response(status_code=status.HTTP_202_ACCEPTED)
+
+
+def _parse_timestamp(value: object) -> Optional[datetime]:
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str) and value:
+        try:
+            return datetime.fromisoformat(value)
+        except ValueError:  # pragma: no cover - defensive branch
+            return None
+    return None
+
+
+@router.get("/overview", response_model=schemas.AiModelOpsOverviewResponse)
+def get_overview(
+    settings=SettingsDependency,
+    scheduler=SchedulerDependency,
+    registry=ModelRegistryDependency,
+    publisher=EventPublisherDependency,
+    catalog=NewsCatalogDependency,
+) -> schemas.AiModelOpsOverviewResponse:
+    """Return an aggregated snapshot for the dashboard overview."""
+
+    fusion_defaults = settings.integration.fusion
+    news_version = fusion_defaults.news_model_version or catalog.active_version
+    fusion_overview = schemas.FusionOverview(
+        enabled=fusion_defaults.enabled,
+        strategy=fusion_defaults.strategy,
+        confidence_threshold=fusion_defaults.confidence_threshold,
+        news_weight=fusion_defaults.news_weight,
+        news_model_version=news_version,
+    )
+
+    recent_jobs: list[schemas.JobOverviewSummary] = []
+    for job in scheduler.iter_jobs():
+        detail = job.get("request", {})
+        submitted_at = job.get("submitted_at")
+        if submitted_at is not None and not isinstance(submitted_at, datetime):
+            submitted_at = _parse_timestamp(submitted_at)
+        try:
+            job_type = schemas.JobType(job.get("type", schemas.JobType.TRAINING.value))
+        except ValueError:  # pragma: no cover - defensive branch
+            job_type = schemas.JobType.TRAINING
+        recent_jobs.append(
+            schemas.JobOverviewSummary(
+                job_id=str(job.get("id")),
+                job_type=job_type,
+                status=str(job.get("status", "unknown")),
+                submitted_at=submitted_at,
+                symbol=detail.get("symbol"),
+                timeframe=detail.get("timeframe"),
+            )
+        )
+        if len(recent_jobs) >= 5:
+            break
+
+    recent_results: list[schemas.JobResultSummary] = []
+    seen = 0
+    for event in reversed(tuple(publisher.iter_events(settings.result_channel))):
+        payload = event.payload
+        job_id = payload.get("job_id")
+        if not job_id:
+            continue
+        status_value = str(payload.get("status", "unknown"))
+        try:
+            job_type = schemas.JobType(payload.get("job_type", schemas.JobType.TRAINING.value))
+        except ValueError:  # pragma: no cover - defensive branch
+            job_type = schemas.JobType.TRAINING
+
+        metrics_payload = payload.get("result")
+        metrics: dict[str, float] = {}
+        if isinstance(metrics_payload, Mapping):
+            for key, value in metrics_payload.items():
+                if isinstance(value, (int, float)):
+                    metrics[key] = float(value)
+
+        timestamp = _parse_timestamp(
+            payload.get("timestamp") or payload.get("completed_at") or payload.get("accepted_at")
+        )
+
+        recent_results.append(
+            schemas.JobResultSummary(
+                job_id=str(job_id),
+                job_type=job_type,
+                status=status_value,
+                timestamp=timestamp,
+                metrics=metrics,
+            )
+        )
+        seen += 1
+        if seen >= 5:
+            break
+    recent_results.reverse()
+
+    active_model: Optional[schemas.ActivationOverview] = None
+    activation_record = registry.latest_activation(settings.registry.model_name)
+    metrics_for_activation: dict[str, float] = {}
+    for result in reversed(recent_results):
+        if result.metrics:
+            metrics_for_activation = result.metrics
+            break
+    if activation_record is not None:
+        active_model = schemas.ActivationOverview(
+            model_name=activation_record.model_name,
+            version=activation_record.version,
+            activated_at=activation_record.activated_at,
+            reason=activation_record.reason,
+            metrics=metrics_for_activation,
+            news_model_version=news_version,
+        )
+
+    return schemas.AiModelOpsOverviewResponse(
+        model_name=settings.registry.model_name,
+        fusion=fusion_overview,
+        active_model=active_model,
+        recent_jobs=recent_jobs,
+        recent_results=recent_results,
+    )
 
 
 @router.get("/metrics", include_in_schema=False)

@@ -70,6 +70,7 @@ import type { UpsertRiskRuleInput } from '@services/riskApi';
 import { computeRiskTargets } from '../utils/riskDefaults';
 import { toUpsertInputFromRule } from '../utils/riskRules';
 import useOrdersRealtime from '../hooks/useOrdersRealtime';
+import DashboardOverview from '@pages/Dashboard';
 const ANALYTICS_RANGE_DAYS: Record<AccountAnalyticsRange, number> = {
   '1m': 30,
   '3m': 90,
@@ -1019,6 +1020,7 @@ function DashboardPage() {
 
   return (
     <div className={styles.page}>
+      <DashboardOverview token={token} />
       {accountWarning ? (
         <div className={styles.accountWarningBanner} role="status">
           账户服务提醒：{accountWarning}
