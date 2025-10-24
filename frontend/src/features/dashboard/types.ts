@@ -581,6 +581,15 @@ export interface MarketSubscriptionMetadata {
   timeframe: string | null;
   topics: string[];
   capabilities?: Record<string, unknown> | null;
+  secType?: string | null;
+  exchange?: string | null;
+  currency?: string | null;
+  primaryExchange?: string | null;
+  localSymbol?: string | null;
+  tradingClass?: string | null;
+  lastTradeDateOrContractMonth?: string | null;
+  contractMonth?: string | null;
+  multiplier?: number | string | null;
 }
 
 export interface MarketSubscriptionState {
