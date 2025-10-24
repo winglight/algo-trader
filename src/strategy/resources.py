@@ -756,6 +756,9 @@ class StrategyServiceResources:
     _dom_refresh_attempts: dict[str, float] = field(
         default_factory=dict, init=False, repr=False
     )
+    _market_data_handlers_attached: bool = field(
+        default=False, init=False, repr=False
+    )
 
     def _ensure_predictive_runner(
         self, settings: "StrategyServiceSettings"
@@ -1077,6 +1080,11 @@ class StrategyServiceResources:
                     "Failed to set runner on child strategy controller", exc_info=True
                 )
         self.manager.set_shared_dependencies(**self.shared_dependencies)
+        if (
+            self.subscription_coordinator is not None
+            and not self._market_data_handlers_attached
+        ):
+            self.attach_market_data_handlers(runner)
         return runner
 
     def _configure_scheduler_dispatcher(
@@ -1718,7 +1726,7 @@ class StrategyServiceResources:
 
     def attach_market_data_handlers(self, runner: StrategyRunner) -> None:
         coordinator = self.subscription_coordinator
-        if coordinator is None:
+        if coordinator is None or self._market_data_handlers_attached:
             return
 
         async def _on_started(strategy: BaseStrategy) -> None:
@@ -1735,6 +1743,7 @@ class StrategyServiceResources:
             await coordinator.release(strategy.name)
 
         runner.add_lifecycle_listener(on_started=_on_started, on_stopped=_on_stopped)
+        self._market_data_handlers_attached = True
 
     async def seed_market_data_subscriptions(self) -> bool:
         coordinator = self.subscription_coordinator
