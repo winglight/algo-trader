@@ -512,7 +512,7 @@ async def test_ib_order_id_reassignment_releases_stale_record(orders_settings_fa
         submission,
         command_id="cmd-reassign",
         sec_type="FUT",
-        exchange="GLOBEX",
+        exchange="CME",
         tif="DAY",
         now=now,
     )
@@ -537,7 +537,7 @@ async def test_ib_order_id_reassignment_releases_stale_record(orders_settings_fa
         filled=0.0,
         remaining=1.0,
         avg_fill_price=None,
-        contract={"exchange": "GLOBEX"},
+        contract={"exchange": "CME"},
     )
 
     final_order = await service._finalise_submission(
@@ -545,7 +545,7 @@ async def test_ib_order_id_reassignment_releases_stale_record(orders_settings_fa
         submission,
         order_result,
         sec_type="FUT",
-        exchange="GLOBEX",
+        exchange="CME",
         tif="DAY",
     )
 

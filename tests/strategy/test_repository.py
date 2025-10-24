@@ -123,7 +123,7 @@ async def test_strategy_repository_persistence_roundtrip(anyio_backend: str) -> 
             "file_path": "strategies/custom_alpha_updated.py",
             "scanner_profile": {
                 "instrument": "FUT",
-                "location_code": "FUT.GLOBEX",
+                "location_code": "FUT.CME",
                 "scan_code": "HOT_BY_VOLUME",
             },
             "scanner_schedule": {
@@ -149,7 +149,7 @@ async def test_strategy_repository_persistence_roundtrip(anyio_backend: str) -> 
     assert refreshed.data_source == "alt-feed"
     assert refreshed.scanner_profile == {
         "instrument": "FUT",
-        "location_code": "FUT.GLOBEX",
+        "location_code": "FUT.CME",
         "scan_code": "HOT_BY_VOLUME",
     }
     assert refreshed.scanner_schedule == {

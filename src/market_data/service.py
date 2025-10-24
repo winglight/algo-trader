@@ -54,19 +54,19 @@ _INDEX_FUTURE_SYMBOLS: frozenset[str] = frozenset(
 )
 
 _INDEX_FUTURE_DEFAULT_EXCHANGES: dict[str, str] = {
-    "ES": "GLOBEX",
-    "MES": "GLOBEX",
-    "NQ": "GLOBEX",
-    "MNQ": "GLOBEX",
+    "ES": "CME",
+    "MES": "CME",
+    "NQ": "CME",
+    "MNQ": "CME",
     "YM": "ECBOT",
     "MYM": "ECBOT",
-    "RTY": "GLOBEX",
-    "M2K": "GLOBEX",
+    "RTY": "CME",
+    "M2K": "CME",
 }
 
 _INDEX_FUTURE_EXCHANGE_OVERRIDES: dict[str, str | None] = {
     "SMART": None,
-    "CME": "GLOBEX",
+    "CME": "CME",
     "CBOT": "ECBOT",
     "NYBOT": None,
     "ICE": None,
@@ -320,7 +320,7 @@ def _normalise_index_future_exchange(symbol: str, exchange: str | None) -> str:
     if root is None:
         return normalised_exchange
 
-    default_exchange = _INDEX_FUTURE_DEFAULT_EXCHANGES.get(root, "GLOBEX")
+    default_exchange = _INDEX_FUTURE_DEFAULT_EXCHANGES.get(root, "CME")
     if not normalised_exchange:
         return default_exchange
 

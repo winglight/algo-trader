@@ -4016,7 +4016,7 @@ def test_normalise_submission_payload_for_futures() -> None:
         "side": "sell",
         "order_type": "mkt",
         "quantity": 2,
-        "destination": "globex",
+        "destination": "CME",
         "time_in_force": "day",
         "currency": "usd",
         "order_source": "Manual",
