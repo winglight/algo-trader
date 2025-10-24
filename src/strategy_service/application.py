@@ -10,7 +10,7 @@ import time
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 from urllib.parse import parse_qs, urlparse
 
 from fastapi import FastAPI
@@ -350,6 +350,7 @@ def create_app(
         logger_handle = None
         ensured_subscriptions: list[tuple[str, str | None]] = []
         background_tasks: list[asyncio.Task[None]] = []
+        predictive_listeners: list[Any] = []
         orders_event_bridge: OrdersEventBridge | None = None
         registrar: ServiceRegistrar | None = None
         registration_config: ServiceRegistrationConfig | None = None
@@ -625,58 +626,6 @@ def create_app(
             registration_config.metadata = _build_registration_metadata(settings)
         app.state.settings = settings
 
-        if repository is not None:
-            try:
-                loaded = await resources.load_persisted_strategies()
-            except Exception as exc:  # pragma: no cover - defensive logging
-                LOGGER.exception("Failed to load persisted strategies: %s", exc)
-                loaded = []
-            for strategy_id in loaded:
-                if repository is None:
-                    continue
-                record = await repository.get_record(strategy_id)
-                if record is None:
-                    continue
-                config = record.to_config()
-                runner.register_config(strategy_id, config.model_dump())
-            if loaded:
-                try:
-                    actions = resources.manager.synchronize()
-                except StrategyRegistrationError:
-                    LOGGER.exception("Failed to synchronize strategies on startup")
-                else:
-                    if runner is not None and actions:
-                        for strategy_name, action in actions.items():
-                            try:
-                                if action == "started":
-                                    await runner.start_strategy(
-                                        strategy_name, ignore_schedule=True
-                                    )
-                                elif action == "stopped":
-                                    await runner.stop_strategy(strategy_name)
-                            except Exception:  # pragma: no cover - defensive logging
-                                LOGGER.exception(
-                                    "Failed to %s strategy '%s' after synchronization",
-                                    action,
-                                    strategy_name,
-                                )
-
-        app.state.strategy_manager = resources.manager
-        app.state.strategy_registry = resources.registry
-        app.state.strategy_runner = runner
-        app.state.strategy_performance = performance_service
-        app.state.strategy_metrics_scheduler = metrics_scheduler
-        app.state.strategy_repository = repository
-        app.state.strategy_risk_repository = risk_repository
-        app.state.strategy_resources = resources
-        app.state.strategy_settings = settings
-        app.state.strategy_runtime_telemetry = resources.runtime_telemetry
-        if market_data_helper is not None:
-            app.state.market_data_bootstrapper = market_data_helper
-
-        if risk_repository is not None:
-            await resources.refresh_risk_settings()
-
         orders_endpoint = (
             orders_config_resolver.endpoint if orders_config_resolver is not None else None
         )
@@ -748,13 +697,67 @@ def create_app(
                     LOGGER.debug(
                         "Failed to update data layer manager resolver", exc_info=True
                     )
-        else:
-            await _ensure_market_data_helper()
+        await _ensure_market_data_helper()
 
         if market_data_helper is not None and "market_data_bootstrapper" not in resources.shared_dependencies:
             resources.set_market_data_dependencies(bootstrapper=market_data_helper)
             app.state.market_data_bootstrapper = market_data_helper
         resources.ensure_data_layer_manager(settings)
+        if resources.shared_dependencies:
+            resources.manager.set_shared_dependencies(**resources.shared_dependencies)
+
+        if repository is not None:
+            try:
+                loaded = await resources.load_persisted_strategies()
+            except Exception as exc:  # pragma: no cover - defensive logging
+                LOGGER.exception("Failed to load persisted strategies: %s", exc)
+                loaded = []
+            for strategy_id in loaded:
+                if repository is None:
+                    continue
+                record = await repository.get_record(strategy_id)
+                if record is None:
+                    continue
+                config = record.to_config()
+                runner.register_config(strategy_id, config.model_dump())
+            if loaded:
+                try:
+                    actions = resources.manager.synchronize()
+                except StrategyRegistrationError:
+                    LOGGER.exception("Failed to synchronize strategies on startup")
+                else:
+                    if runner is not None and actions:
+                        for strategy_name, action in actions.items():
+                            try:
+                                if action == "started":
+                                    await runner.start_strategy(
+                                        strategy_name, ignore_schedule=True
+                                    )
+                                elif action == "stopped":
+                                    await runner.stop_strategy(strategy_name)
+                            except Exception:  # pragma: no cover - defensive logging
+                                LOGGER.exception(
+                                    "Failed to %s strategy '%s' after synchronization",
+                                    action,
+                                    strategy_name,
+                                )
+
+        app.state.strategy_manager = resources.manager
+        app.state.strategy_registry = resources.registry
+        app.state.strategy_runner = runner
+        app.state.strategy_performance = performance_service
+        app.state.strategy_metrics_scheduler = metrics_scheduler
+        app.state.strategy_repository = repository
+        app.state.strategy_risk_repository = risk_repository
+        app.state.strategy_resources = resources
+        app.state.strategy_settings = settings
+        app.state.strategy_runtime_telemetry = resources.runtime_telemetry
+        if market_data_helper is not None:
+            app.state.market_data_bootstrapper = market_data_helper
+
+        if risk_repository is not None:
+            await resources.refresh_risk_settings()
+
         if runner is not None:
             resources.attach_market_data_handlers(runner)
         scanner_scheduler = resources.scanner_scheduler
@@ -837,6 +840,95 @@ def create_app(
         app.state.market_data_endpoint = market_data_endpoint
         app.state.strategy_subscription_metrics = resources.subscription_metrics
         app.state.strategy_monitor = resources.monitor
+
+        predictive_runner = resources.predictive_runner
+        app.state.predictive_runner = predictive_runner
+
+        predictive_settings = getattr(settings, "predictive", None)
+        pubsub_channel = resources.pubsub_channel
+
+        def _resolve_predictive_channel(channel: str | None) -> str | None:
+            if not channel:
+                return None
+            base = str(channel).strip()
+            if not base:
+                return None
+            prefix_value = resources.shared_dependencies.get("redis_channel_prefix", "")
+            prefix = str(prefix_value or "")
+            return f"{prefix}{base}" if prefix else base
+
+        async def _start_predictive_listener(
+            channel: str, label: str, handler: Callable[[Mapping[str, object]], None]
+        ) -> None:
+            try:
+                listener = await pubsub_channel.listen(channel)
+            except Exception:  # pragma: no cover - defensive bridge
+                LOGGER.exception(
+                    "Failed to subscribe to predictive %s channel %s", label, channel
+                )
+                return
+            predictive_listeners.append(listener)
+
+            async def _consume() -> None:
+                try:
+                    async for message in listener:
+                        if not isinstance(message, Mapping):
+                            continue
+                        try:
+                            handler(message)
+                        except Exception:  # pragma: no cover - defensive bridge
+                            LOGGER.exception(
+                                "Predictive %s handler raised for channel %s",
+                                label,
+                                channel,
+                            )
+                except asyncio.CancelledError:  # pragma: no cover - cooperative cancel
+                    raise
+                except Exception:  # pragma: no cover - defensive bridge
+                    LOGGER.exception(
+                        "Predictive %s listener for channel %s failed", label, channel
+                    )
+                finally:
+                    close = getattr(listener, "aclose", None)
+                    if callable(close):
+                        try:
+                            await close()
+                        except Exception:  # pragma: no cover - defensive cleanup
+                            LOGGER.exception(
+                                "Failed to close predictive %s listener for %s",
+                                label,
+                                channel,
+                            )
+
+            task = asyncio.create_task(
+                _consume(),
+                name=f"predictive-{label}-listener",
+            )
+            background_tasks.append(task)
+
+        if (
+            predictive_runner is not None
+            and predictive_settings is not None
+            and pubsub_channel is not None
+        ):
+            result_channel = _resolve_predictive_channel(
+                getattr(predictive_settings, "result_channel", None)
+            )
+            activation_channel = _resolve_predictive_channel(
+                getattr(predictive_settings, "activation_channel", None)
+            )
+            if result_channel:
+                await _start_predictive_listener(
+                    result_channel,
+                    "result",
+                    predictive_runner.handle_training_result,
+                )
+            if activation_channel:
+                await _start_predictive_listener(
+                    activation_channel,
+                    "activation",
+                    predictive_runner.handle_activation_event,
+                )
 
         async def _retry_strategy_subscriptions() -> None:
             retry_interval = (
@@ -1138,6 +1230,13 @@ def create_app(
                 task.cancel()
             if background_tasks:
                 await asyncio.gather(*background_tasks, return_exceptions=True)
+            for listener in predictive_listeners:
+                close = getattr(listener, "aclose", None)
+                if callable(close):
+                    try:
+                        await close()
+                    except Exception:  # pragma: no cover - defensive cleanup
+                        LOGGER.exception("Failed to close predictive listener")
             if runner is not None:
                 await runner.shutdown()
             if metrics_scheduler is not None:
