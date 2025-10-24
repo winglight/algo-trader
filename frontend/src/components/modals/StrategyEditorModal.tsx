@@ -179,30 +179,6 @@ const defaultFormState: FormState = {
 
 const STRATEGY_FILE_BASE = 'src/strategies';
 
-const DOM_TEMPLATE_ID = 'dom_structure';
-const CANDLE_TEMPLATE_ID = 'CandleSubscriptionStrategy';
-const ALLOWED_TEMPLATE_IDS = new Set([DOM_TEMPLATE_ID, CANDLE_TEMPLATE_ID]);
-
-const TEMPLATE_ALIAS_MAP: Record<string, string> = {
-  [DOM_TEMPLATE_ID]: DOM_TEMPLATE_ID,
-  [CANDLE_TEMPLATE_ID]: CANDLE_TEMPLATE_ID,
-  DomStructureStrategy: DOM_TEMPLATE_ID,
-  DomStrategy: DOM_TEMPLATE_ID,
-  DOMSubscriptionStrategy: DOM_TEMPLATE_ID,
-  dom_momentum: DOM_TEMPLATE_ID,
-  DomMomentumStrategy: DOM_TEMPLATE_ID,
-  'src.strategies.templates.DomStructureStrategy': DOM_TEMPLATE_ID,
-  'src.strategies.dom_strategy.DomStrategy': DOM_TEMPLATE_ID,
-  'src.strategies.templates.DomMomentumStrategy': DOM_TEMPLATE_ID,
-  'src.strategies.dom.DOMSubscriptionStrategy': DOM_TEMPLATE_ID,
-  dom_subscription_strategy: DOM_TEMPLATE_ID,
-  mean_reversion: CANDLE_TEMPLATE_ID,
-  MeanReversionStrategy: CANDLE_TEMPLATE_ID,
-  mean_reversion_strategy: CANDLE_TEMPLATE_ID,
-  'src.strategies.templates.MeanReversionStrategy': CANDLE_TEMPLATE_ID,
-  'src.strategies.candle.CandleSubscriptionStrategy': CANDLE_TEMPLATE_ID
-};
-
 const normalizeTemplateIdentifier = (value: unknown): string | null => {
   if (typeof value !== 'string') {
     return null;
@@ -211,27 +187,15 @@ const normalizeTemplateIdentifier = (value: unknown): string | null => {
   if (!trimmed) {
     return null;
   }
-  const alias = TEMPLATE_ALIAS_MAP[trimmed];
-  if (alias) {
-    return alias;
+  if (/^[a-z0-9_]+$/.test(trimmed)) {
+    return trimmed;
   }
-  return ALLOWED_TEMPLATE_IDS.has(trimmed) ? trimmed : null;
+  const segments = trimmed.split('.');
+  const lastSegment = segments[segments.length - 1] || trimmed;
+  const withoutSuffix = lastSegment.replace(/Strategy$/i, '');
+  const snakeCase = toSnakeCase(withoutSuffix || lastSegment);
+  return snakeCase || trimmed;
 };
-
-const FALLBACK_TEMPLATE_OPTIONS: StrategyTemplateItem[] = [
-  {
-    id: DOM_TEMPLATE_ID,
-    name: 'DOM 基础模板',
-    description: '结构化 DOM 策略模板，默认参数与 DomStrategy 一致',
-    parameters: null
-  },
-  {
-    id: CANDLE_TEMPLATE_ID,
-    name: 'K 线基础模板',
-    description: '基于 CandleSubscriptionStrategy 的行情订阅策略模板',
-    parameters: null
-  }
-];
 
 const resolveTemplateIdFromMetadata = (
   metadata: StrategyFileItem['metadata'] | null | undefined
@@ -411,22 +375,17 @@ function StrategyEditorModal({
 
   const availableTemplates = useMemo(() => {
     const map = new Map<string, StrategyTemplateItem>();
-    for (const template of FALLBACK_TEMPLATE_OPTIONS) {
-      map.set(template.id, { ...template });
-    }
 
     templates.forEach((template) => {
-      const identifier =
-        normalizeTemplateIdentifier(template?.id) ?? normalizeTemplateIdentifier(template?.name) ?? null;
+      const identifier = normalizeTemplateIdentifier(template?.id);
       if (!identifier) {
         return;
       }
-      const existing = map.get(identifier);
       map.set(identifier, {
         id: identifier,
-        name: existing?.name ?? template.name ?? identifier,
-        description: template.description ?? existing?.description ?? null,
-        parameters: template.parameters ?? existing?.parameters ?? null
+        name: template.name?.trim() || identifier,
+        description: template.description ?? null,
+        parameters: template.parameters ?? null
       });
     });
 
@@ -440,7 +399,7 @@ function StrategyEditorModal({
         return;
       }
       const existing = map.get(baseId);
-      const name = existing?.name ?? metadata.baseClass?.trim() ?? baseId;
+      const name = metadata.strategyName?.trim() || metadata.baseClass?.trim() || existing?.name || baseId;
       const parameters = metadata.parameters?.length ? metadata.parameters : existing?.parameters ?? null;
       const description = metadata.description ?? existing?.description ?? null;
       map.set(baseId, {
@@ -451,7 +410,7 @@ function StrategyEditorModal({
       });
     });
 
-    return Array.from(map.values());
+    return Array.from(map.values()).sort((a, b) => (a.name || a.id).localeCompare(b.name || b.id));
   }, [files, templates]);
 
   useEffect(() => {
