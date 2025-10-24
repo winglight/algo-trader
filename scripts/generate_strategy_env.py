@@ -130,6 +130,9 @@ def _default_content() -> str:
         "STRATEGY_PERFORMANCE_PERIODS": performance_periods,
         "STRATEGY_SOURCE_DIR": service_settings.strategy_source_dir,
         "STRATEGY_PACKAGE": service_settings.strategy_package,
+        "STRATEGY_MARKET_DATA_BASE_URL": (
+            service_settings.market_data_rest_base_url or "http://127.0.0.1:8102"
+        ),
         "STRATEGY_MARKET_DATA_SYMBOLS": market_data_symbols,
         "STRATEGY_MARKET_DATA_DOM_THROTTLE_SECONDS": service_settings.market_data_dom_throttle_seconds,
         "STRATEGY_MARKET_DATA_TICKER_THROTTLE_SECONDS": service_settings.market_data_ticker_throttle_seconds,
