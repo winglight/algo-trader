@@ -7,7 +7,7 @@ import logging
 import math
 import statistics
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from heapq import heappush, heappushpop
 from collections.abc import Mapping as ABCMapping, Sequence as ABCSequence
 from typing import Any, Iterable, Mapping, MutableMapping, Sequence, TYPE_CHECKING
@@ -1125,6 +1125,14 @@ class GridSearchBacktestEngine:
             total = len(combinations)
             objective = (task.objective or "sharpe").lower()
             sink = CombinationStreamingSink()
+            identifier = task.id or task.legacy_job_id or task.job_id or ""
+            if task.plan_id and identifier:
+                sink.configure_persistence(
+                    plan_id=task.plan_id,
+                    task_id=identifier,
+                    job_id=task.legacy_job_id or task.id or task.job_id,
+                    chunk_index=task.chunk_index,
+                )
             rankings = _RankingAccumulator()
             horizon_aggregates = _HorizonAggregate()
             score_statistics = _RunningStatistic()
@@ -1341,14 +1349,29 @@ class GridSearchBacktestEngine:
             summary["best_combination"] = best_combination_summary or {}
             summary["top_combinations"] = top_combinations
 
+            completed_at = datetime.now(timezone.utc)
+            best_score_value: float | None = None
+            if best_score is not None:
+                best_score_value = float(best_score)
+            else:
+                summary_score = summary.get("best_score") if isinstance(summary, Mapping) else None
+                if isinstance(summary_score, (int, float)):
+                    best_score_value = float(summary_score)
+            persisted_uri = sink.finalize(
+                summary=summary,
+                score=best_score_value,
+                completed_at=completed_at,
+            )
+
             result = OptimizerJobResult(
                 id=task.id,
                 legacy_job_id=task.legacy_job_id,
                 best_parameters=dict(best_run.parameters),
                 summary=summary,
                 horizons=horizons,
-                combinations_uri=sink.finalize(),
+                combinations_uri=persisted_uri,
                 samples=len(combinations),
+                completed_at=completed_at,
             )
         finally:
             if backend_to_close is not None:

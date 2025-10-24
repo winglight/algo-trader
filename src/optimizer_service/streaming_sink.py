@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import logging
 import math
+import shutil
 import tempfile
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Iterable, Mapping, MutableMapping, Sequence
 from urllib.parse import unquote, urlparse
@@ -18,11 +22,12 @@ except ImportError as exc:  # pragma: no cover - defensive guard
         "optimizer_service.streaming_sink requires the 'pyarrow' package"
     ) from exc
 
-__all__ = [
-    "BatchContext",
-    "CombinationStreamingSink",
-    "load_streamed_combinations",
-]
+from . import combinations_store
+
+__all__ = ["BatchContext", "CombinationStreamingSink", "load_streamed_combinations"]
+
+
+_LOGGER = logging.getLogger(__name__)
 
 
 _SCHEMA = pa.schema(
@@ -51,6 +56,15 @@ def _path_from_uri(uri: str) -> Path:
     else:
         path = Path(uri)
     return path
+
+
+@dataclass(slots=True, frozen=True)
+class _PersistenceConfig:
+    plan_id: str
+    task_id: str
+    job_id: str | None = None
+    base_path: Path | None = None
+    chunk_index: int | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -84,11 +98,15 @@ class CombinationStreamingSink:
     _chunk_index: int = field(default=0, init=False)
     _path: Path = field(init=False)
     _active_context: BatchContext | None = field(default=None, init=False)
+    _owns_path: bool = field(default=False, init=False)
+    _persistence: _PersistenceConfig | None = field(default=None, init=False)
 
     def __post_init__(self) -> None:
+        owns = self.base_path is None
         root = self.base_path or Path(tempfile.mkdtemp(prefix="optimizer-combos-"))
         self._path = Path(root)
         self._path.mkdir(parents=True, exist_ok=True)
+        self._owns_path = owns
 
     @property
     def path(self) -> Path:
@@ -101,6 +119,33 @@ class CombinationStreamingSink:
         """Return a file URI pointing at the persisted dataset."""
 
         return self._path.resolve().as_uri()
+
+    def configure_persistence(
+        self,
+        *,
+        plan_id: str,
+        task_id: str,
+        job_id: str | None = None,
+        base_path: Path | None = None,
+        chunk_index: int | None = None,
+    ) -> None:
+        """Configure automatic persistence via :mod:`combinations_store`."""
+
+        normalised_chunk: int | None
+        if chunk_index is None:
+            normalised_chunk = None
+        else:
+            try:
+                normalised_chunk = int(chunk_index)
+            except (TypeError, ValueError):
+                normalised_chunk = None
+        self._persistence = _PersistenceConfig(
+            plan_id=str(plan_id),
+            task_id=str(task_id),
+            job_id=str(job_id) if job_id is not None else None,
+            base_path=Path(base_path) if base_path is not None else None,
+            chunk_index=normalised_chunk,
+        )
 
     def emit(self, record: Mapping[str, object], *, batch: BatchContext | None = None) -> str | None:
         """Append ``record`` to the current buffer and flush if needed.
@@ -164,11 +209,48 @@ class CombinationStreamingSink:
             self._flush(context)
             self._active_context = None
 
-    def finalize(self) -> str:
+    def finalize(
+        self,
+        *,
+        summary: Mapping[str, object] | None = None,
+        score: float | None = None,
+        completed_at: datetime | None = None,
+    ) -> str:
         """Flush remaining records and return the dataset URI."""
 
         self.flush()
-        return self.uri
+        uri = self.uri
+
+        config = self._persistence
+        if config is None or not combinations_store.is_pyarrow_available():
+            return uri
+
+        try:
+            persisted = combinations_store.write_task_combinations(
+                config.plan_id,
+                config.task_id,
+                result={},
+                job_id=config.job_id,
+                combinations=None,
+                completed_at=completed_at,
+                summary=summary,
+                score=score,
+                base_path=config.base_path,
+                chunk_index=config.chunk_index,
+                parquet_uri=uri,
+            )
+        except Exception:  # pragma: no cover - defensive logging
+            _LOGGER.exception(
+                "Failed to persist streamed combinations for plan %s task %s",
+                config.plan_id,
+                config.task_id,
+            )
+            return uri
+
+        if persisted:
+            self._cleanup()
+            return persisted
+        return uri
 
     def _flush(self, batch: BatchContext | None) -> Path:
         file_path = self._resolve_chunk_path(batch)
@@ -198,6 +280,12 @@ class CombinationStreamingSink:
         file_path = self._path / f"{self.file_prefix}-{self._chunk_index:05d}.parquet"
         self._chunk_index += 1
         return file_path
+
+    def _cleanup(self) -> None:
+        if not self._owns_path:
+            return
+        with contextlib.suppress(Exception):
+            shutil.rmtree(self._path)
 
     @staticmethod
     def _build_table(records: Iterable[Mapping[str, object]]) -> pa.Table:
@@ -237,8 +325,13 @@ def load_streamed_combinations(uri: str, limit: int | None = None) -> list[dict[
     if not base_path.exists():
         return []
 
+    if base_path.is_file():
+        chunk_paths = [base_path]
+    else:
+        chunk_paths = sorted(base_path.glob("*.parquet"))
+
     combination_records: list[dict[str, object]] = []
-    for chunk_path in sorted(base_path.glob("*.parquet")):
+    for chunk_path in chunk_paths:
         table = pq.read_table(chunk_path, schema=_SCHEMA)
         indexes = table.column("index").to_pylist()
         features = table.column("feature").to_pylist()
