@@ -469,6 +469,13 @@ def _resolve_parameter_definitions(
             template = registry.create_instance(config.model_copy())
         except StrategyRegistrationError:
             template = None
+        except StrategyError:
+            LOGGER.warning(
+                "Failed to instantiate strategy '%s' for parameter definitions",
+                config.strategy_type,
+                exc_info=True,
+            )
+            template = None
     if template is not None:
         entries = template.describe_parameters()
     elif config.parameters:
