@@ -18,9 +18,38 @@ services:
       - redis
       - mlflow
 
-  worker:
+  worker-train:
     image: algo-trader/ai-model-ops:local
-    command: ["python", "scripts/ai_model_ops_worker.py"]
+    command:
+      [
+        "python",
+        "scripts/ai_model_ops_worker.py",
+        "--queues",
+        "ai_model_ops.train",
+        "--concurrency",
+        "4",
+      ]
+    environment:
+      - AI_MODEL_OPS_CONFIG=/app/config/ai_model_ops.compose.yml
+    volumes:
+      - ../artifacts:/app/artifacts
+      - ../logs:/app/logs
+      - ../config/ai_model_ops.compose.yml:/app/config/ai_model_ops.compose.yml:ro
+    depends_on:
+      - redis
+      - mlflow
+
+  worker-optimize:
+    image: algo-trader/ai-model-ops:local
+    command:
+      [
+        "python",
+        "scripts/ai_model_ops_worker.py",
+        "--queues",
+        "ai_model_ops.optimize",
+        "--concurrency",
+        "1",
+      ]
     environment:
       - AI_MODEL_OPS_CONFIG=/app/config/ai_model_ops.compose.yml
     volumes:
