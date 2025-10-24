@@ -107,6 +107,27 @@ class PollingIBClient(DummyIBClient):
         return []
 
 
+class AggregatingPollingIBClient(DummyIBClient):
+    def __init__(self) -> None:
+        super().__init__()
+        self.open_updates: list[TradeUpdate] = []
+        self.execution_updates: list[TradeUpdate] = []
+        self.open_polled = False
+        self.executions_polled = False
+
+    async def request_open_orders(self):
+        if self.open_polled:
+            return []
+        self.open_polled = True
+        return list(self.open_updates)
+
+    async def request_executions(self):
+        if self.executions_polled:
+            return []
+        self.executions_polled = True
+        return list(self.execution_updates)
+
+
 async def _create_repository() -> tuple[object, OrderRepository]:
     settings = DatabaseSettings(dsn="sqlite+memory://")
     engine = create_async_engine(settings)
@@ -462,6 +483,79 @@ async def test_submit_order_fails_before_ib_when_persistence_errors(
     assert ib_client.stock_requests == []
     total = await repository.count(OrderQuery(symbol="AAPL"))
     assert total == 0
+
+    await service.shutdown()
+    await engine.dispose()
+
+
+async def test_sync_with_broker_preserves_execution_updates(orders_settings_factory):
+    engine, repository = await _create_repository()
+    publisher = DummyPublisher()
+    ib_client = AggregatingPollingIBClient()
+    settings = orders_settings_factory({"ORDERS_REDIS_CHANNEL_PREFIX": "test."})
+    service = OrderExecutionService(
+        repository,
+        settings,
+        ib_client_factory=lambda: ib_client,
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+
+    submission = OrderSubmission(
+        symbol="NFLX",
+        side=OrderSide.SELL,
+        quantity=2,
+        order_type=OrderType.LIMIT,
+        limit_price=380.0,
+    )
+
+    record = await service.submit_order(submission)
+    assert record.id is not None
+    identifier = record.ib_order_id or record.client_order_id
+    assert identifier is not None
+
+    ib_client.open_updates = [
+        TradeUpdate(
+            ib_order_id=identifier,
+            status="Submitted",
+            filled=0.0,
+            remaining=2.0,
+            avg_fill_price=None,
+            commission=None,
+            realized_pnl=None,
+            unrealized_pnl=None,
+            event_time=datetime.now(timezone.utc),
+        )
+    ]
+
+    ib_client.execution_updates = [
+        TradeUpdate(
+            ib_order_id=identifier,
+            status="Filled",
+            filled=2.0,
+            remaining=0.0,
+            avg_fill_price=381.25,
+            commission=3.75,
+            realized_pnl=24.5,
+            unrealized_pnl=0.0,
+            event_time=datetime.now(timezone.utc),
+        )
+    ]
+
+    updates = await service.sync_with_broker()
+    assert ib_client.open_polled is True
+    assert ib_client.executions_polled is True
+    assert updates
+    assert len(updates) == 1
+
+    final_update = updates[0]
+    assert final_update.status is OrderStatus.FILLED
+    assert final_update.commission == pytest.approx(3.75)
+    assert final_update.realized_pnl == pytest.approx(24.5)
+
+    refreshed = await repository.get_by_id(record.id)
+    assert refreshed is not None
+    assert refreshed.commission == pytest.approx(3.75)
+    assert refreshed.realized_pnl == pytest.approx(24.5)
 
     await service.shutdown()
     await engine.dispose()
