@@ -51,7 +51,56 @@
    - `StrategyRunner` schedules callbacks, processes events, and dispatches orders.  
    - Subscription classes automatically manage market data subscriptions during start/stop events.
 
-## 5. Example: Customizing a DOM Structure Strategy
+## 5. Predictive Strategy Lifecycle and Configuration
+
+### End-to-End Runtime Flow
+- `PredictiveStrategy` only inherits from `StrategyTemplate`, yet it still receives
+  market data because the `StrategyRunner` delivers every event to the strategy
+  via `on_market_event()` and then requests orders through `generate_orders()`.
+- `PredictiveLiveStrategyRunner` (and test harnesses) inject shared
+  dependencies into the strategy at registration time. The runner provides a
+  `PredictiveModelRepository`, default `FusionConfig`, and an optional
+  `news_signal_provider` callable.
+- During `on_start()` the strategy validates the configured symbol, subscribes to
+  repository updates, and pulls the active `PredictiveModelState`. The strategy
+  keeps the latest price, applies the model to each incoming tick, optionally
+  fuses news sentiment, and buffers resulting `StrategySignal` payloads until
+  `generate_orders()` is invoked.
+- `StrategyServiceResources.attach_market_data_handlers()` ensures that when the
+  strategy starts, the runner subscribes to the requested symbol/timeframe on the
+  market data services so that price events continue to arrive. No DOM or candle
+  mixin is required for this lifecycle.
+
+### Configuring and Deploying
+1. **Template Discovery** – Place `PredictiveStrategy` (or any subclass) under
+   `src/strategies`. Restart the strategy service so
+   `StrategyServiceResources.refresh_templates()` registers the template because
+   it exposes `strategy_type = "predictive"`.
+2. **Dependency Wiring** – Ensure the runner (production uses
+   `PredictiveLiveStrategyRunner`) is initialised with a `PredictiveModelRepository`
+   instance, fusion defaults, and the news provider. These are injected through
+   `StrategyManager.register()` and consumed by `set_dependencies()`.
+3. **Parameter Configuration** – When creating a strategy instance via REST or
+   CLI, supply the `strategy_type` of `predictive`, desired `symbol`, optional
+   `timeframe`, and `default_quantity`. The configuration persists to the
+   database and is restored across restarts.
+4. **Model Activation** – Populate the repository with `PredictiveModelState`
+   entries and activate the desired version before or during runtime. Each
+   update automatically reaches live strategy instances through the repository
+   subscription callback.
+5. **Order Handling** – Connect an order execution handler to the runner so that
+   emitted strategy signals are forwarded to the trading venue or simulation
+   backend.
+
+### Extending the Predictive Template
+- To build a bespoke predictive variant, inherit from `PredictiveStrategy`,
+  override metadata (name, identifiers) and adjust defaults or thresholds. The
+  core event handling and dependency wiring remain intact.
+- You can replace `_resolve_news_probability()` or `_policy_thresholds()` in a
+  subclass to tweak fusion logic or decision boundaries while keeping the rest
+  of the pipeline unchanged.
+
+## 6. Example: Customizing a DOM Structure Strategy
 You can adjust `DomStructureStrategy` parameters without rewriting its logic.
 
 ```python
@@ -86,7 +135,7 @@ class TestDom1(DomStructureStrategy):
 - A unique `strategy_type` ensures proper registration and configuration persistence.
 - After placing this class under `src/strategies`, restart the service and create an instance via the REST API or console to run with the new defaults.
 
-## 6. Checklist Before Shipping a New Strategy
+## 7. Checklist Before Shipping a New Strategy
 - [ ] Unique `strategy_type` and identifier configured.  
 - [ ] Default parameters documented and validated.  
 - [ ] Lifecycle methods tested (start/stop, event processing).  
