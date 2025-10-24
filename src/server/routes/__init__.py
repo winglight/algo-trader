@@ -6,11 +6,13 @@ from fastapi import FastAPI
 
 from . import (
     account,
+    ai_model_ops,
     auth,
     data,
     docs,
     health,
     market,
+    news,
     notifications,
     orders,
     optimizer,
@@ -49,3 +51,6 @@ def include_routes(app: FastAPI) -> None:
     app.include_router(account.compat_router)
     app.include_router(optimizer.router)
     app.include_router(optimizer.compat_router)
+    app.include_router(ai_model_ops.router)
+    app.include_router(ai_model_ops.compat_router)
+    app.include_router(news.router)
