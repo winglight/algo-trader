@@ -45,6 +45,7 @@ from ..redis_client.service_registry import (
 )
 from ..server.discovery import RedisServiceDiscovery, ServiceEndpointResolver
 from ..server.market_data import MarketDataServiceUnavailable
+from ..data_layer import reset_data_source_manager
 from ..strategy.resources import StrategyServiceResources
 from ..strategy.scanner.events import ScannerEventPublisher
 from ..strategy.runner import StrategyRunner
@@ -736,12 +737,24 @@ def create_app(
             market_data_helper.set_base_url_resolver(
                 market_data_endpoint.resolve if market_data_endpoint else None
             )
+        data_layer_manager = resources.data_layer_manager
+        if data_layer_manager is not None:
+            resolver = market_data_endpoint.resolve if market_data_endpoint else None
+            setter = getattr(data_layer_manager, "set_base_url_resolver", None)
+            if callable(setter):
+                try:
+                    setter(resolver)
+                except Exception:  # pragma: no cover - defensive logging
+                    LOGGER.debug(
+                        "Failed to update data layer manager resolver", exc_info=True
+                    )
         else:
             await _ensure_market_data_helper()
 
         if market_data_helper is not None and "market_data_bootstrapper" not in resources.shared_dependencies:
             resources.set_market_data_dependencies(bootstrapper=market_data_helper)
             app.state.market_data_bootstrapper = market_data_helper
+        resources.ensure_data_layer_manager(settings)
         if runner is not None:
             resources.attach_market_data_handlers(runner)
         scanner_scheduler = resources.scanner_scheduler
@@ -1172,6 +1185,22 @@ def create_app(
             if registration_config is not None:
                 app.state.service_registration = None
             _set_runner_status(False, "strategy runner shut down")
+            data_layer_manager = resources.data_layer_manager
+            if data_layer_manager is not None:
+                close_coro = getattr(data_layer_manager, "aclose", None)
+                close_fn = getattr(data_layer_manager, "close", None)
+                try:
+                    if callable(close_coro):
+                        await close_coro()
+                    elif callable(close_fn):
+                        close_fn()
+                except Exception:  # pragma: no cover - defensive cleanup
+                    LOGGER.debug(
+                        "Failed to close data layer manager during shutdown",
+                        exc_info=True,
+                    )
+                resources.data_layer_manager = None
+            reset_data_source_manager()
             if resources.redis_manager is not None:
                 await resources.redis_manager.close()
             if resources.orders_client is not None:
