@@ -23,6 +23,7 @@ from .. import combinations_store
 from ..chunk_utils import extract_chunk_combinations, normalise_chunk_payload
 from ..metadata import describe_dom_storage, list_dom_symbols
 from ..models import OptimizerJobRequest, OptimizerParameterSpace
+from ..config import OptimizerServiceSettings
 from ..plan_store import (
     OptimizerPlan,
     OptimizerPlanStore,
@@ -99,6 +100,13 @@ def _get_plan_store(request: Request) -> OptimizerPlanStore:
             detail="Optimizer plan store unavailable",
         )
     return store
+
+
+def _get_settings(request: Request) -> OptimizerServiceSettings | None:
+    settings = getattr(request.app.state, "settings", None)
+    if isinstance(settings, OptimizerServiceSettings):
+        return settings
+    return None
 
 
 def _resolve_dom_root(request: Request) -> Path:
@@ -922,6 +930,9 @@ async def stop_plan(plan_id: str, request: Request) -> OptimizerPlanResponse:
 async def run_plan(plan_id: str, request: Request) -> OptimizerPlanRunResponse:
     store = _get_plan_store(request)
     service = _get_service(request)
+    settings_obj = _get_settings(request)
+    service_version = getattr(settings_obj, "version", None) if settings_obj else None
+    top_limit = getattr(settings_obj, "topk_summary_limit", None) if settings_obj else None
     try:
         plan = await store.get_plan(plan_id)
         job_request = _build_job_request_from_plan(plan)
@@ -937,7 +948,11 @@ async def run_plan(plan_id: str, request: Request) -> OptimizerPlanRunResponse:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return OptimizerPlanRunResponse(
         plan=OptimizerPlanModel.from_domain(plan),
-        report=OptimizerPlanReportModel.from_domain(report),
+        report=OptimizerPlanReportModel.from_domain(
+            report,
+            service_version=service_version,
+            top_limit=top_limit,
+        ),
     )
 
 
@@ -991,8 +1006,16 @@ def _build_job_request_from_plan(plan: OptimizerPlan) -> OptimizerJobRequest:
 @router.get("/plans/{plan_id}/reports", response_model=OptimizerPlanReportListResponse)
 async def list_plan_reports(plan_id: str, request: Request) -> OptimizerPlanReportListResponse:
     store = _get_plan_store(request)
+    settings_obj = _get_settings(request)
+    service_version = getattr(settings_obj, "version", None) if settings_obj else None
+    top_limit = getattr(settings_obj, "topk_summary_limit", None) if settings_obj else None
     reports = [
-        OptimizerPlanReportModel.from_domain(report) for report in await store.list_reports(plan_id)
+        OptimizerPlanReportModel.from_domain(
+            report,
+            service_version=service_version,
+            top_limit=top_limit,
+        )
+        for report in await store.list_reports(plan_id)
     ]
     return OptimizerPlanReportListResponse(reports=reports)
 

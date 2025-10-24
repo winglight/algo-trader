@@ -13,6 +13,7 @@ from src.optimizer_service.config import OptimizerServiceSettings
 from src.optimizer_service.resources import OptimizerServiceResources
 from src.optimizer_service.plan_repository import OPTIMIZER_PLANS_SCHEMA
 from src.optimizer_service.repository import OPTIMIZER_JOBS_SCHEMA
+from src.optimizer_service.schemas import PLAN_REPORT_SCHEMA_VERSION
 
 
 def _create_dom_files(base: Path) -> None:
@@ -154,10 +155,20 @@ def test_optimizer_optimize_routes(tmp_path, monkeypatch):
         report_payload = run.json()
         task_id = report_payload["report"]["task_id"]
         assert report_payload["plan"]["id"] == plan_id
+        report_meta = report_payload["report"]["meta"]
+        assert report_meta["schema_version"] == PLAN_REPORT_SCHEMA_VERSION
+        assert report_meta["top_combination_limit"] == settings.topk_summary_limit
+        report_body = report_payload["report"]["report"]
+        assert "top_combinations" in report_body
+        assert "combinations_uri" in report_body
 
         reports = client.get(f"/optimize/plans/{plan_id}/reports")
         assert reports.status_code == 200
-        assert reports.json()["reports"][0]["task_id"] == task_id
+        listed_report = reports.json()["reports"][0]
+        assert listed_report["task_id"] == task_id
+        assert listed_report["meta"]["schema_version"] == PLAN_REPORT_SCHEMA_VERSION
+        assert "top_combinations" in listed_report["report"]
+        assert "combinations_uri" in listed_report["report"]
 
         stopped_task = client.post(f"/optimize/tasks/{task_id}/stop")
         assert stopped_task.status_code == 200
