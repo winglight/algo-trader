@@ -349,6 +349,10 @@ export interface ScannerSelectionLite {
   score?: number | null;
   contract_id?: number | string | null;
   details?: Record<string, unknown> | null;
+  price?: number | null;
+  change?: number | null;
+  change_percent?: number | null;
+  volume?: number | null;
   [key: string]: unknown;
 }
 
@@ -358,6 +362,15 @@ export interface ScannerChildRuntime {
   symbol?: string | null;
   status?: string | null;
   pnl?: number | null;
+  realized_pnl?: number | null;
+  unrealized_pnl?: number | null;
+  trade_count?: number | null;
+  runtime_seconds?: number | null;
+  origin_file?: string | null;
+  origin_module?: string | null;
+  origin_path?: string | null;
+  parent_strategy_id?: string | null;
+  metrics?: Record<string, unknown> | null;
   updated_at?: string | null;
   created_at?: string | null;
   [key: string]: unknown;
@@ -378,8 +391,13 @@ export interface ScannerRuntimeState {
   selections?: ScannerSelectionLite[] | null;
   active_children?: ScannerChildRuntime[] | null;
   last_child_event?: Record<string, unknown> | null;
+  overrides?: string[] | null;
+  schedule_interval?: string | null;
+  schedule_timezone?: string | null;
   [key: string]: unknown;
 }
+
+export type ScannerRuntimeSnapshot = ScannerRuntimeState;
 
 export interface StrategyRuntimeSnapshotData {
   summary: StrategyRuntimeSummary;
